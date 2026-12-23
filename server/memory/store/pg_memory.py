@@ -3072,7 +3072,8 @@ async def key_heads_across_sessions(
         "SELECT DISTINCT ON (memory_key) memory_key, "
         "row->>'tombstoned_at' IS NOT NULL AS deleted, "
         "coalesce(row->>'status', 'active') AS head_status, content_sha256 AS head_sha256, "
-        "coalesce(row->>'sensitivity', '') AS head_sensitivity "
+        "coalesce(row->>'sensitivity', '') AS head_sensitivity, "
+        "(row->>'valid_to')::timestamp AS head_valid_to "
         "FROM loom.memory_current WHERE org = $1 AND namespace = $2 AND agent = $3 "
         f"AND user_id = $4 AND memory_key = ANY($5::text[]){pg_scope_and(scope, args)} "
         "ORDER BY memory_key, version DESC",

@@ -148,9 +148,15 @@ def test_the_step_follows_the_chunk_step_in_both_scopes_and_owns_its_census_row(
     for saga in (saga_steps.USER_STEPS, saga_steps.NAMESPACE_STEPS):
         names = [name for name, _ in saga]
         at = names.index("chunks.supersede")
-        # The postings step is between the two: it reads neither loom.chunks nor the
-        # index table, so the drop still follows the chunks its rows are copies of.
-        assert names[at : at + 3] == ["chunks.supersede", "chunk_terms.erase", "chunk_vectors.drop"]
+        # The postings and vector copy steps are between the two: neither reads
+        # loom.chunks or the index table, so the drop still follows the chunks its rows
+        # are copies of.
+        assert names[at : at + 4] == [
+            "chunks.supersede",
+            "chunk_terms.erase",
+            "chunk_ivf.delete",
+            "chunk_vectors.drop",
+        ]
     assert (
         dict(saga_steps.USER_STEPS)["chunk_vectors.drop"]
         is saga_steps._step_drop_chunk_vectors_by_user

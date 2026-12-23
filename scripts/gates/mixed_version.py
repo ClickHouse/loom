@@ -350,6 +350,9 @@ Then it writes from each build and reads from the other, and checks:
 - each build answers `insights.query` on the analyst entities at N's version,
   and no logged statement text or error holds the scope key or its pads
   (both skipped where N-1 has no analysis plane);
+- while N-1, which has no erasure step for `loom.chunk_ivf`, serves, a document N adds
+  has no row in the table, and once N-1 stops one N adds has a row there for each chunk
+  that carries a vector (rule 694; skipped where N-1 carries the table's migration);
 - with every process on `LOOM_BACKGROUND_WORKERS=auto`, exactly one process
   runs the workers, and it is N+1: its tree carries one no-op migration more,
   so N hands the lease over to it.
@@ -1005,6 +1008,7 @@ class Scenario:
         self.sign_in_across()
         self.dashboard_loads_across()
         self.shared_history_across()
+        self.chunk_copy_waits_for_the_fleet()
         self.one_leader()
         return self.failures
 
@@ -6946,6 +6950,59 @@ class Scenario:
             if time.monotonic() > deadline:
                 return False
             time.sleep(2)
+
+    def chunk_copy_waits_for_the_fleet(self) -> None:
+        """N writes no row to `loom.chunk_ivf`, the coded copy of document vectors, while
+        N-1, whose erasure has no step for the table, serves (rule 694): a document N adds
+        has chunks and no copy row, so an erasure N-1 runs has none to leave behind. Once
+        N-1 stops, a document N adds has a copy row for each chunk that carries a vector,
+        and N-1 starts again. N, having seen every replica at the table's migration, then
+        refuses a document write while N-1 serves: the check runs after every other that
+        writes one through N, and `one_leader` restarts every process after it. A base
+        build that carries the table's migration is no such replica."""
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_chunk_ivf.sql")):
+            print("  skip  the vector copy waits for the fleet: N-1 carries the table")
+            return
+        scope = {"org": self.org, "namespace": "mixed-copy"}
+        token = mint(self.org, scope["namespace"])
+        text = "The harbour master logs the draught of each vessel before it berths."
+
+        def added(uri: str) -> tuple[int, int]:
+            """N adds the document: its copy rows, and its chunk rows that carry a vector."""
+            self.call("N", "knowledge.add", {**scope, "source_uri": uri, "content": text}, token)
+            where = "org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String}"
+            counted = sql(
+                self.ch_port,
+                f"SELECT (SELECT count() FROM loom.chunk_ivf WHERE {where}), "
+                f"(SELECT count() FROM loom.chunks WHERE {where} AND embedding_dim > 0) "
+                "FORMAT TSV",
+                {"org": self.org, "ns": scope["namespace"], "uri": uri},
+            )
+            copies, chunks = (int(n) for n in counted.split())
+            return copies, chunks
+
+        copies, chunks = added("gate://copy-beside-base")
+        self.check(
+            chunks > 0 and copies == 0,
+            f"N writes no vector copy row while N-1 serves ({copies} of {chunks})",
+        )
+        base = self.builds["N-1"]
+        base.stop()
+        try:
+            deadline = time.monotonic() + REOPEN_WAIT_S
+            attempt = 0
+            while (copies == 0 or copies != chunks) and time.monotonic() < deadline:
+                attempt += 1
+                copies, chunks = added(f"gate://copy-after-base-{attempt}")
+                time.sleep(2)
+            self.check(
+                chunks > 0 and copies == chunks,
+                f"N writes a vector copy row for each chunk once N-1 has stopped "
+                f"({copies} of {chunks})",
+            )
+        finally:
+            base.start()
 
     def one_leader(self) -> None:
         """Every process on `auto`: one holds the workers lease, and it is N+1,

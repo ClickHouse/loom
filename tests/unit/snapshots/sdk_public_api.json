@@ -3945,7 +3945,8 @@
           "draft_id",
           "machine_authored",
           "fields",
-          "fresh"
+          "fresh",
+          "links"
         ],
         "get_many": [
           "items",

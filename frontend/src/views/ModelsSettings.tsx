@@ -12,6 +12,11 @@ import {
 import { ModelsForm } from "./ModelsForm";
 import { Alert, Loading, Summary } from "../components/ui";
 import { errorLine } from "../lib/errorWords";
+import { forgetShared } from "../lib/sharedReads";
+
+// The health answer says whether the server runs LLM jobs (`llm_jobs_enabled`), which a save or
+// a reset can change: the next page that reads it reads it again.
+const forgetHealth = () => forgetShared("health");
 
 const PHASES: Record<string, string> = {
   drain: "Pausing agent requests",
@@ -128,6 +133,16 @@ export function ModelsSettings() {
                 Remove dashboard overrides and use this server's startup environment? If the embedding space changes,
                 Loom must rebuild before switching. This does not reload a changed .env file.
               </p>
+              {/* Once applied, the reset puts none in force over a saved LLM: the queue then replays a waiting
+                  window unextracted. With none already in force, only the embedder can change. */}
+              {status.environment_llm_provider === "none" && status.llm_provider !== "none" && (
+                <p className="mt-2">
+                  This server's environment sets LOOM_LLM_PROVIDER=none: once applied, extraction, entity tagging,
+                  conflict resolution and answer synthesis turn off, and extraction windows still waiting are stored
+                  without extraction and not extracted later. Let the extraction queue drain first (
+                  <code className="code-inline">loom memory extractions</code> shows 0 waiting in each namespace).
+                </p>
+              )}
               <div className="mt-3 flex flex-wrap justify-end gap-2">
                 <Button type="secondary" htmlType="button" disabled={resetting} onClick={() => setConfirmReset(false)}>
                   Cancel
@@ -142,6 +157,7 @@ export function ModelsSettings() {
                     setError("");
                     try {
                       await resetModelConfiguration(status.version);
+                      forgetHealth();
                       setConfirmReset(false);
                       setReload((value) => value + 1);
                     } catch (e) {
@@ -275,6 +291,7 @@ export function ModelsSettings() {
             }}
             onSave={async (configuration) => {
               await saveModelConfiguration(configuration);
+              forgetHealth();
               setSaved(true);
               setReload((value) => value + 1);
             }}

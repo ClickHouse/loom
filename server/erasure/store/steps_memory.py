@@ -929,6 +929,30 @@ async def delete_chunks_by_user(
     )
 
 
+async def delete_chunk_ivf_by_namespace(
+    org: str,
+    namespace: str | Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+) -> int:
+    """Every vector copy row of the scope's chunks, of any version and model."""
+    return await delete_scoped(
+        "loom.chunk_ivf", org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
+    )
+
+
+async def delete_chunk_ivf_by_user(
+    org: str,
+    user_id: str,
+    *,
+    ch: _CHClient | None = None,
+) -> int:
+    """Every vector copy row of the chunks the user wrote, in any namespace of the org."""
+    return await delete_scoped(
+        "loom.chunk_ivf", org=org, scope_where=UID, params={"uid": user_id}, ch=ch
+    )
+
+
 # What is left of the fence since the newest fill start the `terms` rows of an org
 # hold, or of some of its namespaces: the postings worker records the start of each
 # fill statement there before it sends it.

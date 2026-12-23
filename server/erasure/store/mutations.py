@@ -170,6 +170,7 @@ DOC_FILTER_KINDS: dict[str, Kind] = {
     "loom.documents": "doc",
     "loom.chunks": "doc",
     "loom.chunk_vectors": "doc",
+    "loom.chunk_ivf": "doc",
     "loom.document_parses": "doc",
     "loom.document_anchors": "doc",
     "loom.document_open_marks": "doc",
@@ -453,6 +454,9 @@ LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
         "loom.knowledge_catalog_index",  # each line's vector; no projection
         "loom.chunks",
         "loom.chunk_terms",  # narrow but the plane's largest: one row a term of a chunk
+        # The coded copy of the chunks' vectors: a rewrite would rewrite every vector of
+        # each part one user's rows sit in.
+        "loom.chunk_ivf",
         "loom.code_chunks",
         "loom.code_summaries",
         "loom.code_paths_parts",  # rows of up to 4 MiB of a shipped index's body

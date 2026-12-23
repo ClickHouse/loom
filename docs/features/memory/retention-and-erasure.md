@@ -23,8 +23,9 @@ A row leaves the served set only when:
 
 - **its writer removes it**: `memory.delete`, a same-key rewrite that supersedes it,
   `memory.apply`, `memory.clear`, `conflicts.resolve`, `blacklist.add(sweep=true)`;
-- **its writer set an expiry**: `ttl_seconds` or `valid_to` on `memory.set`,
-  `memory.touch`, `run.complete(retain="expire")`, a reflection's `expires_in_days`;
+- **its writer set an expiry**: `ttl_seconds` or `valid_to` on `memory.set` or a
+  `memory.bulk_set` entry, `valid_to` on a `memory.import` entry, `memory.touch`,
+  `run.complete(retain="expire")`, a reflection's `expires_in_days`;
 - **the owner or operator configured one**: see [configured retention](#configured-retention).
 
 `run.complete`'s `retain` removes nothing. `demote` lowers the confidence of the run's
@@ -250,7 +251,7 @@ All off by default (0 = keep forever).
 | A run's own writes           | `LOOM_MEMORY_RUN_COMPLETE_RETAIN` (`keep`, `demote`, `expire`), `LOOM_MEMORY_RUN_COMPLETE_EXPIRE_DAYS` (7) | What `run.complete` does to the run's rows when the call does not say. Pinned, verified, promoted, locked, episodic and reflection rows are always kept.                                                                                                   |
 | A document source            | `knowledge.source.set_retention` (namespace admin)                                                         | Each document past N days after its item's own time (a meeting's start, a file's last change) is removed by the next governance pass and deleted for good within 24 hours, with the decisions mined only from it; no restore ([below](#source-retention)). |
 | A whole namespace            | `retention_days`, `warm_days` on `namespace.register`                                                      | A table TTL (and warm-tier move) for that namespace's rows.                                                                                                                                                                                                |
-| The deployment               | `LOOM_RETENTION_<TABLE>_DAYS`, `LOOM_TIERING_<TABLE>_WARM_DAYS`                                            | A table TTL (and warm-tier move) on `audit_log`, `agent_events`, `memory` with its `memory_versions`, `memory_embeddings`, `conversations`, `chunks`, `documents`.                                                                                         |
+| The deployment               | `LOOM_RETENTION_<TABLE>_DAYS`, `LOOM_TIERING_<TABLE>_WARM_DAYS`                                            | A table TTL (and warm-tier move) on `audit_log`, `agent_events`, `memory` with its `memory_versions`, `memory_embeddings`, `conversations`, `chunks` with the coded copy of its vectors in `chunk_ivf` (no warm tier), `documents`.                        |
 | The usage ledger             | `LOOM_RETENTION_MEMORY_USAGE_EVENTS_DAYS` (0, or at least 31)                                              | One table TTL on `memory_usage_events` for every namespace, which drops whole parts of its monthly partitions: a row stays up to about N + 32 days ([below](#the-usage-ledger)).                                                                           |
 
 The `documents` window counts from `ingested_at`, the time a document's text was written,
@@ -264,8 +265,8 @@ ClickHouse's copy of rows Postgres still serves, so the boot refuses
 `LOOM_RETENTION_MEMORY_DAYS`,
 `LOOM_RETENTION_MEMORY_EMBEDDINGS_DAYS` and `LOOM_RETENTION_DOCUMENTS_DAYS`
 ([storage authority](../../architecture/storage-authority.md)). A namespace's
-`retention_days` leaves `chunks` too, so a document that stays keeps the chunks search
-finds it by; `LOOM_RETENTION_CHUNKS_DAYS` still applies.
+`retention_days` leaves `chunks` and `chunk_ivf` too, so a document that stays keeps the
+chunks search finds it by; `LOOM_RETENTION_CHUNKS_DAYS` still applies.
 
 Under the Postgres authority a memory type's settings are in Postgres. A `memory.set` that
 takes its expiry from its type, as the table's first row says, reads the type there whatever
@@ -662,7 +663,14 @@ flowchart TD
   a write that replaces a document under another address holds the claims of both
   addresses, and the erasure's step waits for the writes in flight and rewrites again
   until no version names the user
-  ([living documents](../../architecture/living-documents.md#review-drafts)). The
+  ([living documents](../../architecture/living-documents.md#review-drafts)). Under the
+  Postgres authority each rewrite takes the heads and owed rows first, in pages of
+  `pg_erasure_page_rows` heads and as many owed rows, each followed by the wait for the
+  publishers that may still send an owed row it rewrote as it was. With its first page
+  each run also waits out the latest fence of the org's knowledge deliveries and the
+  insert bound after it, which covers the publishers of a run that stopped between a
+  page and its wait; another erasure's recent rewrite, a parked delivery or a
+  `loom reconcile` hold in the org within that bound delays the step. The
   rewrite is a step of its own, `document_people.scrub`, which a user erasure runs after
   the external backends and every delete but the removal from a `loom authority migrate`
   pre-copy, which follows the rewrite, and before it records its held documents and

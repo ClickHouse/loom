@@ -23,6 +23,11 @@ The table names, their keys and the end-row fragments (`END_AS_LINK`, `END_KEY_I
 here, not in the store, so the erasure's store layer, which may import another plane's
 domain layer only, shares them.
 
+A read takes a link's rows from one end (`EndRow`) and makes one logical link of them
+(`collapse`, then `merge_forms` across the address forms of one item), serves a node's
+links strongest first, then newest (`hub_order`), and continues a cut read from a
+`WalkCursor` (docs/architecture/links.md#reading-links).
+
 Pure: no I/O.
 """
 
@@ -32,10 +37,14 @@ import re
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Any, Final, Literal, NamedTuple
+from types import MappingProxyType
+from typing import Annotated, Any, Final, Literal, NamedTuple
 
+from pydantic import Field
+
+from server.core.cursor_envelope import Check, filters_digest
 from server.core.datetimes import to_naive_utc
 from server.knowledge.domain.addresses import canonical, key
 from server.knowledge.domain.screen import strip_link_signature
@@ -787,3 +796,357 @@ class Contributor:
 
     asserters: tuple[str, ...]
     run: Callable[[DeriveInput], Contribution]
+
+
+# --- Reading links -----------------------------------------------------------------------
+
+# The wire bounds of a links read (`models_links.LinksRequest`), which a cursor checks too.
+LINKS_DEPTH_WIRE_MAX: Final = 64  # not a setting: a deeper request is served as 1 and named
+LINKS_LIMIT_WIRE_MAX: Final = 20_000  # not a setting: as the node cap's ceiling
+CURSOR_CHARS_MAX: Final = 2_048  # not a setting: the cursor's wire bound
+# A relation as a read names it: its name, inverse name or an upstream spelling.
+RelationName = Annotated[str, Field(min_length=1, max_length=64)]
+# The links of one seed sorted by authority, then recency, before any later ones follow in
+# key order: the node cap's ceiling, so every seed a read can serve whole is served sorted.
+SEED_ORDER_MAX: Final = 20_000  # not a setting
+DIRECTION_CODE: Final[Mapping[str, int]] = MappingProxyType({"out": 1, "in": 2})
+_AUTHORITY_RANK: Final = MappingProxyType({"strong": 0, "lead": 1})
+_BASIS_RANK: Final = MappingProxyType({"declared": 0, "decided": 1, "stated": 2, "inferred": 3})
+Direction = Literal["out", "in"]
+
+
+@dataclass(frozen=True, slots=True)
+class AuthorityTerms:
+    """The one authority rule of a link read, in SQL: `where` (fixed text, '' for none)
+    keeps the rows a read serves, `served` is the authority each is served at, and
+    `params` binds their values."""
+
+    where: str
+    served: str
+    params: Mapping[str, Any] = field(default_factory=dict, hash=False)
+
+
+class EndRow(NamedTuple):
+    """One row of `item_link_ends` as a read takes it: the assertion seen from `end_key`,
+    `direction` saying whether that end is the link's from-end (`out`) or its to-end
+    (`in`), and `authority` as served (`AuthorityTerms.served`)."""
+
+    end_key: int
+    relation: str
+    direction: str
+    namespace: str
+    owner_uri: str
+    asserter: str
+    other_key: int
+    end_address: str
+    other_address: str
+    basis: str
+    authority: str
+    authority_rule: str
+    attributes: Mapping[str, str]
+    valid_from: datetime
+    valid_to: datetime
+    asserted_at: datetime
+
+    @property
+    def link(self) -> tuple[str, int, int]:
+        """The logical link this row is part of at its end: `(relation, direction code,
+        other_key)`, the end's key order."""
+        return (self.relation, DIRECTION_CODE[self.direction], self.other_key)
+
+
+class LinkPosition(NamedTuple):
+    """Where a node's served links stand: one whole logical link. `rank` 0 (strong) or 1
+    (lead) places it in the node's sorted block, where `recency` is minus its newest
+    visible assertion in milliseconds; rank 2 places it past the block in key order, with
+    `recency` 0. `direction` is the code from the node (1 out, 2 in)."""
+
+    rank: int
+    recency: int
+    relation: str
+    direction: int
+    other_key: int
+
+    @property
+    def link(self) -> tuple[str, int, int]:
+        return (self.relation, self.direction, self.other_key)
+
+
+class RowPosition(NamedTuple):
+    """The last row one page of a key read: the next page of the same read starts past it.
+    Never in a cursor: one logical link may hold more rows than a page."""
+
+    relation: str
+    direction: int
+    other_key: int
+    namespace: str
+    owner_uri: str
+    asserter: str
+
+    @property
+    def link(self) -> tuple[str, int, int]:
+        return (self.relation, self.direction, self.other_key)
+
+
+@dataclass(frozen=True, slots=True)
+class LogicalLink:
+    """One link however many rows assert it, seen from `end_key`: its rows' asserters
+    and the items that own them, the strongest authority, that authority's basis and
+    attributes, the union of their validity (None: open) and the newest assertion."""
+
+    end_key: int
+    direction: Direction
+    other_key: int
+    other_address: str
+    relation: str
+    asserters: tuple[str, ...]
+    # `(namespace, owner_uri)` of each item whose row asserts it
+    owners: tuple[tuple[str, str], ...]
+    authority: str
+    basis: str
+    attributes: Mapping[str, str] = field(hash=False)
+    valid_from: datetime | None
+    valid_to: datetime | None
+    asserted_at: datetime
+
+    @property
+    def link(self) -> tuple[str, int, int]:
+        """`(relation, direction code, other_key)`: its place in its end's key order."""
+        return (self.relation, DIRECTION_CODE[self.direction], self.other_key)
+
+    @property
+    def from_key(self) -> int:
+        return self.end_key if self.direction == "out" else self.other_key
+
+    @property
+    def to_key(self) -> int:
+        return self.other_key if self.direction == "out" else self.end_key
+
+
+def _open(at: datetime) -> datetime | None:
+    return None if at.replace(tzinfo=None) == EPOCH else at
+
+
+def _part(r: EndRow) -> LogicalLink:
+    direction: Direction = "out" if r.direction == "out" else "in"
+    return LogicalLink(
+        r.end_key,
+        direction,
+        r.other_key,
+        r.other_address,
+        r.relation,
+        (r.asserter,),
+        ((r.namespace, r.owner_uri),),
+        r.authority,
+        r.basis,
+        r.attributes,
+        _open(r.valid_from),
+        _open(r.valid_to),
+        r.asserted_at,
+    )
+
+
+def _union(starts: list[datetime | None], *, latest: bool) -> datetime | None:
+    """The bound of a union of intervals: open (None) when any part is open."""
+    if any(t is None for t in starts):
+        return None
+    known = [t for t in starts if t is not None]
+    return max(known) if latest else min(known)
+
+
+def _join(parts: Sequence[LogicalLink]) -> LogicalLink:
+    """One link of `parts`: the position of the first in key order, every asserter and
+    owner once, the strongest authority with the best basis among its parts (declared, decided,
+    stated, inferred) and the attributes of its part first in asserter order, validity
+    unioned, the newest assertion."""
+    if len(parts) == 1:
+        return parts[0]
+    first = min(parts, key=lambda p: (p.link, p.end_key))
+    top = min(_AUTHORITY_RANK.get(p.authority, 2) for p in parts)
+    strongest = [p for p in parts if _AUTHORITY_RANK.get(p.authority, 2) == top]
+    return LogicalLink(
+        first.end_key,
+        first.direction,
+        first.other_key,
+        first.other_address,
+        first.relation,
+        tuple(sorted({a for p in parts for a in p.asserters})),
+        tuple(sorted({o for p in parts for o in p.owners})),
+        strongest[0].authority,
+        min((p.basis for p in strongest), key=lambda b: _BASIS_RANK.get(b, 4)),
+        min(strongest, key=lambda p: p.asserters).attributes,
+        _union([p.valid_from for p in parts], latest=False),
+        _union([p.valid_to for p in parts], latest=True),
+        max(p.asserted_at for p in parts),
+    )
+
+
+def collapse(rows: Iterable[EndRow]) -> list[LogicalLink]:
+    """One logical link per `(end, relation, direction, other end)` of `rows`, in the order
+    each first appears. A read takes only the rows at the served authority, so a link
+    read with `strong` lists no lead asserter."""
+    groups: dict[tuple[int, str, int, int], list[LogicalLink]] = {}
+    for r in rows:
+        groups.setdefault((r.end_key, *r.link), []).append(_part(r))
+    return [_join(parts) for parts in groups.values()]
+
+
+def merge_forms(
+    links: Sequence[LogicalLink], nodes: Callable[[LogicalLink], tuple[str, str] | None]
+) -> list[LogicalLink]:
+    """`links` with those whose two ends resolve to the same nodes (`nodes`: the addresses
+    of the nodes a link's end and other end name, None while not known) under one
+    relation and direction joined into one: two address forms of one item name one link.
+    The joined link keeps its first member's position in key order. A link whose nodes
+    are not known stays as it is."""
+    groups: dict[tuple[Any, ...], list[LogicalLink]] = {}
+    for link in links:
+        name = nodes(link) or (link.end_key, link.other_key)
+        groups.setdefault((*name, link.relation, link.direction), []).append(link)
+    return [_join(parts) for parts in groups.values()]
+
+
+def render(link: LogicalLink, inverse_of: Callable[[str], str]) -> tuple[str, Direction]:
+    """The relation and direction as the link's end node reads them: its own name for a
+    link from it, its inverse name (or its own when it has none) for a link to it."""
+    if link.direction == "out":
+        return link.relation, "out"
+    return inverse_of(link.relation) or link.relation, "in"
+
+
+def _millis(at: datetime) -> int:
+    """Milliseconds since the epoch; a naive time is UTC, as ClickHouse answers one."""
+    return int((at if at.tzinfo else at.replace(tzinfo=UTC)).timestamp() * 1000)
+
+
+def position_of(link: LogicalLink, *, sorted_block: bool) -> LinkPosition:
+    """`link`'s position at its end: in the node's sorted block, or past it in key order."""
+    if sorted_block:
+        rank = 0 if link.authority == Authority.STRONG else 1
+        return LinkPosition(rank, -_millis(link.asserted_at), *link.link)
+    return LinkPosition(2, 0, *link.link)
+
+
+def hub_order(links: Iterable[LogicalLink]) -> list[LogicalLink]:
+    """`links` in their served order from the start: strong before lead, the newest
+    assertion first, then key order. Read over visible rows only, so a row the reader
+    cannot see never moves a link."""
+    return sorted(links, key=lambda link: position_of(link, sorted_block=True))
+
+
+# --- The cursor of a links read ----------------------------------------------------------
+
+CursorMode = Literal["limit", "nodes", "reply"]
+_MODES: Final = frozenset({"limit", "nodes", "reply"})
+_KEY_MAX: Final = (1 << 64) - 1
+
+
+@dataclass(frozen=True, slots=True)
+class WalkCursor:
+    """Where a links read stopped: the node whose links continue (its address key in
+    hex), the hop it is at, the last whole link served there and the time of the first
+    page. `limit` continues a node cut by its limit, `nodes` a read cut by the node cap;
+    `reply`, which a read cut by its reply budget issues, continues as `nodes`."""
+
+    mode: CursorMode
+    hop: int
+    node: str
+    after: LinkPosition
+    as_of: datetime
+
+    def fields(self) -> dict[str, Any]:
+        return {
+            "mode": self.mode,
+            "hop": self.hop,
+            "node": self.node,
+            "after": list(self.after),
+            "as_of": self.as_of.astimezone(UTC).isoformat(),
+        }
+
+    @classmethod
+    def of(cls, fields: Mapping[str, Any]) -> WalkCursor:
+        """The cursor of `fields` that `CHECKS` passed."""
+        return cls(
+            fields["mode"],
+            fields["hop"],
+            fields["node"],
+            LinkPosition(*fields["after"]),
+            datetime.fromisoformat(fields["as_of"]),
+        )
+
+
+def node_name(node_key: int) -> str:
+    """A node as a cursor names it: its address key in hex, whatever its address's size."""
+    return f"{node_key:016x}"
+
+
+def _whole(value: object, first: int, last: int) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and first <= value <= last
+
+
+def _is_mode(value: object) -> bool:
+    return value in _MODES
+
+
+def _is_node(value: object) -> bool:
+    return (
+        isinstance(value, str) and len(value) == 16 and all(c in "0123456789abcdef" for c in value)
+    )
+
+
+def _is_position(value: object) -> bool:
+    if not isinstance(value, list) or len(value) != 5:
+        return False
+    rank, recency, relation, direction, other_key = value
+    return (
+        _whole(rank, 0, 2)
+        and _whole(recency, -(1 << 63), 0)
+        and (rank < 2 or recency == 0)
+        and isinstance(relation, str)
+        and 0 < len(relation) <= 64
+        and _whole(direction, 1, 2)
+        and _whole(other_key, 1, _KEY_MAX)
+    )
+
+
+def _is_instant(value: object) -> bool:
+    if not isinstance(value, str):
+        return False
+    try:
+        return datetime.fromisoformat(value).tzinfo is not None
+    except ValueError:
+        return False
+
+
+CHECKS: Final[Mapping[str, Check]] = MappingProxyType(
+    {
+        "mode": _is_mode,
+        "hop": lambda v: _whole(v, 1, LINKS_DEPTH_WIRE_MAX),
+        "node": _is_node,
+        "after": _is_position,
+        "as_of": _is_instant,
+    }
+)
+
+
+def walk_digest(
+    seeds: Sequence[str],
+    *,
+    relations: Sequence[str] | None,
+    authority: str,
+    direction: str,
+    depth: int,
+    limit: int | None,
+) -> str:
+    """The digest a links cursor is bound to: the seeds and every field that selects or
+    bounds the links read, so a cursor continues only the read that issued it."""
+    return filters_digest(
+        {
+            "seeds": list(seeds),
+            "relations": None if relations is None else list(relations),
+            "authority": authority,
+            "direction": direction,
+            "depth": depth,
+            "limit": limit,
+        }
+    )

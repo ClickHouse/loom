@@ -643,8 +643,18 @@ def test_an_assistant_connection_fits_the_widest_worklist_answer_to_the_tool_res
             key = "items" if answer["items"] else "entries"
             more = {**out, key: rows[: len(kept) + 1]}
             assert len(json.dumps(more, ensure_ascii=False)) > bound, k.kind
-    # The kinds whose widest rows go over: an upstream change, a document's open drafts.
-    assert sorted(cut) == ["stale_section", "upstream_changed"]
+    # The kinds whose widest answer is cut. An upstream change and a document's open drafts
+    # are wide by their own fields. The rest are the kinds of memory rows (`Kind.row`): five
+    # items are wider than five entries, and do not fit beside the row every kind adds.
+    assert sorted(cut) == [
+        "conflict",
+        "duplicate",
+        "evidence_changed",
+        "proposal",
+        "stale_section",
+        "stale_verification",
+        "upstream_changed",
+    ]
 
 
 def test_an_assistant_worklist_call_that_names_no_kind_lists_none(offline: list) -> None:

@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Any
 from server.core import grant_cache, pg, pg_groups
 from server.core.errors import BACKEND_NOT_NOW
 from server.core.listed_names import quoted_name, quoted_scope
+from server.core.logging_config import log_value
 from server.core.principals import (
     COLLECTION_PREFIX,
     EVERYONE,
@@ -465,7 +466,12 @@ async def readable(auth: AuthorizationClaims | None, org: str) -> list[str]:
     except BACKEND_NOT_NOW:
         raise  # an outage answers 503, as for any namespace: never "every share is gone"
     except Exception as e:  # noqa: BLE001 — what cannot be read is not readable
-        log.warning("readable collections of %s in %s not resolved: %s", auth.subject, org, e)
+        log.warning(
+            "readable collections of %s in %s not resolved: %s",
+            log_value(auth.subject),
+            log_value(org),
+            log_value(e),
+        )
         note_unreadable()
         return [] if reach.narrowed() else sorted(found)
     return sorted(await _for_audience(org, found | shared))

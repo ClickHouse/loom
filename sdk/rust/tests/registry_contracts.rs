@@ -4122,6 +4122,11 @@ fn memory_import() {
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "memory.import:dry_run"
     );
+    assert_eq!(
+        encoded["valid_to_written"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.import:valid_to_written"
+    );
 }
 #[test]
 fn memory_link() {
@@ -5415,6 +5420,26 @@ fn knowledge_get() {
         encoded["items"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.get:items"
+    );
+    assert_eq!(
+        encoded["graph"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:graph"
+    );
+    assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.get:applied"
+    );
+    assert_eq!(
+        encoded["ignored_args"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:ignored_args"
+    );
+    assert_eq!(
+        encoded["namespaces_unread_count"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:namespaces_unread_count"
     );
 }
 #[test]

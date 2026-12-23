@@ -474,9 +474,15 @@ client sends a `MachineLogin`) gets a token that reads as one person from a `Del
   a `person` that is an address, which an org admin's group consent answers for a member of
   the group. Otherwise, or when no group consent covers the person, it rejects with
   `DelegationRequired` (an `AuthError`) whose `consentLink` the bot shows that person
-  alone, one that asks for `audience` when it was asked. `audience` binds the token to one
-  of the audiences the consent names, needed when it names several; a group consent binds
-  none. One call per person runs at a time, so concurrent turns share one exchange.
+  alone. The link asks again for the audiences of the person's own consent: after a
+  refused grant, with `audience` asked or a `person` that is no address, those the lapsed
+  consent bound, if any; after a refused person assertion, those their live consent binds,
+  if any. Otherwise it asks for `audience`, if one was asked. When those audiences make the
+  link longer than a sign-in carries, the server sends none: after a refused grant the link
+  then asks for `audience` alone, or `consentLink` is empty when none was asked; after a
+  refused person assertion `consentLink` is empty. `audience` binds the token to one of the
+  audiences the consent names, needed when it names several; a group consent binds none.
+  One call per person runs at a time, so concurrent turns share one exchange.
 - `consentLink({ person, audiences, clientState })` resolves a consent link for `person`;
   `audiences` (`group:<id>`, `everyone`, `public`) binds every token of the consent to one
   of them
