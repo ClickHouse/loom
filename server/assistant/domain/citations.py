@@ -7,6 +7,7 @@ layer."""
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -66,6 +67,16 @@ def plan_statement(arguments: Mapping[str, Any], result: Mapping[str, Any]) -> s
     receipt = result.get("receipt")
     sql = receipt.get("sql") if isinstance(receipt, Mapping) else None
     return sql if isinstance(sql, str) else ""
+
+
+def plan_params(result: Mapping[str, Any]) -> str:
+    """The values a `knowledge.query` statement ran with, as its receipt returns them
+    (`receipt.params`), in one canonical text. The statement writes every value, the
+    dataset and each filter value among them, as a parameter (`{p0:String}`), so two runs
+    of one plan shape differ only here."""
+    receipt = result.get("receipt")
+    params = receipt.get("params") if isinstance(receipt, Mapping) else None
+    return json.dumps(params, sort_keys=True, default=str)
 
 
 # The statement each query op's call ran, from its arguments and result: what a fenced

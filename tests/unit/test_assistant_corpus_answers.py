@@ -372,6 +372,27 @@ def test_a_fenced_plan_statement_verifies_against_its_receipt() -> None:
     assert not other.verified and other.reason == evidence._UNREAD
 
 
+def _counted(params: dict[str, str], *, complete: bool = True) -> Receipt:
+    """A facet count of `PLAN` whose statement ran with `params`."""
+    receipt = {**FACET_ROWS["receipt"], "params": params}
+    return _facet_receipt({**FACET_ROWS, "complete": complete, "receipt": receipt})
+
+
+def test_a_plan_statement_run_with_different_values_binds_neither_run() -> None:
+    """A facet statement writes its values as parameters, so two runs with different
+    values return the same text, which names neither of them."""
+    runs = [_counted({"p2": "high"}), _counted({"p2": "low"}, complete=False)]
+    (cited,) = evidence.verify(_fenced(PLAN_SQL), runs)
+    assert not cited.verified and cited.reason == evidence._PARAMS_AMBIGUOUS
+    assert not cited.complete
+
+
+def test_a_plan_statement_run_twice_with_the_same_values_verifies() -> None:
+    runs = [_counted({"p2": "high"}), _counted({"p2": "high"})]
+    (cited,) = evidence.verify(_fenced(PLAN_SQL), runs)
+    assert cited.verified and cited.complete
+
+
 def test_a_result_without_its_statement_binds_no_citation() -> None:
     unread = {**FACET_ROWS, "receipt": {"plan": PLAN}}
     for text in (_fenced(""), _fenced(PLAN_SQL)):

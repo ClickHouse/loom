@@ -85,8 +85,8 @@ INSTRUCTIONS_WITHOUT_SQL = _TEXT.format(sql="", untrusted=UNTRUSTED_NOTE)
 # the documents and read one whole, with each tool named as the model is offered it, how
 # to filter from the catalogue that follows it and the time that ends the question, how
 # to count with the counting tools it is offered, and how to say the sources do not
-# answer, naming what it searched. No statement of any deployment's is in it: the model
-# writes each one from the catalogues the counting tools read.
+# answer, naming what it searched. It holds no deployment's statement: the model writes
+# each one from the catalogues the counting tools read.
 CORPUS_BLOCK = """This namespace holds indexed documents. Search them with {search} before
 answering a question about them. Choose sources, kinds and tags from the catalogue below.
 Turn a relative date ("last week", "since Monday") into since and until from the current

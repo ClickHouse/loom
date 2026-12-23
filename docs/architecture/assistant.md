@@ -197,10 +197,11 @@ text cannot supply source identifiers for verification. A verified citation prov
 evidence was returned, not that every sentence is entailed by it. Each citation check
 records whether that source was returned to this answer. Support for an uncited answer
 derives from its tool receipts, except an abstention's, which is `none` whatever its calls
-found: an answer that ends with "Nothing stored in Loom answers this.", or a corpus answer
-that names the sources it searched and ends with "The indexed sources do not answer this."
-(`server/assistant/domain/support.py`). Either sentence is read in any case, with or
-without its period or Markdown emphasis.
+found: an answer that holds either "Nothing stored in Loom answers this." or "The
+indexed sources do not answer this." (`server/assistant/domain/support.py`). The corpus
+block asks a corpus answer to name the sources it searched and end with the second; the
+check looks for the sentence alone, anywhere in the text, in any case, with or without
+its period or Markdown emphasis.
 
 On a route that sends search results (`anthropic`), each document a `knowledge.search`,
 a `search.query` (its `knowledge` hits) or a `knowledge.get` read returned with text
@@ -366,10 +367,15 @@ that ran:
 
 A facet count cites the same way. A `knowledge.query` result returns the statement its
 plan compiled to as `receipt.sql`, and a block whose text is it binds to that call under
-rule 1. A plan sends no SQL, so rule 2 never binds one, and a result whose statement could
-not be read binds no block. Its citation's `sql_digest` is '' and its `doc_sets` empty:
-the result returns no digest, and a plan reads no document set. The step of a facet count
-shows that statement too.
+rule 1. That statement writes every value as a parameter (`{p0:String}`): the org and
+namespace, the dataset and its snapshot, and each filter value, which the result returns
+as `receipt.params`. Runs of one plan shape with different values therefore return the
+same text, so the block binds only when every call that returned it ran with the same
+parameters. Otherwise it is unverified, bound to no run, and its reason says the
+statement ran more than once with different parameters. A plan sends no SQL, so rule 2
+never binds one, and a result whose statement could not be read binds no block. Its
+citation's `sql_digest` is '' and its `doc_sets` empty: the result returns no digest, and
+a plan reads no document set. The step of a facet count shows that statement too.
 
 Texts compare exactly once their outer whitespace is stripped: a statement with a comment
 line reordered or rewritten, or with only some of its comment lines dropped, matches no
@@ -530,8 +536,10 @@ carries no steps. An `insights.query` or `knowledge.query` step also carries
 `statement`, the statement the call ran as its result returned it: for `insights.query`
 the SQL headed by one comment line per document set, or the SQL itself for a call with
 none; for `knowledge.query` the `receipt.sql` its plan compiled to; none for a failed
-call, such as one the tool refused. A person can read what a count counted; the step
-never carries the result's rows, and no other step carries the field. An
+call, such as one the tool refused. A person can read how a count was made: an
+`insights.query` statement holds its values, and a `knowledge.query` statement holds what
+its plan grouped and counted, with each value a parameter its text does not show. The
+step never carries the result's rows, and no other step carries the field. An
 `insights.query` statement is at most the SQL's 20,000 characters and one comment line
 per set, and like the rest of a step a statement is neither logged nor stored by the
 server.
@@ -909,8 +917,8 @@ a lower bound ("at least N") when a document set reports `truncated`, since the 
 fewer documents than matched; and with either tool, to say more rows matched than a result
 lists when the result reports `truncated`, since each count it lists stays exact. The
 block holds no statement of its own: the model writes each from the catalogues it reads.
-When the indexed sources do not answer, the answer names the sources it searched and ends
-with "The indexed sources do not answer this.", an abstention.
+When the indexed sources do not answer, it tells the answer to name the sources it
+searched and end with "The indexed sources do not answer this.", an abstention.
 
 `loom_search` offers `query`, `top_k`, `contains`, `contains_whole`, `match`, `order`,
 `since`, `until`, `date`, `tags`, `page`, `sources`, `kinds`, `sections`, `exclude`,

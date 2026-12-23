@@ -716,8 +716,8 @@ async def _mode(
     (`corpus.plan`), then the corpus roster and system block (`_corpus_system`);
     otherwise `context`'s plan from the asker's questions, its roster, and the
     instructions alone, followed by a line saying the catalogue could not be read when it
-    could not. The catalogue is read as `reader_digest` names the reader, under a
-    token that reads mirrored documents when `mirrored` (`catalogue.read`). Records the
+    could not. The catalogue is read as `reader_digest` names the reader, under a token
+    that reads mirrored documents when `mirrored` (`catalogue.read`). Records the
     catalogue, the mode and the plan's ops on `state`."""
     state.catalogue = await catalogue.read(
         tools, [tools.namespace], reader_digest=reader_digest, mirrored=mirrored

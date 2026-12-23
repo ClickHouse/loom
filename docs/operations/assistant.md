@@ -200,12 +200,12 @@ expect from what one request holds:
 An answer is asked to wrap up before a turn would take a bound past
 `LOOM_ASSISTANT_WRAP_UP_SHARE` (0.8) of it, so each rule divides by the share:
 
-| Setting                             | At least                                                                                     |
-| ----------------------------------- | -------------------------------------------------------------------------------------------- |
-| `LOOM_ASSISTANT_MAX_CONTEXT_BYTES`  | (P + H + Q + the K results) / 0.8, in bytes                                                  |
-| `LOOM_ASSISTANT_MAX_TOKENS`         | (the tokens of every turn before the last + the last request's bytes + a whole output) / 0.8 |
-| `LOOM_ASSISTANT_MAX_OUTPUT_TOKENS`  | 8,192, plus the reasoning expected before the reply when an effort is set                    |
-| `LOOM_ASSISTANT_ANSWER_CEILING_USD` | the measured p99 of the answers' `cost_usd`, plus the last turn's reservation                |
+| Setting                             | At least                                                                                                            |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `LOOM_ASSISTANT_MAX_CONTEXT_BYTES`  | (P + H + Q + the K results) / 0.8, in bytes                                                                         |
+| `LOOM_ASSISTANT_MAX_TOKENS`         | (the tokens of every turn before the last + the last request's bytes + a whole output) / 0.8                        |
+| `LOOM_ASSISTANT_MAX_OUTPUT_TOKENS`  | a cited summary of several documents, about 8,192 visible tokens, plus the reasoning expected when an effort is set |
+| `LOOM_ASSISTANT_ANSWER_CEILING_USD` | the measured p99 of the answers' `cost_usd`, plus the last turn's reservation                                       |
 
 The token check counts the next request by its bytes, a bound on its tokens, and the last
 turn's reservation is its request's bytes at the price's cache-write rate plus a whole

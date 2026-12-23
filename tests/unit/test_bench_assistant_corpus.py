@@ -306,6 +306,17 @@ def test_an_unanswerable_line_passes_on_an_abstention_with_no_support() -> None:
     assert judged.passed and judged.run_id == "assistant-1"
 
 
+def test_an_unanswerable_line_needs_the_corpus_abstention() -> None:
+    """The sentence for memory says nothing of what was searched, so it fails the line,
+    though the line records the answer abstained; the corpus line passes in any case and
+    emphasis."""
+    line = UNANSWERABLE[0]
+    memory = bench.judge_abstention(line, _asked("Nothing stored in Loom answers this.", "none"))
+    assert not memory.passed and memory.abstained
+    said = "Searched: tickets. **the indexed  sources do not answer THIS**"
+    assert bench.judge_abstention(line, _asked(said, "none")).passed
+
+
 def test_a_statement_in_the_instructions_or_the_guide_withholds_a_count_run() -> None:
     assert bench.holds_sql("SELECT count() FROM docs_late WHERE x")
     assert bench.holds_sql("select a, b\nfrom tickets")

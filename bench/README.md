@@ -397,10 +397,11 @@ External harnesses with loom plugged in live in their own folders:
   call of the answer answered (from the ledger) and, where the question's document set
   is cut, the answer gives the count as a lower bound; it stops with `withheld` when the
   instructions or the namespace's guide hold a SQL statement to copy.
-  `run --set unanswerable` asks 20 questions no source answers and passes an abstention
-  with support `none`. Both pass on 18 of 20 by default. The sources answer every
-  question of the other three sets, so each of them also fails when more than
-  `--max-false-abstention` of its answers abstain (10% by default). Spends model money.
+  `run --set unanswerable` asks 20 questions no source answers and passes an answer that
+  holds the corpus abstention ("The indexed sources do not answer this.") with support
+  `none`. Both pass on 18 of 20 by default. The sources answer every question of the
+  other three sets, so each of them also fails when more than `--max-false-abstention`
+  of its answers abstain (10% by default). Spends model money.
 - **`session_ab.py`** — cost per session on a consumer's own traffic, paired
   by PR / issue, from the agent's invocation ledger. `--metric` reads a series
   ledger instead (the Harbor corrections study): per-arm means, the paired

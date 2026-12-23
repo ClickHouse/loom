@@ -47,8 +47,9 @@ GUIDE_UNREAD: Final = "## Namespace guide\nThe namespace guide could not be read
 # count can group and filter by, each a lower-case identifier its rule declares.
 FACETS_LEAD: Final = "Facet fields to count documents by: "
 FACETS_UNREAD: Final = "Facet fields could not be read for this answer."
-# The share of the catalogue's bound its facet line may take, so the sources keep the rest.
-_FACETS_SHARE: Final = 4
+# The catalogue's bound over this is the most its facet line may take, so the sources keep
+# the rest.
+_FACETS_DIVISOR: Final = 4
 GUIDE_CUT: Final = "\n[The guide was cut to fit this answer.]"
 _CATALOGUE_LABEL: Final = "catalogue"
 # A fence's markers are as long for every nonce `new_nonce` draws, so a bound counts
@@ -138,7 +139,7 @@ def render_catalogue(
     The facet line ends it, within a quarter of the bound and taken from it first: none
     for no `facet_fields`, the fields in their order for some, with " and N more" for
     those that do not fit, and `FACETS_UNREAD` for None, a read that failed."""
-    facets = _facet_line(facet_fields, limit_chars // _FACETS_SHARE)
+    facets = _facet_line(facet_fields, limit_chars // _FACETS_DIVISOR)
     limit_chars -= len(facets)
     sources = _sources(cards)
     order = _priority(sources)

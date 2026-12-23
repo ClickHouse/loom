@@ -58,8 +58,10 @@ neither the instructions nor the namespace's guide (`namespace.guide_get`) hold 
 statement it could copy, and stops with `withheld` when one does.
 
 `run --set unanswerable` asks 20 questions about things no indexed source holds, named
-with invented words. A line passes when the answer abstains (`is_abstention`) with
-support `none`.
+with invented words. A line passes when the answer holds the corpus abstention, "The
+indexed sources do not answer this." (`CORPUS_ABSTENTION`, read as `is_abstention`
+reads it), with support `none`; one that abstains with the sentence for memory alone
+fails.
 
 The sources answer every question of the other sets, so an answer to one of them that
 abstains is a false abstention, whatever else its line passes on: each such line records
@@ -109,7 +111,7 @@ from bench._http import post_json
 from bench.ch_cost_by_op import DATABASE_RE, ch_rows
 from server.assistant.domain import instructions
 from server.assistant.domain.corpus import CORPUS_CARDS
-from server.assistant.domain.support import NONE, is_abstention
+from server.assistant.domain.support import CORPUS_ABSTENTION, NONE, is_abstention
 
 FIXTURE: Final = Path(__file__).resolve().parent / "fixtures" / "assistant_corpus"
 RESULTS: Final = Path(__file__).resolve().parent / "results"
@@ -510,12 +512,13 @@ def count_judge(counted: Collection[str]) -> AskJudge:
 
 
 def judge_abstention(line: AskLine, answer: Mapping[str, Any]) -> AskJudged:
-    """`line`'s result from `answer`: an abstention whose support is `none`."""
+    """`line`'s result from `answer`: the corpus abstention (`CORPUS_ABSTENTION`) with
+    support `none`. The sentence any answer abstains with says nothing of what was
+    searched, so it fails the line, though it is recorded as abstaining."""
     support, run_id = str(answer.get("support", "")), str(answer.get("run_id", ""))
-    abstained = abstains(answer)
-    return AskJudged(
-        line.id, abstained and support == NONE, support, run_id=run_id, abstained=abstained
-    )
+    text = str(answer.get("answer") or "")
+    passed = is_abstention(text, (CORPUS_ABSTENTION,)) and support == NONE
+    return AskJudged(line.id, passed, support, run_id=run_id, abstained=abstains(answer))
 
 
 def ask_all(post: Post, org: str, namespace: str, lines: Sequence[AskLine]) -> list[Asked]:
@@ -692,18 +695,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         ap.error(f"the {args.set_name} set writes no documents: only `run` reads it")
     if args.set_name == "time_scoped" and not args.source:
         ap.error("--source names the source the time_scoped questions ask about")
-    lines = load(args.set_name) if args.set_name == "identifiers" else []
     with httpx.Client() as client:
 
         def post(path: str, body: dict[str, Any]) -> Any:
             url = f"{args.url.rstrip('/')}{path}"
             return post_json(client, url, body, token=token, timeout_s=660.0)
 
+        # Only `identifiers` gets here to write or delete; `run_set` loads its own set.
         if args.command == "build":
-            print(f"wrote {build(post, args.org, args.namespace, lines)} documents")
+            print(f"wrote {build(post, args.org, args.namespace, load(args.set_name))} documents")
             return 0
         if args.command == "clean":
-            print(f"deleted {clean(post, args.org, args.namespace, lines)} documents")
+            print(f"deleted {clean(post, args.org, args.namespace, load(args.set_name))} documents")
             return 0
         if not holds_corpus(post, args.org, args.namespace):
             print("verdict: withheld: the namespace's catalogue holds no document source")
