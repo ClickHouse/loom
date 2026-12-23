@@ -992,7 +992,7 @@ when it is `private`. A `coding` URL with `schema_profile=compact`, and any `plu
 | ---------------------------------------------- | ----: | ------: | ----: | -----: |
 | Default: `core`, `standard`                    |     9 |  21,026 |  21.0 |  5,256 |
 | `core`, `compact`                              |     9 |  12,764 |  12.8 |  3,191 |
-| `core`, `full`                                 |     9 |  96,737 |  96.7 | 24,184 |
+| `core`, `full`                                 |     9 |  96,803 |  96.8 | 24,200 |
 | `core`, `standard`, `LOOM_MCP_CODE_TOOLS=true` |    17 |  34,891 |  34.9 |  8,722 |
 | `coding`, `standard`                           |    24 |  41,908 |  41.9 | 10,477 |
 | `coding`, `compact`                            |    24 |  29,306 |  29.3 |  7,326 |
@@ -1013,8 +1013,8 @@ when it is `private`. A `coding` URL with `schema_profile=compact`, and any `plu
 `compact` and `full` keep a roster's tools and change the schemas. On the toolsets
 without a `compact` row, `compact` is `atomic` 17,832 bytes, `tasks` 14,129,
 `tracker` 14,275, `readonly` 42,007, `assistant` 45,706, `all` 84,691, `context` 10,095,
-`core+context` 19,937 and `coding+context` 38,354. `full` on `all` is 487,082 bytes
-(121,770 tokens).
+`core+context` 19,937 and `coding+context` 38,354. `full` on `all` is 487,346 bytes
+(121,836 tokens).
 
 What selects the array:
 
