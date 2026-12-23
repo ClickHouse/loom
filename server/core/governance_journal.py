@@ -929,9 +929,10 @@ _PATHS: dict[str, PathRule] = {
         "worker",
         reason=(
             "drops Postgres rows past their keep window: copies ClickHouse holds, settled "
-            "deliveries, finished jobs, expired replay keys, uploads and offload heads, run "
-            "read records past their expiry, and conversation heads and ended tasks past "
-            "their retention, which a restore brings back past it again"
+            "deliveries, finished jobs, expired replay keys, uploads and offload heads, "
+            "run-read records past their expiry, which a reply writing their run key drops "
+            "too, and conversation heads and ended tasks past their retention, which a "
+            "restore brings back past it again"
         ),
     ),
     "store.settled": PathRule(
