@@ -16212,6 +16212,30 @@ in ClickHouse as before.
      `tests/unit/test_anchor_since.py` checks N's side; the mixed-version gate does not
      check this rule.
 
+707. **Embedding, distillation and extraction spend books to its namespace, session and
+     run** (no migration, no wire change): N writes a `kind = 'worker'` row for what each
+     embedding call and each session's distillation spent, `worker.embedding` and
+     `worker.observe_extract`, under the namespace, user and session it was for, and the
+     worker rows of memory work carry a run
+     ([worker spend](../features/observability/cost-and-usage.md#where-the-numbers-come-from)).
+     While both builds serve:
+     - N-1 books the spend of an embedding or distillation pass to the pass row under org
+       `-`, and names no run on any worker row. So a namespace's spend and its daily caps,
+       the user's among them, count the passes N ran and not those N-1 ran. The build that
+       ran a pass books it, so no spend is booked twice.
+     - N-1 reads any ledger row that names a run as a request for it. Its idle sweep keeps
+       a run a client opened, or a session run that records no token, open for the idle
+       window after the last worker row N wrote for it, and a client's run it then closes
+       lasts until that row. Its `namespace.summary` counts N's worker rows in
+       `distinct_agents` and `last_activity_at`. N leaves worker rows out of all of these,
+       whichever build wrote them.
+
+     A rollback needs no step: the rows N wrote stay, and N-1 reads them as above, so it
+     can close a run N worked on late. `tests/unit/test_worker_ledger_rows.py`,
+     `tests/unit/test_mcp_assistant_toolset.py` and
+     `tests/integration/test_session_run_ledger_live_ch.py` check N's side; the
+     mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

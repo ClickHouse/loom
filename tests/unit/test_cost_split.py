@@ -12,7 +12,8 @@ from typing import Any
 import pytest
 
 from server.observability import cost_accumulator, events
-from server.workers.cost_event import SpendPart, emit_split_cost_events
+from server.workers import cost_event
+from server.workers.cost_event import SpendPart, emit_split_cost_events, parts_of_rows
 from tests.unit.test_worker_ledger_rows import _Emitter
 from tests.unit.test_worker_ledger_rows import emitter as emitter
 
@@ -108,6 +109,38 @@ def test_an_unpriced_call_marks_every_part(emitter: _Emitter) -> None:
 def test_a_part_with_no_share_writes_no_row(emitter: _Emitter) -> None:
     rows = _book(emitter, [A, B], lambda: cost_accumulator.report_embed("fake-ngram-1024", 1))
     assert [(r.session_id, r.embedding_tokens) for r in rows] == [("s1", 1)]
+
+
+def test_a_row_names_no_model_it_has_no_share_of(emitter: _Emitter) -> None:
+    """`cost.summary` by model counts a row as an op of every model it names."""
+
+    def spend() -> None:
+        cost_accumulator.report_llm("gpt-4.1-mini", 1_000, 100)
+        cost_accumulator.report_llm("fake-llm", 1, 0)
+        cost_accumulator.report_embed("text-embedding-3-large", 1_000)
+        cost_accumulator.report_embed("fake-ngram-1024", 1)
+
+    large, small = _book(emitter, [A, B], spend)
+    assert {m.model for m in small.cost_by_model} == {"gpt-4.1-mini", "text-embedding-3-large"}
+    assert {m.model for m in large.cost_by_model} == {
+        "gpt-4.1-mini",
+        "fake-llm",
+        "text-embedding-3-large",
+        "fake-ngram-1024",
+    }
+
+
+@pytest.mark.parametrize(("length", "weights"), [(400, [1, 1]), (401, [101, 101])])
+def test_a_large_call_is_weighed_by_length(
+    monkeypatch: pytest.MonkeyPatch, length: int, weights: list[int]
+) -> None:
+    """Counting the tokens of a batch of thousands would hold the event loop, so past a
+    bound no text of the call is counted: one measure weighs every part."""
+    monkeypatch.setattr("server.embedding._provider.count_tokens", lambda text: 1)
+    monkeypatch.setattr(cost_event, "_COUNTED_CHARS", 800)
+    rows = [{"org": "acme", "namespace": "ns", "session_id": s} for s in ("s1", "s2")]
+    parts = parts_of_rows(rows, lambda i: ["x" * length])
+    assert [p.input_tokens for p in parts] == weights
 
 
 def test_a_failed_weighing_books_the_whole(emitter: _Emitter) -> None:

@@ -25,7 +25,7 @@ flowchart LR
     A["embedder / LLM client"] -->|tokens, USD| B["cost accumulator<br/>(per request)"]
   end
   B -->|one row per op| E["loom.agent_events"]
-  W["worker pass<br/>emit_worker_cost_event_for"] -->|kind = worker| E
+  W["worker pass<br/>worker cost event"] -->|kind = worker| E
   E -->|REFRESH EVERY 1 MINUTE| R["loom.agent_cost_rollup_daily"]
   R --> S["cost.summary"]
   E -->|live tail past the roll-up mark| S
@@ -43,7 +43,8 @@ flowchart LR
    row: `input_tokens`, `output_tokens`, `embedding_tokens`, `upstream_cost_usd`, `model`,
    `llm_calls`, `unpriced_calls` and `cost_by_model`, plus identity, latency and outcome
    ([the ledger](./telemetry.md#the-ledger)).
-3. **Worker spend.** A worker pass that spent calls `emit_worker_cost_event_for`
+3. **Worker spend.** A worker pass that spent calls `emit_worker_cost_event_for`, or
+   `emit_split_cost_events` when one call can serve several sessions
    (`server/workers/cost_event.py`): an `agent_events` row with `kind='worker'` under the
    `(org, namespace)` the work was for, plus the `loom.cost.usd` and `loom.tokens`
    counters. Work done for saved memories also names the agent, user, session and run
@@ -52,9 +53,10 @@ flowchart LR
    `worker.observe_extract` (one for each session distilled), `worker.link_suggestions`,
    `worker.embedding` and `worker.entity_extractor`. One embedding or entity call can hold
    the memories of several sessions or runs. Its bill is split by the input tokens of each,
-   into rows that add up to it, with `args['split']` set to `estimated`, or to
-   `estimated_unpriced` when the bill holds a call with no price: `unpriced_calls` counts
-   such a call on one of the rows alone. A row whose token count is Loom's, because the
+   or by the length of its texts when the call's texts pass 200,000 characters, into rows
+   that add up to it, with `args['split']` set to `estimated`, or to `estimated_unpriced`
+   when the bill holds a call with no price: `unpriced_calls` counts such a call on one of
+   the rows alone. A row whose token count is Loom's, because the
    provider reported no usage, has `args['out_cost_estimated'] = 'true'`. Work that belongs
    to no session names none: consolidation, profiles, conflict checks, the retrieval judge,
    code summaries, pull request decisions, the curators and repository indexing.

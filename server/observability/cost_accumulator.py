@@ -511,7 +511,8 @@ class _Accumulator:
 
     def split(self, weights: Sequence[int]) -> list[_Accumulator]:
         """This spend in proportion to `weights`, one accumulator each, whose numbers add up
-        to it, dollars to the millionth. A single call lands whole on one of them."""
+        to it, dollars to the millionth. A single call lands whole on one of them. A share
+        leaves out a model it has nothing of, which `cost.summary` would count as an op."""
         out = [_Accumulator(cost_estimated=self.cost_estimated) for _ in weights]
         for model, (calls, total_in, output, cost, read, write, unpriced) in self.by_model.items():
             # The uncached prompt is shared, not the whole one: rounded apart from its
@@ -520,6 +521,8 @@ class _Accumulator:
             columns = [_shares(int(n), weights) for n in counts]
             usd_shares = _usd_shares(cost, weights)
             for acc, usd, n, fresh, r, w, o, u in zip(out, usd_shares, *columns, strict=True):
+                if not any((usd, n, fresh, r, w, o, u)):
+                    continue
                 acc.by_model[model] = [n, fresh + r + w, o, usd, r, w, u]
                 acc.llm_calls += n
                 acc.llm_input_tokens += fresh + r + w
@@ -530,6 +533,8 @@ class _Accumulator:
         for model, (calls, tokens, cost, unpriced) in self.embed_by_model.items():
             columns = [_shares(int(n), weights) for n in (calls, tokens, unpriced)]
             for acc, usd, n, t, u in zip(out, _usd_shares(cost, weights), *columns, strict=True):
+                if not any((usd, n, t, u)):
+                    continue
                 acc.embed_by_model[model] = [n, t, usd, u]
                 acc.embed_tokens += t
                 acc._add_share(usd, u)

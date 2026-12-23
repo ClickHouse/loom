@@ -213,6 +213,15 @@ def _parse_batch(text: str, count: int) -> list[list[str] | None]:
     return [_entity_list(answer.get(str(i + 1))) for i in range(count)]
 
 
+# not a setting: bounds what one value adds to a call.
+_SENT_CHARS = 2000
+
+
+def _sent(value: str) -> str:
+    """The part of `value` a call carries, by which its row's share of the bill is weighed."""
+    return value[:_SENT_CHARS]
+
+
 @staged("entity_extract")
 async def _extract(value_str: str) -> list[str] | None:
     from server.llm.client import get_llm_client
@@ -221,7 +230,7 @@ async def _extract(value_str: str) -> list[str] | None:
     client = get_llm_client()
     result = await client.complete(
         with_strict_examples_preamble(_EXTRACT_PROMPT),
-        value_str[:2000],
+        _sent(value_str),
         max_tokens=llm_max_tokens("entity_extract"),
     )
     return _parse_entities(result.text)
@@ -234,7 +243,7 @@ async def _extract_batch(values: list[str]) -> list[list[str] | None]:
     from server.llm.client import get_llm_client
     from server.memory.app.extract import with_strict_examples_preamble
 
-    keyed = {str(i + 1): v[:2000] for i, v in enumerate(values)}
+    keyed = {str(i + 1): _sent(v) for i, v in enumerate(values)}
     client = get_llm_client()
     result = await client.complete(
         with_strict_examples_preamble(_BATCH_PROMPT),
@@ -565,7 +574,7 @@ async def _extract_billed_group(
         # Also when the pass is cancelled: the provider billed what was already sent.
         org, namespace, user_id, session_id = _call_key(rows[0])
         emit_split_cost_events(
-            lambda: parts_of_rows(rows, lambda i: [rows[i]["value"]]),
+            lambda: parts_of_rows(rows, lambda i: [_sent(rows[i]["value"])]),
             whole=SpendPart(org, namespace, user_id=user_id, session_id=session_id),
             operation="worker.entity_extractor",
             started=started,

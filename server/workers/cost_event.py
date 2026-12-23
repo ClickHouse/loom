@@ -243,11 +243,16 @@ class SpendPart:
     input_tokens: int = 0
 
 
+# not a setting: counting tokens holds the event loop, tens of milliseconds at this length.
+_COUNTED_CHARS = 200_000
+
+
 def parts_of_rows(
     rows: Sequence[Mapping[str, Any]], sent: Callable[[int], Iterable[str]]
 ) -> list[SpendPart]:
     """One part for each scope and run among the memory `rows` of one model call, weighed by
-    the texts the call sent for them: `sent(i)` gives row i's."""
+    the texts the call sent for them: `sent(i)` gives row i's. Past `_COUNTED_CHARS` in all,
+    every part is weighed by the length of its texts."""
     from server.observability.run_context import clean_run_id
 
     groups: dict[SpendPart, list[int]] = {}
@@ -261,11 +266,14 @@ def parts_of_rows(
             run_id=clean_run_id(r.get("run_id")),
         )
         groups.setdefault(part, []).append(i)
-    if len(groups) == 1:  # counting tokens holds the event loop: only for a split
+    if len(groups) == 1:  # one part takes the bill whole: nothing to weigh
         return list(groups)
+    texts = [[t for i in at for t in sent(i)] for at in groups.values()]
+    counted = sum(len(t) for own in texts for t in own) <= _COUNTED_CHARS
+    measure = weight if counted else _length_weight
     return [
-        dataclasses.replace(part, input_tokens=sum(weight(t) for i in at for t in sent(i)))
-        for part, at in groups.items()
+        dataclasses.replace(part, input_tokens=sum(map(measure, own)))
+        for part, own in zip(groups, texts, strict=True)
     ]
 
 
@@ -276,14 +284,19 @@ def one_value(values: Iterable[str]) -> str:
 
 
 def weight(text: str) -> int:
-    """`text`'s tokens, for a share of a bill; about four characters each for a text the
-    tokenizer refuses (one that spells a special token, such as `<|endoftext|>`)."""
+    """`text`'s tokens, for a share of a bill; by its length for a text the tokenizer
+    refuses (one that spells a special token, such as `<|endoftext|>`)."""
     from server.embedding._provider import count_tokens
 
     try:
         return count_tokens(text)
     except ValueError:
-        return len(text) // 4 + 1
+        return _length_weight(text)
+
+
+def _length_weight(text: str) -> int:
+    """`text`'s tokens at about four characters each."""
+    return len(text) // 4 + 1
 
 
 def split_by_tokens(

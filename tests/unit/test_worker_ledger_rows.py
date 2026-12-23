@@ -298,27 +298,35 @@ def test_distillation_books_to_its_session(
     assert of_the_pass.llm_calls == 0
 
 
+class _Metered(_Model):
+    async def complete(self, system: str, user: str, **kw: Any) -> Any:
+        _cost.report_llm("gpt-4.1-mini", 500, 50)
+        return await super().complete(system, user, **kw)
+
+
+@pytest.fixture
+def metered(monkeypatch: pytest.MonkeyPatch, wired: dict[str, Any]) -> _Model:
+    """The entity extractor over `wired`'s rows, each of its calls billed 500 tokens."""
+    from server.memory.workers import entity_extractor as ee
+
+    monkeypatch.setattr(ee, "emit_split_cost_events", cost_event.emit_split_cost_events)
+    return _model(monkeypatch, _Metered())
+
+
 def test_entities_are_billed_by_run(
-    emitter: _Emitter, monkeypatch: pytest.MonkeyPatch, wired: dict[str, Any]
+    emitter: _Emitter, metered: _Model, wired: dict[str, Any]
 ) -> None:
     """Memories saved over MCP share the session `-`, so one call can hold several runs'
     and agents': each gets the share of its own values."""
     from server.memory.workers import entity_extractor as ee
 
-    class _Metered(_Model):
-        async def complete(self, system: str, user: str, **kw: Any) -> Any:
-            _cost.report_llm("gpt-4.1-mini", 500, 50)
-            return await super().complete(system, user, **kw)
-
-    monkeypatch.setattr(ee, "emit_split_cost_events", cost_event.emit_split_cost_events)
     wired["rows"] = [
         *(_row(i) | {"run_id": "r1"} for i in range(3)),
         _row(3) | {"run_id": "r2"},
         _row(4) | {"run_id": "-", "agent": "b"},
     ]
-    model = _model(monkeypatch, _Metered())
     asyncio.run(ee.run_pass())
-    assert len(model.calls) == 1
+    assert len(metered.calls) == 1
     assert [
         (e.org, e.namespace, e.agent, e.user_id, e.session_id, e.run_id, e.input_tokens)
         for e in emitter.events
@@ -328,6 +336,23 @@ def test_entities_are_billed_by_run(
         ("dev", "ns", "b", "u", "-", "", 100),
     ]
     assert {e.args["split"] for e in emitter.events} == {"estimated"}
+
+
+def test_a_long_value_weighs_what_its_call_sent(
+    emitter: _Emitter, metered: _Model, wired: dict[str, Any]
+) -> None:
+    """A call carries the first 2,000 characters of a value, so a longer one costs no more
+    than one of exactly that length."""
+    from server.memory.workers import entity_extractor as ee
+
+    text = "Alice runs service-0 on the staging cluster. " * 1_000
+    wired["rows"] = [
+        _row(0) | {"run_id": "r1", "value": text},
+        _row(1) | {"run_id": "r2", "value": text[:2_000]},
+    ]
+    asyncio.run(ee.run_pass())
+    assert metered.calls == [[text[:2_000]] * 2]
+    assert [(e.run_id, e.input_tokens) for e in emitter.events] == [("r1", 250), ("r2", 250)]
 
 
 def test_a_pass_starts_with_no_degradation_note() -> None:
