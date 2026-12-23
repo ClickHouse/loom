@@ -45,8 +45,7 @@ def _wait_for_stop(target: str) -> None:
             why = f"its supervisor's pipe failed ({e.winerror}: {e.strerror})"
     finally:
         # Every end of the wait is said: a stop before the server serves ends it with no
-        # message of its own, so a stop without this line came from somewhere else. Any
-        # end but the normal one is a warning that says why.
+        # message of its own, so a stop without this line came from somewhere else.
         _say(stop_line(target, why))
         if target == "server.embedding.local_models":
             # A blocked download cannot handle Ctrl-C until its read times out.
