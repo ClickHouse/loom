@@ -184,15 +184,22 @@ async def require_fleet_cached(migration: int) -> None:
 
 
 class Refused(Exception):
-    """A proof Loom does not accept; `error` is the OAuth error code, and `extra` the
-    fields the answer carries beside it, each a string the server built."""
+    """A proof Loom does not accept; `error` is the OAuth error code, `extra` the fields
+    the answer carries beside it, each a string the server built, and `retry_after_s`,
+    when set, the seconds its `Retry-After` names."""
 
     def __init__(
-        self, error: str, description: str = "", *, extra: dict[str, str] | None = None
+        self,
+        error: str,
+        description: str = "",
+        *,
+        extra: dict[str, str] | None = None,
+        retry_after_s: int = 0,
     ) -> None:
         super().__init__(description or error)
         self.error, self.description = error, description
         self.extra = extra or {}
+        self.retry_after_s = retry_after_s
 
 
 # The token subject of a machine identity: `sa:<name>`, its agents' `sa:<name>:<agent>`.

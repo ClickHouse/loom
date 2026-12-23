@@ -7715,6 +7715,7 @@ type DelegationConsentLinkInput struct {
 	ReturnURL        string           `json:"return_url"`
 	ClientState      *string          `json:"client_state,omitempty"`
 	CodeChallenge    string           `json:"code_challenge"`
+	Audiences        *[]string        `json:"audiences,omitempty"`
 }
 
 // DelegationConsentLinkOutput is the response from delegation.consent_link.
@@ -7725,6 +7726,7 @@ type DelegationConsentLinkOutput struct {
 	Degraded    *[]string          `json:"degraded,omitempty"`
 	URL         string             `json:"url"`
 	ExpiresAt   string             `json:"expires_at"`
+	Audiences   *[]string          `json:"audiences,omitempty"`
 }
 
 // DelegationGrantInput is the request to delegation.grant.

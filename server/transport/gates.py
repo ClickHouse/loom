@@ -484,14 +484,17 @@ def wildcard_refusal(op: Operation, target: Target) -> ValidationError | None:
 
 async def audience(
     op: Operation, auth: AuthInfo | None, payload: Any, header: str | None, *, transport: str
-) -> reach.Reach:
+) -> tuple[reach.Reach, str | None]:
     """The call's reach (`reach.resolve`): the audience its `audience` field, `header`
     (HTTP's `X-Loom-Audience`; MCP reads the field alone) or its token's claim names,
     for an op that answers content; the caller alone for any other op, which names the
-    field in `ignored_args`. A refusal is raised for the transport to answer and ledger,
-    a token's `audience_bound` and a bot's missing audience (`AudienceRequiredError`)
-    counted in `loom.auth.refusals` too. A token that may not act in the call's org, and
-    a grants-only bot calling an op the gate refuses it whatever the call names
+    field in `ignored_args`. Beside it, what a content reply's coverage says of the
+    consent behind the read (`consent.delegation_state`); the transport binds both
+    (`reach.bound`). A refusal is raised for the transport to answer and ledger, a
+    token's `audience_bound` and a bot's missing audience (`AudienceRequiredError`)
+    counted in `loom.auth.refusals` too, and a bot row that cannot be read answers 503
+    before anything is read. A token that may not act in the call's org, and a
+    grants-only bot calling an op the gate refuses it whatever the call names
     (`bot_flags.refuses_op`), read for themselves: `authorize` refuses them next, and no
     group or person is looked up for them, so the answer never tells whether one exists,
     or has a member. A token pinned to one user's rows, which `read_scope` refuses under
@@ -500,6 +503,7 @@ async def audience(
     `user:<the person it reads as>`, spelled as the request names that person
     (`reach.resolve`); as `read_scope`'s, that refusal is not counted in
     `loom.auth.refusals`."""
+    from server.auth import consent
     from server.auth.authz import may_act_in_org
     from server.identity.domain.read_scope import pinned_user
     from server.operations.content import returns_content
@@ -509,7 +513,7 @@ async def audience(
         not may_act_in_org(auth, org) or bot_flags.refuses_op(auth, op)
     )
     try:
-        return await reach.resolve(
+        r = await reach.resolve(
             auth,
             org,
             field=getattr(payload, "audience", None),
@@ -521,6 +525,7 @@ async def audience(
         if e.extra.get("reason") != "audience_user_rows":
             record_auth_refusal(e, transport=transport, surface="op")
         raise
+    return r, await consent.delegation_state(auth, r)
 
 
 async def authorize(
@@ -755,17 +760,30 @@ def _with_per_item_entry(result: Any) -> Any:
 def _echoed(op: Operation, result: Any) -> Any:
     """`result` with `audience` set to the spelling the request sent (`Audience.echo`) for
     a content op, so a client tells an answer kept to its audience from one of a build
-    that read none; as it is when no audience was sent. A copy: a handler's answer may be
-    shared."""
+    that read none, and its coverage's `delegation` set to what the audience phase found
+    (`reach.coverage_delegation`); as it is when no audience was sent. A copy: a handler's
+    answer may be shared."""
+    from server.core.read_envelope import Coverage
     from server.operations.content import returns_content
 
     bound = reach.current()
     echo = bound.audience.echo() if bound is not None else None
     if echo is None or not returns_content(op):
         return result
-    if isinstance(result, BaseModel) and "audience" in type(result).model_fields:
-        return result.model_copy(update={"audience": echo})
-    return {**result, "audience": echo} if isinstance(result, dict) else result
+    update: dict[str, Any] = {"audience": echo}
+    coverage = (
+        result.get("coverage") if isinstance(result, dict) else getattr(result, "coverage", None)
+    )
+    if delegation := reach.coverage_delegation():
+        if isinstance(coverage, Coverage):
+            update["coverage"] = coverage.model_copy(update={"delegation": delegation})
+        elif isinstance(coverage, dict):
+            update["coverage"] = {**coverage, "delegation": delegation}
+    if isinstance(result, BaseModel):
+        fields = type(result).model_fields
+        update = {k: v for k, v in update.items() if k in fields}
+        return result.model_copy(update=update) if update else result
+    return {**result, **update} if isinstance(result, dict) else result
 
 
 async def _row_admitted(

@@ -650,3 +650,103 @@ def test_a_refusals_extra_fields_sit_beside_the_oauth_error_and_never_replace_it
     exc = oauth.OAuthError("invalid_grant", description="ask again", extra={"reason": "r"})
     body = json.loads(bytes(oauth.oauth_error_response(None, exc).body))  # type: ignore[arg-type]
     assert body == {"error": "invalid_grant", "reason": "r", "error_description": "ask again"}
+
+
+# -- a consent's audiences -------------------------------------------------------------------
+
+BOTH = ("everyone", "group:eng")
+
+
+def test_a_consent_of_one_audience_binds_every_token_to_it(bed: Bed) -> None:
+    bed.consent = replace(bed.consent, audiences=("group:eng",))
+    body = _exchange(bed, _grant(bed)).json()
+    assert body["aud_principal"] == "group:eng"
+    assert _decode(body["access_token"])["aud_principal"] == "group:eng"
+    assert verify_token(body["access_token"]).aud_principal == "group:eng"
+    assert bed.outcomes == ["issued", "bound"]
+
+
+def test_a_consent_with_no_audience_binds_nothing_and_refuses_a_binding(bed: Bed) -> None:
+    body = _exchange(bed, _grant(bed)).json()
+    assert "aud_principal" not in body and "aud_principal" not in _decode(body["access_token"])
+    r = _exchange(bed, _grant(bed), aud_principal="group:eng")
+    assert "on each request" in _refused(r, "invalid_target")
+    assert r.json()["reason"] == "audience_not_permitted"
+    assert bed.outcomes == ["issued", "audience_not_permitted"]
+
+
+@pytest.mark.parametrize("asked", ["group:eng", " Group:ENG "])
+def test_a_consent_of_several_binds_the_one_the_bot_names_in_any_spelling(
+    bed: Bed, asked: str
+) -> None:
+    bed.consent = replace(bed.consent, audiences=BOTH)
+    r = _exchange(bed, _grant(bed), aud_principal=asked)
+    assert r.status_code == 200, r.text
+    assert _decode(r.json()["access_token"])["aud_principal"] == "group:eng"
+
+
+def test_a_consent_of_several_needs_the_bot_to_name_one(bed: Bed) -> None:
+    bed.consent = replace(bed.consent, audiences=BOTH)
+    r = _exchange(bed, _grant(bed))
+    assert "send aud_principal" in _refused(r, "invalid_request")
+    assert r.json()["reason"] == "audience_ambiguous"
+    assert bed.outcomes == ["audience_ambiguous"] and bed.audit == []
+
+
+@pytest.mark.parametrize("asked", ["public", "user:ada", "group:", "group:other"])
+def test_an_audience_the_person_did_not_consent_to_is_an_invalid_target(
+    bed: Bed, asked: str
+) -> None:
+    bed.consent = replace(bed.consent, audiences=BOTH)
+    r = _exchange(bed, _grant(bed), aud_principal=asked)
+    assert "did not consent" in _refused(r, "invalid_target")
+    assert r.json()["reason"] == "audience_not_permitted"
+    assert bed.outcomes == ["audience_not_permitted"] and bed.audit == []
+
+
+def test_a_code_redeemed_with_a_binding_the_consent_refuses_stays_unspent(bed: Bed) -> None:
+    bed.consent = replace(bed.consent, audiences=BOTH)
+    code = bed.code()
+    assert _redeem(bed, code).json()["reason"] == "audience_ambiguous"
+    assert _redeem(bed, code, aud_principal="public").json()["reason"] == "audience_not_permitted"
+    r = _redeem(bed, code, aud_principal="everyone")
+    assert r.status_code == 200, r.text
+    assert _decode(r.json()["access_token"])["aud_principal"] == "everyone"
+    assert "used already" in _refused(_redeem(bed, code, aud_principal="everyone"))
+
+
+def test_until_every_replica_binds_them_a_bound_token_answers_503_and_spends_nothing(
+    bed: Bed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fleet = {"binds": False}
+
+    async def fleet_at_cached(migration: int) -> bool:
+        return fleet["binds"] or migration != consent.CONSENT_AUDIENCES_MIGRATION
+
+    monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
+    bed.consent = replace(bed.consent, audiences=("group:eng",))
+    code = bed.code()
+    for r in (_exchange(bed, _grant(bed)), _redeem(bed, code)):
+        assert (r.status_code, r.json()["error"]) == (503, "temporarily_unavailable"), r.text
+        assert r.headers["Retry-After"] == "30"
+    assert bed.audit == []
+    bed.consent = replace(bed.consent, audiences=())  # a consent with no audience never waits
+    assert _exchange(bed, _grant(bed)).status_code == 200
+    bed.consent = replace(bed.consent, audiences=("group:eng",))
+    fleet["binds"] = True
+    assert _redeem(bed, code).status_code == 200
+
+
+def test_a_refusal_asks_again_for_the_audiences_the_lapsed_consent_bound(bed: Bed) -> None:
+    grant = _grant(bed)
+    bed.consent = replace(bed.consent, audiences=BOTH, revoked=True)
+    r = _exchange(bed, grant, **_with_link())
+    assert r.json()["reason"] == "delegation_required"
+    assert _state(r.json()["consent_link"]).audiences == BOTH
+
+
+def test_a_renewal_link_keeps_the_consent_and_asks_no_audience_again(bed: Bed) -> None:
+    ends = datetime.now(UTC) + timedelta(days=3)
+    bed.consent = replace(bed.consent, audiences=("group:eng",), expires_at=ends)
+    link = _state(_exchange(bed, _grant(bed), **_with_link()).json()["renewal_link"])
+    assert (link.renew_of, link.audiences) == (CID, ())

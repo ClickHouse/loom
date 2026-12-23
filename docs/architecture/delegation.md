@@ -98,6 +98,7 @@ The access token:
 | `bot_flags`                  | the bot's narrowing flags: `verify_token` serves a read-only bot's token at viewer                |
 | `exp`                        | `auth_delegation_token_ttl_s` after issue (300 s by default, at most 900), never past the consent |
 | `consent_exp`                | when the consent ends, which `/v1/whoami` answers as `consent_expires_at`                         |
+| `aud_principal`              | for a consent that names audiences, the one the token reads for (see [Audiences](#audiences))     |
 
 The refresh grant and the code are artifacts signed by the keyring for audiences of their
 own (`jwt.sign_artifact`): `verify_token` refuses both as bearers, and neither has a row.
@@ -154,6 +155,36 @@ namespaces the map names, `grants.pending_for_me` reads only the requests on tho
 at admin, and `namespace.browse` and `code.repos` report the person's grant or request, and
 list a closed namespace to its member, only on the namespaces the map names. So the bot
 learns nothing of a membership or a request outside the consent.
+
+## Audiences
+
+A consent may name the audiences the bot's answers for the person reach besides them:
+groups of the org, `everyone` or `public`, never another person. The bot asks for them in
+`delegation.consent_link` (`audiences`, at most 8); the link signs them, the page says in
+words who may see what the bot reads (a group by its display name), and the approval
+stores them in the consent's `audiences` column. A renewal keeps them, as it keeps the
+namespaces.
+
+Every token of such a consent is bound to one of them: its `aud_principal` claim, which
+`reach.resolve` makes the audience of every content read and which refuses another one
+403 `audience_bound`. A consent of one audience binds it; for one of several, the bot
+names it in the `aud_principal` form field of the code redemption or exchange, and the
+answer echoes it. A consent of several with no field answers `invalid_request` with
+`reason: audience_ambiguous`; a field naming an audience the consent does not, in any
+spelling, or any audience for a consent that names none, answers `invalid_target` with
+`reason: audience_not_permitted`. A code redeemed with a refused field stays unspent. A
+consent that names no audience binds nothing: its tokens read as the person, and each
+request may narrow them with an audience of its own. The bound audience is read from the
+token, not the consent row, so a consent the person approves again with other audiences
+binds the next token; one issued before lives out its few minutes.
+
+Before a person consents, a bot registered with `delegation: consented` can still read
+for them with its own token under the person's audience (`user:<person>`), within the
+bot's roles and what the person may read, as any bot does. The reply's coverage then says
+`delegation: "absent"`, so the bot tells such an answer from one read under the person's
+consent and can offer the consent link. The audience phase reads the bot's row for it
+(`bot_flags.for_subject`, kept per process), never the consent store; an unreadable row
+answers 503.
 
 ## Every request
 
@@ -215,6 +246,14 @@ first turns the setting off and waits 15 minutes, the longest a delegation token
 after a token was minted: every delegation token is then refused or expired, and the
 consents and refresh grants wait for the newer build
 ([rolling upgrades](rolling-upgrades.md), rule 627).
+
+A build before `351_consent_audiences.sql`, which adds the consent's `audiences` column,
+mints every consent's tokens unbound, reading as the person for any audience. So a
+consent link that asks for audiences answers 503 `rollout_incomplete`, and a redemption
+or exchange that would bind a token 503 `temporarily_unavailable`, until every live
+process runs that migration; a rollback below it first has such consents revoked, or
+turns delegation off
+([rolling upgrades](rolling-upgrades.md), rule 672).
 
 ## Rejected alternatives
 

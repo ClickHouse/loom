@@ -17872,6 +17872,7 @@ class DelegationConsentLinkInput(TypedDict, total=False):
     return_url: Required[str]
     client_state: NotRequired[str]
     code_challenge: Required[str]
+    audiences: NotRequired[list[str]]
 
 
 class DelegationConsentLinkBody(TypedDict, total=False):
@@ -17882,11 +17883,13 @@ class DelegationConsentLinkBody(TypedDict, total=False):
     return_url: Required[str]
     client_state: NotRequired[str]
     code_challenge: Required[str]
+    audiences: NotRequired[list[str]]
 
 
 class DelegationConsentLinkOutput(TypedDict, total=False):
     url: Required[str]
     expires_at: Required[str]  # date-time as ISO-8601 text
+    audiences: NotRequired[list[str]]
 
 
 class DelegationGrantInput(TypedDict, total=False):

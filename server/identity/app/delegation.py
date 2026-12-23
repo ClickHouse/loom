@@ -4,10 +4,11 @@ sign-in session (`server.auth.consent`); the person lists and revokes their cons
 org admin every person's.
 
 `consent_link` answers only a bot's own token: a bot registered with `delegation:
-consented`, asking for one of its registered redirect URIs. `grant` answers only the
-person's own first-party session, and approves through `consent.approve`, the one path the
-authorization page takes too, with the namespaces `consent.offered` cuts: what the person
-was shown is what the consent records.
+consented`, asking for one of its registered redirect URIs, and for audiences that are
+each a group of the org, everyone or public, once every live process binds them. `grant`
+answers only the person's own first-party session, and approves through `consent.approve`,
+the one path the authorization page takes too, with the namespaces `consent.offered` cuts:
+what the person was shown is what the consent records.
 
 `list` and `revoke` answer the person a sign-in session of theirs names (`reader_subject`),
 a third-party client's session included, so an MCP client the person signed in to manages
@@ -28,7 +29,17 @@ import math
 from datetime import UTC, datetime
 from typing import Any
 
-from server.auth import agents, aliases, authz, consent, fail_closed, machines, org_view
+from server.auth import (
+    agents,
+    aliases,
+    authz,
+    consent,
+    fail_closed,
+    machines,
+    org_view,
+    reach,
+    sharing,
+)
 from server.auth.authz import Role
 from server.auth.context import current_auth
 from server.auth.jwt import AuthInfo
@@ -43,6 +54,7 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
+from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
 from server.identity.api.models_delegation import (
     DelegationConsentLinkInput,
@@ -72,6 +84,8 @@ _NO_ADDRESS = (
 _NOT_A_PERSON = "a personal signed-in identity is required to manage the bots that read as you"
 _NOT_FOR_BOTS = "a bot that reads as a person neither lists nor revokes the person's consents"
 _OWN_ORG = "the bots that read as you are listed and revoked in your own org"
+# What a consent may bind its tokens to. The person alone is the default, no audience.
+_CONSENT_AUDIENCE_KINDS = ("group", "everyone", "public")
 
 
 def _root_bot(auth: AuthInfo | None) -> str:
@@ -126,6 +140,9 @@ async def handle_consent_link(input: DelegationConsentLinkInput) -> DelegationCo
             "return_url: not one of the bot's registered redirect URIs", field="return_url"
         )
     await machines.require_fleet(ch.get_client(), consent.DELEGATION_CONSENTS_MIGRATION)
+    audiences = await _consent_audiences(auth.org, input.audiences)
+    if audiences:
+        await machines.require_fleet(ch.get_client(), consent.CONSENT_AUDIENCES_MIGRATION)
     try:
         state, expires_at = consent.link(
             auth.org,
@@ -135,17 +152,49 @@ async def handle_consent_link(input: DelegationConsentLinkInput) -> DelegationCo
             client_state=input.client_state,
             code_challenge=input.code_challenge,
             now=datetime.now(UTC),
+            audiences=audiences,
         )
     except consent.LinkTooLong as e:
         raise ValidationError(
-            "return_url, client_state, platform_user_hint: the three share one link, and "
-            "these make it longer than a sign-in carries; send a shorter client_state or "
-            "platform_user_hint, or register a shorter redirect URI",
+            "return_url, client_state, platform_user_hint, audiences: they share one link, "
+            "and these make it longer than a sign-in carries; send a shorter client_state "
+            "or platform_user_hint or fewer audiences, or register a shorter redirect URI",
             field="return_url",
             reason="link_too_long",
         ) from e
     metrics.record_delegation(outcome="link_issued")
-    return DelegationConsentLinkOutput(url=consent.page_url(origin, state), expires_at=expires_at)
+    return DelegationConsentLinkOutput(
+        url=consent.page_url(origin, state), expires_at=expires_at, audiences=list(audiences)
+    )
+
+
+async def _consent_audiences(org: str, sent: list[str]) -> tuple[str, ...]:
+    """The audiences a consent link asks for, each spelled as a token names it
+    (`Audience.wire`), sorted and once each: a group of `org`, everyone or public. 422
+    `audience_unresolved` for a spelling that names no audience or a group the org does
+    not have, and `consent_audience_kind` for a person, whom a consent never binds: it
+    reads for its own person unless an audience is named."""
+    try:
+        parsed = [reach.parse_audience(a) for a in sent]
+    except ValidationError as e:
+        raise ValidationError(e.message, field="audiences", reason="audience_unresolved") from None
+    for a in parsed:
+        if a.kind not in _CONSENT_AUDIENCE_KINDS:
+            raise ValidationError(
+                "a consent audience is group:<id>, everyone or public; the person alone "
+                "is the default",
+                field="audiences",
+                reason="consent_audience_kind",
+            )
+    groups = sorted({a.name for a in parsed if a.kind == "group"})
+    named = await sharing.group_names(org, groups) if groups else {}
+    if missing := [g for g in groups if g not in named]:
+        raise ValidationError(
+            f"no group {quoted_name(missing[0])} in this org",
+            field="audiences",
+            reason="audience_unresolved",
+        )
+    return tuple(sorted({a.wire() for a in parsed}))
 
 
 def consent_link_audit_subject(

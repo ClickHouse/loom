@@ -2476,6 +2476,20 @@ and the older build would serve a bound token as a bearer token, without its pro
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 629). Bots keep working
 across the rollback: they get bearer tokens again.
 
+Before rolling back to a build older than the release that binds delegation tokens to an
+audience, list the live consents that name one:
+
+```sql
+SELECT org, bot_id, person_id, audiences FROM loom.delegation_consents FINAL
+WHERE NOT revoked AND notEmpty(audiences) AND expires_at > now64(3)
+```
+
+If it returns a row, do not roll back yet: that build mints such a consent's tokens with no
+audience, so they read as the person for any audience the bot names. Have each person
+revoke the consent (`delegation.revoke`), or set `auth_delegation_enabled` to false, wait
+`auth_delegation_token_ttl_s` and keep it off while that build serves
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 672).
+
 There are no down-migrations. To return to an earlier schema, restore a backup taken
 before the upgrade ([backup and recovery](./backup-and-recovery.md)).
 

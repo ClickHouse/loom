@@ -13853,6 +13853,11 @@ fn delegation_consent_link() {
         serde_json::from_str("{\"url\":\"sample\",\"expires_at\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["audiences"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "delegation.consent_link:audiences"
+    );
 }
 #[test]
 fn delegation_grant() {

@@ -7,6 +7,11 @@ person's approval gave it. With no grant, or one whose consent ended, it raises
 sends the bot's return URL a `code`, which `redeem(code, person=...)` turns into the
 grant.
 
+A consent that names audiences (`consent_link(person, audiences=[...])`) binds every
+token to one of them: `token_for(person, audience=...)` picks it, and every read with
+that token answers only what the audience may also read. A consent with none binds
+nothing, and each request names its audience instead.
+
 Grants and PKCE verifiers live in a `GrantStore`, by default this process's memory. A
 bot on several replicas, or one that restarts, passes its own shared store once at start:
 
@@ -22,6 +27,7 @@ import logging
 import os
 import secrets
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -32,6 +38,7 @@ from loom.machine import ASSERTION_TYPE, TOKEN_EXCHANGE, MachineLogin, _body, _s
 
 if TYPE_CHECKING:
     from loom.agent import Agent
+    from loom.ops import DelegationConsentLinkBody
 
 logger = logging.getLogger("loom")
 
@@ -86,6 +93,9 @@ class DelegatedToken:
     #: alone the next time they talk to the bot, at most once a day; every exchange in
     #: the notice answers a fresh one.
     renewal_link: str = field(default="", repr=False)
+    #: The audience every read with the token answers for, as the server bound it; ""
+    #: for a token of a consent that binds none.
+    aud_principal: str = ""
 
 
 class DelegationClient:
@@ -105,21 +115,31 @@ class DelegationClient:
             if return_url is not None
             else os.environ.get("LOOM_DELEGATION_RETURN_URL", "").strip()
         )
-        self._tokens: dict[str, DelegatedToken] = {}
+        # One cached token per person and audience.
+        self._tokens: dict[tuple[str, str], DelegatedToken] = {}
         self._warned = False
 
     async def token_for(
-        self, person: str, *, client_state: str = "", refused: str = ""
+        self,
+        person: str,
+        *,
+        audience: str | None = None,
+        client_state: str = "",
+        refused: str = "",
     ) -> DelegatedToken:
         """A token that reads as `person`, the address the bot knows them by.
 
-        Answers the cached token while it has 30 s left, unless it is `refused`: the
-        access token a call just answered 401 for. Raises `DelegationRequired` with a
-        consent link when the person must approve (again); `client_state` rides through
-        the approval to the return URL."""
-        cached = self._tokens.get(person)
+        `audience`: one of the audiences the person's consent names, which the token is
+        bound to; needed when it names several, and refused for a consent that names
+        none. Answers the cached token for the person and audience while it has 30 s
+        left, unless it is `refused`: the access token a call just answered 401 for.
+        Raises `DelegationRequired` with a consent link when the person must approve
+        (again), one asking for `audience` when they have not approved yet;
+        `client_state` rides through the approval to the return URL."""
+        key = (person, audience or "")
+        cached = self._tokens.get(key)
         if cached is not None and cached.access_token == refused:
-            del self._tokens[person]
+            del self._tokens[key]
         elif cached is not None and cached.expires_at - time.time() >= _REUSE_MIN_S:
             return cached
         if not self._return_url:
@@ -128,13 +148,16 @@ class DelegationClient:
                 "LOOM_DELEGATION_RETURN_URL"
             )
         login = self._login()
-        challenge = _challenge(self._verifier(person))
         grant = self._store.get(f"grant:{person}")
         if not grant:
+            asked = [audience] if audience else []
             raise DelegationRequired(
                 f"{person} has not approved this bot: show them consent_link",
-                consent_link=await self._link(person, challenge, client_state),
+                consent_link=await self.consent_link(
+                    person, audiences=asked, client_state=client_state
+                ),
             )
+        challenge = _challenge(self._verifier(person))
         form = {
             "grant_type": TOKEN_EXCHANGE,
             "client_id": login.profile,
@@ -145,22 +168,53 @@ class DelegationClient:
             "consent_code_challenge": challenge,
             "consent_return_url": self._return_url,
             "consent_client_state": client_state,
+            **({"aud_principal": audience} if audience else {}),
         }
         r = await self._post(login, form)
         body = _json(r)
         if r.status_code == 400 and body.get("reason") == DELEGATION_REQUIRED:
             self._store.drop(f"grant:{person}")
-            self._tokens.pop(person, None)
+            for held in [k for k in self._tokens if k[0] == person]:
+                del self._tokens[held]
             link = body.get("consent_link")
             raise DelegationRequired(
                 f"{person}'s consent to this bot no longer holds: show them consent_link",
                 consent_link=link if isinstance(link, str) else "",
             )
-        return self._issued(person, _body(r, f"bot {login.profile!r}: token for {person}"))
+        return self._issued(key, _body(r, f"bot {login.profile!r}: token for {person}"))
 
-    async def redeem(self, code: str, *, person: str) -> None:
+    async def consent_link(
+        self, person: str, *, audiences: Sequence[str] = (), client_state: str = ""
+    ) -> str:
+        """The page that asks `person` to approve this bot, to show them alone.
+
+        `audiences`: who the bot's answers for them may reach besides them (`group:<id>`,
+        `everyone` or `public`); every token is then bound to one of them. Default none:
+        tokens read as the person, and each request may name an audience.
+        `client_state` rides through the approval to the return URL."""
+        if not self._return_url:
+            raise ValueError(
+                "consent_link needs a return URL: pass DelegationClient(return_url=...) or set "
+                "LOOM_DELEGATION_RETURN_URL"
+            )
+        if isinstance(self._store, MemoryGrantStore) and not self._warned:
+            self._warned = True
+            logger.warning(_IN_MEMORY)
+        body: DelegationConsentLinkBody = {
+            "platform_user_hint": person,
+            "return_url": self._return_url,
+            "client_state": client_state,
+            "code_challenge": _challenge(self._verifier(person)),
+        }
+        if audiences:
+            body["audiences"] = list(audiences)
+        out = await self._agent.client.delegation.consent_link(body)
+        return str(out["url"])
+
+    async def redeem(self, code: str, *, person: str, audience: str | None = None) -> None:
         """Turn the `code` an approval sent the return URL into `person`'s grant, with the
-        verifier of the link that person approved."""
+        verifier of the link that person approved. `audience`: the one to bind the first
+        token to, needed when the consent names several."""
         verifier = self._store.get(f"verifier:{person}")
         if not verifier:
             raise AuthInvalid(
@@ -177,9 +231,12 @@ class DelegationClient:
             "client_id": login.profile,
             "client_assertion_type": ASSERTION_TYPE,
             "client_assertion": await asyncio.to_thread(login.client_assertion),
+            **({"aud_principal": audience} if audience else {}),
         }
         r = await self._post(login, form)
-        self._issued(person, _body(r, f"bot {login.profile!r}: code for {person}"))
+        self._issued(
+            (person, audience or ""), _body(r, f"bot {login.profile!r}: code for {person}")
+        )
         # The next link gets a new verifier.
         self._store.drop(f"verifier:{person}")
 
@@ -198,20 +255,6 @@ class DelegationClient:
             self._store.put(f"verifier:{person}", verifier)
         return verifier
 
-    async def _link(self, person: str, challenge: str, client_state: str) -> str:
-        if isinstance(self._store, MemoryGrantStore) and not self._warned:
-            self._warned = True
-            logger.warning(_IN_MEMORY)
-        out = await self._agent.client.delegation.consent_link(
-            {
-                "platform_user_hint": person,
-                "return_url": self._return_url,
-                "client_state": client_state,
-                "code_challenge": challenge,
-            }
-        )
-        return str(out["url"])
-
     async def _post(self, login: MachineLogin, form: dict[str, str]) -> httpx.Response:
         url = f"{login.server}/oauth/token"
         what = f"bot {login.profile!r}: {url}"
@@ -219,8 +262,10 @@ class DelegationClient:
             _sent, lambda: httpx.post(url, data=form, timeout=30.0), what
         )
 
-    def _issued(self, person: str, body: dict[str, Any]) -> DelegatedToken:
-        """Store a (re-signed) grant the answer carries and cache its access token."""
+    def _issued(self, key: tuple[str, str], body: dict[str, Any]) -> DelegatedToken:
+        """Store a (re-signed) grant the answer carries and cache its access token under
+        `key`, the person and the audience asked."""
+        person = key[0]
         token, expires_in = body.get("access_token"), body.get("expires_in")
         if not isinstance(token, str) or not token:
             raise AuthInvalid("the token endpoint answered no access_token")
@@ -234,8 +279,9 @@ class DelegationClient:
             expires_at=time.time() + expires_in,
             consent_expires_at=str(body.get("consent_expires_at") or ""),
             renewal_link=str(body.get("renewal_link") or ""),
+            aud_principal=str(body.get("aud_principal") or ""),
         )
-        self._tokens[person] = issued
+        self._tokens[key] = issued
         return issued
 
 

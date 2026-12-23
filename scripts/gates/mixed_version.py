@@ -126,6 +126,10 @@ Then it writes from each build and reads from the other, and checks:
   narrows it to the audience, which reads no ordinary namespace, and answers the
   namespace as one that does not exist; while N-1 serves, N reports
   `audience: pending` (rule 660; skipped where N-1 carries the audience gate migration);
+- while N-1 serves, N refuses a consented bot's `delegation.consent_link` that asks for
+  audiences with a 503 `rollout_incomplete` and a 30-second retry, serves one that asks
+  for none, and serves the audiences once N-1 stops (rule 672; skipped where N-1 carries
+  the consent audience migration or serves no delegation);
 - a workstream brief each build saves from its own branch reads on N with both
   branches, which the revisions view fills from the head row any build writes, and on
   N-1 with both revisions; while N-1 serves, N refuses `session.brief_close` with a 503
@@ -910,6 +914,7 @@ class Scenario:
         self.reads_as_across()
         self.audience_across()
         self.audience_required_bots_wait_for_the_fleet()
+        self.consent_audiences_wait_for_the_fleet()
         self.workstream_briefs_across()
         self.relation_fields_across()
         self.vocabulary_fields_across()
@@ -3009,6 +3014,86 @@ class Scenario:
             )
         finally:
             base.start()
+            with contextlib.suppress(AssertionError):
+                self.call("N", "admin/bots.disable", {"name": name}, operator)
+
+    def consent_audiences_wait_for_the_fleet(self) -> None:
+        """While N-1 serves, N refuses a consented bot's consent link that asks for
+        audiences 503 `rollout_incomplete` with a 30-second retry, and serves one that
+        asks for none: N-1 mints the tokens of such a consent unbound, reading as the
+        person for any audience. Once N-1 stops, N serves the link with its audiences
+        (rule 672 of `docs/architecture/rolling-upgrades.md`). Delegation is turned on for
+        the case and cleared after it. A base build that carries the migration, or serves
+        no delegation, is no such replica."""
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_consent_audiences.sql")):
+            print("  skip  consent audiences: N-1 carries the migration")
+            return
+        if not any(migrations.glob("*_delegation_gate.sql")):
+            print("  skip  consent audiences: N-1 serves no delegation")
+            return
+        operator = mint(self.org, "*", role="platform_admin", subject="gate-operator", person=True)
+        ns = self.ident["namespace"]
+        name = f"gate-consent-{uuid.uuid4().hex[:6]}"
+        back = "https://bot.example.com/loom/return"
+        bot = {
+            "name": name,
+            "org": self.org,
+            "namespace_roles": [f"{ns}=viewer"],
+            "generate_key": True,
+            "delegation": "consented",
+            "redirect_uris": [back],
+        }
+        self.call("N", "admin/bots.create", bot, operator)
+        token = mint(self.org, ns, role="viewer", subject=f"sa:{name}")
+
+        def link(audiences: list[str]) -> tuple[int, str, str | None]:
+            body = {
+                "platform_user_hint": "ada@example.com",
+                "return_url": back,
+                "code_challenge": "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+                **({"audiences": audiences} if audiences else {}),
+            }
+            r = httpx.post(
+                f"{self.new.url}/v1/delegation.consent_link",
+                json=body,
+                headers={"Authorization": f"Bearer {token}"},
+                timeout=CALL_TIMEOUT_S,
+            )
+            reason = ""
+            with contextlib.suppress(ValueError, AttributeError, KeyError):
+                reason = str(r.json()["detail"].get("reason", ""))
+            return r.status_code, reason, r.headers.get("Retry-After")
+
+        setting = "auth_delegation_enabled"
+        self.call("N", "admin/settings.set", {"name": setting, "value": True}, operator)
+        base = self.builds["N-1"]
+        try:
+            time.sleep(OVERRIDE_WAIT_S)  # until every process reads the override
+            plain = link([])
+            self.check(
+                plain[0] == 200,
+                f"N serves a consent link that asks for no audience while N-1 serves {plain}",
+            )
+            got = link(["everyone"])
+            self.check(
+                got == (503, "rollout_incomplete", "30"),
+                f"N refuses a consent link that asks for audiences while N-1 serves {got}",
+            )
+            base.stop()
+            try:
+                deadline = time.monotonic() + REOPEN_WAIT_S
+                got = link(["everyone"])
+                while got[0] == 503 and time.monotonic() < deadline:
+                    time.sleep(2)  # until N-1's stop row lands and N reads the fleet again
+                    got = link(["everyone"])
+                self.check(
+                    got[0] == 200, f"N serves the consent link's audiences once N-1 stops {got}"
+                )
+            finally:
+                base.start()
+        finally:
+            self.call("N", "admin/settings.set", {"name": setting, "clear": True}, operator)
             with contextlib.suppress(AssertionError):
                 self.call("N", "admin/bots.disable", {"name": name}, operator)
 

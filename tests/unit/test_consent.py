@@ -1425,7 +1425,9 @@ async def test_consent_link_names_the_fields_of_a_link_too_long_and_refuses_anot
         with pytest.raises(ValidationError) as raised:
             await delegation.handle_consent_link(asked)
         assert raised.value.extra == {"field": "return_url", "reason": "link_too_long"}
-        assert raised.value.message.startswith("return_url, client_state, platform_user_hint:")
+        assert raised.value.message.startswith(
+            "return_url, client_state, platform_user_hint, audiences:"
+        )
         with pytest.raises(AuthInsufficientError, match="in its own org"):
             await delegation.handle_consent_link(asked.model_copy(update={"org": "other"}))
 

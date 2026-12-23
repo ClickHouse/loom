@@ -96,8 +96,11 @@ class ValidationError(LoomServerError):
     for a question over 20,000 characters. `delegation.grant` answers it with `reason`
     `nothing_to_approve` when the bot holds no namespace the person can read, or none of
     those shown any more, and nothing was written; `delegation.consent_link` with `field`
-    `return_url` and `reason` `link_too_long` for a `platform_user_hint`, return URL and
-    client state that make a link longer than a sign-in carries.
+    `return_url` and `reason` `link_too_long` for a `platform_user_hint`, return URL,
+    client state and audiences that make a link longer than a sign-in carries, and with
+    `field` `audiences` and `reason` `consent_audience_kind` for a person audience, which
+    a consent never binds, or `audience_unresolved` for an audience that is no group of
+    the org, `everyone` or `public`.
     A source card's write (`knowledge.source.add`, `.update`, `code.repo.set_documents`)
     answers it with `reason` `description_lint` for a description or a text of an example
     that instructs agents, names an operation or a `loom_` word, links to another origin

@@ -1086,7 +1086,10 @@ def _init_auth_instruments(meter: Any) -> None:
             " approved, renewed (a renewal link extended a consent), denied, hint_mismatch"
             " (the link was opened by another account than the one it was made for),"
             " issued (a code redemption or an exchange minted a"
-            " token), refused (the consent, code or grant does not hold), inactive"
+            " token), bound (that token is bound to an audience the person consented to),"
+            " refused (the consent, code or grant does not hold), audience_not_permitted"
+            " (the bot asked for an audience the consent does not bind), audience_ambiguous"
+            " (it asked for none of the several the consent binds), inactive"
             " (delegation off, or the bot or the person not active) or unavailable (what"
             " decides it could not be read)"
         ),
@@ -1620,7 +1623,8 @@ def record_agent_provisioned(*, outcome: str) -> None:
 @public_only
 def record_delegation(*, outcome: str) -> None:
     """One tick of `loom.auth.delegation`; `outcome` is link_issued, approved, renewed,
-    denied, hint_mismatch, issued, refused, inactive or unavailable. Never raises."""
+    denied, hint_mismatch, issued, bound (beside issued), refused, audience_not_permitted,
+    audience_ambiguous, inactive or unavailable. Never raises."""
     if _delegation is None:
         return
     try:

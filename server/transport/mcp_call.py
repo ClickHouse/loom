@@ -529,7 +529,8 @@ async def _call_tool(
         return bound  # VALIDATION_FAILED or AUTH_INSUFFICIENT for the audience
     with ExitStack() as slots:
         slots.callback(request_work.drop_policy_call)  # the call ends with this block
-        slots.enter_context(reach.bound(bound))  # from the gate to the response
+        # From the gate to the response, with what its coverage says of the consent.
+        slots.enter_context(reach.bound(bound[0], delegation=bound[1]))
         validated = await _address_for_audience(
             req_id, input_obj, arguments, auth, request_id, addressed=addressed
         )
@@ -1382,14 +1383,14 @@ async def _call_reach(
     arguments: dict[str, Any],
     auth: Any,
     request_id: str,
-) -> reach.Reach | dict[str, Any]:
-    """The call's reach (`gates.audience`): its `audience` argument or the token's claim.
-    A connection that sends the header was refused before any call
-    (`mcp_auth._audience_header_refused`), so no argument conflicts with one. Returns the
-    reach, or the refusal as a tool result: VALIDATION_FAILED (`audience_unresolved`, and
-    `audience_required` for a bot that must name an audience and named none) or
-    AUTH_INSUFFICIENT (`audience_bound`, or `audience_user_rows` for a token pinned to one
-    user's rows)."""
+) -> tuple[reach.Reach, str | None] | dict[str, Any]:
+    """The call's reach and its coverage's `delegation` (`gates.audience`): its
+    `audience` argument or the token's claim. A connection that sends the header was
+    refused before any call (`mcp_auth._audience_header_refused`), so no argument
+    conflicts with one. Returns both, or the refusal as a tool result: VALIDATION_FAILED
+    (`audience_unresolved`, and `audience_required` for a bot that must name an audience
+    and named none), AUTH_INSUFFICIENT (`audience_bound`, or `audience_user_rows` for a
+    token pinned to one user's rows), or the 503 of a bot row that cannot be read."""
     try:
         return await gates.audience(op, auth, input_obj, None, transport="mcp")
     except LoomServerError as e:

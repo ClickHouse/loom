@@ -460,6 +460,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.identity.api.models_credentials:CredentialsListOutput.uses_note": "server_text",
     "server.identity.api.models_credentials:FeedReference.last_run": "server_text",
     "server.identity.api.models_credentials:FeedReference.reference": "server_text",
+    "server.identity.api.models_delegation:DelegationConsentLinkOutput.audiences": "id",
     "server.identity.api.models_delegation:DelegationGrantOutput.ns_roles": "id",
     "server.identity.api.models_delegation:DelegationRow.bot": "own_name",
     "server.identity.api.models_delegation:DelegationRow.person": "id",

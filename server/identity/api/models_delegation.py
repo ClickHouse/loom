@@ -11,11 +11,16 @@ admin every person's.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 
+from server.core.read_envelope import AUDIENCE_MAX_CHARS
 from server.operations.reply_shape import ReplyResume
+
+# not a setting: the most audiences one consent binds, which a link's state carries
+# within what a sign-in carries (`consent.STATE_MAX`)
+CONSENT_AUDIENCES_MAX = 8
 
 
 class DelegationConsentLinkInput(BaseModel):
@@ -50,11 +55,27 @@ class DelegationConsentLinkInput(BaseModel):
         pattern=r"^[A-Za-z0-9._~-]+$",
         description="The PKCE S256 challenge; the code's redemption presents the verifier.",
     )
+    audiences: list[
+        Annotated[str, StringConstraints(min_length=1, max_length=AUDIENCE_MAX_CHARS)]
+    ] = Field(
+        default_factory=list,
+        max_length=CONSENT_AUDIENCES_MAX,
+        description=(
+            "Who the bot's answers for the person may reach besides them: group:<id>, "
+            "everyone or public. Each token is then bound to one of these. Default "
+            "none: tokens read as the person alone, and each request may name an "
+            "audience."
+        ),
+    )
 
 
 class DelegationConsentLinkOutput(BaseModel):
     url: str = Field(description="The authorization page for the person to open.")
     expires_at: datetime = Field(description="When the link stops opening the page (UTC).")
+    audiences: list[str] = Field(
+        default_factory=list,
+        description="The audiences the link asks for, as each token will name them.",
+    )
 
 
 class DelegationGrantInput(BaseModel):

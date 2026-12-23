@@ -206,6 +206,28 @@ async def groups_with_members(org: str) -> frozenset[str]:
     return frozenset(group for groups in members.values() for group in groups)
 
 
+async def group_names(org: str, group_ids: Sequence[str]) -> dict[str, str]:
+    """The display name of each live group of `group_ids` in `org`, its id for one with
+    none; a deleted or unknown group is left out. A read that fails raises."""
+    if pg.enabled():
+        found = await asyncio.gather(*(pg_groups.group(org, g) for g in group_ids))
+        rows: list[dict[str, Any]] = [r for r in found if r is not None]
+    else:
+        from server.core.ch import get_client, own_write_reads
+
+        with own_write_reads():
+            rows = await get_client().query_all(
+                """
+                SELECT group_id, display_name
+                FROM loom.principal_groups FINAL
+                WHERE org = {org:String} AND group_id IN {ids:Array(String)} AND NOT deleted
+                LIMIT {n:UInt32}
+                """,
+                params={"org": org, "ids": list(group_ids), "n": len(group_ids)},
+            )
+    return {str(r["group_id"]): str(r["display_name"] or r["group_id"]) for r in rows}
+
+
 async def _member_groups(org: str, principal: str) -> list[str]:
     return [f"group:{g}" for g in await pg_groups.member_groups(org, principal)]
 

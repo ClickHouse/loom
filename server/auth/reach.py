@@ -32,7 +32,10 @@ trusted caller acting for a person by attribution) a read also leaves out person
 collections, rows of one user, mirrored documents and live reads of a connected account.
 
 A bot registered to require an audience (`require_audience`) reads content only under
-one: a content read that names none is refused before anything is read for it.
+one: a content read that names none is refused before anything is read for it. A bot
+registered to read as people with their consent may read for a person before they
+consent, with its own token under the person's audience: the reply's coverage then says
+`delegation: absent` (`coverage_delegation`).
 
 Nothing outside a request binds a reach, so a worker never narrows.
 """
@@ -383,9 +386,11 @@ async def _resolved(base: Reach, audience: Audience) -> Reach:
 
 @dataclass(slots=True)
 class _Bound:
-    """One request's reach and what its reads noted, shared by its child tasks."""
+    """One request's reach and what its reads noted, shared by its child tasks;
+    `delegation` what its reply's coverage says of the consent behind it."""
 
     reach: Reach
+    delegation: str | None = None
     namespaces: asyncio.Future[frozenset[str]] | None = None
     withheld: set[str] = field(default_factory=set)
     unlisted: bool = False
@@ -398,16 +403,17 @@ _BOUND: ContextVar[_Bound | None] = ContextVar("loom_reach", default=None)
 
 
 @contextmanager
-def bound(reach: Reach) -> Iterator[None]:
+def bound(reach: Reach, *, delegation: str | None = None) -> Iterator[None]:
     """`reach` for the request inside the block: `current` answers it, and the gate
-    narrows by its audience. A narrowed request ticks `loom.read.audience` once as the
-    block ends, whether the transport answers a refusal by raising it or by returning it:
-    `withheld` when a namespace was cut, else `served` once its reply was built or
-    replayed (`note_served`). A request refused before that with nothing cut ticks
-    nothing here."""
+    narrows by its audience. `delegation`: what the reply's coverage says of the consent
+    behind the read (`consent.delegation_state`), which `coverage_delegation` answers. A
+    narrowed request ticks `loom.read.audience` once as the block ends, whether the
+    transport answers a refusal by raising it or by returning it: `withheld` when a
+    namespace was cut, else `served` once its reply was built or replayed
+    (`note_served`). A request refused before that with nothing cut ticks nothing here."""
     from server.observability.metrics import record_read_audience
 
-    held = _Bound(reach)
+    held = _Bound(reach, delegation)
     token = _BOUND.set(held)
     try:
         yield
@@ -431,6 +437,14 @@ def current() -> Reach | None:
     """The bound request's reach; None outside a bound request."""
     held = _BOUND.get()
     return held.reach if held is not None else None
+
+
+def coverage_delegation() -> str | None:
+    """What the bound request's reply coverage says of the consent behind it, `absent`
+    for a bot reading for a person who has not consented; None outside a bound request.
+    Reads nothing: the audience phase decided it."""
+    held = _BOUND.get()
+    return held.delegation if held is not None else None
 
 
 def narrowed() -> bool:
@@ -608,6 +622,7 @@ __all__ = [
     "audience_namespaces",
     "audience_role",
     "bound",
+    "coverage_delegation",
     "current",
     "for_token",
     "header_names_audience",

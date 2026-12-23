@@ -1367,9 +1367,36 @@ the bot for a new link. The person must be the one the link was made for: their 
 email, an alias of theirs or their login name. A person whose sign-in Loom has revoked,
 outright or by a cutoff after the sign-in, gets 403 with `reason: revoked`, and nothing is
 recorded. A link's state is at most 2048 characters, which a sign-in at an identity provider
-can carry, and the `platform_user_hint`, the return URL and the `client_state` share it:
-`delegation.consent_link` answers 422 with `reason: link_too_long` when the three make it
-longer.
+can carry, and the `platform_user_hint`, the return URL, the `client_state` and the
+audiences share it: `delegation.consent_link` answers 422 with `reason: link_too_long` when
+they make it longer.
+
+### A consent bound to audiences
+
+A bot whose answers for the person reach others too (a team channel, a public thread) asks
+for those audiences in the link: `audiences`, at most 8, each `group:<id>` of the org,
+`everyone` or `public`. A person (`user:...`) answers 422 `consent_audience_kind`, and a
+group the org does not have, or another spelling, `audience_unresolved`. The page tells the
+person who may see what the bot reads for them, a group by its display name, and the
+approval binds every token of the consent to one of the audiences (the `aud_principal`
+claim): each content read with it is answered for that audience, and a request naming
+another is refused 403 `audience_bound`. A consent of several audiences needs the bot to
+name one in the `aud_principal` form field of the redemption or exchange, which the answer
+echoes:
+
+```bash
+loom call delegation.consent_link platform_user_hint=ada@example.com   return_url=https://helpdesk.example.com/loom/callback code_challenge=<S256 challenge>   'audiences:=["group:support", "everyone"]'
+# later, for a reply in the support channel
+curl -s https://loom.example.com/oauth/token ... -d aud_principal=group:support
+```
+
+Without the field, a consent of several answers `invalid_request` with `reason:
+audience_ambiguous`; an audience the consent does not name, or any audience for a consent
+that names none, answers `invalid_target` with `reason: audience_not_permitted`, and a code
+sent with it stays unspent. A consent that names no audience binds none: its tokens read as
+the person, and each request may name an audience of its own. Until every replica binds
+such tokens, a link that asks for audiences answers 503 `rollout_incomplete` and an
+exchange that would bind one 503 `temporarily_unavailable` with `Retry-After: 30`.
 
 ### Tokens that read as the person
 

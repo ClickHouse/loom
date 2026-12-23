@@ -241,6 +241,64 @@ describe("Delegation.tokenFor", () => {
   });
 });
 
+describe("Delegation audiences", () => {
+  it("asks for the audiences given and binds each token to one", async () => {
+    const s = server([
+      issued("at-eng", { aud_principal: "group:eng" }),
+      issued("at-all", { aud_principal: "everyone" }),
+    ]);
+    const store = new MemoryGrantStore();
+    const d = new Delegation(bot(s.fetch), { store, returnUrl: RETURN, fetch: s.fetch });
+    const link = await d.consentLink({ person: PERSON, audiences: ["group:eng", "everyone"] });
+    expect(link).toBe(`${BASE}/oauth/delegate?state=s1`);
+    expect(s.links[0]).toMatchObject({ platform_user_hint: PERSON, audiences: ["group:eng", "everyone"] });
+    await expect(d.consentLink({ person: PERSON })).resolves.toMatch(/state=s2$/);
+    expect(s.links[1]).not.toHaveProperty("audiences");
+
+    store.put(`grant:${PERSON}`, "grant-1");
+    const eng = await d.tokenFor({ person: PERSON, audience: "group:eng" });
+    const all = await d.tokenFor({ person: PERSON, audience: "everyone" });
+    expect(s.forms.map((f) => f.aud_principal)).toEqual(["group:eng", "everyone"]);
+    expect([eng.audPrincipal, all.audPrincipal]).toEqual(["group:eng", "everyone"]);
+    expect(await d.tokenFor({ person: PERSON, audience: "group:eng" })).toBe(eng);
+    expect(s.forms).toHaveLength(2);
+    expect(JSON.stringify(eng)).toMatch(/"audPrincipal":"group:eng"/);
+  });
+
+  it("asks a person with no grant for the token's audience", async () => {
+    const s = server();
+    const d = new Delegation(bot(s.fetch), { returnUrl: RETURN, fetch: s.fetch });
+    await expect(d.tokenFor({ person: PERSON, audience: "group:eng" })).rejects.toBeInstanceOf(DelegationRequired);
+    expect(s.links[0]?.audiences).toEqual(["group:eng"]);
+  });
+
+  it("drops the person's token for every audience when the consent no longer holds", async () => {
+    const s = server([
+      issued("at-eng", { aud_principal: "group:eng" }),
+      { status: 400, body: { error: "invalid_grant", reason: "delegation_required", consent_link: "l" } },
+      issued("at-eng-2", { aud_principal: "group:eng" }),
+    ]);
+    const store = withGrant();
+    const d = new Delegation(bot(s.fetch), { store, returnUrl: RETURN, fetch: s.fetch });
+    await d.tokenFor({ person: PERSON, audience: "group:eng" });
+    await expect(d.tokenFor({ person: PERSON })).rejects.toBeInstanceOf(DelegationRequired);
+    store.put(`grant:${PERSON}`, "grant-2");
+    expect((await d.tokenFor({ person: PERSON, audience: "group:eng" })).accessToken).toBe("at-eng-2");
+    expect(s.forms).toHaveLength(3);
+  });
+
+  it("binds the first token of a redeemed code to the audience given", async () => {
+    const s = server([issued("at1", { refresh_token: "grant-1", aud_principal: "everyone" })]);
+    const store = new MemoryGrantStore();
+    store.put(`verifier:${PERSON}`, "v".repeat(64));
+    const d = new Delegation(bot(s.fetch), { store, returnUrl: RETURN, fetch: s.fetch });
+    await d.redeem({ code: "code-1", person: PERSON, audience: "everyone" });
+    expect(s.forms[0]?.aud_principal).toBe("everyone");
+    expect((await d.tokenFor({ person: PERSON, audience: "everyone" })).accessToken).toBe("at1");
+    expect(s.forms).toHaveLength(1);
+  });
+});
+
 describe("Delegation.redeem", () => {
   it("stores the grant and spends the verifier", async () => {
     const s = server([issued("at1", { refresh_token: "grant-1" })]);

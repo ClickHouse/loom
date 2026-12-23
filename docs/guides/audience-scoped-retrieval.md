@@ -135,6 +135,24 @@ draft sent again is refused again. A revoke that lands after the read of the fou
 check, or that the answering server process has not yet taken, is not seen by this
 delivery: see [Limits](#limits).
 
+## A bot before and after the person consents
+
+A bot registered to read as people with their consent reads for a person who has not
+consented yet with its own token and `user:<the person>` as the audience: it serves what
+both the bot's roles and the person reach, as for any bot. The reply's coverage then says
+`delegation: "absent"`, so the host knows the answer was read under no consent of the
+person's and can show them the consent link. Once they consent, the bot reads with their
+delegation token and the key is gone.
+
+A consent can be bound to the audiences the bot's replies reach
+([a consent bound to audiences](tokens-and-grants.md#a-consent-bound-to-audiences)): each
+delegation token then carries one of them as its `aud_principal`, every read with it is
+served for that audience, and a read naming another is refused 403 `audience_bound`. A
+bot that answers the same person in a team channel and in a private conversation asks
+for a token bound to the channel's group for the first and reads with its own token for
+the second, or holds two consents. The SDKs keep one token per person and audience
+(`token_for(person, audience="group:support")`).
+
 ## What Loom enforces and what the host does
 
 | Check                                                                                       | Enforced by                                                  |

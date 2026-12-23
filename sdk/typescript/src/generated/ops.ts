@@ -6455,6 +6455,8 @@ export interface DelegationConsentLinkInput {
   client_state?: string;
   /** The PKCE S256 challenge; the code's redemption presents the verifier. */
   code_challenge: string;
+  /** Who the bot's answers for the person may reach besides them: group:<id>, everyone or public. Each token is then bound to one of these. Default none: tokens read */
+  audiences?: string[];
 }
 
 export interface DelegationConsentLinkOutput {
@@ -6462,6 +6464,8 @@ export interface DelegationConsentLinkOutput {
   url: string;
   /** When the link stops opening the page (UTC). */
   expires_at: string; // date-time
+  /** The audiences the link asks for, as each token will name them. */
+  audiences?: string[];
 }
 
 export interface DelegationGrantInput {

@@ -131,6 +131,8 @@ _SETTINGS_REDO = "/v1/admin/settings.set"
 _CONSENT_REDO = "delegation.grant"
 # schemas/migrations/335_delegation_consents.sql, which creates the consents table.
 _CONSENTS_SINCE: Final = 335
+# schemas/migrations/351_consent_audiences.sql, which adds a consent's audiences column.
+_CONSENT_AUDIENCES_SINCE: Final = 351
 # schemas/migrations/339_branch_inheritance.sql, which adds a branch's inheritance column.
 _INHERITANCE_SINCE: Final = 339
 _LIVE_GRANT = {"status": "active", "revoked_at": None}
@@ -417,13 +419,16 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
         ("loom.machine_identities", attribute): _bot_flag("set_diff")
         for attribute in ("redirect_uris", "reads_as", "audience_groups")
     },
-    # -- a person's consent to a bot reading as them: a new consent, a namespace or a role
-    # added and a later expiry widen; a revoke and an earlier expiry restrict
+    # -- a person's consent to a bot reading as them: a new consent, a namespace, a role or
+    # an audience added and a later expiry widen; a revoke and an earlier expiry restrict
     ("loom.delegation_consents", ""): FieldRule(
         "presence", "org", _CONSENT_REDO, set_restricts=False, since=_CONSENTS_SINCE
     ),
     ("loom.delegation_consents", "ns_roles"): FieldRule(
         "set_diff", "org", _CONSENT_REDO, since=_CONSENTS_SINCE
+    ),
+    ("loom.delegation_consents", "audiences"): FieldRule(
+        "set_diff", "org", _CONSENT_REDO, since=_CONSENT_AUDIENCES_SINCE
     ),
     ("loom.delegation_consents", "expires_at"): FieldRule(
         "limit", "org", _CONSENT_REDO, since=_CONSENTS_SINCE

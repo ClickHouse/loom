@@ -419,6 +419,7 @@ GROUPS = "loom.principal_groups"
 GROUP_SITES = {
     **GOVERNANCE_SITES,
     "server/auth/sharing.py::_load_groups": "ch_only: _member_groups and _live_groups read the head under Postgres",
+    "server/auth/sharing.py::group_names": "ch_only: the head under Postgres",
     "server/cli/cell_scan.py::pg_classified": "mention: the Postgres tables a cell scan classifies",
     "server/core/pg_groups.py::_copy_group": "copy: the boot copy",
     "server/core/pg_groups.py::group": "pg: the head's own statements",

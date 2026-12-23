@@ -456,7 +456,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
-    "delegation.consent_link": ("sdk_method",),
+    "delegation.consent_link": (
+        "sdk_method",
+        "sdk_example",
+    ),
     "delegation.grant": ("sdk_method",),
     "delegation.list": (
         "sdk_method",

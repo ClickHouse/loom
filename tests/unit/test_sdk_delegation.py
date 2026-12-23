@@ -261,6 +261,61 @@ def test_redeem_stores_the_grant_and_spends_the_verifier(agent, endpoint) -> Non
     assert len(endpoint.sent) == 1
 
 
+def test_a_consent_link_names_the_audiences_and_token_for_asks_for_the_one_it_binds(
+    agent, endpoint, links
+) -> None:
+    client = _client(agent)
+    url = asyncio.run(client.consent_link(PERSON, audiences=["group:eng", "everyone"]))
+    assert url == f"{SERVER}/oauth/delegate?state=s1"
+    assert links[0]["audiences"] == ["group:eng", "everyone"]
+    with pytest.raises(DelegationRequired):
+        asyncio.run(client.token_for(PERSON, audience="group:eng"))
+    with pytest.raises(DelegationRequired):
+        asyncio.run(client.token_for(PERSON))
+    assert links[1]["audiences"] == ["group:eng"] and "audiences" not in links[2]
+    assert endpoint.sent == []
+
+
+def test_a_bound_token_is_asked_for_by_aud_principal_and_kept_per_audience(agent, endpoint) -> None:
+    store = MemoryGrantStore()
+    store.put(f"grant:{PERSON}", "grant-1")
+    client = _client(agent, store)
+    endpoint.answers(200, _issued("at-eng", aud_principal="group:eng"))
+    endpoint.answers(200, _issued("at-ops", aud_principal="group:ops"))
+    eng = asyncio.run(client.token_for(PERSON, audience="group:eng"))
+    ops = asyncio.run(client.token_for(PERSON, audience="group:ops"))
+    assert [f["aud_principal"] for f in endpoint.sent] == ["group:eng", "group:ops"]
+    assert (eng.aud_principal, ops.aud_principal) == ("group:eng", "group:ops")
+    assert asyncio.run(client.token_for(PERSON, audience="group:eng")) is eng
+    assert len(endpoint.sent) == 2
+
+
+def test_a_consent_that_no_longer_holds_drops_every_audiences_token(agent, endpoint) -> None:
+    store = MemoryGrantStore()
+    store.put(f"grant:{PERSON}", "grant-1")
+    client = _client(agent, store)
+    endpoint.answers(200, _issued("at-eng", aud_principal="group:eng"))
+    endpoint.answers(400, {"error": "invalid_grant", "reason": "delegation_required"})
+    endpoint.answers(200, _issued("at-eng-2", aud_principal="group:eng"))
+    first = asyncio.run(client.token_for(PERSON, audience="group:eng"))
+    with pytest.raises(DelegationRequired):
+        asyncio.run(client.token_for(PERSON))
+    store.put(f"grant:{PERSON}", "grant-1")  # the person approved again
+    again = asyncio.run(client.token_for(PERSON, audience="group:eng"))
+    assert first.access_token == "at-eng" and again.access_token == "at-eng-2"
+
+
+def test_redeem_asks_for_the_audience_its_first_token_binds(agent, endpoint) -> None:
+    store = MemoryGrantStore()
+    store.put(f"verifier:{PERSON}", "v" * 64)
+    client = _client(agent, store)
+    endpoint.answers(200, _issued("at1", refresh_token="grant-1", aud_principal="everyone"))
+    asyncio.run(client.redeem("code-1", person=PERSON, audience="everyone"))
+    assert endpoint.sent[0]["aud_principal"] == "everyone"
+    assert asyncio.run(client.token_for(PERSON, audience="everyone")).access_token == "at1"
+    assert len(endpoint.sent) == 1
+
+
 def test_redeem_with_no_pending_link_sends_nothing(agent, endpoint) -> None:
     with pytest.raises(AuthInvalid, match="shared GrantStore"):
         asyncio.run(_client(agent).redeem("code-1", person=PERSON))

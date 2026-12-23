@@ -1842,6 +1842,78 @@ def test_a_sealing_step_runs_as_a_process_of_the_build(monkeypatch: pytest.Monke
     assert scenario.sealing("N", previous, "root", sealed) == "sealing_previous"
 
 
+@pytest.mark.parametrize(
+    ("carried", "links", "failures"),
+    [
+        # Served without audiences, refused with them beside N-1 and once more after its stop.
+        pytest.param(("336_delegation_gate.sql",), [200, 503, 503, 200], 0, id="waits"),
+        pytest.param(("336_delegation_gate.sql",), [200, 200], 1, id="served-beside-n-1"),
+        pytest.param(("336_delegation_gate.sql",), [200, 503], 1, id="refused-after-stop"),
+        pytest.param(("351_consent_audiences.sql",), [200], 0, id="base-carries-the-migration"),
+        pytest.param((), [200], 0, id="base-serves-no-delegation"),
+    ],
+)
+def test_n_asks_a_consent_for_audiences_once_n_1_stops(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    carried: tuple[str, ...],
+    links: list[int],
+    failures: int,
+) -> None:
+    """Fails when N serves a consent link that asks for audiences beside a replica of N-1,
+    refuses one that asks for none, or serves none within REOPEN_WAIT_S of N-1's stop.
+    Delegation is turned off and the bot disabled before the case ends, and nothing is
+    asked beside a base build that carries the migration or serves no delegation.
+    The last answer of `links` repeats."""
+    migrations = tmp_path / "schemas" / "migrations"
+    migrations.mkdir(parents=True)
+    for name in carried:
+        (migrations / name).write_text("-- gate\n")
+    clock = ManualClock()
+    monkeypatch.setattr(mixed_version, "time", clock)
+    monkeypatch.setattr(mixed_version, "mint", lambda *_a, **_kw: "token")
+    answers, steps = list(links), []
+
+    def post(url: str, *, json: dict[str, object], **_: object) -> SimpleNamespace:
+        status = answers.pop(0) if len(answers) > 1 else answers[0]
+        steps.append(f"link {'audiences ' if 'audiences' in json else ''}{status}")
+        detail = {"reason": "rollout_incomplete"} if status == 503 else {}
+        return SimpleNamespace(
+            status_code=status,
+            json=lambda: {"detail": detail},
+            headers={"Retry-After": "30"} if status == 503 else {},
+        )
+
+    def call(_build: str, op: str, body: dict[str, object], _token: str) -> dict[str, object]:
+        steps.append(f"{op} clear" if body.get("clear") else op)
+        return {"ok": True}
+
+    monkeypatch.setattr(mixed_version.httpx, "post", post)
+    base = SimpleNamespace(
+        tree=tmp_path, stop=lambda: steps.append("stop"), start=lambda: steps.append("start")
+    )
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": base}  # type: ignore[dict-item]
+    scenario.new = SimpleNamespace(url="http://n")  # type: ignore[assignment]
+    scenario.org, scenario.failures = "org", []
+    scenario.ident = {"namespace": "ns"}
+    scenario.call = call  # type: ignore[method-assign]
+    scenario.consent_audiences_wait_for_the_fleet()
+    assert len(scenario.failures) == failures, scenario.failures
+    if carried != ("336_delegation_gate.sql",):
+        assert steps == []
+        return
+    assert steps[:5] == [
+        "admin/bots.create",
+        "admin/settings.set",
+        "link 200",
+        f"link audiences {links[1]}",
+        "stop",
+    ]
+    assert steps[-3:] == ["start", "admin/settings.set clear", "admin/bots.disable"]
+    assert clock.t <= mixed_version.OVERRIDE_WAIT_S + mixed_version.REOPEN_WAIT_S + 2
+
+
 def test_each_build_promotes_a_fact_the_other_s_shared_copy_does_not_refuse(tmp_path) -> None:
     """A promote refuses a text that the builds' conflict threshold judges close to a
     shared copy under another key, as it judges the two facts of `memories_read_across`:

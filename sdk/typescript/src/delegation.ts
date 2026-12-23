@@ -8,6 +8,11 @@
  * link to show that person alone. The approval sends the bot's return URL a `code`, which
  * `redeem({ code, person })` turns into the grant.
  *
+ * A consent that names audiences (`consentLink({ person, audiences })`) binds every token
+ * to one of them: `tokenFor({ person, audience })` picks it, and every read with that token
+ * answers only what the audience may also read. A consent with none binds nothing, and each
+ * request names its audience instead.
+ *
  * Grants and PKCE verifiers live in a `GrantStore`, by default this process's memory. A
  * bot on several replicas, or one that restarts, passes its own shared store:
  *
@@ -66,6 +71,8 @@ export class DelegatedToken {
     /** When the consent ends, ISO 8601 as the server answered it. */
     readonly consentExpiresAt: string,
     renewalLink = "",
+    /** The audience every read with the token answers for; "" for a consent that binds none. */
+    readonly audPrincipal = "",
   ) {
     this.#accessToken = accessToken;
     this.#renewalLink = renewalLink;
@@ -86,7 +93,7 @@ export class DelegatedToken {
   }
 
   toJSON(): Record<string, unknown> {
-    return { expiresAt: this.expiresAt, consentExpiresAt: this.consentExpiresAt };
+    return { expiresAt: this.expiresAt, consentExpiresAt: this.consentExpiresAt, audPrincipal: this.audPrincipal };
   }
 
   /** What `console.log` and `util.inspect` show, whatever their options: `toJSON`'s fields. */
@@ -109,10 +116,27 @@ export interface DelegationOptions {
 export interface TokenForOptions {
   /** The address the bot knows the person by. */
   person: string;
+  /**
+   * One of the audiences the person's consent names, which the token is bound to: needed when
+   * it names several, refused for a consent that names none.
+   */
+  audience?: string;
   /** Rides through the approval to the return URL. */
   clientState?: string;
   /** The access token a call just answered 401 for: exchanged again. */
   refused?: string;
+}
+
+export interface ConsentLinkOptions {
+  /** The address the bot knows the person by. */
+  person: string;
+  /**
+   * Who the bot's answers for the person may reach besides them (`group:<id>`, `everyone` or
+   * `public`); every token is then bound to one. Default none: tokens read as the person.
+   */
+  audiences?: string[];
+  /** Rides through the approval to the return URL. */
+  clientState?: string;
 }
 
 /** Tokens that read as people for the bot whose `MachineLogin` (LOOM_CLIENT_ID and key) the client sends. */
@@ -122,7 +146,8 @@ export class Delegation {
   readonly #returnUrl: string;
   readonly #fetch: FetchFn;
   readonly #now: () => number;
-  readonly #tokens = new Map<string, DelegatedToken>();
+  /** One cached token per person, by the audience it is bound to ("" for none). */
+  readonly #tokens = new Map<string, Map<string, DelegatedToken>>();
   /** One call per person at a time: a second waits and takes the first one's token. */
   readonly #queues = new Map<string, Promise<unknown>>();
   #warned = false;
@@ -138,34 +163,44 @@ export class Delegation {
   }
 
   /**
-   * A token that reads as `person`: the cached one while it has 30 s left and is not
-   * `refused`, else one exchanged for the person's grant. Throws `DelegationRequired` with a
-   * consent link when the person must approve (again).
+   * A token that reads as `person`, bound to `audience` when given: the cached one for the
+   * person and audience while it has 30 s left and is not `refused`, else one exchanged for the
+   * person's grant. Throws `DelegationRequired` with a consent link when the person must approve
+   * (again), one asking for `audience` when they have not approved yet.
    */
   tokenFor(opts: TokenForOptions): Promise<DelegatedToken> {
     return this.#serial(opts.person, () => this.#tokenFor(opts));
   }
 
-  /** Turns the `code` an approval sent the return URL into `person`'s grant. */
-  redeem(opts: { code: string; person: string }): Promise<void> {
-    return this.#serial(opts.person, () => this.#redeem(opts.code, opts.person));
+  /** The page that asks `person` to approve this bot, for the `audiences` given; show it to them alone. */
+  consentLink(opts: ConsentLinkOptions): Promise<string> {
+    return this.#serial(opts.person, () => this.#consentLink(opts));
   }
 
-  async #tokenFor({ person, clientState = "", refused = "" }: TokenForOptions): Promise<DelegatedToken> {
-    const cached = this.#tokens.get(person);
-    if (cached && cached.accessToken === refused) this.#tokens.delete(person);
+  /**
+   * Turns the `code` an approval sent the return URL into `person`'s grant; `audience` binds its
+   * first token, needed when the consent names several.
+   */
+  redeem(opts: { code: string; person: string; audience?: string }): Promise<void> {
+    return this.#serial(opts.person, () => this.#redeem(opts.code, opts.person, opts.audience));
+  }
+
+  async #tokenFor({ person, audience, clientState = "", refused = "" }: TokenForOptions): Promise<DelegatedToken> {
+    const held = this.#tokens.get(person);
+    const cached = held?.get(audience ?? "");
+    if (cached && cached.accessToken === refused) held?.delete(audience ?? "");
     else if (cached && cached.expiresAt - this.#now() >= REUSE_MIN_MS) return cached;
     if (!this.#returnUrl)
       throw new LoomError(
         "tokenFor needs a return URL: pass new Delegation(agent, { returnUrl }) or set LOOM_DELEGATION_RETURN_URL",
       );
     const login = this.#login();
-    const challenge = await pkceChallenge(await this.#verifier(person));
     const grant = await this.#store.get(`grant:${person}`);
     if (!grant) {
-      const link = await this.#link(person, challenge, clientState);
+      const link = await this.#consentLink({ person, audiences: audience ? [audience] : [], clientState });
       throw new DelegationRequired(`${person} has not approved this bot: show them consentLink`, link);
     }
+    const challenge = await pkceChallenge(await this.#verifier(person));
     const res = await this.#post(login, {
       grant_type: TOKEN_EXCHANGE,
       client_id: login.clientId,
@@ -176,6 +211,7 @@ export class Delegation {
       consent_code_challenge: challenge,
       consent_return_url: this.#returnUrl,
       consent_client_state: clientState,
+      ...(audience ? { aud_principal: audience } : {}),
     });
     const body = await bodyObject(res);
     if (res.status === 400 && body.reason === "delegation_required") {
@@ -187,10 +223,10 @@ export class Delegation {
         code: "invalid_grant",
       });
     }
-    return this.#issued(person, res, body, `token for ${person}`);
+    return this.#issued(person, audience, res, body, `token for ${person}`);
   }
 
-  async #redeem(code: string, person: string): Promise<void> {
+  async #redeem(code: string, person: string, audience?: string): Promise<void> {
     const verifier = await this.#store.get(`verifier:${person}`);
     if (!verifier)
       throw new AuthError(
@@ -206,8 +242,9 @@ export class Delegation {
       client_id: login.clientId,
       client_assertion_type: ASSERTION_TYPE,
       client_assertion: await login.clientAssertion(),
+      ...(audience ? { aud_principal: audience } : {}),
     });
-    await this.#issued(person, res, await bodyObject(res), `code for ${person}`);
+    await this.#issued(person, audience, res, await bodyObject(res), `code for ${person}`);
     // The next link gets a new verifier.
     await this.#store.drop(`verifier:${person}`);
   }
@@ -228,7 +265,11 @@ export class Delegation {
     return made;
   }
 
-  async #link(person: string, challenge: string, clientState: string): Promise<string> {
+  async #consentLink({ person, audiences = [], clientState = "" }: ConsentLinkOptions): Promise<string> {
+    if (!this.#returnUrl)
+      throw new LoomError(
+        "consentLink needs a return URL: pass new Delegation(agent, { returnUrl }) or set LOOM_DELEGATION_RETURN_URL",
+      );
     if (this.#store instanceof MemoryGrantStore && !this.#warned) {
       this.#warned = true;
       this.#loom.transport.log.warn(IN_MEMORY);
@@ -237,7 +278,8 @@ export class Delegation {
       platform_user_hint: person,
       return_url: this.#returnUrl,
       client_state: clientState,
-      code_challenge: challenge,
+      code_challenge: await pkceChallenge(await this.#verifier(person)),
+      ...(audiences.length ? { audiences } : {}),
     });
     return out.url;
   }
@@ -266,8 +308,14 @@ export class Delegation {
     return res;
   }
 
-  /** Stores a (re-signed) grant the answer carries and caches its access token. */
-  async #issued(person: string, res: Response, body: Record<string, unknown>, what: string): Promise<DelegatedToken> {
+  /** Stores a (re-signed) grant the answer carries and caches its access token for `audience`. */
+  async #issued(
+    person: string,
+    audience: string | undefined,
+    res: Response,
+    body: Record<string, unknown>,
+    what: string,
+  ): Promise<DelegatedToken> {
     const token = body.access_token;
     const expiresIn = body.expires_in;
     if (res.status !== 200 || typeof token !== "string" || !token || typeof expiresIn !== "number") {
@@ -286,8 +334,10 @@ export class Delegation {
       this.#now() + expiresIn * 1000,
       typeof body.consent_expires_at === "string" ? body.consent_expires_at : "",
       typeof body.renewal_link === "string" ? body.renewal_link : "",
+      typeof body.aud_principal === "string" ? body.aud_principal : "",
     );
-    this.#tokens.set(person, issued);
+    const held = this.#tokens.get(person) ?? new Map<string, DelegatedToken>();
+    this.#tokens.set(person, held.set(audience ?? "", issued));
     return issued;
   }
 
