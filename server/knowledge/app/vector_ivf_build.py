@@ -33,7 +33,8 @@ the build:
   counted for `LoomVectorBuildFailed`, and the namespace keeps the generation it
   serves, or is read as one cluster when it serves none, until the build begins again
   a day later, numbered above it on a new sample. The generations below, but the
-  serving one, are deleted once no read can still route by them.
+  serving one, are deleted once no read can still route by them. These deletes and the
+  rewrite's run on the journal path `vector_index.ivf_build`, which records none.
 - The rewrite reads the unapplied deletes before each batch, and the check once a turn,
   and neither sleeps on them: a build that waits for them holds its row, the count in
   its detail, and fails (`deletes_unapplied`, also counted for `LoomVectorBuildFailed`)
@@ -72,7 +73,7 @@ from typing import Any, Final
 
 import numpy as np
 
-from server.core import instances, org_registry
+from server.core import governance_journal, instances, org_registry
 from server.core.ch import get_client, own_write_reads, set_query_tag
 from server.core.ch_names import split_table
 from server.core.error_summary import error_summary
@@ -579,7 +580,8 @@ async def _delete_moved(t: _Turn, keys: Sequence[copy_repo.RewriteKey]) -> None:
     cluster, and move the cursor in the detail past them."""
     if not keys:
         return
-    await copy_repo.delete_rewritten(t.org, t.namespace, model=t.env.model, keys=keys)
+    with governance_journal.not_journalled("vector_index.ivf_build"):
+        await copy_repo.delete_rewritten(t.org, t.namespace, model=t.env.model, keys=keys)
     t.detail[_CURSOR] = list(keys[-1])
     t.detail["rewritten"] = int(t.detail.get("rewritten") or 0) + len(keys)
 
@@ -833,9 +835,10 @@ async def _settled(t: _Turn) -> str:
     the threshold."""
     state, d = t.state, t.detail
     if _PRUNE in d and state.build_age_ms >= build.unread_after_ms():
-        await vector_centroids.delete_generations_below(
-            t.org, t.namespace, _CLASS, "", generation=int(d.pop(_PRUNE)), keep=t.serving
-        )
+        with governance_journal.not_journalled("vector_index.ivf_build"):
+            await vector_centroids.delete_generations_below(
+                t.org, t.namespace, _CLASS, "", generation=int(d.pop(_PRUNE)), keep=t.serving
+            )
         return await t.write(state.build)
     if state.build == vi.FAILED:
         if state.build_age_ms < FAILED_RETRY_SECONDS * 1000:

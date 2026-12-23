@@ -107,6 +107,30 @@ async def test_the_snapshot_keeps_every_relation_and_accepted_types(tmp_path: Pa
     assert [r["name"] for r in pending] == ["draft"]
 
 
+async def test_the_relation_verbs_of_many_namespaces_read_in_one_statement(
+    tmp_path: Path,
+) -> None:
+    """Every status of each named namespace's relation verbs, the newest version, by
+    namespace and then name; another kind and an unnamed namespace stay out."""
+    ch = KeptCH(tmp_path, ddl("namespace_ontology"))
+    for row in (
+        _row("relation_verb", "fixes", inverse="fixed_by"),
+        _row("relation_verb", "fixes", inverse="", updated_at=T0.replace(second=1)),
+        _row("relation_verb", "closes", status="tombstoned", aliases=["shuts"]),
+        _row("entity_type", "service"),
+        _row("relation_verb", "tracks", namespace="ops"),
+        _row("relation_verb", "blocks", namespace="other"),
+    ):
+        await store.insert_entry(row, ch=ch)  # type: ignore[arg-type]
+    rows = await store.read_relation_verbs("acme", ["eng", "ops", "none"], ch=ch)  # type: ignore[arg-type]
+    assert [(r["namespace"], r["name"], r["status"]) for r in rows] == [
+        ("eng", "closes", "tombstoned"),
+        ("eng", "fixes", "accepted"),
+        ("ops", "tracks", "accepted"),
+    ]
+    assert rows[0]["aliases"] == ["shuts"] and rows[1]["inverse"] == ""
+
+
 async def test_the_live_code_refs_leave_out_retired_entries(tmp_path: Path) -> None:
     ch = KeptCH(tmp_path, ddl("namespace_ontology"))
     for row in (

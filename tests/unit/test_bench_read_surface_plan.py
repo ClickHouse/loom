@@ -11,6 +11,7 @@ import argparse
 import asyncio
 import json
 import math
+import re
 import shutil
 from pathlib import Path
 from typing import Any
@@ -21,7 +22,7 @@ import pytest
 from bench import read_surface as rs
 from bench.agent_arms import definition_sha256, tools_sha256
 from bench.goal_records import load_plan
-from bench.raw_sessions import plan_sha256, write_plan
+from bench.raw_sessions import plan_sha256, sha256_text, write_plan
 
 FIXTURES = Path(__file__).resolve().parents[2] / "bench" / "fixtures" / "read_surface"
 MODEL = "claude-sonnet-5-5"  # priced, so the estimate bounds the budget
@@ -314,6 +315,89 @@ def test_an_a5_record_keeps_five_main_tools_and_omits_with_a_reason(tmp_path: Pa
         "code-execution tool type; record the provider's type or name the reduce path omitted "
         "with a reason"
     ]
+
+
+# Each fixture cohort's system prompt hashes; a cohort file without arm_text keeps them.
+_FIXTURE_SYSTEMS = {
+    "coding_agent": {
+        "a0": "77ab13e9e34d5ca3bc04e30e55dbd9258a99c12901cb9c89f17938e25def92e3",
+        "a5": "77ab13e9e34d5ca3bc04e30e55dbd9258a99c12901cb9c89f17938e25def92e3",
+        "b": "6ffb31591174c4b348c3a1ee474b4ab2eb38c3718aa07c769d777622fc3cef87",
+    },
+    "framework_agent": {
+        "a0": "77ab13e9e34d5ca3bc04e30e55dbd9258a99c12901cb9c89f17938e25def92e3",
+        "a5": "860bfaef26a8c23a2f8c2a851284447adf7cbf33391166dff7ada0e34078a80b",
+        "b": "3586fc51b9211fba44a022a9741d7f8d37debf5346990181b7ad962358fe6ade",
+    },
+}
+
+
+def test_a_cohort_without_arm_text_keeps_its_system_prompt_hashes() -> None:
+    plan = _ok_plan()
+    for name, systems in _FIXTURE_SYSTEMS.items():
+        assert plan["cohorts"][name]["arm_system_sha256"] == systems
+        assert "arm_text_sha256" not in plan["cohorts"][name]
+
+
+def _give_arm_text(cohorts: Path, arm_text: Any) -> None:
+    def give(data: dict[str, Any]) -> None:
+        data["cohorts"]["framework_agent"]["arm_text"] = arm_text
+
+    _edit_json(cohorts, give)
+
+
+@pytest.mark.parametrize("arm", rs.PROMPT_ARMS)
+def test_an_arm_text_reaches_only_its_arm_and_moves_only_its_hashes(
+    tmp_path: Path, arm: str
+) -> None:
+    inputs = _inputs(tmp_path)
+    before, _ = _plan(inputs)
+    plain = rs.load_cohorts(inputs / "cohorts.json")["framework_agent"]
+    text = "Each ticket's state is its status field: open, blocked or closed."
+    _give_arm_text(inputs / "cohorts.json", {arm: text})
+    cohort = rs.load_cohorts(inputs / "cohorts.json")["framework_agent"]
+    # aa and the ablation arms send b's prompt, so b's text reaches them too.
+    reached = rs.LOOM_ARMS if arm == "b" else {arm}
+    for each in rs.ARMS:
+        unchanged = rs.arm_system(plain, each)
+        expected = f"{unchanged}\n\n{text}" if each in reached else unchanged
+        assert rs.arm_system(cohort, each) == expected, each
+
+    after, lines = _plan(inputs)
+    assert lines == []
+    entry, was = after["cohorts"]["framework_agent"], before["cohorts"]["framework_agent"]
+    assert entry["arm_text_sha256"] == {arm: sha256_text(text)}
+    moved = sha256_text(rs.arm_system(cohort, arm))
+    assert moved != was["arm_system_sha256"][arm]
+    assert entry["arm_system_sha256"] == {**was["arm_system_sha256"], arm: moved}
+    assert after["cohorts"]["coding_agent"] == before["cohorts"]["coding_agent"]
+    # A plan written without the text is refused at check, naming both entries.
+    assert _check(before, inputs) == [
+        _moved("cohort framework_agent arm_text_sha256"),
+        _moved("cohort framework_agent arm_system_sha256"),
+    ]
+    assert _check(after, inputs) == []
+
+
+@pytest.mark.parametrize(
+    "arm_text, error",
+    [
+        ({"a9": "text"}, 'arm_text arm "a9" is not one of a0, a5, b'),
+        # aa and the ablation arms send b's prompt; they have no text of their own.
+        ({"aa": "text"}, 'arm_text arm "aa" is not one of a0, a5, b'),
+        ({"b_rank": "text"}, 'arm_text arm "b_rank" is not one of a0, a5, b'),
+        ({"a0": " "}, "arm_text a0 is not a text"),
+        ({"a0": ["text"]}, "arm_text a0 is not a text"),
+        (["a0"], "arm_text is not an object"),
+    ],
+)
+def test_an_arm_text_outside_the_arms_with_their_own_prompt_is_refused(
+    tmp_path: Path, arm_text: Any, error: str
+) -> None:
+    inputs = _inputs(tmp_path)
+    _give_arm_text(inputs / "cohorts.json", arm_text)
+    with pytest.raises(rs.PlanInputError, match=re.escape(f"cohorts: framework_agent: {error}")):
+        rs.load_cohorts(inputs / "cohorts.json")
 
 
 class _Mcp:

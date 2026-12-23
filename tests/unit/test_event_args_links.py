@@ -1,11 +1,12 @@
-"""A links read's ledger row: its knobs and how many relations it named, never a name, an
-address or the cursor; the depth its graph reached and its nodes."""
+"""A links read's ledger row, a search's `expand.links` too: its knobs and how many
+relations it named, never a name, an address or the cursor; the depth its graph reached
+and its nodes."""
 
 from __future__ import annotations
 
 from typing import Any
 
-from server.knowledge.api.models_knowledge import KnowledgeGetInput
+from server.knowledge.api.models_knowledge import KnowledgeGetInput, KnowledgeSearchInput
 from server.observability.event_args import project_args, project_result
 
 
@@ -43,6 +44,18 @@ def test_a_knob_sent_with_a_value_the_request_refuses_is_left_out() -> None:
     )  # fmt: skip
     assert args["links"] == "default"
     assert _args({"links": {"authority": "all", "depth": 3}})["links"] == "authority=all,depth=3"
+
+
+def test_a_search_expand_keeps_its_links_knobs() -> None:
+    def search(raw: dict[str, Any]) -> dict[str, str]:
+        return project_args(raw, KnowledgeSearchInput)
+
+    args = search({"query": "q", "expand": {"links": {"relations": ["fixes"], "authority": "all"}}})
+    assert args["expand"] == "authority=all,relations=1"
+    assert "fixes" not in str(args)
+    assert search({"expand": {"links": {}}})["expand"] == "default"
+    assert "expand" not in search({"expand": {}})
+    assert "expand" not in search({"expand": "links"})
 
 
 def test_a_graph_reports_its_depth_and_nodes() -> None:

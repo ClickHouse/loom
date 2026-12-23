@@ -319,8 +319,8 @@ def test_activation_triggers_are_one_list_on_both_tiers():
     ):
         assert must in coding_s["description"], must
     # The same schema less the date window, the every-tag and excluded-tag filters, the
-    # section options, the live deadline and the reply shaping, which the coding listing
-    # does not list.
+    # section options, the live deadline, the reply shaping and the linked items, which the
+    # coding listing does not list.
     unlisted = (
         "since",
         "until",
@@ -332,6 +332,7 @@ def test_activation_triggers_are_one_list_on_both_tiers():
         "snippet_chars",
         "fields",
         "format",
+        "expand",
     )
     core_schema = core_s["inputSchema"]
     assert set(unlisted) <= core_schema["properties"].keys()

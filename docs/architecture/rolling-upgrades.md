@@ -16152,7 +16152,20 @@ in ClickHouse as before.
      `tests/unit/test_health_problems.py` check N's side; the mixed-version gate, which
      runs `fake-ngram-1024`, does not check this rule.
 
-704. **A tracker source's changes take turns** (no migration; no stored form; wire
+704. **`audit.list` answers a platform admin the purges in a namespace's mirrors** (no
+     migration, no stored form; wire change): with `mirror_purges`, N adds the
+     `knowledge.document.purged` rows of every mirror the named namespace has had, each
+     under the namespace with `mirror: true`, and every row N answers carries `mirror`
+     unless a `fields` projection leaves it out. N-1 does not know the field: it answers
+     the namespace's rows alone, as though its mirrors held no purge, and names
+     `mirror_purges` in `ignored_args`. No client takes that page as a complete record:
+     `audit.list`'s `mirror_purges` is in `APPLIED_FIELDS`, so the SDKs raise their
+     not-applied error on it, and an HTTP caller reads `ignored_args`. Both builds write
+     the same purge rows, so N's read finds the rows N-1 wrote. Nothing is stored, so a
+     rollback needs no step. `tests/unit/test_audit_mirror_purges.py` checks N's side;
+     the mixed-version gate does not check this rule.
+
+705. **A tracker source's changes take turns** (no migration; no stored form; wire
      change: two refusals on `tracker.source.add`, `tracker.source.set_mapping`,
      `tracker.source.set_audience`, `tracker.source.rotate` and `tracker.source.remove`).
      N writes a row of `loom.qa_sources` under a claim on the source

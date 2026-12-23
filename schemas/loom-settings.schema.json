@@ -4393,6 +4393,13 @@
           "type": "integer",
           "description": "Seconds one pass, which runs one job, may take before it is cancelled: the extractor's timeout plus embedding the largest source. A job cut off runs again from its start and counts toward its attempts."
         },
+        "knowledge_links_expand_max": {
+          "default": 10,
+          "maximum": 100,
+          "minimum": 0,
+          "type": "integer",
+          "description": "The most linked items one search hit carries under `expand.links`, 0 to 100; a larger request `limit` is served at this value and named in `applied`, and 0 turns expansion off."
+        },
         "knowledge_links_hub_degree": {
           "default": 200,
           "maximum": 100000,

@@ -25,6 +25,7 @@ from loom.audience import (
     AudienceCoverage,
     AudienceScope,
     MembershipCheck,
+    configured_audience,
 )
 from loom.audit import AuditClient
 from loom.blacklist import BlacklistClient
@@ -181,7 +182,7 @@ class Agent:
             session_protection=session_protection,
             declare_session_protection=declare_session_protection,
             key_source=source,
-            audience=os.environ.get("LOOM_AUDIENCE", "") if audience is None else audience,
+            audience=configured_audience(audience),
         )
         #: The consumer label as the transport stamps it ('' = none).
         self.consumer: str = self.transport.consumer

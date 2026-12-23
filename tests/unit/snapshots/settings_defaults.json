@@ -755,6 +755,7 @@
  "knowledge_ingest_max_attempts": 5,
  "knowledge_ingest_max_chunks": 20000,
  "knowledge_ingest_max_pass_seconds": 900,
+ "knowledge_links_expand_max": 10,
  "knowledge_links_hub_degree": 200,
  "knowledge_links_per_item_max": 2000,
  "knowledge_links_traverse_max_nodes": 2500,
