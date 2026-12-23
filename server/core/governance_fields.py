@@ -289,8 +289,8 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
         json_path=("config_json", "worker_assignment", "paused"),
         default=False,
     ),
-    # A native source's pause, in its options (`sources.PAUSED`): on, no turn or live call
-    # reaches its upstream, and resuming lets its upstream's content in again.
+    # A native source's pause, in its options (`sources.PAUSED`): on, Loom starts no turn
+    # or live read of the source, and resuming lets its upstream's content in again.
     ("loom.knowledge_sources", "sync_paused"): FieldRule(
         "flag_on_restrictive",
         "namespace",

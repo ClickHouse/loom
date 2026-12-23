@@ -41,12 +41,11 @@ previews the assignment in words and writes nothing. A switch of its `--access` 
 the command prints the preview and the command that confirms it, and exits 2. `exclude`
 keeps documents out of a source by their addresses, and with `--remove` lets them back
 in. `remove` retires a source of any kind and sends nothing unless the name is typed
-again. A pause, a resume, a refresh and a removal of a
-worker source, and the pause of a mirrored source, say what becomes of its stored copies
-(`_copies_sentence`). The `worker-*`
-commands call the source worker setup ops: a selection is given as `--resource` flags or
-a JSON file, and `worker-preview --save` writes the answer `worker-register
---preview-file` reads. `worker-resources` prints one page of the ids and titles of the
+again. A pause, a resume, a refresh and a removal of a worker source, and the pause of a
+mirrored source, say what becomes of its stored copies (`_copies_sentence`). The
+`worker-*` commands call the source worker setup ops: a selection is given as
+`--resource` flags or a JSON file, and `worker-preview --save` writes the answer
+`worker-register --preview-file` reads. `worker-resources` prints one page of the ids and titles of the
 caller's own worker account, which `--resource` takes, and `worker-capabilities` what
 the server behind that account supports. `worker-connect` prints where a person connects
 their own account and starts nothing: the browser that finishes a connection holds its
@@ -2451,8 +2450,10 @@ class _AppliedCheck:
         return 1 if code == 0 and self.missed else code
 
 
-# What an answer's `copies` word says of a worker source's stored copies; `expiring`
-# is worded with the answer's two times.
+# What an answer's `copies` word says of a source's stored copies: a worker source's
+# `kept`, `retiring`, `expiring` (worded with the answer's two times) or `none`, and
+# `withheld_after_acl_bound` after the pause of a mirrored source Loom syncs itself
+# (shared, connected or crawl).
 _COPIES = {
     "kept": "Stored copies are kept.",
     "retiring": "Its stored copies will be removed.",

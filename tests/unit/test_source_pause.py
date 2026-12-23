@@ -285,12 +285,14 @@ def test_a_mirrored_sources_pause_answers_that_its_copies_age_out(
     assert (fake.rows[KEY].paused, out.copies) == (False, "")
 
 
-def test_a_paused_mirrored_sources_copy_is_withheld_once_its_listing_passes_the_bound(
+def test_a_mirrored_copy_is_withheld_unasked_once_its_last_listing_passes_the_bound(
     mirror: _Mirror, upstream: _Upstream, reader: None
 ) -> None:
-    """A paused source takes no listing, so its last one only ages, and the read plan
-    reads no pause. Fails when a copy is served once the start of that listing is older
-    than `knowledge_source_acl_stale_seconds`."""
+    """The clock a pause leaves running: a paused source takes no listing (the sync pass
+    leaves it out, above), so its last one only ages, and the read plan, which reads no
+    pause, judges that listing alone. Fails when a copy is served once the start of its
+    source's last listing is older than `knowledge_source_acl_stale_seconds`, or when
+    the source is asked about it."""
     mirror.age = 0
     mirror.listed = timedelta(minutes=20)  # the last listing before the pause
     assert _served([1]) == ([[_uri(1)]], {})
@@ -358,6 +360,31 @@ def test_a_crawl_source_needs_its_current_operator_too(
     monkeypatch.setattr(crawl_sources, "require_operator", AsyncMock())
     asyncio.run(app.handle_knowledge_source_update(_update(paused=True)))
     assert fake.rows[KEY].paused is True
+
+
+def test_a_crawl_operator_is_judged_again_on_the_row_under_the_lease(
+    fake: _Store, fleet: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a crawl update that moves the source to another operator between the
+    first read and the lease lets the previous operator pause it."""
+    from server.knowledge.app import crawl_sources
+
+    _added(fake)
+    fake.rows[KEY] = dataclasses.replace(
+        fake.rows[KEY], credential_mode="crawl", access=domain.MIRRORED_ACCESS
+    )
+    moved = dataclasses.replace(fake.rows[KEY], crawl_options=SELECTORS)
+    refused = LoomServerError("not the current operator")
+
+    async def operator(src: KnowledgeSource, **_: Any) -> None:
+        if src.crawl_options == SELECTORS:
+            raise refused
+        fake.rows[KEY] = moved  # the transfer lands once the caller was judged
+
+    monkeypatch.setattr(crawl_sources, "require_operator", operator)
+    with pytest.raises(LoomServerError) as e:
+        asyncio.run(app.handle_knowledge_source_update(_update(paused=True)))
+    assert e.value is refused and fake.rows[KEY] is moved and not moved.paused
 
 
 def test_the_audit_row_names_the_pause(fake: _Store, fleet: dict[str, Any]) -> None:

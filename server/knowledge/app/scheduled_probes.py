@@ -7,10 +7,9 @@ Only a source whose credential Loom holds is probed: one shown to its whole name
 with a stored credential (`domain.served`). A connected source's check needs its owner,
 and crawl, mirrored and worker sources read with their owner's or their worker's
 credential, so none of those is probed. Neither is a source a governance block holds, one
-its admin paused (its upstream is sent nothing until it is resumed), one of an inactive
-namespace, one of an org that takes no work on this cell, nor one whose
-status waits for a person (a refused or revoked credential) or for its budget
-(`rate_limited`).
+its admin paused (it is probed again once resumed), one of an inactive namespace, one
+of an org that takes no work on this cell, nor one whose status waits for a person (a
+refused or revoked credential) or for its budget (`rate_limited`).
 
 A pass reads the active sources and the status, block, probe record and Slack config copy
 of their sync states, then probes the due ones, the oldest record first, at most

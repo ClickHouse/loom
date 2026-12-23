@@ -33,6 +33,8 @@ from server.knowledge.domain.source_bindings import (
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
     NAMESPACE_ACCESS,
+    PAUSED,
+    PAUSED_ONLY,
     READS_AS,
     MappedSource,
     json_object,
@@ -163,8 +165,8 @@ async def in_namespaces(
 # options that hold it alone when they set it to true, else ''.
 _PAUSED_OPTIONS = (
     "COALESCE(CASE WHEN pg_input_is_valid(options_json, 'jsonb') "
-    "THEN CASE WHEN (options_json::jsonb -> 'paused') = 'true'::jsonb "
-    """THEN '{"paused":true}' END END, '') AS options_json"""
+    f"THEN CASE WHEN (options_json::jsonb -> '{PAUSED}') = 'true'::jsonb "
+    f"THEN '{PAUSED_ONLY}' END END, '') AS options_json"
 )
 
 

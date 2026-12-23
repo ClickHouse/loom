@@ -924,6 +924,17 @@ async def test_a_connected_source_reads_for_its_owner_only(
     assert "locators" not in rows[-1]["subject"]
 
 
+async def test_a_paused_connected_source_reads_not_permitted_to_anyone_but_its_owner(
+    upstream: _Upstream, registry: dict[str, KnowledgeSource], connected: KnowledgeSource
+) -> None:
+    """Fails when the pause is judged before the owner check: another person would read
+    `unavailable`, which says how a source they may never read stands."""
+    registry["drive"] = replace(connected, paused=True)
+    assert await _read_connected("bob@example.com") == FreshUnavailable(reason="not_permitted")
+    assert await _read_connected("alice@example.com") == FreshUnavailable(reason="unavailable")
+    assert upstream.calls == 0
+
+
 async def test_a_connected_source_under_an_audience_reads_not_permitted(
     upstream: _Upstream, connected: KnowledgeSource
 ) -> None:

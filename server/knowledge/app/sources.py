@@ -3891,8 +3891,8 @@ async def _set_native_paused(
     pause is stored only once every live process honours it (`SOURCE_PAUSE_MIGRATION`); a
     resume writes no new shape. The sync state, its cursors and a request waiting on it
     are left as they are, so a resumed source's next turn goes on from where its last one
-    stopped, and a resume marks a waiting request for the request worker (`start_soon`),
-    which serves it within a minute. Its copies follow their clocks: a pause of a mirrored
+    stopped, and a resume marks a waiting request for the request worker as `start_soon`
+    marks any request. Its copies follow their clocks: a pause of a mirrored
     source answers `copies` `withheld_after_acl_bound`, since its copies are withheld once
     its last listing is older than `knowledge_source_acl_stale_seconds`, and a namespace
     source's follow its card's `deletion_lag_action`."""
@@ -3901,15 +3901,19 @@ async def _set_native_paused(
             f"paused is set in its own call: send it without {', '.join(other)}",
             reason="paused_alone",
         )
-    if src.credential_mode == "crawl":
-        from server.knowledge.app.crawl_sources import require_operator as crawl_operator
+    from server.knowledge.app.crawl_sources import require_operator as crawl_operator
 
+    if src.credential_mode == "crawl":
         await crawl_operator(src)
     await _require_source_admin(input.org, input.namespace, refused=_PAUSE_ADMIN)
     if paused:
         await source_gates.require_fleet(domain.SOURCE_PAUSE_MIGRATION)
     async with sources_lease(input.org, input.namespace):
         fresh = await _fresh_under_lease(src, "knowledge.source.update")
+        if fresh.credential_mode == "crawl":
+            # A crawl update since the read above may have moved the source to another
+            # operator.
+            await crawl_operator(fresh)
         if fresh.paused != paused:
             await store.insert_source(dataclasses.replace(fresh, paused=paused))
             if not paused:

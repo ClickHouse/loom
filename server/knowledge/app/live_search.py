@@ -285,8 +285,8 @@ def _refusal(auth: AuthInfo | None, org: str, query: str) -> Refusal:
 
 def _skip(source: KnowledgeSource, subject: str) -> str:
     """Why the caller's live search leaves `source` out; '' for one it searches. A source
-    its admin paused (`paused`) sends its upstream nothing, and a request that names it
-    reads it `unavailable` (`_classify`)."""
+    its admin paused (`paused`) starts no live read, and a request that names it reads
+    it `unavailable` (`_classify`)."""
     if not source.active or source.credential_mode != "connected":
         return "inactive"
     if source.owner_subject != subject:

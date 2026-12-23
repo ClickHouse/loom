@@ -521,12 +521,13 @@ copy addresses alone, as they always do.
 ### A paused source
 
 A namespace admin pauses a native source with `knowledge.source.update` (`paused: true`)
-for a rollback or an incident: while the flag holds, Loom calls the source's upstream for
-nothing it starts on its own, and the copies already written are served as their clocks
-allow. The flag is one key of the row's `options_json` (`sources.PAUSED`), written only
-as true, beside a crawl source's selectors as the discovery switch is, so every process
-reads it from the registry read it already makes: the sync pass's work list, a prompt
-turn's fresh read and a read's coverage projection. No statement is added per turn.
+for a rollback or an incident: while the flag holds, Loom starts no sync turn, probe or
+live read of the source, except for the calls named after the list below, and the copies
+already written are served as their clocks allow. The flag is one key of the row's
+`options_json` (`sources.PAUSED`), written only as true, beside a crawl source's
+selectors as the discovery switch is, so every process reads it from the registry read
+it already makes: the sync pass's work list, a prompt turn's fresh read and a read's
+coverage projection. No statement is added per turn.
 
 - **Turns.** The sync pass leaves a paused source out of the sources it turns
   (`source_sync._usable`), and a turn whose fresh read under the sources lease finds the
@@ -541,10 +542,12 @@ turn's fresh read and a read's coverage projection. No statement is added per tu
   requested sources first too.
 - **Other upstream calls.** The probes, the store check and the turn backfill leave the
   source out of their candidates, and the change-notification renewal skips its
-  channels, which lapse and are watched again by the first renewal after the resume.
+  channels, which lapse and are watched again by the first renewal after the resume. A
+  pass that read its candidates before the pause landed may still ask the source once.
 - **Live legs.** A live search leaves a paused connected source out and answers it
   `unavailable` when the request names it; a fresh read answers `unavailable`
-  (`fresh._refusal`). So a permission recheck serves the hit as last synced and names it
+  (`fresh._refusal`, after the connected-owner check, so another person still reads
+  `not_permitted`). So a permission recheck serves the hit as last synced and names it
   in `recheck_unavailable`, and a copy past the source's recheck age is withheld as
   `recheck_unavailable`, as for a source that gives no answer. A live leg is an upstream
   call like a turn's, and a pause is used when the upstream must not be called.
@@ -552,25 +555,28 @@ turn's fresh read and a read's coverage projection. No statement is added per tu
   source's copies are served only while its last listing started within
   `knowledge_source_acl_stale_seconds` (`ReadPlan.listing_current`), so a pause longer
   than that withholds them until the first listing after the resume; the pause's answer
-  says so with `copies` `withheld_after_acl_bound`. A namespace source's copies follow its
-  card's `deletion_lag_action` once its last complete listing passes the deletion bound,
-  and the catalogue's clocks still raise its `deletion_lag` contract incident.
+  says so with `copies` `withheld_after_acl_bound`. A namespace source's copies follow
+  its card's `deletion_lag_action` once its last complete listing passes the deletion
+  bound, and the catalogue's clocks still raise its `deletion_lag` contract incident.
 - **State.** A pause and a resume change the registry row alone: the sync state, its
   cursors, the waits of its files and any request stay as they are, so the first turn
   after the resume goes on from the stored cursor. The health rule reads the source
   `paused` with no bound (`coverage_state`), list and inspect answer `paused: true`, and
   the freshness gauges leave it out.
-- **Governance.** A pause and a resume are a namespace admin's, sent alone, and a crawl
-  source's need its current operator too. The row's governed write records the field
-  `sync_paused`, a pause as restrictive and a resume as widening, and the update's audit
-  row names `paused`.
+- **Governance.** A pause and a resume are a namespace admin's, sent alone
+  (`paused_alone`, or the other change's own reason when it is one set alone), and a
+  crawl source's need its current operator too, judged again on the row read under the
+  sources lease. The row's governed write records the field `sync_paused`, a pause as
+  restrictive and a resume as widening, and the update's audit row names `paused`. A
+  connected item update writes over the row it reads under its publication guard, so a
+  pause stored during its probe is kept.
 
-An admin act that names the source (an item update's probe, `check`, `push_configure`)
-calls the upstream as it does for any source. So does a speaker erasure's preview
-(`erasure.speaker_preview`), which looks up a person's chat member ids with a paused Slack
-source's token, since an erasure must not miss a person's messages for a pause; its calls
-draw on the budget of a source not paused when one holds the same token. A worker source
-keeps its own pause in its registration or assignment
+An act that names the source (an item update's probe, `check`, `push_configure`, a
+credential rotation's probe) calls the upstream as it does for any source. So does a
+speaker erasure's preview (`erasure.speaker_preview`), which looks up a person's chat
+member ids with a paused Slack source's token, since an erasure must not miss a person's
+messages for a pause; its calls draw on the budget of a source not paused when one holds
+the same token. A worker source keeps its own pause in its registration or assignment
 ([a worker subject's turn](#a-worker-subjects-turn)).
 
 ## A source a worker syncs for an agent

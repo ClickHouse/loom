@@ -415,10 +415,12 @@ class KnowledgeSource:
     # administrator; 0 is off. Stored under RECHECK_AFTER_S in a native row's options
     # only when set.
     recheck_after_s: int = 0
-    # Whether a namespace administrator paused the source's sync (`paused_option`): no
-    # turn, probe, backfill or live call reaches its upstream, except a speaker erasure's
-    # preview, which still looks up a person's chat member ids with a Slack source's token.
-    # Its copies follow their clocks meanwhile: a mirrored source's are withheld once its
+    # Whether a namespace administrator paused the source's sync (`paused_option`): Loom
+    # starts no turn, probe, backfill or live read of it. A turn already running, a pass
+    # that read the registry before the pause, an act that names the source (an item
+    # update's or rotation's probe, `check`, `push_configure`) and a speaker erasure's
+    # preview, which looks up a person's chat member ids with a Slack source's token,
+    # still call its upstream. Its copies follow their clocks meanwhile: a mirrored source's are withheld once its
     # last listing is older than `knowledge_source_acl_stale_seconds`, and a namespace
     # source's follow its card's `deletion_lag_action` once its last complete listing
     # passes the deletion bound. Stored under PAUSED in a native row's options only when
@@ -1668,6 +1670,9 @@ def recheck_after(options: Mapping[str, Any]) -> int:
 # The key of a native source's stored options that pauses its sync; written only as true,
 # and only once every live process honours it (SOURCE_PAUSE_MIGRATION).
 PAUSED = "paused"
+# A row's stored options as a read's coverage reduces them, when they pause the source:
+# its pause alone, the form `paused_option` reads.
+PAUSED_ONLY = json.dumps({PAUSED: True}, separators=(",", ":"))
 
 
 def paused_option(options: Mapping[str, Any]) -> bool:

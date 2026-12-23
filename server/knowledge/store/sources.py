@@ -99,6 +99,7 @@ from server.knowledge.domain.sources import (
     NAMESPACE_ACCESS,
     PASSED_STATUSES,
     PAUSED,
+    PAUSED_ONLY,
     READS_AS,
     RECHECK_AFTER_S,
     REMOVAL_MARK,
@@ -167,8 +168,7 @@ _COLUMNS = f"{_HISTORY_COLUMNS}, version"
 _COVERAGE_COLUMNS = (
     "org, namespace, name, source_id, kind, source_kind, access, credential_mode, "
     "worker_subject, if(credential_mode = 'worker', config_json, '') AS config_json, "
-    f"if(JSONExtractRaw(options_json, '{PAUSED}') = 'true', '{{\"{PAUSED}\":true}}', '') "
-    "AS options_json"
+    f"if(JSONExtractRaw(options_json, '{PAUSED}') = 'true', '{PAUSED_ONLY}', '') AS options_json"
 )
 # What a search's source filter selects a source by, and the live leg judges a name it
 # does not hold by (`source_filter.resolve`, `live_search._unlisted`): its address, kind,

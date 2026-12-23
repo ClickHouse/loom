@@ -1627,15 +1627,18 @@ _CONTRACT = (
     "bounds, terms and credential mode, and to a namespace admin its qualification and why a "
     "word is unproven; null when its card could not be read."
 )
-# `copies` on an answer that changes a worker source, a closed set: `kept` (the action
-# removes no stored copy and starts no expiry), `retiring` (the stored copies are being
-# removed), `expiring` (the copies stay until two times pass, which the answer carries),
-# `none` (nothing is stored for the source); '' for a source that is not a worker source.
+# `copies` on an answer that changes a source, a closed set: for a worker source `kept`
+# (the action removes no stored copy and starts no expiry), `retiring` (the stored copies
+# are being removed), `expiring` (the copies stay until two times pass, which the answer
+# carries) or `none` (nothing is stored for the source); `withheld_after_acl_bound` for
+# the pause of a mirrored source Loom syncs itself (shared, connected or crawl); '' for
+# any other call (a namespace source's pause, a resume of a native source).
 _COPIES = (
     "What the call does to the source's stored copies: a worker source's `kept`, "
     "`retiring`, `expiring` or `none`; `withheld_after_acl_bound` for the pause of a "
-    "mirrored native source, whose copies are withheld once its last listing is older than "
-    "knowledge_source_acl_stale_seconds; '' for any other call."
+    "mirrored source Loom syncs itself (shared, connected or crawl), whose copies are "
+    "withheld once its last listing is older than knowledge_source_acl_stale_seconds; '' "
+    "for any other call."
 )
 
 
@@ -1783,9 +1786,10 @@ class KnowledgeSourceEntry(BaseModel):
     # assigned to a worker subject. Its private details may still be withheld (no items,
     # empty sync).
     owned_by_caller: bool = False
-    # Whether an admin paused the source: a native source takes no sync pass and sends its
-    # upstream nothing, its copies served as their permission and deletion clocks allow; a
-    # worker registration takes no sync pass and serves no copy; an assigned source is not
+    # Whether an admin paused the source: a native source starts no sync turn, probe or
+    # live read (the exceptions: docs/architecture/document-sources.md, "A paused
+    # source"), its copies served as their permission and deletion clocks allow; a worker
+    # registration takes no sync pass and serves no copy; an assigned source is not
     # claimed by its worker subject.
     paused: bool = False
     # Namespace-wide or checked mirrored document access.
@@ -2327,19 +2331,22 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
     administration and reapproves its exact selectors, items and credential for a fresh
     generation; it probes the delegation, not the items, which each sync pass checks as
     each selected person. `paused` pauses or resumes a source. A native source takes it
-    alone, from a namespace admin (and for a crawl source its current operator): a paused
-    one takes no sync pass, probe or backfill and sends its upstream nothing, a live
-    search or fresh read of it answering `unavailable`. Its copies are served as their
-    clocks allow: a mirrored source's are withheld once its last listing is older than
+    alone, from a namespace admin (and for a crawl source its current operator): a
+    paused one starts no sync turn, probe, backfill or live read, a live search or fresh
+    read of it answering `unavailable`. A turn already running ends, a pass that read
+    the registry before the pause may still ask, and an act that names the source (an
+    item update's probe, `check`, `push_configure`, a rotation's probe) and a speaker
+    erasure's preview still call its upstream. Its copies are served as their clocks
+    allow: a mirrored source's are withheld once its last listing is older than
     `knowledge_source_acl_stale_seconds` (`copies` `withheld_after_acl_bound`), and a
     namespace source's follow its card's `deletion_lag_action`. A request or change
-    notification meanwhile waits for the source's first sync after the resume, which goes
-    on from its stored cursor. A worker source takes no other change but
-    its card and, assigned to a worker subject, `rate_budget`: a source worker's
-    registration for its owner, with writer, or a namespace admin, and a source assigned to
-    a worker subject for the subject that assigned it (SOURCE_MANAGED_BY_REGISTRANT for
-    anyone else), whose resume also needs admin. The
-    card fields (`description`, `tags`, `item_descriptions`, `item_tags`, `authority`,
+    notification meanwhile waits for the source's first sync after the resume, which
+    goes on from its stored cursor. A worker source takes no other change but its card
+    and, assigned to a worker subject, `rate_budget`: a source worker's registration for
+    its owner, with writer, or a namespace admin, and a source assigned to a worker
+    subject for the subject that assigned it (SOURCE_MANAGED_BY_REGISTRANT for anyone
+    else), whose resume also needs admin. The card fields (`description`, `tags`,
+    `item_descriptions`, `item_tags`, `authority`,
     `examples`) set the source's card, of any kind, for a namespace admin, sent with no
     other change; a text that instructs agents or links to another origin, or a tag Loom
     sets itself, is refused and nothing is written. Changed `examples` are run at once,
@@ -2429,8 +2436,9 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
     paused: bool | None = Field(
         None,
         description="true pauses the source's sync and false resumes it; default unchanged. "
-        "Sent with no other change (BAD_CONFIG `paused_alone` for a native source), beside "
-        "`rate_budget` only for a source assigned to a worker subject.",
+        "Sent with no other change, beside `rate_budget` only for a source assigned to a "
+        "worker subject: beside another change of a native source it is BAD_CONFIG "
+        "`paused_alone`, or the other change's own reason when that change is one set alone.",
     )
     repo: OptionalRepoReference = Field(
         None,
@@ -2869,9 +2877,10 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     # assigned to a worker subject. Its private details may still be withheld (no items,
     # empty sync).
     owned_by_caller: bool = False
-    # Whether an admin paused the source: a native source takes no sync pass and sends its
-    # upstream nothing, its copies served as their permission and deletion clocks allow; a
-    # worker registration takes no sync pass and serves no copy; an assigned source is not
+    # Whether an admin paused the source: a native source starts no sync turn, probe or
+    # live read (the exceptions: docs/architecture/document-sources.md, "A paused
+    # source"), its copies served as their permission and deletion clocks allow; a worker
+    # registration takes no sync pass and serves no copy; an assigned source is not
     # claimed by its worker subject.
     paused: bool = False
     # Namespace-wide or checked mirrored document access.

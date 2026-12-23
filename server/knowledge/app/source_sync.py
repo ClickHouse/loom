@@ -1178,9 +1178,9 @@ async def _usable(active: list[KnowledgeSource]) -> list[KnowledgeSource]:
     """The sources a pass syncs of those of active namespaces (`_active`): those it syncs
     (`_syncable`) that their admin has not paused, judged on the registry row the pass
     read, a slack source of private channels only while it may be read (`_readable`). A
-    paused source's freshness is still published, as `paused`, and nothing of its sync
-    state changes, so its first turn after the resume starts from its stored cursor and
-    serves a request that waited."""
+    paused source's freshness is judged `paused`, which the freshness gauges leave out
+    (`source_freshness.publish`), and nothing of its sync state changes, so its first turn
+    after the resume starts from its stored cursor and serves a request that waited."""
     return [s for s in active if _syncable(s) and not s.paused and await _readable(s)]
 
 

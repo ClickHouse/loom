@@ -634,11 +634,13 @@ Pause, Resume and a registration's Sync now show only when the list entry carrie
 `paused`, and a registration's only when the entry carries its `worker` block: a worker
 row the server reads as neither kind offers Retire alone. Every reader sees a **Paused**
 badge on a paused source ([pausing a source](#pausing-a-source)). Sync now on a paused
-source stays listed and cannot be chosen, with its reason: "Paused" for a registration,
-"Paused by" the subject that assigned it for an assigned source. A registration's row shows its owner and a namespace
-admin how its last turn ended, when it ended and when a refresh was requested; a `live`
-registration takes no turn, and its row says nothing of one while none is recorded. Any
-other reader sees "Sync state is not shown for worker sources".
+worker source stays listed and cannot be chosen, with its reason: "Paused" for a
+registration, "Paused by" the subject that assigned it for an assigned source. On any
+other paused source Sync now is offered, and its answer reads "Paused: resume it first."
+A registration's row shows its owner and a namespace admin how its last turn ended, when
+it ended and when a refresh was requested; a `live` registration takes no turn, and its
+row says nothing of one while none is recorded. Any other reader sees "Sync state is not
+shown for worker sources".
 
 Pause, Resume, Sync now and Retire each ask first, then say what the server answered of
 the stored copies, from the answer's `copies`: "Stored copies are kept." (after a pause,
@@ -3475,44 +3477,53 @@ last listing: 2026-12-01T09:30:00+00:00, 40 items listed, digest 1f3a9c02, profi
 
 A namespace admin pauses a source's sync with `knowledge.source.update` and `paused:
 true`, sent alone, and resumes it with `paused: false`; a crawl source takes either from
-its current operator too. A pause is meant for a rollback or an incident: Loom stops
-calling the source's upstream on its own, and what the source already stored is served
-as its clocks allow. While a source Loom syncs itself is paused:
+its current operator too. Beside another change of a source Loom syncs itself, `paused`
+is refused with 422 `BAD_CONFIG` and `reason: "paused_alone"`, or with the other
+change's own reason when that change is also one set alone (a card field, `rate_budget`,
+`discover_org_wide`, `recheck_after_s`). A pause is meant for a rollback or an incident:
+Loom starts no sync turn, probe or live read of the source, with the exceptions below,
+and what the source already stored is served as its clocks allow. While a source Loom
+syncs itself is paused:
 
-- No sync turn starts: the sync worker's pass leaves it out, and a turn already running
-  runs to its end. No probe, store check or turn backfill reaches it, and its change
-  notification channels are not renewed, so they lapse.
+- No sync turn starts: the sync worker's pass leaves it out. No probe, store check or
+  turn backfill reaches it, and its change notification channels are not renewed, so
+  they lapse.
 - `sync_now` answers 409 `SOURCE_PAUSED`. A verified change notification, a fresh read
   that found an item changed, an item update or an archive import records its sync
   request as for any source, and the request waits.
 - A live search that names the source answers it `unavailable`, and one that names no
   source leaves it out. A fresh read of one of its copies answers `fresh_unavailable`
-  `unavailable`. A search's permission recheck serves the hit as last synced and names
-  it in `coverage.recheck_unavailable`, and a copy past the source's
-  [recheck age](#a-sources-recheck-age) is withheld as `recheck_unavailable`: the source
-  is asked nothing. A live leg is an upstream call like a turn's, so it stops too.
+  `unavailable`, to a caller who may read it otherwise. A search's permission recheck
+  serves the hit as last synced and names it in `coverage.recheck_unavailable`, and a
+  copy past the source's [recheck age](#a-sources-recheck-age) is withheld as
+  `recheck_unavailable`: the source is asked nothing. A live leg is an upstream call
+  like a turn's, so it stops too.
 - Its copies are searched and read under the same grants, access lists, retention and
-  exclusion rules as before, and their clocks run on, since the source takes no
-  listing. A [mirrored](#who-reads-a-sources-copies) source's copies are withheld once
-  its last listing is older than `knowledge_source_acl_stale_seconds`, until the first
-  listing after the resume; its pause answers `copies: "withheld_after_acl_bound"` to say
-  so. A namespace source's copies follow its card's `deletion_lag_action` once its last
+  exclusion rules as before, and their clocks run on, since the source takes no listing.
+  A [mirrored](#who-reads-a-sources-copies) source's copies are withheld once its last
+  listing is older than `knowledge_source_acl_stale_seconds`, until the first listing
+  after the resume; its pause answers `copies: "withheld_after_acl_bound"` to say so. A
+  namespace source's copies follow its card's `deletion_lag_action` once its last
   complete listing passes the deletion bound, and the `deletion_lag` contract incident
   still opens.
 - `knowledge.source.list` and `knowledge.source.inspect` answer `paused: true`, and the
   list's `sync.health` reads `paused` with no `lag_bound_s`; a read's coverage and the
   catalogue card say `paused` too.
 
-A resume changes nothing but the flag: the source's next turn goes on from the cursor its
-last turn stored, and a request that waited is served as a new request would be. An act that names
-the source, such as an item update's probe, `check` or `push_configure`, calls the
-upstream as it does for any other source. So does a speaker erasure's preview
-(`erasure.speaker_preview`), which looks up a person's chat member ids with a paused Slack
-source's token, since an erasure must not miss a person's messages for a pause. A pause and a resume write the
-update's audit row with `paused`, and the governance journal records each as the field
-`sync_paused`. A pause answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`) while a
-process of an earlier build still serves ([rolling upgrades](../architecture/rolling-upgrades.md),
-rule 703).
+Some calls still reach the upstream of a paused source. A turn already running runs to
+its end, and a probe, store check or backfill pass that read the registry before the
+pause landed may still ask the source once. An act that names the source calls the
+upstream as it does for any other source: an item update's probe, `check`,
+`push_configure` and a credential rotation's probe. So does a speaker erasure's preview
+(`erasure.speaker_preview`), which looks up a person's chat member ids with a paused
+Slack source's token, since an erasure must not miss a person's messages for a pause.
+
+A resume changes nothing but the flag: the source's next turn goes on from the cursor
+its last turn stored, and a request that waited is served as a new request would be. A
+pause and a resume write the update's audit row with `paused`, and the governance
+journal records each as the field `sync_paused`. A pause answers 503 `OVERLOADED`
+(`reason: "rollout_incomplete"`) while a process of an earlier build still serves
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 707).
 
 ```bash
 loom knowledge source update --namespace docs --name handbook --pause
