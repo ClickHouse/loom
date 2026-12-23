@@ -286,6 +286,8 @@ CACHE_NAMES = frozenset(
         "memory.verb_synonyms",
         "memory.webhook_health",
         "observability.capture_consent",
+        "run_reads_families",
+        "run_reads_seen",
         "slack.config_lost",
         "storage.frontend_assets",
         "storage.frontend_misses",
