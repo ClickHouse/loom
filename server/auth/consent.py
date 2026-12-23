@@ -2006,10 +2006,11 @@ async def exchange_for_member(
     the bot binds audiences gets that `delegation_required` answer too, with a link that
     asks for those audiences, before their groups are read: a group consent's token would
     read wider than they consented to, and the answer says nothing of their membership.
-    A member whose group-consent tokens this process's revocation list holds revoked, after
-    a consent of theirs that binds audiences was approved, gets the answer a person no
-    group consent covers gets, once their coverage is read: a token minted then would be
-    refused on every request until that revocation lapses.
+    A member whose opt-out id this process's revocation list holds revoked gets the answer
+    a person no group consent covers gets, once their coverage is read: within the window
+    after the approval of a consent of theirs that binds audiences
+    (`_end_approvers_group_tokens`), or before their opt-out's row lands. A token minted
+    then would be refused on every request until that revocation lapses.
     `since` was taken before anything was read; `jkt`, when given, the DPoP key the token
     is bound to."""
     from server.auth import login
@@ -2048,9 +2049,6 @@ async def exchange_for_member(
             raise required("not_member")
         if coverage.consent is None:
             raise required("opted_out")
-        # Their opt-out id is revoked: by the approval of a consent of theirs that binds
-        # audiences (`_end_approvers_group_tokens`), or by an opt-out whose row has not
-        # landed. Every token minted now would be refused until that revocation lapses.
         if revocation.is_revoked(opt_out_id(org, bot, person)):
             raise required("inactive")
         try:

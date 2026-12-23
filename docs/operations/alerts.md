@@ -800,9 +800,10 @@ First step: the outcome that rose.
   list holds its cutoff, and for a person whose account is not active. At the token
   endpoint, `inactive` is a redemption or exchange answered `invalid_grant` for a revoked
   bot or person, an inactive account or an unprovisioned person, and a person-assertion
-  exchange for a member whose group-consent tokens are revoked: for about 20 minutes after
-  they approve a consent of their own bound to audiences, even once they revoke it, or
-  after an opt-out whose row has not landed. A disabled bot's
+  exchange for a member whose group-consent tokens are revoked while no live consent of
+  their own binds them: within about 20 minutes of approving a consent bound to audiences
+  that they then revoked or whose approval failed after the revocation, or before an
+  opt-out's row lands. A disabled bot's
   redemption and exchange answer `invalid_client` at its key proof, and with the setting
   off the token endpoint answers `unauthorized_client` before any key is proved: neither
   is counted. Once the revocation list holds a disabled bot or a SCIM deactivation, the
