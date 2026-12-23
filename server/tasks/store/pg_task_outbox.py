@@ -214,8 +214,7 @@ async def history(org: str, task_id: str, *, since: int = 0, limit: int) -> list
         "ORDER BY seq LIMIT $4",
         org,
         str(task_id),
-        # A seq past bigint's range is past every seq.
-        min(int(since), _MAX_SEQ),
+        int(since),
         int(limit),
     )
     return [decode(r["row"]) for r in rows]

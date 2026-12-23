@@ -253,9 +253,6 @@ async def test_history_reads_the_tasks_unsent_events(monkeypatch: pytest.MonkeyP
     [(sql, args)] = fake.sent
     assert "org = $1 AND task_id = $2 AND seq > $3 ORDER BY seq LIMIT $4" in sql
     assert args == (ORG, str(uuid.UUID(int=4)), 0, 5)
-    # A seq past bigint's range reads past every event.
-    await pg_task_outbox.history(ORG, str(uuid.UUID(int=4)), since=2**70, limit=5)
-    assert fake.sent[-1][1] == (ORG, str(uuid.UUID(int=4)), 2**63 - 1, 5)
 
 
 async def test_the_backlog_counts_waiting_and_parked_and_ages_the_oldest_waiting(
