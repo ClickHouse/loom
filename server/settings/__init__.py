@@ -100,6 +100,10 @@ OUTBOUND_HOSTS_IMPLICIT_SETTING = "outbound_hosts_implicit"
 # older process leaves a stored `enforce` out beside an empty list.
 OUTBOUND_HOSTS_ALLOWLIST_SETTING = "outbound_hosts_allowlist"
 
+# The documents class's default vector search method, whose `ivf` waits for every live
+# process to run the centroids' migration (`server.insights.app.setting_gates`).
+DOCUMENTS_METHOD_DEFAULT_SETTING = "vector_method_default_documents"
+
 # The bound on the people one namespace keeps out after person erasures, whose override
 # above what an older build reads waits for the fleet (`server.insights.app.setting_gates`).
 KEEP_OUT_MAX_SETTING = "erasure_keep_out_max_entries"

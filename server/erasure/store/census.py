@@ -925,6 +925,13 @@ _CENSUS: tuple[Substrate, ...] = (
     # version. Deleted by row: by user through `user_bloom`, by namespace, by document
     # under legal holds.
     Substrate("loom.chunk_ivf", UID, "chunk_ivf.delete", "chunk_ivf.delete"),
+    # Centroids are means of a scope's vectors, with no identity column. A namespace
+    # erasure deletes them; a user erasure's `chunk_ivf.delete` deletes every document
+    # generation of each namespace it touched, since a centroid can be one erased
+    # chunk's vector, and the clustered ones train again from the rows left. A held
+    # namespace's build trains again from the documents its holds keep, so its rows are
+    # not counted (`steps_held.RETRAINED_TABLES`).
+    Substrate("loom.vector_centroids", None, "vector_centroids.delete", None),
     Substrate(
         "loom.documents",
         f"({UID} OR {DOCUMENT_PERSON})",

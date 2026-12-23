@@ -2190,6 +2190,11 @@ process of the newer build and run `TRUNCATE TABLE loom.chunk_ivf`: an erasure t
 build runs does not reach the copy's rows
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 694).
 
+Before rolling back to a build without the copy's clusters, stop every process of the
+newer build and run `TRUNCATE TABLE loom.vector_centroids`: an erasure the older build
+runs does not reach the centroids
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 698).
+
 Redeploy the previous image; with the pair, `./redeploy.sh --rollback`. Before rolling
 back to a build without the document vector index, turn the indexes off and wait until
 their tables are empty: an erasure that build runs does not reach the index's rows. Set

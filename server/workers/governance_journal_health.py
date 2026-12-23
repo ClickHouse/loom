@@ -16,7 +16,8 @@ from server.settings import settings
 from server.workers import status, status_store
 from server.workers.governance_journal_drainer import WORKER
 
-# A drainer pass older than this, or an outbox row waiting longer, fails the check.
+# not a setting: a drainer pass older than this, or an outbox row waiting longer, fails
+# the check; the drainer runs every 5 s
 STALE_S: Final = 60
 # The drainer passes the check reads: any older one is stale already.
 PASS_WINDOW: Final = timedelta(minutes=10)

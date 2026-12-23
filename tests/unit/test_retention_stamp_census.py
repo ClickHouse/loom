@@ -34,7 +34,8 @@ STAMPED_SITES = {
     ),
     ("server/knowledge/store/vector_copy.py", "<module>"): (
         "the vector copy of the chunks a move, a re-flag or a tag rewrite copies: binds the "
-        "target's stamps, as the chunk copy sets them"
+        "target's stamps, as the chunk copy sets them; the copy fill copies a namespace's "
+        "own chunks with their stamps"
     ),
 }
 

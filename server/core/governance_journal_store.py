@@ -76,7 +76,7 @@ ZERO_HASH: Final = bytes(32)
 NOTES_PER_OBJECT: Final = 64
 # not a setting: bucket requests one call keeps in flight (marker writes, `holds`)
 MARKER_BATCH: Final = 16
-# Records one verification page holds.
+# not a setting: records one verification page holds; a verification reads every page
 VERIFY_PAGE: Final = 1_000
 # How far before a replay start the anchor record was appended: covers the skew between
 # the drainer's clock and the clock that stamps committed_at.
@@ -95,8 +95,9 @@ _OBJECT_CACHE: Final = 64
 _FIRST_CACHE: Final = 4_096
 # not a setting: how long a writer waits on an object number another write holds open
 _CONFLICT_TRIES: Final = 20
-_CONFLICT_WAIT_S: Final = 0.1
-# How long a read-only bucket store keeps the key history it read.
+_CONFLICT_WAIT_S: Final = 0.1  # not a setting: the pause between those tries
+# not a setting: how long a read-only bucket store keeps the key history it read, so
+# it sees another process's rotation within that time
 HISTORY_TTL_S: Final = 60.0
 
 

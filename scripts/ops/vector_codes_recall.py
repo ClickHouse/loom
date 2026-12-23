@@ -452,6 +452,20 @@ BOUNDED_READS: tuple[Unprobed, ...] = (
     ),
 )
 
+# Reads whose recall the build behind them checks on each namespace, at the multiplier
+# it then serves, before a search runs them.
+CHECKED_READS: tuple[Unprobed, ...] = (
+    Unprobed(
+        name="knowledge_clustered",
+        file="server/knowledge/store/vector_copy.py",
+        function="candidates_ivf",
+        table="loom.chunk_ivf",
+        resolved="module constant",
+        reason="the `ivf` build checks this read's recall@10 on the namespace's own vectors, "
+        "raising its codes multiplier below the floor, before a search routes by its clusters",
+    ),
+)
+
 # coded columns no CODED_READS entry ranks, with why
 UNRANKED: dict[str, str] = {
     "memory_embeddings.memory_key_embedding": (
@@ -460,6 +474,7 @@ UNRANKED: dict[str, str] = {
     "entity_summaries.summary_embedding": "ranked only by a statement shape that is always exact",
     "entity_vectors.entity_embedding": "ranked only among one request's top entities",
     "categories.embedding": "no read ranks it",
+    "chunk_ivf.embedding": "ranked only by the clustered read, whose recall its build checks",
 }
 
 
@@ -902,7 +917,7 @@ class Probe:
             if sets is not None:
                 results[read] = sets
                 verdicts.append(line["verdict"])
-        for site in (*SECOND_LABEL_READS, *SKIPPED_SHAPES, *BOUNDED_READS):
+        for site in (*SECOND_LABEL_READS, *SKIPPED_SHAPES, *BOUNDED_READS, *CHECKED_READS):
             self.say(f"not probed {site.name}: {site.reason}")
         for column, reason in UNRANKED.items():
             self.say(f"not ranked {column}: {reason}")

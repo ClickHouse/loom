@@ -53,8 +53,14 @@ WINDOW_MIN_LEN: Final = 10
 WINDOW_SPAN: Final = 2
 # Hyphen first: the same text is a character class in Python and in ClickHouse's RE2.
 TOKEN_SPLIT: Final = re.compile(r"[-/._ ]+")
+# A longer stored name is filed under no key, so no new name joins it. Writes bound a
+# name (MAX_ENTITY_CHARS), but a map row can predate the bound, and the keys of such a
+# name can run to gigabytes: every `x` and `t` row of a file copies the whole name, so
+# its keys grow with the square of its length.
+# not a setting: the largest value of the UInt16 `clen` column
+MAX_CLEN: Final = 65535
 # The lengths a key that is no window matches.
-ANY_LENGTH: Final = (0, 65535)
+ANY_LENGTH: Final = (0, MAX_CLEN)
 
 
 class NameKey(NamedTuple):
@@ -80,8 +86,11 @@ class QueryKey(NamedTuple):
 
 
 def name_keys(name: str) -> list[NameKey]:
-    """The keys the stored name `name` (a canonical entity name) is filed under."""
+    """The keys the stored name `name` (a canonical entity name) is filed under: none
+    when it is longer than `MAX_CLEN`."""
     n = len(name)
+    if n > MAX_CLEN:
+        return []
     compact = compact_canonical(name)
     keys = [NameKey("c", compact, n)] if compact else []
     kind = identifier_kind(name)

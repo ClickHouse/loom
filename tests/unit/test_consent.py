@@ -1181,8 +1181,9 @@ async def test_an_approval_that_does_not_land_still_ends_the_persons_group_token
         await consent.approve(link, **approval)
     [(token_id, _)] = [kw for step, kw in store.log if step == "revocation"]
     assert token_id == consent.opt_out_id("acme", "helpdesk", "ada") and store.rows == []
-    # The group consent still covers ada, whose own consent never landed: the exchange
-    # issues her a group token, which reads until the revocation list carries the id.
+    # The group consent still covers ada, whose own consent never landed: a replica whose
+    # revocation list does not carry the id yet issues her a group token, and each replica
+    # refuses it once its own list does.
     group = consent.Consent(
         org="acme",
         bot="helpdesk",

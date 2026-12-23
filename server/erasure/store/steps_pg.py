@@ -3503,15 +3503,18 @@ async def delete_pg_person_aliases_by_user(
     the claim check counts as theirs (`alias_rows.addresses_of`), so another person's alias
     at an email the user typed and no provider vouched for stays. The user's name comes off
     the other rows they entered as an org admin, one version above each, so the row keeps
-    the date of its last writer. Both lower-cased (`folded_spellings`). The caller holds the
-    org's alias lease. Returns the rows deleted and rewritten."""
+    the date of its last writer. Both lower-cased (`folded_spellings`). A deletion moves the
+    org's grants watermark in its transaction, as `alias_rows.write` does: the cached grant
+    maps hold a person's verified aliases. The caller holds the org's alias lease. Returns
+    the rows deleted and rewritten."""
     if pg.unstorable(org):
         return 0
     names = [s for s in spellings if not pg.unstorable(s)]
     wanted, held = set(names), set(addresses)
     gone: list[tuple[str, str]] = []
     entered: list[tuple[str, str]] = []
-    async with pg.transaction() as conn:
+    async with grant_cache.writing() as w:
+        conn = w.conn
         rows = await conn.fetch(
             "SELECT person, address, entered_by FROM loom.person_aliases"
             f" WHERE {_ALIASES_OF} FOR UPDATE",
@@ -3535,6 +3538,8 @@ async def delete_pg_person_aliases_by_user(
             if keys:
                 persons, addrs = zip(*keys, strict=True)
                 await conn.execute(statement, org, list(persons), list(addrs))
+        if gone:
+            w.changing(org)
         await _mark_step(conn, org)
     return len(gone) + len(entered)
 
