@@ -1333,7 +1333,7 @@ async def _scrub_shared_copies(
     the copy lacks moved, and the copy's, a promotion since the record was written. `used`
     gets the (key, version) of each copy of `carried` it takes either way."""
     import server.memory.store as memory_repo
-    from server.memory.store.redaction import SharedCopy, earliest_next_shared
+    from server.memory.store.redaction import SharedCopy, earliest_next_shared, next_shared_after
 
     if head_now is not None and head_now.content_sha256 == content_sha256:
         return False, set()
@@ -1351,16 +1351,12 @@ async def _scrub_shared_copies(
     ]
     in_copy = {(c.memory_key, c.version) for c in copies}
     if absent := [(k, v, after) for k, v, after in carried if (k, v) not in in_copy]:
-        held_versions = await memory_repo.shared_key_versions(
-            org, namespace, {k for k, _, _ in absent}
-        )
+        held = await memory_repo.shared_key_versions(org, {(namespace, k) for k, _, _ in absent})
         shared += [
             SharedCopy(
                 k,
                 v,
-                earliest_next_shared(
-                    after, next((x for x in held_versions.get(k, []) if x > v), 0)
-                ),
+                earliest_next_shared(after, next_shared_after(held.get((namespace, k), []), v)),
                 REDACTED_VALUE,
             )
             for k, v, after in absent

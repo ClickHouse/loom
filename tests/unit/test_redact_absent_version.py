@@ -56,7 +56,7 @@ def seen(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         seen["read"].append(source)
         return seen["copies"]
 
-    async def key_versions(org: str, namespace: str, keys: Any) -> dict[str, list[int]]:
+    async def key_versions(org: str, keys: Any) -> dict[tuple[str, str], list[int]]:
         return {}
 
     async def scrub_copies(

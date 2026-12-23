@@ -250,7 +250,8 @@ async def test_a_carried_copy_keeps_a_promotion_the_copy_holds_since(
     """`loom restore-carry` run again in a copy that served since its first apply: a
     promotion of a carried copy's key since then is live text the record knows nothing of
     (its next shared version none), and its search row stays under the copy's own
-    successor, for a copy the copy holds and for one it holds no row of alike."""
+    successor, for a copy the copy holds and for one it holds no row of alike. Where the
+    record's successor is the earlier, a promotion the copy lacks, its row stays too."""
     other = promotion_source("acme", "shop", "b", "-", "-", "k")
     fresh = json.dumps({"note": "promoted since"})
     ch = KeptCH(
@@ -263,6 +264,10 @@ async def test_a_carried_copy_keeps_a_promotion_the_copy_holds_since(
         _vector("s2", 2),  # a carried copy's search row, of a copy the copy holds no row of
         _shared("s2", 8, fresh, source=other),
         _vector("s2", 8),
+        _vector("s3", 2),
+        _vector("s3", 5),  # the store's next promotion, whose shared row the copy lacks
+        _shared("s3", 8, fresh, source=other),
+        _vector("s3", 8),
     )
     monkeypatch.setattr(redaction, "_default_client", lambda: ch)
 
@@ -276,11 +281,11 @@ async def test_a_carried_copy_keeps_a_promotion_the_copy_holds_since(
         sha256_value(SECRET),
         None,
         restored=True,
-        carried=[("s2", 2, 0)],
+        carried=[("s2", 2, 0), ("s3", 2, 5)],
         bounds=[("s1", 3, 0)],
     )
-    assert (held, keys) == (True, {"s1", "s2"})
-    assert await _vectors(ch) == [("s1", 7), ("s2", 8)]
+    assert (held, keys) == (True, {"s1", "s2", "s3"})
+    assert await _vectors(ch) == [("s1", 7), ("s2", 8), ("s3", 5), ("s3", 8)]
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

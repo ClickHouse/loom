@@ -457,16 +457,6 @@ _APPLY_SHARED = (
     "WHERE org = {org:String} AND event_type = 'memory.redact' "
     "AND JSONExtractString(subject, 'shared_source') != ''"
 )
-# The versions the copy's shared tables hold of each of a list of (namespace, key) of the
-# shared copies a record names: the earliest above a scrubbed one is its successor.
-_SHARED_KEY_VERSIONS = (
-    "SELECT namespace, memory_key, groupUniqArray(version) AS versions FROM ("
-    "SELECT namespace, memory_key, version FROM loom.shared WHERE org = {org:String} "
-    "AND (namespace, memory_key) IN {keys:Array(Tuple(String, String))} UNION ALL "
-    "SELECT namespace, memory_key, version FROM loom.shared_versions WHERE org = {org:String} "
-    "AND (namespace, memory_key) IN {keys:Array(Tuple(String, String))}) "
-    "GROUP BY namespace, memory_key"
-)
 # The history rows an apply wrote of the versions its copy lacked, whose traces name the
 # shared copies the store's redaction scrubbed (`_absent_version`).
 _APPLY_REDACTED = (
@@ -1173,12 +1163,16 @@ async def _scrubbed_shared(ch: Any, org: str) -> dict[tuple[str, str], list[list
     store's next version, which the copy may lack. Each is bounded by the earliest
     successor known (`earliest_next_shared`): a carried 0, none then, never reaches past
     a later promotion the copy's shared history holds of the copy's key
-    (`_SHARED_KEY_VERSIONS`), fresh text promoted since among them."""
+    (`shared_key_versions`), fresh text promoted since among them."""
     from server.core.ch_stream import stream_rows
-    from server.core.repo_base import query_all_sliced
     from server.memory.domain.delete_marks import RESTORE_CARRY_TRACE, restore_carry_redaction
     from server.memory.domain.promotion_source import promotion_source
-    from server.memory.store.redaction import REDACTED_VALUE, earliest_next_shared
+    from server.memory.store.redaction import (
+        REDACTED_VALUE,
+        earliest_next_shared,
+        next_shared_after,
+        shared_key_versions,
+    )
 
     by_copy: dict[tuple[str, str], dict[tuple[str, int], int]] = {}
     params = {"org": org, "redacted": REDACTED_VALUE}
@@ -1201,12 +1195,11 @@ async def _scrubbed_shared(ch: Any, org: str) -> dict[tuple[str, str], list[list
         source = (str(r["namespace"]), str(r["source"]))
         named = json.loads(r["shared"])  # as `_redacted` wrote it
         carried.extend((source, str(k), int(v), int(after)) for k, v, after in named)
-    pairs = sorted({(source[0], k) for source, k, _, _ in carried})
-    versions: dict[tuple[str, str], list[int]] = {}
-    for r in await query_all_sliced(ch, _SHARED_KEY_VERSIONS, {"org": org, "keys": pairs}, "keys"):
-        versions[(str(r["namespace"]), str(r["memory_key"]))] = sorted(map(int, r["versions"]))
+    versions = await shared_key_versions(
+        org, {(source[0], k) for source, k, _, _ in carried}, ch=ch
+    )
     for source, k, v, after in carried:
-        later = next((x for x in versions.get((source[0], k), []) if x > v), 0)
+        later = next_shared_after(versions.get((source[0], k), []), v)
         copies = by_copy.setdefault(source, {})
         copies[(k, v)] = earliest_next_shared(copies.get((k, v), 0), after, later)
     return {

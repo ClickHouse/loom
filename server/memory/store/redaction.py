@@ -125,7 +125,7 @@ from server.core import pg
 from server.core.ch import sequential_reads
 from server.core.ch_params import has_one_of
 from server.core.hashing import hash_text
-from server.core.repo_base import _CHClient, _default_client
+from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.vectors.index import state as index_state
 from server.memory.domain.decision_schema import SCHEMA_NAME as DECISION_SCHEMA
 from server.memory.domain.delete_marks import (
@@ -1279,22 +1279,32 @@ def earliest_next_shared(*versions: int) -> int:
     return min((v for v in versions if v), default=0)
 
 
+def next_shared_after(versions: Sequence[int], version: int) -> int:
+    """The first of a key's ascending shared `versions` above `version`, 0 for none."""
+    return next((v for v in versions if v > version), 0)
+
+
 async def shared_key_versions(
-    org: str, namespace: str, keys: Iterable[str], *, ch: _CHClient | None = None
-) -> dict[str, list[int]]:
-    """Each of `keys`' shared versions from any source, ascending, from loom.shared and
-    its history, as `shared_copies` reads them."""
-    ch = ch or _default_client()
-    rows = await ch.query_all(
-        "SELECT memory_key, arraySort(groupUniqArray(version)) AS versions FROM ("
-        "SELECT memory_key, version FROM loom.shared WHERE org = {org:String} "
-        "AND namespace = {ns:String} AND memory_key IN {keys:Array(String)} UNION ALL "
-        "SELECT memory_key, version FROM loom.shared_versions WHERE org = {org:String} "
-        "AND namespace = {ns:String} AND memory_key IN {keys:Array(String)}) "
-        "GROUP BY memory_key " + _SEQUENTIAL,
-        params={"org": org, "ns": namespace, "keys": sorted(keys)},
+    org: str, keys: Iterable[tuple[str, str]], *, ch: Any = None
+) -> dict[tuple[str, str], list[int]]:
+    """The shared versions from any source of each (namespace, key) of `keys`, ascending,
+    from loom.shared and its history, as `shared_copies` reads them, a slice of keys at a
+    time."""
+    rows = await query_all_sliced(
+        ch or _default_client(),
+        "SELECT namespace, memory_key, groupUniqArray(version) AS versions FROM ("
+        "SELECT namespace, memory_key, version FROM loom.shared WHERE org = {org:String} "
+        "AND (namespace, memory_key) IN {keys:Array(Tuple(String, String))} UNION ALL "
+        "SELECT namespace, memory_key, version FROM loom.shared_versions "
+        "WHERE org = {org:String} "
+        "AND (namespace, memory_key) IN {keys:Array(Tuple(String, String))}) "
+        "GROUP BY namespace, memory_key " + _SEQUENTIAL,
+        {"org": org, "keys": sorted(set(keys))},
+        "keys",
     )
-    return {str(r["memory_key"]): [int(v) for v in r["versions"]] for r in rows}
+    return {
+        (str(r["namespace"]), str(r["memory_key"])): sorted(map(int, r["versions"])) for r in rows
+    }
 
 
 async def scrub_shared_copies(
@@ -1375,6 +1385,7 @@ __all__ = [
     "key_versions",
     "kind_record_scrubs",
     "kind_records",
+    "next_shared_after",
     "purge_kind_records",
     "set_chunk_count",
     "profile_keys_built_from",
