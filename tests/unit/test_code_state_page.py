@@ -9,6 +9,7 @@ import json
 from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
+from uuid import uuid4
 
 import pytest
 
@@ -189,9 +190,10 @@ async def test_a_page_derives_the_tag_of_each_repository_once(links, monkeypatch
     """Each row asks every entry for its tag, on the event loop, and a page holds up to
     1,000 rows."""
     names = ("a", "b", "c")
-    remotes = [f"https://github.com/acme/{x}.git" for x in names]
+    owner = uuid4().hex  # no earlier test left these tags in the memo
+    remotes = [f"https://github.com/{owner}/{x}.git" for x in names]
     entries = [
-        {"org": "o", "namespace": f"code-{x}", "repo": f"acme/{x}", "git_remote": r}
+        {"org": "o", "namespace": f"code-{x}", "repo": f"{owner}/{x}", "git_remote": r}
         for x, r in zip(names, remotes, strict=True)
     ]
     monkeypatch.setattr(settings, "code_repos_json", json.dumps(entries))
@@ -203,7 +205,6 @@ async def test_a_page_derives_the_tag_of_each_repository_once(links, monkeypatch
         derived.append(value)
         return of(value)
 
-    remote.entry_tag.cache_clear()
     monkeypatch.setattr(remote, "repo_tag", repo_tag)
     made_from = code_link_reads.inputs_hash(_SHA, ["src/a.py"], "code-c", "-")
     ids = range(1, 51)
