@@ -21,13 +21,16 @@ speaks of.
 
 Under an audience that narrows what the caller reads, the list is authorized on the
 caller's own grants, then cut to the namespaces the audience reads, and only those are
-searched. The rest are counted, not searched: one statement counts their lexical
-candidates, at most `_POOL` each, inside the fan-out's deadline, and the reply's coverage
-marks the code leg partly read and carries the count as `withheld.audience`, left out
-when it is zero or was not counted. A count that fails or does not finish in time is
-named in `degraded` (`code_index: audience_uncounted`), so a reply with no count says
-whether the audience cost no lexical candidate or went uncounted. A count names no
-namespace, row or score.
+searched. The rest are counted, not searched: their lexical candidates, at most `_POOL`
+each, on the lexemes each one's lexical leg would search (for a question past
+`code_search_query_max_tokens`, its rarest lexemes there), one statement for the
+namespaces that search the same lexemes, inside the fan-out's deadline. The count is a
+lower bound for a question of any length, since the vector leg's candidates are not
+counted. The reply's coverage marks the code leg partly read and carries the count as
+`withheld.audience`, left out when it is zero or was not counted. A count that fails or
+does not finish in time is named in `degraded` (`code_index: audience_uncounted`), so a
+reply with no count says whether the audience cost no lexical candidate or went
+uncounted. A count names no namespace, row or score.
 
 The fan-out itself is not memoized and writes no trace row of its own: each
 per-namespace call goes through the ordinary handler and keeps its memo, its trace row
@@ -61,6 +64,7 @@ from server.settings import settings
 
 if TYPE_CHECKING:
     from server.code.domain.units import CodeUnit
+    from server.code.store.index import CodeRepo
 
 SingleSearch = Callable[["CodeSearchInput"], Awaitable["CodeSearchOutput"]]
 
@@ -216,41 +220,20 @@ async def settle(rnd: shipments.Round | None, answered: Answered) -> None:
 async def _count_withheld(
     org: str, inp: CodeSearchInput, withheld: list[str], timeout_ms: int
 ) -> int | None:
-    """The lexical candidates of the `withheld` namespaces, at most `_POOL` each, from
-    the plan the lexical leg starts from, with no corpus-statistics read and no ranking.
-    None when the count fails or does not finish inside `timeout_ms`: the reply is then
-    served with no count and names `code_index: audience_uncounted` in `degraded`. The
-    vector leg's candidates are not counted, so the count is a lower bound on what the
+    """The lexical candidates of the `withheld` namespaces, at most `_POOL` each, counted
+    on the lexemes each namespace's lexical leg would search (`_leg_tokens`), with no
+    ranking. None when the count fails or does not finish inside `timeout_ms`, its
+    corpus-statistics reads included: the reply is then served with no count and names
+    `code_index: audience_uncounted` in `degraded`. The vector leg's candidates are not
+    counted, so for a question of any length the count is a lower bound on what the
     audience lost."""
-    from server.code.app.search.handler import _embedding_model_name
-    from server.code.app.search.shared import _scope_of
-    from server.code.app.search.state import _POOL
-    from server.code.domain.index import query_trim
-    from server.code.store.index import CodeRepo
     from server.observability import degradations
 
-    tokens = query_trim.plan(inp.query, [], settings.code_search_query_max_tokens, {}).tokens
-    if not tokens:
-        return 0
     seconds = max(0.001, timeout_ms / 1000.0)
     try:
         with stops_when_cut():
-            counts = await asyncio.wait_for(
-                CodeRepo().lexical_candidate_counts(
-                    org,
-                    withheld,
-                    inp.embedding_model or _embedding_model_name(),
-                    list(tokens),
-                    path_prefix=inp.path_prefix,
-                    scope=_scope_of(inp),
-                    cap=_POOL,
-                    settings={
-                        "max_execution_time": seconds,
-                        "timeout_before_checking_execution_speed": 0,
-                        "timeout_overflow_mode": "throw",
-                    },
-                ),
-                timeout=seconds,
+            return await asyncio.wait_for(
+                _lexical_candidates(org, inp, withheld, seconds), timeout=seconds
             )
     except TimeoutError as e:
         degradations.partial("code_index", "audience_uncounted", e)
@@ -259,7 +242,75 @@ async def _count_withheld(
         log.warning("code.search: the audience's withheld count failed: %s", type(e).__name__)
         degradations.partial("code_index", "audience_uncounted", e)
         return None
-    return sum(counts.values())
+
+
+async def _lexical_candidates(
+    org: str, inp: CodeSearchInput, withheld: list[str], seconds: float
+) -> int:
+    """`_count_withheld`'s count: one statement for each list of lexemes the `withheld`
+    namespaces' legs search, naming the namespaces that search it, `fanout_cap()` at once.
+    A question within the cap is one list, so one statement."""
+    from server.code.app.search.handler import _embedding_model_name
+    from server.code.app.search.shared import _scope_of
+    from server.code.app.search.state import _POOL
+    from server.code.store.index import CodeRepo
+    from server.core.background import bounded_gather
+
+    repo = CodeRepo()
+    searched_by: dict[tuple[str, ...], list[str]] = {}
+    for ns, tokens in (await _leg_tokens(repo, org, inp, withheld)).items():
+        if tokens:
+            searched_by.setdefault(tuple(tokens), []).append(ns)
+    if not searched_by:
+        return 0
+    model, scope = inp.embedding_model or _embedding_model_name(), _scope_of(inp)
+    limits = {
+        "max_execution_time": seconds,
+        "timeout_before_checking_execution_speed": 0,
+        "timeout_overflow_mode": "throw",
+    }
+    counts = await bounded_gather(
+        fanout_cap(),
+        (
+            repo.lexical_candidate_counts(
+                org,
+                names,
+                model,
+                list(tokens),
+                path_prefix=inp.path_prefix,
+                scope=scope,
+                cap=_POOL,
+                settings=limits,
+            )
+            for tokens, names in searched_by.items()
+        ),
+    )
+    return sum(n for found in counts for n in found.values())
+
+
+async def _leg_tokens(
+    repo: CodeRepo, org: str, inp: CodeSearchInput, withheld: list[str]
+) -> dict[str, list[str]]:
+    """The lexemes the lexical leg of each `withheld` namespace would search for `inp`,
+    planned on the text the search reads (`_search_text`). A question within
+    `code_search_query_max_tokens` is searched by its lexemes as they come, which takes no
+    read. A longer one is searched by its rarest lexemes in each namespace, which the leg
+    picks from that namespace's corpus statistics (`_lexical_terms`): one read of the
+    question's lexemes per namespace, none when the process holds them, `fanout_cap()` at
+    once. The identifiers `expand` would add take a model call and are left out."""
+    from server.code.app.search.lexical import _lexical_terms
+    from server.code.app.search.pipeline import _search_text
+    from server.code.domain.index import query_trim
+    from server.core.background import bounded_gather
+
+    text = _search_text(inp.query, inp.report, {})
+    trim = query_trim.plan(text, [], settings.code_search_query_max_tokens, {})
+    if not trim.active:
+        return dict.fromkeys(withheld, trim.tokens)
+    picked = await bounded_gather(
+        fanout_cap(), (_lexical_terms(repo, org, ns, trim.tokens, {}, trim) for ns in withheld)
+    )
+    return {ns: tokens for ns, (tokens, _idfs) in zip(withheld, picked, strict=True)}
 
 
 def _audience_coverage(out: CodeSearchOutput, n: int | None) -> None:

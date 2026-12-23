@@ -422,7 +422,32 @@ class _Counts:
         await asyncio.sleep(self.delay)
         if self.fails:
             raise RuntimeError("count failed")
-        return self.found
+        return {ns: n for ns, n in self.found.items() if ns in namespaces}
+
+
+class _Corpus:
+    """Each namespace's chunks as their lexeme sets. Answers the corpus-statistics read as
+    `code_corpus_stats` does and the withheld count as `lexical_candidate_counts` does,
+    and records the tokens each namespace was counted on."""
+
+    def __init__(self, chunks: dict[str, list[frozenset[str]]]) -> None:
+        self.chunks = chunks
+        self.counted: dict[str, list[str]] = {}
+
+    async def stats(
+        self, org: str, ns: str, tokens: list[str]
+    ) -> tuple[dict[str, int], int, float]:
+        df = {t: sum(t in c for c in self.chunks[ns]) for t in tokens}
+        return {t: n for t, n in df.items() if n}, len(self.chunks[ns]), 1.0
+
+    async def counts(
+        self, org: str, namespaces: list[str], model: str, tokens: list[str], **kw: Any
+    ) -> dict[str, int]:
+        self.counted.update(dict.fromkeys(namespaces, tokens))
+        return {
+            ns: min(kw["cap"], sum(1 for c in self.chunks[ns] if c & set(tokens)))
+            for ns in namespaces
+        }
 
 
 def _narrowed(monkeypatch: pytest.MonkeyPatch, reads: set[str], counts: _Counts) -> list[str]:
@@ -460,11 +485,19 @@ def _fan_under(
 def test_under_a_group_audience_only_what_it_reads_is_searched_and_the_rest_counted(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from server.code.app.index import corpus_stats
     from server.code.domain.index import query_trim
     from server.settings import settings
 
     counts = _Counts({"s": 3, "b": 200})
     authorized_under = _narrowed(monkeypatch, {"a"}, counts)
+    stats_read: list[str] = []
+
+    async def _stats(repo: Any, org: str, ns: str, *a: Any) -> tuple[dict[str, int], int, float]:
+        stats_read.append(ns)
+        return {}, 0, 0.0
+
+    monkeypatch.setattr(corpus_stats, "stats", _stats)
     single = _Single({"a": _out("a", 2), "s": _out("s", 2), "b": _out("b", 2)})
     inp = _inp(namespaces=["a", "s", "b"], path_prefix="src/")
     out, withheld = _fan_under(_GROUP_G, inp, single)
@@ -474,8 +507,10 @@ def test_under_a_group_audience_only_what_it_reads_is_searched_and_the_rest_coun
     assert [c.namespace for c in single.calls] == ["a"]
     assert [u.namespace for u in out.results] == ["a", "a"] and not out.abstain
     assert out.fanout["namespaces"] == ["a"]
-    # one count names the withheld namespaces, from the lexical leg's own plan
+    # one count names the withheld namespaces, from the lexical leg's own plan: a question
+    # within the cap is searched by its lexemes as they come, so no statistics are read
     plan = query_trim.plan(inp.query, [], settings.code_search_query_max_tokens, {})
+    assert not plan.active and stats_read == []
     assert len(counts.calls) == 1
     call = counts.calls[0]
     assert call["namespaces"] == ["s", "b"] and call["org"] == "acme"
@@ -492,6 +527,65 @@ def test_under_a_group_audience_only_what_it_reads_is_searched_and_the_rest_coun
     wire = out.model_dump_json()
     assert '"s"' not in wire and '"b"' not in wire
     assert withheld == {"s", "b"}
+
+
+_LONG = "how does the server parse the quota limits that a tenant sets in its yaml config"
+
+
+@pytest.mark.parametrize(
+    ("query", "report_prose"),
+    [
+        (_LONG, False),
+        (_LONG + "\n```\nTraceback in zebra_frame of unicorn_handler\n```\n", True),
+    ],
+    ids=["long question", "report searched by its prose"],
+)
+def test_a_long_question_is_counted_on_the_lexemes_each_withheld_lexical_leg_searches(
+    monkeypatch: pytest.MonkeyPatch, query: str, report_prose: bool
+) -> None:
+    """Fails when the count reads a question longer than `code_search_query_max_tokens`
+    by its first lexemes, or a report as sent where the search reads its prose: the
+    lexical leg of each withheld namespace searches the rarest lexemes there of the text
+    the search reads, so such a count also holds every chunk with a common word."""
+    from server.code.app.search.lexical import _lexical_terms
+    from server.code.domain.index import query_trim
+    from server.code.store.index import CodeRepo
+    from server.settings import settings
+
+    common = frozenset({"how", "does", "the", "server", "that", "its", "config"})
+    corpus = _Corpus(
+        {
+            "s": [common] * 150
+            + [frozenset({"parse"})]
+            + [frozenset({"quota"})] * 2
+            + [frozenset({"tenant"})] * 3,
+            "b": [common] * 300
+            + [frozenset({"quota"})]
+            + [frozenset({"tenant"})] * 2
+            + [frozenset({"yaml"})] * 4,
+        }
+    )
+    _narrowed(monkeypatch, {"a"}, _Counts({}))
+    monkeypatch.setattr(CodeRepo, "lexical_candidate_counts", staticmethod(corpus.counts))
+    monkeypatch.setattr(CodeRepo, "code_corpus_stats", staticmethod(corpus.stats))
+    monkeypatch.setattr(settings, "code_corpus_stats_ttl_s", 0)
+    monkeypatch.setattr(settings, "code_search_query_max_tokens", 3)
+    monkeypatch.setattr(settings, "code_search_report_prose", report_prose)
+    single = _Single({"a": _out("a", 2), "s": _out("s", 2), "b": _out("b", 2)})
+    out, _ = _fan_under(_GROUP_G, _inp(query=query, namespaces=["a", "s", "b"]), single)
+
+    # the leg keeps the three rarest lexemes of each namespace; the first 32 are all 14
+    plan = query_trim.plan(_LONG, [], 3, {})
+    assert plan.active and len(plan.tokens) == 14
+
+    async def leg(ns: str) -> list[str]:
+        return (await _lexical_terms(CodeRepo(), "acme", ns, plan.tokens, {}, plan))[0]
+
+    rarest = {"s": ["parse", "quota", "tenant"], "b": ["quota", "tenant", "yaml"]}
+    assert {ns: asyncio.run(leg(ns)) for ns in rarest} == rarest
+    assert corpus.counted == rarest
+    # 1 + 2 + 3 chunks in `s` and 1 + 2 + 4 in `b`: the leg's candidates there
+    assert out.coverage is not None and out.coverage.withheld == {"audience": 13}
 
 
 def test_a_count_that_fails_or_runs_out_of_time_leaves_the_read_served_and_says_so(
@@ -557,12 +651,9 @@ def test_a_query_with_no_lexical_token_counts_nothing_and_reads_nothing(
 ) -> None:
     counts = _Counts({"s": 9})
     _narrowed(monkeypatch, {"a"}, counts)
-    monkeypatch.setattr(
-        "server.code.domain.index.query_trim.plan",
-        lambda *a, **k: type("P", (), {"tokens": ()})(),
-    )
     single = _Single({"a": _out("a", 1), "s": _out("s", 1)})
-    out, _ = _fan_under(_GROUP_G, _inp(namespaces=["a", "s"]), single)
+    # one letter is no lexeme
+    out, _ = _fan_under(_GROUP_G, _inp(query="a ?", namespaces=["a", "s"]), single)
     assert counts.calls == [] and out.coverage is not None
     assert out.coverage.withheld == {} and not out.coverage.complete
 

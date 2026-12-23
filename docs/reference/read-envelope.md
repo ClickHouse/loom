@@ -337,10 +337,13 @@ because the ClickHouse pool has no free slot for each statement it sends at once
 the page served, names `knowledge: audience_uncounted` or
 `memory.search: audience_uncounted` in `degraded`, and leaves the leg `partial` with
 `audience`. A `code.search` over several namespaces or a repository group counts the
-lexical candidates of the namespaces the audience cut, a lower bound since the vector
-leg's are not counted, and names `code_index: audience_uncounted` in `degraded` when that
-count fails or does not finish inside the fan-out's deadline
-([reading for an audience](../architecture/sharing.md#reading-for-an-audience)). An
+lexical candidates of the namespaces the audience cut on the lexemes the lexical leg of
+each would search, which for a question of more than `LOOM_CODE_SEARCH_QUERY_MAX_TOKENS`
+lexemes are its rarest lexemes there. The count is a lower bound for a question of any
+length, since the vector leg's candidates are not counted. The search names
+`code_index: audience_uncounted` in `degraded` when the count fails or does not finish
+inside the fan-out's deadline
+([audiences and code](../architecture/sharing.md#audiences-and-code)). An
 audience also costs a read what no count covers, and the leg is then
 `partial` with `audience` too: the documents leg, the mirrored copies of the namespaces it
 reads, when one of them holds an active mirrored source and the caller's own read would

@@ -349,12 +349,18 @@ only those the audience reads, after checking the whole list, with the namespace
 request names or the deployment's default, on the caller's own grants: a namespace the
 caller cannot read is still refused, and one the audience does not read is never refused
 for the audience, whatever its place in the list. The others are counted, not searched:
-one statement counts their lexical candidates, at most the lexical leg's pool of each,
-and the answer's `coverage.withheld.audience` carries the count, a lower bound since the
-vector leg's candidates are not counted. The code leg is `partial` with reason
-`audience` either way, and `withheld.audience` is left out when the count finds none. A
-count that fails or does not finish inside the fan-out's deadline leaves the read served
-with no `withheld.audience` and names `code_index: audience_uncounted` in `degraded`.
+the count holds their lexical candidates, at most the lexical leg's pool of each, on the
+lexemes the lexical leg of each would search. A question of more than
+`LOOM_CODE_SEARCH_QUERY_MAX_TOKENS` lexemes is searched by its rarest lexemes in each
+namespace, picked from the corpus statistics the leg reads, so the count reads those
+statistics too and counts the namespaces that search the same lexemes in one statement.
+The answer's `coverage.withheld.audience` carries the count, a lower bound for a
+question of any length since the vector leg's candidates are not counted. The count
+reads the question without the identifiers `expand` proposes, which take a model call.
+The code leg is `partial` with reason `audience` either way, and `withheld.audience` is
+left out when the count finds none. A count that fails or does not finish inside the
+fan-out's deadline leaves the read served with no `withheld.audience` and names
+`code_index: audience_uncounted` in `degraded`.
 
 Every replica narrows a read by its audience once every live process runs the build
 that does; `ops.capabilities` reports `audience: enforced` from then, and `pending`
