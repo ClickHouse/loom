@@ -513,15 +513,9 @@ async def _held_originals_under_postgres(client: _SettingsRecorder) -> None:
 
 async def _hold_reads_of_a_deleting_path(client: _SettingsRecorder) -> None:
     """The reads of a namespace's legal holds a deleting path asks before it deletes or
-    keeps (`server.knowledge.store.legal_holds`), whoever calls them, ten statements: a
-    mirror's active holds (its registry row, then the hold rows), the head tags of the
-    addresses asked about, a namespace's count of active holds, the namespaces with an
-    active hold among those asked (a mirror's registry row, then the hold rows) and in
-    the whole org (the hold rows, sent and then answered as one namespace, then that
-    namespace's mirrors), the erasures waiting at an address and the namespace a mirror
-    belongs to (its registry row). The registry rows are read from ClickHouse here, as
-    under the ClickHouse authority. Only the read of the waiting erasures asks for
-    sequential consistency itself."""
+    keeps (`server.knowledge.store.legal_holds`), whoever calls them: the ten statements
+    labelled below. The registry rows are read from ClickHouse here, as under the
+    ClickHouse authority."""
     mirror = "acl-0123456789abcdef01234567"
     record = client.query_all
 
@@ -1871,7 +1865,8 @@ def test_every_statement_of_the_held_steps_is_sent_by_their_one_read() -> None:
     a statement to a ClickHouse client or fetches one, so every ClickHouse statement of the
     module is a decision statement, one no funnel above reaches included. The scan reads
     the module's own source. It does not see a statement another module's function sends,
-    nor a statement text built here and sent elsewhere."""
+    a statement text built here and sent elsewhere, nor a client's method handed on by
+    reference and called under another name."""
     assert _sent_outside_read(Path(steps_held.__file__).read_text()) == []
 
 

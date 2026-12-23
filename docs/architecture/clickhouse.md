@@ -3806,7 +3806,8 @@ residue count, the residue count of a released hold's documents and the whole sp
 release runner, the reads of the legal holds an erasure works beside, which say what its
 steps keep, its record of held documents writes and a release erases
 (`server/erasure/store/steps_held.py`, where one function sends every ClickHouse
-statement of the module, which the test file named below checks by the module's source),
+statement of the module, which `tests/unit/test_ch_decision_settings.py` checks by the
+module's source),
 a document purge's read of the originals the stored versions of held documents name, the
 reads of a namespace's legal holds that a deleting path asks before it deletes or keeps
 (its active holds, the head tags of the addresses asked about, its count of active
@@ -3857,9 +3858,9 @@ Of the reads of legal holds that only fill an answer, those with a statement of 
 keep it (the holds an admin's document and source reads show, a hold's counts by source
 and by repository, the pages of the hold ops), and so does the version of a namespace's
 holds, which only tells a leg where to look again; the head tags of a hold's document
-targets, the title of the one document an admin's refusal names and the erasures waiting
-on a held document are read through the reads above and are decision statements with
-them.
+targets, the title of the one document an admin's refusal names and, for the documents a
+hold lists, the erasures waiting on them and the other holds that keep them are read
+through the reads above and are decision statements with them.
 No statement under
 `server/` turns the query cache or the condition cache on, in SQL text, a settings mapping
 or the JSON default of `LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS`
