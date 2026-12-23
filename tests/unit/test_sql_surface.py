@@ -981,3 +981,104 @@ def test_the_cli_prints_why_a_login_check_could_not_run(
     err = capsys.readouterr().err
     assert "its login could not be checked" in err
     assert "could not log in as it: Code: 516" in err
+
+
+# A drawn password's shape (`draw_password`): the fixed prefix, then hex.
+_DRAWN = "Aa1-" + "5ec4e7" * 8
+
+
+class _QuotesThePasswordCH(RecordingCH):
+    """ClickHouse failing each statement that sets a password with a syntax error that
+    quotes it whole, as one that fails at its first word does."""
+
+    async def execute(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> int:
+        if " IDENTIFIED " in sql:
+            first = sql.split()[0]
+            raise server_error(
+                f"Syntax error: failed at position 1 ({first}): {sql}. Expected one of: "
+                "token. (SYNTAX_ERROR)",
+                62,
+            )
+        return await super().execute(sql, params, **kw)
+
+
+@pytest.mark.parametrize("exists", [False, True], ids=["create", "rotate"])
+def test_a_password_statement_clickhouse_fails_prints_one_line_without_the_password(
+    exists: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A failed CREATE USER, or the ALTER USER of `--rotate`, ends `grant` with
+    ClickHouse's code and message on one line, the password cut out, and exit 1: no
+    traceback, whose text is the server's whole answer."""
+    import argparse
+    import logging
+
+    from server.cli import sql_access as cli
+
+    caplog.set_level(logging.DEBUG)
+    monkeypatch.setattr(surface, "draw_password", lambda: _DRAWN)
+    ch = _fake(exists=exists, cls=_QuotesThePasswordCH)
+    monkeypatch.setattr(cli, "_connected", lambda work, **_declared: asyncio.run(work(ch)))
+    args = argparse.Namespace(
+        user="acme_bi", org="o", namespaces="a", all=False, rotate=exists, views=None
+    )
+    assert cli._cmd_grant(args) == cli.FAILED
+    out, err = capsys.readouterr()
+    (line,) = err.splitlines()
+    assert "Code: 62. DB::Exception: Syntax error" in line
+    assert "IDENTIFIED WITH sha256_password BY '…'" in line
+    assert not out and "Aa1-" not in err and "Aa1-" not in caplog.text
+    assert not ch.inserted("sql_access") and not ch.statements("GRANT ")
+
+
+_QUOTED = f"ALTER USER `acme_bi` IDENTIFIED WITH sha256_password BY '{_DRAWN}'"
+
+
+@pytest.mark.parametrize("command", ["grant", "revoke", "list"])
+def test_every_subcommand_prints_a_clickhouse_failure_on_one_line(
+    command: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import argparse
+
+    from server.cli import sql_access as cli
+
+    def fails(work: Any, **_declared: object) -> Any:
+        raise server_error(
+            f"Syntax error: failed at position 1 (ALTER): {_QUOTED}. (SYNTAX_ERROR)\nmore", 62
+        )
+
+    monkeypatch.setattr(cli, "_connected", fails)
+    args = argparse.Namespace(
+        user="acme_bi", org="o", namespaces="a", all=False, rotate=True, views=None
+    )
+    assert getattr(cli, f"_cmd_{command}")(args) == cli.FAILED
+    out, err = capsys.readouterr()
+    (line,) = err.splitlines()
+    assert "Code: 62." in line and "BY '…'" in line and "Aa1-" not in line
+    assert not out
+
+
+def test_the_cause_of_a_refusal_is_one_line_without_a_password(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A refusal's cause can be ClickHouse's error: it is quoted as a failure is."""
+    import argparse
+
+    from server.cli import sql_access as cli
+    from server.insights.app.sql_access import AccessRefused
+
+    def refused(work: Any, **_declared: object) -> Any:
+        cause = server_error(f"Syntax error: failed at position 1 (ALTER): {_QUOTED}\nmore", 62)
+        raise AccessRefused("acme_bi has a new password but the grant did not finish") from cause
+
+    monkeypatch.setattr(cli, "_connected", refused)
+    args = argparse.Namespace(
+        user="acme_bi", org="o", namespaces="a", all=False, rotate=True, views=None
+    )
+    assert cli._cmd_grant(args) == cli.REFUSED
+    err = capsys.readouterr().err
+    reason, cause = err.splitlines()
+    assert "grant did not finish" in reason
+    assert cause.strip().startswith("Code: 62.") and "BY '…'" in cause and "Aa1-" not in err

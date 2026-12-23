@@ -11,6 +11,7 @@ from typing import Any
 from server.cli._ch import OrgFree, reads, revokes, writes
 
 REFUSED = 2
+FAILED = 1
 
 
 def _scope(args: argparse.Namespace) -> Any:
@@ -86,8 +87,33 @@ def _connected(
     return asyncio.run(_go())
 
 
+def _failed(e: Exception) -> int | None:
+    """What a subcommand prints on stderr and exits with for `e`: a refusal's reason, with
+    its cause on the next line, and REFUSED; a ClickHouse failure on one line and FAILED;
+    None for any other error, which is raised. ClickHouse's text goes through `error_line`,
+    which cuts out each `BY '<password>'` after an IDENTIFIED: a syntax error quotes the
+    statement as sent, a CREATE USER or ALTER USER with the password drawn for it among
+    them."""
+    from clickhouse_connect.driver.exceptions import DatabaseError
+
+    from server.core.ch_errors import error_line
+    from server.core.errors import BACKEND_NOT_NOW
+    from server.insights.app.sql_access import AccessRefused
+
+    if isinstance(e, AccessRefused):
+        print(f"  ✗ {e}", file=sys.stderr)
+        if e.__cause__ is not None:
+            # The operator ran the command: the cause is theirs to read.
+            print(f"    {error_line(e.__cause__)}", file=sys.stderr)
+        return REFUSED
+    if isinstance(e, (DatabaseError, *BACKEND_NOT_NOW)):
+        print(f"  ✗ ClickHouse failed the command: {error_line(e)}", file=sys.stderr)
+        return FAILED
+    return None
+
+
 def _cmd_grant(args: argparse.Namespace) -> int:
-    from server.insights.app.sql_access import AccessRefused, grant
+    from server.insights.app.sql_access import grant
     from server.insights.domain.sql_surface import short_names
 
     try:
@@ -103,12 +129,10 @@ def _cmd_grant(args: argparse.Namespace) -> int:
             orgs=None if args.all else (args.org,),
             org_free=writes("a grant of every org's views") if args.all else None,
         )
-    except AccessRefused as e:
-        print(f"  ✗ {e}", file=sys.stderr)
-        if e.__cause__ is not None:
-            # The operator ran the command: the cause is theirs to read.
-            print(f"    {e.__cause__}", file=sys.stderr)
-        return REFUSED
+    except Exception as e:  # re-raised unless a refusal or a ClickHouse failure (`_failed`)
+        if (code := _failed(e)) is None:
+            raise
+        return code
     verb = "created" if done.created else "updated"
     reads = ", ".join(f"{org}/{ns}" for org, ns in sorted(done.rows))
     print(f"  ✓ {done.user} {verb}; it reads {reads} through {short_names(done.views)}")
@@ -119,15 +143,16 @@ def _cmd_grant(args: argparse.Namespace) -> int:
 
 
 def _cmd_revoke(args: argparse.Namespace) -> int:
-    from server.insights.app.sql_access import AccessRefused, revoke
+    from server.insights.app.sql_access import revoke
 
     try:
         done = _connected(
             lambda ch: revoke(args.user, ch=ch), org_free=revokes("drops a SQL user by name")
         )
-    except AccessRefused as e:
-        print(f"  ✗ {e}", file=sys.stderr)
-        return REFUSED
+    except Exception as e:  # re-raised unless a refusal or a ClickHouse failure (`_failed`)
+        if (code := _failed(e)) is None:
+            raise
+        return code
     if not done.dropped and not done.held:
         print(f"  · no SQL user of the surface named {args.user}, and no scope rows")
         return 0
@@ -142,7 +167,12 @@ def _cmd_list(args: argparse.Namespace) -> int:
 
     by_config = config_restricted()
     status = 0
-    rows, views = _connected(lambda ch: listed(ch=ch), org_free=reads("lists the SQL users"))
+    try:
+        rows, views = _connected(lambda ch: listed(ch=ch), org_free=reads("lists the SQL users"))
+    except Exception as e:  # re-raised unless a ClickHouse failure (`_failed`)
+        if (code := _failed(e)) is None:
+            raise
+        return code
     for row in rows:
         org, ns = str(row["org"]), str(row["namespace"])
         # An empty column is a user whose views were read and that holds none.
