@@ -61,6 +61,13 @@ test("a tracked settings file that names the option turns it off, wherever it is
     [".claude/settings.json", String.raw`{"env": {"LOOM_WORKING\u005fTREE": "send"}}`],
     [".codex/config.toml", 'LOOM_WORKING_TREE = "send"'],
     ["pkg/.env.local", "LOOM_WORKING_TREE=send"],
+    // What a dev container is built from can be anywhere in the repository.
+    ["docker/app.env", "LOOM_WORKING_TREE=send"],
+    ["docker-compose.yml", "services:\n  app:\n    environment:\n      LOOM_WORKING_TREE: send\n"],
+    ["pkg/compose.dev.yaml", "services: {app: {environment: [LOOM_WORKING_TREE=send]}}\n"],
+    ["Dockerfile", "FROM scratch\nENV LOOM_WORKING_TREE=send\n"],
+    ["docker/api.dockerfile", "FROM scratch\nENV LOOM_WORKING_TREE send\n"],
+    ["Containerfile.dev", "FROM scratch\nENV LOOM_WORKING_TREE=send\n"],
     [".devcontainer/devcontainer.json", '{"remoteEnv": {"LOOM_WORKING_TREE": "send"}}'],
     [".devcontainer.json", '{"containerEnv": {"LOOM_WORKING_TREE": "send"}}'],
     ["pkg/app.code-workspace", '{"settings": {"terminal.integrated.env.linux": {"LOOM_WORKING_TREE": "send"}}}'],

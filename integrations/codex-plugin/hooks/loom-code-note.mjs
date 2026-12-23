@@ -179,19 +179,22 @@ async function main() {
   let state = await compare(asOf, true);
   if (state.cause === "no_head") return undefined; // no commit to compare
   const slow = !entries || state.cause === "no_time" ? (session.slow || 0) + 1 : 0;
-  const asks = mayAsk && !offView(payload).off && workingTreeMode({ root, deadline }).mode === "send";
-  if (asks && ["as_of_unknown", "not_asked"].includes(state.cause))
-    state = await compare(asOf || (await servedCommit(root, short, entry, { deadline })), false);
-  const mine = new Set([...(entries ?? []).map((e) => e.path), ...(state.mine ?? [])]);
+  const changedHere = () => [...(entries ?? []).map((e) => e.path), ...(state.mine ?? [])];
+  // An outline is of one file: no other edit bears on it.
+  const bears = (p) => isSource(p, entry.prefixes) && (op !== "code.outline" || p === body.path);
+  const unknown = ["as_of_unknown", "not_asked"].includes(state.cause);
+  // The search reads every tracked settings file, so it runs only where a file could go.
+  const maySend = mayAsk && (unknown || changedHere().some(bears));
+  const asks = maySend && !offView(payload).off && workingTreeMode({ root, deadline }).mode === "send";
+  if (asks && unknown) state = await compare(asOf || (await servedCommit(root, short, entry, { deadline })), false);
+  const mine = new Set(changedHere());
   const wanted = new Set(isList || asks ? [...paths, ...mine] : paths);
   const changed = changedFiles(root, state, entries ?? [], wanted);
   const compared = Boolean(entries && state.mine) && (state.mode === "local" || state.mode === "server");
-  const edited = [...mine].filter((p) => changed.has(p) && isSource(p, entry.prefixes));
-  // An outline is of one file: no other edit bears on it.
-  const relevant = op === "code.outline" ? edited.filter((p) => p === body.path) : edited;
+  const edited = [...mine].filter((p) => changed.has(p) && bears(p));
   const checked =
-    asks && compared && relevant.length
-      ? await checkEdits({ op, input, body, payload, root, entry, edited: relevant, deadline })
+    asks && compared && edited.length
+      ? await checkEdits({ op, input, body, payload, root, entry, edited, deadline })
       : null;
   for (const p of checked?.covered ?? []) changed.delete(p);
   const seenFile = seenPath(payload.session_id, payload.agent_id);

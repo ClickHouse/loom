@@ -3818,8 +3818,9 @@ some of the changes, as beside a function that a macro defines, each file keeps 
 as well. A file also keeps it when your edits change something that the server does not list,
 such as the place of a subclass, or when the answer names it in a part that comes from the index
 both times, such as the usage examples of a definition. Every file keeps it when a number in the
-answer changes and no listed change says why, such as the callers in an impact summary. The line
-lists at most 8 changes and 600 characters, then says how many more there are and in which files.
+answer changes and no listed change says why, such as the callers in an impact summary, or when
+only your edits define the function that the question names. The line lists at most 8 changes and
+600 characters, then says how many more there are and in which files.
 A file that was not checked is named with the reason, such as
 `Not checked: config.py (holds a secret).`
 
@@ -3836,9 +3837,11 @@ own environment, which is the only way under Codex:
 - **Only your own word counts.** `send` sends; every other value, `on` and `true` included, does
   not. While a settings file that git tracks names the option (`.claude/*.json`,
   `.codex/*.toml`, `.vscode/*.json`, `*.code-workspace`, `.zed/*.json`, `.devcontainer/`,
-  `.devcontainer.json`, `.env*`, `mise*.toml`, `.mise*.toml` or a `.toml` file under `mise/` or
-  `.mise/`, in any directory), nothing is sent, since a repository could otherwise decide it for
-  you.
+  `.devcontainer.json`, `.env*`, `*.env`, `*compose*.yml`, `*compose*.yaml`, `*Dockerfile*`,
+  `*Containerfile*`, `mise*.toml`, `.mise*.toml` or a `.toml` file under `mise/` or `.mise/`, in
+  any directory), nothing is sent, since a repository could otherwise decide it for you. The
+  plugin does not find a name that a script puts together, or one set in a file of another name
+  or in a built container image.
 - **The answer stays as it is.** The agent's call is not rewritten, and no file text enters the
   transcript. The added line, which can name your functions, is part of the session.
 

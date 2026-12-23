@@ -337,6 +337,27 @@ test("an answer that found nothing is checked too, and an outline only against i
   assert.equal(requests.length, 2);
 });
 
+test("a function only the edits define keeps the line for each changed file beside the calls of it", async (t) => {
+  const missing = { abstain: true, abstain_code: "symbol_not_found", candidates: [], edges: [] };
+  const call = { path: "b.py", line: 1, from_symbol: "b.py", to_symbol: "new::refresh" };
+  const added = { change: "added", path: "b.py", line: 1, was_line: 0, caller: "b.py", callee: "new::refresh" };
+  const answers = [{ edges: [] }, { edges: [call], overlay_changes: [added] }];
+  const { dir, requests, ask } = await session(t, () => ({ ...UNCHANGED, ...answers.shift() }));
+  write(dir, "new.py", "def refresh(): pass\n");
+  const over = { ...callersOf(), body: missing, env: SEND };
+  assert.equal(
+    await ask([], over),
+    "Loom: 1 file you changed is not in this list: new.py (new). Grep it for refresh before you rely on it.",
+  );
+  write(dir, "b.py", "refresh()\n");
+  assert.equal(
+    await ask([], over),
+    "Loom checked this answer against the 2 files you changed. Added: b.py:1 calls refresh.\n" +
+      "Loom: 2 files you changed are not in this list: b.py, new.py (new). Grep them for refresh before you rely on it.",
+  );
+  assert.equal(requests.length, 2);
+});
+
 test("a file the server did not read, one with a secret and one whose text moved on keep their note", async (t) => {
   const body = { definitions: [{ path: "a.py", symbol: "f", body: "a = 1" }] };
   const now = { definitions: [{ path: "a.py", symbol: "f", body: "a = 2" }] };
@@ -458,6 +479,25 @@ test("a search for consent that does not end takes no line that git alone gives"
   assert.equal(await ask(["a.py"], { env }), NEWER("a.py"));
   assert.equal(keptState(tmp).state.slow, 0);
   assert.deepEqual(requests, []);
+});
+
+test("the settings of the repository are searched only where a changed file could go", {
+  skip: process.platform === "win32",
+}, async (t) => {
+  const { dir, requests, ask } = await session(t, () => UNCHANGED);
+  const { env: slow, calls } = slowGit(t, ":");
+  const env = { ...SEND, ...slow };
+  const searched = () => / grep /.test(` ${fs.readFileSync(calls, "utf8").replaceAll("\n", " \n ")}`);
+  const outline = (file) => ask([], { tool: "outline", input: { path: file }, body: { path: file }, env });
+  assert.equal(await ask(["a.py"], { env }), "");
+  write(dir, "notes.txt", "n\n");
+  assert.equal(await ask(["a.py"], { env }), "");
+  write(dir, "b.py", "b = 2\n");
+  assert.equal(await outline("a.py"), "");
+  assert.equal(searched(), false);
+  assert.deepEqual(requests, []);
+  assert.equal(await outline("b.py"), NO_DIFFERENCE("1 file"));
+  assert.equal(searched(), true);
 });
 
 test("nothing is sent off the record, for a tracked setting, or for a file only the index changed", async (t) => {

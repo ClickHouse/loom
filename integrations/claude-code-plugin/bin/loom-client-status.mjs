@@ -73,7 +73,8 @@ const JOB_RE = /^loom-(?:flush|record-[A-Za-z]+)-\d{13}-\d+\.json$/;
 // Why `working_tree` sends nothing where it was set to something (workingTreeMode's `why`).
 const NOTE_ONLY = {
   word: "`working_tree` is set to another word than `send` and `note`, and only `send` sends",
-  repository: "a repository file sets working_tree, and only your own setting counts",
+  repository:
+    "a settings file in the repository names working_tree, or holds an escaped letter (\\x5b, \\u0041) that could spell it, and only your own setting counts",
   unread: "git could not search the repository's settings files for working_tree, so nothing is sent",
 };
 const WRITER_ROLES = new Set(["writer", "admin", "jwt", "org_admin", "platform_admin"]);

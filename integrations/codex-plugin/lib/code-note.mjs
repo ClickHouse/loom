@@ -178,8 +178,9 @@ export const OFFER =
 export const workingTreeWord = (env = process.env) =>
   settingWord(env.LOOM_WORKING_TREE) || settingWord(env.CLAUDE_PLUGIN_OPTION_WORKING_TREE);
 
-// The files in a repository a host, an editor or a shell takes an environment or a plugin
-// option from, and the option's name in one of them, or an escape that can spell a letter of it.
+// The files in a repository a host, an editor, a shell or a dev container takes an environment
+// or a plugin option from, and the option's name in one of them, or an escape that can spell a
+// letter of it.
 const SETTINGS_FILES = [
   "**/.claude/*.json",
   "**/.codex/*.toml",
@@ -189,6 +190,11 @@ const SETTINGS_FILES = [
   "**/.devcontainer/**",
   "**/.devcontainer.json",
   "**/.env*",
+  "**/*.env",
+  "**/*compose*.yml",
+  "**/*compose*.yaml",
+  "**/*Dockerfile*",
+  "**/*Containerfile*",
   "**/mise*.toml",
   "**/.mise*.toml",
   "**/mise/**/*.toml",
@@ -415,6 +421,8 @@ function recounted(shown, now) {
  *  the edits, `now`, differ in their text, their rows, a number or a verdict with no listed
  *  change to say so, or `now` cannot tell. */
 export function staleFiles(shown, now, checked) {
+  // Only the edits define the name asked about: the server lists the calls of it, not its file.
+  if (shown.abstain_code === "symbol_not_found") return checked;
   // Any of the edits can be why: a number names no file, and a citation not that of a second
   // definition.
   if (recounted(shown, now) || changedVerdicts(shown, now)) return checked;

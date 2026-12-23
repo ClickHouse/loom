@@ -24,6 +24,7 @@ const { clientStatus } = await import("../bin/loom-client-status.mjs");
 const scope = { org: "test-org", namespace: "work" };
 const serverUrl = "https://loom.test";
 const now = Date.UTC(2026, 8, 25);
+const NAMED_IN_REPOSITORY = String.raw`note only: a settings file in the repository names working_tree, or holds an escaped letter (\x5b, \u0041) that could spell it, and only your own setting counts`;
 const token = (exp = Math.floor(now / 1000) + 3600) =>
   `a.${Buffer.from(JSON.stringify({ sub: "tester", org: "test-org", exp })).toString("base64url")}.c`;
 
@@ -512,7 +513,7 @@ test("status says whether edited files go to the server, where to, and why not",
     assert.deepEqual(await line({}, option), {
       name: "code answers",
       grade: "WARN",
-      detail: "note only: a repository file sets working_tree, and only your own setting counts",
+      detail: NAMED_IN_REPOSITORY,
     });
     fs.rmSync(path.join(root, ".git"), { recursive: true });
     assert.equal(await line({}, option), undefined, "outside a checkout the hook asks nothing");
@@ -1401,7 +1402,7 @@ test("after a cd into another checkout the settings of the repository the sessio
       {
         name: "code answers",
         grade: "WARN",
-        detail: "note only: a repository file sets working_tree, and only your own setting counts",
+        detail: NAMED_IN_REPOSITORY,
       },
     );
   } finally {
