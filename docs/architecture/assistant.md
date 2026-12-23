@@ -184,7 +184,12 @@ of one of the answer's own reads that answered holds it verbatim: in the same ca
 inside a longer name (`mycontext.go` holds no `context.go`), so a file or setting name a
 document writes can be quoted (`names.quoted` in `server/assistant/domain/names.py`). A
 refused call, a repeat and the caller's history are no read, so none of them makes a name
-known. Arbitrary result text cannot supply source identifiers for verification. A verified citation proves that evidence was
+known. Neither is a field that echoes the call rather than what it read, so a name the
+model wrote into its own call stays unknown: `applied` and `cut` on any read, the
+`statement`, `columns` and `doc_sets` of `insights.query` (ClickHouse names an unnamed
+column by its expression) and the `columns` and `receipt` of `knowledge.query`
+(`server/assistant/app/citations.py`). Arbitrary result text cannot supply source
+identifiers for verification. A verified citation proves that evidence was
 returned, not that every sentence is entailed by it. Each citation check records
 whether that source was returned to this answer. Support for an uncited answer derives
 from its tool receipts, except an abstention's, which is `none` whatever its calls found:
@@ -366,8 +371,9 @@ call, since two runs with different sets differ only there. One with every comme
 dropped is the SQL the call sent, under rule 2. A text no call returned or sent is
 unverified as unread. The check reads only the answer's own receipts, in process, and runs
 no statement. The assistant reads `statement`, `sql_digest`, `columns`, `rows` and
-`truncated` from an `insights.query` result, and the op keeps those fields' names and
-meaning (`tests/unit/test_insights_query_fields.py`). Ask AI shows each statement under
+`truncated` from an `insights.query` result and `rows`, `truncated` and `receipt.sql` from
+a `knowledge.query` result, and both ops keep those fields' names and meaning
+(`tests/unit/test_insights_query_fields.py`). Ask AI shows each statement under
 its step ([steps](#steps)) and has no control that runs `insights.query`: the op stays out
 of the dashboard (`server/operations/dashboard.py`).
 
@@ -514,12 +520,15 @@ model can correct among the calls sent together, listing the steps of all of the
 once more just before the first text chunk that is not blank, with the `answering` step
 ("Writing the answer") last: a model turn that goes on to call tools may stream blank text
 first. `loom.citations` carries the same list as the last `loom.step`. A whole answer
-carries no steps. An `insights.query` step also carries `statement`, the statement the
-call ran as its result returned it (the SQL itself for a call with no document set, and
-none for a failed call, such as one the tool refused), so a person can read what a count
-counted; it never carries the result's rows, and no other step carries the field. A
-statement is at most the SQL's 20,000 characters and one comment line per set, and like
-the rest of a step it is neither logged nor stored by the server.
+carries no steps. An `insights.query` or `knowledge.query` step also carries
+`statement`, the statement the call ran as its result returned it: for `insights.query`
+the SQL headed by one comment line per document set, or the SQL itself for a call with
+none; for `knowledge.query` the `receipt.sql` its plan compiled to; none for a failed
+call, such as one the tool refused. A person can read what a count counted; the step
+never carries the result's rows, and no other step carries the field. An
+`insights.query` statement is at most the SQL's 20,000 characters and one comment line
+per set, and like the rest of a step a statement is neither logged nor stored by the
+server.
 
 The phase is `searching`, `reading`, `counting`, `querying`, `charting`, `answering` or
 `wrapping_up`, and each op of the assistant's toolset has one, with fixed words for its
@@ -878,7 +887,8 @@ not offered `knowledge.query`, and its catalogue says the facet fields could not
 The plane searches, `knowledge.list` and `knowledge.grep` are left out: one search reads
 memory and documents ranked together. The tool list leads the prompt prefix the provider
 caches, so it never follows the question. Outside corpus mode an answer is offered every
-described tool but `search.query`. After the instructions, the system block tells a
+described tool but `search.query` and `knowledge.query`. After the instructions, the
+system block tells a
 corpus answer to search an identifier as `contains` with `contains_whole: true` and
 never cite a hit whose only match is a longer identifier, to search the latest mention
 with `order: "recent"`, to read a document on with the `next` arguments while a read
@@ -888,9 +898,12 @@ to turn a relative date ("last week", "since Monday") into `since` and `until` f
 current time, with `date: "created"` when the question asks when something was written.
 It names each counting tool the answer is offered: the SQL tool with `doc_sets` to count
 documents by what their text holds, and the facet tool to break them down by facet value.
-It tells the answer to cite the statement each result returns in a fenced `sql` block and,
-when a document set or a result reports `truncated`, to give the count as a lower bound
-("at least N"). The block holds no statement of its own: the model writes each from the
+It tells the answer to cite the statement each result returns in a fenced `sql` block.
+When the SQL tool is offered, it tells the answer to give a count as a lower bound ("at
+least N") when a document set reports `truncated`, since the set holds fewer documents
+than matched; and with either tool, to say more rows matched than a result lists when the
+result reports `truncated`, since each count it lists stays exact. The block holds no
+statement of its own: the model writes each from the
 catalogues it reads. When the indexed sources do not answer, the answer names the sources
 it searched and ends with "The indexed sources do not answer this.", an abstention.
 

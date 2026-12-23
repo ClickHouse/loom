@@ -22,6 +22,8 @@ from server.assistant.domain import support as rule
 from server.core.errors import AssistantUpstreamError
 from server.core.read_envelope import LegCoverage, present_coverage
 from server.help.app import docs
+from server.insights.domain.doc_sets import statement_of
+from server.knowledge.api.models_query import KnowledgeQueryOutput, QueryReceipt, QueryResultColumn
 from server.knowledge.app import facet_reads
 from server.llm import agent as model
 from server.memory.domain import prompt_fence
@@ -53,13 +55,15 @@ PLAN = {
     "aggregates": [{"fn": "count", "name": "n"}],
 }
 PLAN_SQL = "SELECT priority, count() AS n FROM facets_d GROUP BY priority ORDER BY n DESC"
-FACET_ROWS = {
-    "columns": [{"name": "priority", "type": "string"}, {"name": "n", "type": "number"}],
-    "rows": [["high", 4], ["low", 2]],
-    "truncated": False,
-    "complete": True,
-    "receipt": {"snapshots": [], "plan": PLAN, "sql": PLAN_SQL, "params": {}},
-}
+FACET_ROWS = KnowledgeQueryOutput(
+    columns=[
+        QueryResultColumn(name="priority", type="string"),
+        QueryResultColumn(name="n", type="number"),
+    ],
+    rows=[["high", 4], ["low", 2]],
+    complete=True,
+    receipt=QueryReceipt(snapshots=[], plan=PLAN, sql=PLAN_SQL, params={}),
+).model_dump(mode="json")
 DOC = "kb://acme/timeouts.md"
 FETCHED = {
     "found": True,
@@ -455,6 +459,28 @@ def test_a_name_is_quoted_only_whole_and_in_its_case(shipped: Path) -> None:
     assert asyncio.run(citations.unknown_names("`context.go`", [nested])) == []
 
 
+def test_a_name_the_call_wrote_stays_unknown_where_its_result_echoes_it(shipped: Path) -> None:
+    said = "Set `LOOM_FOO_BAR` to 1."
+    sent = {"sql": "SELECT count() FROM docs_x", "doc_sets": {"x": {"contains": "LOOM_FOO_BAR"}}}
+    ran = statement_of(sent["sql"], sent["doc_sets"])
+    assert "LOOM_FOO_BAR" in ran
+    # The statement, and a column ClickHouse names by its expression, echo the call.
+    column = {"name": "countIf(like(body, '%LOOM_FOO_BAR%'))", "type": "UInt64"}
+    counted = {"statement": ran, "columns": [column], "rows": [[0]]}
+    plan = {**PLAN, "where": [{"column": "title", "op": "eq", "values": ["LOOM_FOO_BAR"]}]}
+    receipt = {**FACET_ROWS["receipt"], "plan": plan, "params": {"p0": "LOOM_FOO_BAR"}}
+    later = {"cut": {"reason": "budget", "next": {"arguments": {"query": "LOOM_FOO_BAR"}}}}
+    echoed = [
+        Receipt("insights.query", sent, counted, "model_tool", 1),
+        Receipt("knowledge.query", plan, {**FACET_ROWS, "receipt": receipt}, "model_tool", 1),
+        Receipt("search.query", {"query": "LOOM_FOO_BAR"}, later, "model_tool", 1),
+    ]
+    assert asyncio.run(citations.unknown_names(said, echoed)) == ["LOOM_FOO_BAR"]
+    # A row the statement read is what the read returned.
+    found = Receipt("insights.query", sent, {**counted, "rows": [["LOOM_FOO_BAR"]]}, "m", 1)
+    assert asyncio.run(citations.unknown_names(said, [found])) == []
+
+
 # ---- the corpus abstention
 
 
@@ -505,12 +531,19 @@ def test_the_corpus_block_names_the_counting_tools_it_offers_and_no_statement() 
     assert (
         "Count documents by what their text holds with loom_insights_query and doc_sets, and "
         "break documents down by facet with loom_knowledge_query; cite the statement each "
-        "result returns in a fenced sql block. When a document set or a result reports "
-        'truncated, say the count is a lower bound ("at least N").'
+        "result returns in a fenced sql block. When a document set reports truncated, say "
+        'the count is a lower bound ("at least N"). When a result reports truncated, say '
+        "more rows matched than it lists."
     ) in both
     facets = _flat(instructions.corpus_block({**base, "knowledge.query": "kq"}))
-    assert "Break documents down by facet with kq; cite the statement" in facets
-    assert "doc_sets" not in facets
+    assert (
+        "Break documents down by facet with kq; cite the statement each result returns in a "
+        "fenced sql block. When a result reports truncated, say more rows matched than it "
+        "lists."
+    ) in facets
+    # A facet count is exact whatever its result left out: only a document set's is a
+    # lower bound.
+    assert "doc_sets" not in facets and "lower bound" not in facets
     neither = _flat(instructions.corpus_block(base))
     assert "lower bound" not in neither and "fenced sql" not in neither
     for block in (both, facets, neither):

@@ -11,7 +11,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Final, Literal
 
-from server.assistant.domain.citations import statement_of
+from server.assistant.domain.citations import query_statement
 from server.assistant.domain.searched import page_handle, skips_documents
 
 Phase = Literal[
@@ -26,7 +26,7 @@ class Step:
     """One step of an answer: the op it called ("" for a host step), whether it succeeded,
     who started it (`host_context`, `model_tool` or `host`), how long it took, its phase,
     and its label, plain text of at most `LABEL_MAX` characters. A query's step also
-    carries the statement it ran, as its result returned it (`statement_of`)."""
+    carries the statement it ran, as its result returned it (`query_statement`)."""
 
     op: str
     ok: bool
@@ -168,7 +168,7 @@ def step_of(
     result = result or {}
     label = _label(op, arguments, result)
     # The statement alone, never the result's rows.
-    statement = statement_of(op, arguments, result)
+    statement = query_statement(op, arguments, result)
     return Step(op, True, origin, duration_ms, phase, label, statement or None)
 
 

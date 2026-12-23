@@ -713,11 +713,10 @@ async def _mode(
 ) -> tuple[context.Plan, frozenset[str], str]:
     """The answer's host plan, the ops it is offered and its system block, as its
     namespace's catalogue decides: in corpus mode the plan of the newest question alone
-    (`corpus.plan`), the corpus roster, with facet counting when the namespace's sources
-    declare facet fields (`catalogue.facet_fields`), and the corpus system block
-    (`_corpus_system`); otherwise `context`'s plan from the asker's questions, its roster,
-    and the instructions alone, followed by a line saying the catalogue could not be read
-    when it could not. The catalogue is read as `reader_digest` names the reader, under a
+    (`corpus.plan`), then the corpus roster and system block (`_corpus_system`);
+    otherwise `context`'s plan from the asker's questions, its roster, and the
+    instructions alone, followed by a line saying the catalogue could not be read when it
+    could not. The catalogue is read as `reader_digest` names the reader, under a
     token that reads mirrored documents when `mirrored` (`catalogue.read`). Records the
     catalogue, the mode and the plan's ops on `state`."""
     state.catalogue = await catalogue.read(
@@ -729,10 +728,8 @@ async def _mode(
     questions = [m["content"] for m in history[:-1] if m["speaker"] == "asker"]
     questions.append(history[-1]["content"])
     if state.corpus:
-        # The answer's own namespace alone, so no other namespace's fields reach it.
-        fields = await catalogue.facet_fields(tools.org, [tools.namespace])
-        plan, roster = corpus.plan(questions[-1]), corpus.roster(facets=bool(fields))
-        system = await _corpus_system(tools, instructed, state.catalogue, roster, fields)
+        plan = corpus.plan(questions[-1])
+        roster, system = await _corpus_system(tools, instructed, state.catalogue)
     else:
         plan, roster = context.initial(questions), context.ROSTER
         unread = state.catalogue.failed
@@ -742,20 +739,26 @@ async def _mode(
 
 
 async def _corpus_system(
-    tools: Tools,
-    instructed: str,
-    read: CatalogueRead,
-    roster: frozenset[str],
-    facet_fields: Sequence[str] | None,
-) -> str:
-    """A corpus answer's system block: the instructions, the corpus block naming each
-    tool of `roster` as the answer offers it, the searchable cards of `read` and the
-    `facet_fields` its sources declare (None: they could not be read) within
-    `assistant_catalog_chars`, then the namespace's guide within `assistant_guide_chars`,
-    or a line saying it could not be read. Nothing in it varies per question or per
-    answer, and the catalogue only with what the caller may read. The catalogue's lines
-    and the guide are fenced as data under headings that say so, each with a nonce drawn
-    from the text it fences alone, so the block stays the same while they do."""
+    tools: Tools, instructed: str, read: CatalogueRead
+) -> tuple[frozenset[str], str]:
+    """A corpus answer's roster, with facet counting when its namespace's sources declare
+    facet fields (`catalogue.facet_fields`), and its system block: the instructions, the
+    corpus block naming each tool of the roster as the answer offers it, the searchable
+    cards of `read` and the facet fields within `assistant_catalog_chars` (or a line
+    saying the fields could not be read), then the namespace's guide within
+    `assistant_guide_chars`, or a line saying it could not be read. Nothing in it varies
+    per question or per answer, and the catalogue only with what the caller may read. The
+    catalogue's lines and the guide are fenced as data under headings that say so, each
+    with a nonce drawn from the text it fences alone, so the block stays the same while
+    they do."""
+    # Read once: the guide is read and rendered under the same bound.
+    bound = settings.assistant_guide_chars
+    # The facet fields of the answer's own namespace alone, so no other namespace's reach
+    # it; the two reads are independent, so a cold cache waits for one round trip.
+    facet_fields, guide = await asyncio.gather(
+        catalogue.facet_fields(tools.org, [tools.namespace]), _guide(tools, bound)
+    )
+    roster = corpus.roster(facets=bool(facet_fields))
     named = {op.name: name for name, op in tools.operations.items() if op.name in roster}
     searchable = [c for c in read.cards if c.get("type") in corpus.CORPUS_CARDS]
     parts = [
@@ -769,15 +772,20 @@ async def _corpus_system(
             facet_fields=facet_fields,
         ),
     ]
-    # Read once: the guide is read and rendered under the same bound, and a bound too
-    # small to hold a guide, 0 among them, leaves it out, unread and unnamed.
-    if (bound := settings.assistant_guide_chars) >= corpus_context.GUIDE_MIN_CHARS:
-        text = await catalogue.guide(tools.org, tools.namespace)
-        if text is None:
-            parts.append(corpus_context.GUIDE_UNREAD)
-        elif block := corpus_context.render_guide(text, bound, prompt_fence.new_nonce):
-            parts.append(block)
-    return "\n\n".join(parts)
+    if guide is None:
+        parts.append(corpus_context.GUIDE_UNREAD)
+    elif block := corpus_context.render_guide(guide, bound, prompt_fence.new_nonce):
+        parts.append(block)
+    return roster, "\n\n".join(parts)
+
+
+async def _guide(tools: Tools, bound: int) -> str | None:
+    """The namespace's guide (`catalogue.guide`), None when it could not be read; '' and
+    no read when `bound` is too small to hold a guide, 0 among them, so it is left out
+    unnamed."""
+    if bound < corpus_context.GUIDE_MIN_CHARS:
+        return ""
+    return await catalogue.guide(tools.org, tools.namespace)
 
 
 async def run(

@@ -12,7 +12,7 @@ from server.assistant.api.models import AssistantCitation
 from server.assistant.app.tools import Receipt
 from server.assistant.domain import support as rule
 from server.assistant.domain.citation_fields import SNIPPET_CHARS, display_fields
-from server.assistant.domain.citations import QUERY_STATEMENTS, Citation, parse, section_path
+from server.assistant.domain.citations import Citation, parse, query_statement, section_path
 from server.knowledge.api.models_docset import DocSetSpec
 from server.llm.agent import CitationSpan
 from server.observability.event_args import project_result
@@ -228,8 +228,8 @@ def _applied(arguments: dict[str, Any]) -> dict[str, Any]:
 
 
 def _sql_match(citation: Citation, receipts: list[Receipt]) -> tuple[Receipt | None, str]:
-    """The one query receipt (`QUERY_STATEMENTS`) a sql citation binds to, or None and
-    why not.
+    """The one query receipt (`query_statement`) a sql citation binds to, or None and why
+    not.
 
     Only calls that ran count: a refused call read nothing and left no receipt. A citation
     whose text is a statement a call returned binds to that call: an `insights.query`
@@ -240,12 +240,12 @@ def _sql_match(citation: Citation, receipts: list[Receipt]) -> tuple[Receipt | N
     comment line reordered or rewritten, or with only some of them dropped, matches
     nothing; with all of them dropped it is the SQL the call sent."""
     text = citation.sql.strip()
-    # A result whose statement could not be read (an empty one) binds no citation.
+    # Another op's receipt, or a result whose statement could not be read (an empty one),
+    # binds no citation.
     runs = [
         (receipt, statement)
         for receipt in receipts
-        if (ran := QUERY_STATEMENTS.get(receipt.op)) is not None
-        and (statement := ran(receipt.arguments, receipt.result).strip())
+        if (statement := query_statement(receipt.op, receipt.arguments, receipt.result).strip())
     ]
     for receipt, statement in runs:
         if statement == text:

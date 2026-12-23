@@ -3,29 +3,48 @@ answer's own reads."""
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
-from typing import Any
+from collections.abc import Iterator, Mapping, Sequence
+from typing import Any, Final
 
 from server.assistant.app.tools import Receipt
 from server.assistant.domain import names
 from server.help.app import docs as help_docs
 from server.help.domain import index as help_index
 
+# The fields of a result that echo its call rather than what it read, so a name the model
+# wrote into its own call is never one a read returned: on any read, the options served
+# otherwise than asked and the call that reads the rest; on `insights.query`, the columns
+# (an unnamed one is named by its expression), the statement it ran and its report of the
+# document sets it was sent; on `knowledge.query`, the columns its plan named and the
+# receipt, which holds the plan, its parameters and the statement it compiled to.
+_ECHOES: Final = frozenset({"applied", "cut"})
+_ECHOES_BY_OP: Final[Mapping[str, frozenset[str]]] = {
+    "insights.query": _ECHOES | {"columns", "statement", "doc_sets"},
+    "knowledge.query": _ECHOES | {"columns", "receipt"},
+}
 
-async def unknown_names(answer_text: str, receipts: Sequence[Receipt] = ()) -> list[str]:
+
+async def unknown_names(answer_text: str, receipts: Sequence[Receipt]) -> list[str]:
     """The op and LOOM_* names `answer_text` writes that this build neither serves nor
     documents and that no result of `receipts`, the answer's reads that answered, holds
-    verbatim (`names.quoted`); none when the documentation cannot be read, since every
-    name it writes would then look unknown. A refused call, a repeat and the caller's
-    history are no receipt, so none of them makes a name known."""
+    verbatim (`names.quoted`) outside the fields that echo its call (`_ECHOES_BY_OP`);
+    none when the documentation cannot be read, since every name it writes would then
+    look unknown. A refused call, a repeat and the caller's history are no receipt, so
+    none of them makes a name known."""
     ix = await help_docs.index()
     if ix is None:
         return []
     unknown = names.unknown(answer_text, _known(ix))
     if not unknown:
         return unknown
-    held = names.quoted(unknown, (text for r in receipts for text in _strings(r.result)))
+    held = names.quoted(unknown, (text for r in receipts for text in _read(r)))
     return [name for name in unknown if name not in held]
+
+
+def _read(receipt: Receipt) -> Iterator[str]:
+    """Every string `receipt`'s result holds outside the fields that echo its call."""
+    echoes = _ECHOES_BY_OP.get(receipt.op, _ECHOES)
+    return _strings([value for key, value in receipt.result.items() if key not in echoes])
 
 
 def _strings(value: Any) -> Iterator[str]:

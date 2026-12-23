@@ -76,7 +76,7 @@ QUERY_STATEMENTS: Final[Mapping[str, Callable[[Mapping[str, Any], Mapping[str, A
 }
 
 
-def statement_of(op: str, arguments: Mapping[str, Any], result: Mapping[str, Any]) -> str:
+def query_statement(op: str, arguments: Mapping[str, Any], result: Mapping[str, Any]) -> str:
     """The statement a call of query op `op` ran (`QUERY_STATEMENTS`); '' for another op."""
     ran = QUERY_STATEMENTS.get(op)
     return ran(arguments, result) if ran else ""

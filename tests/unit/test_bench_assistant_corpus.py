@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -254,7 +255,7 @@ def test_a_count_passes_on_an_answered_counting_call_and_a_cut_set_on_a_lower_bo
         assert judged.passed and judged.lower_bound
 
 
-def test_counted_runs_are_read_by_run_id() -> None:
+def test_a_count_is_judged_by_whether_its_run_counted() -> None:
     asked = [
         (COUNTS[0], _asked("12 documents.", "supported", "assistant-1"), ""),
         (COUNTS[1], _asked("7 documents.", "unsupported", "assistant-2"), ""),
@@ -268,6 +269,30 @@ def test_counted_runs_are_read_by_run_id() -> None:
     ]
     assert bench.verdict(judged[:2], min_share=0.5) == "pass"
     assert bench.verdict(judged) == "withheld"
+
+
+def test_counted_runs_read_the_ledger_for_the_answers_counting_calls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    read: list[tuple[Any, ...]] = []
+
+    def rows(*args: Any) -> list[dict[str, Any]]:
+        read.append(args)
+        return [{"run_id": "assistant-1"}, {"run_id": "assistant-3"}]
+
+    monkeypatch.setattr(bench, "ch_rows", rows)
+    ledger = bench.Ledger("https://ch.example.com:8443", "reader", "secret", "loom")
+    runs = ["assistant-1", "assistant-2", "assistant-3"]
+    assert bench.counted_runs(ledger, "acme", "ns", runs) == {"assistant-1", "assistant-3"}
+    ((url, user, password, sql, params),) = read
+    assert (url, user, password) == (ledger.url, ledger.user, ledger.password)
+    assert params == {
+        "org": "acme",
+        "namespace": "ns",
+        "runs": "['assistant-1','assistant-2','assistant-3']",
+        "ops": "['insights.query','knowledge.query']",
+    }
+    assert "FROM loom.agent_events" in sql and "error_code = ''" in sql
 
 
 def test_an_unanswerable_line_passes_on_an_abstention_with_no_support() -> None:
@@ -298,3 +323,54 @@ def test_a_statement_in_the_instructions_or_the_guide_withholds_a_count_run() ->
     assert bench.prompt_sql(guide("Count with `SELECT count() FROM docs`."), "acme", "ns") == (
         "the namespace's guide holds a SQL statement"
     )
+
+
+# ---- false abstentions
+
+ABSTAINS = "Searched: all sources. The indexed sources do not answer this."
+
+
+def _abstaining() -> dict[str, list[bench.Judged | bench.TimeJudged | bench.AskJudged]]:
+    """By set the sources answer, a line whose answer passes it and abstains anyway, then
+    one whose answer passes it without abstaining."""
+    line = LINES[0]
+    cited = _answer((line.target_uri, True))
+    last_week = next(t for t in TIMED if t.since == "week-1w" and t.sources)
+    window = {"since": "2026-12-07T00:00:00Z", "until": "2026-12-14T00:00:00Z", "date": "created"}
+    searched = {"searched": _searched({"query": "q", "sources": ["wiki"], **window})}
+    whole = next(c for c in COUNTS if not c.cut_set)
+    return {
+        "identifiers": [
+            bench.judge(line, {**cited, "answer": f"{line.owner} owns it. {ABSTAINS}"}),
+            bench.judge(line, {**cited, "answer": f"{line.owner} owns it."}),
+        ],
+        "time_scoped": [
+            bench.judge_time(last_week, {**searched, "answer": ABSTAINS}, ASKED),
+            bench.judge_time(last_week, {**searched, "answer": "Two pages changed."}, ASKED),
+        ],
+        "aggregates": [
+            bench.judge_count(whole, _asked(f"12 documents. {ABSTAINS}", "supported"), True),
+            bench.judge_count(whole, _asked("12 documents.", "supported"), True),
+        ],
+    }
+
+
+def test_each_answered_set_records_an_answer_that_abstains() -> None:
+    abstaining = _abstaining()
+    assert list(abstaining) == list(bench.ANSWERABLE)
+    assert "unanswerable" not in bench.ANSWERABLE
+    for name, (abstained, answered) in abstaining.items():
+        assert (abstained.passed, abstained.abstained) == (True, True), name
+        assert (answered.passed, answered.abstained) == (True, False), name
+
+
+def test_a_set_the_sources_answer_fails_when_too_many_answers_abstain() -> None:
+    bound = bench.MAX_FALSE_ABSTENTION
+    for name, (abstained, answered) in _abstaining().items():
+        # One answer in ten abstaining is within the bound, two are not.
+        tenth = [abstained, *[replace(answered, id=f"l{n}") for n in range(9)]]
+        assert bench.verdict(tenth, max_false_abstention=bound) == "pass", name
+        fifth = [abstained, abstained, *tenth[2:]]
+        assert bench.verdict(fifth, max_false_abstention=bound) == "fail", name
+        # Without a bound, as on `unanswerable`, every line passing passes.
+        assert bench.verdict(fifth) == "pass", name

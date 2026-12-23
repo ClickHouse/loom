@@ -10,9 +10,10 @@ never in a wider one.
 
 Each process keeps what it read for `_CONTEXT_TTL_S`, so answers asked together read the
 catalogue, the guide and the facet fields once and send the same prompt prefix, and an
-edit of any shows in answers within that time. A catalogue is kept per reader (`read`), since the
-cards are what the answer's token may see, and the kept ones weigh `_KEPT_BYTES` at most;
-a failed read, or one that left a part unread for a cause that passes, is never kept."""
+edit of any of them shows in answers within that time. A catalogue is kept per reader
+(`read`), since the cards are what the answer's token may see, and the kept ones weigh
+`_KEPT_BYTES` at most; a failed read, or one that left a part unread for a cause that
+passes, is never kept."""
 
 from __future__ import annotations
 
@@ -47,7 +48,7 @@ _MAX_BYTES: Final = 2_000_000
 # so a read that names one serves its answer and is not kept.
 _STEADY_REASONS: Final = frozenset({"hits"})
 # How long a process keeps a catalogue, a guide or the facet fields it read.
-# not a setting: an edit of either shows in answers within it
+# not a setting: an edit of any of them shows in answers within it
 _CONTEXT_TTL_S: Final = 60.0
 # The bytes of the replies the kept catalogues were read from, at most. Each reader keeps
 # a copy of its own, so this bound, not the entry count, holds a large catalogue to a few

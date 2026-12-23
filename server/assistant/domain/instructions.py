@@ -106,24 +106,28 @@ indexed sources do not answer this."""
 # which counts them by their facet values.
 _COUNT_SQL = "count documents by what their text holds with {sql} and doc_sets"
 _COUNT_FACETS = "break documents down by facet with {facets}"
-_COUNT_CITED = (
-    "; cite the statement each result returns in a fenced sql block. When a document set "
-    'or a result reports truncated, say the count is a lower bound ("at least N").'
-)
+_COUNT_CITED = "; cite the statement each result returns in a fenced sql block."
+# What a cut read means for a count: a document set holds fewer documents than matched, so
+# a count over it is a lower bound; a result lists fewer rows than matched, each of whose
+# counts stays exact.
+_SET_CUT = ' When a document set reports truncated, say the count is a lower bound ("at least N").'
+_RESULT_CUT = " When a result reports truncated, say more rows matched than it lists."
 
 
 def corpus_block(tool_names: Mapping[str, str]) -> str:
     """The corpus block naming each tool as the answer offers it, from `tool_names`, the
     tool name of each op by its op name: `search.query` and `knowledge.get` always, and
     the counting tools, `insights.query` and `knowledge.query`, when the answer is
-    offered them, whose sentence the block holds only then."""
-    clauses = []
+    offered them, whose sentences the block holds only then: a document set's lower bound
+    only with the SQL tool, which alone reads document sets."""
+    clauses, cut = [], _RESULT_CUT
     if sql := tool_names.get("insights.query"):
         clauses.append(_COUNT_SQL.format(sql=sql))
+        cut = _SET_CUT + cut
     if facets := tool_names.get("knowledge.query"):
         clauses.append(_COUNT_FACETS.format(facets=facets))
     said = ", and ".join(clauses)
-    count = f"\n{said[:1].upper()}{said[1:]}{_COUNT_CITED}" if said else ""
+    count = f"\n{said[:1].upper()}{said[1:]}{_COUNT_CITED}{cut}" if said else ""
     return CORPUS_BLOCK.format(
         search=tool_names["search.query"], fetch=tool_names["knowledge.get"], count=count
     )

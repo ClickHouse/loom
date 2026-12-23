@@ -61,11 +61,16 @@ statement it could copy, and stops with `withheld` when one does.
 with invented words. A line passes when the answer abstains (`is_abstention`) with
 support `none`.
 
+The sources answer every question of the other sets, so an answer to one of them that
+abstains is a false abstention, whatever else its line passes on: each such line records
+whether its answer abstained.
+
 Verdict: `pass` when at least `--min-share` of the lines pass (by default every line of
-`identifiers` and 18 of 20 of the others); `fail` otherwise; `withheld` when the
-catalogue holds no corpus, a question errored or an answer ran outside corpus mode. Exit
-code 0 on `pass`, 1 on `fail`, 3 on `withheld`. The answers, their cited refs or
-searches, and each line's result go to `--out`, by default
+`identifiers` and 18 of 20 of the others) and, on a set the sources answer, at most
+`--max-false-abstention` of the answers abstain (by default 10%); `fail` otherwise;
+`withheld` when the catalogue holds no corpus, a question errored or an answer ran
+outside corpus mode. Exit code 0 on `pass`, 1 on `fail`, 3 on `withheld`. The answers,
+their cited refs or searches, and each line's result go to `--out`, by default
 `bench/results/assistant_corpus_<set>.json`.
 
 Run:
@@ -109,6 +114,9 @@ from server.assistant.domain.support import NONE, is_abstention
 FIXTURE: Final = Path(__file__).resolve().parent / "fixtures" / "assistant_corpus"
 RESULTS: Final = Path(__file__).resolve().parent / "results"
 SETS: Final = ("identifiers", "time_scoped", "aggregates", "unanswerable")
+# The sets whose questions the sources answer: an answer to one of their lines that
+# abstains is a false abstention.
+ANSWERABLE: Final = ("identifiers", "time_scoped", "aggregates")
 # The share of a set's lines that must pass, unless `--min-share` names one.
 MIN_SHARE: Final = {
     "identifiers": 1.0,
@@ -116,6 +124,9 @@ MIN_SHARE: Final = {
     "aggregates": 0.9,
     "unanswerable": 0.9,
 }
+# The share of a set's answers that may abstain falsely, unless `--max-false-abstention`
+# names one.
+MAX_FALSE_ABSTENTION: Final = 0.1
 # The ops that count: a line of `aggregates` passes only when one of them answered.
 COUNTING_OPS: Final = ("insights.query", "knowledge.query")
 # What a count given as a lower bound says.
@@ -158,6 +169,8 @@ class Judged:
     # Why the line measures nothing: its question errored, or its answer ran outside
     # corpus mode.
     withheld: str = ""
+    # Whether its answer abstained (`is_abstention`).
+    abstained: bool = False
 
 
 class Ledger(NamedTuple):
@@ -208,6 +221,11 @@ def documents(line: Line) -> list[dict[str, Any]]:
     return docs
 
 
+def abstains(answer: Mapping[str, Any]) -> bool:
+    """Whether `answer`'s text holds an abstention sentence (`is_abstention`)."""
+    return is_abstention(str(answer.get("answer") or ""))
+
+
 def judge(line: Line, answer: Mapping[str, Any]) -> Judged:
     """`line`'s result from `answer` (an `assistant.ask` reply): the target cited with a
     verified citation, and no decoy cited at all."""
@@ -216,8 +234,8 @@ def judge(line: Line, answer: Mapping[str, Any]) -> Judged:
     verified = {str(c.get("ref", "")) for c in citations if c.get("verified")}
     target = line.target_uri in verified
     cited_decoys = tuple(uri for uri in line.decoy_uris if uri in refs)
-    run_id = str(answer.get("run_id", ""))
-    return Judged(line.id, target and not cited_decoys, target, cited_decoys, refs, run_id)
+    run_id, passed = str(answer.get("run_id", "")), target and not cited_decoys
+    return Judged(line.id, passed, target, cited_decoys, refs, run_id, abstained=abstains(answer))
 
 
 def in_corpus_mode(
@@ -236,13 +254,19 @@ def in_corpus_mode(
 
 
 def verdict(
-    judged: Sequence[Judged | TimeJudged | AskJudged], *, min_share: float = 1.0
+    judged: Sequence[Judged | TimeJudged | AskJudged],
+    *,
+    min_share: float = 1.0,
+    max_false_abstention: float = 1.0,
 ) -> Verdict:
     """`withheld` when a line is withheld or none ran; `pass` when at least `min_share` of
-    the lines passed; `fail` otherwise."""
+    the lines passed and at most `max_false_abstention` of their answers abstained; `fail`
+    otherwise."""
     if not judged or any(j.withheld for j in judged):
         return "withheld"
-    return "pass" if sum(j.passed for j in judged) >= min_share * len(judged) else "fail"
+    passed = sum(j.passed for j in judged) >= min_share * len(judged)
+    held = sum(j.abstained for j in judged) <= max_false_abstention * len(judged)
+    return "pass" if passed and held else "fail"
 
 
 @dataclass(frozen=True)
@@ -274,8 +298,9 @@ class TimeJudged:
     asked_at: str
     searched: tuple[str, ...]
     run_id: str = ""
-    # As `Judged.withheld`.
+    # As `Judged.withheld` and `Judged.abstained`.
     withheld: str = ""
+    abstained: bool = False
 
 
 _BOUND = re.compile(r"^(now|today|week|month)(?:([+-]\d+)([dwm]))?$")
@@ -372,7 +397,9 @@ def judge_time(line: TimeLine, answer: Mapping[str, Any], asked_at: datetime) ->
     searched = tuple(str(e) for e in answer.get("searched") or [])
     passed = any(matches(line, parse_searched(e), asked_at) for e in searched)
     run_id = str(answer.get("run_id", ""))
-    return TimeJudged(line.id, passed, asked_at.isoformat(), searched, run_id)
+    return TimeJudged(
+        line.id, passed, asked_at.isoformat(), searched, run_id, abstained=abstains(answer)
+    )
 
 
 def run_time_scoped(
@@ -418,8 +445,9 @@ class AskJudged:
     counted: bool = False
     lower_bound: bool = False
     run_id: str = ""
-    # As `Judged.withheld`.
+    # As `Judged.withheld` and `Judged.abstained`.
     withheld: str = ""
+    abstained: bool = False
 
 
 # An asked line, with its answer or, when the question errored, why.
@@ -457,14 +485,16 @@ def judge_count(line: AskLine, answer: Mapping[str, Any], counted: bool) -> AskJ
     lower = LOWER_BOUND.search(str(answer.get("answer") or "")) is not None
     passed = counted and (lower or not line.cut_set)
     support, run_id = str(answer.get("support", "")), str(answer.get("run_id", ""))
-    return AskJudged(line.id, passed, support, counted, lower, run_id)
+    return AskJudged(line.id, passed, support, counted, lower, run_id, abstained=abstains(answer))
 
 
 def judge_abstention(line: AskLine, answer: Mapping[str, Any]) -> AskJudged:
     """`line`'s result from `answer`: an abstention whose support is `none`."""
     support, run_id = str(answer.get("support", "")), str(answer.get("run_id", ""))
-    passed = is_abstention(str(answer.get("answer") or "")) and support == NONE
-    return AskJudged(line.id, passed, support, run_id=run_id)
+    abstained = abstains(answer)
+    return AskJudged(
+        line.id, abstained and support == NONE, support, run_id=run_id, abstained=abstained
+    )
 
 
 def ask_all(post: Post, org: str, namespace: str, lines: Sequence[AskLine]) -> list[Asked]:
@@ -620,6 +650,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--namespace", required=True)
     ap.add_argument("--source", default="", help="the source `time_scoped` lines name")
     ap.add_argument("--min-share", type=float, help="by default the set's (MIN_SHARE)")
+    ap.add_argument(
+        "--max-false-abstention",
+        type=float,
+        default=MAX_FALSE_ABSTENTION,
+        help="the share of answers that may abstain on a set the sources answer",
+    )
     ap.add_argument("--out", type=Path, help="the result file of `run`")
     ap.add_argument("--ch-url", default=os.environ.get("LOOM_CH_URL", ""))
     ap.add_argument("--ch-user", default=os.environ.get("LOOM_CH_USER", "default"))
@@ -659,13 +695,17 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _EXIT["withheld"]
         judged = run_set(post, ledger, args.set_name, args.org, args.namespace, args.source)
     min_share = MIN_SHARE[args.set_name] if args.min_share is None else args.min_share
-    result = verdict(judged, min_share=min_share)
+    # On `unanswerable` an abstention is the answer asked for, never a false one.
+    answerable = args.set_name in ANSWERABLE
+    bound = args.max_false_abstention if answerable else 1.0
+    result = verdict(judged, min_share=min_share, max_false_abstention=bound)
     out = args.out or RESULTS / f"assistant_corpus_{args.set_name}.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     report = {"set": args.set_name, "verdict": result, "lines": [asdict(j) for j in judged]}
     out.write_text(json.dumps(report, indent=2) + "\n")
-    passed = sum(j.passed for j in judged)
-    print(f"{passed}/{len(judged)} lines pass; verdict: {result}; written to {out}")
+    passed, abstained = sum(j.passed for j in judged), sum(j.abstained for j in judged)
+    said = f"{abstained}/{len(judged)} abstained (at most {bound:.0%}); " if answerable else ""
+    print(f"{passed}/{len(judged)} lines pass; {said}verdict: {result}; written to {out}")
     return _EXIT[result]
 
 
