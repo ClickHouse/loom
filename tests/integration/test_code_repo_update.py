@@ -166,3 +166,29 @@ async def test_an_update_refuses_a_namespace_another_repository_took_before_its_
     assert refused.value.to_detail()["code"] == "NOT_A_REPO"
     now = await store.code_repo_row(org, added.namespace)
     assert now is not None and (now["repo"], now["forge"]) == ("tools/api", "forgejo")
+
+
+async def test_an_update_refuses_a_compiler_tier_for_an_entry_another_instance_indexes(
+    admin_of: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """acme/api at main added with indexer external: the compiler tier skips it on every
+    pass and its indexer builds the index from its own entry, so `scip_producer` is refused
+    and the row keeps what the add stored."""
+    from server.code.api.models_repos import CodeRepoAddInput, CodeRepoUpdateInput
+    from server.code.app import repo_admin
+    from server.code.domain.index.repos import externally_indexed, repo_for_namespace
+    from server.core.errors import ValidationError
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "code_paths_apply_enabled", True)
+    org = admin_of
+    added = await repo_admin.handle_code_repo_add(
+        CodeRepoAddInput(org=org, repo="acme/api", branch="main", indexer="external")
+    )
+    with pytest.raises(ValidationError, match="takes no scip_producer") as refused:
+        await repo_admin.handle_code_repo_update(
+            CodeRepoUpdateInput(org=org, namespace=added.namespace, scip_producer="go")
+        )
+    assert refused.value.to_detail()["code"] == "INDEXED_ELSEWHERE"
+    cfg = repo_for_namespace(org, added.namespace)
+    assert cfg is not None and externally_indexed(cfg) and cfg.scip_producer == ""

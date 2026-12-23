@@ -392,6 +392,9 @@ the fields written and when each applies.
 An update does not change the remote, the branch, the paths and excludes, `embed_exclude`, the contrib and ignore-file rules or the embedding
 model: naming one is refused (`REMOVE_AND_ADD`); remove the repository and add it again.
 An operator's entry is refused (`REPO_FROM_CONFIG`): it changes in the configuration.
+An entry another Loom instance indexes takes no `access_token`, `scip_producer`,
+`scip_extra_producers` or `scip_ts_projects` (`INDEXED_ELSEWHERE`): nothing fetches or compiles
+it here, and its indexer builds the index from its own entry.
 
 ### An index another Loom instance builds
 

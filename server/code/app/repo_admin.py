@@ -1116,6 +1116,9 @@ _UPDATABLE = (
     "scip_ts_projects",
 )
 _AT_ONCE = ("depends_on", "org_readable")
+# What only this deployment's fetch and compiler tier read: an entry another Loom instance
+# indexes takes none of them, as its add takes no token.
+_BUILT_HERE = ("access_token", "scip_producer", "scip_extra_producers", "scip_ts_projects")
 _DECIDES_WHAT_IS_INDEXED = (
     "repo",
     "branch",
@@ -1186,6 +1189,14 @@ async def _require_updatable(input: CodeRepoUpdateInput) -> Any:
             f"{quoted_name(input.namespace)} is an entry of the deployment's configuration: "
             "it changes there",
             code="REPO_FROM_CONFIG",
+        )
+    if code_repos.externally_indexed(cfg) and (
+        named := [f for f in _BUILT_HERE if getattr(input, f) is not None]
+    ):
+        raise ValidationError(
+            f"an entry another Loom instance indexes takes no {' or '.join(named)}: nothing "
+            "is fetched or compiled for it here; its indexer's own entry sets them",
+            code="INDEXED_ELSEWHERE",
         )
     return cfg
 
