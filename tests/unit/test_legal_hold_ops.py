@@ -220,7 +220,7 @@ def test_501_targets_are_refused(corpus: HoldsWorld) -> None:
     ],
 )
 def test_targets_are_checked(corpus: HoldsWorld, target: HoldTargetInput, reason: str) -> None:
-    corpus.source("mirror", access="mirrored")
+    corpus.source("mirror", access="mirrored", kind="notion")
     corpus.source("worker", mode="worker")
     with pytest.raises(BadConfigError) as e:
         place(target, dry_run=True)
@@ -493,6 +493,19 @@ def held_elsewhere(corpus: HoldsWorld) -> HoldsWorld:
         corpus.doc(address(RID, path), title=path)
     corpus.doc("docs://linked", "a", title="links the repository")
     return corpus
+
+
+def test_a_shared_chat_source_is_held_in_its_mirror(corpus: HoldsWorld, placing: None) -> None:
+    corpus.source("channel", access="mirrored", kind="slack")
+    corpus.mirrors[MIRROR] = NS
+    out = place(_src("channel"))
+    assert corpus.writes[0]["targets"] == [("source", "channel", "id-channel")]
+    assert [(c.target, c.documents, c.mirrored) for c in out.hold.coverage] == [
+        ("source:channel", 0, True)
+    ]
+    held = asyncio.run(legal_holds.held_set(ORG, MIRROR))
+    assert held.sources == {"channel": (1,)} and not held.docs
+    assert out.hold.documents == 0
 
 
 def test_a_mirrored_source_is_held_with_its_copies_uncounted(

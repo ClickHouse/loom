@@ -142,6 +142,7 @@ export const MIRROR_SYNCED_MODES: Record<string, readonly string[]> = {
   gdrive: ["shared", "connected", "crawl"],
   linear: ["connected"],
   notion: ["connected"],
+  slack: ["shared"],
 };
 
 // The server's `hold_causes` literals and the SDK's, kept equal by

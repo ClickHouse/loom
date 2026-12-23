@@ -240,7 +240,11 @@ describe("PlaceLegalHoldDialog: mirrored sources and repository documents", () =
   // repository whose documents live in the namespace is not offered as a target.
   it("offers a mirrored source and the namespace's repository documents", async () => {
     vi.mocked(listKnowledgeSources).mockResolvedValue({
-      sources: [source("drive", { access: "mirrored", kind: "gdrive" }), source("mirror", { access: "mirrored" })],
+      sources: [
+        source("drive", { access: "mirrored", kind: "gdrive" }),
+        source("chat", { access: "mirrored", kind: "slack" }),
+        source("mirror", { access: "mirrored" }),
+      ],
       enabled: true,
     });
     vi.mocked(listCodeRepos).mockResolvedValue([
@@ -266,6 +270,7 @@ describe("PlaceLegalHoldDialog: mirrored sources and repository documents", () =
     const dialog = await screen.findByRole("dialog", { name: "New legal hold" });
     await user.type(within(dialog).getByLabelText("Matter or reason"), "Matter 2026-14");
     await user.click(await within(dialog).findByLabelText("drive (copies in the mirror)"));
+    expect(within(dialog).getByLabelText("chat (copies in the mirror)")).toBeEnabled();
     expect(within(dialog).getByLabelText("mirror (its copies live elsewhere)")).toBeDisabled();
     await user.click(await within(dialog).findByLabelText("git.example/acme/handbook (12 documents)"));
     expect(within(dialog).queryByText(/0123456789|3 documents/)).toBeNull();
