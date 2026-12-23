@@ -2,7 +2,9 @@ name: ClickHouse nightly
 
 # A rolling ClickHouse upgrade's mixed pair: one replica on the newest patch of the
 # oldest minor Loom runs on, the other on the release CI tests, each reading what the
-# other wrote, then the roll (dev/clickhouse_mixed_pair.sh).
+# other wrote, then the roll (dev/clickhouse_mixed_pair.sh). The LoomReplicaDown runbook on
+# two replicas, one lost with its disk, under each storage authority. A restore drill of
+# every group into a second ClickHouse.
 on:
   schedule:
     - cron: "17 3 * * *"
@@ -75,3 +77,134 @@ jobs:
       - name: Stop the mixed pair
         if: always()
         run: bash dev/clickhouse_mixed_pair.sh down
+
+  two-replica:
+    name: the surviving replica recovers by the runbook (${{ matrix.authority }} authority)
+    needs: clickhouse
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        authority: [clickhouse, postgres]
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      LOOM_ENV_FILE: ""
+      LOOM_SETTINGS_FILE: ""
+      LOOM_CLICKHOUSE_IMAGE: ${{ needs.clickhouse.outputs.image }}
+      LOOM_JWT_SECRET: ci-only-jwt-secret
+      LOOM_EMBEDDING_MODEL: fake-ngram-1024
+      LOOM_LLM_PROVIDER: fake
+      LOOM_BACKGROUND_WORKERS: "off"
+      LOOM_INSTANCE_LABEL: "ci:clickhouse-nightly"
+      # The stack's first replica (dev/docker-compose.ch-replicas-2.yml), which the test
+      # loses: the session's own purge would find it gone.
+      LOOM_CH_HOST: 127.0.0.1
+      LOOM_CH_PORT: "28123"
+      LOOM_CH_USER: loom
+      LOOM_CH_PASSWORD: loomdev
+      LOOM_CH_SECURE: "false"
+      LOOM_IT_KEEP_ROWS: "1"
+      LOOM_TEST_REPLICA_LOSS: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        id: python
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.12.19"
+          enable-cache: false
+      - name: Install Loom from uv.lock (dev, code extras)
+        env:
+          PYTHON_PATH: ${{ steps.python.outputs.python-path }}
+        run: uv sync --locked --python "${PYTHON_PATH}" --extra dev --extra code
+      - name: Start two replicas and three Keeper nodes
+        run: docker compose -f dev/docker-compose.ch-replicas-2.yml up -d --wait
+      # The bucket the ClickHouse authority's governance journal is on.
+      - name: Start a local S3-compatible store
+        if: matrix.authority == 'clickhouse'
+        run: |
+          docker run -d --name loom-ci-s3 -p 127.0.0.1:5000:5000 \
+            motoserver/moto@sha256:32d7805d8bd4c81db789c4fff2c36f96a8837cbd8e7a3853116b6516b9490dde
+          for _ in $(seq 1 30); do
+            curl -sf http://127.0.0.1:5000/ >/dev/null && break
+            sleep 1
+          done
+          curl -sf http://127.0.0.1:5000/ >/dev/null
+          echo "LOOM_TEST_S3_ENDPOINT=http://127.0.0.1:5000" >> "$GITHUB_ENV"
+      - name: Start Postgres with a synchronous standby
+        if: matrix.authority == 'postgres'
+        run: |
+          bash dev/ci_start_postgres.sh
+          echo "LOOM_PG_DSN=postgres://loom:loomdev@localhost:5432/loom" >> "$GITHUB_ENV"
+      - name: Lose the live replica and recover the stopped one
+        env:
+          AUTHORITY: ${{ matrix.authority }}
+        run: .venv/bin/python -m pytest tests/integration/test_two_replica_recovery.py -q -rs -k "$AUTHORITY"
+      - name: Stop the stack
+        if: always()
+        run: docker compose -f dev/docker-compose.ch-replicas-2.yml down -v
+
+  restore-drill:
+    name: a restore drill of every group into a second ClickHouse passes
+    needs: clickhouse
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      LOOM_ENV_FILE: ""
+      LOOM_SETTINGS_FILE: ""
+      LOOM_CLICKHOUSE_IMAGE: ${{ needs.clickhouse.outputs.image }}
+      LOOM_JWT_SECRET: ci-only-jwt-secret
+      LOOM_EMBEDDING_MODEL: fake-ngram-1024
+      LOOM_LLM_PROVIDER: fake
+      LOOM_BACKGROUND_WORKERS: "off"
+      LOOM_INSTANCE_LABEL: "ci:clickhouse-nightly"
+      LOOM_CH_HOST: 127.0.0.1
+      LOOM_CH_PORT: "8123"
+      LOOM_CH_USER: loom
+      LOOM_CH_PASSWORD: loomdev
+      LOOM_CH_DATABASE: loom
+      LOOM_CH_SECURE: "false"
+      # The drill's ClickHouse, empty, with its own Keeper and the same backups directory.
+      LOOM_TEST_DRILL_CH_PORT: "18123"
+      LOOM_TEST_S3_ENDPOINT: http://127.0.0.1:5000
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        id: python
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.12.19"
+          enable-cache: false
+      - name: Install Loom from uv.lock (dev, code extras)
+        env:
+          PYTHON_PATH: ${{ steps.python.outputs.python-path }}
+        run: uv sync --locked --python "${PYTHON_PATH}" --extra dev --extra code
+      - name: Start the deployment's ClickHouse and the drill's, on one backups directory
+        run: |
+          backups="$RUNNER_TEMP/clickhouse-backups"
+          mkdir -p "$backups"
+          chmod 0777 "$backups"
+          LOOM_CH_BACKUPS_DIR="$backups" bash dev/ci_start_clickhouse.sh
+          LOOM_CH_BACKUPS_DIR="$backups" LOOM_CH_CONTAINER=loom-ch-drill \
+            LOOM_CH_HOST_PORT=18123 LOOM_CH_NATIVE_HOST_PORT=19000 bash dev/ci_start_clickhouse.sh
+      - name: Start a local S3-compatible store
+        run: |
+          docker run -d --name loom-ci-s3 -p 127.0.0.1:5000:5000 \
+            motoserver/moto@sha256:32d7805d8bd4c81db789c4fff2c36f96a8837cbd8e7a3853116b6516b9490dde
+          for _ in $(seq 1 30); do
+            curl -sf http://127.0.0.1:5000/ >/dev/null && break
+            sleep 1
+          done
+          curl -sf http://127.0.0.1:5000/ >/dev/null
+      - name: Back up, erase, and drill the restore
+        run: .venv/bin/python -m pytest tests/integration/test_restore_drill.py -q -rs

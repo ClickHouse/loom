@@ -25,7 +25,8 @@ import json
 import os
 import subprocess
 import sys
-from collections.abc import Iterator, Mapping
+import tempfile
+from collections.abc import Generator, Iterator, Mapping
 from contextlib import AbstractContextManager, ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -123,16 +124,41 @@ class ReplicaStack:
         times out, and a quorum insert counts it active until then."""
         self._compose("kill", "-s", "KILL", f"ch-{i + 1}")
 
-    def start(self, i: int) -> None:
-        """Start replica `i`, and wait until every replica of the receipt table is active."""
+    def start(self, i: int, *, active: int = 0) -> None:
+        """Start replica `i`, and wait until `active` replicas of the receipt table are
+        active, every one by default."""
         self._compose("start", f"ch-{i + 1}")
         wait_until(lambda: self.answers(i), max_wait=60, interval=1, description=f"ch-{i + 1}")
+        want = active or len(self.ports)
         wait_until(
-            lambda: self._active(i) == len(self.ports),
+            lambda: self._active(i) == want,
             max_wait=60,
             interval=1,
-            description="every replica active",
+            description=f"{want} replicas active",
         )
+
+    def configure(self, i: int, name: str, xml: str) -> None:
+        """Replica `i`'s server configuration with `xml` as `config.d/<name>`, which the
+        server reloads; an empty `xml` removes the file."""
+        path = f"/etc/clickhouse-server/config.d/{name}"
+        if not xml:
+            self._compose("exec", "-T", f"ch-{i + 1}", "rm", "-f", path)
+            return
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / name
+            source.write_text(xml)
+            source.chmod(0o644)  # the server's user reads it
+            self._compose("cp", str(source), f"ch-{i + 1}:{path}")
+
+    def lose(self, i: int) -> None:
+        """Kill replica `i` and delete its volume, as the loss of its host does."""
+        self._compose("kill", f"ch-{i + 1}")
+        self._compose("rm", "--force", "--volumes", f"ch-{i + 1}")
+
+    def replace(self, i: int) -> None:
+        """Start an empty replica `i` in place of a lost one, and wait until it answers."""
+        self._compose("up", "--detach", "--no-deps", f"ch-{i + 1}")
+        wait_until(lambda: self.answers(i), max_wait=60, interval=1, description=f"ch-{i + 1}")
 
     def _active(self, i: int) -> int:
         """The receipt table's active replicas, as replica `i` reads Keeper."""
@@ -156,15 +182,23 @@ class ReplicaStack:
         )
 
 
-def _stack(
-    compose: str, ports: tuple[int, ...], *, postgres: bool = False
-) -> Iterator[ReplicaStack]:
+def replica_stack(
+    compose: str,
+    ports: tuple[int, ...],
+    *,
+    postgres: bool = False,
+    database: str = "",
+    env: Mapping[str, str] | None = None,
+    processes: list[subprocess.Popen[bytes]] | None = None,
+) -> Generator[ReplicaStack]:
     """The stack of `compose`, its server under the Postgres authority with `postgres`,
-    else under ClickHouse's. A deployment records its authority in its ClickHouse
-    database, so the Postgres one has databases of its own, new with each Postgres
-    database: boot refuses a ClickHouse that records a Postgres authority this Postgres
-    lacks."""
-    stack = ReplicaStack(ROOT / compose, ports, database="loom_pg" if postgres else "loom")
+    else under ClickHouse's, with `env` over its environment. A deployment records its
+    authority in its ClickHouse database, so the Postgres one has databases of its own,
+    new with each Postgres database: boot refuses a ClickHouse that records a Postgres
+    authority this Postgres lacks. `database` names a deployment's own otherwise.
+    `processes` receives the server's process."""
+    database = database or ("loom_pg" if postgres else "loom")
+    stack = ReplicaStack(ROOT / compose, ports, database=database)
     if not all(stack.answers(i) for i in range(len(ports))):
         pytest.skip(f"the replicated ClickHouse is not running: docker compose -f {compose} up -d")
     admin = ""
@@ -181,7 +215,7 @@ def _stack(
                     client.command(statement.format(db=db))
             finally:
                 client.close()
-    env = {
+    server_env = {
         "LOOM_CH_HOST": "127.0.0.1",
         "LOOM_CH_PORT": str(ports[0]),
         "LOOM_CH_USER": _USER,
@@ -192,30 +226,33 @@ def _stack(
         "LOOM_CH_REPLICATED_MERGETREE": "true",
         "LOOM_CH_CLUSTER": "default",
         "LOOM_STORAGE_AUTHORITY": "clickhouse",
+        **(env or {}),
     }
     with ExitStack() as cleanup:
         if postgres:
             name, dsn = asyncio.run(create_database(admin))
             cleanup.callback(lambda: asyncio.run(drop_database(admin, name)))
-            env |= {"LOOM_STORAGE_AUTHORITY": "postgres", "LOOM_PG_DSN": dsn}
-        label = f"replicas-{len(ports)}-{env['LOOM_STORAGE_AUTHORITY']}"
-        url = cleanup.enter_context(loom_server(label, env, ready_timeout=_BOOT_S))
-        yield dataclasses.replace(stack, url=url, env=env)
+            server_env |= {"LOOM_STORAGE_AUTHORITY": "postgres", "LOOM_PG_DSN": dsn}
+        label = f"replicas-{len(ports)}-{server_env['LOOM_STORAGE_AUTHORITY']}"
+        url = cleanup.enter_context(
+            loom_server(label, server_env, ready_timeout=_BOOT_S, processes=processes)
+        )
+        yield dataclasses.replace(stack, url=url, env=server_env)
 
 
 @pytest.fixture(scope="session")
 def two_replica_shape() -> Iterator[ReplicaStack]:
     """Two self-hosted replicas: a quorum insert waits for both."""
-    yield from _stack("dev/docker-compose.ch-replicas-2.yml", (28123, 28124))
+    yield from replica_stack("dev/docker-compose.ch-replicas-2.yml", (28123, 28124))
 
 
 @pytest.fixture(scope="session")
 def two_replica_shape_pg() -> Iterator[ReplicaStack]:
     """`two_replica_shape` with its server under the Postgres authority."""
-    yield from _stack("dev/docker-compose.ch-replicas-2.yml", (28123, 28124), postgres=True)
+    yield from replica_stack("dev/docker-compose.ch-replicas-2.yml", (28123, 28124), postgres=True)
 
 
 @pytest.fixture(scope="session")
 def three_replica_shape() -> Iterator[ReplicaStack]:
     """Three replicas: a quorum insert waits for two."""
-    yield from _stack("dev/docker-compose.ch-replicas-3.yml", (28133, 28134, 28135))
+    yield from replica_stack("dev/docker-compose.ch-replicas-3.yml", (28133, 28134, 28135))

@@ -385,12 +385,12 @@ until it returns ([required receipts](../architecture/read-receipts.md#required-
 
 1. Note when the replica stopped: the alert's start less its 2 minutes, less the replica's
    last `absolute_delay` in `system.replicas`. An earlier time only makes more again in step
-   3.3.
+   3.4.
 2. Bring the stopped replica back as usual. It catches up from the live one, and nothing
    else is needed.
-3. If the live replica is lost before the stopped one returns:
-   1. Start the returning replica. Start one Loom process against it with
-      `LOOM_BACKGROUND_WORKERS=off`, on an address no client uses.
+3. If the live replica is lost before the stopped one returns, keep every Loom server and
+   worker stopped, then:
+   1. Start the returning replica.
    2. On it, for each Loom database, `LOOM_CH_DATABASE` and `LOOM_CH_TELEMETRY_DATABASE`,
       drop the lost replica from every replicated table, then from the `Replicated` database
       itself ([replicated MergeTree tables](deployment.md#replicated-mergetree-tables)):
@@ -402,24 +402,29 @@ until it returns ([required receipts](../architecture/read-receipts.md#required-
 
       Until the second runs, every DDL on that database, a migration's included, waits for
       the lost replica until `distributed_ddl_task_timeout` and then fails, and the cluster
-      the database names, which Loom reads every replica through, still lists it. Wait until
-      `system.replication_queue` holds no fetch of a part only the lost replica had. Each
-      statement refuses the replica's own name, so a mistyped name fails rather than dropping
-      the live replica's metadata.
-   3. Run `loom reconcile --restored clickhouse --point <time from step 1> --report r.json`,
-      read the report, then run it again with `--apply`
+      the database names still lists it. Each statement refuses the replica's own name, so
+      a mistyped name fails rather than dropping the live replica's metadata.
+   3. Remove the lost host from the cluster `LOOM_CH_CLUSTER` names, in the returning
+      replica's configuration, and wait until `system.clusters` no longer lists it: Loom
+      reads every replica of that cluster and skips none, so while it lists the lost host
+      every Loom command fails as it ends. Wait until `system.replication_queue` holds no
+      fetch of a part only the lost replica had.
+   4. Run `loom reconcile --restored clickhouse --point <time from step 1> --report r.json`,
+      read the report, then run it again with `--apply` and another `--report`
       ([replaying the governance journal](backup-and-recovery.md#replaying-the-governance-journal)).
-   4. In the report, `journal.last_record_committed_at` marks where the journal ends. A
-      change committed after it and before the loss was not drained and is lost: issue it
-      again from the checklist. Under the Postgres authority its outbox row is in Postgres
-      and was replayed.
-   5. Once the reconcile exits 0, or 3 with the checklist done, remove the lost host from the
-      cluster `LOOM_CH_CLUSTER` names in the ClickHouse configuration, then start the workers
-      and serve.
-   6. Add a new replica in place of the lost one: an empty ClickHouse, under the lost
+      It exits 3 when the report lists a change to make again (`re-issue`): under the
+      ClickHouse authority, a token revocation or a memory deletion is one.
+   5. In the report, `journal.last_record_committed_at` marks where the journal ends. A
+      change committed after it and before the loss was not drained and is lost. Under the
+      Postgres authority its outbox row is in Postgres and was replayed.
+   6. Start one Loom process against the returning replica with
+      `LOOM_BACKGROUND_WORKERS=off`, on an address no client uses, and make again through it
+      each change the report lists to make again and each lost one from step 5 (the
+      report's checklist). Then start the workers and serve.
+   7. Add a new replica in place of the lost one: an empty ClickHouse, under the lost
       replica's name or another, on which you create both Loom databases as on the first
       install. Each takes its tables from the live replica, and each table its parts. Add it
-      to the `LOOM_CH_CLUSTER` cluster once `system.replicas` counts it active.
+      back to the `LOOM_CH_CLUSTER` cluster once `system.replicas` counts it active.
 
 The alert clears once every replica is active again.
 

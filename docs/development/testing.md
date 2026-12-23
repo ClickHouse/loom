@@ -288,6 +288,15 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   under the Postgres authority, in databases of its own and a Postgres database it creates
   on `LOOM_PG_DSN`'s server, and skips without `LOOM_PG_DSN`.
   `docker compose -f <file> down -v` removes the stack.
+- **Recovery from a lost replica and the restore drill.**
+  `tests/integration/test_two_replica_recovery.py` loses a replica of the two-replica
+  stack and follows the `LoomReplicaDown` runbook back; it runs only with
+  `LOOM_TEST_REPLICA_LOSS=1`, and its ClickHouse authority case needs
+  `LOOM_TEST_S3_ENDPOINT`, a local S3-compatible store that holds the governance journal.
+  `tests/integration/test_restore_drill.py` runs `loom restore-drill` into a second, empty
+  ClickHouse at `LOOM_TEST_DRILL_CH_PORT` that shares the first's `backups` directory
+  (`LOOM_CH_BACKUPS_DIR` for `dev/ci_start_clickhouse.sh`). The `ClickHouse nightly`
+  workflow runs both each night.
 - **The mixed-version pair.** `dev/clickhouse_mixed_pair.sh up` starts the two-replica
   stack with its first replica on the oldest release Loom runs on and its second on the
   release `latest` names, both pinned with `compatibility` to the older line, and prints
