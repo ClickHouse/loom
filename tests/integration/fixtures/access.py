@@ -334,10 +334,9 @@ def counts(value: Any, path: str = "") -> Iterator[tuple[str, int]]:
 
 
 _UNCOUNTED = ("_ms", "_s", "_at", "_seconds", "version", "seq", "epoch")
-# The offline provider counts the bytes it was sent, stage timings included, so two orgs'
-# asks differ by a few bytes (0 to 2 in local runs). A gap under half the probe's word
-# absorbs that noise, and a copy's text reaching the prompt, the word alone even, still
-# exceeds it under the same noise.
+# The offline provider counts the bytes it was sent, whose search legs' integer `ms`
+# differ in digits between two asks; a gap under half the probe's word is that noise, and
+# the word sent under the same noise exceeds it.
 _MODEL_INPUT = ".completion.usage.input"
 
 
@@ -366,7 +365,7 @@ def assert_invisible(
     """Fails when a read of any of `principals` names the probe's word, title, either of
     its addresses or the mark only a mirror copy's address ends with (`#<source id>`) in
     any value but an echo of one the call sent, or answers or counts other than the same
-    read of the control org (the model input within half the word's length). The
+    read of the control org (the model input's gap under half the word's length). The
     source id alone is no leak: the source list shows every reader its address prefix.
     Without `by_address` the reads of the copy's own address are left out: a copy shared
     org-wide or by link is served there to every reader its list admits, and hidden only
