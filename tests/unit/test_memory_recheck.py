@@ -573,6 +573,44 @@ async def test_a_passage_read_bounds_each_key_on_clickhouse(
     assert params["keys"] == ["a", "b"] and params["lim"] == reads.RECHECK_HEADS_LIMIT
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("postgres", [False, True], ids=["clickhouse", "postgres"])
+async def test_a_passage_read_takes_the_request_label_condition(
+    monkeypatch: pytest.MonkeyPatch, postgres: bool
+) -> None:
+    """Fails when the heads a passage is marked by are read with a namespace term of their
+    own instead of the request's label condition: a head the reader may not see would lend
+    the passage its recheck state."""
+    from server.core import label_scope
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store import reads
+
+    sent: list[str] = []
+    asked: list[tuple[str, list[str]]] = []
+
+    async def where(params: Any, *, org: str, targets: list[str], **_: Any) -> str:
+        asked.append((org, list(targets)))
+        return "LABEL_CONDITION"
+
+    class _Client:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            sent.append(sql)
+            return []
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        sent.append(sql)
+        return []
+
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(reads, "_default_client", lambda: _Client())
+    monkeypatch.setattr(label_scope, "where_pg" if postgres else "where", where)
+    await reads.key_recheck_heads("o", "ns", ["incident"], scope=WHOLE_NAMESPACE)
+    ((sql,),) = [sent]
+    assert asked == [("o", ["ns"])] and "LABEL_CONDITION" in sql
+    assert "namespace =" not in sql and "{ns:String}" not in sql
+
+
 def test_the_rust_fixture_holds_the_guidance_a_due_hit_is_served_with() -> None:
     """`sdk/rust/tests/fixtures/due_search_hit.json` is the hit the Rust SDK's compatibility
     test parses with its closed enums: a due row's guidance as the server serializes it."""

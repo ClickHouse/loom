@@ -631,8 +631,11 @@ describe("MemoryInspector recheck due", () => {
       source_trace: "memory:team/vendor",
       source_class: "imported",
       sensitivity: "high",
+      // Another writer restated the same text with another size bound since the drawer
+      // read the row: the change keeps the bound the read finds.
+      char_limit: 2000,
     };
-    const kept = { row: stated };
+    const kept = { row: stated, charLimit: 2000 };
     await openDrawer({ ...DUE, tags: ["release"] });
     vi.mocked(api.getMemory).mockResolvedValue(stated);
     await userEvent.type(screen.getByLabelText("Add a tag"), "ops{Enter}");

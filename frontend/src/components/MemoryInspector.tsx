@@ -1684,9 +1684,9 @@ export function MemoryInspector({
       kept = now.kept;
       sent = change(now.tags ?? []);
       return setMemory(rowIdentity(identity, detail), memoryKey, now.row.value, {
-        memoryType: detail.memory_type || "semantic",
+        memoryType: now.row.memory_type || "semantic",
         tags: sent,
-        charLimit: detail.char_limit ?? undefined,
+        charLimit: now.row.char_limit ?? undefined,
         ...kept,
       });
     });
@@ -1754,13 +1754,13 @@ export function MemoryInspector({
       await queueWrite(async () => {
         const now = await keptTime(detail);
         return setMemory(rowIdentity(identity, detail), memoryKey, now.row.value, {
-          memoryType: detail.memory_type || "semantic",
+          memoryType: now.row.memory_type || "semantic",
           tags: now.tags,
           // ttlSeconds=null is "Never expire" — clearExpiry overrides any
           // inherited per-tag retention default.
           ttlSeconds: ttlSeconds ?? undefined,
           clearExpiry: ttlSeconds === null,
-          charLimit: detail.char_limit ?? undefined,
+          charLimit: now.row.char_limit ?? undefined,
           ...now.kept,
         });
       });
