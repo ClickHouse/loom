@@ -418,6 +418,8 @@ def mcp_op_result(
             # the toolset decides, whatever the URL's profile.
             candidates = {"loom_code_read", "loom_code_edit_context"}
             followups = frozenset(candidates.intersection(listed_tool_names(toolset)))
+        elif op_name == "code.search":
+            followups = frozenset({"loom_code_symbol"} & listed_tool_names(toolset))
         out = lean_code(op_name, out, arguments, followups=followups)
     # The request's fallbacks at the top, after the lean pass dropped the sections'
     # copies (`lean`).

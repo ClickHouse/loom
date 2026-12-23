@@ -603,7 +603,8 @@ generated from the same schemas.
   for a question about another repository, though some of those still read `low`. A
   search with no semantic leg reads `medium`. `abstain`: the search abstained, which
   it decides apart from the confidence (`abstain_code` says why). The band does not
-  say which result is right: verify the results at any band
+  say which result is right: verify the results at any band. Over MCP a `high` search
+  whose places are mostly in at most three directories names them in `search_note`
   ([how it is computed](../../architecture/code-index-architecture.md#query-patterns)).
 - **Coverage is a floor.** `coverage_floor: true` means the index holds every chunk the
   chunker admitted, not every byte. Files over `LOOM_CODE_INGEST_MAX_FILE_BYTES`,

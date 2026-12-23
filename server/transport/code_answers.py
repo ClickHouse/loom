@@ -1,0 +1,169 @@
+"""What a code call over MCP answers where Loom has no answer about the repository or the
+symbol asked for, and what it says first when the answer is about another repository.
+
+An agent that reads an error tries again or drops the tool. A repository no index holds, a
+name that is no index and a symbol no index holds are therefore plain answers: `isError`
+is false, `source_note` says what to do, and `abstain_code` names the case. HTTP keeps its
+status codes. A repository the caller is told of but may not read stays an error.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any, Final
+
+from server.auth.authz import may_act_in_org
+from server.code.app.source import CodeSource, resolve_code_source
+from server.code.app.symbol.not_found import SymbolNotFoundError, near_names
+from server.code.domain.clients import listed
+from server.code.domain.index.repos import registry_unread
+from server.core.invisible_chars import json_literal
+from server.transport import gates
+
+if TYPE_CHECKING:
+    from server.auth.jwt import AuthInfo
+    from server.operations.base import Operation
+
+# These codes are only in an MCP body: `CodeSearchOutput.abstain_code` is a closed enum, on
+# which an SDK of an earlier build fails.
+REPO_NOT_INDEXED: Final = "repo_not_indexed"
+UNKNOWN_NAMESPACE: Final = "unknown_namespace"
+SYMBOL_NOT_FOUND: Final = "symbol_not_found"
+
+NOT_INDEXED: Final = (
+    "Loom does not index this repository{named}. Use grep and Read here; the other Loom code "
+    "tools will answer the same. An admin can add it in the dashboard under "
+    "Sources > Repositories."
+)
+CHECKOUT_NOT_INDEXED: Final = "This checkout is not indexed."
+OTHER_REPOSITORY: Final = (
+    "This answer is about `{repo}`: its paths and lines are not in your files."
+)
+READ_THE_CHECKOUT: Final = "Use grep and Read for this checkout."
+UNKNOWN_NAME: Final = (
+    "No code index is named `{name}`. Did you mean {near}? Send one of them as `namespace`."
+)
+NO_DEFINITION_NAMED: Final = "No definition named `{name}` is indexed{detail}."
+NO_DEFINITION_WITH_ID: Final = "No definition with id `{symbol_id}` is indexed{detail}."
+
+# The list each op answers with, empty for a symbol no index holds.
+_EMPTY_LIST: Final = {
+    "code.callers": "edges",
+    "code.callees": "edges",
+    "code.impact": "impacted_symbols",
+    "code.examples": "examples",
+}
+# Arguments that name what a code read reads in place of `namespace`.
+_NAMES_ANOTHER_WAY: Final = ("namespaces", "repo_group", "repo")
+
+
+def reads_a_repository(op: Operation, arguments: dict[str, Any]) -> bool:
+    """Whether the call is a code read of the one repository its `namespace` names. An op
+    that finds its namespaces itself, one that writes and a call that names repositories
+    another way are not."""
+    return (
+        op.name.startswith("code.")
+        and op.read_only
+        and not op.skip_namespace_authz
+        and "namespace" in op.input_model.model_fields
+        and not any(arguments.get(name) for name in _NAMES_ANOTHER_WAY)
+    )
+
+
+async def bind_source(
+    op: Operation, arguments: dict[str, Any], auth: AuthInfo | None, named: str
+) -> CodeSource | None:
+    """The source of a code read whose caller named `named` ("" for none), with the
+    namespace it reads left in `arguments` for the gate. The code scope has filled that
+    argument by now, whether or not the caller is told of the repository it names. None
+    where the call goes on as it is: another kind of call, an org the caller may not act
+    in, whose names no answer confirms, and a registry that is not read yet."""
+    if not reads_a_repository(op, arguments):
+        return None
+    org = gates.org_for_op(op.name, arguments.get("org"), auth)
+    if not org or registry_unread() or (auth is not None and not may_act_in_org(auth, org)):
+        return None
+    source = await resolve_code_source(org, named, auth)
+    if source.basis == "scope":
+        arguments["namespace"] = source.namespace
+    elif source.basis != "named":
+        arguments.pop("namespace", None)  # the gate fills the default in, or refuses
+    return source
+
+
+def with_source(body: dict[str, Any], source: CodeSource | None) -> dict[str, Any]:
+    """`body` led by what the reader has to know of the repository it is about: a
+    `source_note` where that is not the checkout's, and `source_basis` for a repository
+    the caller did not name. A note the body has follows the source's."""
+    if source is None or source.basis == "named":
+        return body
+    note = " ".join(filter(None, (_other_repository(source), body.get("source_note"))))
+    lead = {"source_note": note} if note else {}
+    rest = {k: v for k, v in body.items() if k != "source_note"}
+    return {**lead, "source_basis": source.basis, **rest}
+
+
+def _other_repository(source: CodeSource) -> str:
+    if not (source.other or source.unindexed):
+        return ""
+    sentences = [OTHER_REPOSITORY.format(repo=source.repo or source.namespace)]
+    if source.unindexed:
+        sentences.insert(0, CHECKOUT_NOT_INDEXED)
+    if source.basis != "scope":  # a person who scoped the connection wants that repository
+        sentences.append(READ_THE_CHECKOUT)
+    return " ".join(sentences)
+
+
+def not_indexed(name: str = "") -> dict[str, Any]:
+    """The tool result for a repository no index holds; `name` as the call gave it."""
+    note = NOT_INDEXED.format(named=f" (`{name}`)" if name else "")
+    return _answer({"source_note": note, "abstain": True, "abstain_code": REPO_NOT_INDEXED})
+
+
+def unknown_namespace(name: str, near: list[str]) -> dict[str, Any]:
+    """The tool result for a code read of `name`, which names no index: the names near it,
+    or, with none, a repository no index holds."""
+    if not near:
+        return not_indexed(name)
+    names = listed([f"`{n}`" for n in near], "or")
+    return _answer(
+        {
+            "source_note": UNKNOWN_NAME.format(name=name, near=names),
+            "did_you_mean": near,
+            "abstain": True,
+            "abstain_code": UNKNOWN_NAMESPACE,
+        }
+    )
+
+
+def _answer(body: dict[str, Any]) -> dict[str, Any]:
+    content = [{"type": "text", "text": json_literal(body)}]
+    return {"content": content, "isError": False, "structuredContent": body}
+
+
+async def symbol_not_found(op_name: str, missing: SymbolNotFoundError) -> dict[str, Any]:
+    """The answer of a graph op whose symbol no index holds: its list empty, and the names
+    near the one asked for. A symbol id is near no other, so none is read for it."""
+    note = (
+        NO_DEFINITION_NAMED.format(name=missing.name, detail=missing.detail)
+        if missing.name
+        else NO_DEFINITION_WITH_ID.format(symbol_id=missing.symbol_id, detail=missing.detail)
+    )
+    return {
+        "source_note": note,
+        "abstain": True,
+        "abstain_code": SYMBOL_NOT_FOUND,
+        "candidates": await near_names(missing.org, missing.namespace, missing.name),
+        **({_EMPTY_LIST[op_name]: []} if op_name in _EMPTY_LIST else {}),
+    }
+
+
+async def with_near_names(
+    body: dict[str, Any], org: str, namespace: str, asked: Any
+) -> dict[str, Any]:
+    """`body`, the `code.symbol_history` answer to `asked`, led by what the graph ops say of
+    a symbol no index holds, where its symbol did not resolve: that op raises no error."""
+    if "symbol_unresolved" not in (body.get("causes") or ()):
+        return body
+    missing = SymbolNotFoundError(org, namespace, name=asked.name, symbol_id=asked.symbol_id)
+    said = await symbol_not_found("code.symbol_history", missing)
+    return {**said, **{k: v for k, v in body.items() if k not in said}}

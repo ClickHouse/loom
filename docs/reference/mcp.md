@@ -464,6 +464,13 @@ What a client gets with and without a plugin is in
   always stays. On a `coding` connection whose URL carries `schema_profile=compact`
   the header also narrows `tools/list`, `prompts/list`, `resources/list` and the
   startup instructions to the code tools ([Endpoint](#endpoint)).
+- **The repository of an unnamed code read.** A `code.*` read that names no namespace
+  takes the code scope, else the repository `X-Loom-Repo` names, when it is a
+  repository the caller may be told of, else the deployment's default. The answer's
+  `source_basis` says which: `scope` for the first two, `deployment_default` for the
+  last. Where there is none and the connection named its checkout, the call answers
+  that the repository is not indexed
+  ([code reads that find nothing](#code-reads-that-find-nothing)).
 - **Namespace names.** A code or tracker tool's `namespace` that is no namespace runs
   on the one it names, and the result says so in `namespace_resolved` (`from`, `to`). A
   repository (`owner/name`), its name, or a code namespace without its `code-` prefix
@@ -472,11 +479,13 @@ What a client gets with and without a plugin is in
   characters, one a prefix of the other), when the caller can read exactly one such
   namespace; one the caller cannot read is never resolved to or counted. While the
   read check of any such namespace cannot run, the call resolves to none of them: it
-  is refused as an unknown name, and the refusal does not suggest the unchecked
+  is answered as an unknown name, and the answer does not suggest the unchecked
   namespace. Any trailing 7 to 40 hexadecimal characters count as a hash, so a name
   that ends in such a word or number is matched the same way. Any other unknown name
   is refused with `UNKNOWN_NAMESPACE` and the nearest namespaces the caller may be
-  told of (`did_you_mean`; a restricted or closed one only where the claim names it).
+  told of (`did_you_mean`; a restricted or closed one only where the claim names it),
+  except that a code read answers it without an error
+  ([code reads that find nothing](#code-reads-that-find-nothing)).
   Where none is near, the checkout's code scope comes first among them when it is one
   the caller may be told of. A restricted namespace the caller cannot read counts as
   no name unless its directory row is active and either it is a repository whose rule
@@ -485,7 +494,7 @@ What a client gets with and without a plugin is in
   the caller cannot read counts as no name unless the caller holds a grant or a
   request there, as `namespace.join` answers it, or the token's claim names it. Named,
   or reached by a near name or a branch spelling, it answers as if it were not
-  configured: `UNKNOWN_NAMESPACE`, or the repository the name would otherwise
+  configured: as an unknown name, or with the repository the name would otherwise
   resolve to ([restricted namespaces](../architecture/security.md#restricted-namespaces)).
   That is the answer a name that does not exist gets, except for a token whose claim
   covers every namespace or names it: such a token is not refused on a name that does
@@ -1138,6 +1147,24 @@ A `loom_code_search` reply lists places (path, span, definition, `reason` and
 matching lines) within 600 estimated tokens, without `next_cursor`. Pass
 `bodies: "auto"` for source and paging
 ([search replies over MCP](../features/code-index/operations.md#search-replies-over-mcp)).
+
+### Code reads that find nothing
+
+An agent that reads an error tries again or drops the tool, so over MCP a code read
+answers these cases with `isError: false`, `abstain: true` and a `source_note` that says
+what to do. HTTP and the SDKs keep their status codes.
+
+| `abstain_code`      | When                                                                                                                                                                  | Also in the answer                                                             |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| `repo_not_indexed`  | the call names no namespace, and the connection's checkout is no repository the caller may be told of; or it names a namespace that does not exist, with none near it |                                                                                |
+| `unknown_namespace` | the call names a namespace that does not exist, with others near it                                                                                                   | `did_you_mean`, at most three code namespaces                                  |
+| `symbol_not_found`  | no definition has the name or id sent to `loom_code_callers`, `loom_code_impact`, `code.callees`, `code.examples`, `code.symbol_history` or `code.diagram`            | `candidates`, up to five names near the one sent, and the op's own list, empty |
+
+An answer about another repository than the connection's checkout starts with a
+`source_note` that names the repository. A code namespace the caller is told of but may
+not read is an error ([errors](#errors)), and so is an unknown namespace on a code tool
+that writes or on a tracker tool. While the server has not read its repositories, no
+answer says that one is not indexed.
 
 ### The assistant toolset
 

@@ -1,0 +1,388 @@
+"""What a code call over MCP answers where Loom has no index of the repository, no index of
+the name given or no definition of the symbol, and what it says first when another
+repository than the checkout's answers (`server.transport.code_answers`). HTTP keeps its
+status codes."""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import json
+from typing import Any
+
+import jsonschema
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+import server.code.app.symbol as symbol_ops
+from server.auth.jwt import mint_token, verify_token
+from server.code.app.common import resolve_code_identity
+from server.code.app.repo_scope import namespace_repo_tag
+from server.code.app.symbol import examples, graph, impact
+from server.code.domain.index import repos
+from server.code.domain.scope import set_code_scope
+from server.code.store.index import CodeRepo
+from server.memory.domain.request_repo import set_request_client, set_request_repo
+from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
+from server.settings import settings
+from server.transport import code_answers, mcp_auth, mcp_call, mcp_outcome, mcp_tools
+from server.transport import http as http_mod
+from tests.unit.ch_fake import RecordingCH
+from tests.unit.code_fixtures import configure_repositories, repo_config
+
+ORG = "acme"
+APP, MAIN, SECRET = "code-app", "code-main", "code-secret"
+UNKNOWN_TAG = "repo:0123456789"
+
+NOT_INDEXED = (
+    "Loom does not index this repository. Use grep and Read here; the other Loom code tools "
+    "will answer the same. An admin can add it in the dashboard under Sources > Repositories."
+)
+ABOUT_MAIN = "This answer is about `acme/main`: its paths and lines are not in your files."
+GRAPH_OPS = {
+    "code.callers": {"edges": []},
+    "code.callees": {"edges": []},
+    "code.impact": {"impacted_symbols": []},
+    "code.examples": {"examples": []},
+    "code.symbol_history": {},
+}
+SYMBOL_ID = "0" * 32
+
+
+def _entry(namespace: str, **fields: Any) -> repos.RepoConfig:
+    repo = namespace.replace("code-", "acme/")
+    remote = f"https://github.com/{repo}.git"
+    return repo_config(org=ORG, namespace=namespace, repo=repo, git_remote=remote, **fields)
+
+
+ENTRIES = (_entry(APP), _entry(MAIN), _entry(SECRET, classification="restricted"))
+
+
+@pytest.fixture
+def ledger(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The error code of each row the calls write, "" for a success."""
+    rows: list[str] = []
+
+    def emit(_op: str, *_a: Any, error_code: str = "", **_k: Any) -> None:
+        rows.append(error_code)
+
+    monkeypatch.setattr(mcp_call, "_emit_mcp_event", emit)
+    monkeypatch.setattr(mcp_outcome, "_emit_mcp_event", emit)
+    monkeypatch.setattr(
+        mcp_auth, "_ledger_refusal", lambda *_a, error_code, **_k: rows.append(error_code)
+    )
+    return rows
+
+
+@pytest.fixture(autouse=True)
+def needles(monkeypatch: pytest.MonkeyPatch, ledger: list[str]) -> list[str]:
+    """No symbol resolves, `code.search` finds one place, and the needles the near-name
+    read is asked for are returned."""
+    seen: list[str] = []
+
+    async def unresolved(*_a: Any, **_k: Any) -> list[dict[str, Any]]:
+        return []
+
+    async def fuzzy(_repo: Any, _org: str, _ns: str, needle: str, **_k: Any) -> list[Any]:
+        seen.append(needle)
+        row = {"path": "a.py", "tier": "scip", "start_line": 1, "end_line": 2}
+        return [{**row, "qualified_name": name} for name in ("A::parse", "A::parse", "parse2")]
+
+    async def found(input: Any) -> Any:
+        resolve_code_identity(input.org, input.namespace)  # refuses a call that names none
+        hit = {"path": "a.py", "start_line": 1, "end_line": 2, "body": "x", "symbol": "x"}
+        return OPERATIONS_BY_NAME["code.search"].output_model(results=[hit], route="hybrid")
+
+    RecordingCH(strict=False).install(monkeypatch)
+    configure_repositories(monkeypatch, *ENTRIES)
+    for module in (graph, impact, examples, symbol_ops):
+        monkeypatch.setattr(module, "_resolve_symbols", unresolved)
+    monkeypatch.setattr(CodeRepo, "symbols_fuzzy", fuzzy)
+    search = dataclasses.replace(OPERATIONS_BY_NAME["code.search"], handler=found)
+    monkeypatch.setitem(mcp_call.TOOLS_BY_NAME, search.mcp_tool_name, search)
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(settings, "code_org", "")
+    monkeypatch.setattr(settings, "code_namespace", "")
+    return seen
+
+
+def _token(*namespaces: str) -> str:
+    return mint_token(
+        subject="reader", org=ORG, namespaces=list(namespaces), roles=["viewer"], ttl_seconds=300
+    )
+
+
+def _mcp(
+    op: str,
+    arguments: dict[str, Any],
+    *,
+    reads: tuple[str, ...] = (APP, MAIN),
+    scope: str = "",
+    tag: str = "",
+    client: str = "",
+) -> dict[str, Any]:
+    """The tool result of one call through the screen and the pipeline, for a caller whose
+    token names `reads` on a connection that sends the headers."""
+    auth = verify_token(_token(*reads))
+    params = {"name": OPERATIONS_BY_NAME[op].mcp_tool_name, "arguments": {**arguments}}
+
+    async def run() -> dict[str, Any]:
+        set_code_scope(scope and f"{ORG}/{scope}")
+        set_request_repo(tag)
+        set_request_client(client)
+        request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}
+        screened = await mcp_auth._screen_tool_call(request, auth)
+        answer = screened or await mcp_call._call_tool(1, params, auth=auth)
+        result: dict[str, Any] = answer["result"]
+        return result
+
+    return asyncio.run(run())
+
+
+def _body(result: dict[str, Any]) -> dict[str, Any]:
+    """The structured body of an answer that is no error; its text is the same JSON."""
+    assert result["isError"] is False, result
+    body: dict[str, Any] = result["structuredContent"]
+    assert json.loads(result["content"][0]["text"]) == body
+    return body
+
+
+SEARCH = {"query": "parse a record"}
+
+
+# ---- a repository no index holds
+
+
+def test_an_unindexed_checkout_is_answered_and_no_error(ledger: list[str]) -> None:
+    assert _body(_mcp("code.search", SEARCH, tag=UNKNOWN_TAG)) == {
+        "source_note": NOT_INDEXED,
+        "abstain": True,
+        "abstain_code": "repo_not_indexed",
+    }
+    assert ledger == ["UNKNOWN_NAMESPACE"]
+
+
+@pytest.mark.parametrize("headers", [{"tag": namespace_repo_tag}, {"scope": SECRET}])
+def test_a_hidden_repository_is_answered_as_one_that_is_not_configured(
+    monkeypatch: pytest.MonkeyPatch, headers: dict[str, Any]
+) -> None:
+    sent = {k: v if isinstance(v, str) else v(ORG, SECRET) for k, v in headers.items()}
+    hidden = _mcp("code.search", SEARCH, **sent)
+    configure_repositories(monkeypatch, *ENTRIES[:-1])
+    assert hidden == _mcp("code.search", SEARCH, **sent)
+    assert _body(hidden)["abstain_code"] == "repo_not_indexed"
+
+
+def test_a_plugin_connection_that_sends_no_tag_is_not_told_its_checkout_is_unindexed() -> None:
+    result = _mcp("code.search", SEARCH, client="claude-code")
+    assert result["isError"] is True
+    assert "does not index" not in json.dumps(result)
+
+
+def test_the_repositories_are_still_listed_in_an_unindexed_checkout() -> None:
+    result = _mcp("code.repos", {}, tag=UNKNOWN_TAG)
+    assert result["isError"] is False
+    assert "source_basis" not in result["structuredContent"]
+    assert [r["namespace"] for r in result["structuredContent"]["repos"]] == [APP, MAIN]
+
+
+def test_the_scoped_code_reads_are_these() -> None:
+    """A new code read joins the list, or finds its repository itself."""
+    scoped = {
+        op.name.removeprefix("code.")
+        for op in ALL_OPERATIONS
+        if code_answers.reads_a_repository(op, {})
+    }
+    assert scoped == set(
+        """
+        ask backport_gap backport_gaps bisect_candidates blame_range branch.diff callees
+        callers changed_paths context_pack context_packs conventions coverage coverage_claim
+        diagram edit_context enclosing examples files first_build grep history impact
+        index_errors index_status map outline path_guards paths_status pr_check read
+        recent_commits rename_plan review_brief scip_status search setting_facts symbol
+        symbol_history test_gate test_home tests_for trace verify verify_citations
+        """.split()
+    )
+    search = OPERATIONS_BY_NAME["code.search"]
+    for other in ({"namespaces": [APP]}, {"repo_group": "all"}):
+        assert not code_answers.reads_a_repository(search, other)
+
+
+# ---- another repository than the checkout's
+
+
+@pytest.mark.parametrize(
+    ("headers", "note"),
+    [
+        (
+            {"tag": UNKNOWN_TAG},
+            f"This checkout is not indexed. {ABOUT_MAIN} Use grep and Read for this checkout.",
+        ),
+        ({"scope": MAIN, "tag": UNKNOWN_TAG}, f"This checkout is not indexed. {ABOUT_MAIN}"),
+        ({"scope": MAIN, "tag": APP}, ABOUT_MAIN),
+    ],
+)
+def test_an_answer_about_another_repository_says_so_first(
+    monkeypatch: pytest.MonkeyPatch, headers: dict[str, str], note: str
+) -> None:
+    """The last sentence is left out where the person scoped the connection there."""
+    monkeypatch.setattr(settings, "code_namespace", MAIN)
+    if headers["tag"] == APP:
+        headers = {**headers, "tag": namespace_repo_tag(ORG, APP)}
+    body = _body(_mcp("code.search", SEARCH, **headers))
+    assert list(body)[:2] == ["source_note", "source_basis"]
+    assert body["source_note"] == note
+    assert body["source_basis"] == ("scope" if "scope" in headers else "deployment_default")
+    assert body["results"]
+
+
+def test_the_checkouts_own_repository_answers_with_no_note() -> None:
+    body = _body(_mcp("code.search", SEARCH, scope=APP, tag=namespace_repo_tag(ORG, APP)))
+    assert "source_note" not in body and body["source_basis"] == "scope"
+
+
+def test_a_repository_the_call_names_answers_as_it_did() -> None:
+    body = _body(_mcp("code.search", {**SEARCH, "namespace": MAIN}, scope=APP, tag=UNKNOWN_TAG))
+    assert not {"source_note", "source_basis"} & body.keys()
+
+
+def test_a_repository_the_caller_is_told_of_but_may_not_read_is_an_error() -> None:
+    for sent in ({"scope": APP}, {"tag": namespace_repo_tag(ORG, APP)}):
+        result = _mcp("code.search", SEARCH, reads=("personal",), **sent)
+        assert result["isError"] is True
+        assert result["structuredContent"]["code"] == "AUTH_INSUFFICIENT"
+
+
+def test_a_registry_not_read_yet_calls_no_repository_unindexed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "code_self_service_enabled", True)
+    monkeypatch.setattr(repos, "_registry_loaded", False)
+    result = _mcp("code.search", {**SEARCH, "namespace": "code-ap"}, tag=UNKNOWN_TAG)
+    assert result["isError"] is True
+
+
+# ---- a name that is no index
+
+
+def test_an_unknown_namespace_is_answered_with_at_most_three_names(
+    monkeypatch: pytest.MonkeyPatch, ledger: list[str]
+) -> None:
+    near = [f"code-app-{n}" for n in range(4)]
+    configure_repositories(monkeypatch, *ENTRIES, *map(_entry, near))
+    body = _body(_mcp("code.search", {**SEARCH, "namespace": "app-"}, tag=UNKNOWN_TAG))
+    assert body == {
+        "source_note": "No code index is named `app-`. Did you mean `code-app-0`, `code-app-1` "
+        "or `code-app-2`? Send one of them as `namespace`.",
+        "did_you_mean": near[:3],
+        "abstain": True,
+        "abstain_code": "unknown_namespace",
+    }
+    assert ledger == ["UNKNOWN_NAMESPACE"]
+
+
+def test_a_typo_beside_an_indexed_checkout_never_says_to_use_grep() -> None:
+    result = _mcp("code.search", {**SEARCH, "namespace": "code-ap"}, scope=APP)
+    body = _body(result)
+    assert body["did_you_mean"][0] == APP
+    assert "grep" not in json.dumps(result)
+
+
+def test_a_name_with_none_near_it_is_a_repository_no_index_holds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    configure_repositories(monkeypatch)
+    body = _body(_mcp("code.search", {**SEARCH, "namespace": "org/app"}))
+    assert body["source_note"] == NOT_INDEXED.replace("repository.", "repository (`org/app`).", 1)
+    assert body["abstain_code"] == "repo_not_indexed"
+
+
+@pytest.mark.parametrize("op", ["code.refresh", "tracker.duplicate_check"])
+def test_a_write_and_a_tracker_read_of_an_unknown_name_stay_errors(op: str) -> None:
+    result = _mcp(op, {"namespace": "nope", "query": "q"})
+    assert result["isError"] is True
+    assert result["structuredContent"]["code"] == "UNKNOWN_NAMESPACE"
+    assert "omit `namespace`" not in result["structuredContent"]["error"]
+    scoped = _mcp(op, {"namespace": "nope", "query": "q"}, scope=APP)
+    assert "omit `namespace`" in scoped["structuredContent"]["error"]
+
+
+def test_the_search_tools_output_schema_accepts_these_answers() -> None:
+    schema = mcp_tools._op_output_schema(OPERATIONS_BY_NAME["code.search"])
+    for answer in (
+        code_answers.not_indexed(),
+        code_answers.unknown_namespace("a", ["b"]),
+    ):
+        jsonschema.validate(answer["structuredContent"], schema)
+
+
+# ---- a symbol no index holds
+
+
+@pytest.mark.parametrize("op", GRAPH_OPS)
+def test_an_unknown_name_is_answered_with_the_names_near_it(
+    op: str, needles: list[str], ledger: list[str]
+) -> None:
+    body = _body(_mcp(op, {"name": "A::pars", "namespace": APP}))
+    assert list(body)[0] == "source_note"
+    said = {
+        "source_note": "No definition named `A::pars` is indexed.",
+        "abstain": True,
+        "abstain_code": "symbol_not_found",
+        "candidates": ["A::parse", "parse2"],
+        **GRAPH_OPS[op],
+    }
+    assert body.items() >= said.items()
+    assert needles == ["pars"] and ledger == [""]
+    if op == "code.symbol_history":
+        assert body["causes"] == ["symbol_unresolved"] and body["verdict"] == "unknown"
+
+
+@pytest.mark.parametrize("op", GRAPH_OPS)
+def test_an_unknown_id_is_answered_with_no_read(op: str, needles: list[str]) -> None:
+    body = _body(_mcp(op, {"symbol_id": SYMBOL_ID, "namespace": APP}))
+    assert body["source_note"] == f"No definition with id `{SYMBOL_ID}` is indexed."
+    assert not body.get("candidates") and needles == []
+
+
+def test_a_failed_near_name_read_leaves_the_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def down(*_a: Any, **_k: Any) -> list[Any]:
+        raise OSError("down")
+
+    monkeypatch.setattr(CodeRepo, "symbols_fuzzy", down)
+    body = _body(_mcp("code.callers", {"name": "parse", "namespace": APP}))
+    assert body["abstain_code"] == "symbol_not_found" and not body.get("candidates")
+
+
+def test_a_symbol_missed_in_another_repository_says_both() -> None:
+    body = _body(_mcp("code.callers", {"name": "parse"}, scope=MAIN, tag=UNKNOWN_TAG))
+    assert body["source_note"] == (
+        f"This checkout is not indexed. {ABOUT_MAIN} No definition named `parse` is indexed."
+    )
+
+
+@pytest.mark.parametrize("op", GRAPH_OPS)
+@pytest.mark.parametrize("asked", [{"name": "parse"}, {"symbol_id": SYMBOL_ID}])
+def test_http_keeps_its_status(
+    monkeypatch: pytest.MonkeyPatch, op: str, asked: dict[str, str], needles: list[str]
+) -> None:
+    monkeypatch.setattr(http_mod, "ALL_OPERATIONS", [OPERATIONS_BY_NAME[op]])
+    monkeypatch.setattr(http_mod, "_emit_event", lambda *a, **k: None)
+    app = FastAPI()
+    app.include_router(http_mod.build_router())
+    response = TestClient(app, raise_server_exceptions=False).post(
+        f"/v1/{op}",
+        json={"namespace": APP, **asked},
+        headers={"Authorization": f"Bearer {_token(APP)}"},
+    )
+    if op == "code.symbol_history":  # it answers an unknown symbol itself
+        assert response.status_code == 200 and "abstain" not in response.json()
+    else:
+        assert response.status_code == 404
+        [value] = asked.values()
+        assert response.json()["detail"] == {
+            "code": "RESOURCE_NOT_FOUND",
+            "message": f"symbol not found: {value}",
+        }
+    assert needles == []

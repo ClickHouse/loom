@@ -1559,14 +1559,18 @@ than its working directory. It sends:
   the caller's active run in the connection's default namespace
   ([MCP sessions](../runs.md#mcp-sessions)); no other call reads it. Codex's fixed entry
   sends none; its SessionStart tells the agent the run's id.
-- `X-Loom-Repo: repo:<id>` outside code mode, also with `LOOM_MCP_CODE_SCOPE=off`: the
-  repository of the project's checkout (the same `repo:<id>` tag the hooks put on
-  captures). The server leaves out of the agent's memory searches and context packs the
-  memories that the repository's instruction file already carries for the client, as it
-  does for the primer's pack, the prompt recall and the file lookup, whose requests carry
-  the same `X-Loom-Repo` and `X-Loom-Client` headers. Code mode lists no memory tool and
-  sends no `X-Loom-Repo`. Codex's fixed entry names the repository of its working
-  directory. A server that does not read these headers ignores them.
+- `X-Loom-Repo: repo:<id>`: the repository of the project's checkout (the same
+  `repo:<id>` tag the hooks put on captures). The server leaves out of the agent's memory
+  searches and context packs the memories that the repository's instruction file already
+  carries for the client, as it does for the primer's pack, the prompt recall and the
+  file lookup, whose requests carry the same `X-Loom-Repo` and `X-Loom-Client` headers.
+  A code tool answers from it that the checkout is not indexed
+  ([MCP](../../reference/mcp.md#code-reads-that-find-nothing)). The helper leaves it out
+  while its lookup of the repository is unanswered, and in code mode with
+  `LOOM_MCP_CODE_SCOPE=off`. In the other modes that setting leaves it on, and the server
+  may still read the checkout's repository from it for a code call that names none.
+  Codex's fixed entry names the repository of its working directory. A server that does
+  not read these headers ignores them.
 
 The MCP header helper uses the latest SessionStart checkout directory, held with the
 session identifier, client PID, parent PID, process name and OS process creation marker

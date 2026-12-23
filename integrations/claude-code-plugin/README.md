@@ -29,11 +29,15 @@ repository, `X-Loom-Code-Scope: org/namespace`. The server applies that scope to
 calls that name no namespace. Context or lookup misses leave the scope header absent;
 pass org and namespace explicitly then. `LOOM_MCP_CODE_SCOPE=off` disables it.
 
-Outside code mode the helper also names the session's repository and the client,
+The helper also names the session's repository and the client,
 `X-Loom-Repo: repo:<id>` and `X-Loom-Client: claude-code`, as the hooks do on the
 primer's pack, the prompt recall and the file lookup. The server then leaves out the
 memories that the repository's instruction file (`CLAUDE.md`, `AGENTS.md`) already
-carries for that client. A server that does not read the two headers ignores them.
+carries for that client, and a code tool answers that the checkout is not indexed when
+it is not. While the lookup of the repository is unanswered the helper does not name it.
+In code mode `LOOM_MCP_CODE_SCOPE=off` turns the name off too; in the other modes it
+stays, and the server may still read the checkout's repository from it for a code call.
+A server that does not read the two headers ignores them.
 
 For the plugin profile outside memory mode, the helper sends
 `X-Loom-Tool-Loading: on-demand`. The server then marks no tool schema to load up front.

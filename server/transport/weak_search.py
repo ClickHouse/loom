@@ -1,0 +1,60 @@
+"""What a weak code search says: where most of its places are, and what to try next.
+
+A search answered at high risk still lists places, and an agent reads them one by one. When
+most of them are in a few directories, naming those is the shorter way on.
+"""
+
+from __future__ import annotations
+
+import math
+from collections import Counter
+from typing import Any, Final
+
+from server.code.domain.clients import listed
+
+# The note names the fewest directories, at most `MAX_DIRS`, that hold `SHARE` of the places.
+SHARE: Final = 0.6
+MAX_DIRS: Final = 3
+MIN_PLACES: Final = 3
+MAX_DEPTH: Final = 3  # path segments of a directory
+
+
+def weak_search_note(
+    payload: dict[str, Any], *, path_prefix: str = "", names_symbol: bool = False
+) -> str:
+    """The note on a `code.search` answer, "" unless its risk is high, it does not abstain
+    and few directories hold most of its places. None either where the call's `path_prefix`
+    is already in the directory it would name. `names_symbol`: whether the connection lists
+    `loom_code_symbol`."""
+    places = payload.get("results") or []
+    if payload.get("retrieval_risk") != "high" or payload.get("abstain"):
+        return ""
+    if len(places) < MIN_PLACES:
+        return ""
+    dirs = _most_common_dirs([str(place.get("path") or "") for place in places])
+    if not dirs or f"{path_prefix.strip('/')}/".startswith(dirs[0]):
+        return ""
+    symbol = " look a name up with `loom_code_symbol`," if names_symbol else ""
+    return (
+        "Weak match; it may be the wrong area. Most places are under "
+        f"{listed([f'`{d}`' for d in dirs])}. Search again with `path_prefix` set to "
+        f"{'it' if len(dirs) == 1 else 'one of them'},{symbol} or grep."
+    )
+
+
+def _most_common_dirs(paths: list[str]) -> list[str]:
+    """The most frequent directories of `paths`, ties by name, up to the one with which they
+    hold `SHARE` of the paths; none where `MAX_DIRS` of them do not. The root is none."""
+    counts = Counter(filter(None, map(_directory, paths)))
+    need, held, dirs = math.ceil(SHARE * len(paths)), 0, list[str]()
+    for name, count in sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:MAX_DIRS]:
+        dirs.append(name)
+        held += count
+        if held >= need:
+            return dirs
+    return []
+
+
+def _directory(path: str) -> str:
+    segments = path.split("/")[:-1][:MAX_DEPTH]
+    return "/".join(segments) + "/" if segments else ""

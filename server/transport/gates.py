@@ -144,6 +144,7 @@ from server.core.naming import (
     is_reserved_name,
     present,
 )
+from server.identity.app.namespace_membership import kept_from
 from server.observability.metrics import record_auth_refusal
 
 if TYPE_CHECKING:
@@ -354,7 +355,7 @@ async def with_branch_name(
     (`namespace_resolve.resolve_branch`), so HTTP and MCP resolve it alike before
     the gate authorizes the namespace it names, as it authorizes any other. A name
     that is not that form, or names no repository, is left for the gate to refuse; a
-    restricted or closed repository the caller is kept from (`namespace_resolve.kept_from`)
+    restricted or closed repository the caller is kept from (`namespace_membership.kept_from`)
     counts as none.
     Raises UnknownBranchError for a branch the caller cannot read, and the gate's
     PermissionError, marked `unverified`, when a read check could not run. A copy."""
@@ -370,7 +371,7 @@ async def with_branch_name(
         return (True, False) if auth is None else await may_read(auth, org, ns)
 
     async def hidden(ns: str) -> tuple[bool, bool]:
-        return (False, False) if auth is None else await nr.kept_from(auth, org, ns)
+        return (False, False) if auth is None else await kept_from(auth, org, ns)
 
     resolved = await nr.resolve_branch(org, name.strip(), readable, hidden)
     return {**args, "namespace": resolved} if resolved else args

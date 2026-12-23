@@ -896,13 +896,15 @@ in.
   every tool stays listed for the client's tool search, and a Loom call costs
   one tool-search request first. The header needs a server that reads it: an
   older one keeps its own loading and its own startup instructions. An entry in
-  memory mode sends neither header and binds no checkout. Where the entry lists
-  memory tools (`both` and `memory` modes, also with `LOOM_MCP_CODE_SCOPE`
-  off), the helper names the checkout's repository and the client
+  memory mode sends neither header and binds no checkout. In every mode the
+  helper names the checkout's repository and the client
   (`X-Loom-Repo: repo:<id>`, `X-Loom-Client: claude-code`), as the primer's
   pack, the prompt recall and the file lookup do; the server then leaves out
   the memories that repository's instruction file already carries for that
-  client. Code mode lists no memory tool and sends neither. Codex's fixed entry
+  client, and answers a code call from a checkout it does not index with that
+  fact. The repository is left out while its lookup is unanswered, since a fork
+  of an indexed repository would read as not indexed, and in code mode with
+  `LOOM_MCP_CODE_SCOPE` off. Codex's fixed entry
   names the repository of its working directory, with `X-Loom-Client: codex`.
   A server that does not read the two headers ignores them. When memory is on and
   scope is unverified, the primer tells the model to pass the repository tag on

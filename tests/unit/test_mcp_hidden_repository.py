@@ -190,6 +190,19 @@ def _body(answer: dict[str, Any] | None) -> dict[str, Any]:
     return body
 
 
+def _unknown(answer: dict[str, Any] | None) -> dict[str, Any]:
+    """The body an unknown name gets: a code read's is a plain answer, which says the
+    repository is not indexed where it has no name to offer, another tool's an error."""
+    body = _body(answer)
+    assert answer is not None
+    if answer["result"]["isError"]:
+        assert body["code"] == nr.UNKNOWN_NAMESPACE
+    else:
+        near = "did_you_mean" in body
+        assert body["abstain_code"] == ("unknown_namespace" if near else "repo_not_indexed")
+    return body
+
+
 def _absent(
     world: _World, name: str, auth: AuthInfo, tool: str, *, code_scope: str = ""
 ) -> dict[str, Any] | None:
@@ -215,9 +228,8 @@ def test_a_hidden_restricted_repository_answers_as_a_missing_name(
     HIDING_RULES[rule](world)
     hidden = _screen(HIDDEN, _member(), tool)
     assert hidden == _absent(world, HIDDEN, _member(), tool)
-    body = _body(hidden)
-    assert body["code"] == nr.UNKNOWN_NAMESPACE
-    assert HIDDEN not in body["did_you_mean"], "a suggestion names the hidden repository"
+    assert HIDDEN not in _unknown(hidden)["did_you_mean"], "a suggestion names the hidden one"
+    assert hidden is not None and hidden["result"]["isError"] is (tool == WRITE_TOOL)
 
 
 @pytest.mark.parametrize("tool", [READ_TOOL, WRITE_TOOL])
@@ -226,9 +238,7 @@ def test_an_org_wide_token_is_told_of_no_hidden_repository(world: _World, tool: 
     restricted name apart for it. The screen adds nothing: the answer is the unknown
     name's, and it suggests no restricted namespace, since a `*` claim names none."""
     world.rows[HIDDEN] = _row("open")
-    body = _body(_screen(HIDDEN, _org_wide(), tool))
-    assert body["code"] == nr.UNKNOWN_NAMESPACE
-    assert body["did_you_mean"] == [SHOWN]
+    assert _unknown(_screen(HIDDEN, _org_wide(), tool))["did_you_mean"] == [SHOWN]
 
 
 @pytest.mark.parametrize(
@@ -250,10 +260,9 @@ def test_a_near_name_of_a_hidden_repository_answers_as_a_missing_name(
     world.rows[HIDDEN] = _row("open")
     hidden = _screen(name, _member())
     assert hidden == _absent(world, name, _member(), READ_TOOL)
-    body = _body(hidden)
-    assert body["code"] == nr.UNKNOWN_NAMESPACE
+    body = _unknown(hidden)
     assert body["did_you_mean"] == [SHOWN]
-    assert f"{HIDDEN!r}" not in body["error"]
+    assert f"`{HIDDEN}`" not in body["source_note"]
 
 
 @pytest.mark.parametrize("name", [HIDDEN, "secret"])
@@ -400,7 +409,7 @@ def test_a_near_name_is_answered_as_the_servers_when_a_read_failed(
     monkeypatch.setattr(mcp_auth, "_ledger_refusal", lambda *_a, **k: ledgered.append(k))
     down(monkeypatch)
     answer, args, resolved = _dispatch("secret-app", _member(*named))
-    assert _body(answer)["code"] == nr.UNKNOWN_NAMESPACE
+    assert _unknown(answer)
     assert args["namespace"] == "secret-app" and resolved is None
     assert [k["server_fault"] for k in ledgered] == [True], "the refusal is the server's"
 
@@ -438,7 +447,7 @@ def test_a_branch_name_no_other_repository_takes_answers_as_a_missing_one_when_a
     world.without_the_repository()
     absent = _dispatch("secret@main", _member(*named)), _over_http("secret@main", _member(*named))
     assert hidden == absent
-    assert _body(hidden[0][0])["code"] == nr.UNKNOWN_NAMESPACE
+    assert _unknown(hidden[0][0])
     assert [k["server_fault"] for k in ledgered] == [False, False]
 
 
@@ -459,7 +468,7 @@ def test_a_branch_name_does_not_pass_over_a_repository_the_caller_is_told_of(
     world.rows[HIDDEN_OWNER] = _row("closed")
     TOLD_OF[told](world)
     answer, args, resolved = _dispatch("secret-app@main", _member(READER))
-    assert _body(answer)["namespace"] == "secret-app@main"
+    assert "`secret-app@main`" in _unknown(answer)["source_note"]
     assert args["namespace"] == "secret-app@main" and resolved is None
     assert _over_http("secret-app@main", _member(READER)) == (
         {"org": ORG, "namespace": "secret-app@main"},
@@ -516,8 +525,7 @@ def test_a_tracker_namespace_restricted_by_its_row_answers_as_a_missing_name(
     hidden = _screen(name, _member(), "loom_tracker_item")
     _without_the_tracker(world, monkeypatch)
     assert hidden == _screen(name, _member(), "loom_tracker_item")
-    body = _body(hidden)
-    assert body["code"] == nr.UNKNOWN_NAMESPACE and TRACKER not in body["did_you_mean"]
+    assert TRACKER not in _unknown(hidden)["did_you_mean"]
 
 
 @pytest.mark.parametrize(
@@ -717,8 +725,8 @@ def test_a_closed_repository_answers_a_stranger_as_a_missing_name(
     world.rows.clear()
     assert said == {n: _screen(n, _member(), tool) for n in said}
     closed, near = said[SHOWN], said["ap"]
-    assert _body(closed)["code"] == nr.UNKNOWN_NAMESPACE
-    assert SHOWN not in _body(near)["did_you_mean"]
+    assert _unknown(closed)
+    assert SHOWN not in _unknown(near).get("did_you_mean", [])
 
 
 @pytest.mark.parametrize("standing", ["grant", "request"])

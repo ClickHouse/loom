@@ -76,6 +76,7 @@ from server.operations.toolsets import (
     toolset_parts,
 )
 from server.settings.catalog import LINKS_EXPAND_CEILING
+from server.transport.code_answers import REPO_NOT_INDEXED, UNKNOWN_NAMESPACE
 from server.transport.lean_results import lean_search_result
 from server.transport.mcp_config import (
     _DESTRUCTIVE_NAME_TOKENS,
@@ -339,6 +340,15 @@ def search_output_schema() -> dict[str, Any]:
     schema = structured_output_schema(SearchOutput)
     # MCP omits the optional live section until a connected or live source answers.
     schema["properties"]["live"] = {"type": "object"}
+    return schema
+
+
+def _op_output_schema(op: Operation) -> dict[str, Any]:
+    """The `outputSchema` of an op's tool."""
+    schema = structured_output_schema(op.output_model)
+    if op.name == "code.search":
+        # The transport may answer in place of the op, with codes the op does not have.
+        schema["properties"]["abstain_code"]["enum"] += [REPO_NOT_INDEXED, UNKNOWN_NAMESPACE]
     return schema
 
 
@@ -1086,7 +1096,7 @@ async def _tools_descriptor(
             "inputSchema": input_schema,
         }
         if profile == "full":  # the one profile that sends it
-            descriptor["outputSchema"] = structured_output_schema(op.output_model)
+            descriptor["outputSchema"] = _op_output_schema(op)
         descriptors.append(descriptor)
     if not is_assistant(toolset) and (not code_only or context):
         descriptors.extend(

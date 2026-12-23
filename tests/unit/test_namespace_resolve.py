@@ -153,7 +153,7 @@ def _claim_gate(monkeypatch: pytest.MonkeyPatch, unchecked: Iterable[str] = ()) 
 def _known(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(nr, "known_namespaces", lambda org: dict(KNOWN))
     monkeypatch.setattr(nr, "default_branches", lambda org: {"code-clickhouse", "code-loom"})
-    monkeypatch.setattr(nr, "suggestable", lambda org, can: ["code-clickhouse", "qa-clickhouse"])
+    monkeypatch.setattr(nr, "suggestable", lambda *_a, **_k: ["code-clickhouse", "qa-clickhouse"])
     _claim_gate(monkeypatch)
 
 
@@ -381,7 +381,7 @@ def test_two_readable_indexes_of_the_commit_keep_the_refusal(
     repos = [_index(SHORTER), _index(INDEXED)]
     got, note = _gate(monkeypatch, repos, {SHORTER, INDEXED}, FULL)
     body = got["structuredContent"]
-    assert body["code"] == nr.UNKNOWN_NAMESPACE and note is None
+    assert body["abstain_code"] == "unknown_namespace" and note is None
     assert set(body["did_you_mean"]) == {SHORTER, INDEXED}
 
 
@@ -395,8 +395,8 @@ def test_a_near_miss_of_an_index_the_caller_cannot_read_is_answered_as_no_namesp
     absent, _ = _gate(monkeypatch, [_index(OTHER_COMMIT)], set(), FULL)
     assert got == absent and note is None
     body = got["structuredContent"]
-    assert body["code"] == nr.UNKNOWN_NAMESPACE and body["did_you_mean"] == [OTHER_COMMIT]
-    assert f"{INDEXED!r}" not in body["error"]
+    assert body["abstain_code"] == "unknown_namespace" and body["did_you_mean"] == [OTHER_COMMIT]
+    assert f"`{INDEXED}`" not in body["source_note"]
 
 
 def test_an_index_the_caller_cannot_read_does_not_change_which_one_resolves(
@@ -407,7 +407,7 @@ def test_an_index_the_caller_cannot_read_does_not_change_which_one_resolves(
     assert got == INDEXED and note == {"from": FULL, "to": INDEXED}
     # the same two indexes read by a caller that holds both: ambiguous, so refused
     got, _ = _gate(monkeypatch, [_index(INDEXED), hidden], {INDEXED, SHORTER}, FULL)
-    assert got["structuredContent"]["code"] == nr.UNKNOWN_NAMESPACE
+    assert got["structuredContent"]["abstain_code"] == "unknown_namespace"
 
 
 # ---- a near miss whose read check could not run -------------------------------------
@@ -468,7 +468,7 @@ def test_one_unchecked_match_keeps_the_call_off_the_other_match(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     body, ran_on, note, rows = _screened(monkeypatch, [SHORTER, INDEXED], unchecked={SHORTER})
-    assert body["code"] == nr.UNKNOWN_NAMESPACE and body["did_you_mean"] == [INDEXED]
+    assert body["abstain_code"] == "unknown_namespace" and body["did_you_mean"] == [INDEXED]
     assert (ran_on, note) == (FULL, None)
     assert rows == [(nr.UNKNOWN_NAMESPACE, "server")]
     # both checks ran: the same refusal, the caller's
@@ -517,5 +517,4 @@ def test_the_gates_own_read_check_decides_which_near_miss_counts(
     )
     got, unverified, note = asyncio.run(gate())
     assert unverified and note is None
-    body = got["structuredContent"]
-    assert body["code"] == nr.UNKNOWN_NAMESPACE and body["did_you_mean"] == []
+    assert got["structuredContent"]["abstain_code"] == "repo_not_indexed"  # no name to offer
