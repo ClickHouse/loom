@@ -183,7 +183,7 @@ async def ingest_file(
     the rows a full ingest would key-diff and keep. A file whose content differs from
     the recorded hash runs every stage regardless (`heal_scope`). A scoped call that
     finds nothing to write in any stage writes no file row either and reports
-    `identical=True`; registration facts are outside the stages and do not count.
+    `identical=True`; registration facts, written with the symbol stage, do not count.
 
     `context_callees` (default "off") adds the
     callee outline to a function chunk's context text and lexemes: "calls" names what
@@ -226,7 +226,7 @@ async def ingest_file(
             return stats
         await _reconcile_edges_and_misses(repo, org, ns, pf, path, commit_sha, stats)
         return stats
-    parse_failed = bool(stats.error)  # kept: the edge stage adds its own error to it
+    parse_ok = not stats.error  # kept: the edge stage adds its own error to it
 
     scope = heal_scope(stages, source, live_content_hash)
     if scope is not None:
@@ -319,12 +319,8 @@ async def ingest_file(
     )
     if run_symbol:
         wrote_symbols |= await _facet_stage(
-            repo, org, ns, pf, path, commit_sha, facets, contracts, is_sql=is_sql
+            repo, org, ns, pf, path, commit_sha, facets, contracts, is_sql=is_sql, parsed=parse_ok
         )
-        if settings.code_registration_facts and pf.lang in FACT_LANGS:
-            await _reconcile_registrations(
-                repo, org, ns, pf, path, blob_sha(source), commit_sha, parsed=not parse_failed
-            )
 
     # ---- file row ----------------------------------------------------------
     # A scoped call that changed nothing leaves the file row alone too: its
@@ -667,13 +663,16 @@ async def _facet_stage(
     contracts: list[Facet],
     *,
     is_sql: bool,
+    parsed: bool,
 ) -> bool:
-    """Key-diff the file's test facets and contract facts; whether a row was written.
+    """Key-diff the file's test facets, contract facts and registration facts; whether a
+    row of the first two was written.
 
     Test facets ride the symbol stage when `_facets_ride_symbols` says so: same inputs
     (the parse), same heal scope, key-diffed like the symbols. Contract facts are
     outside the extractor stamp and that rule: every file that can state one is
-    key-diffed, so a call the file no longer makes is tombstoned."""
+    key-diffed, so a call the file no longer makes is tombstoned. So are registration
+    facts, which are read from the file only when its parse worked (`parsed`)."""
     wrote = False
     if _facets_ride_symbols(pf, path, is_sql, facets):
         wrote = await _reconcile_facets(
@@ -683,6 +682,9 @@ async def _facet_stage(
         wrote |= await _reconcile_facets(
             repo, org, ns, path, contracts, commit_sha, table="code_contract_facets"
         )
+    if settings.code_registration_facts and pf.lang in FACT_LANGS:
+        blob = blob_sha(pf.source)
+        await _reconcile_registrations(repo, org, ns, pf, path, blob, commit_sha, parsed=parsed)
     return wrote
 
 

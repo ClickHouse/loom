@@ -2,8 +2,9 @@
 members that hold a function, the initialisers that put functions in them or in an array,
 table macros, and the calls made through a member or an element.
 
-One tree-sitter query finds the nodes, so the parse tree is walked once, in C. A C file
-parses with the C++ grammar.
+One tree-sitter query finds the nodes. A file with a call through a named receiver is
+walked again by `CppReceiverTyper`, for the receiver's type. A C file parses with the C++
+grammar.
 
 What is left out, because it states no function: a constant (an ALL-CAPS name, an
 enumerator or a variable of the file), an element after a designator, a macro or a
@@ -32,13 +33,19 @@ _NODES = """
 (enumerator name: (_) @enumerator)
 (struct_specifier body: (_)) @struct
 (class_specifier body: (_)) @struct
+(struct_specifier name: (_) @tag)
+(class_specifier name: (_) @tag)
+(union_specifier name: (_) @tag)
+(enum_specifier name: (_) @tag)
 (declaration) @declaration
+(parameter_declaration) @parameter
+(optional_parameter_declaration) @parameter
 (expression_statement (call_expression function: (identifier) @macro))
 (call_expression function: [
   (field_expression) (subscript_expression) (parenthesized_expression)]) @call
 """
 _CAPS = re.compile(r"[A-Z][A-Z0-9_]*")
-# a type name that says its values are functions, when its typedef is in another file
+# a type name that says its values are functions, when another file defines the type
 _FUNCTION_TYPE = re.compile(r"(?:Proc|Func|Fn|Callback|Handler|_fn|_cb|_func|_handler)(?:_t)?$")
 _NAMES = frozenset({"identifier", "field_identifier", "type_identifier", "qualified_identifier"})
 _RECORDS = frozenset({"struct_specifier", "class_specifier", "union_specifier"})
@@ -58,34 +65,38 @@ class _Declared(NamedTuple):
     name: str
     dims: int  # array dimensions
     function: bool  # a function, or a pointer to one
-    pointer: bool  # a pointer to a function
+    pointer: bool  # a pointer, to a function when `function`
 
 
 def _declared(node: Any, source: bytes) -> _Declared:
     """What a declarator declares: `handlers` of `(*handlers[])(int)`, one dimension, a
-    pointer to a function."""
+    pointer to a function. One without a name, as in `using T = void (*)(int)`, is abstract."""
     dims, function, pointer = 0, False, False
     while node is not None and node.type not in _NAMES:
+        kind = node.type.removeprefix("abstract_")
         inner = node.child_by_field_name("declarator")
-        if inner is None and node.named_children:
-            inner = node.named_children[-1]
-        if node.type == "array_declarator":
+        if kind == "array_declarator":
             dims += 1
-        elif node.type == "function_declarator":
-            function = True
-            pointer = inner is not None and inner.type == "parenthesized_declarator"
+        elif kind == "function_declarator":
+            function = True  # a `*` before it is of what the function returns
+            pointer = inner is not None and inner.type.endswith("parenthesized_declarator")
+        elif kind == "pointer_declarator":
+            pointer = True
+        elif inner is None and node.named_children:
+            inner = node.named_children[-1]
         node = inner
     return _Declared(node_text(node, source) if node is not None else "", dims, function, pointer)
 
 
 class _Table(NamedTuple):
     name: str
+    receiver: str  # the file's path when no other file can name the variable
     struct: str  # the type of the variable or of its elements, '' when it is no struct
     functions: bool  # whether an element of the array can be a function
     local: bool  # whether an initialiser can name a local variable: a table of a function
 
 
-_NO_TABLE = _Table("", "", functions=False, local=False)
+_NO_TABLE = _Table("", "", "", functions=False, local=False)
 
 
 def _members(body: Any) -> Iterator[tuple[Any, bool]]:
@@ -135,12 +146,15 @@ class _File:
         self._own: dict[str, set[str]] = defaultdict(set)  # bare name -> qualified names
         for s in functions:
             self._own[s.name].add(s.qualified_name)
+        self._tags = {_bare(node_text(n, self._source)) for n in self._nodes["tag"]}
         self._aliases: dict[str, str] = {}
         self._function_types: set[str] = set()
-        self._typedef_of: dict[int, str] = {}  # a struct node's id -> its typedef's name
+        self._pointers: set[str] = set()  # typedefs of a pointer
+        self._typedef_of: dict[int, str] = {}  # an unnamed struct node's id -> its typedef
+        self._other_names: dict[str, list[str]] = defaultdict(list)  # type -> its typedefs
         self._read_types()
         self._data = {node_text(n, self._source) for n in self._nodes["enumerator"]}
-        self._private: set[str] = set()  # arrays no other file can name
+        self._private: set[tuple[int, str]] = set()  # (scope, variable no other file can name)
         self._tables: list[tuple[Any, int, _Table]] = []  # (initialiser, dimensions, table)
         self._read_variables()
         self._function_fields: set[str] = set()
@@ -149,32 +163,42 @@ class _File:
         for node in self._nodes["typedef"]:
             written = node.child_by_field_name("type")
             for declarator in node.children_by_field_name("declarator"):
-                name, _, function, _ = _declared(declarator, self._source)
-                if not name:
+                declared = _declared(declarator, self._source)
+                if not declared.name:
                     continue  # `uint8_t`: the grammar knows it as a primitive type
-                if function:
-                    self._function_types.add(name)
-                else:
-                    self._aliases[name] = type_name_of(written, self._source)
-                    self._typedef_of.setdefault(written.id, name)
+                self._read_type(declared.name, written, declared)
+                if not declared.function:
+                    self._typedef_of.setdefault(written.id, declared.name)
         for node in self._nodes["alias"]:
             name = node_text(node.child_by_field_name("name"), self._source)
             written = node.child_by_field_name("type")
-            declarator = written.child_by_field_name("declarator")
-            if declarator is not None and declarator.type == "abstract_function_declarator":
-                self._function_types.add(name)
-            else:
-                self._aliases[name] = type_name_of(
-                    written.child_by_field_name("type"), self._source
-                )
+            declared = _declared(written.child_by_field_name("declarator"), self._source)
+            self._read_type(name, written.child_by_field_name("type"), declared)
+        for name in self._aliases:
+            target = self._folded(name)
+            if target != name and name not in self._pointers:
+                self._other_names[target].append(name)
+
+    def _read_type(self, name: str, written: Any, declared: _Declared) -> None:
+        if declared.pointer:
+            self._pointers.add(name)
+        if declared.function:
+            self._function_types.add(name)
+        else:
+            self._aliases[name] = type_name_of(written, self._source)
 
     def _read_variables(self) -> None:
-        """Which declared names are variables, so no function, which arrays are the file's
-        own, and the tables: the variables with a brace list."""
+        """Which declared names are variables, so no function, which of them no other file
+        can name, and the tables: the variables with a brace list."""
+        for parameter in self._nodes["parameter"]:
+            if scope := self._scope(parameter):  # 0: a prototype's
+                declarator = parameter.child_by_field_name("declarator")
+                self._private.add((scope, _declared(declarator, self._source).name))
         for declaration in self._nodes["declaration"]:
             written = declaration.child_by_field_name("type")
             type_name = type_name_of(written, self._source)
-            static, local = self._is_static(declaration), self._in_function(declaration)
+            scope, static = self._scope(declaration), self._is(declaration, "static")
+            private = static or (scope > 0 and not self._is(declaration, "extern"))
             for declarator in declaration.children_by_field_name("declarator"):
                 values = None
                 if declarator.type == "init_declarator":
@@ -183,56 +207,77 @@ class _File:
                 var = _declared(declarator, self._source)
                 if var.function and not var.pointer:
                     continue  # a function's declaration
-                if var.dims and (static or local):
-                    self._private.add(var.name)
-                # an initialiser can name a variable that outlives the call; `cmdProc get;`
-                # declares a function when the typedef is of one
-                if (static or not local) and (
-                    var.dims or values is not None or not self._is_function_type(type_name)
+                if private:
+                    self._private.add((scope, var.name))
+                # an initialiser can name a variable that outlives the call
+                if (static or not scope) and (
+                    var.dims
+                    or var.pointer
+                    or values is not None
+                    or not self._declares_function(type_name)
                 ):
                     self._data.add(var.name)
                 if values is not None and values.type == "initializer_list":
                     struct = self._folded(type_name)
                     table = _Table(
                         var.name,
+                        self._path if private else "",
                         "" if struct.startswith("std::") else struct,
                         # an element of a primitive or a `struct` type is no function
                         functions=var.function or (written is not None and written.type in _NAMES),
-                        local=local and not static,
+                        local=scope > 0 and not static,
                     )
                     self._tables.append((values, var.dims, table))
 
-    def _in_function(self, node: Any) -> bool:
-        return self._enclosing(_line(node)) is not None
+    def _scope(self, node: Any) -> int:
+        """The first line of the function that holds `node`, 0 outside one."""
+        function = self._enclosing(_line(node))
+        return function.start_line if function is not None else 0
+
+    def _chain(self, name: str) -> list[str]:
+        """`name` and the types it stands for by the typedefs of the file."""
+        chain = [name]
+        while (target := self._aliases.get(chain[-1])) and target not in chain:
+            chain.append(target)
+        return chain
 
     def _folded(self, name: str) -> str:
-        """The type a typedef of the file stands for."""
-        seen: set[str] = set()
-        while name not in seen and self._aliases.get(name):
-            seen.add(name)
-            name = self._aliases[name]
-        return name
+        return self._chain(name)[-1]
 
     def _is_function_type(self, name: str) -> bool:
+        """Whether a value of the type is a function or a pointer to one. What a type is
+        named says so only when the file does not say what the type is."""
         folded = self._folded(name)
-        return folded in self._function_types or bool(_FUNCTION_TYPE.search(folded))
+        return folded in self._function_types or (
+            folded not in self._aliases
+            and _bare(folded) not in self._tags
+            and bool(_FUNCTION_TYPE.search(folded))
+        )
+
+    def _declares_function(self, name: str) -> bool:
+        """Whether `T name;` declares a function: `T` is a typedef of one, not of a pointer
+        to one. A type that another file defines is taken for one of a function when its name
+        says function."""
+        return self._is_function_type(name) and self._pointers.isdisjoint(self._chain(name))
 
     # -- the struct's members ----------------------------------------------------------
 
     def fields(self) -> Iterator[Registration]:
         for node in self._nodes["struct"]:
             named = node.child_by_field_name("name")
-            names = [_bare(node_text(named, self._source))] if named is not None else []
-            typedef = self._typedef_of.get(node.id)
-            if typedef and typedef not in names:
-                names.append(typedef)  # another file writes the type by either name
-            if names:
+            name = (
+                _bare(node_text(named, self._source))
+                if named is not None
+                else self._typedef_of.get(node.id)
+            )
+            if name:  # another file writes the type by any of its names
+                names = [name, *self._other_names[name]]
                 yield from self._fields_of(node.child_by_field_name("body"), names)
 
     def _fields_of(self, body: Any, names: list[str]) -> Iterator[Registration]:
         position = 0
         for member, known in _members(body):
-            if member.type != "field_declaration" or self._is_static(member):
+            if member.type != "field_declaration" or self._is(member, "static"):
                 continue
             written = member.child_by_field_name("type")
             declarators = member.children_by_field_name("declarator")
@@ -242,7 +287,7 @@ class _File:
                 name, _, function, pointer = _declared(declarator, self._source)
                 if not name or (function and not pointer):
                     continue  # an unnamed bit-field, or a method
-                if pointer or self._is_function_type(type_name_of(written, self._source)):
+                if function or self._is_function_type(type_name_of(written, self._source)):
                     self._function_fields.add(name)
                     at = _line(declarator)
                     if known:
@@ -251,9 +296,10 @@ class _File:
                     yield Registration("field", f"*.{name}", at, name, names[0])
                 position += 1
 
-    def _is_static(self, declaration: Any) -> bool:
+    def _is(self, declaration: Any, storage: str) -> bool:
+        """Whether a declaration is written `static`, or `extern`."""
         return any(
-            c.type == "storage_class_specifier" and node_text(c, self._source) == "static"
+            c.type == "storage_class_specifier" and node_text(c, self._source) == storage
             for c in declaration.children
         )
 
@@ -281,10 +327,8 @@ class _File:
             elif macro := self._macro_of(value):
                 yield from self._arguments(value, macro, table)
             elif table.functions and (symbol := self._function(value, table.local)):
-                name = table.name
-                yield Registration(
-                    "table", f"{name}[]", _line(value), symbol, name, self._receiver(name)
-                )
+                key = f"{table.name}[]"
+                yield Registration("table", key, _line(value), symbol, table.name, table.receiver)
 
     def _entry(self, values: Any, table: _Table) -> Iterator[Registration]:
         """The functions one struct's initialiser puts in its members."""
@@ -312,14 +356,11 @@ class _File:
             if table.struct and (symbol := self._function(value, table.local)):
                 yield Registration("table", key, _line(value), symbol, table.name)
 
-    def _receiver(self, array: str) -> str:
-        return self._path if array in self._private else ""
-
     # -- the macros --------------------------------------------------------------------
 
     def macros(self) -> Iterator[Registration]:
         for name in self._nodes["macro"]:
-            if not self._in_function(name) and (macro := self._macro_of(name.parent)):
+            if not self._scope(name) and (macro := self._macro_of(name.parent)):
                 yield from self._arguments(name.parent, macro, _NO_TABLE)
 
     def _macro_of(self, node: Any) -> str:
@@ -392,12 +433,14 @@ class _File:
                     target = target.child_by_field_name("argument")
                 if target.type == "identifier":
                     name = node_text(target, self._source)
+                    # a parameter hides an array of the file's in its own function only
+                    private = not self._private.isdisjoint({(0, name), (caller.start_line, name)})
                     yield Registration(
                         "list_call",
                         f"{name}[]",
                         line,
                         caller.qualified_name,
-                        receiver=self._receiver(name),
+                        receiver=self._path if private else "",
                     )
 
 

@@ -33,14 +33,13 @@ logger = logging.getLogger("loom.code_index.registrations")
 # raise it for a change of any rule here or in `registrations_c.py`, of the C++ names in
 # `treesitter.py`, of `cpp_receivers.py` or of the tree-sitter-cpp grammar.
 FACTS_VERSION = 1
-UNREAD = 0  # the `facts_version` of a `file` row whose bytes were missing or did not parse
+UNREAD = 0  # the `facts_version` of a `file` row whose facts could not be read
 FACT_LANGS = frozenset({"cpp"})  # C parses with the C++ grammar
 FILE_ROLE = "file"
-# not settings: a file over the size states nothing, a longer key is dropped (a cut one
-# would be a key nothing states), and the facts of a file past the count are cut
+# not a setting: a file over it counts as read, so another value needs a new FACTS_VERSION
 MAX_SOURCE_BYTES = 512 * 1024
-MAX_KEY = 200
-MAX_FACTS_PER_FILE = 2_000
+MAX_KEY = 200  # not a setting: a longer key is dropped, since a cut one is stated by nothing
+MAX_FACTS_PER_FILE = 2_000  # not a setting: a cut file counts as read, as one over the size
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,22 +49,18 @@ class Registration:
     line: int
     symbol: str = ""  # the function registered, or the one that holds the call
     container: str = ""  # the table's variable, or the struct of a `field`
-    receiver: str = ""  # the path of an array no other file can name
+    receiver: str = ""  # the file's path when no other file can name the array
     ordinal: int = 0  # counts equal (key, role, line) in source order
 
 
 def registrations(pf: ParsedFile, path: str) -> list[Registration]:
-    """The facts of `path`, at most `MAX_FACTS_PER_FILE`. Never raises: a file they
-    cannot be read from states none."""
+    """The facts of `path`, at most `MAX_FACTS_PER_FILE`. A tree they cannot be read from
+    raises, so that the caller does not record the file as one that states none."""
     from server.code.domain.extract.registrations_c import table_facts
 
     if pf.tree is None or pf.lang not in FACT_LANGS or len(pf.source) > MAX_SOURCE_BYTES:
         return []
-    try:
-        found = [f for f in table_facts(pf, path) if len(f.key) <= MAX_KEY]
-    except Exception as e:  # noqa: BLE001 — facts must not fail the file's ingest
-        logger.debug("registration facts of %s failed: %s", path, e)
-        return []
+    found = [f for f in table_facts(pf, path) if len(f.key) <= MAX_KEY]
     if len(found) > MAX_FACTS_PER_FILE:
         logger.debug("%s: %d registration facts cut to %d", path, len(found), MAX_FACTS_PER_FILE)
         del found[MAX_FACTS_PER_FILE:]

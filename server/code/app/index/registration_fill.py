@@ -4,8 +4,8 @@ before this build could read them, or under rules of a lower `FACTS_VERSION`.
 A file's facts follow from its bytes, so they are read from the mirror by the blob its
 `code_files` row names, and nothing else of the file is indexed again. Each file leaves its
 `file` row, so a pass that was cut continues from those rows. One whose blob the mirror
-lacks or that does not parse leaves it with the version `UNREAD`: it is tried again after a
-day, not in every pass until the step ends."""
+lacks, or whose parse or extraction fails, leaves it with the version `UNREAD`: it is tried
+again after a day, not in every pass until the step ends."""
 
 from __future__ import annotations
 
@@ -14,10 +14,9 @@ import logging
 import time
 from typing import Any
 
-from server.code.app.index.cpu_gate import off_loop
 from server.code.app.index.gitrepo import read_blobs
 from server.code.app.index.ingest_parse import parse_for_ingest
-from server.code.app.index.ingest_reconcile import registration_rows
+from server.code.app.index.ingest_reconcile import read_registrations, registration_rows
 from server.code.app.index.pass_budget import CodeIngestResult, PassBudget
 from server.code.domain.extract.registrations import (
     FACT_LANGS,
@@ -25,7 +24,6 @@ from server.code.domain.extract.registrations import (
     MAX_SOURCE_BYTES,
     UNREAD,
     Registration,
-    registrations,
 )
 from server.core.ch import query_tag
 from server.core.errors import caller_text
@@ -35,12 +33,12 @@ logger = logging.getLogger("loom.workers.code_ingest")
 
 # When every file's facts were last found read: `<FACTS_VERSION>:<epoch seconds>`.
 STATE_KEY = "registrations_filled"
-# not settings: files a statement, files a pass, seconds between two looks at a filled
-# namespace and between two tries of a file that could not be read, and how old the rows of
-# a path without a file row are before they go
-_BATCH = 100
-_FILES_PER_PASS = 2_000
+_BATCH = 100  # not a setting: files one statement reads
+_FILES_PER_PASS = 2_000  # not a setting: the pass budget is the operator's bound of the step
+# not a setting: seconds between two looks at a filled namespace, and between two tries of a
+# file that could not be read
 _LOOK_EVERY_S = 24 * 3600
+# not a setting: seconds a path's rows are kept without a file row, which the ingest writes last
 _ORPHAN_GRACE_S = 3600
 
 
@@ -78,7 +76,7 @@ async def fill_registrations(
                     org, ns, FACT_LANGS, FACTS_VERSION, after, _BATCH, _LOOK_EVERY_S
                 )
                 if not files:
-                    if await _retire_orphans(repo, org, ns):
+                    if await _retire_orphans(repo, org, ns, result):
                         now = int(time.time())
                         await repo.set_state(org, ns, STATE_KEY, f"{FACTS_VERSION}:{now}")
                     return
@@ -126,24 +124,23 @@ async def _rows_of(repo: Any, cfg: Any, files: list[dict[str, Any]]) -> list[dic
 
 async def _read(path: str, source: bytes | None) -> tuple[list[Registration], int]:
     """The facts `source` states and the version of the rules they were read under,
-    `UNREAD` when there are no bytes or they do not parse."""
+    `UNREAD` when there are no bytes or they could not be read."""
     if source is None:
         return [], UNREAD
     pf, error = await asyncio.to_thread(parse_for_ingest, path, source)
-    if pf is None or error:
+    if pf is None:
         return [], UNREAD
-    return await off_loop(registrations, pf, path), FACTS_VERSION
+    return await read_registrations(pf, path, parsed=not error)
 
 
-async def _retire_orphans(repo: Any, org: str, ns: str) -> bool:
+async def _retire_orphans(repo: Any, org: str, ns: str, result: CodeIngestResult) -> bool:
     """Tombstone the rows of paths without a live file row, of at most `_FILES_PER_PASS`
     paths, and say whether that was all: a build that has no such table deleted the file,
     or the facts were off when it went."""
     paths = await repo.orphan_registration_paths(org, ns, _ORPHAN_GRACE_S, _FILES_PER_PASS)
     for start in range(0, len(paths), _BATCH):
         live = await repo.live_registrations_for_paths(org, ns, paths[start : start + _BATCH])
-        await repo.insert_rows(
-            "code_registrations",
-            [repo.tombstone_of("code_registrations", r) for held in live.values() for r in held],
-        )
+        gone = [repo.tombstone_of("code_registrations", r) for held in live.values() for r in held]
+        await repo.insert_rows("code_registrations", gone)
+        result.registration_rows += len(gone)
     return len(paths) < _FILES_PER_PASS

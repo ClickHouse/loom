@@ -16557,9 +16557,9 @@ in ClickHouse as before.
      and tombstones the rows of paths without a live `code_files` row that are older than
      an hour. So a rollback needs no step, and after the next upgrade the rows are right
      within a day. `facts_version` states the rules a file was read under, 0 when its
-     bytes were missing or did not parse: a build takes its own version or a higher one as
-     read, and reads a lower one again. When N and N-1 both write the table and N raised
-     the version, N-1 leaves N's rows alone, a file N-1 indexes gets N-1's version, and
+     facts could not be read: a build takes its own version or a higher one as read, and
+     reads a lower one again. When N and N-1 both write the table and N raised the
+     version, N-1 leaves N's rows alone, a file N-1 indexes gets N-1's version, and
      N's next look reads it again. An erasure or a repository retire that N-1 runs purges
      the table too: `code_index.purge` reads the code tables from `system.columns` at run
      time. `tests/unit/test_registrations_ingest.py` checks the version rule,

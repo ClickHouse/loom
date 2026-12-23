@@ -4,8 +4,6 @@ and what states nothing. Pure: a parse, no store."""
 
 from __future__ import annotations
 
-import logging
-
 import pytest
 
 from server.code.app.index.ingest_parse import parse_file
@@ -71,6 +69,46 @@ def test_a_typedef_of_a_struct_keys_its_members_under_both_names() -> None:
     ]
 
 
+def test_a_struct_declared_before_its_members_has_them_under_every_name() -> None:
+    source = b"""typedef struct foo_s foo_t, *foo_p;
+typedef foo_t bar_t;
+struct foo_s { int (*run)(void); };
+typedef struct { int (*go)(void); } unnamed_t;
+typedef unnamed_t other_t;
+"""
+    assert _keys(_facts(source), "field") == [
+        ("foo_s#0", "run"),
+        ("foo_t#0", "run"),
+        ("bar_t#0", "run"),
+        ("*.run", "run"),
+        ("unnamed_t#0", "go"),
+        ("other_t#0", "go"),
+        ("*.go", "go"),
+    ], "no initialiser of a struct has the pointer type `foo_p`"
+
+
+def test_a_type_the_file_says_is_a_record_holds_no_function() -> None:
+    source = b"""struct eventCallback { struct eventCallback *next; eventCallbackFn *fn; };
+typedef struct eventCallback eventCallback;
+typedef struct { int level; } log_handler;
+struct list { eventCallback *head; struct irq_handler *irq; log_handler log; };
+static eventCallback first;
+struct opt o[] = { { &first } };
+"""
+    assert [f.key for f in _facts(source)] == ["eventCallback#1", "*.fn"]
+    source = b"""class EventHandler;
+enum class ModeHandler { On };
+struct Loop { EventHandler *events; ModeHandler mode; DoneCallback done; };
+void go(Loop *loop) { loop->events(1); loop->mode(2); loop->done(3); }
+"""
+    found = _facts(source, "src/a.cpp")
+    assert [(f.role, f.key) for f in found] == [
+        ("field", "Loop#2"),
+        ("field", "*.done"),
+        ("field_call", "Loop.done"),
+    ]
+
+
 def test_a_typedef_the_grammar_gives_no_name_is_no_alias_and_no_function_type() -> None:
     # `uint8_t` is a primitive type of the grammar; it reads `rd_t` as a parameter's type
     source = b"""typedef __u8 uint8_t;
@@ -123,6 +161,28 @@ void run(int op) {
     calls = {f.key: f.receiver for f in _facts(source) if f.role == "list_call"}
     own = dict.fromkeys(("own[]", "written[]", "local[]"), "src/a.c")
     assert calls == {**own, "shared[]": ""}
+
+
+def test_an_array_reached_by_a_parameter_or_a_local_is_no_other_files() -> None:
+    source = b"""handler_t hs[] = { on_a };
+static handler_t *own;
+void prototype(handler_t *hs);
+void parameter(handler_t *hs, int i) { hs[i](1); }
+void local(int i) { handler_t *hs = pick(); hs[i](1); }
+void global(int i) { hs[i](1); }
+void declared(int i) { extern handler_t hs[]; hs[i](1); }
+void pointer(int i) { own[i](1); }
+"""
+    found = _facts(source)
+    assert {f.symbol: f.receiver for f in found if f.role == "list_call"} == {
+        "parameter": "src/a.c",
+        "local": "src/a.c",
+        "global": "",
+        "declared": "",
+        "pointer": "src/a.c",
+    }
+    # a parameter of the same name leaves the array open to other files
+    assert [(f.key, f.receiver) for f in found if f.role == "table"] == [("hs[]", "")]
 
 
 def test_a_macro_that_names_a_function_is_a_table() -> None:
@@ -210,6 +270,30 @@ void f(void) {
     ], "a table that outlives the call cannot name the local `other`, so it is a function"
 
 
+def test_a_variable_that_points_to_a_function_is_no_function() -> None:
+    source = b"""typedef void (*hook_t)(int);
+typedef void cmdProc(int);
+typedef cmdProc *cmd_ptr;
+static hook_t hook;
+cmd_ptr command;
+cmdProc *starred;
+void (*raw)(int);
+other_fn elsewhere;
+struct opt o[] = { { &hook }, { command }, { starred }, { raw }, { elsewhere } };
+"""
+    # another file defines `other_fn`, which by its name is a type of function
+    assert _keys(_facts(source), "table") == [("opt#0", "elsewhere")]
+    source = b"""using hook_t = void (*)(int);
+using proc_t = void(int);
+using ptr_t = proc_t *;
+hook_t hook;
+ptr_t pointer;
+proc_t declared;
+Opt o[] = { { hook }, { pointer }, { declared } };
+"""
+    assert _keys(_facts(source, "src/a.cpp"), "table") == [("Opt#0", "declared")]
+
+
 def test_a_method_call_of_a_cpp_file_states_nothing() -> None:
     source = b"""struct Ops { void (*run)(int); };
 void go(Ops * ops, Pool & pool) {
@@ -230,9 +314,7 @@ def test_facts_of_one_line_are_numbered_and_a_file_with_none_has_none() -> None:
     assert pf is not None and registrations(pf, "src/a.py") == []
 
 
-def test_the_caps_bound_a_file_and_a_failure_states_nothing(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
+def test_the_caps_bound_a_file(monkeypatch: pytest.MonkeyPatch) -> None:
     whole = _facts(TABLE)
     monkeypatch.setattr(facts, "MAX_FACTS_PER_FILE", 2)
     assert _facts(TABLE) == whole[:2]
@@ -240,12 +322,3 @@ def test_the_caps_bound_a_file_and_a_failure_states_nothing(
     assert [f.key for f in _facts(TABLE)] == ["*.proc"], "a longer key is dropped, not cut"
     monkeypatch.setattr(facts, "MAX_SOURCE_BYTES", len(TABLE) - 1)
     assert _facts(TABLE) == []
-    monkeypatch.undo()
-
-    def broken(*_: object) -> list[Registration]:
-        raise ValueError("a node without a name")
-
-    monkeypatch.setattr("server.code.domain.extract.registrations_c.table_facts", broken)
-    with caplog.at_level(logging.DEBUG, logger="loom.code_index.registrations"):
-        assert _facts(TABLE) == []
-    assert "registration facts of src/a.c failed" in caplog.text

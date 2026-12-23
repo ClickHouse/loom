@@ -725,15 +725,21 @@ that share a key say only that it can be that one. Nothing reads the rows yet.
 
 `symbol` is the function (for a call, the one that makes it), by its qualified name when
 the file defines it and by its bare name otherwise. `container` is the table's variable, or
-the struct of a member. `receiver` is the path for an array that is `static` or local to a
-function, so an array of the same name in another file is another table. On a `file` row
+the struct of a member. A struct has its `field` rows under its own name and under each
+typedef of it in the file, since another file writes the type by any of them. `receiver` is
+the path for an array that no other file can name, one that is `static`, a local variable or
+a parameter, so an array of the same name in another file is another table. On a `file` row
 `symbol` is the blob the facts were read from and `facts_version` the rules they were read
 under; its empty key puts the markers of a namespace in one key range.
 
-The extraction (`registrations.py`, `registrations_c.py` in `code/domain/extract/`) is one
-tree-sitter query over the parse the ingest already has. It leaves out what may be no
-function: an ALL-CAPS name, an enumerator or a variable of the file, and, in a table a
-function builds on each call, a name that is not a function of the file. An element after a
+The extraction (`registrations.py`, `registrations_c.py` in `code/domain/extract/`) finds
+its nodes with one tree-sitter query over the parse the ingest already has. A file with a
+call through a named receiver is walked once more, by the typer of the C++ edges
+(`cpp_receivers.py`), for the receiver's type. A type whose name ends like one of a function
+(`Proc`, `Callback`, `_handler`) is taken for one only when the file does not say what it is.
+The extraction leaves out what may be no function: an ALL-CAPS name, an enumerator or a
+variable of the file, one that points to a function among them, and, in a table a function
+builds on each call, a name that is not a function of the file. An element after a
 designator, a macro or a preprocessor line has no position, nor has a member in or after an
 `#if`. A table whose struct type has no name (`static struct { ... } t[]`) has no key and
 states nothing. In a C++ file `x.f()` is mostly a method, so it is a call through a member
@@ -749,14 +755,17 @@ is missing, names another blob or has a lower `facts_version`, from the mirror b
 left it tombstones the rows of paths the index no longer holds, at most 2,000 paths a pass,
 and then does not look again for 24 hours (`registrations_filled` in `code_index_state`).
 
-A file that does not parse, or whose blob the mirror lacks, gets a marker of version 0: the
-next ingest of the same bytes writes its facts, and the fill step tries it again after a
-day. Raising `FACTS_VERSION` reads every file again. The facts also follow from the C++
-names in `treesitter.py`, from `cpp_receivers.py` and from the grammar, and a re-index under
-a new extractor stamp leaves them as they are, so a change of any of those raises
-`FACTS_VERSION` too. A larger version than a build's own counts as read, so two builds that
-serve side by side do not rewrite each other's rows
-([rolling upgrades](rolling-upgrades.md), rule 715).
+A file whose parse or extraction fails, or whose blob the mirror lacks, gets a marker of
+version 0: the next ingest of the same bytes writes its facts, and the fill step tries it
+again after a day. An extraction that nests past the recursion limit runs again under a
+higher one, as the edge stage does.
+
+Raising `FACTS_VERSION` reads every file again. The facts also follow from the C++ names in
+`treesitter.py`, from `cpp_receivers.py` and from the grammar, and a re-index under a new
+extractor stamp leaves them as they are, so a change of any of those raises `FACTS_VERSION`
+too. A larger version than a build's own counts as read, so two builds that serve side by
+side do not rewrite each other's rows
+([rolling upgrades](rolling-upgrades.md), rule 716).
 
 An entry another Loom instance indexes has no registration facts: a shipped index does not
 carry them, and this deployment has no mirror to read them from.

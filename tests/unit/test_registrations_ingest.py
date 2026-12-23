@@ -12,7 +12,12 @@ import pytest
 from server.code.app.index import ingest, ingest_parse, ingest_reconcile, registration_fill
 from server.code.app.index.pass_budget import CodeIngestResult, PassBudget
 from server.code.app.index.round_reads import RoundReads
-from server.code.domain.extract.registrations import FACTS_VERSION, MAX_SOURCE_BYTES, UNREAD
+from server.code.domain.extract.registrations import (
+    FACTS_VERSION,
+    MAX_SOURCE_BYTES,
+    UNREAD,
+    registrations,
+)
 from server.code.domain.git_blob import blob_sha
 from server.code.store.index import CodeRepo
 from server.settings import settings
@@ -154,6 +159,41 @@ def test_the_bytes_of_a_failed_parse_are_read_when_a_later_parse_of_them_works(
     assert len(store.facts()) == 5 and store.markers() == {PATH: (blob_sha(TWO), FACTS_VERSION)}
 
 
+def test_a_failed_extraction_is_no_file_that_states_nothing(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def broken(*_: Any) -> Any:
+        raise ValueError("a node without a name")
+
+    async def read_blobs(_git_dir: str, blobs: list[str], **_: Any) -> dict[str, bytes | None]:
+        return dict.fromkeys(blobs, TWO)
+
+    monkeypatch.setattr(registration_fill, "read_blobs", read_blobs)
+    ingested, filled = _Store(), _Store()
+    filled.unread = [_file(PATH, blob_sha(TWO))]
+    with monkeypatch.context() as m:
+        m.setattr("server.code.domain.extract.registrations_c.table_facts", broken)
+        _ingest(ingested, TWO)
+        assert _fill(filled).errors == []
+    assert caplog.text.count(f"registration facts failed for {PATH}: ValueError") == 2
+    for store in (ingested, filled):
+        assert store.markers() == {PATH: (blob_sha(TWO), UNREAD)}
+        assert store.facts() == [("", blob_sha(TWO))]
+    _ingest(ingested, TWO)
+    assert len(ingested.facts()) == 5
+
+
+def test_a_tree_nested_past_the_recursion_limit_states_its_facts() -> None:
+    deep = b"int x = " + b"(" * 3_000 + b"1" + b")" * 3_000 + b";\n"
+    source = TWO + deep + b"void go(struct ops *o) { o->run(); }\n"
+    pf = ingest_parse.parse_file(PATH, source)
+    assert pf is not None
+    with pytest.raises(RecursionError):
+        registrations(pf, PATH)
+    found, version = asyncio.run(ingest_reconcile.read_registrations(pf, PATH, parsed=True))
+    assert version == FACTS_VERSION and ("ops.run", "go") in [(f.key, f.symbol) for f in found]
+
+
 def test_a_failed_edge_stage_leaves_the_facts_read(monkeypatch: pytest.MonkeyPatch) -> None:
     async def failed(
         repo: Any, org: str, ns: str, pf: Any, path: str, commit: str, stats: Any, **_: Any
@@ -231,8 +271,8 @@ def test_the_fill_step_reads_each_file_once_then_waits_a_day(
     assert result.errors == [] and not result.partial
     assert asked == [[blob_sha(TWO), "e" * 40]], "a file over the size is not asked for"
     # the file the mirror lacks and the one over the size have their `file` row, so the
-    # step ends
-    assert (result.registration_files, result.registration_rows) == (3, 5 + 1 + 1)
+    # step ends; the last row is the tombstone of the path that is gone
+    assert (result.registration_files, result.registration_rows) == (3, 5 + 1 + 1 + 1)
     assert store.facts() == sorted(
         [("", blob_sha(TWO)), ("*.run", "run"), ("ops#0", "run")]
         + [("ops#0", "run_a"), ("ops#0", "run_b")]

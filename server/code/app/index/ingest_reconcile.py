@@ -276,15 +276,29 @@ async def _reconcile_registrations(
 ) -> None:
     """Key-diff the registration facts of `path`, whose bytes are `blob`, against its live
     rows. The facts follow from the bytes and the rules, so a path read at this blob is
-    neither parsed for them nor written again. `parsed` False: the parse failed, so the
-    blob is not recorded as read and a later parse of the same bytes writes its facts."""
+    neither parsed for them nor written again."""
     live = await repo.live_registrations_for_path(org, ns, path)
     if _facts_read(live, blob):
         return
-    facts = await off_loop(registrations, pf, path)
-    version = FACTS_VERSION if parsed else UNREAD
+    facts, version = await read_registrations(pf, path, parsed=parsed)
     rows = registration_rows(org, ns, path, pf.lang, facts, live, blob, commit_sha, version)
     await repo.insert_rows("code_registrations", rows)
+
+
+async def read_registrations(
+    pf: ParsedFile, path: str, *, parsed: bool
+) -> tuple[list[Registration], int]:
+    """The facts of `path` and the version of the rules they were read under: none and
+    `UNREAD` when the parse (`parsed` False) or the extraction failed, so the blob is not
+    recorded as read and a later try writes its facts."""
+    if not parsed:
+        return [], UNREAD
+    try:
+        facts = await _with_deep_recursion(lambda: off_loop(registrations, pf, path))
+    except Exception as e:  # noqa: BLE001 — facts must not fail the file's ingest
+        logger.warning("code ingest: registration facts failed for %s: %r", path, e)
+        return [], UNREAD
+    return facts, FACTS_VERSION
 
 
 def _facts_read(live: Sequence[dict[str, Any]], blob: str) -> bool:
