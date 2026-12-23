@@ -356,9 +356,7 @@ async def test_an_item_whose_review_rule_read_failed_says_so_and_the_other_items
     )
 
     # The 503's own text, and that the item is safe to send again.
-    unread = (
-        "the namespace's review rule could not be read; nothing was written. Send the item again."
-    )
+    unread = "the namespace's rules could not be read; nothing was written. Send the item again."
     assert [(r.memory_id, r.status, r.reason) for r in out.results] == [
         ("w1", "resolved", ""),
         ("w2", "failed", unread),

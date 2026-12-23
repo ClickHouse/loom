@@ -81,6 +81,7 @@ _links_deferred: Any = None
 _link_read_seconds: Any = None
 _link_read_cuts: Any = None
 _links_unresolved: Any = None
+_extractor_matches: Any = None
 _instruction_plans: Any = None
 _suggestion_events: dict[str, Any] = {}
 _anchoring: Any = None
@@ -402,6 +403,7 @@ def _init_memory_instruments(meter: Any) -> None:
     global _enumeration_shaped, _attribute_tagged, _graph_support_rereads, _instruction_plans
     global _suggestion_events, _links_refused, _vocabulary_reads, _links_written
     global _links_deferred, _link_read_seconds, _links_unresolved, _link_read_cuts
+    global _extractor_matches
     # --- Memory lifecycle --------------------------------------------
     # Belief revision outcomes. `outcome` is a closed enum, so this stays
     # low-cardinality while answering "are writes being merged, flagged as
@@ -419,7 +421,7 @@ def _init_memory_instruments(meter: Any) -> None:
         description=(
             "Memory write outcomes (created/updated/merged/duplicate/"
             "conflicted/rejected/blacklisted/too_large/precondition_failed/"
-            "error/unchanged)"
+            "protected/error/unchanged)"
         ),
         unit="1",
     )
@@ -484,6 +486,14 @@ def _init_memory_instruments(meter: Any) -> None:
     _links_deferred = meter.create_counter(
         name="loom.links.derive_deferred",
         description="Documents and copies whose links, aliases and record were deferred",
+        unit="1",
+    )
+    # Reference extractor matches in a derive, by `origin` (`default`, `deployment`) and
+    # `outcome`, closed enums: `matched`, the reason a match or output was not asserted,
+    # or `extractor_unloadable` for a stored extractor this build cannot load.
+    _extractor_matches = meter.create_counter(
+        name="loom.extractor.matches",
+        description="Reference extractor matches in derives, by origin and outcome",
         unit="1",
     )
 
@@ -2677,6 +2687,22 @@ def record_links_refused(refused: Mapping[str, int]) -> None:
     try:
         for reason, n in refused.items():
             _links_refused.add(int(n), attributes={"reason": str(reason)[:32]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_extractor_matches(counts: Mapping[tuple[str, str], int]) -> None:
+    """Count reference extractor matches by (origin, outcome), both bounded enums. Never
+    raises."""
+    if _extractor_matches is None:
+        return
+    try:
+        for (origin, outcome), n in counts.items():
+            if n:
+                _extractor_matches.add(
+                    int(n), attributes={"origin": str(origin)[:16], "outcome": str(outcome)[:32]}
+                )
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

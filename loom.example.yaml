@@ -4670,6 +4670,14 @@ settings:
   # naming this setting. [live]
   # knowledge_links_traverse_max_seeds: 50
 
+  # The reference extractors one source profile runs, Loom's defaults it names included,
+  # 1 to 512; a profile past it is refused with 422 `extractors_max`. [live]
+  # knowledge_extractors_per_source_max: 64
+
+  # The distinct extractor matches one item keeps across its extractors, in profile
+  # order, 10 to 10,000; the rest are counted per item and extractor (`capped`). [live]
+  # knowledge_extractor_matches_per_item_max: 500
+
   # ===== The live broker: legs read from upstreams at request time =====
 
   # Live legs one org may run at once across the deployment. Each process takes its

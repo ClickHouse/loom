@@ -135,9 +135,15 @@ class ValidationError(LoomServerError):
     was written. A source's link `profile` (`knowledge.source.add`, `.update`) answers it
     with the `field` at fault, such as `profile.links[0].relation`, and `reason`
     `relation_unknown`, `relation_retired`, `profile_endpoint_type`, `profile_attribute`,
-    `profile_template`, `person_edges_off` or `rule_id_reserved`; an update answers
-    `profile_alone` for `profile` sent beside another change than its `dry_run`; nothing
-    was written.
+    `profile_template`, `person_edges_off` or `rule_id_reserved`, and for its reference
+    extractors with the `extractor` too: `extractor_duplicate` for an id two entries take,
+    `extractor_default_unknown` for a default Loom does not ship, `extractors_max` (with
+    `limit`) for more than the deployment runs, `rule_id_shared` for an id a field rule
+    has, `extractor_output_unsupported` for a key output, `pattern_invalid`,
+    `pattern_too_large` or `template_field` for a rule that does not compile, and
+    `container_invalid` for a container rule that names no container field; an update
+    answers `profile_alone` for `profile` sent beside another change than its `dry_run`;
+    nothing was written.
     `knowledge.source.worker.put` answers it with `field` `access` and `reason`
     `namespace_source` for an access list sent to a source every reader of its namespace
     reads, and `knowledge.bulk_add` with `field` `source` and `reason`

@@ -2787,10 +2787,15 @@ date and prints `archived: no`, and `--preferred ""` clears the list.
 A source's link profile says which metadata fields of its items name other items, people
 or entities (`links`, field rules), whether the absolute URLs in their prose are
 `references` links (`link_edges`, on by default), whether a field rule may name people
-(`person_edges`, off by default), and which origins make a link strong (`trust`; a
-field rule's link of a relation whose authority class is `strong` is strong too, and any
-other link is a lead). Each item's links are derived from its stored copy, and
-`knowledge.get` and a search's `expand.links` read them.
+(`person_edges`, off by default), which reference rules read each item's title and body
+for references and mentions (`extractors`, Loom's shipped rules by id or rules of your
+own, with `container` reading an item's own container from its address), and which
+origins make a link strong (`trust`; a field rule's link of a relation whose authority
+class is `strong` is strong too, and any other link is a lead). Each item's links are
+derived from its stored copy, and `knowledge.get` and a search's `expand.links` read
+them. `knowledge.source.list` answers each source's `extractors`, with what each matched,
+linked and dropped since its version first ran and the items it read in part, and
+`extractor_defaults`, the rules Loom ships.
 
 `profile` on `knowledge.source.update` is a patch: each key sent replaces that part, a
 key left out keeps what is stored, and `[]` clears a list. It is sent alone, with

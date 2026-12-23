@@ -1048,12 +1048,14 @@ describe("a slack source's stopped channels", () => {
     const kept = STOPPED.channels!.filter((c) => c.id !== GONE);
     vi.mocked(listKnowledgeSources).mockResolvedValue({ enabled: true, sources: [{ ...SOURCE, channels: kept }] });
     const { onChanged } = details();
+    // The Content section's read of the source's extractors, then the reload's one call.
+    await waitFor(() => expect(listKnowledgeSources).toHaveBeenCalledTimes(1));
     await userEvent.click(await screen.findByRole("button", { name: `Remove ${GONE} from this source` }));
     expect(vi.mocked(updateKnowledgeSource).mock.calls[0]?.[2]).toEqual({
       remove_items: [{ type: "channel", id: GONE }],
     });
     await waitFor(() => expect(screen.queryByText(GONE)).toBeNull());
-    expect(listKnowledgeSources).toHaveBeenCalledTimes(1);
+    expect(listKnowledgeSources).toHaveBeenCalledTimes(2);
     expect(onChanged).toHaveBeenCalled();
     await waitFor(() => expect(document.activeElement).toHaveTextContent(/^Channels/));
   });

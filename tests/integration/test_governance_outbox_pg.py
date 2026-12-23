@@ -97,7 +97,9 @@ async def _memory() -> pg_memory.Committed:
         },
         now=datetime.now(UTC),
     )
-    return await pg_memory.commit_versions([row], [{}], writer="human:test", rules={})
+    return await pg_memory.commit_versions(
+        [row], [{}], writer="human:test", rules={}, protection=frozenset()
+    )
 
 
 async def _tombstone(stored: dict[str, Any]) -> None:
@@ -105,7 +107,9 @@ async def _tombstone(stored: dict[str, Any]) -> None:
     tombstone = rows.build_memory_version_row(
         head, tombstoned_at=datetime.now(UTC), version=rows.version_over(head), expires_at=None
     )
-    await pg_memory.commit_versions([tombstone], [{}], writer="human:test", rules={})
+    await pg_memory.commit_versions(
+        [tombstone], [{}], writer="human:test", rules={}, protection=frozenset()
+    )
 
 
 async def _live_memories() -> int:
