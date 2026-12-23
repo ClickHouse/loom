@@ -117,7 +117,7 @@ def _ttl_from(ttl_seconds: int | None, until: datetime | None) -> int:
     if ttl_seconds is not None:
         return int(ttl_seconds)
     assert until is not None
-    # Rounded up: the row then ends in the second asked for, never the one before.
+    # Rounded up, so the row never ends before the second asked for.
     secs = math.ceil((_naive(until) - naive_utc_now()).total_seconds())
     if secs < 1:
         raise HTTPException(
@@ -521,17 +521,17 @@ async def apply_one(row: Any, input: Any, *, leaves: Callable[[Any], bool]) -> A
             status="refused",
             detail=f"locked {mode}: {row.lock_reason or 'no reason recorded'}",
         )
-    if _weakens(row, input) and leaves(row):
-        return ApplyRow(**base, status="refused", detail=protection.REASON)
-    # A demote row that would be written, is written or needs no change states the
-    # confidence before and after; every other row states neither.
-    stated: dict[str, Any] = {}
-    if input.action == "demote":
-        before, after = _demoted(row, input.demote)
-        stated = {"confidence": round(before, 4), "confidence_after": after}
-    if input.dry_run:
-        return ApplyRow(**base, **stated, status="would_apply")
     try:
+        if _weakens(row, input) and leaves(row):
+            return ApplyRow(**base, status="refused", detail=protection.REASON)
+        # A demote row that would be written, is written or needs no change states the
+        # confidence before and after; every other row states neither.
+        stated: dict[str, Any] = {}
+        if input.action == "demote":
+            before, after = _demoted(row, input.demote)
+            stated = {"confidence": round(before, 4), "confidence_after": after}
+        if input.dry_run:
+            return ApplyRow(**base, **stated, status="would_apply")
         if input.action == "delete":
             return await _delete(row, ident, base)
         if input.action == "expire":
