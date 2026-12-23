@@ -55,8 +55,7 @@ them from the signed link, and every token issued under it is bound to one of th
 with none, a group consent's included, binds nothing: the token reads as the person, and
 each request may narrow it. A renewal never changes a consent's audiences. No group consent
 reads for a person while their own consent binds audiences (`binding_consent`), and its
-approval revokes the group-consent tokens issued for them before it
-(`_end_approvers_group_tokens`).
+approval revokes the group-consent tokens issued for them before it (`approve`).
 
 The link, the code and the refresh grant are artifacts signed by the keyring for audiences
 of their own (`jwt.sign_artifact`), which `verify_token` refuses as bearers. A consent is rows of
@@ -914,18 +913,6 @@ async def _end_group_tokens(org: str, bot: str, person: str, *, now: datetime, r
         )
 
 
-async def _end_approvers_group_tokens(org: str, bot: str, person: str) -> None:
-    """Before `person`'s consent to `bot` that binds audiences is recorded, end the bot's
-    group-consent tokens for them (`_end_group_tokens`, under their canonical subject, as
-    `exchange_for_member` mints them): no group consent reads for them while that consent
-    is live (`binding_consent`), and none issued before it reads past the revocation
-    list's next refresh. ConsentUnavailable when the directory cannot be read or the
-    revocation cannot be written."""
-    with unavailable("read who the person is"):
-        member = await aliases.canonical_subject(org, person)
-    await _end_group_tokens(org, bot, member, now=datetime.now(UTC), reason="delegation_bound")
-
-
 async def admin_live(org: str, bot: str, group: str) -> list[Consent]:
     """The live group consents of `bot` for `group`, newest first: one, or more when two
     sets raced past their claim. ConsentUnavailable when they cannot be read."""
@@ -1569,7 +1556,7 @@ async def approve(
     empty). Then, under the bot's claim, which its save and its disable hold too: the bot
     read again (`returning_bot`), those namespaces cut to the ones it still holds a live
     role on (NothingOffered for none), the bot's group-consent tokens for the person ended
-    when the link names audiences (`_end_approvers_group_tokens`), the link's nonce spent
+    when the link names audiences (`_end_group_tokens`), the link's nonce spent
     once, the consent on exactly those namespaces, each at the role shown, binding the
     audiences the signed link names, never any a form sends. Then, with the claim let go,
     the audit row, written whenever the consent landed, a cancellation's included, and the
@@ -1605,7 +1592,14 @@ async def approve(
                 )
             keyring.signing_key()  # unread, stale or keyless: refused before any spend
             if state.audiences:
-                await _end_approvers_group_tokens(org, state.bot, person)
+                # No group consent reads for them while this consent is live
+                # (`binding_consent`); end the tokens issued before it, under the subject
+                # `exchange_for_member` mints them for.
+                with unavailable("read who the person is"):
+                    member = await aliases.canonical_subject(org, person)
+                await _end_group_tokens(
+                    org, state.bot, member, now=datetime.now(UTC), reason="delegation_bound"
+                )
             await _spend_link(state)
             seen.spent = True
             await record(
@@ -1863,13 +1857,14 @@ def _required(
     approve (again), through `consent_link` when the bot sent what a consent link needs and
     the server names an address of its own for it to open (`page_origin`), a link that asks
     for the audiences `asks`, so the approval binds them. The caller passes those of a
-    consent that lapsed, or whose refresh grant passed its own expiry, so a new approval
-    binds as the last one did, and those of the person's own live consent that a group
-    consent may not read around (`exchange_for_member`). Without the link the bot asks
-    `delegation.consent_link` for one, told so when those audiences made the link too long.
-    The description says the consent is not live whatever the caller, so when the link
-    fits, a person whose own consent binds audiences gets the description a person no
-    group consent covers gets. Counted under `outcome`; '' for a refusal counted already."""
+    consent that lapsed, or whose refresh grant passed its own expiry (`exchange`), so a
+    new approval binds as the last one did, and those of the person's own live consent
+    that a group consent may not read around (`exchange_for_member`). Without the link the
+    bot asks `delegation.consent_link` for one, told so when those audiences made the link
+    too long. The description says the consent is not live whatever the caller, so when
+    the link fits, a person whose own consent binds audiences gets the description a
+    person no group consent covers gets. Counted under `outcome`; '' for a refusal counted
+    already."""
     extra = {"reason": DELEGATION_REQUIRED}
     origin = page_origin(m["org"])
     ask = "ask delegation.consent_link for a link and show it to them alone"
@@ -2008,9 +2003,9 @@ async def exchange_for_member(
     read wider than they consented to, and the answer says nothing of their membership.
     A member whose opt-out id this process's revocation list holds revoked gets the answer
     a person no group consent covers gets, once their coverage is read: within the window
-    after the approval of a consent of theirs that binds audiences
-    (`_end_approvers_group_tokens`), or before their opt-out's row lands. A token minted
-    then would be refused on every request until that revocation lapses.
+    after the approval of a consent of theirs that binds audiences (`approve`), or before
+    their opt-out's row lands. A token minted then would be refused on every request until
+    that revocation lapses.
     `since` was taken before anything was read; `jkt`, when given, the DPoP key the token
     is bound to."""
     from server.auth import login

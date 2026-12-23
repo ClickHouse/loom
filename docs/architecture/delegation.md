@@ -261,9 +261,9 @@ refused, and the person-assertion exchange answers them `delegation_required` wh
 revocation list holds it, even after they revoke that consent or after an approval that
 failed once the revocation was written: the revocation errs toward refusing. It counts
 that refusal `audience_not_permitted` while the consent is live, and after it `inactive`
-while a group consent still covers them. The bound audience is read
-from the token, not the consent row, so a consent the person approves again with other
-audiences binds the next token; a token of the earlier approval lives out its few minutes.
+while a group consent still covers them. The bound audience is read from the token, not
+the consent row, so a consent the person approves again with other audiences binds the
+next token; a token of the earlier approval lives out its few minutes.
 
 Before a person consents, a bot registered with `delegation: consented` can still read
 for them with its own token under the person's audience (`user:<person>`), within the
