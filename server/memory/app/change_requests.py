@@ -95,7 +95,9 @@ log = logging.getLogger(__name__)
 # not a setting: a full queue empties at a person's pace, so a count of one this old still
 # holds. A count below the limit is never kept: the next change filed makes it wrong.
 _TOTAL_TTL_S: Final = 10.0
-_TOTALS: TtlCache[tuple[str, str], int] = TtlCache(_TOTAL_TTL_S, name="change_request_totals")
+_TOTALS: TtlCache[tuple[str, str], int] = TtlCache(
+    _TOTAL_TTL_S, name="memory.change_request_totals"
+)
 
 _PERSON_ONLY: Final = "Only a person decides what an agent asked for."
 

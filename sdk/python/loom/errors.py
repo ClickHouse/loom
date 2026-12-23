@@ -358,7 +358,8 @@ class Locked(LoomError):
     rejected_on: str = ""
 
 
-#: The `detail` fields only a `Locked` error carries as attributes of text.
+#: The `detail` fields `from_response` copies onto a `Locked` error as text; `rejected_on`
+#: is set with `next`, for `PreconditionFailed` too.
 _LOCKED_FIELDS = (
     "reason",
     "protected_by",
