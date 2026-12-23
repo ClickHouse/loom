@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ASSISTANT_ROUTE } from "./assistant.js";
 import { LoomClient } from "./client.js";
 import { LoomError, NotAppliedError, OlderReplicaError } from "./errors.js";
 import { OP_BY_NAME } from "./generated/ops.js";
@@ -237,6 +238,15 @@ describe("an answer audience", () => {
     expect(c.transport.audience).toBe("group:g");
     const viaHeaders = new Transport({ baseUrl: "http://loom.test", headers: { "x-loom-audience": " everyone " } });
     expect([viaHeaders.audience, client({}, "").c.transport.audience]).toEqual(["everyone", ""]);
+  });
+
+  it("is sent with a stream or a request to the assistant's chat alone, never to the evidence pack", async () => {
+    vi.stubEnv("LOOM_AUDIENCE", "");
+    const { c, sent } = client({}, "group:g");
+    await c.transport.stream("/v1/compliance/pack", { org: "acme" });
+    await c.transport.stream(ASSISTANT_ROUTE, {});
+    await c.transport.request("POST", ASSISTANT_ROUTE, { json: {} });
+    expect(sent).toEqual([undefined, "group:g", "group:g"]);
   });
 
   it("defaults to LOOM_AUDIENCE, which the option overrides", async () => {
