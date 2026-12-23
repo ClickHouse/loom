@@ -38,7 +38,7 @@ from server.memory.app.projections import entity_list
 from server.memory.app.provenance import capture_origin, revision_capture_origin, writer_actor
 from server.memory.app.sensitivity_level import decoded_text, resolve_level
 from server.memory.app.set_commit import count_attribute_tags
-from server.memory.domain import fact_scope
+from server.memory.domain import fact_scope, memory_stage
 from server.memory.domain import lock as _lock
 from server.memory.domain import provenance as _prov
 from server.memory.domain.decision_schema import PROPOSED_TAG
@@ -137,6 +137,8 @@ class _Held:
     expires_at: datetime | None = None
     evidence_class: str = ""
     tags: tuple[str, ...] = ()
+    # Reads undecided but for its pin: an unpin would leave it so.
+    undecided: bool = False
     step: _Step | None = None
 
 
@@ -559,7 +561,8 @@ def _restates_stored_row(state: _BulkWriteState, entry: Any) -> bool:
     counts: an extracted fact names none, and keeps the stored one. The same bytes with
     another scope or stage are a revision (`_says_otherwise`)."""
     live = state.existing_rows.get(entry.memory_key)
-    if live is not None and _says_otherwise(state, entry, live.tags, live.session_id):
+    held = _stored_held(state, entry.memory_key)
+    if live is not None and _says_otherwise(state, entry, held, live.session_id):
         return False
     stored_level = str(getattr(live, "sensitivity", "") or "")
     named_level = str(getattr(entry, "sensitivity", "") or "")
@@ -573,16 +576,16 @@ def _restates_stored_row(state: _BulkWriteState, entry: Any) -> bool:
     )
 
 
-def _says_otherwise(state: _BulkWriteState, entry: Any, tags: Sequence[str], session: str) -> bool:
-    """Whether an entry repeating the value of a row with `tags`, written in `session`,
-    limits it to another scope or names a `stage` the row does not hold. An entry that names
-    no scope keeps the row's (`_row_tags`), but in a batch whose tags say it in full
+def _says_otherwise(state: _BulkWriteState, entry: Any, held: _Held, session: str) -> bool:
+    """Whether an entry repeating the value its key holds (`held`), written in `session`,
+    limits it to another scope or names a `stage` it does not hold. An entry that names no
+    scope keeps the held one (`_row_tags`), but in a batch whose tags say it in full
     (`states_scope`)."""
     said = entry.tags or ()
     rescoped = (state.states_scope or fact_scope.is_scoped(said)) and (
-        fact_scope.scope_key(said, session) != fact_scope.scope_key(tags, session)
+        fact_scope.scope_key(said, session) != fact_scope.scope_key(held.tags, session)
     )
-    return rescoped or bool(entry.stage and (entry.stage == "undecided") != (PROPOSED_TAG in tags))
+    return rescoped or bool(entry.stage and (entry.stage == "undecided") != held.undecided)
 
 
 def _row_tags(
@@ -599,7 +602,7 @@ def _row_tags(
     `stage` nor pins it. A batch whose tags say it all (`states_scope`) keeps neither."""
     if held.sha == entry_sha and not state.states_scope:
         base_tags = fact_scope.restated_tags(base_tags, held.tags)
-        undecided = PROPOSED_TAG in held.tags and not (entry.stage or entry.pinned)
+        undecided = held.undecided and not (entry.stage or entry.pinned)
         if undecided and PROPOSED_TAG not in base_tags:
             base_tags = [*base_tags, PROPOSED_TAG]
     return _with_sensitivity_tag(base_tags, level)
@@ -618,6 +621,7 @@ def _stored_held(state: _BulkWriteState, memory_key: str) -> _Held:
         expires_at=getattr(live, "expires_at", None),
         evidence_class=str(getattr(live, "evidence_class", "") or ""),
         tags=tuple(getattr(live, "tags", None) or ()),
+        undecided=live is not None and memory_stage.row_stage(live, unpinned=True) == "undecided",
     )
 
 
@@ -634,6 +638,7 @@ def _held_by(step: _Step) -> _Held:
         expires_at=row.get("expires_at"),
         evidence_class=str(row.get("evidence_class") or ""),
         tags=tuple(row["tags"]),
+        undecided=memory_stage.row_stage(row, unpinned=True) == "undecided",
         step=step,
     )
 
@@ -794,7 +799,7 @@ async def _settle_step(
         and not sets_ttl
         and level == held.level
         and bool(row["pinned"]) == held.pinned
-        and not _says_otherwise(state, step.entry, held.tags, session)
+        and not _says_otherwise(state, step.entry, held, session)
     ):
         return StepOutcome.UNCHANGED
     sha, expires_at = str(row["content_sha256"]), row.get("expires_at")

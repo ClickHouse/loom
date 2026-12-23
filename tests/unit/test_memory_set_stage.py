@@ -32,6 +32,9 @@ from tests.unit.memory_store import MemoryStore, wire_memory_store
 REPO = "0123456789"
 BRANCH = ["scope:branch", "branch:feat/x", f"repo:{REPO}"]
 SESSION = ["scope:session", "lineage:s-abc"]
+# A rule only the assistant said, as a coding plugin captured it: undecided with no
+# `decision:proposed` tag.
+ASSISTANT_RULE = ["constraint", "source:claude-code", "source_role:assistant"]
 KEY, VALUE = "ci_shards", "Run CI in four shards."
 
 
@@ -276,13 +279,14 @@ async def test_each_bulk_entry_says_its_own(bulk_ch: StubCH) -> None:
 
 
 async def test_a_refused_bulk_entry_writes_none(bulk_ch: StubCH) -> None:
-    with pytest.raises(ScopeUnknownError):
+    with pytest.raises(ScopeUnknownError) as refused:
         await handle_memory_bulk_set(
             _bulk(
                 _BulkSetEntry(memory_key="rule", value="Never push to main."),
                 _BulkSetEntry(memory_key="now", value="Skip the slow tests.", only_for="branch"),
             )
         )
+    assert refused.value.extra["memory_key"] == "now"
     assert bulk_ch.insert_calls == []
 
 
@@ -303,6 +307,11 @@ async def test_a_refused_bulk_entry_writes_none(bulk_ch: StubCH) -> None:
         ({"only_for": "branch"}, [PROPOSED_TAG], [*BRANCH, PROPOSED_TAG]),
         ({"sensitivity": "medium"}, [PROPOSED_TAG], [PROPOSED_TAG, "sensitivity:medium"]),
         ({"pinned": True}, [PROPOSED_TAG], []),
+        # So does one that reads undecided by who said it.
+        ({"stage": "decided"}, ASSISTANT_RULE, []),
+        ({"stage": "undecided"}, ASSISTANT_RULE, None),
+        ({"sensitivity": "medium"}, ASSISTANT_RULE, [PROPOSED_TAG, "sensitivity:medium"]),
+        ({"pinned": True}, ASSISTANT_RULE, []),
     ],
 )
 async def test_the_same_bulk_bytes_with_another_stage_or_scope_are_a_revision(
@@ -324,6 +333,12 @@ async def test_the_same_bulk_bytes_with_another_stage_or_scope_are_a_revision(
             None,
             [{"only_for": "branch"}, {"sensitivity": "medium"}],
             [BRANCH, [*BRANCH, "sensitivity:medium"]],
+        ),
+        # So does an idea an earlier entry stored by who said it.
+        (
+            None,
+            [{"tags": ASSISTANT_RULE}, {"sensitivity": "medium"}],
+            [ASSISTANT_RULE, [PROPOSED_TAG, "sensitivity:medium"]],
         ),
         # The stored scope went with the text an earlier entry replaced.
         (BRANCH, [{"value": "Run CI in eight shards."}, {}], [[], []]),
@@ -414,6 +429,14 @@ async def test_a_bulk_entry_does_not_reopen_a_pinned_memory(
     assert (out.written[-1].conflict_verdict, out.written[-1].version) == ("pinned", 0)
     written = [(r["pinned"], r["tags"]) for r in bulk_ch.rows_for("loom.memory")]
     assert written == ([] if stored_pin else [(1, [])])
+
+
+@pytest.mark.parametrize("idea", [[PROPOSED_TAG], ASSISTANT_RULE])
+async def test_a_bulk_entry_decides_an_idea_under_its_pin(bulk_ch: StubCH, idea: list[str]) -> None:
+    """The tags of a pinned idea still say undecided, and a later unpin would read them."""
+    _store_row(bulk_ch, idea, pinned=1)
+    await handle_memory_bulk_set(_bulk(_entry(stage="decided")))
+    assert [(r["pinned"], r["tags"]) for r in bulk_ch.rows_for("loom.memory")] == [(1, [])]
 
 
 async def test_a_captured_rule_applies_everywhere_over_a_scoped_save(

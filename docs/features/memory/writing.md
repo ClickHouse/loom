@@ -530,7 +530,7 @@ the memory as it treats a [captured](./extraction.md) one that is undecided or s
 | --------------------- | -------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `stage: "undecided"`  | an idea nobody has settled ("maybe", "what if we")             | the tag `decision:proposed`: the memory is served with the label `(undecided)`, never as a rule. `stage: "decided"` removes the tag from the memory under the key; an undecided memory with the same text under another key stays undecided (below) |
 | `only_for: "session"` | a one-off instruction ("this time", "for now")                 | `scope:session` and `lineage:<id>`: the session of the `X-Loom-Lineage` header, else the call's `session_id`                                                                                                                                        |
-| `only_for: "branch"`  | a choice for one branch or pull request ("for this PR, use X") | `scope:branch`, `branch:<name>` and `repo:<id>`, from the `X-Loom-Branch` and `X-Loom-Repo` headers                                                                                                                                                 |
+| `only_for: "branch"`  | a choice for one branch or pull request ("for this PR, use X") | `scope:branch`, `branch:<name>` and `repo:<id>`, from the `X-Loom-Branch` and `X-Loom-Repo` headers; another `repo:` tag of the save is left out                                                                                                    |
 
 The context a session is given holds a scoped memory only in that session or on that
 branch; `memory.search`, `memory.get` and `memory.list` serve it anywhere,
@@ -546,13 +546,16 @@ $ loom call memory.set org=dev namespace=local agent=coder memory_key=skip-slow-
 - **A call that names no session or branch is refused** with 422 `SCOPE_UNKNOWN`, and
   nothing is written. Do not send the same save without `only_for`: the one-off would
   apply everywhere. The coding plugins' MCP connection sends the repository but no session
-  and no branch, so `only_for` is refused there unless the call names a `session_id`; the
-  plugins' captures name both.
+  lineage (`X-Loom-Lineage`) and no branch, so there `only_for: "branch"` is refused and
+  `only_for: "session"` needs a `session_id`; the conversation and run ids it sends label
+  its calls and scope no memory. The plugins' captures name both.
 - **Two statements that disagree are refused** with 422 `VALIDATION_FAILED`:
   `stage: "undecided"` with a pin, since a pin decides, and `only_for` with a `scope:`,
-  `lineage:` or `branch:` tag of another scope. The text of a memory that is pinned
-  already, sent with `stage: "undecided"`, is refused too: unpin it first. A
-  `memory.bulk_set` lists such an entry in `skipped_pinned` and writes the others.
+  `lineage:` or `branch:` tag of another scope. For this and for `SCOPE_UNKNOWN`, one
+  entry refuses its whole `memory.bulk_set`, and the error's `memory_key` names it. The
+  text of a memory that is pinned already, sent with `stage: "undecided"`, is refused
+  too: unpin it first. A `memory.bulk_set` lists such an entry in `skipped_pinned` and
+  writes the others.
 - **Saying the same text again** with `only_for` narrows the stored memory. Without it the
   memory keeps its scope, whatever `repo:`, `lineage:` or `branch:` tag the save carries,
   and `memory.set` says so in `advisories` (`scope_kept`);

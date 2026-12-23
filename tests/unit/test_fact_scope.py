@@ -235,8 +235,14 @@ def test_scope_tags_branch_without_branch_tag_is_session() -> None:
     assert fact_scope.scope_tags("", line) == fact_scope.scope_tags("everywhere", line) == []
 
 
-SAVE_LINE = {"session": "", "lineage": "s-abc", "branch": "feat/x", "repo": REPO}
-NO_LINE = {"session": "", "lineage": "", "branch": "", "repo": ""}
+SAVE_LINE = {
+    "session": "",
+    "lineage": "s-abc",
+    "branch": "feat/x",
+    "repo": REPO,
+    "memory_key": "k",
+}
+NO_LINE = {**SAVE_LINE, "lineage": "", "branch": "", "repo": ""}
 
 
 @pytest.mark.parametrize(
@@ -250,8 +256,9 @@ NO_LINE = {"session": "", "lineage": "", "branch": "", "repo": ""}
         (["a"], {"only_for": "branch"}, [*BRANCH_TAGS, "a"]),
         # A caller that sent the tags itself gets each once.
         (["a", *BRANCH_TAGS], {"only_for": "branch"}, [*BRANCH_TAGS, "a"]),
-        # `scope_key` reads the first tag of a prefix: the request's repository, not MCP's.
-        (["repo:9999999999"], {"only_for": "branch"}, [*BRANCH_TAGS, "repo:9999999999"]),
+        # The request's repository, not the one MCP adds: a row naming both would apply on
+        # the branch of that name in each.
+        (["a", "repo:9999999999"], {"only_for": "branch"}, [*BRANCH_TAGS, "a"]),
         # A tag the scope does not read stays: a branch says where a session memory was said.
         (
             ["branch:feat/y"],
@@ -270,10 +277,13 @@ def test_said_tags(tags: list[str], say: dict[str, str], expected: list[str]) ->
     assert said == expected
     if only_for := say.get("only_for"):
         own = ServeLine(lineage="s-abc", repo=REPO, branch="feat/x")
-        other = ServeLine(lineage="s-xyz", repo=REPO, branch="feat/y")
+        others = [
+            ServeLine(lineage="s-xyz", repo=REPO, branch="feat/y"),
+            ServeLine(lineage="s-xyz", repo="9999999999", branch="feat/x"),
+        ]
         assert fact_scope.fact_scope_of(said) == only_for
         assert fact_scope.in_line(said, "-", own)
-        assert not fact_scope.in_line(said, "-", other)
+        assert not any(fact_scope.in_line(said, "-", other) for other in others)
 
 
 def test_said_tags_names_the_session_the_lineage_outranks() -> None:
@@ -299,8 +309,9 @@ def test_said_tags_names_the_session_the_lineage_outranks() -> None:
 def test_said_tags_refuses_a_line_the_call_does_not_name(
     only_for: str, line: dict[str, str], message: str
 ) -> None:
-    with pytest.raises(ScopeUnknownError, match=message):
+    with pytest.raises(ScopeUnknownError, match=message) as refused:
         fact_scope.said_tags([], stage="", only_for=only_for, **line)
+    assert refused.value.extra["memory_key"] == "k"
 
 
 @pytest.mark.parametrize(
@@ -317,6 +328,7 @@ def test_said_tags_refuses_a_tag_of_another_scope(only_for: str, tag: str) -> No
     with pytest.raises(ValidationError, match=tag) as refused:
         fact_scope.said_tags(["a", tag], stage="", only_for=only_for, **SAVE_LINE)
     assert not isinstance(refused.value, ScopeUnknownError)
+    assert refused.value.extra["memory_key"] == "k"
 
 
 @pytest.mark.parametrize(

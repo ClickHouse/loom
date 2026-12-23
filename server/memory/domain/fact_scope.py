@@ -265,25 +265,34 @@ def said_tags(
     lineage: str,
     branch: str,
     repo: str,
+    memory_key: str,
 ) -> list[str]:
     """`tags` with what a direct save's `stage` and `only_for` say. `session` is the
     session the save names; `lineage`, `branch` and `repo` are the request's line as
-    `request_repo` parses it, "" for what is not named. The line's tags come first, since
-    `scope_key` reads the first tag of a prefix. Refuses an `only_for` the call names no
-    line for, and one that a scope tag in `tags` contradicts."""
+    `request_repo` parses it, "" for what is not named. A branch save keeps no other `repo:`
+    tag: `in_line` serves a branch row in every repository its tags name. Refuses an
+    `only_for` the call names no line for, and one that a scope tag in `tags` contradicts;
+    the refusal names `memory_key`, the entry of a batch it is about."""
     said = [t for t in tags if stage != "decided" or t != PROPOSED_TAG]
     if stage == "undecided":
         said.append(PROPOSED_TAG)
     if only_for == "session":
         if not (lineage or session):
-            raise ScopeUnknownError("This call names no session.", field="only_for")
+            raise ScopeUnknownError(
+                "This call names no session.", field="only_for", memory_key=memory_key
+            )
         line = ["scope:session", LINEAGE_PREFIX + (lineage or ascii_lower(session))]
         read = ("scope:", LINEAGE_PREFIX)
     elif only_for == "branch":
         if not (branch and repo):
-            raise ScopeUnknownError("This call names no branch and repository.", field="only_for")
+            raise ScopeUnknownError(
+                "This call names no branch and repository.",
+                field="only_for",
+                memory_key=memory_key,
+            )
         line = ["scope:branch", BRANCH_PREFIX + branch, REPO_PREFIX + repo]
-        # Not `repo:`: MCP adds the one of the namespace's repository to a save.
+        # Dropped, not refused: MCP adds the tag of the namespace's repository to a save.
+        said = [t for t in said if not t.startswith(REPO_PREFIX) or t in line]
         read = ("scope:", BRANCH_PREFIX)
     else:
         return list(dict.fromkeys(said))
@@ -291,6 +300,7 @@ def said_tags(
         raise ValidationError(
             f"only_for={only_for!r} and the tag {other!r} name different scopes: send one.",
             field="only_for",
+            memory_key=memory_key,
         )
     return list(dict.fromkeys([*line, *said]))
 

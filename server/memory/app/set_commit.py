@@ -98,6 +98,7 @@ def said_tags(save: MemorySetInput | _BulkSetEntry, session: str) -> list[str]:
         lineage=current_request_lineage(),
         branch=current_request_branch(),
         repo=current_request_repo(),
+        memory_key=save.memory_key,
     )
 
 

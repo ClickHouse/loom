@@ -3324,17 +3324,18 @@ person. Tags match as stored, case-sensitively.
   `stage` and `only_for`, and store them as `decision:proposed` and the tags above, which
   every reader already reads. `fact_scope.said_tags` adds them before any lock or read,
   from the request's line, the call's `session_id` standing in for a lineage; a call that
-  names no such line is refused (422 `SCOPE_UNKNOWN`) rather than stored everywhere. The
-  line's tags go first, since `scope_key` reads the first tag of a prefix and MCP adds the
-  `repo:` tag of the connection's indexed repository. A restatement of the same bytes that
-  names no scope keeps the row's and loses its own `repo:`, `branch:` and `lineage:` tags
-  (`fact_scope.restated_tags`), since `in_line` serves a row on any line its tags name. So
-  no direct save lifts a scope, `memory.apply_everywhere` does; one that names another
-  scope or stage is a revision, in a batch too (`bulk_rows._says_otherwise`), where each
-  entry is settled over what its key holds by then (`bulk_rows._row_tags`) and, when that
-  moves it to another scope, judged again on the peers there (`bulk_set._judge_again`). A
-  capture and the write of `memory.move` say in full where their row applies
-  (`_states_scope`), so the same bytes with no scope apply everywhere. Every version of a
+  names no such line is refused (422 `SCOPE_UNKNOWN`) rather than stored everywhere.
+  `in_line` serves a row on any line its tags name, so a branch save keeps no `repo:` tag
+  but the request's (MCP adds the one of the connection's indexed repository), and a
+  restatement of the same bytes that names no scope keeps the row's and loses its own
+  `repo:`, `branch:` and `lineage:` tags (`fact_scope.restated_tags`). So no direct save
+  lifts a scope, `memory.apply_everywhere` does; one that names another scope or stage is
+  a revision, in a batch too (`bulk_rows._says_otherwise`), where each entry is settled
+  over what its key holds by then (`bulk_rows._row_tags`; its stage as `memory_stage`
+  reads it, a pin aside) and, when that moves it to another scope, judged again on the
+  peers there (`bulk_set._judge_again`). A capture and the write of `memory.move` say in
+  full where their row applies (`_states_scope`), so the same bytes with no scope apply
+  everywhere. Every version of a
   key's life keeps `created_at`, the key's first write, so a row narrowed to a branch, or
   replaced by another text for one, has ended when the branch merged after that write. The
   caller names the key of a direct save, so reserved keys do not apply to it.
