@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+from collections.abc import Sequence
 from typing import Any
 
 import pytest
@@ -346,7 +347,7 @@ def test_s6_matches_a_head_by_an_upstream_id_alone() -> None:
 _ANA_NAME = "name:ana ruiz"
 
 
-def _s6a(setup: list[str], *, keys: list[str] = (_ANA,), after: str = "") -> list[str]:
+def _s6a(setup: list[str], *, keys: Sequence[str] = (_ANA,), after: str = "") -> list[str]:
     """S6a's addresses in `eng` any stored map of which names one of Ana's `keys`."""
     p = key_prefix("acme")
     params = {

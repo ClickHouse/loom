@@ -1344,12 +1344,18 @@ async def test_the_receipt_reads_back_every_field_of_a_saga_with_a_mirror(world:
 # stores a head that names the person there: the records' own counts read only the rows
 # below the head or of the document removed, a new document deleted at once included, so
 # the saga would complete with the person's words in the head. Or when the mirror line
-# then counts the document under both of its records.
+# then counts the document under both of its records. Or, for a document recorded
+# `erased` with its deleted head (`erased:deleted`), when the purge run again removes the
+# address by that record: the removal takes the new head, tombstoning the rewritten one,
+# and its record of the address then names the new document, so the purge of the one
+# recorded never finds a record and the step waits forever.
 @pytest.mark.parametrize(
     ("recorded", "head"),
     [
         ("erased", "live"),
         ("erased", "deleted"),
+        ("erased:deleted", "live"),
+        ("erased:deleted", "deleted"),
         ("deleted", "live"),
         ("deleted", "deleted"),
         ("document", "deleted"),
@@ -1358,8 +1364,9 @@ async def test_the_receipt_reads_back_every_field_of_a_saga_with_a_mirror(world:
 async def test_a_head_written_since_that_names_the_person_at_a_recorded_mirror_document_is_counted(
     world: World, recorded: str, head: str
 ) -> None:
+    recorded, _, copy_head = recorded.partition(":")
     if recorded == "erased":
-        _mirror_copy_left(world, "live")
+        _mirror_copy_left(world, copy_head or "live")
     else:
         said = sw.meeting(PLANNING, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)], ns=MIRROR)
         world.add(said, deleted=recorded == "deleted")
@@ -1383,11 +1390,38 @@ async def test_a_head_written_since_that_names_the_person_at_a_recorded_mirror_d
     await speaker_saga.step_purge_versions(run)
     assert await speaker_saga.speaker_residue(run) == {}
     if head == "live":
-        assert SHIP not in world.head(PLANNING, ns=MIRROR).text
+        assert SHIP not in world.head(PLANNING, ns=MIRROR).text  # rewritten, not removed
     else:
         assert (MIRROR, PLANNING) not in world.gone
         assert world.recorded("deleted", MIRROR)[PLANNING]["doc_id"] == again.row.doc_id
     assert run.detail["mirror_lines"] == {MIRROR: 1}  # one document, once
+
+
+# Fails when the purge and the census read an address recorded `erased` with its deleted
+# head by that record alone: the source wrote the address again since, a version naming
+# the person below a head that does not. The census reads only the document removed, and
+# the purge it reopens tombstones the new head, then finds no record of the document
+# recorded and waits forever.
+async def test_a_document_written_since_over_a_removed_mirror_document_is_kept(
+    world: World,
+) -> None:
+    _mirror_copy_left(world, "deleted")
+    run = _from_preview(world, mirrors={MIRROR: "include"})
+    await _all_steps(run)
+    assert world.recorded("erased", MIRROR)[PLANNING]["deleted"] is True
+    assert await speaker_saga.speaker_residue(run) == {}
+    # A new document: Ana in its first version, Ben alone in its head.
+    said = sw.timed(PLANNING, [("Ana Ruiz", SHIP, 1_000)], revision=4, ns=MIRROR)
+    world.below_head(said)
+    again = sw.timed(PLANNING, [("Ben Ode", DEMO, 9_000)], (BEN,), revision=5, ns=MIRROR)
+    world.add(again)
+    assert await speaker_saga.speaker_residue(run) == {"versions:loom.chunks": 1}
+    await speaker_saga.step_purge_versions(run)
+    assert world.head(PLANNING, ns=MIRROR) == again and (MIRROR, PLANNING) not in world.gone
+    assert (MIRROR, PLANNING) not in world.versions
+    assert world.privacy[(MIRROR, PLANNING)] == f"d-3-{PLANNING}"
+    assert run.detail["mirror_lines"] == {MIRROR: 1}
+    assert await speaker_saga.speaker_residue(run) == {}
 
 
 # Fails when a scope namespace's census skips a deleted document at an address the saga

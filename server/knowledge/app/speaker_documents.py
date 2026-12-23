@@ -17,7 +17,7 @@ from collections import Counter
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 from server.clients import slack
 from server.core.background import bounded_gather
@@ -730,6 +730,22 @@ async def version_heads(org: str, ns: str, uris: Sequence[str]) -> dict[str, int
         return {}
     facts = await document_state.head_facts(org, ns, uris)
     return {u: f.revision for u, f in facts.items()}
+
+
+class VersionHead(NamedTuple):
+    """An address's head, a deleted one included: its revision and its document's id."""
+
+    revision: int
+    doc_id: str
+
+
+async def version_head_ids(org: str, ns: str, uris: Sequence[str]) -> dict[str, VersionHead]:
+    """Each address's head as `version_heads` reads it, with the id of its document: a
+    document written at the address since has another; an address with no row is absent."""
+    if not uris:
+        return {}
+    facts = await document_state.head_facts(org, ns, uris)
+    return {u: VersionHead(f.revision, f.doc_id) for u, f in facts.items()}
 
 
 async def head_titles(org: str, ns: str, uris: Sequence[str]) -> dict[str, str]:

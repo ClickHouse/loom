@@ -287,7 +287,10 @@ class World:
     entries: dict[tuple[str, str], dict[str, Any]] = field(default_factory=dict)
     active_counts: dict[str, int] = field(default_factory=dict)
     below: dict[tuple[str, str], int] = field(default_factory=dict)  # rows under each head
-    privacy: set[tuple[str, str]] = field(default_factory=set)  # removal records written
+    # The erasure's removal record of each address (one per erasure and address, as
+    # `removal_id_for` keys it): the doc_id of the head it removed, a later removal there
+    # writing over it.
+    privacy: dict[tuple[str, str], str] = field(default_factory=dict)
     items: list[tuple[str, str, str, str]] = field(default_factory=list)  # each insert's rows
     # loom.speaker_erasure_items, both stores as one: (erasure or preview id, kind,
     # namespace, key) -> value, a later write of an item replacing the earlier
@@ -584,8 +587,21 @@ class World:
                 True, False, revision, r.turns_removed, r.participants_removed, r.retitled
             )
 
+        def head_of(ns: str, uri: str) -> LoadedDoc | None:
+            """The address's head, a deleted one included, as `head_facts` reads it."""
+            return w.live[(ns, uri)] if (ns, uri) in w.live else w.gone.get((ns, uri))
+
         async def version_heads(org: str, ns: str, uris: Sequence[str]) -> dict[str, int]:
-            return {u: w.live[(ns, u)].row.revision for u in uris if (ns, u) in w.live}
+            return {u: d.row.revision for u in uris if (d := head_of(ns, u)) is not None}
+
+        async def version_head_ids(
+            org: str, ns: str, uris: Sequence[str]
+        ) -> dict[str, speaker_documents.VersionHead]:
+            return {
+                u: speaker_documents.VersionHead(d.row.revision, d.row.doc_id)
+                for u in uris
+                if (d := head_of(ns, u)) is not None
+            }
 
         async def version_residue(org: str, ns: str, below: Mapping[str, int]) -> dict[str, int]:
             n = sum(w.below.get((ns, u), 0) for u in below)
@@ -642,9 +658,19 @@ class World:
         async def remove_deleted(
             org: str, ns: str, uris: Sequence[str], **kw: Any
         ) -> document_removals.RemoveResult:
+            # As `privacy_remove`: the record names the address's head now, whichever
+            # document that is, and a live head is tombstoned; an address with no row
+            # gets no record.
             w.calls.append("remove_deleted:" + ",".join(uris))
-            removed = [u for u in uris if u not in w.deferred]
-            w.privacy.update((ns, u) for u in removed)
+            removed: list[str] = []
+            for u in uris:
+                d = head_of(ns, u)
+                if u in w.deferred or d is None:
+                    continue
+                w.privacy[(ns, u)] = d.row.doc_id
+                if (ns, u) in w.live:
+                    w.gone[(ns, u)] = w.live.pop((ns, u))
+                removed.append(u)
             return document_removals.RemoveResult(
                 removed=removed, deferred=[u for u in uris if u in w.deferred]
             )
@@ -652,23 +678,26 @@ class World:
         async def purge_deleted(
             org: str, ns: str, docs: Mapping[str, str], **kw: Any
         ) -> PurgeResult:
+            # A record of the doc_id asked for, as `privacy_removal` finds one: one naming
+            # another document removed another, and the address is left.
             w.calls.append("purge_deleted:" + ",".join(sorted(docs)))
-            done = sorted(u for u in docs if (ns, u) in w.privacy)
+            done = sorted(u for u, doc_id in docs.items() if w.privacy.get((ns, u)) == doc_id)
             for u in done:
-                w.gone.pop((ns, u), None)
+                if (ns, u) in w.gone and w.gone[(ns, u)].row.doc_id == docs[u]:
+                    del w.gone[(ns, u)]
                 w.forget_below(ns, u)
             return PurgeResult(done=done, left=sorted(set(docs) - set(done)), statements=1)
 
         async def deleted_residue(org: str, ns: str, docs: Mapping[str, str]) -> dict[str, int]:
             out: dict[str, int] = {}
-            if missing := sum(1 for u in docs if (ns, u) not in w.privacy):
+            if missing := sum(1 for u, doc_id in docs.items() if w.privacy.get((ns, u)) != doc_id):
                 out["loom.documents"] = missing
             # The removed document's rows only, by its doc_id: a document written at the
             # address since is a write after the removal.
             left = sum(
                 1
                 for u, doc_id in docs.items()
-                if (ns, u) in w.privacy
+                if w.privacy.get((ns, u)) == doc_id
                 and (ns, u) in w.gone
                 and w.gone[(ns, u)].row.doc_id == doc_id
             )
@@ -814,6 +843,7 @@ class World:
         monkeypatch.setattr(speaker_documents, "load_deleted", load_deleted)
         monkeypatch.setattr(speaker_documents, "rewrite_document", rewrite_document)
         monkeypatch.setattr(speaker_documents, "version_heads", version_heads)
+        monkeypatch.setattr(speaker_documents, "version_head_ids", version_head_ids)
         monkeypatch.setattr(speaker_documents, "version_residue", version_residue)
         monkeypatch.setattr(speaker_documents, "purge_older_versions", purge_older_versions)
         monkeypatch.setattr(speaker_documents, "remove_deleted", remove_deleted)

@@ -1737,10 +1737,12 @@ async def step_purge_versions(run: SpeakerRun) -> int:
 async def _purge_namespace(run: SpeakerRun, ns: str) -> tuple[dict[str, int], int, int]:
     """`speaker.purge_versions` in one namespace: (its `_DOCUMENT_COUNTS`, the addresses
     purged, and in a mirror the documents its line counts). The line counts each address
-    once, unheld and purged, under the first of `document` (its head rewritten), `deleted`
-    and `erased` it is recorded under: a head written since at an address recorded
-    `erased` or `deleted` is recorded again under another kind when the step reruns. A
-    page at a time, each page reading the other kinds' records of its addresses."""
+    once, unheld and purged, under one kind in a fixed order, `document` (its head
+    rewritten) before `deleted` before `erased`, whatever order they were recorded in: a
+    head naming the person written since at an address recorded `erased` or `deleted` is
+    recorded again under another kind when `speaker.rewrite` runs again, which the census
+    reopens. A page at a time, each page reading the other kinds' records of its
+    addresses."""
     purged = line = 0
     batch = speaker_decisions.PURGE_BATCH
     counts = dict.fromkeys(_DOCUMENT_COUNTS, 0)
@@ -1766,10 +1768,13 @@ async def _purge_namespace(run: SpeakerRun, ns: str) -> tuple[dict[str, int], in
         deleted = _by_key(rows)
         gone = await _unheld(run, ns, deleted)
         newly = await _held_since(run, ns, gone, deleted)
+        removed = [u for u in gone if u not in newly]
+        # Read before the purge takes the head `_count_documents` read.
+        counted_earlier = await _rewritten(run, ns, removed) if mirror else set()
         res = await speaker_documents.purge_deleted(
             run.org,
             ns,
-            {u: str(deleted[u].get("doc_id") or "") for u in gone if u not in newly},
+            {u: str(deleted[u].get("doc_id") or "") for u in removed},
             erasure_id=run.erasure_id,
             actor=run.actor,
         )
@@ -1778,10 +1783,9 @@ async def _purge_namespace(run: SpeakerRun, ns: str) -> tuple[dict[str, int], in
                 f"{len(res.left)} deleted documents wait for a purge to finish"
             )
         purged += len(res.done)
-        removed = [u for u in gone if u not in newly]
         counts["deleted_documents_purged"] += len(removed)
         if mirror:
-            line += len(set(removed) - await _rewritten(run, ns, removed))
+            line += len(set(removed) - counted_earlier)
     async for rows in run.recorded("title_kept", ns):
         counts["titles_kept"] += len(rows)
     async for rows in run.recorded("erased", ns, limit=batch):
@@ -1789,8 +1793,9 @@ async def _purge_namespace(run: SpeakerRun, ns: str) -> tuple[dict[str, int], in
         purged += done
         counts["copies_purged"] += len(free)
         if mirror:
-            before = await _rewritten(run, ns, free) | set(await run.values("deleted", ns, free))
-            line += len(set(free) - before)
+            counted_earlier = await _rewritten(run, ns, free)
+            counted_earlier |= set(await run.values("deleted", ns, free))
+            line += len(set(free) - counted_earlier)
     async for rows in run.recorded("already_removed", ns):
         counts["already_removed"] += len(rows)
     return counts, purged, line
@@ -1800,29 +1805,20 @@ async def _purge_erased(
     run: SpeakerRun, ns: str, erased: Mapping[str, Mapping[str, Any]]
 ) -> tuple[int, list[str]]:
     """Every version of a page of `erased` documents, whose head no longer holds the
-    person while a copy may: below a live head, every row of one read with no head, and a
-    deleted head removed for good with every version. A hold placed since wins. (the
-    addresses purged, the documents erased: those no hold keeps)."""
+    person while a copy may, as `_erased_targets` reads them: below a head, every row of
+    an address with none, and the deleted document recorded removed for good with every
+    version. A hold placed since wins. (the addresses purged, the documents erased: those
+    no hold keeps)."""
     free = await _unheld(run, ns, erased)
     newly = await _held_since(run, ns, free, erased)
     free = [u for u in free if u not in newly]
-    gone = {u: str(erased[u].get("doc_id") or "") for u in free if erased[u].get("deleted")}
-    rest = [u for u in free if u not in gone]
-    heads = await speaker_documents.version_heads(run.org, ns, rest)
+    gone, below, headless = await _erased_targets(run, ns, erased, free)
     results = [
         await speaker_documents.purge_older_versions(
-            run.org,
-            ns,
-            {u: heads[u] for u in rest if u in heads},
-            pass_id=run.erasure_id,
-            actor=run.actor,
+            run.org, ns, below, pass_id=run.erasure_id, actor=run.actor
         ),
         await speaker_documents.purge_headless(
-            run.org,
-            ns,
-            [u for u in rest if u not in heads],
-            pass_id=run.erasure_id,
-            actor=run.actor,
+            run.org, ns, headless, pass_id=run.erasure_id, actor=run.actor
         ),
     ]
     if gone:
@@ -1842,6 +1838,35 @@ async def _purge_erased(
     if left := sum(len(r.left) for r in results):
         raise SpeakerPurgeIncomplete(f"{left} documents wait for a purge to finish")
     return sum(len(r.done) for r in results), free
+
+
+async def _erased_targets(
+    run: SpeakerRun, ns: str, erased: Mapping[str, Mapping[str, Any]], free: Sequence[str]
+) -> tuple[dict[str, str], dict[str, int], list[str]]:
+    """What `speaker.purge_versions` purges, and the census reads, of the addresses of
+    `free` recorded `erased`, by their heads now: (the deleted documents removed whole,
+    address -> the doc_id recorded, while that document is still the head or no row is
+    left; each other address with a head -> its revision, every row below it purged; the
+    addresses with no row). A document written since over a deleted one recorded is never
+    removed: a privacy removal takes the address's head, and the erasure's one record of
+    the address would then name it in place of the one recorded. An address also recorded
+    `document` or `deleted` is left out: a head naming the person written there since,
+    whose own purge takes every row below it or of the address."""
+    since = {**await run.values("document", ns, free), **await run.values("deleted", ns, free)}
+    todo = [u for u in free if u not in since]
+    heads = await speaker_documents.version_head_ids(run.org, ns, todo)
+    gone: dict[str, str] = {}
+    below: dict[str, int] = {}
+    headless: list[str] = []
+    for uri in todo:
+        doc_id, head = str(erased[uri].get("doc_id") or ""), heads.get(uri)
+        if erased[uri].get("deleted") and (head is None or head.doc_id == doc_id):
+            gone[uri] = doc_id
+        elif head is not None:
+            below[uri] = head.revision
+        else:
+            headless.append(uri)
+    return gone, below, headless
 
 
 async def _mark_pg_step(run: SpeakerRun, name: str) -> None:
@@ -1938,14 +1963,20 @@ def _live_residue(
     sel: Mapping[str, tuple[str, ...]],
     d: LoadedDoc,
     item: Mapping[str, Any] | None,
-) -> None:
+) -> bool:
+    """What a live head still holds of the person: removed turns back, their turns and
+    participants, a title naming them. Whether it counted any."""
     p = plan_document(run, ns, d, sel)
     skip = frozenset(p.m.turn_ids) if p is not None else frozenset()
-    _bump(out, "loom.discussion_turns", returned_turns(d, item, skip=skip))
+    returned = returned_turns(d, item, skip=skip)
+    _bump(out, "loom.discussion_turns", returned)
     if p is None:
-        return
-    _bump(out, "loom.discussion_turns", len(p.m.turn_ids) + len(p.m.participants))
-    _bump(out, "loom.documents", int(p.retitle_at is not None and _titled(d, p)))
+        return returned > 0
+    named = len(p.m.turn_ids) + len(p.m.participants)
+    titled = int(p.retitle_at is not None and _titled(d, p))
+    _bump(out, "loom.discussion_turns", named)
+    _bump(out, "loom.documents", titled)
+    return returned + named + titled > 0
 
 
 async def _unrecorded(run: SpeakerRun, ns: str, kind: str, page: Sequence[str]) -> list[str]:
@@ -1999,9 +2030,9 @@ async def _mirror_residue(
     holds their turns, other than the one recorded `deleted` (`_deleted_head_residue`),
     whatever else the saga recorded there: a later write can store a head naming them at
     an address recorded `erased` or `deleted`, whose own counts read only the rows below
-    the head or of the document removed. A document recorded under none of those kinds,
-    which a stored version names, is counted once more where its head did not count it
-    (`loom.discussion_turns`). Each reopens `speaker.rewrite`."""
+    the head or of the document removed. A document recorded under none of those kinds
+    whose head counted nothing is one `loom.discussion_turns` more: a stored version below
+    its head names the person, and no step recorded it. Each reopens `speaker.rewrite`."""
     recorded = {
         kind: set(await run.values(kind, ns, page))
         for kind in ("document", "deleted", "erased", "held")
@@ -2012,9 +2043,7 @@ async def _mirror_residue(
     )
     counted: set[str] = set()
     for uri, d in loaded.items():
-        _live_residue(out, run, ns, sel, d, None)
-        p = plan_document(run, ns, d, sel)
-        if p is not None and (p.m.turn_ids or p.m.participants or _titled(d, p)):
+        if _live_residue(out, run, ns, sel, d, None):
             counted.add(uri)
     counted |= await _deleted_head_residue(
         out, run, ns, sel, [u for u in page if u not in loaded], held
@@ -2068,9 +2097,9 @@ async def _speaker_residue(run: SpeakerRun) -> dict[str, int]:
         async for rows in run.recorded("erased", ns):
             erased = _by_key(rows)
             free = await _unheld(run, ns, erased)
-            gone = {u: str(erased[u].get("doc_id") or "") for u in free if erased[u].get("deleted")}
-            rest = [u for u in free if u not in gone]
-            for table, n in (await speaker_documents.erased_residue(run.org, ns, rest)).items():
+            gone, below, headless = await _erased_targets(run, ns, erased, free)
+            below.update(dict.fromkeys(headless, speaker_documents.HEADLESS))
+            for table, n in (await speaker_documents.version_residue(run.org, ns, below)).items():
                 _bump(out, f"versions:{table}", n)
             for key, n in (await speaker_documents.deleted_residue(run.org, ns, gone)).items():
                 _bump(out, key, n)
