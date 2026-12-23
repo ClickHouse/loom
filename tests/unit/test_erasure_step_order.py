@@ -361,6 +361,15 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     _release_erased(1),
     _DISCUSSION_TURNS_NS,
     *_ITEM_LINKS,
+    # The namespaces' label sets and removal entries, then the named ones' label settings.
+    (
+        "label_state.delete",
+        (
+            (D, "loom.label_removals"),
+            (D, "loom.label_sets"),
+            (D, "loom.namespace_label_settings"),
+        ),
+    ),
     (
         "conversations.tombstone",
         (
@@ -795,6 +804,8 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.instance_transfer_orgs"),
         ),
     ),
+    # The label sets that hold the user's person entry.
+    ("label_state.delete", ((D, "loom.label_sets"),)),
 ]
 
 
@@ -899,14 +910,18 @@ async def test_namespace_saga_trace(
     run: Any, scope_type: str, scope_value: str, backends: list[str]
 ) -> None:
     """Every row is deleted, none tombstoned: the wide tables by a lightweight DELETE,
-    the narrow ones by an ALTER DELETE."""
+    the narrow ones by an ALTER DELETE. Each named namespace's derived shadow is erased
+    with it, so a step that takes a lease a namespace takes one for the shadow too."""
+    erased = 2 * (1 if scope_type == "namespace" else 2)
     want = [
+        # Each named namespace's new incarnation, first: one insert, no mutation.
+        ("namespace_incarnations.bump", _SILENT),
         ("memory.refusals", _SILENT),
         _SOURCES_RETIRE,
         # A count of the open audio and video jobs: it changes nothing.
         ("media_jobs.cut", _SILENT),
         _ARCHIVE_IMPORTS_NS,
-        _push_delete(1 if scope_type == "namespace" else 2),
+        _push_delete(erased),
         # No consent names the namespace: the step writes nothing.
         ("delegation_consents.delete", _SILENT),
         (
@@ -926,7 +941,7 @@ async def test_namespace_saga_trace(
                 (D, "loom._migration_lock"),
             ),
         ),
-        *_with_tail(_claims(NS_TRACE, 1 if scope_type == "namespace" else 2), backends),
+        *_with_tail(_claims(NS_TRACE, erased), backends),
     ]
     assert await run(scope_type, scope_value) == want
 

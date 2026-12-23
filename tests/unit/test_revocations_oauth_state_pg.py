@@ -84,6 +84,9 @@ class _Postgres:
     def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
         for name in ("fetch", "fetchrow", "fetchval", "execute", "connection"):
             monkeypatch.setattr(pg, name, getattr(self, name))
+        # A write that commits in a transaction of its own is recorded as its one statement.
+        monkeypatch.setattr(pg, "execute_in_transaction", self.execute)
+        monkeypatch.setattr(pg, "fetchrow_in_transaction", self.fetchrow)
 
     @contextlib.asynccontextmanager
     async def connection(self) -> AsyncIterator[Any]:

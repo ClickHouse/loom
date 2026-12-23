@@ -80,14 +80,18 @@ after the one the erasure completed in (`steps_pg.held_unpublished_heads`): a he
 last committed before the bound; for a user's scope also a head the user wrote whose
 text was written before it, and another writer's head that names the user since
 before it; for a namespace's also a head first committed in its namespace before it
-whose text was written before it. A commit that stores no text carries the writer, the
+whose text was written before it. A commit that stores no new text, a save of the text
+the document holds with no new original among them, carries the writer, the
 text's time and the time of each name it does not set from the row it replaces, so a
 kept document the user wrote, or any of a namespace's, is recorded however often such
 a commit followed. A head whose text was written from the bound on gets no row, at an
-address the erasure kept too, unless another writer wrote it and it names the user
-since before the bound (the release rewrites the name alone). A text stored again
-unchanged takes the time of that write (a metadata edit with `reindex`, an unguarded
-write of the same text), so its head gets none either, nor does a document moved into
+address the erasure kept too, unless another writer wrote it and either it names the
+user since before the bound (the release rewrites the name alone) or it does not name
+the user and a row of the user's is stored at its address, in ClickHouse or as a
+delivery not yet settled in Postgres, whatever the head's
+times (the release erases the user's rows there and leaves the head). A revision
+published from a draft takes the time of its publish, so one published from the bound
+on gets none either, nor does a document moved into
 the namespace since. A head left out stays after its hold is released, until an
 erasure requested after the release reaches it. Those are addresses the restored
 ClickHouse does not list: a document it lists is recorded whatever its head's times,
@@ -493,9 +497,11 @@ async def replay(entry: Mapping[str, Any], restored: Restored, point: datetime) 
         # since the point is owed again, so the bound of the name rewrite keeps the
         # owed heads it records to those the erasure covered: by a head's last commit,
         # or by its writer and the times of its text, its names and its first commit,
-        # which a commit that stores no text leaves as they were, but a name it sets.
-        # A head whose text was written, or stored again unchanged, from the bound on
-        # gets no row, but another writer's that names the user since before it.
+        # which a commit that stores no new text leaves as they were, but a name it sets.
+        # A head whose text was written, or published from a draft, from the bound on
+        # gets no row, but another writer's that names the user since before it, or
+        # that does not name the user where a row of the user's is stored at its
+        # address, in ClickHouse or as a delivery not yet settled in Postgres.
         steps.append(
             (
                 HOLD_WAITS_STEP,

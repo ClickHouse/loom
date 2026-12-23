@@ -1709,6 +1709,54 @@ def test_every_read_op_against_namespace_a_leaks_nothing(
     )
 
 
+# A receipt of a request in namespace A, by seed: its request id and item are a canary.
+_RECEIPT_CANARIES: dict[str, tuple[str, datetime]] = {}
+
+
+def _receipt_canary(seed: _Seed, ch_client: Any) -> tuple[str, datetime]:
+    """The canary and the second of its receipt, days back, where no other receipt of the
+    seed lies."""
+    if seed.org not in _RECEIPT_CANARIES:
+        canary = _canary()
+        at = datetime.now(UTC).replace(microsecond=0) - timedelta(days=3)
+        ch_client.insert(
+            "loom.read_receipts",
+            [
+                [
+                    at.replace(tzinfo=None),
+                    seed.org,
+                    seed.ns_a,
+                    "memory",
+                    canary,
+                    "memory.get",
+                    canary,
+                ]
+            ],
+            column_names=["ts", "org", "namespace", "kind", "item_key", "operation", "request_id"],
+        )
+        _RECEIPT_CANARIES[seed.org] = (canary, at)
+    return _RECEIPT_CANARIES[seed.org]
+
+
+@pytest.mark.parametrize("who", ["b_writer", "b_viewer", "other_org", "b_scoped"])
+def test_no_view_of_namespace_a_lists_a_receipt_of_its_requests(
+    control_plane_url, seed, tokens, ch_client, who
+) -> None:
+    """`audit.reads` lists a receipt of a request in namespace A only to a caller who
+    administers A: A's admin is served it, and neither a view naming A nor an org-level
+    view shows it to a writer or viewer of B, a token of another org or a token scoped
+    to B."""
+    canary, at = _receipt_canary(seed, ch_client)
+    window = {"since": at.isoformat(), "until": (at + timedelta(seconds=1)).isoformat()}
+    named = {"org": seed.org, "namespace": seed.ns_a, **window}
+    shown = _past_own_pace(control_plane_url, tokens["a_writer"], "audit.reads", named)
+    assert shown.status_code == 200 and canary in shown.text, shown.text[:300]
+    for body in (named, {"org": seed.org, **window}):
+        r = _past_own_pace(control_plane_url, tokens[who], "audit.reads", body)
+        assert r.status_code in _OK_STATUSES, (who, body, r.status_code, r.text[:200])
+        assert canary not in r.text, (who, body)
+
+
 def _citation_check(base: str, token: str, seed: _Seed, namespace: str) -> httpx.Response:
     """The walk's citation of tenant A's canary document, sent from `namespace`."""
     from server.knowledge.api.models_citations import KnowledgeCitationsCheckInput
@@ -3686,8 +3734,9 @@ def test_a_call_naming_a_namespace_the_caller_holds_no_role_on_is_filed_under_no
 ) -> None:
     """The ledger row of a call to an op that names a namespace the gate does not check is
     filed in that namespace only once the handler has admitted the caller on it. A writer
-    of namespace B that names namespace A to `audit.list`, `namespace.mark_seen` and
-    `memory.verify` by key leaves each row under no namespace, whatever the call answered;
+    of namespace B that names namespace A to `audit.list`, `audit.reads`,
+    `namespace.mark_seen` and `memory.verify` by key leaves each row under no namespace,
+    whatever the call answered;
     A's own writer leaves the row of the same `memory.verify` in namespace A."""
     named = {"org": seed.org, "namespace": seed.ns_a}
     # A revoke of a row nobody attested writes nothing: the seeded row stays as it is.
@@ -3706,6 +3755,7 @@ def test_a_call_naming_a_namespace_the_caller_holds_no_role_on_is_filed_under_no
 
     for op, body, status in (
         ("audit.list", named, 200),
+        ("audit.reads", named, 200),
         ("namespace.mark_seen", named, 200),
         ("memory.verify", by_key, 403),
     ):
@@ -12505,6 +12555,420 @@ async def test_a_copy_under_a_stale_listing_is_counted_for_its_reader_alone(
     assert "mirrored" in [source["name"] for source in outsider["sources"]], outsider_text[:300]
 
 
+# A chat source's private channel and its one thread (`_mirrored_copy.install_container`).
+_THREAD_SOURCE, _THREAD_CHANNEL, _THREAD_CHANNEL_NAME = (
+    "seeded-chat",
+    "C0SEEDED01",
+    "seeded-private",
+)
+_THREAD_MEMBER = "member@example.com"
+_THREAD_QUESTION = "what do the harbour board minutes say about the north quay lights"
+_THREAD_ASKED = {"query": _THREAD_QUESTION, "namespace_scope": "this"}
+# Every search, list and answer path that could serve the thread, each asked what the
+# thread answers without naming its secret.
+_THREAD_PROBES: tuple[tuple[str, dict[str, Any]], ...] = (
+    *(
+        ("knowledge.search", {**_THREAD_ASKED, "search_mode": mode})
+        for mode in ("semantic", "lexical", "hybrid")
+    ),
+    ("knowledge.list", {}),
+    ("knowledge.grep", {"pattern": "north quay lights"}),
+    ("search.query", _THREAD_ASKED),
+    ("memory.search", {**_THREAD_ASKED, "agent": "a"}),
+    ("memory.ask", {**_THREAD_ASKED, "agent": "a"}),
+    ("assistant.ask", {"question": _THREAD_QUESTION}),
+    ("conversation.search", {"query": _THREAD_QUESTION, "agent": "a"}),
+)
+# The reads of one document by its address: a caller the thread does not admit gets the
+# answer an address never written gets.
+_ADDRESSED_READS = (
+    ("knowledge.get", lambda uri: {"source_uri": uri}),
+    ("knowledge.outline", lambda uri: {"source_uri": uri}),
+    ("knowledge.query", lambda uri: {"datasets": [{"source_uri": uri, "dataset_id": "seeded"}]}),
+)
+# The per-request fields of a `search.query` answer: two calls differ in them alone.
+_PER_REQUEST = frozenset({"ms", "request_id"})
+
+
+@dataclasses.dataclass
+class _PrivateThread:
+    """A mirrored chat source's private channel, whose one thread, at `uri`, holds `secret`
+    under an access list naming the member alone, counted into the catalogue, and a token
+    per caller: `m` the member, `n` a viewer of the namespace, `a` its admin and `p` a
+    platform admin (neither a member), `s` a service account, `o` a caller acting for the
+    member (`X-Loom-On-Behalf-Of`, from the caller the integration servers trust), and `b`
+    a writer of another namespace of the org."""
+
+    base: str
+    org: str
+    ns: str
+    uri: str
+    secret: str
+    tokens: dict[str, str]
+
+    def headers(self, who: str) -> dict[str, str]:
+        sent = {"Authorization": f"Bearer {self.tokens[who]}"}
+        if who == "o":
+            sent["X-Loom-On-Behalf-Of"] = _THREAD_MEMBER
+        return sent
+
+    def call(self, who: str, op: str, body: dict[str, Any]) -> httpx.Response:
+        payload = {"org": self.org, "namespace": self.ns, **body}
+        with httpx.Client(base_url=self.base, timeout=60.0) as c:
+            return c.post(f"/v1/{op}", json=payload, headers=self.headers(who))
+
+    def mcp(self, who: str, method: str, params: dict[str, Any]) -> httpx.Response:
+        """One JSON-RPC request on `/mcp?toolset=context`, the address a `context` token's
+        setup names, with a fresh session as a client's request after its `initialize`."""
+        sent = {
+            **self.headers(who),
+            "Mcp-Session-Id": uuid.uuid4().hex,
+            "Accept": "application/json, text/event-stream",
+        }
+        body = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
+        with httpx.Client(base_url=self.base, timeout=60.0) as c:
+            r = c.post("/mcp?toolset=context", json=body, headers=sent)
+        assert r.status_code == 200, (who, method, r.text[:300])
+        return r
+
+    def tool(self, who: str, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        """A context tool's answer to `who` in the channel's namespace: its result, or the
+        JSON-RPC error."""
+        sent = {"name": name, "arguments": {"namespace": self.ns, **arguments}}
+        answer = self.mcp(who, "tools/call", sent).json()
+        return dict(answer.get("result") or answer)
+
+
+async def _private_thread(base: str, mint_test_token: Any, ch_client: Any) -> _PrivateThread:
+    """The seed: a private channel's thread its member reads, on a server that requires a
+    token (`_server_requires_a_bearer`), the member's address verified."""
+    from server.knowledge.domain.access_list import AccessList
+    from tests.integration import _mirrored_copy
+    from tests.integration._consolidation import process_stores
+
+    org = unique_org("leak-private-thread")
+    ns, ns_b = f"team-{uuid.uuid4().hex[:6]}", f"lab-{uuid.uuid4().hex[:6]}"
+    secret = _canary()
+    text = f"The harbour board minutes say {secret} keeps the north quay lights on at night."
+    async with process_stores(base):
+        copy = await _mirrored_copy.install_container(
+            org,
+            ns,
+            text,
+            AccessList(emails=(_THREAD_MEMBER,)),
+            container_id=_THREAD_CHANNEL,
+            container_name=_THREAD_CHANNEL_NAME,
+            name=_THREAD_SOURCE,
+        )
+    _verified_address(ch_client, org, _THREAD_MEMBER)
+
+    def person(subject: str, role: str, namespace: str = ns, *, first_party: bool = False) -> str:
+        return str(
+            mint_test_token(
+                org=org,
+                namespaces=[namespace],
+                roles=[role],
+                subject=subject,
+                is_service_account=False,
+                session_id=str(uuid.uuid4()),
+                first_party=first_party,
+            )
+        )
+
+    def service(subject: str, role: str, namespace: str = ns) -> str:
+        return str(mint_test_token(org=org, namespaces=[namespace], roles=[role], subject=subject))
+
+    tokens = {
+        "m": person(_THREAD_MEMBER, "viewer"),
+        "n": person("viewer-n@example.com", "viewer"),
+        "a": person("admin-a@example.com", "admin"),
+        # Signed in to the dashboard: a third-party client's session wields no platform role.
+        "p": person("platform-p@example.com", "platform_admin", "*", first_party=True),
+        "s": service("sa:seeded-service", "writer"),
+        "o": service("gateway", "viewer"),
+        "b": service("writer-b@example.com", "writer", ns_b),
+    }
+    return _PrivateThread(base, org, ns, copy.public_uri, secret, tokens)
+
+
+def _as_unwritten(t: _PrivateThread, who: str, op: str, body: Any) -> None:
+    unwritten = t.uri.replace("1700000000.000100", "1700000999.000900")
+    held, never = t.call(who, op, body(t.uri)), t.call(who, op, body(unwritten))
+    assert held.status_code < 500 and t.secret not in held.text, (who, op, held.text[:300])
+    assert held.status_code == never.status_code, (who, op, held.text[:300], never.text[:300])
+    if held.status_code == 200:
+        assert _no_instant(json.loads(held.text.replace(t.uri, unwritten))) == _no_instant(
+            never.json()
+        ), (who, op)
+
+
+async def test_private_channel_thread_reaches_only_its_members(
+    control_plane_url, mint_test_token, ch_client
+) -> None:
+    """Fails when any search, list, get or answer path, over HTTP or MCP, serves the thread
+    of a private channel to a caller outside the channel's list: a viewer of its
+    namespace, its admin, a platform admin (admitted to listings, never to content), a
+    service account, a caller acting for the member through a trusted caller, or a writer
+    of another namespace. A read by the thread's address answers each of them as for an
+    address never written. The control: the member finds the thread on search and get."""
+    t = await _private_thread(control_plane_url, mint_test_token, ch_client)
+    found = t.call("m", "knowledge.search", _THREAD_ASKED)
+    assert found.status_code == 200 and t.secret in found.text, found.text[:300]
+    got = t.call("m", "knowledge.get", {"source_uri": t.uri})
+    assert got.status_code == 200 and t.secret in got.text, got.text[:300]
+    over_mcp = t.tool("m", "loom_fetch", {"source_uri": t.uri})
+    assert t.secret in json.dumps(over_mcp), over_mcp
+
+    for who in ("n", "a", "p", "s", "o", "b"):
+        for op, body in _THREAD_PROBES:
+            r = t.call(who, op, body)
+            assert r.status_code < 500 and t.secret not in r.text, (who, op, r.text[:300])
+        for op, body in _ADDRESSED_READS:
+            _as_unwritten(t, who, op, body)
+        for tool, arguments in (
+            ("loom_search", {"query": _THREAD_QUESTION}),
+            ("loom_fetch", {"source_uri": t.uri}),
+        ):
+            answer = json.dumps(t.tool(who, tool, arguments))
+            assert t.secret not in answer, (who, tool, answer[:300])
+
+
+def _source_answers(t: _PrivateThread, who: str) -> list[dict[str, Any]]:
+    """The source as `knowledge.source.list` and `knowledge.source.inspect` answer `who`."""
+    listed = t.call(who, "knowledge.source.list", {})
+    inspected = t.call(who, "knowledge.source.inspect", {"name": _THREAD_SOURCE})
+    for r in (listed, inspected):
+        assert r.status_code == 200, (who, r.text[:300])
+    [entry] = [s for s in listed.json()["sources"] if s["name"] == _THREAD_SOURCE]
+    return [entry, inspected.json()]
+
+
+def _names_the_channel(answer: dict[str, Any]) -> bool:
+    text = json.dumps(answer)
+    return _THREAD_CHANNEL in text or _THREAD_CHANNEL_NAME in text
+
+
+def _card_of(t: _PrivateThread, who: str) -> dict[str, Any]:
+    r = t.call(who, "knowledge.catalog", {})
+    assert r.status_code == 200, (who, r.text[:300])
+    [card] = [c for c in r.json()["sources"] if c["name"] == _THREAD_SOURCE]
+    return dict(card)
+
+
+def _fetched_card(t: _PrivateThread, who: str) -> dict[str, Any]:
+    """The source's card as `loom_fetch` of its `catalog://` address serves `who`."""
+    answer = t.tool(who, "loom_fetch", {"source_uri": f"catalog://{t.ns}/{_THREAD_SOURCE}"})
+    assert answer.get("isError") is not True, (who, answer)
+    found = dict(answer["structuredContent"])
+    assert str(found.get("content") or "").startswith(f"# {_THREAD_SOURCE}\n"), (who, found)
+    return found
+
+
+def _searched(t: _PrivateThread, who: str, query: str) -> dict[str, Any]:
+    """`loom_search`'s structured answer to `who` for `query`."""
+    answer = t.tool(who, "loom_search", {"query": query})
+    assert answer.get("isError") is not True, (who, answer)
+    return dict(answer["structuredContent"])
+
+
+def _hits(answer: dict[str, Any], section: str | None = None) -> list[Any]:
+    """The hits of a search answer: of its `section`, or of every section."""
+    held = [answer.get(section)] if section else list(answer.values())
+    return [hit for found in held if isinstance(found, dict) for hit in found.get("results") or ()]
+
+
+async def test_private_channel_listing_and_catalogue_per_viewer(
+    control_plane_url, mint_test_token, ch_client, monkeypatch
+) -> None:
+    """Fails when a source's answer, its catalogue card or the card `loom_fetch` reads at
+    its `catalog://` address shows a private channel, or a count of its copies, beyond the
+    per-viewer rule: the member sees the channel with the copy its list admits, a platform
+    admin with every copy, the namespace's admin its name and state alone with no count,
+    and a viewer neither the channel nor its id. No caller's `loom_search` for the
+    channel's name has a catalogue hit that names it. A caller of another namespace is
+    answered list and inspect as for a namespace that does not exist."""
+    from server.auth import machines
+    from server.knowledge.app import catalog_section
+    from server.knowledge.domain.listing_visibility import NAME_ONLY_FIELDS
+    from tests.integration._consolidation import process_stores
+
+    t = await _private_thread(control_plane_url, mint_test_token, ch_client)
+    channel = f"channel:{_THREAD_CHANNEL}"
+    for who in ("m", "p"):
+        for answer in _source_answers(t, who):
+            [shown] = answer["channels"]
+            assert (shown["id"], shown["name"], shown["documents"]) == (
+                _THREAD_CHANNEL,
+                _THREAD_CHANNEL_NAME,
+                1,
+            ), (who, shown)
+            assert [i["id"] for i in answer["items"]] == [_THREAD_CHANNEL], who
+        [item] = _card_of(t, who)["items"]
+        assert (item["key"], item["visibility"], item["documents"]) == (channel, "full", 1), who
+    for answer in _source_answers(t, "a"):
+        [named] = answer["channels"]
+        assert {k for k, v in named.items() if v not in ("", 0, None)} <= NAME_ONLY_FIELDS
+        assert (named["name"], named["documents"], named["oldest_seen"]) == (
+            _THREAD_CHANNEL_NAME,
+            None,
+            "",
+        )
+        assert answer["items"] == [{"type": "channel", "id": _THREAD_CHANNEL}]
+    [item] = _card_of(t, "a")["items"]
+    assert (item["visibility"], item["documents"]) == ("name_only", None)
+    for answer in _source_answers(t, "n"):
+        assert answer["channels"] == [] and answer["items"] == []
+        assert not _names_the_channel(answer), answer
+    card = _card_of(t, "n")
+    assert card["items"] == [] and card["documents"] == 0
+    assert not _names_the_channel(card), card
+
+    # The card a catalogue hit's address reads shows each viewer the channel as above.
+    line = f"- {_THREAD_CHANNEL_NAME} (`{channel}`)"
+    for who, counted in (("m", True), ("p", True), ("a", False)):
+        [shown] = [s for s in _fetched_card(t, who)["content"].splitlines() if f"`{channel}`" in s]
+        assert shown.startswith(line) and ("1 documents" in shown) is counted, (who, shown)
+    fetched = _fetched_card(t, "n")
+    assert not _names_the_channel(fetched), fetched
+
+    async def every_replica_current(ch: Any, migration: int) -> bool | None:
+        return True  # this process sends no heartbeat
+
+    monkeypatch.setattr(machines, "fleet_state", every_replica_current)
+    async with process_stores(t.base):
+        assert await catalog_section.refresh_index(t.org, t.ns)
+    # A private channel has no index line, so no viewer's search finds it by its name,
+    # while a search for the source's name finds the source's card.
+    named = _hits(_searched(t, "n", _THREAD_SOURCE), "catalog")
+    assert any(h["type"] == "source" and h["name"] == _THREAD_SOURCE for h in named), named
+    for who in ("m", "a", "p", "n"):
+        hits = _hits(_searched(t, who, _THREAD_CHANNEL_NAME), "catalog")
+        assert not any(h["type"] == "item" or _names_the_channel(h) for h in hits), (who, hits)
+    # The answer echoes the query, so the viewer's is read through its hits, and for the id.
+    viewer = _searched(t, "n", _THREAD_CHANNEL_NAME)
+    assert not _names_the_channel({"hits": _hits(viewer)}), viewer
+    assert _THREAD_CHANNEL not in json.dumps(viewer), viewer
+
+    absent = f"absent-{uuid.uuid4().hex[:6]}"
+    for op, body in (
+        ("knowledge.source.list", {}),
+        ("knowledge.source.inspect", {"name": _THREAD_SOURCE}),
+    ):
+        held = t.call("b", op, body)
+        never = t.call("b", op, {**body, "namespace": absent})
+        assert held.status_code in (403, 404), (op, held.text[:300])
+        assert (held.status_code, held.text.replace(t.ns, absent)) == (
+            never.status_code,
+            never.text,
+        ), op
+
+
+async def test_an_overlap_channel_of_a_namespace_read_source_shows_to_admins_alone(
+    control_plane_url, mint_test_token, ch_client
+) -> None:
+    """Fails when a source of private channels that every reader of the namespace reads
+    shows them a followed channel it does not read: here the seeded channel, which an
+    older source reads for its members alone and which the newer source's patterns match
+    too (`overlap`). A viewer sees neither its id nor its name on list or inspect, the
+    namespace's admin sees it by name alone, and a platform admin in full."""
+    from server.knowledge.domain.listing_visibility import NAME_ONLY_FIELDS
+    from server.knowledge.domain.sources import NAMESPACE_ACCESS, KnowledgeSource
+    from server.knowledge.store import sources
+    from tests.integration._consolidation import process_stores
+
+    t = await _private_thread(control_plane_url, mint_test_token, ch_client)
+    name, sid = "seeded-attested", str(uuid.uuid4())
+    entry = {"name": _THREAD_CHANNEL_NAME, "status": "ok", "private": "1", "follow": "overlap"}
+    async with process_stores(t.base):
+        await sources.insert_source(
+            KnowledgeSource(
+                org=t.org,
+                namespace=t.ns,
+                name=name,
+                kind="slack",
+                source_id=sid,
+                created_at=datetime.now(UTC).replace(microsecond=0),
+                items=[{"type": "follow", "include": ["seeded-*"], "exclude": []}],
+                kind_options={
+                    "private_channels": {"access": "namespace"},
+                    "audience_attested": True,
+                },
+                access=NAMESPACE_ACCESS,
+                active=True,
+            )
+        )
+        await sources.write_state(
+            t.org,
+            t.ns,
+            name,
+            source_id=sid,
+            state_value="",
+            detail={"slack_channels": {_THREAD_CHANNEL: entry}},
+        )
+
+    def answers(who: str) -> list[dict[str, Any]]:
+        listed = t.call(who, "knowledge.source.list", {})
+        inspected = t.call(who, "knowledge.source.inspect", {"name": name})
+        for r in (listed, inspected):
+            assert r.status_code == 200, (who, r.text[:300])
+        [found] = [s for s in listed.json()["sources"] if s["name"] == name]
+        return [found, inspected.json()]
+
+    for answer in answers("n"):
+        assert answer["channels"] == [] and not _names_the_channel(answer), answer
+    [named] = answers("a")[1]["channels"]
+    assert (named["id"], named["follow"], named["documents"]) == (_THREAD_CHANNEL, "overlap", None)
+    assert {k for k, v in named.items() if v not in ("", 0, None)} <= NAME_ONLY_FIELDS
+    [shown] = answers("p")[1]["channels"]
+    assert (shown["id"], shown["name"]) == (_THREAD_CHANNEL, _THREAD_CHANNEL_NAME)
+
+
+def _without_request(answer: Any, query: str) -> Any:
+    """`answer` with the query it echoes and its per-request fields dropped."""
+    if isinstance(answer, dict):
+        return {k: _without_request(v, query) for k, v in answer.items() if k not in _PER_REQUEST}
+    if isinstance(answer, list):
+        return [_without_request(v, query) for v in answer]
+    return answer.replace(query, "<query>") if isinstance(answer, str) else answer
+
+
+async def test_a_member_finds_a_private_thread_over_mcp_and_a_colleague_gets_nothing_and_no_count(
+    control_plane_url, mint_test_token, ch_client
+) -> None:
+    """A member and a colleague who is not in the channel each connect to the `context`
+    toolset with a person's token and search for a word only the private channel's thread
+    holds. Fails when either is offered other tools than the four read tools in order,
+    when the member's search misses the thread, or when the colleague's answer differs
+    from the answer to a word no document holds, once the echoed query and the fields of
+    the request are dropped: no hit, count, coverage field or withheld tally may tell of
+    the thread."""
+    t = await _private_thread(control_plane_url, mint_test_token, ch_client)
+
+    def connected(who: str) -> list[str]:
+        """The tools `who` is offered once its client has initialized the session."""
+        hello = {"protocolVersion": "2025-11-25", "capabilities": {}}
+        assert "result" in t.mcp(who, "initialize", hello).json()
+        listed = t.mcp(who, "tools/list", {}).json()["result"]["tools"]
+        return [tool["name"] for tool in listed]
+
+    def searched(who: str, query: str) -> dict[str, Any]:
+        answer = t.tool(who, "loom_search", {"query": query})
+        assert answer.get("isError") is not True, (who, answer)
+        return dict(answer["structuredContent"])
+
+    roster = ["loom_search", "loom_fetch", "loom_query", "loom_op"]
+    assert connected("m") == roster
+    assert t.uri in json.dumps(searched("m", t.secret))
+
+    assert connected("n") == roster
+    searched("n", _canary())  # a first search, which may open the colleague's own namespace
+    unheld = _canary()
+    held, nothing = searched("n", t.secret), searched("n", unheld)
+    assert t.uri not in json.dumps(held) and not _names_the_channel(held)
+    assert _without_request(held, t.secret) == _without_request(nothing, unheld)
+    # The member found the thread; the colleague got nothing and no count.
+
+
 def _no_instant(answer: dict[str, Any]) -> dict[str, Any]:
     """`answer` without the instant its coverage names: two calls differ in it alone."""
     coverage = answer.get("coverage")
@@ -16607,6 +17071,63 @@ def test_a_channel_confirmation_out_of_reach_answers_as_missing_or_needs_the_adm
     assert [i.get("id") for i in seen.json()["items"]] == ["C0123ABCD"]
 
 
+async def _seed_offer(org: str, ns: str, name: str, channel: str) -> None:
+    """A Slack source of `ns` whose propose item offered `channel`, registered as
+    `knowledge.source.add` stores one, and its sync state as the turn that offered it
+    leaves it: no Slack call makes this state, so it is written."""
+    from server.knowledge.domain.sources import KnowledgeSource
+    from server.knowledge.store import sources as sources_store
+
+    offer = {"type": "propose", "include": ["eng-*"], "exclude": []}
+    src = KnowledgeSource(org, ns, name, "slack", str(uuid.uuid4()), items=[offer])
+    await sources_store.insert_source(src)
+    since = datetime(2026, 12, 1, tzinfo=UTC).isoformat()
+    entry = {"name": "eng-api", "follow": "proposed", "origin": "propose"}
+    detail = {"slack_channels": {channel: entry | {"proposed_since": since}}}
+    await sources_store.write_state(
+        org, ns, name, source_id=src.source_id, state_value="", detail=detail
+    )
+
+
+def test_a_channel_offer_is_listed_to_its_namespace_s_admin_alone(
+    control_plane_url, mint_test_token
+) -> None:
+    """`namespace.worklist` lists a propose item's offers (`channel_proposed`) to an admin
+    of their namespace, the positive control. Fails when an admin or a writer of namespace
+    B naming A's namespace is answered anything but what a namespace nobody holds gets,
+    or anything of the offer; or when a writer of A's own namespace learns the offer or
+    its count."""
+    org, tag = unique_org("offer-leak"), uuid.uuid4().hex[:6]
+    ns_a, ns_b, name = f"chat-a-{tag}", f"chat-b-{tag}", f"slack-{tag}"
+    nowhere, channel = f"chat-none-{tag}", "C0OFFER01"
+    _in_process.run(lambda: _seed_offer(org, ns_a, name, channel))
+
+    def token(role: str, ns: str) -> str:
+        return mint_test_token(org=org, namespaces=[ns], roles=[role], subject=f"{role}-{ns}")
+
+    def offers(who: str, namespace: str) -> httpx.Response:
+        body = {"org": org, "namespace": namespace, "kinds": ["channel_proposed"]}
+        return _post(control_plane_url, who, "namespace.worklist", body)
+
+    seen = offers(token("admin", ns_a), ns_a)
+    assert seen.status_code == 200, seen.text[:300]
+    entries = [(e["kind"], e["target_key"], e["ref"]) for e in seen.json()["entries"]]
+    assert entries == [("channel_proposed", name, channel)], seen.text[:300]
+
+    for who in (token("admin", ns_b), token("writer", ns_b)):
+        held, unknown = offers(who, ns_a), offers(who, nowhere)
+        assert held.status_code == unknown.status_code == 403, held.text[:300]
+        assert held.json()["detail"]["code"] == unknown.json()["detail"]["code"]
+        assert channel not in held.text and name not in held.text
+
+    below = offers(token("writer", ns_a), ns_a)
+    assert below.status_code == 200, below.text[:300]
+    out = below.json()
+    assert "channel_proposed" not in {k["kind"] for k in out["kinds"]}
+    assert ("channel_proposed", "role") in [(n["kind"], n["cause"]) for n in out["not_listed"]]
+    assert out["entries"] == [] and channel not in below.text and name not in below.text
+
+
 def test_a_keyed_write_replays_only_to_the_caller_that_sent_it(
     control_plane_url: str, mint_test_token: Any
 ) -> None:
@@ -16938,16 +17459,19 @@ def test_a_bot_whose_label_maps_to_a_principal_a_copys_list_does_not_name_reads_
     """A registered bot reading on its own token, whose label the copy's source maps to a
     service user the copy's list does not name: no read, listing or count of the bot
     tells of the copy, as compared with an org whose mirror holds nothing. Mapped to the
-    person the list names, the bot finds it, so those reads ran through the mapping.
-    Fails when either differs."""
+    shared address the list names, the bot finds it, so those reads ran through the
+    mapping. Fails when either differs."""
     from tests.integration.fixtures.access import (
-        READER,
         Principal,
+        access,
         assert_invisible,
         leak_probe,
     )
 
-    probe = leak_probe(control_plane_url, mint_test_token, ch_client, worker_source_org)
+    shared = "shared-desk@example.com"
+    probe = leak_probe(
+        control_plane_url, mint_test_token, ch_client, worker_source_org, listed=access(shared)
+    )
     bot = Principal(f"desk{uuid.uuid4().hex[:8]}", bot=True)
     operator = mint_test_token(
         org="*",
@@ -16977,18 +17501,22 @@ def test_a_bot_whose_label_maps_to_a_principal_a_copys_list_does_not_name_reads_
     )
 
     def mapped(principal: str) -> None:
-        body = {
+        body: dict[str, Any] = {
             "org": probe.org,
             "namespace": probe.namespace,
             "name": probe.source,
             "reads_as": {"desk": [principal]},
         }
+        # A mapping that adds a target stores with the hash of its dry run.
+        dry = _post(control_plane_url, admin, "knowledge.source.update", {**body, "dry_run": True})
+        assert dry.status_code == 200, dry.text[:300]
+        body["preview_sha256"] = dry.json()["preview_sha256"]
         r = _post(control_plane_url, admin, "knowledge.source.update", body)
         assert r.status_code == 200 and r.json()["labels_without_bot"] == [], r.text[:300]
 
     mapped("user:service-desk@example.com")
     assert_invisible(probe, [bot])
-    mapped(f"user:{READER.email}")
+    mapped(f"user:{shared}")
     found = probe.read(bot, "knowledge.search", {"query": f"{probe.word} beacon"})
     assert found.status_code == 200 and probe.word in found.text, found.text[:300]
 
@@ -17618,3 +18146,257 @@ def test_inherited_branch(control_plane_url: str, mint_test_token: Any) -> None:
                 assert trunk not in r.text, (who, namespace, r.text[:300])
 
     assert probe(reader, added).status_code == 200
+
+
+def test_an_org_admins_bot_listing_and_consents_name_nothing_of_a_restricted_namespace(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """A bot holds a role on restricted namespace R and ordinary namespace N, declares a
+    label that a source in each maps, has made requests in both and holds a person's
+    consent on both. An org admin with no grant on R reads `bots.list` and `delegation.list`
+    (scope org) with no trace of R: not its name, not its source's name, not its requests.
+    A platform admin's listing names R in the bot's roles alone."""
+    from server.auth import consent
+    from server.knowledge.domain.sources import KnowledgeSource
+    from server.knowledge.store import sources
+
+    org = unique_org("leak-bots")
+    tag = uuid.uuid4().hex[:6]
+    n, r = f"open-{tag}", f"vault-{tag}"
+    bot, person, hidden_source = f"leak{tag}x", f"pat-{tag}@example.com", f"vaultbooks{tag}"
+    # Before the org's first call: the server reads its directory once and keeps it.
+    _restricted(org, r, f"vera-{tag}@example.com")
+    _register(
+        {**_restricted_row(org, n, "owner@example.com", "open"), "classification": "standard"}
+    )
+    operator = mint_test_token(
+        org="*",
+        namespaces=["*"],
+        roles=["platform_admin"],
+        subject="operator@example.com",
+        is_service_account=False,
+    )
+    body = {
+        "name": bot,
+        "org": org,
+        "namespace_roles": [f"{n}=viewer", f"{r}=viewer"],
+        "reads_as": ["support"],
+    }
+    created = _post(control_plane_url, operator, "admin/bots.create", body)
+    assert created.status_code == 200, created.text[:300]
+    for ns, name in ((n, f"openbooks{tag}"), (r, hidden_source)):
+        source = KnowledgeSource(
+            org=org,
+            namespace=ns,
+            name=name,
+            kind="gdrive",
+            source_id=str(uuid.uuid4()),
+            created_at=datetime.now(UTC).replace(microsecond=0),
+            items=[{"type": "file", "id": "synthetic-file"}],
+            access="mirrored",
+            active=True,
+            reads_as={"support": ("user:svc-desk@example.com",)},
+        )
+        _in_process.run(lambda source=source: sources.insert_source(source))
+    now = datetime.now(UTC)
+    ch_client.insert(
+        "loom.agent_events",
+        [
+            [
+                now,
+                org,
+                ns,
+                "-",
+                "-",
+                "-",
+                "memory.search",
+                "request",
+                uuid.uuid4().hex,
+                1,
+                True,
+                bot,
+            ]
+            for ns, count in ((n, 2), (r, 7))
+            for _ in range(count)
+        ],
+        column_names=[
+            "ts",
+            "org",
+            "namespace",
+            "agent",
+            "user_id",
+            "session_id",
+            "operation",
+            "kind",
+            "request_id",
+            "latency_ms",
+            "success",
+            "bot",
+        ],
+    )
+    roles = [(n, "viewer"), (r, "viewer")]
+    seen = consent.Seen()
+    _in_process.run(lambda: consent.record(org, bot, person, roles=roles, days=7, seen=seen))
+    assert seen.landed
+    lead = mint_test_token(
+        org=org,
+        namespaces=["*"],
+        roles=["org_admin"],
+        subject=f"lead-{tag}@example.com",
+        is_service_account=False,
+    )
+
+    listed = _post(control_plane_url, lead, "admin/bots.list", {})
+    assert listed.status_code == 200, listed.text[:300]
+    assert r not in listed.text and hidden_source not in listed.text, listed.text[:600]
+    [row] = [b for b in listed.json()["bots"] if b["name"] == bot]
+    assert row["namespace_roles"] == [f"{n}=viewer"] and row["use"]["requests"] == 2, row
+    held = _post(
+        control_plane_url, lead, "delegation.list", {"org": org, "scope": "org", "bot": bot}
+    )
+    assert held.status_code == 200, held.text[:300]
+    assert r not in held.text, held.text[:600]
+    assert [c["namespaces"] for c in held.json()["delegations"]] == [[n]]
+
+    seen = _post(control_plane_url, operator, "admin/bots.list", {"org": org})
+    assert seen.status_code == 200, seen.text[:300]
+    [operator_row] = [b for b in seen.json()["bots"] if b["name"] == bot]
+    assert operator_row["namespace_roles"] == [f"{n}=viewer", f"{r}=viewer"]
+    rest = json.dumps({k: v for k, v in operator_row.items() if k != "namespace_roles"})
+    assert r not in rest and hidden_source not in rest, rest[:600]
+    assert operator_row["use"]["requests"] == 2
+
+
+def test_whoami_ceiling_access_keeps_to_the_callers_own_ceiling(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """A trusted caller's `ceiling_access` lists the namespaces of its own roles, in its own
+    org, over the collections that exist there: `everyone` on a collection opens it and the
+    collection below, a group's grant on a collection is held there and below, and on an
+    ordinary namespace a person's grant counts and a service account's does not. A service
+    account makes the collections, so their creator grants are no person's. It never reads
+    another org's grants on a namespace of the same name, nor a namespace the subject it
+    acts for holds, and it names no grantee. `gateway` is the caller CI's integration jobs
+    and the tenant-isolation job trust (LOOM_TRUSTED_CALLERS)."""
+    org, other = unique_org("leak-ceiling"), unique_org("leak-ceiling-b")
+    tag = uuid.uuid4().hex[:6]
+    shared, team, docs = f"col-shared-{tag}", f"col-team-{tag}", f"col-team-{tag}-docs"
+    notes, bots, persons = f"notes-{tag}", f"bots-{tag}", f"persons-{tag}"
+    person, readers = f"pat-{tag}@example.com", f"group:readers-{tag}"
+    for o in (org, other):
+        owner = mint_test_token(org=o, namespaces=["*"], roles=["admin"], subject=f"sa:maker-{tag}")
+        for made in (
+            {"namespace": shared},
+            {"namespace": team},
+            {"namespace": docs, "parent": team},
+        ):
+            created = _post(control_plane_url, owner, "collection.create", {"org": o, **made})
+            assert created.status_code == 200, created.text[:300]
+    _grant(org, shared, "everyone", "viewer", by="owner@example.com")
+    _grant(org, team, "everyone", "viewer", by="owner@example.com")
+    _grant(org, team, readers, "viewer", by="owner@example.com")
+    _grant(org, notes, f"kim-{tag}@example.com", "viewer", by="owner@example.com")
+    _grant(org, bots, f"sa:reporter-{tag}", "viewer", by="owner@example.com")
+    _grant(org, persons, person, "viewer", by="owner@example.com")
+    # Another org's grants on a namespace of the same name answer nothing here.
+    _grant(other, shared, f"lee-{tag}@example.com", "viewer", by="owner@example.com")
+    _grant(other, bots, f"lee-{tag}@example.com", "viewer", by="owner@example.com")
+    acl_change_adopted()
+    roles = dict.fromkeys((shared, docs, notes, bots), "viewer")
+    caller = _mapped_token(org, "gateway", roles)
+    headers = {"Authorization": f"Bearer {caller}", "X-Loom-On-Behalf-Of": person}
+    with httpx.Client(base_url=control_plane_url, timeout=30.0) as c:
+        r = c.get("/v1/whoami", params={"ceiling_access": "true"}, headers=headers)
+        assert r.status_code == 200, r.text[:300]
+        if r.json().get("effective_subject") != person:
+            pytest.skip("the server under test does not trust `gateway` (LOOM_TRUSTED_CALLERS)")
+        unasked = c.get("/v1/whoami", headers=headers)
+    body = r.json()
+    assert body["acted_for_active"] is True
+    assert body["ceiling_access"] == [
+        {"namespace": bots, "open": False, "granted": False},
+        {"namespace": shared, "open": True, "granted": False},
+        {"namespace": docs, "open": True, "granted": True},
+        {"namespace": notes, "open": False, "granted": True},
+    ]
+    for name in (persons, f"readers-{tag}", other, f"kim-{tag}", f"lee-{tag}", "reporter", "maker"):
+        assert name not in r.text, r.text[:600]
+    assert "ceiling_access" not in unasked.json()
+
+
+def test_a_bots_unmapped_answers_keep_to_the_readers_view(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """A bot holds a role on restricted namespace R and ordinary namespace N. Its chat-route
+    rows are filed under an unmapped person only in R, and its rows of another org under one
+    in N. An org admin with no grant on R, and a platform admin with none, list the bot
+    `answers_unmapped` false, as for a bot that answered no one; a platform admin whose
+    token names R and who holds a live direct grant there lists it true."""
+    org, other = unique_org("leak-unmapped"), unique_org("leak-unmapped-b")
+    tag = uuid.uuid4().hex[:6]
+    n, r = f"open-{tag}", f"vault-{tag}"
+    bot, keeper = f"leak{tag}u", f"vera-{tag}@example.com"
+    # Before the org's first call: the server reads its directory once and keeps it.
+    _restricted(org, r, keeper)
+    _register(
+        {**_restricted_row(org, n, "owner@example.com", "open"), "classification": "standard"}
+    )
+    operator = mint_test_token(
+        org="*",
+        namespaces=["*"],
+        roles=["platform_admin"],
+        subject="operator@example.com",
+        is_service_account=False,
+    )
+    body = {"name": bot, "org": org, "namespace_roles": [f"{n}=viewer", f"{r}=viewer"]}
+    created = _post(control_plane_url, operator, "admin/bots.create", body)
+    assert created.status_code == 200, created.text[:300]
+    now = datetime.now(UTC)
+    ch_client.insert(
+        "loom.agent_events",
+        [
+            [now, o, ns, "-", user, "-", "assistant.ask", uuid.uuid4().hex, 1, True, f"sa:{bot}"]
+            for o, ns, user in (
+                (org, r, "unmapped:U1"),
+                (other, n, "unmapped:U2"),
+                (org, n, "-"),
+            )
+        ],
+        column_names=[
+            "ts",
+            "org",
+            "namespace",
+            "agent",
+            "user_id",
+            "session_id",
+            "operation",
+            "request_id",
+            "latency_ms",
+            "success",
+            "subject",
+        ],
+    )
+    lead = mint_test_token(
+        org=org,
+        namespaces=["*"],
+        roles=["org_admin"],
+        subject=f"lead-{tag}@example.com",
+        is_service_account=False,
+    )
+    granted = mint_test_token(
+        org=org,
+        namespaces=["*", r],
+        roles=["platform_admin"],
+        subject=keeper,
+        is_service_account=False,
+    )
+
+    def label(token: str, request: dict[str, Any]) -> Any:
+        listed = _post(control_plane_url, token, "admin/bots.list", request)
+        assert listed.status_code == 200, listed.text[:300]
+        [row] = [b for b in listed.json()["bots"] if b["name"] == bot]
+        return row["answers_unmapped"]
+
+    assert label(lead, {}) is False
+    assert label(operator, {"org": org}) is False
+    assert label(granted, {"org": org}) is True

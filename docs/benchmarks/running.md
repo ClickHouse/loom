@@ -551,9 +551,20 @@ you name, search it once per arm and pass, and compare the reports:
 ```
 
 An arm on `knowledge.search` that leaves `rerank` out sends `rerank: "none"`, whatever the
-deployment default, and an arm whose answers contradict what it sent fails. A reranked
-search calls the server's `llm_model` once. The named namespace is kept: the ingest prints
-the `loom namespaces-gc` command that erases it.
+deployment default. A run ends when its answers contradict what the arm sent:
+
+- a reranked answer under `none`;
+- a named reranker applied to no answer;
+- an answer that ran under another reranker or under none (the knowledge leg's `rerank` in
+  `coverage`).
+
+On `knowledge.search` and `search.query` alike, a run also ends on an answer that names a
+field the arm sent in `ignored_args`, or in `applied` as served otherwise (such as `rewrite`
+on a deployment that turned the leg off), and on a reranked answer whose knowledge leg names
+no reranker in force, from a server that does not report what the harness checks.
+
+A search reranked with `builtin:openai` calls the server's `llm_model` once. The named
+namespace is kept: the ingest prints the `loom namespaces-gc` command that erases it.
 
 `--compare` reads reports and asks no server. The first report is the baseline and each
 other one a pass of the treatment. It prints every report's metrics, overall and by query
@@ -566,26 +577,53 @@ or the op searched are refused. The committed reports and their comparison are i
 
 A change to a ranking default, such as a fusion weight in `search_fusion_weights`, ships
 only with a `pass` from `bench/retrieval_gate.py`. It pairs two reports of one measurement,
-from `knowledge_retrieval.py` or `beir_knowledge.py`, that differ in one arm: a request
-knob both carry in `params` (`--arm-field rerank`), or a runtime setting changed between
-the two runs under equal `params` (`--arm-setting search_fusion_weights`). A setting arm
-needs each run to record the setting's value in force (`--setting`, with an admin token),
-and the gate refuses two runs that record one value or none, so a change that never
-reached the server cannot pass. A field arm needs both reports to carry the knob's value
-in `params` (`--param KNOB=VALUE`; a `knowledge.search` report carries `rerank` without
-one, `none` when the arm leaves it out): a run that left the knob out, or sent it blank
-or null, ran at the op's default, which may be the other arm's value, and its report is
-refused. Per query class the gate judges the treatment's nDCG@10 non-inferior at -3
-points by the paired bootstrap ([the verdict](./methodology.md#the-verdict)). A class
-under 300 queries is `unresolved`, so the committed fixture is a smoke test; evidence
-takes a labelled set with 300 queries in each class, such as a BEIR set. The exit code is
-0 only when every class passes:
+from `knowledge_retrieval.py` or `beir_knowledge.py`, that differ in one arm: a request knob
+both carry in `params` (`--arm-field rerank`), or a runtime setting changed between the two
+runs under equal `params` (`--arm-setting search_fusion_weights`). A setting arm needs each
+run to record the setting's value in force (`--setting`, with an admin token), and the gate
+refuses two runs that record one value or none, so a change that never reached the server
+cannot pass. Start each run once `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS` (at least a
+second) and a second more have passed since `loom settings set`: a replica re-reads the
+settings one interval after its previous re-read ends, and serves the previous value until
+then. A run of the default reranker fails on such an answer; a run of any other setting
+cannot tell. The gate also refuses, before it asks for a missing record, a setting arm it
+knows the two runs cannot measure:
+
+- the default reranker in runs that send `rerank`, as every `knowledge.search` run does:
+  run each arm on `--op search.query` without `--param rerank`;
+- a reranker's own settings (`knowledge_search_rerank_top`,
+  `knowledge_search_rerank_excerpt_chars`, `knowledge_search_rerank_timeout_s`) in runs
+  that rerank nothing: run each arm with `--param rerank=NAME`, a builtin reranker for the
+  timeout;
+- `knowledge_search_rerank_timeout_s` under an operator endpoint, whose own `timeout_s`,
+  if set, overrides it and is not recorded: run each arm with a builtin reranker;
+- `search_rewrite_enabled`, which only a request for the rewrite leg reads, while a run
+  whose `rewrite: "on"` is served off fails: measure the leg as a field arm
+  (`--arm-field rewrite`) on a deployment that turns it on;
+- `memory_search_hyde_timeout_s`, which on a document search only the rewrite leg's model
+  call reads: a call it cuts off gives no answer, so the leg is served off and the run
+  fails, and no harness run measures it.
+
+It checks no other setting: a weight of `search_fusion_weights` for a leg the runs never
+fire, or `search_prior_max_boost` on documents that no source grade, replacement or
+archive tells apart, changes no hit and still passes.
+
+A field arm needs both reports to carry the knob's value in `params`
+(`--param KNOB=VALUE`; a `knowledge.search` report carries `rerank` without one, `none`
+when the arm leaves it out): a run that left the knob out, or sent it blank or null, ran
+at the op's default, which may be the other arm's value, and its report is refused. Per
+query class the gate judges the treatment's nDCG@10 non-inferior at -3 points by the
+paired bootstrap ([the verdict](./methodology.md#the-verdict)). A class under 300 queries
+is `unresolved`, so the committed fixture is a smoke test; evidence takes a labelled set
+with 300 queries in each class, such as a BEIR set. The exit code is 0 only when every
+class passes:
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --data bench/datasets/beir/scifact \
   --namespace beir-scifact --phase search --setting search_fusion_weights \
   --out /tmp/beir_baseline.json
 loom settings set search_fusion_weights '{"lexical": 1.2}'
+sleep 11  # LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS at its default, and a second for the re-read
 PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --data bench/datasets/beir/scifact \
   --namespace beir-scifact --phase search --setting search_fusion_weights \
   --out /tmp/beir_weights.json
@@ -603,9 +641,17 @@ at its default on `search.query`.
 An arm that leaves `rerank` out reranks the section as the deployment does by default: the
 report counts the reranked answers in `reranked` and records the reranker in force
 (`knowledge_search_rerank_default`) in `settings`, an admin read as with `--setting`, so
-the gate refuses a pair whose reranker changed between the arms. An arm that names a
-reranker, or `none`, fails the run when the answers say otherwise, as on
-`knowledge.search`. A reranker pair on `search.query` names `rerank` in both arms
+the gate refuses a pair whose reranker changed between the arms. The run fails when the
+answers disagree with that record:
+
+- a reranker set that was applied to no answer: the server refused its name, the read may
+  call no model so no default applies, or the reranker was skipped on every query;
+- none set, though an answer was reranked;
+- an answer that ran under another reranker or under none, as one from a replica that has
+  not yet read a change of the setting does.
+
+An arm that names a reranker, or `none`, fails the run when the answers say otherwise, as
+on `knowledge.search`. A reranker pair on `search.query` names `rerank` in both arms
 (`--param rerank=none` on the baseline, or the reranker in force): a baseline that leaves
 `rerank` out runs at the deployment default, which may be the treatment's reranker.
 
@@ -701,15 +747,16 @@ are `today` on the baseline, then one arm per `--sizes` value (256, 320, 400 and
 by default) on the candidate with the class's setting at that size. For code, tables, chat
 and transcript the cjk setting takes the same size: the server windows CJK text of those
 classes at the smaller of the two windows, the class's own on a tie. A setting is in force
-once the candidate reports it and one `runtime_overrides_refresh_seconds` more has passed,
-by when every process has re-read it. Each arm ingests the class's documents into a fresh
-namespace, searches each query with `knowledge.search` (hybrid, `rerank: "none"`), asks
-`loom_search` the same queries over MCP under a token whose home is the namespace, and
-erases the namespace. A `loom_search` call that fails transiently (a rate limit, an HTTP 429
-or 5xx, a dropped connection) is tried up to four times. A size the candidate refuses as
-past its embedder's limit less 10% is dropped, and the record names it. Each setting is put
-back as it was when its class ends, however the run ends; when that fails, the run prints
-the `loom settings` command that puts it back.
+once the candidate reports it and one `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS` (at least a
+second) and a second more have passed, by when every process has re-read it. Each arm
+ingests the class's documents into a fresh namespace, searches each query with
+`knowledge.search` (hybrid, `rerank: "none"`), asks `loom_search` the same queries over MCP
+under a token whose home is the namespace, and erases the namespace. A `loom_search` call
+that fails transiently (a rate limit, an HTTP 429 or 5xx, a dropped connection) is tried up
+to four times. A size the candidate refuses as past its embedder's limit less 10% is
+dropped, and the record names it. Each setting is put back as it was when its class ends,
+however the run ends; when that fails, the run prints the `loom settings` command that puts
+it back.
 
 | Rule              | Value                                                                                                 |
 | ----------------- | ----------------------------------------------------------------------------------------------------- |
@@ -1819,10 +1866,13 @@ PYTHONPATH=$PWD .venv/bin/python bench/read_surface.py check --plan /tmp/read_su
 
 `plan` writes the plan and its item ids beside it (`plan.ids`), and prints the plan's
 sha256, each cohort's listing and arm B hashes, the estimate and the budget. Its optional
-flags are `--arms` (`a0,a5,b`; add `aa` for the A/A sample), `--strata` (all six),
-`--trials` (3), `--hold-out` (0.3), `--seed` (0), `--judge-j` (the judge's measured J,
-which records the judged-set size) and `--time-sd` (the log-ratio standard deviation of
-time to answer that the baseline decomposition measured). `check` prints
+flags are `--arms` (`a0,a5,b`; add `aa` for the A/A sample, and `b_rank`, `b_table`,
+`b_evidence`, `b_snippet`, `b_fanout` or `b_decision_fields` for an ablation arm),
+`--goal-cohorts` (none; comma-separated cohorts the report gates whatever their spend
+share, such as `decision_questions`), `--strata` (all six), `--trials` (3), `--hold-out`
+(0.3), `--seed` (0), `--judge-j` (the judge's measured J, which records the judged-set
+size) and `--time-sd` (the log-ratio standard deviation of time to answer that the
+baseline decomposition measured). `check` prints
 `plan: ok <sha256>` or every refusal line and exits 2. With `--base-url <server>` it opens
 one MCP session per cohort, mounted as the cohort's client mounts Loom, and compares the
 listing it fetches with the recorded one; the token comes from `LOOM_API_KEY`, or from
@@ -1852,6 +1902,26 @@ for a proved arm its figures, before it writes the run folder
 proof passed, 1 when one failed, 2 on a refusal and 3 when the spend cap withheld
 trials or judge calls. An `--out` folder that holds a run already, finished or stopped
 partway, is refused.
+
+The ablation arms prove their lever from each call's ledger row, which the run reads from
+the bench server's ClickHouse: a run whose ClickHouse cannot be reached refuses before any
+model request. A row written by an older build lacks the values those proofs read, and a
+live query's row written by one lacks the count of what it sent upstream, which B's proof
+reads for the trial's upstream calls. Run `b`, `aa` and the ablation arms once every
+replica of the bench server runs this build. The ledger writes its rows asynchronously:
+the run polls every 5 seconds for up to 120 seconds until each call's row has landed, and
+a call whose row has not fails its proof.
+
+`prove` proves a finished run's arms again from its folder alone, offline:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/read_surface.py prove --run /tmp/read_surface/run
+```
+
+It reads the folder's `plan.json`, `trials.jsonl` and `ledger.jsonl`, prints each proof
+line, rewrites `proofs.json`, and exits 0 when every proof passed, 1 when one failed and
+2 when the folder cannot be read or names a cohort its plan lacks. It neither labels
+answers nor writes rows: those stay the run's.
 
 **Private inputs.** Real items, cohort files, listings and recordings describe a
 deployment's own systems: keep them outside the repository, and commit only synthetic

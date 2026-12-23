@@ -11,15 +11,15 @@ way.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Container, Iterator
+from collections.abc import Callable, Container, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 from server.core.operation_privacy import PRIVATE_STATUSES
-from server.observability.event_args import redact_args
+from server.observability.event_args import is_count, redact_args
 from server.observability.events import AgentEvent, get_emitter
 
 if TYPE_CHECKING:
@@ -213,10 +213,71 @@ def _meter(event: AgentEvent) -> None:
         log.exception("usage_meter: a request row was not counted")
 
 
-def _private_status(result: Any) -> str:
-    """The closed `status` of a payload-free op's result, or ''."""
-    status = result.get("status") if isinstance(result, dict) else getattr(result, "status", None)
-    return status if isinstance(status, str) and status in PRIVATE_STATUSES else ""
+def _private_args(op_name: str, result: Any) -> dict[str, str]:
+    """What a payload-free op's row keeps of its result: its closed `status` as
+    `out_status`, and the measurements `PRIVATE_MEASURES` names for the op."""
+    status = _read(result, "status")
+    out = {"out_status": status} if isinstance(status, str) and status in PRIVATE_STATUSES else {}
+    if (measure := PRIVATE_MEASURES.get(op_name)) is not None:
+        out.update(measure(result))
+    return out
+
+
+def _read(result: Any, name: str) -> Any:
+    """A field of a handler's result, a dict or a model alike, None when absent."""
+    return result.get(name) if isinstance(result, dict) else getattr(result, name, None)
+
+
+# not a setting: the most call results a `live.query` answer holds is its input's bound on
+# `calls` (`server.live.api.models.CALLS_WIRE_MAX`, which a unit test pins it to).
+_LIVE_CALLS_MAX: Final = 256
+
+
+def _live_query_measures(result: Any) -> dict[str, str]:
+    """`out_calls`, the number of call results of a `live.query` answer;
+    `out_upstream_calls`, the statements or requests its calls sent upstream (each call's
+    `stats.upstream_calls`, 0 for a cached answer, a page of a stored result or a refused
+    call); and `out_format`, the sorted distinct formats of the calls that returned rows
+    joined by `,` ('' when none did). A call's format is read from the shape of its rows:
+    one text is csv, a list of arrays is table and a list of objects is objects. Nothing
+    when `calls` is not a list of at most `_LIVE_CALLS_MAX` results."""
+    calls = _read(result, "calls")
+    if not isinstance(calls, list) or len(calls) > _LIVE_CALLS_MAX:
+        return {}
+    formats = {
+        fmt
+        for call in calls
+        if is_count(count := _read(call, "row_count")) and count > 0
+        if (fmt := _rows_format(_read(call, "rows")))
+    }
+    upstream = sum(
+        sent for call in calls if is_count(sent := _read(_read(call, "stats"), "upstream_calls"))
+    )
+    return {
+        "out_calls": str(len(calls)),
+        "out_upstream_calls": str(upstream),
+        "out_format": ",".join(sorted(formats)),
+    }
+
+
+def _rows_format(rows: Any) -> str:
+    if isinstance(rows, str):
+        return "csv"
+    if isinstance(rows, list) and rows:
+        first = rows[0]
+        if isinstance(first, list):
+            return "table"
+        if isinstance(first, Mapping):
+            return "objects"
+    return ""
+
+
+# What a payload-free op's row keeps beside its status, by op: fixed words and counts
+# derived from the answer's shape, which name nothing a namespace holds. An op without
+# an entry keeps its status alone.
+PRIVATE_MEASURES: Final[Mapping[str, Callable[[Any], dict[str, str]]]] = {
+    "live.query": _live_query_measures,
+}
 
 
 def _error_args(error: BaseException | str, *, keep_error_message: bool) -> dict[str, str]:
@@ -338,12 +399,13 @@ def emit_agent_event(
     from server.observability.token_estimate import estimate_value
     from server.operations.registry import OPERATIONS_BY_NAME, retains_no_payload
 
-    # A payload-free op's row keeps only its closed outcome status; the error still sets
-    # the status class. No such op has a `memory_key` field, so one in the body is unread.
+    # A payload-free op's row keeps only its closed outcome status and the measurements
+    # `PRIVATE_MEASURES` names for it; the error still sets the status class. No such op
+    # has a `memory_key` field, so one in the body is unread.
     private = retains_no_payload(op_name)
-    private_status = ""
+    private_args: dict[str, str] = {}
     if private:
-        private_status = _private_status(result)
+        private_args = _private_args(op_name, result)
         raw_args = result = None
         memory_key = ""
     acc = cost_accumulator.current()
@@ -379,15 +441,13 @@ def emit_agent_event(
             from server.observability.code_response import record_response_counts
 
             record_response_counts(projected_result)
-    _add_request_work(args)
-    _add_source(args)
+    _add_request_facts(args)
     # The mentor hint this response carried, so "was the
     # hinted op called later in the session" is one query per code.
     _hint = current_hint_code()
     if _hint and "out_hint_code" not in args:
         args["out_hint_code"] = _hint
-    if private_status:
-        args["out_status"] = private_status
+    args.update(private_args)
     if not success and error is not None and not private:
         args.update(_error_args(error, keep_error_message=keep_error_message))
     trace_id = current_trace_id()
@@ -463,6 +523,18 @@ def _record_request(event: AgentEvent, error: BaseException | str | None) -> Non
         budget_ms=event.budget_ms,
         error_code="" if event.success else wire_code(error, event.error_code),
     )
+
+
+def _add_request_facts(args: dict[str, str]) -> None:
+    """Add the request's work bag, its MCP listing (`toolset`, a label, never a grant) and
+    the source it proved, after the arguments are projected so a payload-free row keeps
+    them."""
+    from server.observability import invocation
+
+    _add_request_work(args)
+    if toolset := invocation.declared("toolset"):
+        args["toolset"] = toolset
+    _add_source(args)
 
 
 def _add_request_work(args: dict[str, str]) -> None:

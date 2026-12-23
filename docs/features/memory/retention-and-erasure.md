@@ -253,6 +253,11 @@ All off by default (0 = keep forever).
 | The deployment               | `LOOM_RETENTION_<TABLE>_DAYS`, `LOOM_TIERING_<TABLE>_WARM_DAYS`                                            | A table TTL (and warm-tier move) on `audit_log`, `agent_events`, `memory` with its `memory_versions`, `memory_embeddings`, `conversations`, `chunks`, `documents`.                                                                                         |
 | The usage ledger             | `LOOM_RETENTION_MEMORY_USAGE_EVENTS_DAYS` (0, or at least 31)                                              | One table TTL on `memory_usage_events` for every namespace, which drops whole parts of its monthly partitions: a row stays up to about N + 32 days ([below](#the-usage-ledger)).                                                                           |
 
+The `documents` window counts from `ingested_at`, the time a document's text was written,
+which an edit of details, a reindex, `loom rechunk` or a save of the same text with no
+new original keeps, and which a draft's publish sets to the time of the publish,
+whatever its text; the `chunks` window counts from when each chunk row was stored.
+
 Under the Postgres authority neither of the last two rows puts a retention TTL on
 `memory`, `memory_versions`, `memory_embeddings` or `documents`: it would delete
 ClickHouse's copy of rows Postgres still serves, so the boot refuses
@@ -563,9 +568,9 @@ checkpoint naming every step that `loom restore-carry apply` writes in a restore
 with the census time it carries: a run from it, while it is the saga's latest ledger row,
 writes the receipt and the completed row only and keeps the turns, and one that reads a
 completed row of the apply writes nothing. A build from migration
-`205_session_erasure.sql` to 349 wrote both after the ledger's rows and passed a failed
+`205_session_erasure.sql` to 354 wrote both after the ledger's rows and passed a failed
 write: [`loom restore-carry`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
-holds erasures from the last time any build before migration `350_erasure_receipts.sql`
+holds erasures from the last time any build before migration `355_erasure_receipts.sql`
 ran, a `loom` command of one included, which the operator names, or from when that
 migration was applied when that is later: a later build writes the start row of a session
 saga such a build requested before running it again.
@@ -868,14 +873,17 @@ flowchart TD
   with `user_id` `-` on every one, and records of a person kind are refused until a
   person erasure reaches them.
 - **Consents to bots that read as a person** (`loom.delegation_consents`): a user erasure
-  takes every consent whose person is the user, or that the user revoked, under any
-  spelling the directory ties to them, and a namespace erasure every consent that names
-  the namespace. It revokes each live one first, so no token issued under it is served,
-  and then deletes every version of each, since deleting only the matched version would
-  bring an older live version back; a consent narrowed out of the namespace since keeps
-  its newest version, and only its older versions that name the namespace are deleted.
-  Erasing an admin therefore ends the consents that admin revoked; they read nothing
-  already, and the audit log and the governance journal keep their history as ids
+  takes every consent whose person is the user, or that the user set or revoked, under
+  any spelling the directory ties to them, and a namespace erasure every consent that
+  names the namespace. It revokes each live one first, so no token issued under it is
+  served, and then deletes every version of each, since deleting only the matched version
+  would bring an older live version back; a consent narrowed out of the namespace since
+  keeps its newest version, and only its older versions that name the namespace are
+  deleted. Erasing an admin therefore ends the consents that admin revoked; they read
+  nothing already, and the audit log and the governance journal keep their history as
+  ids. An org admin's group consent names the admin who set it, so erasing that admin
+  ends it for every member of the group, its tokens first; a member's opt-out names the
+  member, so erasing the member deletes it
   ([tokens and grants](../../guides/tokens-and-grants.md#bots-that-read-as-you)).
 
 ### The federated cascade
@@ -999,7 +1007,7 @@ saga writes it before its completed row and fails when the write fails, which th
 worker runs again: it outlives the ledger row, a session erasure's after 7 days, and
 [`loom restore-carry`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
 names an erasure requested before the ledger it reads by it. A build before migration
-`350_erasure_receipts.sql` wrote it after the completed row on a best-effort basis. When
+`355_erasure_receipts.sql` wrote it after the completed row on a best-effort basis. When
 the requester got no answer (a saga the recovery worker finished, one run detached, a call
 that timed out), read `erasure.status` within 89 days.
 
@@ -1605,18 +1613,18 @@ turns out of that namespace's later syncs and uploads. `erasure.suppressions_lis
 a namespace's entries, newest first, to its admins. An entry names the person by counts
 only ("a person (1 email, 1 name)"), never an identifier; its id, its erasure, the day it
 was written, the reference and the erasure's requester tell two apart. The requester is
-shown only to a caller who may read that erasure, and not once its record is past 90
-days. Each entry counts, from the namespace's `speaker.suppressed` audit rows, the turns
-it kept out and the documents they were in, each document once at its largest drop, and
-how many of the person's change-history rows it wrote without their text: each merged
-change or issue once, and each review comment, in a GitHub repository the namespace
-indexes. Drops in a mirrored Drive source's copies are not counted. An entry holds the
-identifiers its erasure's request names; a person erasure writes no upstream account,
-synced document or form into it, so its upstream-account and comment counts read 0.
-`person_email` lists only the entry of the person with that email, matched by the email's
-hash. A page holds up to 200 entries, and `next_cursor` reads the next: the CLI's last
-line is the command for the next page, with its `--cursor`, and the dashboard has
-**Load more**.
+shown only to a caller who may read that erasure, not while what decides that cannot be
+read, and not once its record is past 90 days. Each entry counts, from the namespace's
+`speaker.suppressed` audit rows, the turns it kept out and the documents they were in,
+each document once at its largest drop, and how many of the person's change-history rows
+it wrote without their text: each merged change or issue once, and each review comment,
+in a GitHub repository the namespace indexes. Drops in a mirrored Drive source's copies
+are not counted. An entry holds the identifiers its erasure's request names; a person
+erasure writes no upstream account, synced document or form into it, so its
+upstream-account and comment counts read 0. `person_email` lists only the entry of the
+person with that email, matched by the email's hash. A page holds up to 200 entries, and
+`next_cursor` reads the next: the CLI's last line is the command for the next page, with
+its `--cursor`, and the dashboard has **Load more**.
 
 Removing an entry (`erasure.suppressions_remove`, with `confirm` equal to the entry id)
 lets later syncs write that person's turns again: a meeting or thread that Zoom, Google

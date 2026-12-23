@@ -8,7 +8,7 @@ unreachable."""
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Collection, Iterable, Iterator
 from typing import Any
 
 import pytest
@@ -177,6 +177,10 @@ class _Directory(IdentityDirectory):
         taking = {t: tuple(b for b, of in self.trunks.items() if of == t) for t in trunks}
         return {trunk: branches for trunk, branches in taking.items() if branches}
 
+    async def audience_granted(self, org: str, grants: Collection[str]) -> frozenset[str]:
+        """TRUNK's audience grants name the group `h`."""
+        return frozenset({TRUNK} if "group:h" in grants else ())
+
 
 @pytest.fixture
 def repositories(monkeypatch: pytest.MonkeyPatch) -> dict[str, frozenset[str]]:
@@ -241,9 +245,18 @@ async def _admitted(audience: reach.Audience, namespace: str) -> bool:
     [
         (reach.Audience("user", name="pat", sent="user:pat"), {TRUNK, BRANCH, OPEN, OPEN_BRANCH}),
         (reach.Audience("group", name="g", sent="group:g"), {OPEN, OPEN_BRANCH}),
+        (
+            reach.Audience("group", name="h", sent="group:h"),
+            {TRUNK, BRANCH, OPEN, OPEN_BRANCH},
+        ),
         (reach.SELF, {TRUNK, BRANCH, OPEN, OPEN_BRANCH, STRICT}),
     ],
-    ids=["a person with a grant on the trunk", "a group", "the caller alone"],
+    ids=[
+        "a person with a grant on the trunk",
+        "a group",
+        "a group the trunk's audience grants name",
+        "the caller alone",
+    ],
 )
 @pytest.mark.usefixtures("repositories")
 async def test_a_branch_is_decided_for_the_audience_on_its_trunk(

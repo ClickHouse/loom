@@ -650,6 +650,7 @@ async def _authorize(
             org=getattr(payload, "org", None),
             namespace=getattr(payload, "namespace", None),
             auth=auth,
+            payload=payload,
         )
         identity["org"] = target.org or SENTINEL
         identity["namespace"] = target.register_namespace or SENTINEL
@@ -1081,14 +1082,17 @@ async def _handled_within_budget(
     op: Operation, response: Response, call: _HttpCall, payload: Any, replay: gates.Replay
 ) -> Any:
     """The handler and its answer under the call's reply budget, which binds the handler,
-    the fit and the receipts, which wait for the fitted reply. Returns the response body."""
+    the fit and the receipts, which wait for the fitted reply. Returns the response body,
+    noted served for the bound reach (`reach.note_served`) once it is built."""
     budget = reply_budget(getattr(payload, "reply_chars", None), None, mcp=False)
     with read_envelope.bind_budget(budget), read_receipts.deferring(), parked_refs(op.name, budget):
         result, elapsed_ms, handler_ms = await _run_handler(op, payload, call)
         _success_headers(response, elapsed_ms, handler_ms, op, call.raw_body, result)
-        return await _finish_success(
+        body = await _finish_success(
             op, call, payload, result, elapsed_ms, (replay.scope, replay.body_hash)
         )
+    reach.note_served()
+    return body
 
 
 def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any]]:

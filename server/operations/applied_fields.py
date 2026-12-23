@@ -125,7 +125,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # `ignored_args` alone tells whether `examples` was applied. A server that sets the
     # contract answers it in `contract`. A server a release behind keeps a recording
     # source's config and names `config` in `ignored_args`. A server that stores a bot
-    # mapping echoes it in `reads_as`, `{}` included.
+    # mapping echoes it in `reads_as`, `{}` included. A server a release behind stores a
+    # `reads_as` mapping sent with `dry_run`, unchecked, and names `dry_run` in
+    # `ignored_args`, which alone tells.
     "knowledge.source.update": {
         "repo": "",
         "config": "",
@@ -150,6 +152,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "terms": "contract",
         "deletion_lag_action": "contract",
         "reads_as": "reads_as",
+        "dry_run": "",
     },
     # A server a release behind answers the sources of every state and kind, with an
     # unfiltered `next`, and names `states` and `kinds` in `ignored_args`.
@@ -240,7 +243,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # the answer `dedupe: false` gives. One before `machine_authored` ranks the passages
     # bots and agents wrote as `include` does. Neither ranking hint is checked: a server a
     # release behind ranks as `prefer: []` does, an order that drops no hit, and serves
-    # no rewrite, the answer a deployment with the rewrite leg off gives.
+    # no rewrite, the answer a deployment with the rewrite leg off gives. One a release
+    # behind serves its hits as last synced, unrechecked, and names `recheck_permissions`.
     "knowledge.search": {
         "collapse_documents": "",
         "contains_whole": "",
@@ -253,6 +257,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "lifecycle": "",
         "machine_authored": "",
         "page": "",
+        "recheck_permissions": "",
         "reply_chars": "",
         "sources": "",
     },
@@ -341,7 +346,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # One a release behind searches its default scope for `namespaces`, and serves the
     # documents without `session_ids`, `source_classes`, `formats` or `block_types`; it
     # names each in `ignored_args`. The ranking options change the order, not what is
-    # read, so they are not checked.
+    # read, so they are not checked. `recheck_permissions` as for knowledge.search.
     "search.query": {
         "block_types": "",
         "collapse_documents": "",
@@ -358,6 +363,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "match": "",
         "namespaces": "",
         "order": "",
+        "recheck_permissions": "",
         "reply_chars": "",
         "session_ids": "",
         "since": "",

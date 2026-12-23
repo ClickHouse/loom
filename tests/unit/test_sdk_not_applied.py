@@ -643,6 +643,38 @@ async def test_a_document_or_unified_search_whose_tag_filter_an_older_server_ign
     assert (unified.value.fields, unified.value.stored) == (("tags_every",), False)
 
 
+async def test_a_search_whose_recheck_an_older_server_ignored_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `knowledge.search` or `search.query` takes an answer that names a sent
+    `recheck_permissions` in `ignored_args` as a rechecked one: that server served every
+    hit as last synced. A search that sends no recheck passes."""
+    sent: list[dict[str, Any]] = []
+
+    def handle(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content)
+        sent.append(body)
+        ignored = ["recheck_permissions"] if "recheck_permissions" in body else []
+        return httpx.Response(200, json={"results": [], "ignored_args": ignored})
+
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        functools.partial(httpx.AsyncClient, transport=httpx.MockTransport(handle)),
+    )
+    async with Agent(
+        "acme", "docs", "a", base_url="http://loom.test", api_key="k", auto_run=False
+    ) as a:
+        await a.knowledge.search("deploy window")
+        with pytest.raises(NotAppliedError) as document:
+            await a.knowledge.search("deploy window", recheck_permissions=3)
+        with pytest.raises(NotAppliedError) as unified:
+            await a.client.search.query({"query": "deploy window", "recheck_permissions": 3})
+    assert ["recheck_permissions" in body for body in sent] == [False, True, True]
+    assert document.value.fields == ("recheck_permissions",)
+    assert unified.value.fields == ("recheck_permissions",)
+
+
 async def test_a_document_check_an_older_server_answered_unfiltered_raises(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

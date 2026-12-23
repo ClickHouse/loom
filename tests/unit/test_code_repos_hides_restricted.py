@@ -118,9 +118,10 @@ async def test_same_org_viewer_sees_both_as_request_only(plane) -> None:
 
 @pytest.mark.asyncio
 async def test_a_request_only_row_under_a_field_list_answers_no_documents(plane) -> None:
-    """`documents`, `pr_decisions` and the branch inheritance keys are serialized on every
-    row of a projected answer. A request-only row holds none of them: a caller who cannot
-    read the repository learns nothing of its options or of its trunk."""
+    """`documents`, `pr_decisions`, the branch inheritance keys and the audience grant keys
+    are serialized on every row of a projected answer. A request-only row holds none of
+    them: a caller who cannot read the repository learns nothing of its options, its trunk
+    or its audiences."""
     from server.code.api.models_repos import CodeReposInput
 
     set_current_auth(
@@ -146,6 +147,8 @@ async def test_a_request_only_row_under_a_field_list_answers_no_documents(plane)
             "inheritance": "",
             "inheritance_blocked_by": "",
             "may_turn_on_inheritance": False,
+            "audience_grants": [],
+            "audience_grants_source": "",
             "trunk_namespace": "",
         }
         for ns in ("code-clickhouse", "code-example-private")

@@ -262,6 +262,21 @@ def test_a_pending_join_request_does_not_mark_the_name_in_use() -> None:
 
 
 @needs_clickhouse
+def test_a_repository_s_audience_grants_mark_the_name_in_use_until_emptied() -> None:
+    """Fails when a retired repository's grants, which its erasure has not purged yet,
+    leave the name free: a repository registered again under it would be served to them."""
+
+    def audience(grants: str, version: int) -> str:
+        return (
+            "INSERT INTO loom.code_repo_audience (org, namespace, audience_grants, version)"
+            f" VALUES ('dev', 'team', {grants}, {version})"
+        )
+
+    assert _in_use(_local_ch(audience("['group:eng', 'public']", 1)))
+    assert not _in_use(_local_ch(audience("['public']", 1), audience("[]", 2)))
+
+
+@needs_clickhouse
 def test_a_tombstoned_row_and_a_document_alone_each_mark_the_name_in_use() -> None:
     tombstoned = (
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, value,"

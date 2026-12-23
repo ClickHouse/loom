@@ -123,6 +123,15 @@ SETTLES = {
         " from the channel (it leaves this list after two syncs, nothing read), or add an"
         " exclude pattern",
     ),
+    "channel_proposed": (
+        "knowledge source update --namespace team --name SOURCE --confirm-channel REF",
+        "; SOURCE: its target key, the Slack source. It prints the notice to post in the"
+        " channel and the command that confirms it; after confirming, add the app to the"
+        " channel: Loom never joins. It is the server CLI's command (the server package or"
+        " image); without it, confirm in the dashboard: Document sources → the source →"
+        " Channels waiting for their notice. Not to be read? Add an exclude pattern to the"
+        " propose item",
+    ),
 }
 # Two kinds `KINDS` lacks, as a later server could list them.
 LATER = Kind("later_kind", "Why a later kind waits.", "later.settle", "admin", row=False)
@@ -883,6 +892,7 @@ def test_the_commands_it_prints_parse(
         "correction": ("corrections", "show"),
         "stale_term": ("ontology", "show"),
         "channel_pending_notice": ("knowledge", "source", "update"),
+        "channel_proposed": ("knowledge", "source", "update"),
     }
     assert parsed == {k.kind: named.get(k.kind, ("call", None)) for k in KINDS}
 
@@ -1354,6 +1364,42 @@ def test_upstream_changes_print_under_their_upstream_with_the_commands_that_sett
         kept[3],
         {"from_key": "@inbox/triage", **removed, "relation": "depends_on"},
     ]
+
+
+def test_a_keep_call_prints_each_value_as_the_token_that_sends_it() -> None:
+    """Fails when a number or `false` of a keep call prints as `name=text`, which sends
+    the text, or a text that starts with `@` does, which `loom call` reads as a file: the
+    settle command, run as printed, would send other arguments than the call holds."""
+    keep = {
+        "namespace": "team",
+        "from_key": "@inbox/triage",
+        "to_key": "runbooks/deploy",
+        "relation": "depends_on",
+        "reaffirm": True,
+        # Fields of `memory.link` a keep call may hold, which the server leaves out of one.
+        "weight": 2,
+        "tombstone": False,
+    }
+    entry = {
+        "target_key": "@inbox/triage",
+        "agent": "sre-agent",
+        "upstream": {
+            "key": "runbooks/deploy",
+            "relation": "depends_on",
+            "change": "revised",
+            "keep_call": {"arguments": keep},
+        },
+    }
+    session = ["--org", "acme"]
+    [_, settle] = cli_worklist._member_lines(entry, ["loom"], "team", session)
+    printed = settle.removeprefix("      settle: ")
+    assert "'from_key:=\"@inbox/triage\"'" in printed
+    assert " weight:=2 " in printed and printed.endswith(" tombstone:=false")
+    parser = cli.build_parser("loom")
+    args, extra = parser.parse_known_args(shlex.split(printed)[1:])
+    cli._take_tokens(parser, args, extra)
+    assert (args.target, args.namespace, args.org) == ("memory.link", "team", "acme")
+    assert args.body == {k: v for k, v in keep.items() if k != "namespace"}
 
 
 def test_session_copies_at_one_key_print_as_different_lines(

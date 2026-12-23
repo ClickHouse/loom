@@ -20,6 +20,12 @@ from loom._address import op_path
 from loom._logging import logger
 from loom.account import AccountClient
 from loom.assistant import AssistantClient
+from loom.audience import (
+    DEFAULT_MEMBERSHIP_CACHE_S,
+    AudienceCoverage,
+    AudienceScope,
+    MembershipCheck,
+)
 from loom.audit import AuditClient
 from loom.blacklist import BlacklistClient
 from loom.briefs import BriefsClient
@@ -41,6 +47,7 @@ from loom.grants import GrantsClient
 from loom.instance import InstanceClient
 from loom.knowledge import KnowledgeClient
 from loom.learnings import LearningsClient
+from loom.live import LiveClient
 from loom.machine import MachineLogin
 from loom.memory import SENTINEL, MemoryClient
 from loom.namespace import NamespaceClient
@@ -111,6 +118,7 @@ class Agent:
         declare_session_protection: bool = False,
         auth: StoredLogin | MachineLogin | None = None,
         audience: str | None = None,
+        membership_cache_s: float = DEFAULT_MEMBERSHIP_CACHE_S,
     ) -> None:
         """The options are described in docs/reference/python-sdk.md ("Construction").
         `auto_run` (None reads `LOOM_AUTO_RUN`) is off by default because a
@@ -118,7 +126,8 @@ class Agent:
         row is inserted as a `duplicate`, not merged. `consumer` is stamped
         on every op body that names none; '' stamps nothing. `audience` (None
         reads `LOOM_AUDIENCE`) names who will read every answer, sent as
-        `X-Loom-Audience` on every call; '' names none."""
+        `X-Loom-Audience` on every call; '' names none. `membership_cache_s` (0 to 600)
+        is how long `audience.check_members` keeps an answer."""
         # "" leaves org and namespace to the server (python-sdk.md#identity-defaults).
         self.org = org
         self.namespace = namespace
@@ -173,6 +182,10 @@ class Agent:
         )
         #: The consumer label as the transport stamps it ('' = none).
         self.consumer: str = self.transport.consumer
+        # Checked here, so a bad value raises when the Agent is built.
+        self._membership = MembershipCheck(self, membership_cache_s=membership_cache_s)
+        #: What a reply's coverage tells the person who asked (`coverage.asker_note`).
+        self.coverage: AudienceCoverage = AudienceCoverage()
         self._caps: Capabilities | None = None
         self._attach_clients()
         # The ambient run, installed as the transport's
@@ -227,12 +240,31 @@ class Agent:
         # Tokens that read as a person who approved this bot: a.delegation.token_for.
         # A bot on several replicas replaces it once with its own shared GrantStore.
         self.delegation: DelegationClient = DelegationClient(self)
+        # Named live operations: a.live.query(calls=[...]), the answer as the server sent it.
+        self.live: LiveClient = LiveClient(self)
 
     @property
     def ambient_run_id(self) -> str:
         """The ambient run's id once its first memory-plane call opened it
         ('' before that, or when auto_run is off)."""
         return self.ambient_run.run_id if self.ambient_run is not None else ""
+
+    @property
+    def audience(self) -> MembershipCheck:
+        """A bot's membership check: `await agent.audience.check_members(group,
+        persons)` says whether everyone in a conversation is a member of `group`, one of
+        the bot's registered audience groups, kept `membership_cache_s`. Not the audience
+        the Agent's calls name: that is the `audience` argument, or `with_audience`."""
+        return self._membership
+
+    def with_audience(self, audience: str) -> AudienceScope:
+        """A block whose calls name who will read every answer: `with
+        agent.with_audience("group:eng"):` (or `async with`) sends `X-Loom-Audience`
+        wherever the `audience` this Agent was built with goes (its op calls, downloads
+        and the assistant's chat) inside it, over that audience, and a content read's
+        answer must echo it (`NotAppliedError` otherwise).
+        Concurrent tasks keep their own blocks; nested, the innermost wins."""
+        return AudienceScope(self.transport, audience)
 
     def run_scope(self, **begin_kwargs: Any) -> Any:
         """One agent execution as an `async with` block:

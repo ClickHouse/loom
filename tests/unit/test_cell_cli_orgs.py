@@ -1001,6 +1001,7 @@ def test_a_cli_process_reads_the_cells_mode_before_it_checks(
 
     monkeypatch.setattr(pg, "fetchrow_reset", _fetchrow)
     monkeypatch.setattr(pg, "fetchval", _fetchval)
+    monkeypatch.setattr(pg, "fetchval_in_transaction", _fetchval)
     monkeypatch.setattr(pg_profile, "deployment_id", AsyncMock(return_value="d1"))
     monkeypatch.setattr(cell, "cli_gate_reason", lambda: "")
     if recorded:
@@ -1030,6 +1031,7 @@ def test_a_cli_recording_insert_that_finds_enforced_refuses_and_places_nothing(
 
     monkeypatch.setattr(pg, "fetchrow_reset", _fetchrow)
     monkeypatch.setattr(pg, "fetchval", _fetchval)
+    monkeypatch.setattr(pg, "fetchval_in_transaction", _fetchval)
     monkeypatch.setattr(pg_profile, "deployment_id", AsyncMock(return_value="d1"))
     monkeypatch.setattr(cell, "cli_gate_reason", lambda: "")
     monkeypatch.setattr(tenancy, "_place", AsyncMock(side_effect=AssertionError("placed")))
@@ -1361,6 +1363,7 @@ def test_reconcile_records_its_org_on_a_recording_cell_only_when_it_heals(
     row = {"first": None, "mode": "recording", "own": None, "tenancy": False, "marked": True}
     monkeypatch.setattr(pg, "fetchrow_reset", AsyncMock(return_value=row))
     monkeypatch.setattr(pg, "fetchval", _fetchval)
+    monkeypatch.setattr(pg, "fetchval_in_transaction", _fetchval)
     monkeypatch.setattr(pg_profile, "deployment_id", AsyncMock(return_value="d1"))
     monkeypatch.setattr(pg_profile, "check_configured", AsyncMock())
     monkeypatch.setattr(cell, "cli_gate_reason", lambda: "")
@@ -1443,6 +1446,7 @@ def _cli_cell(monkeypatch: pytest.MonkeyPatch, mode: str, statements: list[str])
     row = {"first": None, "mode": mode, "own": None, "tenancy": False, "marked": True}
     monkeypatch.setattr(pg, "fetchrow_reset", AsyncMock(return_value=row))
     monkeypatch.setattr(pg, "fetchval", _fetchval)
+    monkeypatch.setattr(pg, "fetchval_in_transaction", _fetchval)
     monkeypatch.setattr(pg_profile, "deployment_id", AsyncMock(return_value="d1"))
     monkeypatch.setattr(cell, "cli_gate_reason", lambda: "")
 

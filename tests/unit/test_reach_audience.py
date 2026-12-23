@@ -5,13 +5,14 @@ shares with its own tasks and with no other request."""
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from server.auth import aliases, machines, reach, sharing
+from server.auth.bot_flags import BotFlags
 from server.auth.directory import ClassificationUnavailable
 from server.code.domain.index import repos
 from server.code.domain.index.repos import RepoConfig
@@ -106,16 +107,26 @@ def test_only_an_audience_other_than_the_person_read_as_narrows(
 
 
 class _Directory(IdentityDirectory):
-    """The org's directory, with the branches that take their trunk's readers. It
-    subclasses the real directory on purpose, so its org-readable repositories come from
-    the real `org_readable_code_namespaces`, run over the `config_entries` and
-    `restricted_set` the `org` fixture patches; that method reads no instance state."""
+    """The org's directory, with the branches that take their trunk's readers and the
+    repositories each audience grant names. It subclasses the real directory on purpose,
+    so its org-readable repositories come from the real `org_readable_code_namespaces`,
+    run over the `config_entries` and `restricted_set` the `org` fixture patches; that
+    method reads no instance state."""
 
-    def __init__(self, branches: dict[str, tuple[str, ...]]) -> None:
-        self.branches = branches
+    def __init__(
+        self,
+        branches: dict[str, tuple[str, ...]],
+        granted: dict[str, set[str]] | None = None,
+    ) -> None:
+        self.branches, self.granted = branches, granted or {}
+        self.asked: list[tuple[str, ...]] = []
 
     def inheriting_branches(self, org: str, trunks: Iterable[str]) -> dict[str, tuple[str, ...]]:
         return {trunk: self.branches[trunk] for trunk in trunks if trunk in self.branches}
+
+    async def audience_granted(self, org: str, grants: Collection[str]) -> frozenset[str]:
+        self.asked.append(tuple(grants))
+        return frozenset(ns for g in grants for ns in self.granted.get(g, set()))
 
 
 @pytest.fixture
@@ -247,7 +258,77 @@ def test_an_unreadable_directory_refuses_every_audience_that_reads_repositories(
         detail = refused.value.to_detail()
         assert (detail["reason"], detail["retryable"]) == ("audience_directory_unread", True)
     assert ticks == ["unreadable"] * 3
-    assert _reads("public") == set(), "the public principal reads no repository"
+    assert _reads("public") == set(), "public reads only a repository granted to it"
+
+
+class _StoredGrants(_Directory):
+    """The directory with the real `audience_granted`, over the stored grants."""
+
+    audience_granted = IdentityDirectory.audience_granted
+
+
+def test_unread_audience_grants_refuse_every_audience_as_an_unread_directory(
+    org: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when grants that cannot be read refuse a narrowed read with a bare 503: the
+    refusal carries the directory's reason, is retryable and is counted `unreadable`, as
+    for the restricted set, `public` included."""
+    from server.code.app import repo_audience
+    from server.observability import metrics
+
+    async def unread(o: str) -> Any:
+        raise BackendUnavailableError("the repositories' audience grants could not be read")
+
+    ticks: list[str] = []
+    monkeypatch.setattr(metrics, "record_read_audience", ticks.append)
+    monkeypatch.setattr(repo_audience, "stored_rows", unread)
+    org["directory"] = _StoredGrants({})
+    for audience in ("everyone", "group:g", "user:alice", "public"):
+        with pytest.raises(BackendUnavailableError) as refused:
+            _reads(audience)
+        detail = refused.value.to_detail()
+        assert (detail["reason"], detail["retryable"]) == ("audience_directory_unread", True)
+    assert ticks == ["unreadable"] * 4
+
+
+def test_a_repository_is_read_under_the_audiences_its_grants_name(org: dict[str, Any]) -> None:
+    org["directory"] = _Directory(
+        {"repo-team": ("repo-team@release",)},
+        {"group:g": {"repo-team"}, "public": {"repo-pub"}},
+    )
+    assert {"repo-open", "repo-team", "repo-team@release", "repo-pub"} <= _reads("group:g")
+    assert "repo-team" not in _reads("group:h")
+    assert _reads("public") == {"repo-pub"}
+    # what anyone may read, the whole org may read too
+    assert "repo-pub" in _reads("everyone") and "repo-team" not in _reads("everyone")
+    # everyone is no audience grant: no repository's grants are read for it
+    assert set(org["directory"].asked) == {
+        ("group:g", "public"),
+        ("group:h", "public"),
+        ("public",),
+    }
+
+
+def test_a_person_reads_the_repositories_their_groups_and_public_are_granted(
+    org: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a person's audience reads less than a group of theirs does: a repository
+    whose audience grants name their group, or `public`, is served to the group and must be
+    served to each member alone."""
+    org["readable"] = []
+    org["directory"] = _Directory(
+        {"repo-team": ("repo-team@release",)},
+        {"group:g": {"repo-team"}, "group:h": {"repo-other"}, "public": {"repo-pub"}},
+    )
+    found = _reads("user:alice")
+    assert {"repo-team", "repo-team@release", "repo-pub"} <= found
+    assert "repo-other" not in found
+    assert _reads("user:bob") >= {"repo-pub"} and "repo-team" not in _reads("user:bob")
+    # past the group cap no group of theirs counts, and public still does
+    org["groups"] = {"alice": ["group:g", "group:x"]}
+    monkeypatch.setattr(settings, "knowledge_identity_max_groups_per_reader", 1)
+    capped = _reads("user:alice")
+    assert "repo-pub" in capped and "repo-team" not in capped
 
 
 # ── resolve ───────────────────────────────────────────────────────────────
@@ -283,7 +364,9 @@ def _resolve(
     field: str | None = None, header: str | None = None, *, content: bool = True, **token: Any
 ) -> reach.Reach:
     auth = principal("viewer", **token)
-    return asyncio.run(reach.resolve(auth, ORG, field=field, header=header, content=content))
+    return asyncio.run(
+        reach.resolve(auth, ORG, field=field, header=header, content=content, pinned=False)
+    )
 
 
 def test_a_field_and_a_header_naming_two_audiences_conflict(members: dict[str, Any]) -> None:
@@ -374,6 +457,107 @@ def test_the_ledger_records_an_audience_once_every_process_reads_it(
 def test_an_op_that_answers_no_content_reads_for_the_caller(members: dict[str, Any]) -> None:
     assert _resolve("group:nobody", content=False).audience is reach.SELF
     assert _resolve().audience is reach.SELF
+
+
+def _pinned(subject: str, *, service_account: bool = False, **fields: Any) -> Any:
+    """A token of `subject` pinned to one user's rows (`read_user_id`)."""
+    return principal(
+        "viewer",
+        subject=subject,
+        service_account=service_account,
+        read_scope="own_user",
+        read_user_id="u1",
+        **fields,
+    )
+
+
+def _resolve_pinned(auth: Any, audience: str) -> reach.Reach:
+    return asyncio.run(
+        reach.resolve(auth, ORG, field=audience, header=None, content=True, pinned=True)
+    )
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        pytest.param({}, id="own"),
+        pytest.param(
+            {"impersonated_by": "sa:helper", "bot_flags": BotFlags(acting_for="strict")},
+            id="strict",
+        ),
+        pytest.param({"act": "sa:helper", "delegation_id": "d-1"}, id="delegated"),
+    ],
+)
+def test_a_pinned_token_that_reads_as_a_person_is_served_under_that_person_alone(
+    members: dict[str, Any], fields: dict[str, Any]
+) -> None:
+    """Fails when a pinned token that reads as bob, by its own token, acting strictly for
+    him or by his delegation, is refused `user:bob` or served `user:alice`, who exists, or
+    when the refusal does not name the audience it is served under."""
+    members["owners"]["alice"] = "alice"
+    auth = _pinned("bob", **fields)
+
+    served = _resolve_pinned(auth, "User:Bob")
+    assert served.audience.wire() == "user:bob" and not served.narrowed
+
+    with pytest.raises(AuthInsufficientError) as refused:
+        _resolve_pinned(auth, "user:alice")
+    assert refused.value.extra["reason"] == "audience_user_rows"
+    assert str(refused.value) == (
+        "an audience-scoped read serves shared rows only, and this token reads one user's "
+        "rows: send it without an audience, or with user:<the person this token reads as>, "
+        "spelled as the request names that person (the token's subject, or "
+        "X-Loom-On-Behalf-Of)"
+    )
+
+
+@pytest.mark.parametrize(
+    "auth",
+    [
+        pytest.param(_pinned("user:u1", impersonated_by="gateway"), id="end_user"),
+        pytest.param(_pinned("sa:reporter", service_account=True), id="service_account"),
+        pytest.param(_pinned("bob", impersonated_by="sa:helper"), id="attribution"),
+    ],
+)
+def test_a_pinned_token_that_reads_as_no_person_is_refused_every_audience(
+    members: dict[str, Any], auth: Any
+) -> None:
+    """Fails when a pinned token that reads as no person (an end user's, a service
+    account's, a trusted bot's acting for bob by attribution) is served an audience, even
+    `user:bob` for the bot that acts for him, or is told to send one."""
+    for audience in ("user:bob", "user:u1", "group:g", "everyone"):
+        with pytest.raises(AuthInsufficientError) as refused:
+            _resolve_pinned(auth, audience)
+        assert refused.value.extra["reason"] == "audience_user_rows", audience
+        assert str(refused.value) == (
+            "an audience-scoped read serves shared rows only, and this token reads one "
+            "user's rows as no person: send it without an audience"
+        )
+
+
+def test_the_op_gate_counts_a_bound_token_s_refusal_and_not_a_pinned_one_s(
+    monkeypatch: pytest.MonkeyPatch, members: dict[str, Any]
+) -> None:
+    """Fails when the op gate counts a pinned token's `audience_user_rows` in
+    `loom.auth.refusals`, which `read_scope` does not count for the same reason, or no
+    longer counts a bound token's `audience_bound`."""
+    from server.observability.metrics import auth_refusal_reason
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import gates
+
+    counted: list[str] = []
+    monkeypatch.setattr(
+        gates, "record_auth_refusal", lambda e, **_: counted.append(auth_refusal_reason(e))
+    )
+    op = OPERATIONS_BY_NAME["search.query"]
+    payload = SimpleNamespace(org=ORG, audience="everyone")
+    pinned = principal("viewer", read_scope="own_user", read_user_id="u1")
+    bound = principal("viewer", aud_principal="group:g")
+    for caller, reason in ((pinned, "audience_user_rows"), (bound, "audience_bound")):
+        with pytest.raises(AuthInsufficientError) as refused:
+            asyncio.run(gates.audience(op, caller, payload, None, transport="http"))
+        assert refused.value.extra["reason"] == reason
+    assert counted == ["audience_bound"]
 
 
 @pytest.mark.parametrize("audience", ["group:g", "group:nobody", "user:bob", "user:nobody"])
@@ -485,3 +669,43 @@ def test_a_shared_read_s_failure_is_retrieved_once_its_awaiter_was_cancelled(
     asyncio.run(request())
     gc.collect()
     assert reported == []
+
+
+def test_a_request_names_each_spelling_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every check of a request that asks reads one login handle per spelling; another
+    request, another org and no request read again, and a failed read raises each time
+    it is asked."""
+    asked: list[tuple[str, str]] = []
+
+    async def canonical_subject(org: str, subject: str, **kw: Any) -> str:
+        asked.append((org, subject))
+        await asyncio.sleep(0)
+        if subject == "down@example.com":
+            raise ConnectionError("directory")
+        return "alice"
+
+    monkeypatch.setattr(aliases, "canonical_subject", canonical_subject)
+    email = "alice@example.com"
+
+    async def requests() -> None:
+        with reach.bound(reach.Reach(org=ORG)):
+            both = await asyncio.gather(
+                reach.login_handle(ORG, email), reach.login_handle(ORG, email)
+            )
+            assert both == ["alice", "alice"] and await reach.login_handle(ORG, email) == "alice"
+            await reach.login_handle("other", email)
+            for _ in range(2):
+                with pytest.raises(ConnectionError):
+                    await reach.login_handle(ORG, "down@example.com")
+        with reach.bound(reach.Reach(org=ORG)):
+            await reach.login_handle(ORG, email)
+        await reach.login_handle(ORG, email)
+
+    asyncio.run(requests())
+    assert asked == [
+        (ORG, email),
+        ("other", email),
+        (ORG, "down@example.com"),
+        (ORG, email),
+        (ORG, email),
+    ]

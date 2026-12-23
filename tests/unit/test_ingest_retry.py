@@ -37,7 +37,7 @@ def _retry(job_id: str, namespace: str = "ns") -> KnowledgeIngestRetryOutput:
     )
 
 
-def _failed(world: World, monkeypatch: pytest.MonkeyPatch) -> str:
+def _failed(world: World, monkeypatch: pytest.MonkeyPatch, **over: Any) -> str:
     """A job that failed on a defect of its run, which the patch then takes away."""
 
     def broken(*a: Any, **k: Any) -> Any:
@@ -45,7 +45,7 @@ def _failed(world: World, monkeypatch: pytest.MonkeyPatch) -> str:
 
     with monkeypatch.context() as m:
         m.setattr(ingest_run, "chunk_artifact", broken)
-        job_id = _ingest(world, _upload(world))
+        job_id = _ingest(world, _upload(world), **over)
         assert _run(world, job_id) == "failed"
     return job_id
 
@@ -159,6 +159,34 @@ def test_a_job_a_later_write_of_its_document_overtook_is_refused(
     later = _ingest(world, _upload(world, SQL + b"SELECT 2;\n"))
     assert _run(world, later) == "ready"
     assert _refused(job_id) == "superseded"
+
+
+@pytest.mark.parametrize(
+    ("guard", "ends", "revisions"),
+    [({}, "ready", [1, 2, 3]), ({"expected_revision": 1}, "failed", [1, 2])],
+)
+def test_a_job_a_later_write_that_kept_its_documents_text_overtook_runs_again(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    guard: dict[str, int],
+    ends: str,
+    revisions: list[int],
+) -> None:
+    """A failed job whose document's newest row holds an `ingested_at` before the job was
+    submitted, at a later revision, runs again: an unguarded job stores its file, a
+    guarded one fails on the revision. That is the row a write that keeps the document's
+    text and takes a revision stores (a reindex, `loom rechunk`, a save of the same
+    text with no new original)."""
+    assert _run(world, _ingest(world, _upload(world))) == "ready"
+    world.documents[-1]["ingested_at"] = _now() - timedelta(minutes=10)
+    job_id = _failed(world, monkeypatch, **guard)
+    world.jobs[-1]["created_at"] = _now() - timedelta(minutes=5)
+    world.documents.append({**world.documents[-1], "version": time.time_ns(), "revision": 2})
+    assert _retry(job_id).retried
+    assert _run(world, job_id) == ends
+    assert [d["revision"] for d in world.documents] == revisions
+    if guard:
+        assert world.job(job_id)["error_code"] == "revision_conflict"  # type: ignore[index]
 
 
 def test_a_job_whose_document_was_deleted_after_it_was_submitted_is_refused(

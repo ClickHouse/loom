@@ -511,6 +511,31 @@ and the hook does not send it again, so that turn stays in the undeclared group.
 loom call cost.agent_summary from_date=<YYYY-MM-DD> to_date=<YYYY-MM-DD> 'group_by:=["prompt_id"]'
 ```
 
+### Spend by MCP listing
+
+Each ledger row of a request names the MCP listing it came from in `args['toolset']`, in
+the spelling the listing uses (`coding+context`). An MCP request takes it from its
+connection's URL (`?toolset=`, else the deployment's `LOOM_MCP_TOOLSET`), the handshake's
+`mcp.initialize` row and a `loom` prompt's row as well as a call's, and no header or
+`_meta.loom` value changes it. An HTTP request takes it from the `X-Loom-Toolset` header.
+The Claude Code plugin's hooks send their endpoint's toolset when the endpoint names one,
+and the Codex and hand-wired hooks send `LOOM_TOOLSET` when it is set. A value that names
+no listing is left out, and so is the key on a request that sends none: a hook on an
+endpoint without `?toolset=` files rows with no key, while the MCP entry's rows carry the
+deployment's default. It is a label for attribution, not a boundary: what the call may
+read is the token's. A server that predates the key writes rows without it, so a report
+reads a missing key as unknown. A marked request, one that touched a
+[mirror](../../architecture/document-sources.md), files its row in
+`loom.agent_events_private` with the key; the query below reads the ordinary store.
+
+```sql
+SELECT args['toolset'] AS toolset, agent, count() AS calls, sum(upstream_cost_usd) AS cost_usd
+FROM loom.agent_events
+WHERE org = 'acme' AND kind = 'request' AND ts >= now() - INTERVAL 7 DAY
+GROUP BY toolset, agent
+ORDER BY cost_usd DESC
+```
+
 ## Which agents are talking to Loom
 
 `agents.connected` rolls `agent_events` up per agent over `window_hours` (24, up to 720):

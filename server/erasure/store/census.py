@@ -104,6 +104,7 @@ from server.erasure.store.steps_item_links import (
     LINK_USER,
     SPELLED,
 )
+from server.erasure.store.steps_labels import LABEL_SET_USER
 from server.erasure.store.steps_memory import (
     SESSION_OUTCOME_TABLES,
     TERM_AGGREGATE_TABLES,
@@ -1074,6 +1075,12 @@ _CENSUS: tuple[Substrate, ...] = (
     Substrate(
         SPELLING_TABLE, USER_LIVE_SEARCH_NAMESPACES, "term_aggregates.delete", "memory.retire"
     ),
+    # Label state (docs/architecture/labels.md): which label entries each of a shadow's
+    # set ids stands for, and a target's removal entries; namespace names, set ids and
+    # person entries, no content. A user's sets are those that hold the user's person
+    # entry; a removal entry names no person.
+    Substrate("loom.label_sets", LABEL_SET_USER, "label_state.delete", "label_state.delete"),
+    Substrate("loom.label_removals", None, "label_state.delete", None),
 )
 
 # Steps that mutate a table the census does not count, with the reason. The
@@ -1112,8 +1119,11 @@ _CENSUS: tuple[Substrate, ...] = (
 #                                       replaces whole from the tables the step
 #                                       purges; `refresh_code_views` rebuilds it,
 #                                       and a count before the rebuild finishes
-#                                       would fail an erasure that is done. Every
-#                                       other code table is a census row.
+#                                       would fail an erasure that is done; and
+#                                       loom.code_repo_audience, a code table keyed
+#                                       by namespace that holds audience names, no
+#                                       memory content. Every other code table is a
+#                                       census row.
 STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # A `loom authority migrate` pre-copy's Postgres rows: counted, while the copy
     # exists, by `authority_copy.residue` with the Postgres substrates, not by this
@@ -1121,6 +1131,9 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     "authority_copy.forget": (),
     # Captures retained hash-only consent policy; this auxiliary step erases no table.
     "memory.refusals": (),
+    # Writes each erased namespace's new incarnation (loom.namespace_incarnations, which
+    # holds no memory content); erases no table.
+    "namespace_incarnations.bump": (),
     # Captures again what the removed deliveries landed; erases no table.
     "memory.refusals.delivered": (),
     # Deletes a namespace's vector index state from Postgres, which holds no memory
@@ -1160,7 +1173,7 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     "session_outcomes.delete": SESSION_OUTCOME_TABLES,
     # The spelling counts are a census row; the other aggregates are not.
     "term_aggregates.delete": tuple(t for t in TERM_AGGREGATE_TABLES if t != SPELLING_TABLE),
-    "code_index.purge": ("loom.code_term_df",),
+    "code_index.purge": ("loom.code_term_df", "loom.code_repo_audience"),
     # Who began each still-open run (KeeperMap: ids and user ids, no run text); dropped
     # beside the runs, not counted. Under the Postgres authority the first boot empties it,
     # and the claims are deleted by `pg_run_claims.delete`, the step right after this one.
@@ -1578,6 +1591,16 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.qa_fail_hours": ("tracker plane: failing tests and PR heads per CI hour; counts only."),
     "loom.qa_rollup_days": ("tracker plane: the roll-up worker's ledger per day; counts only."),
+    "loom.namespace_incarnations": (
+        "a counter per erased namespace: the second its erasure was recorded times 10^9; "
+        "no content. It outlives the erasure, so a label entry of an earlier incarnation is "
+        "held by no reader."
+    ),
+    "loom.namespace_label_settings": (
+        "a namespace's label options: namespace names, bot subjects, a role, two switches "
+        "and who set them; no content. `label_state.delete` deletes a namespace's row with "
+        "it, so a later owner of the name inherits none."
+    ),
 }
 
 

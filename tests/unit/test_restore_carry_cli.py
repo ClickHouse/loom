@@ -688,7 +688,9 @@ class _Copy:
 
         async def census_of(org: str, kind: str, scope: Any, **_: Any) -> dict[str, int]:
             if kind != "session":
-                return {"loom.memory": self.scopes.get(str(scope), 0)}
+                # A namespace's scope lists its derived shadow beside it (`erased_scope`).
+                names = scope if isinstance(scope, list) else [scope]
+                return {"loom.memory": sum(self.scopes.get(str(n), 0) for n in names)}
             return {"loom.conversations": self.sessions.get(str(scope), 0)}
 
         def blacklist_add(input_obj: Any, pattern_id: str) -> None:

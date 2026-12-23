@@ -18,7 +18,10 @@ detail, an `isError` tool result); the decisions in between are made here, once:
   `X-Loom-Audience` header or the token's `aud_principal` claim), resolved into the
   request's reach (`server.auth.reach`), which the transport binds from here to the
   response: the gate then admits only what both the caller and the audience read, and
-  the answer echoes it (`handled`). Refused before anything is read for the call.
+  the answer echoes it (`handled`). Refused before anything is read for the call. A call
+  whose handler cuts its namespaces to what the audience reads
+  (`Operation.audience_split`) is checked for the caller alone, and its handler checks
+  each namespace.
 - `authz_target`: the (org, namespace) a call is authorized against, which
   is also what its handler reads. An empty or "-" field is absent. The org is
   the request's, else the code plane's for code.*, else the verified token's own
@@ -104,7 +107,7 @@ from __future__ import annotations
 import contextvars
 import logging
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from functools import partial
 from types import SimpleNamespace
@@ -196,21 +199,28 @@ class Target:
     rate limiter's namespace tier keys on it where the gate authorized it, so a
     call that names none never draws a plane's shared bucket. `register_namespace`:
     the namespace the call acts in, named or the plane's default, authorized or not
-    (a first write registers `namespace`, never this one)."""
+    (a first write registers `namespace`, never this one). `caller_only`: the gate
+    checks the caller alone on the target, as the op's handler cuts the call's
+    namespaces to what the request's audience reads (`Operation.audience_split`)."""
 
     org: str | None
     namespace: str | None
     named_namespace: str | None
     register_namespace: str | None
+    caller_only: bool = False
 
 
-def authz_target(op: Operation, *, org: Any, namespace: Any, auth: AuthInfo | None) -> Target:
-    """The authorization target of a call whose request carries `org` /
-    `namespace`. Raises IdentityIncompleteError when a call names a namespace with no
-    resolvable org: an authenticated one, and one without a token on a server whose
-    identity provider is not `single-user` (sign-in off under another provider, or MCP in
-    open mode), where `caller_org` gives none and a `code.*` call takes only
-    `LOOM_CODE_ORG` (`plane_org_for`). Refusing it keeps rows out of an empty org."""
+def authz_target(
+    op: Operation, *, org: Any, namespace: Any, auth: AuthInfo | None, payload: Any = None
+) -> Target:
+    """The authorization target of a call whose request carries `org` / `namespace`,
+    checked for the caller alone where the op's handler splits the validated `payload` by
+    the audience itself (`Operation.audience_split`). Raises IdentityIncompleteError when
+    a call names a namespace with no resolvable org: an authenticated one, and one
+    without a token on a server whose identity provider is not `single-user` (sign-in off
+    under another provider, or MCP in open mode), where `caller_org` gives none and a
+    `code.*` call takes only `LOOM_CODE_ORG` (`plane_org_for`). Refusing it keeps rows out
+    of an empty org."""
     from server.settings import settings
 
     named_ns = present(namespace)
@@ -235,6 +245,9 @@ def authz_target(op: Operation, *, org: Any, namespace: Any, auth: AuthInfo | No
         namespace=authz_ns,
         named_namespace=named_ns,
         register_namespace=resolved_ns,
+        caller_only=payload is not None
+        and op.audience_split is not None
+        and op.audience_split(payload),
     )
 
 
@@ -312,7 +325,9 @@ def _fills_missing_org(op: Operation, args: dict[str, Any]) -> bool:
 async def may_read(auth: AuthInfo, org: str, namespace: str) -> tuple[bool, bool]:
     """(allowed, unverified): whether the gate admits `auth` to read (org, namespace)
     — the claim, a grant (or an inheriting service account's creator's), the
-    org-readable code rule and the restricted two-factor check, decided by
+    org-readable code rule and the restricted two-factor check, then, under a bound
+    reach that narrows, the audience step (`authz._audience_step`), which refuses a
+    namespace the audience does not read and notes it withheld; all decided by
     `check_authorized` alone — and, for a refusal, whether it was made
     because a read it needed failed (server.auth.fail_closed): still
     refused, but the server's failure. A refused subject (`ActedForRefused`) is
@@ -484,27 +499,40 @@ async def audience(
     op: Operation, auth: AuthInfo | None, payload: Any, header: str | None, *, transport: str
 ) -> reach.Reach:
     """The call's reach (`reach.resolve`): the audience its `audience` field, `header`
-    (HTTP's `X-Loom-Audience`; MCP reads the field alone) or its token's claim names, for
-    an op that answers content; the caller alone for any other op, which names the field
-    in `ignored_args`. A refusal is raised for the transport to answer and ledger, an
-    `AuthInsufficientError` or a bot's missing audience (`AudienceRequiredError`) counted
-    in `loom.auth.refusals` too. A token that may not act in the call's org reads for
-    itself: `authorize` refuses it next, and no group or person of an org it has no
-    standing in is looked up, so the answer never tells whether one exists there."""
+    (HTTP's `X-Loom-Audience`; MCP reads the field alone) or its token's claim names,
+    for an op that answers content; the caller alone for any other op, which names the
+    field in `ignored_args`. A refusal is raised for the transport to answer and ledger,
+    a token's `audience_bound` and a bot's missing audience (`AudienceRequiredError`)
+    counted in `loom.auth.refusals` too. A token that may not act in the call's org, and
+    a grants-only bot calling an op the gate refuses it whatever the call names
+    (`bot_flags.refuses_op`), read for themselves: `authorize` refuses them next, and no
+    group or person is looked up for them, so the answer never tells whether one exists,
+    or has a member. A token pinned to one user's rows, which `read_scope` refuses under
+    an audience that narrows the read, is refused `audience_user_rows` before its
+    audience is looked up, for the same reason, unless the audience is
+    `user:<the person it reads as>`, spelled as the request names that person
+    (`reach.resolve`); as `read_scope`'s, that refusal is not counted in
+    `loom.auth.refusals`."""
     from server.auth.authz import may_act_in_org
+    from server.identity.domain.read_scope import pinned_user
     from server.operations.content import returns_content
 
     org = resolve_org(op, getattr(payload, "org", None), auth) or ""
+    refused_anyway = auth is not None and (
+        not may_act_in_org(auth, org) or bot_flags.refuses_op(auth, op)
+    )
     try:
         return await reach.resolve(
             auth,
             org,
             field=getattr(payload, "audience", None),
             header=header,
-            content=returns_content(op) and (auth is None or may_act_in_org(auth, org)),
+            content=returns_content(op) and not refused_anyway,
+            pinned=bool(pinned_user(auth)),
         )
     except (AuthInsufficientError, AudienceRequiredError) as e:
-        record_auth_refusal(e, transport=transport, surface="op")
+        if e.extra.get("reason") != "audience_user_rows":
+            record_auth_refusal(e, transport=transport, surface="op")
         raise
 
 
@@ -513,16 +541,17 @@ async def authorize(
 ) -> None:
     """The role + namespace gate for an authenticated call, fail closed, then
     what an admitted call leaves (restricted-access audit, first-write
-    registration). No-op without a principal (auth off), but for `@me`, a mirror's name
-    and, on a cell, the tenancy check."""
+    registration). No-op without a principal (auth off), but for `@me`, a mirror's name,
+    on a cell the tenancy check, and a namespace with a default label
+    (`namespace_labels.filter_reach`)."""
     from server.auth.sharing import PERSONAL_ALIAS
 
     # HTTP maps `@me` to the end user's personal collection before this gate;
     # anywhere else it names nothing, and is never a namespace of its own.
     if target.named_namespace == PERSONAL_ALIAS:
         raise PermissionError(f"{PERSONAL_ALIAS!r} names an end user's personal collection")
-    # Before the auth-off return: no call names a mirror or a code store, whatever the
-    # deployment's auth.
+    # Before the auth-off return: no call names a mirror, a code store or a derived shadow,
+    # whatever the deployment's auth.
     # The namespace the request names, or the plane default it would register
     # (`authz_target`); other namespace fields are refused where they are read.
     if target.register_namespace and is_reserved_name(target.register_namespace):
@@ -531,6 +560,11 @@ async def authorize(
     # or writes for the call (docs/architecture/cells.md).
     await tenancy.acted_for_and_held(target.org, auth)
     if auth is None:
+        from server.auth import namespace_labels
+
+        # Auth off checks no claim or grant, but a namespace with a default label is still
+        # refused: the label step is the gate's last on every path.
+        await namespace_labels.filter_reach(None, target.org, target.namespace, op.required_role)
         _note_admitted(target)
         return
     bot_flags_gate(op, auth, target, transport=transport)
@@ -567,8 +601,13 @@ async def authorize(
             await ensure_personal_namespace_cached(
                 org=auth.org, subject=auth.subject, is_service_account=auth.is_service_account
             )
+    # A handler that splits the call's namespaces by the audience checks each one itself.
+    cut = reach.caller_only(reach.current()) if target.caller_only else nullcontext()
     try:
-        await authorize_op(auth, op, org=target.org, namespace=target.namespace, **scope_flags(op))
+        with cut:
+            await authorize_op(
+                auth, op, org=target.org, namespace=target.namespace, **scope_flags(op)
+            )
     except IdentityIncompleteError as e:
         # The gate had no namespace to check because the default was refused: answer
         # with that refusal (in the token's own org), not the incomplete-identity one.
@@ -927,8 +966,8 @@ def read_scope(op: Operation, auth: AuthInfo | None, input_obj: Any) -> Any:
     return with_read_identity(input_obj, result)
 
 
-# Ops that refuse every audience themselves, with a next step of their own: the assistant
-# (`server.assistant.app.runtime.authorize`, `assistant_audience_unsupported`).
+# Ops that refuse an audience that narrows themselves, with a next step of their own: the
+# assistant (`server.assistant.app.runtime.authorize`, `assistant_audience_unsupported`).
 _REFUSES_AUDIENCE_ITSELF: Final = frozenset({"assistant.ask"})
 
 
@@ -1328,6 +1367,7 @@ async def idempotency_check(
         return Replay()
     if cached.hit is not None:
         idempotency.note(op.name, "committed" if cached.hit.committed else "replayed")
+        reach.note_served()  # the stored answer is the call's reply
     elif cached.conflict:
         idempotency.note(op.name, "in_progress" if cached.in_progress else "conflict")
     return Replay(

@@ -3045,6 +3045,12 @@
           "type": "string",
           "description": "JSON {label: {\"table\": \"loom.x\", \"dim\": 256}}: where a label's chunk rows live (the coded vector column is fixed-width). Absent label = loom.code_chunks. Inserts and the vector leg route by it."
         },
+        "config_generation": {
+          "default": 0,
+          "minimum": 0,
+          "type": "integer",
+          "description": "The generation of this deployment's configuration (Helm: configGeneration, or the release revision with configGenerationFromRevision), ordered across replicas: a replica applies an operator entry's audience_grants only when its generation is newer than the one stored, and an equal one only as a narrowing. 0 = unversioned."
+        },
         "conflict_resolver_model": {
           "default": "gpt-6.1-sol",
           "type": "string",
@@ -3275,7 +3281,7 @@
         "default_namespace": {
           "default": "local",
           "type": "string",
-          "description": "Where a call without a token that names no namespace lands on a single-user server, on the ops whose transport fills one (every MCP tool call but code.* and tracker.*, and the HTTP ops the HTTP reference lists), and the namespace the dashboard opens by default (provisioned at boot). Ignored when auth is required; `personal-*` and a mirror's or code store's name (`acl-` or `crs-` and 24 hex digits) are reserved and rejected."
+          "description": "Where a call without a token that names no namespace lands on a single-user server, on the ops whose transport fills one (every MCP tool call but code.* and tracker.*, and the HTTP ops the HTTP reference lists), and the namespace the dashboard opens by default (provisioned at boot). Ignored when auth is required; `personal-*`, a mirror's or code store's name (`acl-` or `crs-` and 24 hex digits) and a derived shadow's (one ending in `~derived`) are reserved and rejected."
         },
         "delete_version_check_batch_size": {
           "default": 200,
@@ -3803,6 +3809,13 @@
           "minimum": 1,
           "type": "integer",
           "description": "Seconds the identity_index_reconcile worker waits, instead of its day, after a pass that stopped at its budget with orgs of the round left (1 to 3600)."
+        },
+        "identity_members_in_per_minute": {
+          "default": 60,
+          "maximum": 6000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Membership checks one caller may make: a burst of this many, then this many a minute, split across server copies (at least one each); past it 429. An unreadable limiter refuses."
         },
         "identity_provider": {
           "default": "",
@@ -4600,6 +4613,13 @@
           "type": "integer",
           "description": "Namespaces a knowledge.search reads besides the addressed one, at most, under all_mine or for a collection under this (the collections inside it); the rest come back in `namespaces_skipped`. Each search leg is one statement over all of them (measured 110 ms at 10,000 collections). Every collection inside one searched is gated before the cut, one check each."
         },
+        "knowledge_search_recheck_max_items": {
+          "default": 10,
+          "maximum": 50,
+          "minimum": 0,
+          "type": "integer",
+          "description": "How many top per-item hits, 0 to 50, a search may ask to recheck live with `recheck_permissions`; a larger request is served at this many and `applied` names this setting. A hit that takes a revoked hit's place is rechecked in a second round, so a page asks its sources about at most twice this many items. 0 turns rechecks off."
+        },
         "knowledge_search_rerank_default": {
           "default": "",
           "type": "string",
@@ -4697,7 +4717,7 @@
           "maximum": 5000,
           "minimum": 1,
           "type": "integer",
-          "description": "The channels one Slack follow item reads or waits on; past it the rest are named (follow_capped) and not read, the copies of one read before kept."
+          "description": "The channels one Slack source's follow and propose items read, wait on or offer together. The follow item's read channels take their places first, then the ones read from offers, then the follow item's waiting ones: past it the rest are named (follow_capped) and not read, the copies of one read before kept. Offers take what is left: the rest are counted and not offered, and a confirmed one waits for a place."
         },
         "knowledge_source_governance_behind_interval_seconds": {
           "default": 30,
@@ -4772,6 +4792,12 @@
           "exclusiveMinimum": 0,
           "type": "number",
           "description": "Seconds allowed to stop one superseded or unpublished Drive channel."
+        },
+        "knowledge_source_reads_as_count_max_rows_to_read": {
+          "default": 5000000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Rows of loom.documents one reads_as dry run may read to count a mirror's copies; past it that mirror's counts answer null and the dry run's hash still confirms."
         },
         "knowledge_source_retire_documents_per_pass": {
           "default": 40,
@@ -8761,7 +8787,7 @@
           "maximum": 86400,
           "minimum": 60,
           "type": "integer",
-          "description": "Seconds a parked page stays readable: a `paging=true` memory search's ranked tail, or the hits a reply budget cut from a search. A page past it answers `page_expired`."
+          "description": "Seconds a parked page stays readable: a `paging=true` memory search's ranked tail, or the hits a reply budget cut from a search. A page past it answers `page_expired`, and so does an `audit.reads` continuation this long after its page was served."
         },
         "search_prior_max_boost": {
           "default": 0.1,

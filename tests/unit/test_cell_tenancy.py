@@ -88,7 +88,9 @@ def cell_pg(monkeypatch: pytest.MonkeyPatch) -> _PG:
     monkeypatch.setattr(cell, "_deployment_id", "dep-eu-1")
     monkeypatch.setattr(cell, "mode", lambda: fake.mode)
     monkeypatch.setattr(pg, "fetchval", fake.fetchval)
-    monkeypatch.setattr(pg, "execute", fake.execute)
+    # The cell's record of an org commits in a transaction of its own.
+    monkeypatch.setattr(pg, "fetchval_in_transaction", fake.fetchval)
+    monkeypatch.setattr(pg, "execute_in_transaction", fake.execute)
     return fake
 
 
@@ -543,6 +545,7 @@ _ADMIN_ROUTE_BODIES: dict[str, tuple[str, str, dict[str, Any]]] = {
     "sso_unlink": (_ACCOUNTS, "EmailInput", {"email": "a@example.com", "org": "beta"}),
     "sso_password_link": (_ACCOUNTS, "EmailInput", {"email": "a@example.com", "org": "beta"}),
     "bots_create": (_ACCOUNTS, "BotInput", {"name": "b", "org": "beta", "namespace_roles": []}),
+    "bots_list": (_ACCOUNTS, "BotsListInput", {"org": "beta"}),
     "revoke_subject": (
         _ACCOUNTS,
         "RevokeSubjectInput",
@@ -1431,7 +1434,7 @@ ROUTES: dict[str, str] = {
     "/v1/admin/audit.summary POST": "named",
     "/v1/admin/bots.create POST": "named",
     "/v1/admin/bots.disable POST": "named",
-    "/v1/admin/bots.list POST": "every org",
+    "/v1/admin/bots.list POST": "named",
     "/v1/admin/bots.provision_agent POST": "named",
     "/v1/admin/budget.set POST": "a per-cell budget setting row, not tenant data",
     "/v1/admin/budget.violations POST": "named",
@@ -1577,6 +1580,7 @@ _ACTION_ON_EACH_ORG = (
 _SIGN_UP = "a sign-up, which lands in `self_signup_org`"
 _ORG_OPTIONAL = {
     "/v1/admin/audit.summary POST": "every org",
+    "/v1/admin/bots.list POST": "every org",
     "/v1/admin/budget.violations POST": "every org",
     "/v1/admin/consumers POST": "every org",
     "/v1/admin/events.tail POST": "every org",
@@ -1872,7 +1876,7 @@ def test_a_guard_refusal_of_the_row_answers_tenancy_refused_not_a_retry(
         raise errors.TenancyRefusedError("cell refuses a tenancy row")
 
     _router(monkeypatch, {"cell": "eu-1", "deployment_id": "dep-eu-1"})
-    monkeypatch.setattr(pg, "execute", _refused)
+    monkeypatch.setattr(pg, "execute_in_transaction", _refused)
     with pytest.raises(errors.TenancyRefusedError):
         asyncio.run(tenancy.ensure_held("new", _auth("new")))
     assert "new" not in tenancy._held

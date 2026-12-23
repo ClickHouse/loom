@@ -4,12 +4,15 @@ caller's own namespace, which a group audience never reads, so MCP addresses the
 again once the call's reach is bound; and MCP resolves the caller's fan-out to address
 the search before it binds that reach, so the search's plan and memory leg must not
 reuse that fan-out under the audience. A `loom_fetch` of items that names no namespace
-is addressed to one of its items' namespaces likewise."""
+is addressed to one of its items' namespaces likewise. `loom.read.audience` counts a call
+over MCP as it counts the same call over HTTP: `served` only once its reply was built or
+replayed."""
 
 from __future__ import annotations
 
 import asyncio
 import copy
+from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -372,6 +375,85 @@ def test_a_grants_only_bots_refusal_does_not_tell_what_the_audience_reads(
     assert refused["code"] == "AUTH_INSUFFICIENT"
 
 
+def test_a_pinned_persons_audience_is_decided_by_the_tokens_own_spelling(
+    reads: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a token pinned to its person's rows has another person's audience
+    looked up: the read scope refuses every narrowed read of it `audience_user_rows`, so
+    a person who does not exist, or a directory that cannot be read, answered 422
+    `audience_unresolved` where a person who exists answered 403. The caller named by the
+    token's own spelling is served; another spelling of it is refused, fail closed."""
+    pinned = AuthInfo(
+        subject=HOME,
+        org=ORG,
+        namespaces=(HOME, SHARED, CALLERS_ONLY),
+        roles=(Role.VIEWER,),
+        is_service_account=False,
+        read_scope="own_user",
+        read_user_id=HOME,
+    )
+    looked_up: list[str] = []
+    owners: dict[str, Any] = {}
+
+    async def _owner(org: str, name: str) -> str | None:
+        looked_up.append(name)
+        if isinstance(owners.get("unreadable"), Exception):
+            raise owners["unreadable"]
+        return owners.get(name)
+
+    monkeypatch.setattr(aliases, "verified_owner", _owner)
+    answers = []
+    for directory in (
+        {"bob": "bob", f"{HOME}@corp.example": HOME},  # each exists
+        {},  # neither does
+        {"unreadable": RuntimeError("the directory cannot be read")},
+    ):
+        owners.clear()
+        owners.update(directory)
+        for named in ("user:bob", f"user:{HOME}@corp.example"):
+            result = _call({"audience": named, "namespace": SHARED}, pinned)
+            assert result["isError"] is True, result
+            answers.append(
+                {k: v for k, v in result["structuredContent"].items() if k != "request_id"}
+            )
+    assert all(a == answers[0] for a in answers), answers
+    assert (answers[0]["code"], answers[0]["reason"]) == ("AUTH_INSUFFICIENT", "audience_user_rows")
+    assert looked_up == []
+    owners.clear()
+    owners[HOME] = HOME
+    assert _search({"audience": f"User:{HOME}", "namespace": SHARED}, pinned)["audience"] == (
+        f"user:{HOME}"
+    )
+
+
+def test_a_refused_subjects_fetch_of_items_is_refused_whatever_the_audience_reads(
+    reads: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a `loom_fetch` of items is addressed for a subject the gate refuses
+    (`ActedForRefused`): without cells nothing before the addressing checks the subject,
+    so the first item's check raises it. The call must answer the gate's refusal of the
+    subject, the same whatever the audience reads, rather than fail or name a namespace."""
+    from server.auth import tenancy
+
+    caller_reads = authz._check_caller
+
+    async def _subject_first(auth: Any, role: Role, org: str, ns: str | None, **k: Any) -> None:
+        # The gate's own order: the subject the token acts for, then its claims.
+        await tenancy.acted_for_and_held(org, auth)
+        await caller_reads(auth, role, org, ns, **k)
+
+    async def _refused(org: str | None, auth: Any, **_k: Any) -> None:
+        raise authz.ActedForRefused("the subject this request acts for is revoked")
+
+    monkeypatch.setattr(settings, "cell", "")
+    monkeypatch.setattr(authz, "_check_caller", _subject_first)
+    monkeypatch.setattr(tenancy, "acted_for_and_held", _refused)
+    sent = {"items": _items_of(CALLERS_ONLY, SHARED), "audience": "group:q"}
+    refused = _refusal(monkeypatch, "loom_fetch", sent, _caller(), frozenset({SHARED}))
+    assert refused == _refusal(monkeypatch, "loom_fetch", sent, _caller(), frozenset())
+    assert (refused["code"], refused["reason"]) == ("AUTH_INSUFFICIENT", "subject_refused")
+
+
 def test_an_items_mirror_namespace_is_never_chosen(
     reads: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -445,3 +527,151 @@ def test_an_assistant_connections_search_keeps_the_namespace_the_connection_set(
     monkeypatch.setattr(reach, "_namespaces", audience_reads)
     search = SearchInput(org=ORG, namespace=HOME, query="launch")
     assert _addressed(search, "group:q", assistant=True) == (search, {})
+
+
+@pytest.fixture
+def over_http(reads: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> Callable[..., int]:
+    """`search.query`, or another op of `HTTP_OPS`, posted to the op endpoint by the
+    caller, wired as `reads` wires MCP; each call answers the response's status."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    import server.auth.bearer as bearer_mod
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import http as http_mod
+
+    monkeypatch.setattr(http_mod, "ALL_OPERATIONS", [OPERATIONS_BY_NAME[n] for n in HTTP_OPS])
+    monkeypatch.setattr(bearer_mod, "authenticate_token", AsyncMock(return_value=_caller()))
+    monkeypatch.setattr(http_mod, "_emit_event", lambda *a, **k: None)
+    app = FastAPI()
+    app.include_router(http_mod.build_router())
+    client = TestClient(app)
+
+    def post(sent: dict[str, Any], op: str = "search.query", **headers: str) -> int:
+        body = {"org": ORG, **({"query": "coffee"} if op == "search.query" else {}), **sent}
+        sent_headers = {"Authorization": "Bearer t", **headers}
+        return int(client.post(f"/v1/{op}", json=body, headers=sent_headers).status_code)
+
+    return post
+
+
+# The ops `over_http` serves: the search, and an op whose answer a key replays.
+HTTP_OPS = ("search.query", "knowledge.synthesize")
+
+
+@pytest.fixture
+def reads_all(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every audience reads every namespace the caller does, so nothing is cut."""
+
+    async def _reads_all(org: str, audience: reach.Audience) -> frozenset[str]:
+        return frozenset({HOME, ROLE_ONLY, SHARED, CALLERS_ONLY})
+
+    monkeypatch.setattr(reach, "_namespaces", _reads_all)
+
+
+def _counted(over_mcp: Callable[[], Any], over_http: Callable[[], int]) -> tuple[Any, ...]:
+    """What `loom.read.audience` counted for one call over MCP, then over HTTP, and each
+    call's answer: the MCP result, then the HTTP status."""
+    from server.observability import metrics
+
+    counts: list[list[str]] = []
+    answers: list[Any] = []
+    for call in (over_mcp, over_http):
+        ticked: list[str] = []
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(metrics, "record_read_audience", ticked.append)
+            answers.append(call())
+        counts.append(ticked)
+    return counts[0], counts[1], *answers
+
+
+@pytest.mark.parametrize(
+    ("namespace", "counted"),
+    [
+        # The caller's own check refuses it, so the audience decided nothing.
+        ("col-nope", []),
+        # The caller reads it and the audience does not: the audience cut it.
+        (CALLERS_ONLY, ["withheld"]),
+    ],
+)
+def test_a_refused_call_is_counted_alike_over_mcp_and_http(
+    over_http: Callable[..., int], namespace: str, counted: list[str]
+) -> None:
+    """Fails when MCP, which answers the gate's refusal as a tool result, counts the call
+    `served` while HTTP, which raises it, counts nothing: a refused call is never
+    `served`, and both transports count it alike."""
+    sent = {"audience": "group:q", "namespace": namespace}
+    mcp, http, result, status = _counted(lambda: _call(sent), lambda: over_http(sent))
+    assert (result["isError"], status) == (True, 403)
+    assert mcp == http == counted
+
+
+def test_a_reply_past_its_budget_is_not_counted_served(
+    over_http: Callable[..., int], reads_all: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `served` is counted once the handler answers, before the reply is
+    built: a reply that does not fit its budget is refused, and no reply is sent."""
+    from server.core.errors import ReplyBudgetTooSmallError
+    from server.transport import http as http_mod
+    from server.transport import mcp_outcome
+
+    async def _too_small(*_a: Any, **_k: Any) -> Any:
+        raise ReplyBudgetTooSmallError(min_reply_chars=100, bound_by="call", chars=1, narrow=())
+
+    for mod in (http_mod, mcp_outcome):
+        monkeypatch.setattr(mod, "fit_answer", _too_small)
+    sent = {"audience": "group:q", "namespace": SHARED}
+    mcp, http, result, status = _counted(lambda: _call(sent), lambda: over_http(sent))
+    assert (result["isError"], status) == (True, 422)
+    assert mcp == http == []
+
+
+Calls = tuple[Callable[[], dict[str, Any]], Callable[[], int]]
+
+
+def _answered(over_http: Callable[..., int], monkeypatch: pytest.MonkeyPatch) -> Calls:
+    """A search its handler answers, over MCP and over HTTP."""
+    sent = {"audience": "group:q", "namespace": SHARED}
+    return (lambda: _call(sent)), (lambda: over_http(sent))
+
+
+def _replayed(over_http: Callable[..., int], monkeypatch: pytest.MonkeyPatch) -> Calls:
+    """A `knowledge.synthesize` sent with a key whose stored answer replays, over MCP and
+    over HTTP: no handler runs."""
+    from server.core import idempotency
+    from server.transport import gates, mcp_call
+
+    stored = idempotency.CacheHit(status_code=200, body={"answer": "stored"}, headers={})
+    monkeypatch.setattr(
+        idempotency, "check", AsyncMock(return_value=idempotency.CacheResult(stored, False))
+    )
+    monkeypatch.setattr(gates, "_stored_answer_admitted", AsyncMock(return_value=True))
+    sent = {
+        "audience": "group:q",
+        "namespace": SHARED,
+        "task": "summarize the launch",
+        "source_uris": ["launch.md"],
+    }
+
+    def over_mcp() -> dict[str, Any]:
+        arguments = {**sent, "idempotency_key": "k"}
+        params = {"name": "loom_knowledge_synthesize", "arguments": arguments}
+        answer: dict[str, Any] = asyncio.run(mcp_call._call_tool(1, params, auth=_caller()))
+        result: dict[str, Any] = answer["result"]
+        return result
+
+    return over_mcp, lambda: over_http(sent, "knowledge.synthesize", **{"Idempotency-Key": "k"})
+
+
+@pytest.mark.parametrize("calls", [_answered, _replayed], ids=["answered", "replayed"])
+def test_a_served_call_is_counted_alike_over_mcp_and_http(
+    over_http: Callable[..., int],
+    reads_all: None,
+    monkeypatch: pytest.MonkeyPatch,
+    calls: Callable[..., Calls],
+) -> None:
+    """Fails when a transport does not count `served` for a reply its handler answered,
+    or for a stored answer a key replays, which no handler runs for."""
+    mcp, http, result, status = _counted(*calls(over_http, monkeypatch))
+    assert (result["isError"], status) == (False, 200), result
+    assert mcp == http == ["served"]

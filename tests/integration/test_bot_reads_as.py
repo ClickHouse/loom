@@ -5,7 +5,10 @@ the stores a server uses. A writer maps nothing; a label no bot declares is name
 mapped group admits while a current membership row says it exists; a cleared mapping, a
 bot without the label and a namespace outside the bot's roles admit nothing; a replace of
 the bot that changes its labels ends its earlier tokens, and a new token reads through
-the new label."""
+the new label. A mapping that adds a target stores only with the hash of its dry run,
+which counts the copies each target's list names; a person is never mapped, and a target
+that becomes one, as an account's email or a proved alias, admits nothing; the bot's own
+dry run counts what its labels read as."""
 
 from __future__ import annotations
 
@@ -21,6 +24,7 @@ import httpx
 import pytest
 import pytest_asyncio
 
+from server.auth import aliases
 from server.core.ch import set_query_tag
 from server.knowledge.domain.access_list import AccessList
 from tests.integration import _in_process, _mirrored_copy
@@ -40,6 +44,7 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, ht
 
     from server.auth import machines, revocation
     from server.auth.context import set_current_auth
+    from server.identity.app.admin_account_routes import org_router
     from server.identity.app.admin_account_routes import router as admin_router
     from server.settings import settings
     from server.transport import http as http_transport
@@ -56,6 +61,7 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, ht
         app = FastAPI()
         http_transport.attach(app)  # the router behind the request tail, as served
         app.include_router(admin_router)
+        app.include_router(org_router)
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(
             transport=transport, base_url="https://loom.example.com", timeout=60.0
@@ -105,12 +111,46 @@ class World:
     async def post(self, token: str, path: str, body: dict[str, Any]) -> httpx.Response:
         return await self.client.post(path, json=body, headers={"Authorization": f"Bearer {token}"})
 
+    def operator(self) -> str:
+        return str(
+            self.mint(
+                org="*",
+                namespaces=["*"],
+                roles=["platform_admin"],
+                subject="operator@example.com",
+                is_service_account=False,
+            )
+        )
+
+    async def update(
+        self,
+        mapping: dict[str, list[str]],
+        *,
+        namespace: str = "",
+        token: str = "",
+        **extra: Any,
+    ) -> httpx.Response:
+        namespace = namespace or self.docs
+        body = {
+            "org": self.org,
+            "namespace": namespace,
+            "name": "drive",
+            "reads_as": mapping,
+            **extra,
+        }
+        return await self.post(token or self.admin(namespace), "/v1/knowledge.source.update", body)
+
     async def map(
         self, mapping: dict[str, list[str]], *, namespace: str = "", token: str = ""
     ) -> httpx.Response:
-        namespace = namespace or self.docs
-        body = {"org": self.org, "namespace": namespace, "name": "drive", "reads_as": mapping}
-        return await self.post(token or self.admin(namespace), "/v1/knowledge.source.update", body)
+        """Store `mapping` as an administrator does: its dry run, then the mapping with the
+        dry run's hash. A refused dry run is the answer."""
+        token = token or self.admin(namespace or self.docs)
+        dry = await self.update(mapping, namespace=namespace, token=token, dry_run=True)
+        if dry.status_code != 200:
+            return dry
+        sha = dry.json()["preview_sha256"]
+        return await self.update(mapping, namespace=namespace, token=token, preview_sha256=sha)
 
     async def reads(self, token: str, copy: Any = None, namespace: str = "") -> bool:
         """Whether `token` fetches the copy by the address a reader of its namespace names."""
@@ -127,13 +167,6 @@ class World:
         return bool(got.get("found")) and copy.content in str(got.get("content"))
 
     async def save_bot(self, labels: list[str] | None, *, replace: bool) -> httpx.Response:
-        operator = self.mint(
-            org="*",
-            namespaces=["*"],
-            roles=["platform_admin"],
-            subject="operator@example.com",
-            is_service_account=False,
-        )
         body: dict[str, Any] = {
             "name": self.bot,
             "org": self.org,
@@ -143,7 +176,7 @@ class World:
         }
         if labels is not None:
             body["reads_as"] = labels
-        return await self.post(operator, "/v1/admin/bots.create", body)
+        return await self.post(self.operator(), "/v1/admin/bots.create", body)
 
 
 def _now() -> datetime:
@@ -192,6 +225,24 @@ async def world(served: tuple[Any, httpx.AsyncClient], mint_test_token: Any) -> 
         w.org, w.plans, f"Quarterly plan {tag} for the desk.", listed, name="drive"
     )
     return w
+
+
+async def _person(w: World, handle: str, email: str) -> None:
+    """An active SSO account of the org, `handle`, with the verified email `email`."""
+    now = _now()
+    row = {
+        "org": w.org,
+        "namespace": f"home-{handle}",
+        "owner_email": handle,
+        "contact_email": email,
+        "password_hash": "",
+        "description": "",
+        "active": True,
+        "visibility": "private",
+        "created_at": now,
+        "updated_at": now,
+    }
+    await register_rows(w.ch, [row])
 
 
 async def _group(w: World, *, deleted: bool = False, read_at: datetime | None = None) -> None:
@@ -292,19 +343,13 @@ async def test_a_replace_changes_the_labels_and_ends_the_bots_earlier_tokens(wor
     assert dropped.status_code == 422 and "--reads-as svc" in dropped.text, dropped.text[:400]
     saved = await w.save_bot(["svc", "svy"], replace=True)
     assert saved.status_code == 200, saved.text[:400]
-    listed = await w.post(
-        w.mint(
-            org="*",
-            namespaces=["*"],
-            roles=["platform_admin"],
-            subject="operator@example.com",
-            is_service_account=False,
-        ),
-        "/v1/admin/bots.list",
-        {},
-    )
+    listed = await w.post(w.operator(), "/v1/admin/bots.list", {})
     [bot] = [b for b in listed.json()["bots"] if b["name"] == w.bot]
-    assert bot["reads_as"] == ["svc", "svy"]
+    assert bot["reads_as"] == [
+        {"label": "svc", "sources": []},
+        {"label": "svy", "sources": [{"namespace": w.docs, "name": "drive"}]},
+    ]
+    assert bot["reads_as_complete"] is True
     after = await w.post(
         earlier,
         "/v1/knowledge.get",
@@ -313,3 +358,141 @@ async def test_a_replace_changes_the_labels_and_ends_the_bots_earlier_tokens(wor
     assert after.status_code == 401, after.text[:300]
     await asyncio.sleep(1.1)
     assert await w.reads(w.bot_token())
+
+
+async def test_a_mapping_that_adds_a_target_stores_only_with_its_dry_runs_hash(world):
+    w = world
+    token = w.bot_token()
+    mapping = {"svc": [f"group:{GROUP}", f"user:{SERVICE}"]}
+    dry = await w.update(mapping, dry_run=True)
+    assert dry.status_code == 200, dry.text[:400]
+    preview = dry.json()
+    # The group counts its copy though no row says the group exists: the count shows what
+    # the mapping opens once the source reads the group.
+    assert preview["reads_as_preview"] == [
+        {
+            "label": "svc",
+            "targets": [
+                {"target": f"group:{GROUP}", "items": 1},
+                {"target": f"user:{SERVICE}", "items": 1},
+            ],
+        }
+    ]
+    assert len(preview["preview_sha256"]) == 64
+    assert not await w.reads(token), "a dry run stores nothing"
+    required = await w.update(mapping)
+    assert required.status_code == 409, required.text[:300]
+    assert required.json()["detail"]["reason"] == "preview_required"
+    other = (await w.update({"svc": [f"user:{SERVICE}"]}, dry_run=True)).json()
+    changed = await w.update(mapping, preview_sha256=other["preview_sha256"])
+    assert changed.status_code == 409, changed.text[:300]
+    assert changed.json()["detail"]["reason"] == "preview_changed"
+    assert not await w.reads(token)
+    stored = await w.update(mapping, preview_sha256=preview["preview_sha256"])
+    assert stored.status_code == 200 and stored.json()["reads_as"] == mapping, stored.text[:300]
+    assert await w.reads(token)
+    # A mapping that only removes a target needs no dry run.
+    narrowed = await w.update({"svc": [f"group:{GROUP}"]})
+    assert narrowed.status_code == 200, narrowed.text[:300]
+    assert not await w.reads(token)  # no row says the group exists
+
+
+async def test_a_mapping_that_names_a_person_is_refused(world):
+    w = world
+    await _person(w, f"lee{w.bot}", "lee@example.com")
+    mapping = {"svc": ["user:Lee@example.com", f"user:{SERVICE}"]}
+    for extra in ({"dry_run": True}, {"preview_sha256": "0" * 64}):
+        refused = await w.update(mapping, **extra)
+        assert refused.status_code == 422, refused.text[:300]
+        detail = refused.json()["detail"]
+        assert detail["reason"] == "reads_as_person"
+        assert detail["targets"] == ["user:lee@example.com"]
+    body = {"org": w.org, "namespace": w.docs, "name": "drive"}
+    seen = await w.post(w.admin(), "/v1/knowledge.source.inspect", body)
+    assert seen.status_code == 200 and not seen.json().get("reads_as"), seen.text[:300]
+
+
+async def test_a_target_that_becomes_a_person_admits_nothing(world):
+    w = world
+    token = w.bot_token()
+    assert (await w.map({"svc": [f"user:{SERVICE}"]})).status_code == 200
+    assert await w.reads(token)
+    await _person(w, f"desk{w.bot}", SERVICE)
+    aliases.invalidate_org(w.org)  # as a link does; else once the cached answer expires
+    assert not await w.reads(token)
+    body = {"org": w.org, "namespace": w.docs, "name": "drive"}
+    seen = await w.post(w.admin(), "/v1/knowledge.source.inspect", body)
+    assert seen.status_code == 200, seen.text[:300]
+    assert seen.json()["reads_as_person"] == [f"user:{SERVICE}"]
+
+
+async def test_a_target_proved_as_a_persons_alias_admits_nothing_at_once(world):
+    """The alias write itself, not a hand-made invalidation, ends the bot's reads: a pending
+    alias of the mapped address admits as before, and its proof makes the address a
+    person's in this process at once."""
+    from server.auth import alias_rows
+
+    w = world
+    token = w.bot_token()
+    handle = f"desk{w.bot}"
+    await _person(w, handle, f"{handle}@example.com")
+    assert (await w.map({"svc": [f"user:{SERVICE}"]})).status_code == 200
+    assert await w.reads(token)
+    row, wrote = await alias_rows.claim(w.org, handle, SERVICE, entered_by="ana@example.com")
+    assert wrote and row.state == alias_rows.PENDING
+    assert await w.reads(token), "a pending alias proves nothing"
+    proved = await alias_rows.prove(w.org, handle, row.alias_id, SERVICE)
+    assert proved is not None and proved.state == alias_rows.VERIFIED
+    assert not await w.reads(token)
+    body = {"org": w.org, "namespace": w.docs, "name": "drive"}
+    seen = await w.post(w.admin(), "/v1/knowledge.source.inspect", body)
+    assert seen.status_code == 200, seen.text[:300]
+    assert seen.json()["reads_as_person"] == [f"user:{SERVICE}"]
+
+
+async def test_a_bot_dry_run_counts_what_its_labels_read_as_and_saves_nothing(world):
+    w = world
+    assert (await w.map({"svc": [f"group:{GROUP}", f"user:{SERVICE}"]})).status_code == 200
+    body = {
+        "name": w.bot,
+        "org": w.org,
+        "namespace_roles": [],
+        "reads_as": ["svc", "svz"],
+        "dry_run": True,
+    }
+    dry = await w.post(w.operator(), "/v1/admin/bots.create", body)
+    assert dry.status_code == 200, dry.text[:400]
+    desk = {"namespace": w.docs, "name": "drive"}
+    assert dry.json() == {
+        "client_id": w.bot,
+        "dry_run": True,
+        "reads_as": [
+            {
+                "label": "svc",
+                "sources": [
+                    {
+                        **desk,
+                        "targets": [
+                            {"target": f"group:{GROUP}", "items": 1},
+                            {"target": f"user:{SERVICE}", "items": 1},
+                        ],
+                    }
+                ],
+            },
+            {"label": "svz", "sources": []},
+        ],
+        "reads_as_complete": True,
+    }
+    listed = await w.post(w.operator(), "/v1/admin/bots.list", {})
+    [bot] = [b for b in listed.json()["bots"] if b["name"] == w.bot]
+    assert [row["label"] for row in bot["reads_as"]] == ["svc"], "the dry run saved nothing"
+    # A target Loom now knows as a person is marked as admitting nothing.
+    await _person(w, f"desk{w.bot}", SERVICE)
+    aliases.invalidate_org(w.org)
+    again = await w.post(w.operator(), "/v1/admin/bots.create", body)
+    [svc, _] = again.json()["reads_as"]
+    assert svc["sources"][0]["targets"][1] == {
+        "target": f"user:{SERVICE}",
+        "items": 0,
+        "refused": "reads_as_person",
+    }

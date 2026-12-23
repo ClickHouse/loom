@@ -2,8 +2,9 @@
 
 `live.query` runs the approved operations of a namespace's live sources and answers their
 current rows. A namespace admin registers a live source and approves its spec
-([register another ClickHouse](../guides/live-clickhouse-registration.md) or
-[a Postgres database](../guides/live-postgres-registration.md)); a reader of the
+([register another ClickHouse](../guides/live-clickhouse-registration.md),
+[a Postgres database](../guides/live-postgres-registration.md) or a
+[Prometheus-compatible API](../guides/live-promql-registration.md)); a reader of the
 namespace then calls the spec's operations by name, with typed parameters. One request
 holds up to 16 calls. They run in parallel, through the [live broker](../architecture/live-broker.md),
 and answer in request order, each with its own `status`. Where an admin turned it on, a
@@ -279,6 +280,7 @@ in every answer.
 | `unavailable`  |                           |                                                                                                          | Retry: the store that counts the source's calls did not answer, so nothing was sent.                                                                                                                                                                         |
 | `rate_limited` |                           |                                                                                                          | Retry after `retry_after_s`.                                                                                                                                                                                                                                 |
 | `cut_off`      | `deadline` or `bytes`     |                                                                                                          | Ask for a longer `deadline_ms`, fewer `fields` or a narrower call. A call cut at `bytes` keeps the rows read. A reduction cut off answers no groups, with the handle it read.                                                                                |
+| `cut_off`      | `series`                  |                                                                                                          | A PromQL call returned more series than the source's `max_series`: the first ones by their labels are kept, `truncated` is true and `rows_total` counts them all. Narrow the query's selectors or aggregate it ([PromQL sources](#promql-sources)).          |
 | `skipped`      | `budget`                  |                                                                                                          | Retry, or send fewer calls at once: the call waited until its deadline for a slot among the calls in flight, or the server held as many live rows as it may ([limits](#limits)).                                                                             |
 | `unavailable`  | `budget`                  |                                                                                                          | Retry after `retry_after_s`: Loom could not store the call's rows to reduce them.                                                                                                                                                                            |
 | `refused`      | `reply_budget_too_small`  | `min_reply_chars`, `bound_by`                                                                            | The call's first row does not fit the reply. Ask for fewer `fields`, or a larger `reply_chars` when `bound_by` is `call`.                                                                                                                                    |
@@ -646,6 +648,28 @@ leaves out its second table.
 | `unknown_identifier`  | names a column, table or function the source does not know.             |
 | `access_denied`       | reads what the source's database user may not read.                     |
 
+## PromQL sources
+
+A live source of engine `promql` is a Prometheus-compatible query API
+([guide](../guides/live-promql-registration.md)). Its operations are query templates of
+kind `range` or `instant`; a call sends `start`, `end` and `step` to a range operation:
+
+```bash
+loom live query team/metrics/request_rate service=api start=now-1h end=now step=60s
+```
+
+Before any request Loom adds the source's enforced label matchers to every selector of
+the query and checks the step, the points per series (`estimate.points`) and every range
+against the source's caps: a call past one reads `refused` with the fix in `text`, and
+`estimate_only` answers the points with nothing sent. Each row is one series: a range
+query answers `metric` and `values`, an instant one `metric`, `ts` and `value`. A
+returned series an enforced matcher contradicts is withheld: it is not returned, and
+`rows_total` does not count it. A call cut at `max_series` names in `rows_total` every
+series that passed the matchers, while its handle holds only the series kept, so the
+handle's `rows_total` and a page's `cut.remaining` count those alone. Where ad hoc text
+is on, a call may send `source` and `promql` in place of an operation, with the same
+checks.
+
 ## What the source sees
 
 Every statement Loom sends to a source carries, in the source's `system.query_log`:
@@ -697,14 +721,20 @@ loom live query analytics/events/errors_by_service start=now-1h service=checkout
 loom live query analytics/events/errors_by_service start=now-1d limit:=100 --estimate-only
 ```
 
-It prints the call's estimate when the source gave one, then its rows under their column
-names, one row a line. `--estimate-only` asks for the estimate alone and reads no rows,
-`--max-rows` sends the call's `max_rows`, and `--max-age-s` sends `max_age_s`. A call that
-answers no rows prints its `status`, its `reason` and the `rewrite` (its `text`, else the
-whole rewrite as JSON) on standard error, and the command exits 1. The command sends no
-`reply_chars`, so each call answers whole and stores no handle. A call whose reading
-stopped short, at `max_rows` or `live_result_max_bytes`, prints its rows, then on standard
-error how many it read, the least there are in all and why.
+It sends one request, whose answer carries the call's estimate beside its rows: the command
+prints the estimate when the source estimates or withheld the counts, then the rows under
+their column names, one row a line. `--estimate-only` asks for the estimate alone, prints
+only it and reads no rows, `--max-rows` sends the call's `max_rows`, and `--max-age-s`
+sends `max_age_s`. A call that answers no rows prints its `status`, its `reason` and the
+`rewrite` (its `text`, else the whole rewrite as JSON) on standard error, and the command
+exits 1. Where the rewrite suggests operations, as for an address that names none, each
+one's example call follows as a `try:` line holding the `loom live query` command that
+runs it, with the run's `--org`, `--server` and `--profile`: a parameter is written
+`name=text`, or `name:=json` for any other value and for a text that starts with `@` or
+holds a character a terminal shows escaped, so the command sends what the example holds.
+The command sends no `reply_chars`, so each call answers whole and stores no handle. A
+call whose reading stopped short, at `max_rows` or `live_result_max_bytes`, prints its
+rows, then on standard error how many it read, the least there are in all and why.
 
 `--calls-json <path>` (`-` reads standard input) sends a JSON array of calls as written,
 any call field such as `max_rows` or `format` included, in one request, and prints each
@@ -713,9 +743,36 @@ call's text as it came. A call sets its own `estimate_only` and `max_rows`, so
 `--estimate-only` and `--max-rows` do not go with `--calls-json` and exit 2. It exits 1
 when any call answers no rows. `--json` prints the answer.
 
+## Every surface answers alike
+
+`live.query` answers the same on every surface: MCP `loom_query`, `POST /v1/live.query`,
+`agent.live.query` and `agent.call("live.query", ...)` in the Python SDK, the `live.query`
+calls of the TypeScript, Go, Rust and Ruby SDKs, and `loom live query` and
+`loom call live.query`. Every surface returns the same rows, the same receipt digest and,
+for a refused call, the same `reason` and `rewrite`. A reader
+of another namespace or another org reads no operation on any of them: its call answers
+as one whose address names nothing. Against a server that does not serve the op,
+`agent.live.query` raises the SDK's `NotFound` (status 404), and `loom live query` says the
+server does not support the op and exits 1, with nothing read.
+
+Registering operations never changes the tool listing; agents find operations through
+search. Registering a live source or approving its operations changes neither the MCP
+`initialize` answer nor the `tools/list` of any toolset on any schema profile: an
+operation is a catalogue hit of `loom_search`, whose `next` runs it on `loom_query`,
+never a tool of its own.
+
+A fresh read of a stored document answers alike too. `loom_fetch` with `fresh` on a
+`context` connection, `knowledge.get` with `fresh` over HTTP and
+`agent.knowledge.get(uri, fresh=True)` read the document from its source at the time of
+the call and answer the same `fresh` state, `changed` flag, status, revision and title,
+before and after the document changes at its source. Over MCP, a copied document's
+revision and title are fenced as its other copied text is
+([reading a document from its source now](knowledge.md#reading-a-document-from-its-source-now)).
+
 ## Where to use it
 
 - `live.query` ([reference](../reference/operations/live.md#livequery)): call approved
-  live operations with `loom live query`, or over MCP as `loom_query` on a `context`
+  live operations with `loom live query` or `loom call live.query`, with
+  `agent.live.query` in the Python SDK, or over MCP as `loom_query` on a `context`
   connection (`?toolset=context`, `core+context` or `coding+context`) and through
   `loom_op` elsewhere.

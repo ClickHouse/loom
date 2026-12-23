@@ -370,6 +370,52 @@ def test_the_working_memory_step_deletes_in_pages_and_marks_its_last(
     assert events == []
 
 
+def test_the_label_state_step_marks_once_its_label_sets_are_gone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The removal entries go first and mark nothing: a copy restored between the two
+    tables holds no mark, so its replay deletes the label sets too."""
+    from server.core import pg
+    from server.erasure.store import consent, steps_pg
+
+    events: list[tuple[Any, ...]] = []
+
+    class _Conn:
+        @contextlib.asynccontextmanager
+        async def transaction(self) -> Any:
+            yield
+            events.append(("commit",))
+
+        async def fetchval(self, sql: str, org: str, namespace: str, limit: int) -> int:
+            table = "removals" if "DELETE FROM loom.label_removals" in sql else "sets"
+            events.append(("delete", table, namespace))
+            return 1
+
+    @contextlib.asynccontextmanager
+    async def dedicated(**k: Any) -> Any:
+        yield _Conn()
+
+    async def lock(*args: Any) -> None:
+        return None
+
+    async def mark(conn: Any, org: str) -> None:
+        events.append(("mark",))
+
+    policy = type("Policy", (), {"lock_erasure": lock, "lock_namespaces": lock})
+    monkeypatch.setattr(consent, "current_policy", lambda: policy)
+    monkeypatch.setattr(pg, "dedicated", dedicated)
+    monkeypatch.setattr(steps_pg, "_mark_step", mark)
+    monkeypatch.setattr(steps_pg.settings, "pg_erasure_page_rows", 2)
+
+    assert asyncio.run(steps_pg.delete_pg_label_state_by_namespace("o", ["n~derived", "n"])) == 4
+    assert events == [
+        ("delete", "removals", "n"), ("commit",),
+        ("delete", "removals", "n~derived"), ("commit",),
+        ("delete", "sets", "n"), ("commit",),
+        ("delete", "sets", "n~derived"), ("mark",), ("commit",),
+    ]  # fmt: skip
+
+
 def test_each_restore_replays_its_own_half_of_the_allowlist_erasure() -> None:
     """The allowlist's Postgres rows go by a Postgres step of the namespace scope before
     every ClickHouse step: a Postgres restore runs it alone, and a ClickHouse restore runs
@@ -604,7 +650,9 @@ def test_later_writes_counts_from_the_second_after_an_erasure_completed(
     monkeypatch.setattr(steps_pg, "pg_written_after", written_after)
     found = asyncio.run(_LATER_WRITES(_now()))
     assert found == [(entries[0], 4)]
-    kind, scope = ("user_id", "u1") if scope_type == "user_id" else ("namespace", ["ns-a", "ns-b"])
+    # A namespace scope counts each namespace's derived shadow too.
+    shadowed = ["ns-a", "ns-a~derived", "ns-b", "ns-b~derived"]
+    kind, scope = ("user_id", "u1") if scope_type == "user_id" else ("namespace", shadowed)
     after = done.replace(tzinfo=UTC) + timedelta(seconds=1)
     left = (PG_ONLY_STEPS & _names(steps)) - {"pg_memory.delete"}
     # A user's schema checks are found by who wrote them, so the user scope passes the
@@ -1400,8 +1448,8 @@ def test_clickhouse_only_asks_no_index_to_be_built_again(monkeypatch: pytest.Mon
 def test_each_erasure_copies_back_the_scopes_its_captures_recorded(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A user's scope, and each namespace of a namespace scope with its mirrors, as the
-    saga's captures ran over them; a session erasure captures nothing. An erasure abandoned
+    """A user's scope, and each namespace of a namespace scope with its mirrors and its
+    derived shadow, as the saga's captures ran over them; a session erasure captures nothing. An erasure abandoned
     since the point or left pending by a replay is copied too: this reconcile neither lists
     nor runs it, and its captures may have recorded refusals after the point."""
     from server.erasure.store import ledger, refusals
@@ -1433,13 +1481,16 @@ def test_each_erasure_copies_back_the_scopes_its_captures_recorded(
             "scope_value": '{"namespace": "n", "session_id": "s"}',
         },
     ]
-    assert asyncio.run(replay.copy_refusals(entries, point)) == 6
+    assert asyncio.run(replay.copy_refusals(entries, point)) == 9
     assert copied == [
         ("o", "user_id", "u"),
         ("o", "namespace", "n"),
+        ("o", "namespace", "n~derived"),
         ("p", "namespace", "a"),
+        ("p", "namespace", "a~derived"),
         ("p", "namespace", "b"),
         ("p", "namespace", "b-mirror"),
+        ("p", "namespace", "b~derived"),
         ("q", "user_id", "abandoned"),
     ]
 
@@ -2968,8 +3019,9 @@ def test_a_clickhouse_replay_whose_step_fails_stays_pending_and_names_the_step(
     "scope_type, scope_value, scope",
     [
         ("user_id", "u", "u"),
-        ("namespace", "n", "n"),
-        ("namespace_list", '{"namespaces":["a","b"]}', ["a", "b"]),
+        # A namespace scope names each namespace's derived shadow beside it.
+        ("namespace", "n", ["n", "n~derived"]),
+        ("namespace_list", '{"namespaces":["a","b"]}', ["a", "b", "a~derived", "b~derived"]),
     ],
 )
 def test_the_replay_runs_each_step_over_the_scope_its_saga_did(
@@ -3652,7 +3704,7 @@ def _two_held_addresses(
     its bound and the addresses it asks about."""
     from server.erasure.app import saga_steps
     from server.erasure.store import hold_waits as wait_store
-    from server.erasure.store import steps_held, steps_living_documents
+    from server.erasure.store import steps_held, steps_living_documents, steps_pg
 
     reads: list[dict[str, Any]] = []
 
@@ -3678,6 +3730,9 @@ def _two_held_addresses(
     async def no_upload_record(*_a: Any, **_k: Any) -> list[tuple[str, str]]:
         return []
 
+    async def no_original(*_a: Any, **_k: Any) -> list[dict[str, Any]]:
+        return []
+
     class _Waits:
         async def query_all(self, sql: str, params: Any = None, **_k: Any) -> list[Any]:
             assert "FROM loom.erasure_hold_waits FINAL" in sql and "state = 'waiting'" in sql
@@ -3695,8 +3750,11 @@ def _two_held_addresses(
     monkeypatch.setattr(steps_held, "scope_holders", scope_holders)
     monkeypatch.setattr(steps_held, "_read", read)
     monkeypatch.setattr(steps_held, "_unpublished", unpublished)
-    # A user's held scope also reads the user's upload records in Postgres: none here.
+    # A user's held scope also reads the user's upload records in Postgres, and either
+    # scope reads the originals the deliveries not yet settled at the owed head's
+    # address name: none here.
     monkeypatch.setattr(steps_held, "_own_postgres_originals", no_upload_record)
+    monkeypatch.setattr(steps_pg, "unsettled_originals_at", no_original)
     monkeypatch.setattr(wait_store, "_default_client", _Waits)
     monkeypatch.setattr(steps_living_documents, "held_documents_naming_before", still_named)
     monkeypatch.setattr(saga_steps, "folded_spellings", spellings)
@@ -3810,6 +3868,8 @@ def _owed_held_heads(
     async def heads(sql: str, *args: Any) -> list[dict[str, Any]]:
         if "FROM loom.document_uploaders" in sql:  # a user's upload records: none
             return []
+        if "sha FROM loom.knowledge_deliveries" in sql:  # the heads name no original
+            return []
         assert "FROM loom.knowledge_heads h " in sql
         before = args[-1] if "h.committed_at < " in sql else None
         head = {"namespace": "legal", "tags": ["source:plans"], "blob_path": ""}
@@ -3821,6 +3881,7 @@ def _owed_held_heads(
                 "source_uri": uri,
                 "artifact_sha256": "",
                 "mine": before is None or at < before,
+                "theirs": False,
             }
             for uri, at in committed.items()
         ]

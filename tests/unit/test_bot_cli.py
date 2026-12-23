@@ -42,6 +42,8 @@ def _args(key: Path) -> argparse.Namespace:
         delegation="",
         redirect_uri=[],
         reads_as=[],
+        audience_groups=[],
+        dry_run=False,
         replace=False,
         clear_flags=False,
     )
@@ -261,6 +263,20 @@ def test_bot_list_names_a_bots_identity_labels_after_its_flags(monkeypatch, caps
     )
 
 
+def test_bot_list_shows_a_bots_audience_groups(monkeypatch, capsys) -> None:
+    from server.auth import machines
+
+    row = {"has_key": 1, "issuer": "", "agent_claim": "", "active": 1, "org": "acme"}
+    row |= {"ns_roles": [("triage", "writer")], "platform_admin": 0, "max_access_token_s": 3600}
+
+    async def listed() -> list[dict[str, Any]]:
+        return [row | {"name": "chat", "audience_groups": ["group:eng", "group:ops"]}]
+
+    monkeypatch.setattr(machines, "listed", listed)
+    assert bots._cmd_list(argparse.Namespace()) == 0
+    assert capsys.readouterr().out.rstrip().endswith(" key  audience groups: group:eng, group:ops")
+
+
 def test_the_cli_takes_the_flags_as_the_admin_route_does() -> None:
     parser = argparse.ArgumentParser()
     bots.register_bot_cli(parser.add_subparsers())
@@ -270,6 +286,23 @@ def test_the_cli_takes_the_flags_as_the_admin_route_does() -> None:
     args = parser.parse_args([*base, "--grants-only", "writer", "--acting-for", "strict"])
     assert (args.grants_only, args.acting_for) == ("writer", "strict")
     assert parser.parse_args(base).grants_only is None
+    groups = ["--audience-groups", "group:eng", "--audience-groups", "group:ops"]
+    assert parser.parse_args([*base, *groups]).audience_groups == ["group:eng", "group:ops"]
+    assert parser.parse_args(base).audience_groups == []
+
+
+@pytest.mark.usefixtures("enforced")
+def test_a_bot_is_saved_with_its_audience_groups(saved, tmp_path, capsys) -> None:
+    args = _args(tmp_path / "bot.pem")
+    args.audience_groups = ["group:eng", "group:ops"]
+    assert bots._cmd_create(args) == 0
+    [row] = saved.writes
+    assert row["audience_groups"] == ["group:eng", "group:ops"]
+    assert "  audience groups: group:eng, group:ops" in capsys.readouterr().out.splitlines()
+    args = _args(tmp_path / "other.pem")
+    args.audience_groups = ["eng"]
+    assert bots._cmd_create(args) == 2
+    assert "an audience group is group:<id>" in capsys.readouterr().err
 
 
 @pytest.mark.usefixtures("enforced")
@@ -483,6 +516,64 @@ def test_a_bot_is_saved_with_the_labels_it_reads_as(monkeypatch, tmp_path, capsy
     args.reads_as = ["Support"]
     assert bots._cmd_create(args) == 2
     assert "reads_as: lower-case letters" in capsys.readouterr().err
+
+
+def test_a_dry_run_prints_what_the_labels_read_as_and_saves_nothing(
+    monkeypatch, tmp_path, capsys
+) -> None:
+    from server.knowledge.app import source_reads_as
+
+    asked: list[tuple[str, list[str], dict[str, Any]]] = []
+
+    async def preview(org: str, labels: list[str], **cut: Any) -> tuple[list[Any], bool]:
+        asked.append((org, list(labels), cut))
+        desk = {
+            "namespace": "support",
+            "name": "desk",
+            "targets": [
+                {"target": "group:support-team", "items": 12},
+                {"target": "group:escalations", "items": 1},
+                {"target": "user:lee@acme.example.com", "items": 0, "refused": "reads_as_person"},
+                {"target": "user:desk@acme.example.com", "items": 0, "refused": "unchecked"},
+            ],
+        }
+        wide = {
+            "namespace": "archive",
+            "name": "drive",
+            "targets": [{"target": "group:support-team", "items": None}],
+        }
+        rows = [
+            {"label": "support-desk", "sources": [desk, wide]},
+            {"label": "billing", "sources": []},
+        ]
+        return rows, False
+
+    monkeypatch.setattr(source_reads_as, "preview", preview)
+    monkeypatch.setattr(account_admin, "create_bot", AsyncMock(side_effect=AssertionError))
+    key = tmp_path / "bot.pem"
+    args = _args(key)
+    args.reads_as, args.dry_run = ["support-desk", "billing"], True
+    assert bots._cmd_create(args) == 0
+    # The host's operator reads every source: nothing is cut.
+    assert asked == [
+        ("acme", ["support-desk", "billing"], {"hidden": [], "scope": "", "scope_params": {}})
+    ]
+    assert not key.exists()
+    out = capsys.readouterr().out
+    assert "  support-desk:\n    support/desk\n      group:support-team  12 items\n" in out
+    assert "      group:escalations  1 item\n" in out
+    assert "user:lee@acme.example.com  a person: admits nothing" in out
+    assert "user:desk@acme.example.com  not checked: admits nothing until its lookup answers" in out
+    assert (
+        "    archive/drive\n      group:support-team  not counted: past what one dry run reads\n"
+    ) in out
+    assert "  billing: mapped on no source" in out
+    assert "more sources map these labels than this lists" in out
+    args.reads_as = []
+    assert bots._cmd_create(args) == 2
+    assert "name at least one" in capsys.readouterr().err
+    args.reads_as = ["Support"]
+    assert bots._cmd_create(args) == 2 and len(asked) == 1
 
 
 def test_a_replace_of_a_delegating_bot_names_what_it_must_send_again(

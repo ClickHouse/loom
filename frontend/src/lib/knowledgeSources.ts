@@ -354,14 +354,35 @@ export interface KnowledgeSourceChannel {
   oldest_seen?: string;
   /** Stored copies older than what Slack still returns, kept, as that walk counted them. */
   beyond_api_window?: number;
-  /** A channel the follow item found: pending_notice, reading, stopped, follow_capped or
-   *  overlap; "" or absent for a channel the source names. */
+  /** A channel the follow or propose item holds: pending_notice, reading, stopped,
+   *  follow_capped or overlap, or one the propose item offered that waits for an admin's
+   *  confirmation (proposed) or, confirmed, for a person to add the app (awaiting_member);
+   *  "" or absent for a channel the source names. */
   follow?: string;
-  /** With `follow`: when the follow item first matched the channel, when it began to wait
-   *  for its notice and when its notice was confirmed, ISO UTC; "" when not. */
+  /** With `follow`: the item that holds the channel, follow or propose; absent from an
+   *  older server. */
+  origin?: string;
+  /** With `follow`: when the item first matched the channel, when it began to wait for its
+   *  notice, when its notice was confirmed and when the propose item offered it, ISO UTC;
+   *  "" when not. */
   followed_since?: string;
   pending_since?: string;
   confirmed_at?: string;
+  proposed_since?: string;
+  /** The step left before a confirmed offer is read: add the app to the channel, or, the
+   *  app in it, the next sync pass, or a place under the follow limit once a pass found
+   *  none. */
+  hint?: string;
+  /** The channel's copies the caller may read, as last counted; null or absent when not
+   *  counted, and for an admin shown a private channel by name alone. */
+  documents?: number | null;
+  /** A source of private channels kept for their members: fresh, stale or unknown
+   *  (`containerStateWords`); "" or absent for any other source. */
+  listing_state?: string;
+  /** The same source's read of the channel's members, to a caller shown the channel in
+   *  full: ok, unread or members_over_limit (`containerStateWords`); "" or absent before
+   *  the first read, for any other source and for anyone else. */
+  acl_state?: string;
 }
 
 /** A Slack source's follow item and how its last resolution went, as list and inspect
@@ -377,6 +398,24 @@ export interface KnowledgeSourceFollow {
   skipped_count: number;
   skipped: string[];
   overlap: string[];
+}
+
+/** A Slack source's propose item and its last listing of the workspace's public channels,
+ *  as list and inspect answer it; null without a propose item. The counts are an admin's:
+ *  0 for any other reader. */
+export interface KnowledgeSourcePropose {
+  include: string[];
+  exclude: string[];
+  listed_at: string;
+  read: string;
+  /** The offers waiting for a confirmation, the confirmed ones waiting for the app, and
+   *  the confirmed ones the app is in that a sync pass left waiting for a place under the
+   *  follow limit (absent from an older server). */
+  proposed: number;
+  awaiting: number;
+  awaiting_place?: number;
+  /** The matching channels the follow limit left no place to offer. */
+  skipped_count: number;
 }
 
 /** Documents by item type, as a retention preview and a pending change count them. */
@@ -619,6 +658,8 @@ export interface KnowledgeSource {
    *  many in all; absent on any other source. */
   teams?: KnowledgeSourceTeam[];
   teams_total?: number;
+  /** A slack source's propose item; null without one, absent from an older server. */
+  propose?: KnowledgeSourcePropose | null;
   backfill_days?: number | null;
   /** The backfill window in days, or the source retention when shorter, which counts back
    *  from today, not from a channel's `read_from`; each channel's `read_floor` is the day it
@@ -984,6 +1025,16 @@ export interface KnowledgeSourceDetail extends KnowledgeSource {
    *  admin of the namespace (for a mirrored source, a platform admin alone); absent for
    *  anyone else and from an older server. */
   retirements?: SourceRetirements | null;
+  /** Its `reads_as` mapping: each bot identity label with the principals (`user:<email>`,
+   *  `group:<name>`) a bot declaring it reads the copies as. Answered to the namespace's
+   *  admins alone; null or absent for a source that maps none and to anyone else. */
+  reads_as?: Record<string, string[]> | null;
+  /** The `user:` targets of `reads_as` Loom now knows as a person, which admit no bot;
+   *  answered with `reads_as`. */
+  reads_as_person?: string[] | null;
+  /** The `user:` targets of `reads_as` whose lookup failed, which admit no bot until a lookup
+   *  answers; answered with `reads_as`, absent from an older server. */
+  reads_as_unchecked?: string[] | null;
 }
 
 export interface KnowledgeSourceList {
@@ -2798,6 +2849,10 @@ export interface SourceForm {
   follow: boolean;
   followInclude: string;
   followExclude: string;
+  /** slack: Propose channels by name, and its patterns as typed, one a line. */
+  propose: boolean;
+  proposeInclude: string;
+  proposeExclude: string;
   /** Held in the dialog only: sent with add, never shown back. */
   credential: string;
   /** linear, shared credential: an API key in `credential`, or an app's client id and
@@ -2954,6 +3009,9 @@ export function emptySourceForm(): SourceForm {
     follow: false,
     followInclude: "",
     followExclude: "",
+    propose: false,
+    proposeInclude: "",
+    proposeExclude: "",
     credential: "",
     linearCredential: "key",
     clientId: "",
@@ -3085,9 +3143,10 @@ const MESSAGE_LINK_RE = /\/p\d{16}|thread_ts=/;
 export const MAX_SLACK_CHANNELS = 50;
 
 /** How many channels a slack form may name: the follow item, when Follow channels is on,
- *  takes one of the MAX_SLACK_CHANNELS items, as the server counts it. */
-export function slackChannelCap(follow: boolean): number {
-  return MAX_SLACK_CHANNELS - (follow ? 1 : 0);
+ *  and the propose item, when Propose channels by name is on, each take one of the
+ *  MAX_SLACK_CHANNELS items, as the server counts them. */
+export function slackChannelCap(follow: boolean, propose = false): number {
+  return MAX_SLACK_CHANNELS - (follow ? 1 : 0) - (propose ? 1 : 0);
 }
 /** A follow item's patterns in each of its lists, and one pattern: the server's
  *  MAX_FOLLOW_GLOBS and _GLOB_RE (MAX_GLOB_CHARS characters at most). */
@@ -3116,6 +3175,21 @@ export function followItem(include: string, exclude: string): { type: "follow"; 
   return { type: "follow", include: followPatterns(include), exclude: followPatterns(exclude) };
 }
 
+/** A propose item of the patterns typed. */
+export function proposeItem(
+  include: string,
+  exclude: string,
+): { type: "propose"; include: string[]; exclude: string[] } {
+  return { type: "propose", include: followPatterns(include), exclude: followPatterns(exclude) };
+}
+
+/** A propose item without an Include pattern, which the server refuses: it would offer
+ *  every public channel of the workspace. */
+export const PROPOSE_NEEDS_INCLUDE = "Name at least one pattern to propose.";
+/** A propose item on a source of private channels, which the server refuses: it offers
+ *  public channels. */
+export const PROPOSE_PRIVATE = "A source of private channels proposes none: turn off Propose channels by name.";
+
 /** What the server would refuse in one list of patterns, each line named by its number. */
 function patternListProblems(label: string, text: string): string[] {
   const problems: string[] = [];
@@ -3137,25 +3211,61 @@ export function followPatternProblems(include: string, exclude: string): string[
   return [...patternListProblems("Include", include), ...patternListProblems("Exclude", exclude)];
 }
 
-/** A source's follow item from its items: its patterns, or null without one. */
-export function storedFollowItem(items: readonly Record<string, unknown>[] | undefined): {
+/** What the server would refuse in a propose item's patterns: a follow item's checks, and
+ *  an Include that names none. */
+export function proposePatternProblems(include: string, exclude: string): string[] {
+  const empty = followPatterns(include).length === 0 ? [PROPOSE_NEEDS_INCLUDE] : [];
+  return [...empty, ...followPatternProblems(include, exclude)];
+}
+
+/** A source's follow or propose item (`type`) from its items: its patterns, or null
+ *  without one. */
+export function storedPatternItem(
+  items: readonly Record<string, unknown>[] | undefined,
+  type: "follow" | "propose",
+): {
   include: string[];
   exclude: string[];
 } | null {
-  const item = (items ?? []).find((i) => i.type === "follow");
+  const item = (items ?? []).find((i) => i.type === type);
   if (!item) return null;
   const list = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
   return { include: list(item.include), exclude: list(item.exclude) };
 }
 
-/** Whether a slack form follows channels by name and names none, so its add needs no
- *  statement: nothing of a followed channel is read before its notice is confirmed. */
-export function slackFollowOnly(f: SourceForm): boolean {
-  return f.kind === "slack" && f.follow && slackChannelIds(f.channels).length === 0;
+/** Whether a follow or propose item as the form would send it (null: the switch is off)
+ *  differs from the one the server holds (null: none). */
+export function patternItemChanged(
+  sent: { include: string[]; exclude: string[] } | null,
+  stored: { include: string[]; exclude: string[] } | null,
+): boolean {
+  if (sent === null || stored === null) return sent !== stored;
+  const same = (a: string[], b: string[]) => JSON.stringify(a) === JSON.stringify(b);
+  return !same(sent.include, stored.include) || !same(sent.exclude, stored.exclude);
 }
 
-/** The `follow` states of the channels the waiting list shows, and is shown for. */
-export const WAITING_STATES: readonly string[] = ["pending_notice"];
+/** A source's follow item from its items: its patterns, or null without one. */
+export function storedFollowItem(items: readonly Record<string, unknown>[] | undefined) {
+  return storedPatternItem(items, "follow");
+}
+
+/** Whether a slack form follows or proposes channels by name and names none, so its add
+ *  needs no statement: nothing of a followed or offered channel is read before its notice
+ *  is confirmed. */
+export function slackFollowOnly(f: SourceForm): boolean {
+  return f.kind === "slack" && (f.follow || f.propose) && slackChannelIds(f.channels).length === 0;
+}
+
+/** The `follow` states of the channels the waiting list shows, and is shown for: waiting
+ *  for their notice, offered by the propose item, and confirmed offers waiting for the
+ *  app. */
+export const WAITING_STATES: readonly string[] = ["pending_notice", "proposed", "awaiting_member"];
+
+/** The waiting channels a confirmation takes: all but a confirmed offer, which waits for
+ *  a person to add the app. */
+export function confirmable(c: Pick<KnowledgeSourceChannel, "follow">): boolean {
+  return c.follow === "pending_notice" || c.follow === "proposed";
+}
 
 /** The waiting list's heading in a source's details, which the form, the work list and the
  *  CLI's words name. */
@@ -3166,11 +3276,46 @@ export const WAITING_HEADING = "Channels waiting for their notice";
 export const SETTLE_WITHOUT_READING =
   "Not to be read? Remove the app from the channel (it leaves this list after two syncs, nothing read), or add an exclude pattern.";
 
-/** A source's channels waiting for their notice, the longest waiting first. */
+/** How to settle an offered channel without reading it. */
+export const SETTLE_UNOFFERED =
+  "Not to be read? Add an exclude pattern to the propose item: the channel leaves this list at once, nothing joined or read.";
+
+/** What an offered channel needs before it is read: Loom never joins one. */
+export const OFFER_NOTE =
+  "A proposed channel is read once you confirm it and a person adds the app to it: Loom never joins a channel.";
+
+/** Whether the propose item offered a channel, whatever its state: one back to its notice
+ *  is settled as an offer, since removing the app does not take it off the list. */
+export function offeredChannel(c: Pick<KnowledgeSourceChannel, "origin">): boolean {
+  return c.origin === "propose";
+}
+
+/** Since when a waiting channel waits: for its notice, else since it was offered. */
+function waitingSince(c: KnowledgeSourceChannel): string {
+  return c.pending_since || c.proposed_since || "";
+}
+
+/** A source's channels waiting for their notice or offered by its propose item, the longest
+ *  waiting first. */
 export function waitingChannels(source: Pick<KnowledgeSource, "channels">): KnowledgeSourceChannel[] {
   return (source.channels ?? [])
     .filter((c) => WAITING_STATES.includes(c.follow ?? ""))
-    .sort((a, b) => (a.pending_since ?? "").localeCompare(b.pending_since ?? "") || a.name.localeCompare(b.name));
+    .sort((a, b) => waitingSince(a).localeCompare(waitingSince(b)) || a.name.localeCompare(b.name));
+}
+
+/** A propose item's patterns and what its last listing left, for the source's details;
+ *  "" without a propose item. */
+export function proposeLine(propose: KnowledgeSourcePropose | null | undefined): string {
+  if (!propose) return "";
+  const except = propose.exclude.length ? `, except ${propose.exclude.join(", ")}` : "";
+  const counts = [
+    `${fmtInt(propose.proposed)} proposed`,
+    `${fmtInt(propose.awaiting)} waiting for the app`,
+    ...(propose.awaiting_place ? [`${fmtInt(propose.awaiting_place)} waiting for a place under the follow limit`] : []),
+    ...(propose.skipped_count ? [`${fmtInt(propose.skipped_count)} past the follow limit`] : []),
+  ];
+  const failed = propose.read === "failed" ? " The last listing of the public channels failed." : "";
+  return `Proposes public channels named ${propose.include.join(", ")}${except}: ${counts.join(", ")}.${failed}`;
 }
 
 /** A Slack row's note of the channels waiting for their notice; "" when none waits. */
@@ -3211,17 +3356,21 @@ export function slackChannelIds(text: string, priv = false): string[] {
   });
 }
 
-/** What keeps a slack form's channels, follow patterns and window from being checked: a
- *  source with Follow channels on may name no channel, and its follow item takes one of
- *  the MAX_SLACK_CHANNELS items, as the server counts it. */
+/** What keeps a slack form's channels, follow and propose patterns and window from being
+ *  checked: a source with Follow channels or Propose channels by name on may name no
+ *  channel, each item takes one of the MAX_SLACK_CHANNELS items, as the server counts
+ *  them, and a source of private channels proposes none. */
 function slackProblems(f: SourceForm): string[] {
   const priv = f.privateChannels !== "";
   const ids = slackChannelIds(f.channels, priv);
-  const problems = ids.length === 0 && !f.follow ? ["Add at least one channel."] : [];
+  const problems = ids.length === 0 && !f.follow && !f.propose ? ["Add at least one channel."] : [];
   if (f.follow) problems.push(...followPatternProblems(f.followInclude, f.followExclude));
-  const cap = slackChannelCap(f.follow);
+  if (f.propose) problems.push(...proposePatternProblems(f.proposeInclude, f.proposeExclude));
+  if (f.propose && priv) problems.push(PROPOSE_PRIVATE);
+  const cap = slackChannelCap(f.follow, f.propose);
   if (ids.length > cap) {
-    problems.push(f.follow ? `At most ${cap} channels beside the follow item.` : `At most ${cap} channels.`);
+    const beside = [f.follow && "the follow item", f.propose && "the propose item"].filter(Boolean).join(" and ");
+    problems.push(beside ? `At most ${cap} channels beside ${beside}.` : `At most ${cap} channels.`);
   }
   for (const line of ids.filter((id) => !(priv ? PRIVATE_CHANNEL_ID_RE : CHANNEL_ID_RE).test(id))) {
     problems.push(
@@ -3386,6 +3535,8 @@ export function sourceFormTouched(f: SourceForm): boolean {
     f.channels,
     f.followInclude,
     f.followExclude,
+    f.proposeInclude,
+    f.proposeExclude,
     f.credential,
     f.clientId,
     f.clientSecret,
@@ -3432,6 +3583,7 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
       items: [
         ...slackChannelIds(f.channels, f.privateChannels !== "").map((id) => ({ type: "channel", id })),
         ...(f.follow ? [followItem(f.followInclude, f.followExclude)] : []),
+        ...(f.propose ? [proposeItem(f.proposeInclude, f.proposeExclude)] : []),
       ],
       credential: f.credential.trim(),
       backfill_days: Number(f.backfillDays.trim()),
@@ -3539,6 +3691,26 @@ export function channelName(c: Pick<KnowledgeSourceChannel, "id" | "name">): str
 /** A channel with its id: "#design (C0123ABCD)", or the id alone before it has a name. */
 export function channelLabel(c: Pick<KnowledgeSourceChannel, "id" | "name">): string {
   return c.name ? `#${c.name} (${c.id})` : c.id;
+}
+
+/** What a private channel's listing state (`listing_state`) and the read of its members
+ *  (`acl_state`) say, in words: `stale` also stands for a source whose first listing has
+ *  not completed, and `unknown` for a state the server could not read, as `evidenceWords`
+ *  words them. */
+export const CONTAINER_STATE_WORDS: Readonly<Record<string, string>> = {
+  fresh: "Access list current",
+  stale:
+    "Access list not current or not listed yet: nobody is admitted to these copies until a sync completes their listing",
+  unknown: "Access list state could not be read. Open the source again in a moment.",
+  ok: "Members read",
+  unread: "Members could not be read: nobody is admitted to these copies",
+  members_over_limit: "More members than the access-list limit: nobody is admitted to these copies",
+};
+
+/** A listing or members read state in words; a code this build does not know shows as it
+ *  is. */
+export function containerStateWords(code: string): string {
+  return CONTAINER_STATE_WORDS[code] ?? code;
 }
 
 /** A refused slack check or add, one line per failure: each channel the server named,

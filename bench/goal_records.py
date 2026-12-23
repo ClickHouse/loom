@@ -88,6 +88,10 @@ class CohortPlan:
     b_offered: tuple[str, ...]  # those offered before a tool search
     b_tools_sha256: str
     systems: Mapping[str, str]  # arm -> sha256 of its system prompt (aa sends b's)
+    # The fan-out arm's listing and tools: B's without server-side fan-out; "" when the
+    # recorded listing cannot drop it.
+    fanout_listing_sha256: str = ""
+    fanout_tools_sha256: str = ""
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -100,11 +104,14 @@ class Plan:
     hold_out: float
     arms: tuple[str, ...]
     arm_tags: Mapping[str, tuple[str, ...]]
+    # The cohorts the report gives cost and time verdicts whatever their share of spend.
+    goal_cohorts: tuple[str, ...]
     cohorts: tuple[CohortPlan, ...]
     judge_model: str
     judge_fingerprint: str  # "" until the plan records one
     judge_youden_j: float | None
     time_sd_log_ratio: float | None
+    tool_calls: int  # the loop's bound on one trial's calls (the plan's `limits`)
 
     def cohort(self, name: str) -> CohortPlan:
         return next(c for c in self.cohorts if c.cohort == name)
@@ -129,9 +136,16 @@ class CallTrace:
     recording_miss: bool = False
     ignored_args: tuple[str, ...] = ()  # the reply's ignored_args
     loaded: tuple[str, ...] = ()  # a tool search's: the tool names it loaded
-    guard_refused: bool = False
-    switch_overrode: tuple[str, ...] = ()
+    guard_refused: bool = False  # the fan-out arm's guard answered it unsent
+    switch_overrode: tuple[str, ...] = ()  # the switched fields whose sent value it replaced
+    forced_field_refused: bool = False  # the server refused a field the runner set
+    # The whole records the runner read for the call's document hits, each once:
+    # {k, source_uri, hits (the positions of the hits it served), call_ids, chars,
+    # body_total, pages} each.
     expanded: tuple[Mapping[str, Any], ...] = ()
+    truncated: bool = False  # the loop cut the result the model read to its cap
+    # The decision people fields the runner removed from the reply's decision hits.
+    fields_removed: int = 0
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -166,6 +180,22 @@ class LedgerRow:
     error_code: str
     upstream_cost_usd: float
     args: Mapping[str, str]  # the row's args map
+
+
+def ledger_count(text: str | None) -> int | None:
+    """A count a ledger row's `args` holds as decimal digits; None for a value that is
+    absent or no count."""
+    return int(text) if text is not None and text.isdecimal() else None
+
+
+def row_lacks(key: str) -> str:
+    """Why a proof fails a ledger row without `key`, which it reads."""
+    return f"row lacks {key}: written by a build that does not record it"
+
+
+# A failure a proof found in one trial: the call it names (None for the trial as a
+# whole) and why.
+Failure = tuple[str | None, str]
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -217,6 +247,8 @@ class Row:
     first_evidence_basis: Literal["citation_map", "gold", "proxy"]
     answer_ms: int
     tool_time_critical_ms: int
+    # Per-system calls answered, plus what each live query sent upstream
+    # (`out_upstream_calls`).
     upstream_calls: int
     model_cost_usd: float
     model_cost_basis: Basis
@@ -371,6 +403,7 @@ def load_plan(path: Path) -> Plan:
         hold_out=at.get(raw, "hold_out_share"),
         arms=tuple(at.get(raw, "arms")),
         arm_tags={k: tuple(v) for k, v in at.get(raw, "arm_tags").items()},
+        goal_cohorts=tuple(at.get(raw, "goal_cohorts")),
         cohorts=tuple(
             _cohort_plan(name, entry, at) for name, entry in at.obj(raw, "cohorts").items()
         ),
@@ -378,6 +411,7 @@ def load_plan(path: Path) -> Plan:
         judge_fingerprint=str(judge.get("fingerprint") or ""),
         judge_youden_j=gate.get("judge_j"),
         time_sd_log_ratio=gate.get("time_sd_log_ratio"),
+        tool_calls=at.count(at.obj(raw, "limits"), "tool_calls", "limits"),
     )
 
 
@@ -386,6 +420,7 @@ def _cohort_plan(name: str, entry: Mapping[str, Any], at: _Keys) -> CohortPlan:
     a5 = at.obj(entry, "a5", where)
     techniques = {key: a5.get(key) or {} for key in ("tool_search", "instruction", "reduce")}
     search = techniques["tool_search"]
+    fanout = at.obj(entry, "fanout_off", where)
     return CohortPlan(
         cohort=name,
         unit=at.get(entry, "unit", where),
@@ -408,6 +443,8 @@ def _cohort_plan(name: str, entry: Mapping[str, Any], at: _Keys) -> CohortPlan:
         b_offered=tuple(at.get(entry, "b_offered", where)),
         b_tools_sha256=at.get(entry, "b_tools_sha256", where),
         systems=at.get(entry, "arm_system_sha256", where),
+        fanout_listing_sha256=str(fanout.get("listing_sha256") or ""),
+        fanout_tools_sha256=str(fanout.get("tools_sha256") or ""),
     )
 
 

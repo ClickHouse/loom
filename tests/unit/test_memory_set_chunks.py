@@ -741,7 +741,7 @@ async def test_a_tombstone_lands_in_the_partition_of_the_row_it_retires() -> Non
     [row] = ch.rows_for("loom.memory_chunks")
     assert row["created_at"] == january and row["tombstoned_at"] == march
     # the live read selects the version column it carries forward
-    assert any("source_local_path, created_at" in s for s in ch.query_all_sqls)
+    assert any(f"{sc._CHUNK_COLUMNS[-1]}, created_at" in s for s in ch.query_all_sqls)
 
 
 @pytest.mark.asyncio

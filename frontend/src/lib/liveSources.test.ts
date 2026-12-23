@@ -15,6 +15,7 @@ import {
   portProblem,
   LIMIT_DEFAULTS,
   lineProblem,
+  matcherProblem,
   paramText,
   probeLabel,
   probeState,
@@ -152,6 +153,18 @@ describe("diffRows", () => {
     expect(block.fields[0]).toMatchObject({ field: "audience", before: null, after: "Writers and admins" });
   });
 
+  it("shows a PromQL template as a statement, right after the audience, then its query kind", () => {
+    const promql = {
+      ...changed,
+      fields: ["params", "query", "promql"],
+      before: { promql: "up", query: "range" },
+      after: { promql: 'up{a="b"}', query: "instant" },
+    };
+    const [block] = diffRows({ changes: [promql] });
+    expect(block.fields.map((f) => f.field)).toEqual(["promql", "query", "params"]);
+    expect(block.fields[0]).toMatchObject({ before: "up", after: 'up{a="b"}', statement: true });
+  });
+
   it("cuts a long value", () => {
     const long = { ...changed, fields: ["columns"], before: { columns: "x".repeat(500) }, after: { columns: [] } };
     const [block] = diffRows({ changes: [long] });
@@ -189,6 +202,26 @@ describe("lineProblem", () => {
       objects: [null, null],
       valueColumns: "db.raw is not one of this source's tables",
       filters: null,
+      matchers: [],
+    });
+  });
+
+  // Fails when a matcher the server refuses passes, or an empty new line is flagged.
+  it("checks a PromQL form's matchers and no table line", () => {
+    expect(matcherProblem({ label: "tenant", op: "=", value: "a" })).toBeNull();
+    expect(matcherProblem({ label: "__name__", op: "=", value: "up" })).toBe("A matcher cannot name __name__");
+    expect(matcherProblem({ label: "a-b", op: "=", value: "x" })).toBe("Use a label name");
+    const form = emptyForm("promql");
+    form.promql.enforced_matchers = [
+      { label: "", op: "=", value: "" },
+      { label: "9x", op: "=", value: "v" },
+    ];
+    expect(formProblems(form)).toEqual({
+      port: null,
+      objects: [],
+      valueColumns: null,
+      filters: null,
+      matchers: [null, "Use a label name"],
     });
   });
 });
@@ -261,6 +294,35 @@ describe("changedFields", () => {
     expect(changedFields(row, { ...formOf(row), credential: "s" })).toEqual({ credential: "s" });
   });
 
+  // Fails when an Edit sends a field the other engine refuses.
+  it("sends each engine's own fields alone", () => {
+    expect(changedFields(row, formOf(row))).not.toHaveProperty("promql");
+    const promql = liveRow({
+      engine: "promql",
+      objects: [],
+      database: null,
+      promql: {
+        path_prefix: "",
+        auth: "bearer",
+        tenant_header: "",
+        tenant_value: "",
+        enforced_matchers: [],
+      },
+    });
+    const form = { ...formOf(promql), database: "other", replicaHosts: "r.example.com" };
+    expect(changedFields(promql, form)).toEqual({});
+    form.promql = { ...form.promql, tenant_header: "X-Tenant", tenant_value: "acme" };
+    expect(changedFields(promql, form)).toEqual({
+      promql: {
+        path_prefix: "",
+        auth: "bearer",
+        tenant_header: "X-Tenant",
+        tenant_value: "acme",
+        enforced_matchers: [],
+      },
+    });
+  });
+
   it("sends an attestation with the objects only when the rows changed", () => {
     const form = formOf(row);
     form.objects = [{ ...form.objects[0], attested: true }];
@@ -292,6 +354,34 @@ describe("portProblem", () => {
   it("takes an empty Port or a port number, and nothing else", () => {
     for (const ok of ["", " ", "1", "8443", "65535"]) expect(portProblem(ok)).toBeNull();
     for (const bad of ["84a3", "0", "65536", "-1", "8443.5", "1e3"]) expect(portProblem(bad)).toBe("Use a port number");
+  });
+
+  // Fails when a PromQL add sends a table, a database or a credential its auth refuses.
+  it("sends a PromQL source's options and no table field", () => {
+    const form = {
+      ...emptyForm("promql"),
+      name: "metrics",
+      host: "m.example.com",
+      login: "x",
+      credential: "t",
+    };
+    expect(addBody(form)).toEqual({
+      name: "metrics",
+      engine: "promql",
+      host: "m.example.com",
+      secure: true,
+      credential: "t",
+      promql: {
+        path_prefix: "",
+        auth: "bearer",
+        tenant_header: "",
+        tenant_value: "",
+        enforced_matchers: [],
+      },
+    });
+    form.promql = { ...form.promql, auth: "none" };
+    expect(addBody(form)).not.toHaveProperty("credential");
+    expect(addBody(form)).not.toHaveProperty("login");
   });
 });
 

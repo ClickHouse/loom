@@ -1,0 +1,190 @@
+# Labels
+
+A row written from reads of other namespaces is a row a reader of its own namespace may
+not be entitled to. A label says what a reader must hold to read such a row: the
+namespaces it was derived from, each under the incarnation it was read in, and the people
+whose own reads it holds. This page describes the storage, the names and the read-side
+guards. No op writes a label yet, so every stored row carries the unlabelled defaults,
+and the gate refuses a namespace whose settings name a default label to every caller
+(`server/core/label_scope.py`, `server/auth/namespace_labels.py`).
+
+## Derived namespaces
+
+A labelled row is stored in its target's derived shadow, `<namespace>~derived`
+(`naming.shadow_of`, `is_shadow`, `target_of` in `server/core/naming.py`). Every name that
+ends in `~derived` after at least one character is reserved, so the shadow of an older name
+that holds a `~` is reserved too, as mirror (`acl-<24 hex>`) and code store (`crs-<24 hex>`)
+names are: no request, token, grant or registration may name one
+(`naming.RESERVED_REFUSED`), and the default namespace setting refuses one. The gate
+refuses a request that names one with that refusal before any grant is read, and an
+org-wide read or export leaves shadows out (`naming.reserved_name_sql`). A model endpoint
+treats a shadow as restricted, whatever the directory says
+(`server/llm/endpoint_posture.py`).
+
+A shadow sorts apart from its target by its namespace, so no label column joins a sort key
+and a namespace's scan never reaches its shadow's key range. Org-wide reads leave shadows
+out through `naming.not_reserved_sql`.
+
+## Columns
+
+| Column             | Type            | Default | Meaning                                                                                |
+| ------------------ | --------------- | ------- | -------------------------------------------------------------------------------------- |
+| `input_namespaces` | `Array(String)` | `[]`    | the sorted entries a reader must hold: `<namespace>#<incarnation>` or `user:<subject>` |
+| `label_set_id`     | `UInt64`        | `0`     | the id of that set of entries in `label_sets`; `0` is an unlabelled row                |
+| `reach_removed`    | `Array(String)` | `[]`    | the removals the row carries, `<namespace>#<incarnation>:<rule>`                       |
+| `derived_from_run` | `String`        | `''`    | the run the row was derived in                                                         |
+
+The head tables carry all four (`label_scope.LABELLED_TABLES`): `documents`, `memory`,
+`memory_records`, `conversations`, `session_briefs`, `skills`, `knowledge_reports` and
+`working_memory`. A table whose rows a read takes without their head carries
+`label_set_id` and `reach_removed` (`label_scope.DEPENDENT_TABLES`): `chunks`,
+`memory_embeddings`, `memory_chunks`, `conversation_embeddings` and
+`memory_record_fields`. The version histories `memory_versions`,
+`memory_record_versions` and `session_brief_revisions` carry the head columns their views
+copy (`label_scope.LABELLED_HISTORY`).
+
+Every other table the erasure census knows as holding content is listed in
+`label_scope.UNLABELLED_TABLES` with the reason it needs no label: promoted copies, the
+graph index copies `chunk_vectors` and `memory_vectors` (each candidate is read again on
+its base row, and no shadow is indexed), the code index, ledgers, caches and the parts of
+a document read through it, among others. `tests/unit/test_label_table_census.py` fails
+for a content table in none of the three, and for a labelled table whose columns
+`schemas/schema.sql` lacks.
+
+Under the Postgres memory authority, the `row` of `memory_current` and of
+`knowledge_heads` holds the fields in its `jsonb`, and `working_memory` holds them as
+columns. A Postgres `knowledge_reports` head holds none: an update there leaves the
+columns it does not name as they are stored.
+
+### Every rewrite carries them
+
+A version row is written over the row it replaces, and every builder carries the four
+columns from that row: memory versions and revisions; embeddings from their memory row,
+for `memory.set`, `memory.bulk_set` and a published revision alike
+(`rows.search_document_row`); documents (`STICKY_COLUMNS`); chunks from the document head
+they are cut from; set chunks from the memory row the write committed; record closes and
+restamps, with the restamped field rows; session briefs; report versions; and
+working-memory blocks, including the blocks the first boot under the Postgres authority
+copies. A row with a new key takes the defaults. A build that knows the columns therefore
+keeps a label a later build wrote through its own appends, replacements and deletes.
+
+The memory snapshot carries no label. `namespace.snapshot` of a namespace that holds a
+memory with a label or a removal refuses with 409 `PRECONDITION_FAILED`
+(`reason: "labels_not_in_release"`) and exports nothing, so no restore writes such a row
+back without its label. An instance export refuses the same way for a memory or a document
+that carries one (`instance_export.refuse_labelled`), and removes what it wrote: the bundle
+carries no label either. Nor does it carry label settings: an export that selects a
+namespace whose settings differ from the defaults refuses before it writes anything
+(`instance_export.refuse_label_settings`), or the target would serve a namespace with a
+default label to every reader. The head-state hash leaves the columns out, so it reads the
+same on builds with and without them.
+
+## Label state
+
+| Table                      | Key                                                      | Holds                                                                                                   |
+| -------------------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `label_sets`               | `(org, namespace, label_set_id)`                         | a shadow's sets: the entries each set id stands for                                                     |
+| `label_removals`           | `(org, namespace, removed_namespace, incarnation, rule)` | the removal entries a target's rows carry, one row each                                                 |
+| `namespace_incarnations`   | `(org, namespace)`                                       | each erased namespace's incarnation, `0` for a namespace never erased                                   |
+| `namespace_label_settings` | `(org, namespace)`                                       | a namespace's `default_label`, the bots a working namespace works for, who may declassify, two switches |
+
+`label_sets` and `label_removals` have Postgres twins with the same keys. The last two
+hold no content. All four are `ReplacingMergeTree(version)`; the
+[storage layout](storage-layout.md#the-clickhouse-tables) places them.
+
+`namespace_labels` keeps one value per org that holds every settings row, cached as the
+grant cache keeps an org's groups (`grant_cache.org_value` under the kind `labels`). A
+settings write moves that watermark, so every process reads the org's settings again; the
+gate reads only that value. An erasure adds an incarnation row for good, so that table
+grows with every name an org ever erased: `namespace_labels.facts` reads the incarnations
+of the names it is asked about by key, beside the cached settings, and no cache holds them.
+A read that fails, or an org with more than `namespace_labels.ROWS_MAX` settings rows,
+refuses the request with 503 `label_state_unavailable` (`retry_after_s` 5): no request is
+served as if no namespace had a setting. Both writes are quorum inserts
+(`ch.quorum_writes`), and both reads see every write acknowledged before them
+(`ch.sequential_reads`).
+
+The label state lives in ClickHouse alone, under the Postgres memory authority too. Every
+gate check that names a namespace reads it, so once `grant_cache_ttl_seconds` passes with
+ClickHouse unreachable, such a check answers 503 `label_state_unavailable`, the point reads
+and writes Postgres serves included. A check of the org's own rows (`-`) or of every
+namespace (`*`) reads nothing ([storage authority](storage-authority.md#failure)).
+
+## A namespace with a default label
+
+This build applies no label, so a namespace whose settings name a default label is
+refused to every read:
+
+- The gate's last step, `namespace_labels.filter_reach` at the end of
+  `authz._check_authorized_claims`, refuses it to every caller in the words of a name the
+  caller's claim does not cover, and with auth off as a namespace it cannot access. An org
+  admin, a platform admin and a caller with auth off get an empty answer for a name that
+  does not exist, so to them the refusal differs from that answer; neither serves
+  content. Every request form passes through it: `check_authorized`, `row_reach`,
+  `row_in_scope` and the cached gate. With auth off the op gate checks no claim or grant,
+  so it takes the label step alone (`gates.authorize`).
+  The op gate's fallbacks, an agent's own namespace, an owner completing a registration
+  and a repository member's write, never admit it: the caller's own check can refuse
+  before the label step runs, so the op gate takes that step again before any fallback
+  (`member_writes.authorize_op`).
+- An org-wide read leaves it out of its namespaces (`context.every_namespace_scope`, and
+  the org scope with auth off), and so does the caller's fan-out over its own namespaces,
+  `all_mine` searches and `namespace.list_mine` included (`context.resolve_my_namespaces`,
+  collections and auth off too).
+- `namespace.list`, `admin.users` and the unread sources an erasure's status names leave
+  it out by name (`context.listing_hidden_from`). `erasure.export` leaves its rows out by
+  name, with auth off too, and so does the audit log's list of the erasure rows under `-`
+  (`context.org_wide_hidden_names`); the gate refuses a signed-in export of it by name.
+- A copy rule from it stands as restricted, before any grant is read
+  (`copy_rule_standing`).
+
+`authz.claims_reach`, which decides an authority Loom keeps for an owner rather than a
+read, does not take the label step. Neither does an erasure's own check: an org admin may
+erase the namespace.
+
+## Erasure
+
+A namespace erasure names each namespace's shadow beside it (`saga_steps.erased_scope`),
+so every namespace step and census count reaches the shadow's rows. Its first step,
+`namespace_incarnations.bump`, records each named namespace's new incarnation: the second
+the erasure was recorded times 10^9, also the row's version, so a resumed run writes the
+same row and a replayed older erasure never takes a newer one back. A label entry of an
+earlier incarnation is then held by no reader, whatever later steps leave. The erasure
+ledger records whole seconds, so two erasures of one name recorded in the same second
+share an incarnation: a label entry written between them is still held after the second.
+`label_state.delete` deletes the namespaces' label sets and removal entries and the named
+namespaces' label settings, so a later owner of the name inherits none;
+`pg_label_state.delete` deletes the Postgres twins. A user erasure deletes the label sets
+that hold the user's person entry, in both stores.
+
+## Rolling upgrades
+
+The migration that adds the columns refuses to run while a namespace whose name ends in
+`~derived` is registered or holds live rows (`prechecks.no_shadow_names`): once this build
+serves, no request reaches such a namespace, and an erasure of the name before `~derived`
+would erase it too ([rolling upgrades](rolling-upgrades.md), rule 671).
+
+During an upgrade a build that does not know the columns writes version rows without
+them. No build writes a label yet, so those rows lose nothing. Before any build writes a
+label or a default label, every live build carries the columns and reads the settings
+(`label_scope.LABEL_READER_MIGRATION`), so an older build refuses a namespace with a
+default label instead of serving it.
+
+`ops.capabilities` and `GET /v1/whoami` answer `write_labels: "pending"`: this
+deployment labels no write yet.
+
+An op that is not read-only refuses an unknown `dry_run` or `preview_sha256` argument with
+422 `UNKNOWN_ARGUMENT`, naming the keys in `ignored_args`, and changes nothing
+(`server/transport/arg_check.py`). A client that sends a dry run to a replica that does
+not know it gets a refusal, never a real write. A read-only op still serves and reports
+the key.
+
+Do not roll back below this release once a row carries `reach_removed` or a setting names
+a default label: an older build drops the columns from the rows it rewrites and serves
+the namespace ([upgrades](../operations/upgrades.md)).
+
+## Related
+
+- [Sharing](sharing.md): grants, collections and reading for an audience.
+- [Storage layout](storage-layout.md), [rolling upgrades](rolling-upgrades.md).
+- [Security](security.md): the gate and restricted namespaces.
