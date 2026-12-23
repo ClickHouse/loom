@@ -11,12 +11,14 @@ from server.assistant.domain import names
 from server.help.app import docs as help_docs
 from server.help.domain import index as help_index
 
-# The fields of a result that echo its call rather than what it read, so a name the model
-# wrote into its own call is never one a read returned: on any read, the options served
-# otherwise than asked and the call that reads the rest; on `insights.query`, the columns
-# (an unnamed one is named by its expression), the statement it ran and its report of the
-# document sets it was sent; on `knowledge.query`, the columns its plan named and the
-# receipt, which holds the plan, its parameters and the statement it compiled to.
+# The fields of a result that echo its call rather than what it read, so the copy they hold
+# of a name the model wrote into its call never makes the name known. At any depth, since
+# each section of a `search.query` result carries them as a whole result does: the options
+# served otherwise than asked and the call that reads the rest. At the top of an
+# `insights.query` result: the columns (an unnamed one is named by its expression), the
+# statement it ran and its report of the document sets it was sent. At the top of a
+# `knowledge.query` result: the columns its plan named and the receipt, which holds the
+# plan, its parameters and the statement it compiled to.
 _ECHOES: Final = frozenset({"applied", "cut"})
 _ECHOES_BY_OP: Final[Mapping[str, frozenset[str]]] = {
     "insights.query": _ECHOES | {"columns", "statement", "doc_sets"},
@@ -27,7 +29,7 @@ _ECHOES_BY_OP: Final[Mapping[str, frozenset[str]]] = {
 async def unknown_names(answer_text: str, receipts: Sequence[Receipt]) -> list[str]:
     """The op and LOOM_* names `answer_text` writes that this build neither serves nor
     documents and that no result of `receipts`, the answer's reads that answered, holds
-    verbatim (`names.quoted`) outside the fields that echo its call (`_ECHOES_BY_OP`);
+    verbatim (`names.quoted`) outside the fields that echo its call (`_read`);
     none when the documentation cannot be read, since every name it writes would then
     look unknown. A refused call, a repeat and the caller's history are no receipt, so
     none of them makes a name known."""
@@ -42,21 +44,18 @@ async def unknown_names(answer_text: str, receipts: Sequence[Receipt]) -> list[s
 
 
 def _read(receipt: Receipt) -> Iterator[str]:
-    """Every string `receipt`'s result holds outside the fields that echo its call."""
+    """Every string `receipt`'s result holds, at any depth, outside the fields that echo
+    its call: its op's at the top (`_ECHOES_BY_OP`), `_ECHOES` below it. A field of the
+    read's own data with one of those names is skipped too, which can leave a name
+    unknown but never makes one known."""
     echoes = _ECHOES_BY_OP.get(receipt.op, _ECHOES)
-    return _strings([value for key, value in receipt.result.items() if key not in echoes])
-
-
-def _strings(value: Any) -> Iterator[str]:
-    """Every string `value` holds, a JSON value as a result is: its own, its list items'
-    and its object values', at any depth."""
-    stack = [value]
+    stack: list[Any] = [value for key, value in receipt.result.items() if key not in echoes]
     while stack:
         item = stack.pop()
         if isinstance(item, str):
             yield item
         elif isinstance(item, dict):
-            stack.extend(item.values())
+            stack.extend(value for key, value in item.items() if key not in _ECHOES)
         elif isinstance(item, list):
             stack.extend(item)
 

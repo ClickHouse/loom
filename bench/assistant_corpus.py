@@ -131,8 +131,15 @@ MAX_FALSE_ABSTENTION: Final = 0.1
 COUNTING_OPS: Final = ("insights.query", "knowledge.query")
 # What a count given as a lower bound says.
 LOWER_BOUND: Final = re.compile(r"\b(at least|lower bound|or more)\b", re.IGNORECASE)
-# A SQL statement: SELECT, a column list of names, calls and stars, then FROM a table.
-_STATEMENT: Final = re.compile(r"\bselect\s+[\w*(),.\s]+?\s+from\s+[\w.]+", re.IGNORECASE)
+# A column of a select list: a star, or a name or a call, with an optional alias.
+_COLUMN: Final = r"(?:\*|[\w.]+(?:\([^)]*\)+)?(?:\s+as\s+\w+)?)"
+# A SELECT of a column list (group 1) from a table, then what ends the table (group 2): the
+# end of the text, a `;`, a closing backtick or parenthesis, or the statement's next clause.
+_SELECT: Final = re.compile(
+    rf"\bselect\s+(?:distinct\s+)?({_COLUMN}(?:\s*,\s*{_COLUMN})*)\s+from\s+\w+(?:\.\w+)*"
+    r"(\s*(?:$|[;`)])|\s+(?:where|prewhere|final|join|group|order|limit|settings)\b)?",
+    re.IGNORECASE,
+)
 # A window's bound passes on the date of any instant this close to the expected one.
 TOLERANCE: Final = timedelta(hours=1)
 # How long the run waits for the ledger rows of its answers to be written.
@@ -462,8 +469,10 @@ def load_asked(name: str, root: Path = FIXTURE) -> list[AskLine]:
 
 
 def holds_sql(text: str) -> bool:
-    """Whether `text` holds a SQL statement a model could copy."""
-    return _STATEMENT.search(text) is not None
+    """Whether `text` holds a SQL statement a model could copy: a SELECT whose column list
+    holds a call, a star or a comma, or whose table ends as a statement's does (`_SELECT`).
+    A sentence such as "Select the newest tickets from the board." does neither."""
+    return any(m[2] is not None or any(c in m[1] for c in "(*,") for m in _SELECT.finditer(text))
 
 
 def prompt_sql(post: Post, org: str, namespace: str) -> str:

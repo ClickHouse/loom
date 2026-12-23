@@ -20,12 +20,13 @@ from server.assistant.app.tools import Receipt
 from server.assistant.domain import context, corpus, corpus_context, instructions, names
 from server.assistant.domain import support as rule
 from server.core.errors import AssistantUpstreamError
-from server.core.read_envelope import LegCoverage, present_coverage
+from server.core.read_envelope import Applied, Cut, LegCoverage, NextCall, present_coverage
 from server.help.app import docs
 from server.insights.domain.doc_sets import statement_of
 from server.knowledge.api.models_query import KnowledgeQueryOutput, QueryReceipt, QueryResultColumn
 from server.knowledge.app import facet_reads
 from server.llm import agent as model
+from server.memory.app.loom_search import fanout
 from server.memory.domain import prompt_fence
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.operations.toolsets import ASSISTANT_FORCED_ARGS, ASSISTANT_OP_INPUTS
@@ -478,6 +479,29 @@ def test_a_name_the_call_wrote_stays_unknown_where_its_result_echoes_it(shipped:
     assert asyncio.run(citations.unknown_names(said, echoed)) == ["LOOM_FOO_BAR"]
     # A row the statement read is what the read returned.
     found = Receipt("insights.query", sent, {**counted, "rows": [["LOOM_FOO_BAR"]]}, "m", 1)
+    assert asyncio.run(citations.unknown_names(said, [found])) == []
+
+
+def test_a_name_the_search_was_sent_stays_unknown_where_a_section_echoes_it(
+    shipped: Path,
+) -> None:
+    said = "Set `LOOM_FOO_BAR` to 1."
+    asked = "How do I set LOOM_FOO_BAR?"
+    # The memory section's next page repeats the query, as does the next page of a
+    # listing ordered by date, and an option served otherwise repeats what was sent.
+    memory = fanout.memory_section({"results": [], "next_page": "p1"}, asked, NAMESPACE)
+    assert memory["cut"]["next"]["arguments"]["query"] == asked
+    narrowed = Applied(field="contains", requested="LOOM_FOO_BAR", served=None)
+    memory["applied"] = [narrowed.model_dump(mode="json")]
+    listing = NextCall(op="search.query", arguments={"query": asked, "order": "recent"})
+    later = Cut(reason="limit", next=listing).model_dump(exclude_none=True)
+    knowledge = {"results": [], "cut": later}
+    result = {"memory": memory, "knowledge": knowledge}
+    searched = Receipt("search.query", {"query": asked}, result, "model_tool", 1)
+    assert asyncio.run(citations.unknown_names(said, [searched])) == ["LOOM_FOO_BAR"]
+    # A hit of a section is what the search read.
+    hit = {**knowledge, "results": [{"source_uri": DOC, "text": "LOOM_FOO_BAR=1"}]}
+    found = Receipt("search.query", {"query": asked}, {**result, "knowledge": hit}, "m", 1)
     assert asyncio.run(citations.unknown_names(said, [found])) == []
 
 

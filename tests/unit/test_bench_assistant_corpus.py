@@ -309,8 +309,14 @@ def test_an_unanswerable_line_passes_on_an_abstention_with_no_support() -> None:
 def test_a_statement_in_the_instructions_or_the_guide_withholds_a_count_run() -> None:
     assert bench.holds_sql("SELECT count() FROM docs_late WHERE x")
     assert bench.holds_sql("select a, b\nfrom tickets")
-    # A sentence that names the keyword is no statement.
+    assert bench.holds_sql("SELECT * FROM tickets")
+    # One plain column: the table ends the text or comes before the next clause.
+    assert bench.holds_sql("select title from docs")
+    assert bench.holds_sql("select title from docs order by title")
+    # A sentence that names the keyword, or reads "select ... from", is no statement.
     assert not bench.holds_sql("Run a SELECT with the SQL tool; cite the statement it returns.")
+    assert not bench.holds_sql("Select the newest tickets from the board")
+    assert not bench.holds_sql("Select one from the list.")
 
     def guide(content: str) -> bench.Post:
         def post(path: str, body: dict[str, Any]) -> Any:

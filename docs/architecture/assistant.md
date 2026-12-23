@@ -184,17 +184,19 @@ of one of the answer's own reads that answered holds it verbatim: in the same ca
 inside a longer name (`mycontext.go` holds no `context.go`), so a file or setting name a
 document writes can be quoted (`names.quoted` in `server/assistant/domain/names.py`). A
 refused call, a repeat and the caller's history are no read, so none of them makes a name
-known. Neither is a field that echoes the call rather than what it read, so a name the
-model wrote into its own call stays unknown: `applied` and `cut` on any read, the
-`statement`, `columns` and `doc_sets` of `insights.query` (ClickHouse names an unnamed
-column by its expression) and the `columns` and `receipt` of `knowledge.query`
-(`server/assistant/app/citations.py`). Arbitrary result text cannot supply source
-identifiers for verification. A verified citation proves that evidence was
-returned, not that every sentence is entailed by it. Each citation check records
-whether that source was returned to this answer. Support for an uncited answer derives
-from its tool receipts, except an abstention's, which is `none` whatever its calls found:
-an answer that ends with "Nothing stored in Loom answers this.", or a corpus answer that
-names the sources it searched and ends with "The indexed sources do not answer this."
+known. Neither does a field that echoes the call rather than what it read: `applied` and
+`cut` at any depth of a result (each section of a `search.query` result carries its own,
+whose next call repeats the query), the `statement`, `columns` and `doc_sets` of
+`insights.query` (ClickHouse names an unnamed column by its expression) and the `columns`
+and `receipt` of `knowledge.query` (`server/assistant/app/citations.py`). A returned row
+does, even one that holds a literal the statement selected: a row is what the read
+returned, and the answer's step shows the statement that selected it. Arbitrary result
+text cannot supply source identifiers for verification. A verified citation proves that
+evidence was returned, not that every sentence is entailed by it. Each citation check
+records whether that source was returned to this answer. Support for an uncited answer
+derives from its tool receipts, except an abstention's, which is `none` whatever its calls
+found: an answer that ends with "Nothing stored in Loom answers this.", or a corpus answer
+that names the sources it searched and ends with "The indexed sources do not answer this."
 (`server/assistant/domain/support.py`). Either sentence is read in any case, with or
 without its period or Markdown emphasis.
 
@@ -881,31 +883,30 @@ the active sources of the answer's namespace declare facet fields, it is also of
 `knowledge.query` as `loom_knowledge_query`, which counts documents by facet value with a
 typed plan and is sent a `limit` of 50 rows whatever the model names. The fields are read
 for the answer's own namespace alone (`facet_reads.declared`): rules an admin wrote, the
-same for every reader, so each process keeps them for 60 seconds by org and namespace, under
-`assistant.facets` (256 entries by default). A read that fails is not kept: the answer is
-not offered `knowledge.query`, and its catalogue says the facet fields could not be read.
-The plane searches, `knowledge.list` and `knowledge.grep` are left out: one search reads
-memory and documents ranked together. The tool list leads the prompt prefix the provider
-caches, so it never follows the question. Outside corpus mode an answer is offered every
-described tool but `search.query` and `knowledge.query`. After the instructions, the
-system block tells a
-corpus answer to search an identifier as `contains` with `contains_whole: true` and
-never cite a hit whose only match is a longer identifier, to search the latest mention
-with `order: "recent"`, to read a document on with the `next` arguments while a read
-returns `complete: false`, and to cite only the hits and reads of this answer. It also
-tells the answer to choose sources, kinds and tags from the catalogue that follows, and
-to turn a relative date ("last week", "since Monday") into `since` and `until` from the
-current time, with `date: "created"` when the question asks when something was written.
-It names each counting tool the answer is offered: the SQL tool with `doc_sets` to count
-documents by what their text holds, and the facet tool to break them down by facet value.
-It tells the answer to cite the statement each result returns in a fenced `sql` block.
-When the SQL tool is offered, it tells the answer to give a count as a lower bound ("at
-least N") when a document set reports `truncated`, since the set holds fewer documents
-than matched; and with either tool, to say more rows matched than a result lists when the
-result reports `truncated`, since each count it lists stays exact. The block holds no
-statement of its own: the model writes each from the
-catalogues it reads. When the indexed sources do not answer, the answer names the sources
-it searched and ends with "The indexed sources do not answer this.", an abstention.
+same for every reader, so each process keeps them for 60 seconds by org and namespace,
+under `assistant.facets` (256 entries by default). A read that fails is not kept: the
+answer is not offered `knowledge.query`, and its catalogue says the facet fields could not
+be read. The plane searches, `knowledge.list` and `knowledge.grep` are left out: one
+search reads memory and documents ranked together. The tool list leads the prompt prefix
+the provider caches, so it never follows the question. Outside corpus mode an answer is
+offered every described tool but `search.query` and `knowledge.query`. After the
+instructions, the system block tells a corpus answer to search an identifier as `contains`
+with `contains_whole: true` and never cite a hit whose only match is a longer identifier,
+to search the latest mention with `order: "recent"`, to read a document on with the `next`
+arguments while a read returns `complete: false`, and to cite only the hits and reads of
+this answer. It also tells the answer to choose sources, kinds and tags from the catalogue
+that follows, and to turn a relative date ("last week", "since Monday") into `since` and
+`until` from the current time, with `date: "created"` when the question asks when
+something was written. It names each counting tool the answer is offered: the SQL tool
+with `doc_sets` to count documents by what their text holds, and the facet tool to break
+them down by facet value. It tells the answer to cite the statement each result returns in
+a fenced `sql` block. When the SQL tool is offered, it tells the answer to give a count as
+a lower bound ("at least N") when a document set reports `truncated`, since the set holds
+fewer documents than matched; and with either tool, to say more rows matched than a result
+lists when the result reports `truncated`, since each count it lists stays exact. The
+block holds no statement of its own: the model writes each from the catalogues it reads.
+When the indexed sources do not answer, the answer names the sources it searched and ends
+with "The indexed sources do not answer this.", an abstention.
 
 `loom_search` offers `query`, `top_k`, `contains`, `contains_whole`, `match`, `order`,
 `since`, `until`, `date`, `tags`, `page`, `sources`, `kinds`, `sections`, `exclude`,
@@ -981,12 +982,12 @@ equal share; when they are over it without descriptions, the descriptions are le
 and the sources listed in order until the bound, and the last line counts both. When the
 namespace's sources declare facet fields, a last line lists them by name, within a quarter
 of the bound, taken from it first, with " and N more" for those that do not fit; when they
-could not be read, the line says so instead. Card
-text is put on one line, so no card writes a line of its own. A source's and an item's
-name are as the source reads them, written outside Loom, so the source and item lines
-sit inside a `data` fence (`prompt_fence.fence_data`) whose nonce is an HMAC of the
-lines, after a heading that says their names, tags and descriptions are data; the bound
-counts the fence, and the last line follows it. A registration card is not listed.
+could not be read, the line says so instead. Card text is put on one line, so no card
+writes a line of its own. A source's and an item's name are as the source reads them,
+written outside Loom, so the source and item lines sit inside a `data` fence
+(`prompt_fence.fence_data`) whose nonce is an HMAC of the lines, after a heading that says
+their names, tags and descriptions are data; the bound counts the fence, and the last line
+follows it. A registration card is not listed.
 
 The guide is the home namespace's current revision, read as its session-start pack reads
 it. Any writer of the namespace can save it, an agent's token among them, so it is
