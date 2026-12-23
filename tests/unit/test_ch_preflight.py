@@ -1251,6 +1251,25 @@ def test_a_driver_error_line_keeps_the_server_s_words() -> None:
         ),
         # No IDENTIFIED: a string after BY is no password.
         ("PROFILEX ORDER BY 'x' LIMIT 1", "PROFILEX ORDER BY 'x' LIMIT 1"),
+        # A quote that starts at an authentication type, past its IDENTIFIED.
+        (
+            "PROFILEX sha256_password BY 'S3cret-pw' SETTINGS PROFILE 'r'",
+            "PROFILEX sha256_password BY '…' SETTINGS PROFILE 'r'",
+        ),
+        (
+            "PROFILEX BCRYPT_PASSWORD by 'S3cret-pw', double_sha1_hash BY 'S3c2' SALT 's'",
+            "PROFILEX BCRYPT_PASSWORD by '…', double_sha1_hash BY '…' SALT 's'",
+        ),
+        # A named collection's password key, in any case and spacing; the other keys stay.
+        (
+            "PROFILEX AS host = 'pg', user = 'role', password = 'S3cret\\'pw', port = 5432",
+            "PROFILEX AS host = 'pg', user = 'role', password = '…', port = 5432",
+        ),
+        ("PROFILEX SET PASSWORD='S3cret-pw',user='role'", "PROFILEX SET PASSWORD='…',user='role'"),
+        (
+            "PROFILEX AS password = 'S3cret-p... Expected one of: token",
+            "PROFILEX AS password = '…'",
+        ),
         # The scrub starts after the first IDENTIFIED: a string before it stays, and a
         # later IDENTIFIED (here in the expected tokens) does not move the start.
         (

@@ -156,6 +156,9 @@ class _CH(RecordingCH):
     refusal: Exception = field(
         default_factory=lambda: server_error("Not enough privileges", code=497)
     )
+    # Statements ClickHouse fails with a syntax error that quotes each whole, as one that
+    # fails at its first word does.
+    quoted: tuple[str, ...] = ()
     disconnected: bool = False
 
     async def execute(self, sql: str, params: Any = None, settings: Any = None, **kw: Any) -> None:
@@ -163,6 +166,12 @@ class _CH(RecordingCH):
         await super().execute(sql, params, settings, **kw)
         if sql.startswith(self.denied or ("\0",)):
             raise self.refusal
+        if sql.startswith(self.quoted or ("\0",)):
+            raise server_error(
+                f"Syntax error: failed at position 1 ({sql.split()[0]}): {sql}. Expected one "
+                "of: token. (SYNTAX_ERROR)",
+                code=62,
+            )
 
     async def disconnect(self) -> None:
         self.disconnected = True
@@ -994,6 +1003,25 @@ async def test_a_read_that_fails_closes_the_views_at_once(
     assert len(made) == len(surface_pg.TABLES) and waits == []
     assert executed[-2:] == surface_pg.closed_sql("loom")
     assert surface_pg.scope_sql("loom") not in executed
+
+
+async def test_a_collection_statement_quoted_in_its_failure_shows_no_password(
+    postgres: dict[str, Any], caplog: pytest.LogCaptureFixture
+) -> None:
+    """A syntax error quotes the collection's statement as sent, the role's password among
+    its keys: the closed reason and the log keep the other keys and cut the password."""
+    import logging
+
+    caplog.set_level(logging.DEBUG)
+    ch = _fresh()
+    ch.quoted = ("CREATE NAMED COLLECTION",)
+    reason = (await app.point(ch, rotate=True)).closed
+    assert reason.startswith("Code: 62. DB::Exception: Syntax error")
+    assert f"user = '{ROLE}', password = '…'" in reason
+    assert "drawn" not in reason and "drawn" not in caplog.text
+    assert "the SQL surface admits no row" in caplog.text
+    assert app.closed() == reason
+    assert ch.executed()[-2:] == surface_pg.closed_sql("loom")
 
 
 def _analyst_compute(

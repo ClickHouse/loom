@@ -613,12 +613,14 @@ pointed at Postgres or a table they read is missing; `loom migrate` always sets 
 A setup that fails leaves both source views reading no table and admitting no row, so every
 SQL user reads nothing and no query opens a Postgres session, until a later `loom migrate`
 succeeds; boots do not try again. The boot and `loom migrate` go on, `/v1/health` reports
-`sql_surface_unprovisioned` with the cause, and `loom doctor` checks each replica's read of
-both views (`sql_surface`) and the session it opens to Postgres (`sql_surface_link`: it
-fails unless the DSN asks `sslmode=verify-full`, the session is TLS and it carries the
-role's bounds, and warns for a client address that is globally routable). Each serving
-process reads the views' state again on every heartbeat (`LOOM_INSTANCE_HEARTBEAT_SECONDS`),
-so its `/v1/health` follows a `loom migrate` that opened or closed them.
+`sql_surface_unprovisioned` with the cause (ClickHouse's error line, with the role's
+password cut out where it quotes the collection's statement), and `loom doctor` checks each
+replica's read of both views (`sql_surface`) and the session it opens to Postgres
+(`sql_surface_link`: it fails unless the DSN asks `sslmode=verify-full`, the session is TLS
+and it carries the role's bounds, and warns for a client address that is globally
+routable). Each serving process reads the views' state again on every heartbeat
+(`LOOM_INSTANCE_HEARTBEAT_SECONDS`), so its `/v1/health` follows a `loom migrate` that
+opened or closed them.
 
 Under ClickHouse-only nothing here runs: the source views read `loom.sql_access`, the
 directory and the code repo registry in ClickHouse.
