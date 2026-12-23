@@ -562,15 +562,18 @@ def test_loom_local_models_writes_nothing_over_another_llm_and_says_so(
         ) in out
         return
     # The option alone, which every launcher of Lite takes.
-    chooses = (
-        "sets LOOM_LLM_PROVIDER=none, which runs no server-side LLM job"
+    said = (
+        "loom.env sets LOOM_LLM_PROVIDER=none, which runs no server-side LLM job"
         if where == "none in loom.env"
-        else "chooses an LLM"
+        else "the environment or loom.env chooses an LLM"
     )
     assert (
-        f"! LOOM_LOCAL_MODELS=ollama writes nothing: the environment or loom.env {chooses} "
+        f"! LOOM_LOCAL_MODELS=ollama writes nothing: {said} "
         "(the `--local-llm ollama` option writes the local-LLM preset over it)\n"
     ) in out
+    if where == "none in loom.env":  # as the note says, the option writes over that line
+        _lite(monkeypatch, data, health=[None, _UP], local_llm="ollama")
+        assert _settings_file(data) == LITE_PRESET
 
 
 def _sdk_adds(monkeypatch: pytest.MonkeyPatch, data: Path) -> dict[str, str]:
@@ -658,7 +661,7 @@ def test_the_whole_preset_in_lites_environment_is_not_said(
     assert (loaded.llm_provider, loaded.llm_model) == ("local", "qwen3:8b")
 
 
-@pytest.mark.parametrize("held", ["provider", "preset"])
+@pytest.mark.parametrize("held", ["provider", "preset", "none"])
 def test_a_yaml_settings_file_choosing_the_llm_is_named_and_its_preset_lines_count(
     monkeypatch: pytest.MonkeyPatch,
     data: Path,
@@ -671,8 +674,13 @@ def test_a_yaml_settings_file_choosing_the_llm_is_named_and_its_preset_lines_cou
     nothing and the note names that file beside the environment and loom.env; with every
     preset key there, the local provider runs with the preset's lines and the start says
     nothing. Fails when the note names only the environment and loom.env, or when the
-    preset's lines are looked for in those two alone."""
-    lines = LITE_PRESET if held == "preset" else {"LOOM_LLM_PROVIDER": "local"}
+    preset's lines are looked for in those two alone. A `none` there is named as that
+    file's opt-out."""
+    lines = {
+        "preset": LITE_PRESET,
+        "provider": {"LOOM_LLM_PROVIDER": "local"},
+        "none": {"LOOM_LLM_PROVIDER": "none"},
+    }[held]
     yaml_file = tmp_path / "loom.yaml"
     yaml_file.write_text(
         "version: 1\nsettings:\n"
@@ -688,6 +696,12 @@ def test_a_yaml_settings_file_choosing_the_llm_is_named_and_its_preset_lines_cou
     out = capsys.readouterr().out
     if held == "preset":
         assert "writes nothing" not in out
+    elif held == "none":
+        assert (
+            "! LOOM_LOCAL_MODELS=ollama writes nothing: the file LOOM_SETTINGS_FILE names sets "
+            "LOOM_LLM_PROVIDER=none, which runs no server-side LLM job (the `--local-llm "
+            "ollama` option writes the local-LLM preset over it)\n"
+        ) in out
     else:
         assert (
             "! LOOM_LOCAL_MODELS=ollama writes nothing: the environment, loom.env or the file "

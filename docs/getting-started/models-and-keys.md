@@ -564,15 +564,15 @@ settings file Lite reads (`loom.env`, or the file `LOOM_ENV_FILE` names) gives t
 a non-empty `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`; and Lite's settings resolve no
 provider and no model. They resolve as the server reads them: the first of Lite's
 environment, the settings file and the YAML file `LOOM_SETTINGS_FILE` names that sets one
-wins, even with an empty value, and an empty provider or model is none.
+wins, even with an empty value, and an empty provider or model counts as unset.
 `LOOM_LLM_PROVIDER=none` is a provider chosen: the variable and the question leave it,
-and the option writes the preset over `loom.env`'s line. A key counts as
-choosing its provider: the server Lite starts copies the settings file's keys into its
-environment before it chooses one, all but those the environment sets, even empty, and
-none while `PYTHON_DOTENV_DISABLED` is true (`1`, `true`, `t`, `yes` or `y`, in any letter
-case). The variable and the question wait for a new directory because one Lite has served
-can hold an LLM saved in Models & keys, which a start does not read. Once written, the
-preset is the choice: later starts with the variable (or `local_llm="ollama"`) keep your
+and the option writes the preset over `loom.env`'s line. A key counts as choosing its
+provider: the server Lite starts copies the settings file's keys into its environment
+before it chooses one, all but those the environment sets, even empty, and none while
+`PYTHON_DOTENV_DISABLED` is true (`1`, `true`, `t`, `yes` or `y`, in any letter case).
+The variable and the question wait for a new directory because one Lite has served can
+hold an LLM saved in Models & keys, which a start does not read. Once written, the preset
+is the choice: later starts with the variable (or `local_llm="ollama"`) keep your
 edits to its lines and the model you pulled; the option writes the preset again. `off`, as
 the option or the variable, writes nothing and never asks. A start with no terminal (the
 user service, the SDK's), in the background of a shell (`&`), ephemeral or with
@@ -591,12 +591,11 @@ note is left out. Where the preset cannot apply:
   the start goes on.
 - A `LOOM_LLM_PROVIDER` that Lite's environment sets to a provider other than `local`
   (`none` included), or to an empty value, wins over `loom.env`: the option stops the
-  start with exit 2
-  (`loom.lite.ephemeral()` raises `RuntimeError`), naming the variable to unset, and a
-  `LOOM_LLM_MODEL` set beside it. The variable writes nothing, and the start goes on
-  with a note naming them. A `LOOM_LLM_MODEL` there without such a provider runs on the
-  preset's `local` provider: the option writes the preset and says that the variable
-  wins over `loom.env`.
+  start with exit 2 (`loom.lite.ephemeral()` raises `RuntimeError`), naming the variable
+  to unset, and a `LOOM_LLM_MODEL` set beside it. The variable writes nothing, and the
+  start goes on with a note naming them. A `LOOM_LLM_MODEL` there without such a provider
+  runs on the preset's `local` provider: the option writes the preset and says that the
+  variable wins over `loom.env`.
 - Where Lite's settings refuse to load with the preset's lines, as under a required
   inference gateway whose `LOOM_INFERENCE_GATEWAY_HOSTS` does not list the preset's
   model server, the option, and the variable where it would write, stop the start with

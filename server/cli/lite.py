@@ -776,6 +776,10 @@ def _llm_kept(
             where = f"the environment, {SETTINGS_FILE} or the file LOOM_SETTINGS_FILE names"
         chooses = "chooses an LLM"
         if settings.llm_provider == "none":  # an explicit opt-out, which no key infers
+            # Lite's environment's `none` is named above (`_llm_shadowing`).
+            where = SETTINGS_FILE
+            if "llm_provider" not in settings.loaded_from("env_file"):
+                where = "the file LOOM_SETTINGS_FILE names"
             chooses = "sets LOOM_LLM_PROVIDER=none, which runs no server-side LLM job"
         said = [f"{where} {chooses} ({option} over it)"]
     elif (data / "metadata").is_dir():
