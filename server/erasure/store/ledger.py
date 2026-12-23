@@ -28,6 +28,7 @@ from server.erasure.domain.ledger_sql import (
 )
 from server.erasure.domain.receipts import receipt_version
 from server.erasure.domain.scopes import (
+    SPEAKER_SCOPE_HELD,
     SPEAKER_SCOPE_IDENTIFIERS,
     SPEAKER_SCOPE_NAMESPACES,
     census_scope_type,
@@ -282,15 +283,16 @@ NOT_ONLY_RESERVED = (
 
 async def speaker_requesters(
     org: str, erasure_ids: Sequence[str], *, ch: _CHClient | None = None
-) -> dict[str, tuple[str, tuple[str, ...]]]:
-    """Per speaker saga of `erasure_ids` still in the ledger, its requester as stored and
-    the namespaces its scope names, none for a scope the parser refuses
-    (`SPEAKER_SCOPE_NAMESPACES`). A saga past the ledger's 90 days is absent."""
+) -> dict[str, tuple[str, tuple[str, ...], tuple[str, ...]]]:
+    """Per speaker saga of `erasure_ids` still in the ledger, its requester as stored, the
+    namespaces its scope names, none for a scope the parser refuses
+    (`SPEAKER_SCOPE_NAMESPACES`), and those its `namespaces` key holds
+    (`SPEAKER_SCOPE_HELD`). A saga past the ledger's 90 days is absent."""
     if not erasure_ids:
         return {}
     rows = await (ch or _default_client()).query_all(
         "SELECT toString(id) AS erasure_id, requester,"
-        f" {SPEAKER_SCOPE_NAMESPACES} AS namespaces"
+        f" {SPEAKER_SCOPE_NAMESPACES} AS namespaces, {SPEAKER_SCOPE_HELD} AS held"
         " FROM loom.erasure_requests FINAL"
         " WHERE id IN {ids:Array(UUID)} AND org = {org:String} AND scope_type = 'speaker'"
         f" AND {LIVE_LEDGER}"
@@ -298,7 +300,11 @@ async def speaker_requesters(
         params={"ids": list(erasure_ids), "org": org, "n": len(erasure_ids)},
     )
     return {
-        str(r["erasure_id"]): (str(r["requester"]), tuple(str(n) for n in r["namespaces"]))
+        str(r["erasure_id"]): (
+            str(r["requester"]),
+            tuple(str(n) for n in r["namespaces"]),
+            tuple(str(n) for n in r["held"]),
+        )
         for r in rows
     }
 

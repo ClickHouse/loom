@@ -278,6 +278,62 @@ async def test_the_ledgers_namespaces_are_read_only_where_the_parser_reads_the_s
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 @pytest.mark.asyncio
+async def test_the_namespaces_a_scope_holds_are_read_alike_by_the_ledger_and_by_status() -> None:
+    """`SPEAKER_SCOPE_HELD`, which the list's view terms read, and
+    `held_speaker_namespaces`, which status hands `saga_visible` for a scope the parser
+    refuses, read the same namespaces from every value: those of a scope the parser
+    accepts, those a refused scope's `namespaces` key holds, and none where that key is
+    no non-empty array of strings, none empty or `*`."""
+    stored = _stored()
+    most = [f"n{i}" for i in range(scopes.MAX_SPEAKER_NAMESPACES + 1)]
+    values = {
+        "stored": stored,
+        "request": _request(),
+        "stored with an unknown key": _with(stored, added_later=True),
+        "stored at an unknown version": _with(stored, v="speaker:v2"),
+        "a refused scope naming a hidden namespace": _with(
+            stored, added_later=True, namespaces=["eng", "vault"]
+        ),
+        "a namespace too many": _with(stored, namespaces=most),
+        "a namespace named twice": _with(stored, added_later=True, namespaces=["eng", "eng"]),
+        "an escaped namespace": '{"namespaces": ["\\u00e9ng", "q\\"o"]}',
+        "no namespaces": json.dumps({k: v for k, v in _REQUEST.items() if k != "namespaces"}),
+        "no namespace": _request(namespaces=[]),
+        "a blank namespace": _with(stored, added_later=True, namespaces=["eng", ""]),
+        "every namespace": _with(stored, added_later=True, namespaces=["eng", "*"]),
+        "a namespace that is no string": _with(stored, added_later=True, namespaces=["eng", 1]),
+        "namespaces as a string": _with(stored, added_later=True, namespaces="eng"),
+        "namespaces as an object": _request(namespaces={"eng": "eng"}),
+        "namespaces null": _request(namespaces=None),
+        "namespaces below the top level": '{"x": {"namespaces": ["eng"]}}',
+        "namespaces twice": '{"namespaces": ["eng"], "namespaces": ["vault"]}',
+        "whitespace": ' { "namespaces" : [ "eng" ] } ',
+        "NaN elsewhere": '{"namespaces": ["eng"], "x": NaN}',
+        "an array": json.dumps([_REQUEST]),
+        "no JSON": '{"namespaces": ["eng"]',
+        "empty": "",
+    }
+    rows = await LocalCH().query_all(
+        f"SELECT name, {scopes.SPEAKER_SCOPE_HELD} AS held"
+        " FROM (SELECT tupleElement(p, 1) AS name, tupleElement(p, 2) AS scope_value"
+        " FROM (SELECT arrayJoin({values:Array(Tuple(String, String))}) AS p))",
+        {"values": list(values.items())},
+    )
+    read = {r["name"]: r["held"] for r in rows}
+
+    assert read == {name: list(scopes.held_speaker_namespaces(v)) for name, v in values.items()}
+    assert read["stored"] == list(scopes.parse_speaker_scope(stored).namespaces)
+    assert read["request"] == list(scopes.parse_speaker_scope(_request()).namespaces)
+    assert read["a refused scope naming a hidden namespace"] == ["eng", "vault"]
+    assert read["a namespace too many"] == most
+    assert read["an escaped namespace"] == ["éng", 'q"o']
+    assert read["namespaces twice"] == ["eng"]
+    assert read["a namespace that is no string"] == read["every namespace"] == []
+    assert read["namespaces as a string"] == read["NaN elsewhere"] == read["no JSON"] == []
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
 async def test_a_person_list_reads_a_scopes_emails_as_a_path_read_of_the_value_does() -> None:
     """`SPEAKER_SCOPE_EMAILS`, read from the one parse the list's other terms share, names
     the emails a path read of the whole value names on every value, and the parser's

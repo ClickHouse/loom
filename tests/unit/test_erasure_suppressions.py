@@ -344,22 +344,51 @@ async def test_a_view_a_failed_read_cut_serves_no_requester_and_says_so(
     assert marks == [None]
 
 
-async def test_a_scope_the_parser_refuses_serves_its_requester_to_an_org_admin_alone(
+CAL = "5c7d9e1f-3a4b-4c6d-8e0f-1a2b3c4d5e6f"
+DEE = "7e9f0a1b-5c6d-4e8f-9a0b-2c3d4e5f6a7b"
+CAL_ENTRY = speaker_entries.entry_id_of(CAL, NS)
+DEE_ENTRY = speaker_entries.entry_id_of(DEE, NS)
+
+
+def _unreadable(erasure_id: str) -> dict[str, Any]:
+    """A ledger row whose stored scope the parser refuses and whose namespaces are a
+    string, which reads as holding no namespace."""
+    row = _ledger(erasure_id, [NS], later_key=True)
+    return row | {"scope_value": json.dumps(json.loads(row["scope_value"]) | {"namespaces": NS})}
+
+
+async def test_a_scope_the_parser_refuses_serves_its_requester_to_an_org_admin_it_shows_to(
     kept: KeptCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the requester of an erasure whose stored scope the parser refuses is
-    decided by the namespaces it holds: as `saga_visible` serves such an erasure, an
-    org-wide admin reads it by its role, a view a failed read cut included, and an admin
-    of a namespace it names does not, under a view that reaches every one of them."""
+    served by the caller's role alone, or decided as one whose namespaces the parser reads:
+    as `saga_visible` serves such an erasure, an org-wide admin reads it through a view
+    that reaches every namespace it holds, a cut view included, or, when they cannot be
+    read, through a whole view. An admin of a namespace it names reads it under no view.
+    A cut view serves no erasure the parser reads, and marks the answer once."""
     from contextvars import ContextVar
 
     from server.auth import authz, fail_closed
+    from server.erasure.app import speaker_authz
 
-    refused = [_ledger(ANA, [NS], later_key=True), _ledger(BEN, [NS, "vault"], later_key=True)]
+    await kept.insert(
+        store.TABLE,
+        [
+            _entry(CAL, DEC_3, email="cal@acme.com", reference=""),
+            _entry(DEE, DEC_3, email="dee@acme.com", reference=""),
+        ],
+    )
+    refused = [
+        _ledger(ANA, [NS], later_key=True),
+        _ledger(BEN, [NS, "vault"], later_key=True),
+        _unreadable(CAL),
+    ]
+    dana = "human:dana@acme.com"
     await kept.execute("TRUNCATE TABLE loom.erasure_requests")
     await kept.insert("loom.erasure_requests", refused)
+    # The fixture's whole view hides `vault`.
     out = {e.entry_id: e.requester for e in (await _list()).entries}
-    assert out == {ANA_ENTRY: "human:dana@acme.com", BEN_ENTRY: "human:dana@acme.com"}
+    assert out == {ANA_ENTRY: dana, BEN_ENTRY: "", CAL_ENTRY: dana, DEE_ENTRY: ""}
 
     async def _admin_of_eng(org: str, ns: str, role: Role, **_k: Any) -> bool:
         return ns == NS
@@ -376,23 +405,26 @@ async def test_a_scope_the_parser_refuses_serves_its_requester_to_an_org_admin_a
     monkeypatch.setattr(authz, "row_in_scope", _admin_of_eng)
     monkeypatch.setattr(auth_context, "restricted_namespaces_hidden_from", _no_hidden)
     out = {e.entry_id: e.requester for e in (await _list()).entries}
-    assert out == {ANA_ENTRY: "", BEN_ENTRY: ""}
+    assert set(out.values()) == {""}
     await kept.execute("TRUNCATE TABLE loom.erasure_requests")
     await kept.insert("loom.erasure_requests", [_ledger(ANA, [NS])])
     out = {e.entry_id: e.requester for e in (await _list()).entries}
-    assert out[ANA_ENTRY] == "human:dana@acme.com"
+    assert out[ANA_ENTRY] == dana
 
     async def _cut(org: str) -> list[str]:
         fail_closed.note_unreadable()  # the grant on a restricted namespace was unread
         return ["vault"]
 
+    marks: list[None] = []
     await kept.execute("TRUNCATE TABLE loom.erasure_requests")
-    await kept.insert("loom.erasure_requests", refused)
+    await kept.insert("loom.erasure_requests", [*refused, _ledger(DEE, [NS, "vault"])])
     monkeypatch.setattr(auth_context, "current_auth", _auth)
     monkeypatch.setattr(fail_closed, "_unreadable", ContextVar("unreadable", default=False))
     monkeypatch.setattr(auth_context, "restricted_namespaces_hidden_from", _cut)
+    monkeypatch.setattr(speaker_authz, "note_answered_unverified", lambda: marks.append(None))
     out = {e.entry_id: e.requester for e in (await _list()).entries}
-    assert out == {ANA_ENTRY: "human:dana@acme.com", BEN_ENTRY: "human:dana@acme.com"}
+    assert out == {ANA_ENTRY: dana, BEN_ENTRY: "", CAL_ENTRY: "", DEE_ENTRY: ""}
+    assert marks == [None]
 
 
 async def _no_hidden(org: str) -> list[str]:

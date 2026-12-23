@@ -14,7 +14,7 @@ import json
 import re
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any, Literal, NoReturn
 
 from server.core.naming import is_mirror_name, is_reserved_name, named
 from server.erasure.domain.person_hash import (
@@ -582,6 +582,16 @@ SPEAKER_SCOPE_IDENTIFIERS = _speaker_raw("identifiers")
 SPEAKER_SCOPE_EMAILS = f"JSONExtract({SPEAKER_SCOPE_IDENTIFIERS}, 'emails', 'Array(String)')"
 _NAMESPACES_RAW = f"JSONExtractArrayRaw({_speaker_raw('namespaces')})"
 
+# The namespaces a speaker scope's `namespaces` key holds, whatever else the scope holds,
+# as `held_speaker_namespaces` reads them: a non-empty array of strings, none empty or
+# `*`; none when they cannot be read so. A scope the parser accepts holds its namespaces;
+# the view decides one it refuses by these (`speaker_authz.visible_scopes`).
+SPEAKER_SCOPE_HELD = f"""if(notEmpty({_NAMESPACES_RAW})
+       AND arrayAll(n -> JSONType(n) = 'String' AND JSONExtractString(n) NOT IN ('', '*'),
+                    {_NAMESPACES_RAW}),
+       JSONExtract({_speaker_raw("namespaces")}, 'Array(String)'),
+       CAST([], 'Array(String)'))"""
+
 # The namespaces a speaker scope in `scope_value` names, as `parse_speaker_scope` reads
 # them: none where the parser refuses the value for the parts `erasure.list` reads, the
 # scope's shape, version and keys (what a build meets in a scope a later build wrote), its
@@ -593,14 +603,39 @@ SPEAKER_SCOPE_NAMESPACES = f"""if(if(has({_SPEAKER_KEYS}, 'v'),
           AND arrayAll(k -> has({_sql_strings(_STORED_KEYS)}, k), {_SPEAKER_KEYS}),
           arrayAll(k -> has({_sql_strings(_REQUEST_KEYS | IGNORED_REQUEST_KEYS)}, k),
                    {_SPEAKER_KEYS}))
-       AND length({_NAMESPACES_RAW}) BETWEEN 1 AND {MAX_SPEAKER_NAMESPACES}
-       AND arrayAll(n -> JSONType(n) = 'String' AND JSONExtractString(n) NOT IN ('', '*'),
-                    {_NAMESPACES_RAW})
+       AND length({SPEAKER_SCOPE_HELD}) BETWEEN 1 AND {MAX_SPEAKER_NAMESPACES}
        AND JSONType({SPEAKER_SCOPE_IDENTIFIERS}) = 'Object'
        AND arrayAll(k -> has({_sql_strings((*_IDENTIFIER_KINDS, _UPSTREAM_IDS))}, k),
                     JSONExtractKeys({SPEAKER_SCOPE_IDENTIFIERS})),
-       JSONExtract({_speaker_raw("namespaces")}, 'Array(String)'),
+       {SPEAKER_SCOPE_HELD},
        CAST([], 'Array(String)'))"""
+
+
+def held_speaker_namespaces(scope_value: str) -> tuple[str, ...]:
+    """The namespaces a speaker scope's `namespaces` key holds, whatever else it holds, as
+    `SPEAKER_SCOPE_HELD` reads them: a non-empty array of strings, none empty or `*`; none
+    when they cannot be read so. A key named twice reads its first value, as ClickHouse
+    reads it, and a value ClickHouse does not parse (`NaN`) holds none."""
+    try:
+        parsed = json.loads(
+            scope_value or "", object_pairs_hook=_first_of_each, parse_constant=_no_constant
+        )
+    except ValueError:
+        return ()
+    names = parsed.get("namespaces") if isinstance(parsed, dict) else None
+    if not isinstance(names, list) or not names:
+        return ()
+    if not all(isinstance(n, str) and n not in ("", "*") for n in names):
+        return ()
+    return tuple(names)
+
+
+def _first_of_each(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    return dict(reversed(pairs))
+
+
+def _no_constant(name: str) -> NoReturn:
+    raise ValueError(f"not JSON: {name}")
 
 
 def parse_speaker_scope(scope_value: str) -> SpeakerScope:

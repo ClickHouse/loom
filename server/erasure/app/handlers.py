@@ -87,8 +87,10 @@ from server.erasure.domain.scopes import (
     SESSION_ERASURE_MIGRATION,
     SPEAKER_ERASURE_MIGRATION,
     SPEAKER_SCOPE_EMAILS,
+    SPEAKER_SCOPE_HELD,
     SPEAKER_SCOPE_NAMESPACES,
     SpeakerScope,
+    held_speaker_namespaces,
     names_ignored_keys,
     names_purge,
     names_reserved,
@@ -838,14 +840,13 @@ async def _authorize_status_read(row: RequestStatusRow) -> bool:
     if auth is None:
         return True
     if scope_type == "speaker":
+        value = str(row["scope_value"])
         try:
-            namespaces: list[str] | None = sorted(
-                parse_speaker_scope(str(row["scope_value"])).namespaces
-            )
+            namespaces, refused = sorted(parse_speaker_scope(value).namespaces), False
         except ValueError:
-            namespaces = None
+            namespaces, refused = sorted(set(held_speaker_namespaces(value))), True
         try:
-            return await saga_visible(auth, row_org, namespaces)
+            return await saga_visible(auth, row_org, namespaces, refused=refused)
         except (ClassificationUnavailable, *BACKEND_NOT_NOW):  # a grant map, as below
             # Refused as the server's, never a 503 or 504 that would tell the id exists.
             note_answered_unverified()
@@ -1136,7 +1137,7 @@ def _parse_counts(raw: str | None) -> dict[str, int] | None:
 
 # The namespaces a namespace-list scope names, as the ledger holds it. A speaker scope's
 # are `SPEAKER_SCOPE_NAMESPACES`: none for one the parser refuses, which `saga_visible`
-# decides by the caller's role alone.
+# decides by the caller's role and the namespaces it holds (`SPEAKER_SCOPE_HELD`).
 _SCOPE_NS = "JSONExtract(scope_value, 'namespaces', 'Array(String)')"
 # The most namespaces a caller's speaker-saga admin test reads, 16 grants at a time.
 _ADMIN_NAMESPACES_MAX = 2000  # not a setting: bounds the grant checks of one read
@@ -1154,10 +1155,13 @@ async def _admin_namespaces(org: str, names: list[str]) -> list[str]:
     return out
 
 
-# No speaker saga whose stored scope names a namespace (`SPEAKER_SCOPE_NAMESPACES`). One the
-# parser refuses names none and stays listed to an org-wide admin, whom `saga_visible`
-# serves it by role.
-_NO_SPEAKER_SAGA = f" AND NOT (scope_type = 'speaker' AND notEmpty({SPEAKER_SCOPE_NAMESPACES}))"
+# The speaker sagas a cut view shows: none but those whose stored scope the parser refuses
+# (no `SPEAKER_SCOPE_NAMESPACES`) and whose namespaces can be read (`SPEAKER_SCOPE_HELD`),
+# which the view's terms then decide.
+_CUT_SPEAKER_SAGAS = (
+    f" AND NOT (scope_type = 'speaker' AND (notEmpty({SPEAKER_SCOPE_NAMESPACES})"
+    f" OR empty({SPEAKER_SCOPE_HELD})))"
+)
 
 
 async def _speaker_view(
@@ -1169,28 +1173,31 @@ async def _speaker_view(
     *,
     shares: list[str] | None = None,
 ) -> str:
-    """The set form of `speaker_authz.saga_visible`'s view test: no speaker saga naming a
-    namespace `hidden` from the caller, or a collection it may not read. None whose stored
-    scope names a namespace (`_NO_SPEAKER_SAGA`) while the view cannot be told: when a read
-    it needs failed (`cut`), marking the answer the server's, or while the collections the
-    caller reads cannot be told (`_collections_read`). `shares` are those collections when
-    the list already read them."""
-    if cut:
-        note_answered_unverified()
-        return _NO_SPEAKER_SAGA
+    """The set form of `speaker_authz.saga_visible`'s view test, over the namespaces each
+    speaker scope holds (`SPEAKER_SCOPE_HELD`), a refused one's included: no speaker saga
+    naming a namespace `hidden` from the caller, or a collection it may not read. While a
+    read the view needs failed (`cut`, or the read of the collections the caller reads),
+    which marks the answer the server's, none but a refused scope whose namespaces the cut
+    view reaches (`_CUT_SPEAKER_SAGAS`). `shares` are those collections when the list
+    already read them."""
     readable = None  # a platform admin reads every collection
     if not authz.is_platform_admin(auth):
-        readable = await _collections_read(auth, org) if shares is None else shares
-        if readable is None:
-            return _NO_SPEAKER_SAGA
-    named, bound = has_one_of(SPEAKER_SCOPE_NAMESPACES, hidden, "sp_hidden")
-    where = f" AND NOT (scope_type = 'speaker' AND {named})"
+        if shares is None:
+            shares, shares_cut = await noting_failures(sharing.readable(auth, org))
+            cut = cut or shares_cut
+        readable = shares
+    where = ""
+    if cut:
+        note_answered_unverified()
+        where = _CUT_SPEAKER_SAGAS
+    named, bound = has_one_of(SPEAKER_SCOPE_HELD, hidden, "sp_hidden")
+    where += f" AND NOT (scope_type = 'speaker' AND {named})"
     params.update(bound)
     if readable is not None:
         where += (
             f" AND NOT (scope_type = 'speaker' AND arrayExists(n -> startsWith(n, "
             f"{{sp_col_prefix:String}}) AND NOT has({{sp_col_readable:Array(String)}}, n), "
-            f"{SPEAKER_SCOPE_NAMESPACES}))"
+            f"{SPEAKER_SCOPE_HELD}))"
         )
         params["sp_col_prefix"] = COLLECTION_PREFIX
         params["sp_col_readable"] = readable
@@ -1198,10 +1205,10 @@ async def _speaker_view(
 
 
 async def _collections_read(auth: AuthInfo, org: str) -> list[str] | None:
-    """The collections the caller may read, for `erasure.list`'s view; None, marking the
-    answer the server's, when a read they need failed without an outage, which leaves
-    only the caller's own collection (`sharing.readable`): what it leaves out may be a
-    collection the caller reads."""
+    """The collections a `*` claim that is no org admin's may read, which filter its
+    namespace sagas; None, marking the answer the server's, when a read they need failed
+    without an outage, which leaves only the caller's own collection (`sharing.readable`):
+    what it leaves out may be a collection the caller reads."""
     readable, cut = await noting_failures(sharing.readable(auth, org))
     if cut:
         note_answered_unverified()
@@ -1225,15 +1232,16 @@ async def _list_scope(org: str) -> tuple[str, dict[str, Any]] | None:
     `speaker_authz.saga_visible` serves it: to an org-wide admin or an admin of one of its
     namespaces, whose view reaches all of them. One whose stored scope the parser refuses
     for the parts the list reads (its shape, version, keys, namespaces or identifier kinds:
-    `SPEAKER_SCOPE_NAMESPACES`) names no namespace and is listed to an org-wide admin alone.
-    While a read the view needs failed, the hidden namespaces' or the collections'
-    (`_collections_read`), no speaker saga whose stored scope names a namespace is listed
-    and the answer is the server's; a `*` claim that is no org admin's, whose namespace
-    sagas the collections filter, lists no saga of any type while they cannot be told, and
-    an org-wide reader none while its hidden namespaces cannot be told at all (`["*"]`),
-    though status serves it a refused scope. A flat member's namespaces and its speaker
-    view take one read of the collections it reads; a scoped or delegated token's
-    namespaces read none."""
+    `SPEAKER_SCOPE_NAMESPACES`) is listed to an org-wide admin alone, whose view reaches
+    every namespace the scope holds (`SPEAKER_SCOPE_HELD`), a cut view included; when
+    those cannot be read, only through a whole view. While a read the view needs failed,
+    the hidden namespaces' or the collections', no other speaker saga is listed and the
+    answer is the server's; a `*` claim that is no org admin's, whose namespace sagas the
+    collections filter, lists no saga of any type while they cannot be told
+    (`_collections_read`), and an org-wide reader none while its hidden namespaces cannot
+    be told at all (`["*"]`), as status serves it no speaker saga then. A flat member's
+    namespaces and its speaker view take one read of the collections it reads; a scoped
+    or delegated token's namespaces read none."""
     auth = auth_context.current_auth()
     if auth is None:
         return erasure_ledger.NOT_ONLY_RESERVED, {}
