@@ -817,6 +817,11 @@
         "counts": {
           "$ref": "#/$defs/KnowledgeSourceWorkerCounts"
         },
+        "disabled_action": {
+          "default": "",
+          "maxLength": 200,
+          "type": "string"
+        },
         "done": {
           "default": false,
           "type": "boolean"
