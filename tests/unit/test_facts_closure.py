@@ -211,22 +211,84 @@ async def test_an_alias_of_a_verb_not_marked_transitive_is_refused_in_the_verbs_
     assert str(refused.value).startswith("relation calls is not marked transitive")
 
 
+DEPENDS = RelationDef("depends_on", inverse="needed_by", transitive=True)
+IS_A = RelationDef("is_a", inverse="has_instance", transitive=True)
+RETIRE = "`loom ontology retire {} --kind relation_verb --namespace n --apply`"
+COLLISION = (
+    "depend_on and depends_on are stored as the same verb depend_on in namespace n; a "
+    "closure follows none of them until all but one are retired: "
+    f"{RETIRE.format('depend_on')} or {RETIRE.format('depends_on')}"
+)
+NO_VERB = (
+    "relation is_a stores as no verb, so no fact is stored under it for a closure to "
+    "follow: the triple writer keeps no verb shorter than two characters"
+)
+
+
 @pytest.mark.asyncio
-async def test_two_verbs_stored_as_one_are_followed_by_neither(
+@pytest.mark.parametrize(
+    ("defs", "sent", "relation", "text"),
+    [
+        # Two verbs stored as one: the map holds neither, and the refusal says why rather
+        # than asking to mark a verb already marked. Asked by its inverse, the verb would
+        # otherwise walk no form.
+        ((DEPENDS, RelationDef("depend_on")), "depends_on", "depends_on", COLLISION),
+        ((DEPENDS, RelationDef("depend_on")), "needed_by", "depends_on", COLLISION),
+        # One verb reading a form both ways: the fix is on that verb.
+        (
+            (RelationDef("owns", inverse="owned_by", aliases=("own_by",), transitive=True),),
+            "owned_by",
+            "owns",
+            "relation owns stores own_by and its inverse owned_by as the same verb own_by in "
+            "namespace n, so a closure cannot tell which way those facts read; an admin "
+            "removes own_by from its aliases with `loom ontology set owns --kind "
+            "relation_verb --remove-alias own_by --namespace n --apply`",
+        ),
+        (
+            (RelationDef("precedes", inverse="preceded", transitive=True),),
+            "precedes",
+            "precedes",
+            "relation precedes stores its name and its inverse preceded as the same verb "
+            "preced in namespace n, so a closure cannot tell which way its facts read; an "
+            "admin gives it another inverse (namespace.register_ontology inverse=<name>)",
+        ),
+        # A name stored as one character: no command makes it walk, by the name or the
+        # inverse.
+        ((IS_A,), "is_a", "is_a", NO_VERB),
+        ((IS_A,), "has_instance", "is_a", NO_VERB),
+    ],
+)
+async def test_a_relation_the_map_leaves_out_is_refused_with_its_cause(
     monkeypatch: pytest.MonkeyPatch,
+    defs: tuple[RelationDef, ...],
+    sent: str,
+    relation: str,
+    text: str,
 ) -> None:
-    # `depends_on` and `depend_on` both store as `depend_on`: the map holds neither, and
-    # the refusal says why rather than asking to mark a verb already marked.
-    _verbs(monkeypatch, RelationDef("depends_on", transitive=True), RelationDef("depend_on"))
+    # Fails when such a relation is refused as not marked transitive, which sends the
+    # admin to a command that changes nothing, or is walked over no form.
+    _verbs(monkeypatch, *defs)
     ch = ClosureCH(GRAPH)
     with pytest.raises(ValidationError) as refused:
-        await _closure(monkeypatch, ch, relations=["depends_on"])
-    assert refused.value.extra == {"reason": "relation_not_transitive", "relation": "depends_on"}
-    assert str(refused.value) == (
-        "depend_on and depends_on are stored as the same verb depend_on in namespace n; "
-        "a closure follows neither until an admin retires one"
-    )
+        await _closure(monkeypatch, ch, relations=[sent])
+    assert refused.value.extra == {"reason": "relation_not_transitive", "relation": relation}
+    assert str(refused.value) == text
     assert not ch.calls
+
+
+@pytest.mark.asyncio
+async def test_a_remembered_closure_is_walked_again_once_an_alias_is_registered(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fails when the memo keys a closure by the spelling sent alone: the second walk would
+    # be the one remembered over `depend_on` only.
+    ch = ClosureCH(GRAPH)
+    await _closure(monkeypatch, ch)
+    assert all(h["rels"] == ["depend_on"] for h in ch.hops())
+    _verbs(monkeypatch, RelationDef("depends_on", aliases=("requires",), transitive=True))
+    ch = ClosureCH(GRAPH)
+    await _closure(monkeypatch, ch)
+    assert ch.hops() and all(h["rels"] == ["depend_on", "requir"] for h in ch.hops())
 
 
 @pytest.mark.asyncio

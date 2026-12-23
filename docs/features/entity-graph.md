@@ -91,9 +91,11 @@ edges of the entities its writer declared, never its text.
    not attest get `invalid_at`. For a `one` relation (employer, location), the newer value stays current and the older
    one closes when the newer starts. A write that states the older value again while that close runs keeps it open.
    A verb declared `one` or `many` applies to the triples stored under its name and under each alias, in the form
-   triples store them: `founded_by` with the alias `started_by` covers `found_by` and `start_by`. Its inverse is not
-   covered, since one value holds per stored subject. Two verbs whose spellings store as one form declare nothing for
-   that form until one of them is retired.
+   triples store them: `founded_by` with the alias `started_by` covers `found_by` and `start_by`. Each of those forms
+   holds one value on its own: a value stated under the alias does not close one stated under the name. Its inverse is
+   not covered, since one value holds per stored subject. Two verbs whose spellings store as one form declare nothing
+   for that form until one of them is retired, and an entry this server cannot read (a later build's format) declares
+   nothing.
    - Values order by the day they start (an undated value starts when it arrives, or a second before its end when
      that end had passed by then), then by arrival to the microsecond, so racing writers agree on one current value.
      Within one write, the later-stated value is newer.
@@ -488,7 +490,9 @@ restore, a rollback, a demotion by the expiry sweep and an accepted proposal. A 
 retires nothing and changes no value records none, so the remembered walks stay. A row that expires or whose
 validity ends does so with no write: a remembered walk can serve its pairs until the walk's own lifetime ends. A walk
 from a seed too long to be an entity name (more than 256 characters as written or once normalised) is not remembered:
-no node is stored under such a name.
+no node is stored under such a name. A closure is remembered per the stored forms and the direction its relation
+resolves to as well: once a process's ontology cache holds a change of the relation's aliases or inverse, its next
+closure walks again.
 
 **Hubs.** Generic entities ("user", "pr") co-occur with everything. A hub is reported (`hub: true`, listed in `hubs`)
 but not expanded. The seed always expands, so seed from a hub to see its neighbourhood. `hub_share` is the default
@@ -507,9 +511,13 @@ recorded in memories, not code imports: for code dependencies use `code.impact` 
 counts once the namespace stores an entry of its name. An alias walks as the name does. The inverse walks the
 other way: `out` over `needed_by`, the inverse of `depends_on`, lists what depends on the seed. Every hop reads the
 facts stored under the relation's name and each alias. Otherwise the call is refused 422 with reason
-`relation_not_transitive` and `detail.relation`, and the message says why (not marked, pending, retired, no such
-relation, or two relations stored as one verb, which neither walks until one is retired) and gives the
-`loom ontology` command that changes it, with `--namespace`. An alias or the inverse of an accepted relation is
+`relation_not_transitive` and `detail.relation`. The message says why: not marked, pending, retired, no such
+relation, two relations stored as one verb, one relation that stores a spelling both as stated and from the other end
+(an alias, or its name, stored as its inverse is), or a name stored as no verb (one character or none, under which no
+fact is stored). It gives the `loom ontology` command that changes it, with `--namespace`: the mark, accept or
+restore, the retire of all but one of the relations stored as one verb, or the removal of the alias. A relation whose
+name stores as its inverse takes another inverse through `namespace.register_ontology`, which `loom ontology set`
+does not send, and a name stored as no verb has no command. An alias or the inverse of an accepted relation is
 refused in that relation's name.
 
 A closure reads one direction of the typed triples per hop, with no `top_k_per_hop` trim and no hub stop. It walks 4

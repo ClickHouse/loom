@@ -218,7 +218,7 @@ What checkout reaches by depends_on (facts recorded in memories):
     pricing  via: checkout -depends_on-> cart -depends_on-> pricing
 ```
 
-A closure walks 4 hops unless `--max-hops` says fewer, and lists at most 400 entities unless `--max-nodes` says otherwise (up to 5000); "Stopped at N nodes" says when that bound ended it. `--as-of` follows the facts valid at that time, and `--json` prints the answer. A relation not marked transitive is refused with the command that marks it, and a server that cannot follow one relation makes the command print "this server cannot follow one relation yet" and exit 1.
+A closure walks 4 hops unless `--max-hops` says fewer, and lists at most 400 entities unless `--max-nodes` says otherwise (up to 5000); "Stopped at N nodes" says when that bound ended it. `--as-of` follows the facts valid at that time, and `--json` prints the answer. An alias of the relation walks as its name does, and its inverse walks the other way; every hop reads the facts stored under the name and each alias. A relation not marked transitive is refused with the command that marks it ([every cause](entity-graph.md#following-one-transitive-relation)), and a server that cannot follow one relation makes the command print "this server cannot follow one relation yet" and exit 1.
 
 On the dashboard, the Graph's **Follow one relation** lists the namespace's transitive relations and draws the closure from the walked seed.
 
@@ -250,10 +250,10 @@ Every refusal of `namespace.register_ontology` is 422 `VALIDATION_FAILED` with `
 
 `facts.traverse` with `closure` refuses with 422 `VALIDATION_FAILED` too:
 
-| Reason                       | When                                                                                                                                                       |
-| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `closure_needs_one_relation` | `relations` names no relation or several, or `labeled` is true                                                                                             |
-| `relation_not_transitive`    | the relation is not an accepted relation marked transitive; `detail.relation` names it, and the message gives the cause and its command with `--namespace` |
+| Reason                       | When                                                                                                                                                                                                                                                                                                      |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `closure_needs_one_relation` | `relations` names no relation or several, or `labeled` is true                                                                                                                                                                                                                                            |
+| `relation_not_transitive`    | the relation names no accepted relation marked transitive, by its name, an alias or its inverse, that a closure can follow; `detail.relation` names it, and the message gives the cause and any command that changes it, with `--namespace` ([causes](entity-graph.md#following-one-transitive-relation)) |
 
 The refusals of `namespace.confirm_ontology`:
 

@@ -2285,6 +2285,16 @@ async def test_a_declared_cardinality_covers_the_verbs_aliases_in_their_stored_f
     }
 
 
+async def test_a_relation_this_build_cannot_read_declares_no_cardinality(
+    table: Ontology,
+) -> None:
+    # What a later build's entry says is unknown here, as links read it, so the writer
+    # takes its seed list for the verb, as when the ontology read fails.
+    row = _stored("founded_by", authority_class="absolute", cardinality="one")
+    await table.ch.insert("loom.namespace_ontology", [row])
+    assert await onto.load_relation_cardinality("acme", "eng") == {}
+
+
 async def test_transitive_alone_leaves_a_seed_name_on_the_seeds_relation_fields(
     table: Ontology, fleet: list[int], clock: list[datetime]
 ) -> None:

@@ -77,6 +77,19 @@ def test_an_alias_that_stores_as_the_verbs_inverse_is_a_collision() -> None:
     assert dict(rmap.by_stored) == {"own": ("owns", False)}
 
 
+def test_an_alias_that_stores_as_another_verbs_inverse_is_a_collision() -> None:
+    # `owned_by` and `own_by` both store as `own_by`: neither verb reads that form.
+    rmap = relation_map.build(
+        [
+            RelationDef("owns", inverse="owned_by"),
+            RelationDef("belongs_to", aliases=("own_by",), cardinality="one"),
+        ]
+    )
+    assert rmap.collisions == {"own_by": ("belongs_to", "owns")}
+    assert dict(rmap.by_stored) == {"own": ("owns", False), "belong_to": ("belongs_to", False)}
+    assert rmap.cardinality() == {"belong_to": "one"}
+
+
 def test_a_spelling_that_stores_as_no_verb_claims_nothing() -> None:
     # The writer keeps no verb shorter than two characters (`triple_kept`).
     assert (stored_form("is_a"), stored_form("is")) == ("a", "")
