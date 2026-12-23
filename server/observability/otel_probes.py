@@ -268,6 +268,26 @@ _SLI_LAG_SQL = """
         HAVING count() > 0
 """
 
+# Group inside ClickHouse. Only two counts and the observation time leave the ledger.
+_NAMESPACE_HEALTH_SQL = f"""
+    WITH now() AS checked, checked - INTERVAL 15 MINUTE AS since
+    SELECT countIf(requests >= 20 AND faults * 10 > requests) AS failing,
+           countIf(ok >= 20 AND over_budget * 10 > ok) AS slow,
+           toUnixTimestamp(checked) AS checked_at
+    FROM (
+        SELECT count() AS requests, countIf(status_class = 'server') AS faults,
+               countIf(status_class = 'ok') AS ok,
+               countIf(status_class = 'ok' AND latency_ms > budget_ms) AS over_budget
+        FROM loom.agent_events
+        WHERE ingested_at >= since AND ts >= since AND ts < checked
+          AND kind = 'request' AND slo_class != '' AND mirror_marked = 0
+          AND org NOT IN ('', '-') AND namespace NOT IN ('', '-') AND {not_reserved_sql()}
+          AND traffic_class NOT IN ('bench', 'background')
+        GROUP BY org, namespace
+    )
+"""
+
+
 # Ledger request rows of the last day that ClickHouse took before the rollup's
 # mark but the rollup did not count, minute by minute: a ledger insert whose
 # part committed after the mark had passed its rows (the view waits 70 s for
@@ -548,6 +568,30 @@ def _probe_recording_stall(now: Any = None) -> _Series:
     return {"recording_window_stall": _recording_stall_series(rows, now, interval_s=interval_s)}
 
 
+def _probe_namespace_health() -> _Series:
+    """The check time distinguishes a healthy zero from a cached or missing probe."""
+    try:
+        reading = _probe_client().query(
+            _NAMESPACE_HEALTH_SQL,
+            settings={
+                "max_threads": 2,
+                "max_execution_time": 5,
+                "max_memory_usage": 128 * 1024 * 1024,
+            },
+        )
+        ((failing, slow, checked),) = reading.result_rows
+    except Exception as e:  # noqa: BLE001 — a failed check leaves the other storage gauges intact
+        log.debug("namespace health probe failed: %s", e)
+        return {}
+    return {
+        "sli_degraded_namespaces": [
+            (float(failing), {"reason": "server"}),
+            (float(slow), {"reason": "latency"}),
+        ],
+        "sli_namespace_check_time": [(float(checked), {})],
+    }
+
+
 def _probe_storage() -> dict[str, list[tuple[float, dict[str, str]]]]:
     """The storage housekeeping gauges; cached five minutes.
     A refused `system.view_refreshes` (a login without the grant, an engine
@@ -589,6 +633,7 @@ def _probe_storage() -> dict[str, list[tuple[float, dict[str, str]]]]:
         log.debug("spend rollup missed-usd probe failed: %s", e)
     else:
         series["budget_rollup_missed_usd"] = [(float(spend_missed[0][0] or 0), {})]
+    series.update(_probe_namespace_health())
     return series
 
 

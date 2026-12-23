@@ -10,6 +10,7 @@ from contextlib import AsyncExitStack, nullcontext
 from datetime import datetime
 from typing import Any, Final, Literal
 
+from server.core import label_scope
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now
 from server.core.errors import ValidationError
@@ -270,13 +271,10 @@ async def handle_conflicts_propose_revision(
         return ConflictsProposeRevisionOutput(found=False)
 
     ch = get_client()
-    params: dict[str, Any] = {
-        "org": input.org,
-        "ns": input.namespace,
-        "ids": ids,
-        "target": input.memory_id,
-    }
-    # The request's read scope binds these rows as it binds conflicts.list.
+    params: dict[str, Any] = {"org": input.org, "ids": ids, "target": input.memory_id}
+    # The request's read scope and label condition bind these rows as they bind
+    # conflicts.list.
+    names = await label_scope.where(params, org=input.org, targets=[input.namespace])
     in_scope = scope_and(request_scope(), params)
     rows = await ch.query_all(
         f"""
@@ -288,7 +286,7 @@ async def handle_conflicts_propose_revision(
                pinned, created_at
         FROM loom.memory FINAL
         WHERE org = {{org:String}}
-          AND namespace = {{ns:String}}
+          AND {names}
           AND memory_id IN {{ids:Array(UUID)}}
           AND tombstoned_at IS NULL
           -- A high value is readable by key only, not as a revision suggestion.

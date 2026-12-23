@@ -44,7 +44,7 @@ On a single-user server, a plain MCP entry sends no token:
 gemini mcp add --transport http loom "http://localhost:7777/mcp?toolset=coding"
 ```
 
-On a team server, add `--header "Authorization: Bearer <JWT>"` with a writer token, or run `loom install --client gemini`, which requires a token and writes `httpUrl` and the header into `~/.gemini/settings.json`. If that file contains comments, `loom install` writes nothing and prints the entry to add by hand. The URL includes `?toolset=coding` unless you pass another toolset. [Plain MCP entry](../features/integrations/gemini-cli.md#or-add-a-plain-mcp-entry).
+On a team server, add `--header "Authorization: Bearer <JWT>"` with a writer token, or run `loom install --client gemini`, which requires a token and writes `httpUrl` and the header into `~/.gemini/settings.json`. If that file contains comments, `loom install` writes nothing and prints the entry to add by hand. The URL includes `?toolset=coding` unless you pass another toolset. [Plain MCP entry](../features/integrations/gemini-cli.md#or-add-a-plain-mcp-entry). To use the code index of one repository, [bind Gemini CLI to it](../features/integrations/mcp-clients.md#bind-a-client-to-a-repository) in the project's `.gemini/settings.json`.
 
 Put the [agent instructions](../features/integrations/agent-instructions.md#where-each-client-reads-it) block in `GEMINI.md` at the repository root. `gemini mcp list` shows `loom` as connected once the URL and token are right. Gemini lists a server as disabled in a folder it does not trust.
 

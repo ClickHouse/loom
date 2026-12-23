@@ -1006,7 +1006,7 @@ budget serves the items read and the most links that fit; one that fits not even
 items read is refused with `ReplyBudgetTooSmallError`, as a graph alone that fits no
 link is. The graph is kept whatever `fields` names. A read with `links` whose `fields`
 name `source_uri` alone, as each graph's `next` does, asks for the graph alone and reads
-no document: of one item, it finds the item as a read of several finds each (`_seeds`)
+no document: of one item, it finds the item as a read of several finds each (`seed_refs`)
 and answers `found` and the graph. Any other `fields` read the document whole
 (`item_links_read.graph_only`). Where it finds no live
 item the reader may read, as before every live replica reads the link tables, and for a
@@ -1082,7 +1082,7 @@ coverage leg `links_expand`; `item_links_read.expand` reads the links.
   paged end read, a hit's own rows trusted because its item passed the reader's check.
   Two items of one address share their keys, and the read gives each row to one seed,
   so items that share a key, or whose namespaces read other relation pairs, read in
-  separate batches (`_disjoint`).
+  separate batches (`disjoint`).
   `want` is `max(limit, knowledge_links_hub_degree)`: an item with at most that many
   links reads all of them and serves the first `limit` in the order `knowledge.get`
   serves, and a busier item is cut without `remaining`.
@@ -1109,6 +1109,58 @@ coverage leg `links_expand`; `item_links_read.expand` reads the links.
   counts the hits as expanded: a budgeted reply with `expand` keeps the hits,
   `truncated` and `cut` of the same reply without it, and a hit left with neither field
   is still counted.
+
+### Filters
+
+`linked_to` and `not_linked` on a knowledge search
+([link filters](../features/knowledge.md#link-filters)) are compiled once a request, in
+`server/knowledge/app/link_filters.py`, into the `(namespace, source_uri)` of the
+documents they keep or leave out, before any leg reads. Every leg's scope over
+`loom.chunks` carries them as one `IN` or `NOT IN` term, the pass over a mirror's copies
+too, each list bound in as many parameters as it takes, so a filtered page fills from
+the documents the filter keeps. Both read links as a links read does, under the reader's
+scope and the one authority rule, through `node_links`; a filter sent and not compiled
+keeps no document.
+
+- `linked_to` seeds `node_links` with the item at its address in its namespace
+  (`seed_refs`) and `want` `knowledge_links_traverse_max_nodes`; a degree past it
+  refuses. Each live end it resolves is the copy kept, an entity end none. The item's
+  namespace widens this read's scope alone, so the links `not_linked` counts do not
+  depend on it.
+- `not_linked` reads all its candidates first, a page of 1,000 at a time in key order
+  (`witness_candidates`): the live documents of the namespaces searched and of the
+  mirrors holding copies of sources registered there, under the label scope, the
+  withhold bound of unverified copies (`copy_freshness.withheld`) and the filters a
+  document row answers as its chunks do. A copy whose stamps could not be read stays a
+  candidate, since a leg that reads them later may serve it. The source filter's homes
+  (`documents.source_homes_term`, the legs' term), the tag filter and the URI prefixes
+  are exact; a date bound passes a document dated by its write time, and one of the
+  kinds an unset `date` compares by creation whose creation time passes, and a creation
+  bound passes one that records no creation time, so the candidates are never fewer
+  than the legs read. A candidate past twenty pages, read by a page of one, refuses
+  before any link is read. Then each page's candidates the reader may read seed one
+  `node_links` call with `want` 0, which stops a candidate at its first whole link, each
+  keyed as a links read keys an item (`with_keys`); seeds that share an address key (two
+  copies of one address) are read in separate calls (`disjoint`), since a call gives a
+  key's rows to one seed. More holders than `knowledge_links_traverse_max_nodes`
+  refuses.
+
+Every refusal names the field, the bound and the narrowing to send. `search.query`
+compiles the filters before it prepares the knowledge scope (`compile_links`), so a
+refusal answers the whole request; `knowledge.search` compiles them onto its input
+before its first leg, so the glossary's pass reuses them. A later page of a filtered
+search rebuilds its input from the call's arguments, so it compiles them again for the
+parked refs of the namespaces' own documents it reads, and compiles nothing when it holds
+none: `linked_to` as the search compiles it, and `not_linked` over the documents of those
+refs alone, in their namespaces whatever the source filter selects now, with no candidate
+read and no bound, since the page's first answer kept those documents under the bounds.
+A source gone since the first answer refuses no page.
+
+The terms ride on `HybridSearchQuery` beside `docset`, not in `DocSetFilter`: a list
+of documents is bound across several parameters (`ch_params.one_of`, `none_of`), and
+the pure document-set filter cannot import that module. Every statement of a request
+binds the same lists, so their terms are rendered once and kept for the last few
+requests.
 
 ## Erasure
 
@@ -1202,6 +1254,10 @@ a 422 that names what to send instead, and the read started again, of
 `graph` and names `links` in `ignored_args`; the Python SDK's `get_many` raises that
 answer as `NotAppliedError` naming `links`, and an HTTP or MCP caller sees `links` in
 `ignored_args`.
+
+A build that predates the search filters names `linked_to` and `not_linked` in
+`ignored_args` and searches unfiltered; a cursor or a parked page of a filtered search
+crosses the builds as [rolling upgrades](rolling-upgrades.md) states.
 
 ## Source entry points
 

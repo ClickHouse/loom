@@ -54,6 +54,7 @@ from server.core.schema.vector_codec_ddl import codec_width
 from server.core.vectors import code_tables
 from server.core.vectors.codes_state import CODED_COLUMNS_SQL
 from server.core.vectors.search_settings import shortlist_multiplier
+from server.knowledge.domain.vector_index import CANDIDATE_SPARE_KEYS
 from server.settings import settings
 
 # not a setting: the gate's bar. A read set at or under a shortlist reads the same rows
@@ -312,6 +313,23 @@ CODED_READS: tuple[Read, ...] = (
         filter_from=("server/knowledge/domain/live_chunks.py:live_chunk_sql",),
     ),
     Read(
+        name="knowledge_copy",
+        file="server/knowledge/store/vector_copy.py",
+        function="candidates",
+        table="loom.chunk_ivf",
+        resolved="module constant",
+        final=False,
+        # the knowledge scan's rows and the keyed read's spare keys, over a namespace whose
+        # whole copy is read in place of its chunks; through clusters the same statement
+        # runs at the multiplier the `ivf` build checked on the namespace's own vectors
+        limit=55,
+        multiplier=_MULTIPLIER,
+        read_filter=(
+            "org = {org:String} AND namespace = {ns:String}"
+            " AND embedding_model = {model:String} AND set_id = 0 AND hidden = 0"
+        ),
+    ),
+    Read(
         name="conversation_search",
         file="server/knowledge/app/conversation_search.py",
         function="vector_search",
@@ -452,20 +470,6 @@ BOUNDED_READS: tuple[Unprobed, ...] = (
     ),
 )
 
-# Reads whose recall the build behind them checks on each namespace, at the multiplier
-# it then serves, before a search runs them.
-CHECKED_READS: tuple[Unprobed, ...] = (
-    Unprobed(
-        name="knowledge_clustered",
-        file="server/knowledge/store/vector_copy.py",
-        function="candidates_ivf",
-        table="loom.chunk_ivf",
-        resolved="module constant",
-        reason="the `ivf` build checks this read's recall@10 on the namespace's own vectors, "
-        "raising its codes multiplier below the floor, before a search routes by its clusters",
-    ),
-)
-
 # coded columns no CODED_READS entry ranks, with why
 UNRANKED: dict[str, str] = {
     "memory_embeddings.memory_key_embedding": (
@@ -474,7 +478,6 @@ UNRANKED: dict[str, str] = {
     "entity_summaries.summary_embedding": "ranked only by a statement shape that is always exact",
     "entity_vectors.entity_embedding": "ranked only among one request's top entities",
     "categories.embedding": "no read ranks it",
-    "chunk_ivf.embedding": "ranked only by the clustered read, whose recall its build checks",
 }
 
 
@@ -703,6 +706,9 @@ class Probe:
         force. A renamed entry raises a KeyError here instead of losing its step."""
         reads = {r.name: [r] for r in CODED_READS}
         reads["knowledge_scan"] = [self.knowledge_limit(reads["knowledge_scan"][0])]
+        reads["knowledge_copy"] = [
+            self.knowledge_limit(reads["knowledge_copy"][0], spare=CANDIDATE_SPARE_KEYS)
+        ]
         reads["memory_set_peer_scan"] = [
             dataclasses.replace(
                 reads["memory_set_peer_scan"][0],
@@ -721,12 +727,13 @@ class Probe:
             for label in self.alias_labels
         ]
 
-    def knowledge_limit(self, read: Read) -> Read:
-        """The knowledge scan at the LIMIT a default search binds under the settings in
-        force: a default reranker's head is a LIVE setting."""
+    def knowledge_limit(self, read: Read, *, spare: int = 0) -> Read:
+        """A knowledge read at the LIMIT a default search binds under the settings in
+        force, the vector leg's rows and the `spare` keys it asks for past them: a default
+        reranker's head is a LIVE setting."""
         from server.knowledge.app.knowledge_search import default_vector_leg_rows
 
-        return dataclasses.replace(read, limit=default_vector_leg_rows("-", "-"))
+        return dataclasses.replace(read, limit=default_vector_leg_rows("-", "-") + spare)
 
     def check_label_mismatch(self, read: Read, table: str) -> None:
         """A counting namespace whose rows are all under other labels: no read under the
@@ -917,7 +924,7 @@ class Probe:
             if sets is not None:
                 results[read] = sets
                 verdicts.append(line["verdict"])
-        for site in (*SECOND_LABEL_READS, *SKIPPED_SHAPES, *BOUNDED_READS, *CHECKED_READS):
+        for site in (*SECOND_LABEL_READS, *SKIPPED_SHAPES, *BOUNDED_READS):
             self.say(f"not probed {site.name}: {site.reason}")
         for column, reason in UNRANKED.items():
             self.say(f"not ranked {column}: {reason}")

@@ -150,7 +150,7 @@ A client shows a code it does not know by its title. No field holds the proposal
 
 Accepted facts, `status = 'active'`. A conflicted fact is not listed: `conflicts.list` already holds it.
 
-1. The memory ids whose harm reports in `loom.memory_usage_totals` sum to more than zero, most reports first. A report is a `negative` outcome recorded with `memory.outcome`, `memory.outcome_run` or `run.complete`; a retraction (`run.retract_credit`) subtracts it.
+1. The memory ids whose harm reports in `loom.memory_usage_totals` sum to more than zero, most reports first. A report is a `negative` outcome recorded with `memory.outcome`, `memory.outcome_run` or `run.complete`, or a key that `run.complete` names in `memories_misled`, whatever the run's outcome; a retraction (`run.retract_credit`) subtracts it.
 2. The keys named in `memories_used` by the runs of `loom.agent_runs` graded `fail`, the key of the most runs first. A run counts once for a key, and a run regraded to `pass` no longer counts.
 3. The current status of each of those ids, by the read `memory.statuses` makes, and the live accepted rows under those keys.
 4. The namespace's open [knowledge reports](knowledge-reports.md#storage): how many are open of each kind and when the oldest was filed (`open_report_counts`), and the memory rows and documents with an open `incorrect` or `outdated` report, most open reports first (`reported_targets`).

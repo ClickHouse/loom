@@ -39,7 +39,7 @@ from server.core.errors import (
 )
 from server.core.naming import named
 from server.identity.app.request_scope import request_scope
-from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
+from server.identity.domain.read_scope import ReadFilters
 from server.llm import customer
 from server.memory.api.models_session_brief import (
     SessionBriefCloseInput,
@@ -540,7 +540,7 @@ async def handle_session_brief_save(inp: SessionBriefSaveInput) -> SessionBriefS
             detail={"code": "BAD_BRIEF_KEY", "message": "user_id or session_id is too long"},
         )
     # The stored key names its owner, so the row under it is the caller's own.
-    base = await repo.current(ch, inp.org, inp.namespace, stored_key, scope=WHOLE_NAMESPACE)
+    base = await repo.held_current(ch, inp.org, inp.namespace, stored_key)
     live = base if base and base.get("tombstoned_at") is None else None
     stored_rev = int(live.get("revision") or 0) if live else 0
     # Checked again under the claim; this one spares the model calls of a stale save.
@@ -589,7 +589,7 @@ async def handle_session_brief_save(inp: SessionBriefSaveInput) -> SessionBriefS
                 raise OverloadedError(
                     "another save of this brief holds its claim; send it again", retry_after_s=2
                 )
-            head = await repo.current(ch, inp.org, inp.namespace, stored_key, scope=WHOLE_NAMESPACE)
+            head = await repo.held_current(ch, inp.org, inp.namespace, stored_key)
             out, new_row = _next_row(inp, key, stored_key, base=base, head=head, rev=rev)
             if new_row is not None:
                 # Before the await: a timeout can cut the send after it left.

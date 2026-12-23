@@ -233,8 +233,8 @@ async def save_files(
         if not held:
             raise OverloadedError("another skill of this namespace is being saved; retry shortly")
         with own_write_reads():
-            held_rows = await repo.namespace_acts(org, [namespace])
-            rows = await repo.skill_acts(org, namespace, report.name)
+            held_rows = await repo.held_namespace_acts(org, namespace)
+            rows = await repo.held_skill_acts(org, namespace, report.name)
         state = fold(rows)
         latest = state.revisions.get(state.latest_revision)
         seen = functools.partial(

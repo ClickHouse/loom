@@ -802,10 +802,11 @@ CORE_CODE_CEILING = 8_948
 # joins it to another roster, `loom_search` carries the union of both schemas, at most
 # 1,800, and the listing may reach its parent's ceiling less the parent's own `loom_search`
 # and `loom_op` (1,242 and 223 tokens on core, 877 and 216 on coding), plus the whole
-# context listing and 200 for the union. The texts measure `loom_search` at 1,232 tokens on
-# `context` and 1,622 on `core+context`, `loom_fetch` at 672 (33 of them its `links` option,
-# listed as an object alone with a sentence that names its options, and 4 the items its
-# LIMITS line admits with `links`), `loom_query` at 887 and `loom_op` at 230 and 228.
+# context listing and 200 for the union. The texts measure `loom_search` at 1,308 tokens on
+# `context` and 1,700 on `core+context` (76 of them its `linked_to` and `not_linked`
+# options, each listed as an object alone with a sentence that names its options),
+# `loom_fetch` at 672 (33 of them its `links` option, listed the same way, and 4 the items
+# its LIMITS line admits with `links`), `loom_query` at 887 and `loom_op` at 230 and 228.
 CONTEXT_CEILING_END = 3_550
 CONTEXT_SEARCH_END = 1_600
 CONTEXT_FETCH_END = 700
@@ -818,14 +819,14 @@ CODING_CONTEXT_END = CODING_CEILING_END - 877 - 216 + CONTEXT_CEILING_END + 200
 # What `loom_fetch` on `context` keeps free under CONTEXT_FETCH_END: room for the clause
 # the `links` description gains when `links.derived` is served.
 CONTEXT_FETCH_HEADROOM = 20
-CONTEXT_CEILING = 3_035
-CORE_CONTEXT_CEILING = 7_319
-CORE_CODE_CONTEXT_CEILING = 10_789
-CODING_CONTEXT_CEILING = 12_731
+CONTEXT_CEILING = 3_112
+CORE_CONTEXT_CEILING = 7_396
+CORE_CODE_CONTEXT_CEILING = 10_866
+CODING_CONTEXT_CEILING = 12_808
 # The `coding+context` listing of a plugin that loads on demand, with no repository
 # header: the `coding` plugin listing, `loom_fetch`, `loom_query` and the `context` texts
-# in the compact shapes, measured at 8,980 tokens.
-CODING_CONTEXT_PLUGIN_CEILING = 8_995
+# in the compact shapes, measured at 9,054 tokens.
+CODING_CONTEXT_PLUGIN_CEILING = 9_072
 
 
 def test_the_working_ceilings_stay_within_the_end_state():
@@ -977,7 +978,10 @@ def test_listing_budget_chars_over_four():
     # memory.set's `pinned` field description (26 tokens): how a client keeps a standing
     # fact.
     # `knowledge.cut.next` in `loom_search`'s paging rule (6 tokens).
-    assert _tok({"tools": _listing("atomic", False)}) <= 5_863
+    # run.complete's `memories_misled`, and its text on the calls that only report (64
+    # tokens): an agent says which memory sent it the wrong way, and one whose run its
+    # plugin or application ends must know it reports rather than closes.
+    assert _tok({"tools": _listing("atomic", False)}) <= 5_925
     # every listed tool on every listing: a text's length depends on the listing,
     # since an unlisted op gains "(via loom_op)" where a listed one is renamed.
     # The longest is the core write tool's, with the review rule's sentence.
