@@ -60,8 +60,6 @@ export function standingMarks(detail: MemoryDetail): StandingMarks {
   };
 }
 
-export const anyMark = (marks: StandingMarks) => marks.event || marks.code || marks.recheck;
-
 /** The Still true confirm's message for a memory with a mark. `writer` is the actor of the
  *  memory's current version and `attester` the actor the attestation records. The second
  *  sentence follows the server's rule for "verified by another person" (a person's

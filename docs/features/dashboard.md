@@ -1203,11 +1203,11 @@ and **Edit**. **Still true** asks the same question as on an out-of-date memory,
 "This signs the memory as checked by you now.", and verifies the text the drawer shows
 without revoking a verification it already has, which confirms the recheck time. The
 drawer then reads the memory again and says "Marked still true; it is no longer due for a
-recheck." once that read finds it no longer due. A server still on a release before recheck
-times, during an upgrade, attests and leaves the time: the drawer then says "Marked still
-true." alone and still shows the memory as due. **Verify** (or
-**Re-verify**) under **More actions** confirms the recheck time too, and the drawer then
-reads the memory again to show it: a cadence moves on, and a one-off date that passed
+recheck." once that read finds the same memory no longer due. A server still on a release
+before recheck times, during an upgrade, attests and leaves the time, and its read says
+nothing of one: the drawer then says "Marked still true." alone. A read that fails is said
+after that line. **Verify** (or **Re-verify**) under **More actions** confirms the recheck
+time too, and the drawer then reads the memory again to show it: a cadence moves on, and a one-off date that passed
 goes. **Pin** restates the value, which confirms the time as well, and the drawer reads
 the memory again after it. Adding or removing a tag and changing the expiry restate the
 value too, so they read the memory's recheck time again and send it back with the value,

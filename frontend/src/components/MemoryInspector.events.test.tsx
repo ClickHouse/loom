@@ -527,6 +527,35 @@ describe("MemoryInspector recheck due", () => {
     expect(due()).toBeVisible();
   });
 
+  // Fails when a read with no recheck state, from a server a release behind, or a read of
+  // another writer's row of the key counts as the attested row no longer due.
+  it.each([
+    ["a server a release behind", { recheck_at: undefined, recheck_after_seconds: undefined, recheck_due: undefined }],
+    ["another writer's row of the key", { memory_id: "m-2", agent: "ops-agent", recheck_due: false }],
+  ])("says only the attestation when %s answers the read after Still true", async (_, read) => {
+    vi.mocked(api.verifyMemory).mockResolvedValue(ATTESTED);
+    await openDrawer(DUE);
+    vi.mocked(api.getMemory).mockResolvedValue({ ...DUE, ...read, version: 4 });
+    await userEvent.click(within(due()).getByRole("button", { name: "Still true" }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Marked still true.", "ok"));
+  });
+
+  // Fails when the read's error comes before the attestation's line, or the line names the
+  // recheck time a read never showed.
+  it("says the attestation before a failed read after Still true", async () => {
+    vi.mocked(api.verifyMemory).mockResolvedValue(ATTESTED);
+    await openDrawer(DUE);
+    vi.mocked(api.getMemory).mockRejectedValue(new Error("down"));
+    await userEvent.click(within(due()).getByRole("button", { name: "Still true" }));
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith("Couldn't read the memory again", expect.any(Error), { read: true }),
+    );
+    expect(toast).toHaveBeenCalledWith("Marked still true.", "ok");
+    expect(vi.mocked(toast).mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(toastError).mock.invocationCallOrder[0],
+    );
+  });
+
   it("leaves the memory the drawer moved to when Still true answers after the move", async () => {
     const other: MemoryDetail = {
       ...DUE,

@@ -132,7 +132,6 @@ import { useNamespaceRoleRead } from "../lib/namespaceRole";
 import { canCall } from "../lib/canCall";
 import { ACCESS_LOADING, callReason, codeMember } from "../lib/callReason";
 import {
-  anyMark,
   clearedMarks,
   NO_PERSON_HERE,
   outOfDateLines,
@@ -1211,7 +1210,7 @@ export function MemoryInspector({
     const mine = inspection.current;
     const marks = standingMarks(detail);
     const n = upstreamNow.length > 0 ? changedUpstreams(upstreamNow, detail.upstream_changes_more) : 0;
-    const signs = anyMark(marks) ? stillTrueMessage(detail.actor ?? "", attester, marks) : "";
+    const signs = clearedMarks(marks).length > 0 ? stillTrueMessage(detail.actor ?? "", attester, marks) : "";
     const ok = await confirmAction({
       title: STILL_TRUE_TITLE,
       message: n > 0 ? stillTrueLine(n, signs, repoints.ticked) : signs,
@@ -1245,11 +1244,15 @@ export function MemoryInspector({
         );
       if (n > 0 && detail.memory_id && hitRow)
         rememberRow(detail.memory_id, hitRow, "attestation", parseChTime(r.verified_at)?.getTime() ?? 0);
-      // The recheck time moved on only where a read of the row after the attestation says so:
-      // a server a release behind, during a rolling upgrade, attests and leaves the time.
-      const row = await reread();
-      const cleared = clearedMarks({ ...marks, recheck: marks.recheck && !!row?.found && !row.recheck_due });
+      // The recheck time moved on only where a read of the same row after the attestation
+      // says so: a server a release behind, during a rolling upgrade, attests and leaves the
+      // time, and its read answers no recheck state. A failed read is said after the line.
+      const unread: unknown[] = [];
+      const row = await reread(undefined, (e) => unread.push(e));
+      const rechecked = row?.found === true && row.memory_id === detail.memory_id && row.recheck_due === false;
+      const cleared = clearedMarks({ ...marks, recheck: marks.recheck && rechecked });
       toast(n > 0 ? stillTrueDone(n, { cleared, moved }) : stillTrueDoneLine(cleared), "ok");
+      for (const e of unread) rereadFailed(e);
     } catch (e) {
       await verifyFailed(e, "Still true failed");
     }
@@ -1389,10 +1392,10 @@ export function MemoryInspector({
 
   // A write changes the row: read it again, unless the drawer moved off the key this
   // closure was made for or `wanted` no longer holds, before the read or when it answers;
-  // a failed re-read leaves the drawer as it was. The read takes its turn (`readInTurn`).
-  // Answers the row it read, or null when it read or showed none.
+  // a failed re-read leaves the drawer as it was, and `failed` says it. The read takes its
+  // turn (`readInTurn`). Answers the row it read, or null when it read or showed none.
   const showing = () => shown.current === shownAs(identity, memoryKey);
-  const reread = async (wanted = () => true): Promise<MemoryDetail | null> => {
+  const reread = async (wanted = () => true, failed = rereadFailed): Promise<MemoryDetail | null> => {
     if (!wanted()) return null;
     onChanged();
     if (!showing()) return null;
@@ -1409,7 +1412,7 @@ export function MemoryInspector({
       }
       return row;
     } catch (e) {
-      toastError("Couldn't read the memory again", e, { read: true });
+      failed(e);
       return null;
     }
   };
@@ -3897,6 +3900,9 @@ function RecheckDue({ detail, children }: { detail: MemoryDetail; children: Reac
     </section>
   );
 }
+
+/** What a failed read of the drawer's memory after a write says. */
+const rereadFailed = (e: unknown) => toastError("Couldn't read the memory again", e, { read: true });
 
 /** What the lock badge's tip says: why, by whom, and until when. */
 function lockTip(detail: MemoryDetail): string {
