@@ -1,7 +1,6 @@
 """A namespace's memory protection and automatic clean-up, in process on the run's storage
 authority: a value stored by hand survives a `namespace.register` that changes something
-else, and the registry's two reads return both. No op takes or
-answers either."""
+else, and the registry's two reads return both. No op takes or answers either."""
 
 from __future__ import annotations
 

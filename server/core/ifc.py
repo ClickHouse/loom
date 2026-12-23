@@ -14,7 +14,8 @@ PROVENANCE_MIGRATION: Final = 331
 # The migration that adds who pinned and who verified a memory (`pinned_by`,
 # `verified_via`): `agent` is written only once every live process runs it, since an older
 # build's pin or verification over an agent's carries the word
-# (schemas/migrations/364_context_plane_columns.sql).
+# (schemas/migrations/364_context_plane_columns.sql). The same migration adds
+# `loom.namespaces.memory_protection` (`server/core/governance_fields.py`).
 HOLD_COLUMNS_MIGRATION: Final = 364
 # The stored author kinds of text a program wrote, not a person; '' is unknown.
 MACHINE_AUTHOR_KINDS: Final = frozenset({"bot", "agent"})
