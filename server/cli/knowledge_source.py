@@ -42,7 +42,8 @@ the command prints the preview and the command that confirms it, and exits 2. `e
 keeps documents out of a source by their addresses, and with `--remove` lets them back
 in. `remove` retires a source of any kind and sends nothing unless the name is typed
 again. A pause, a resume, a refresh and a removal of a
-worker source say what becomes of its stored copies (`_copies_sentence`). The `worker-*`
+worker source, and the pause of a mirrored source, say what becomes of its stored copies
+(`_copies_sentence`). The `worker-*`
 commands call the source worker setup ops: a selection is given as `--resource` flags or
 a JSON file, and `worker-preview --save` writes the answer `worker-register
 --preview-file` reads. `worker-resources` prints one page of the ids and titles of the
@@ -2456,6 +2457,9 @@ _COPIES = {
     "kept": "Stored copies are kept.",
     "retiring": "Its stored copies will be removed.",
     "none": "Nothing is stored for this source.",
+    "withheld_after_acl_bound": (
+        "Its copies are withheld once its last listing is older than the permission bound."
+    ),
 }
 _NOT_CHANGED = (
     "Not changed: the server that answered does not pause or refresh worker sources yet. Try again."

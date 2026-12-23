@@ -4,16 +4,17 @@ process honours it, journalled as `sync_paused`. While it holds, the sync pass a
 request worker start no turn of the source, `sync_now` is refused, a delivery's request
 waits in the sync state with no marker, and the probes, the store check, the turn
 backfill and the push renewal leave the source alone; list and inspect answer it paused
-and its health reads `paused`. A resume goes on from the stored cursor and serves the
-request that waited. The registry, the sync state, the markers, the clock and the
-upstreams are fakes."""
+and its health reads `paused`. A mirrored source's copies are withheld once its last
+listing passes the permission bound, which its pause's answer says. A resume goes on from
+the stored cursor and marks the request that waited. The registry, the sync state, the
+markers, the mirror, the clock and the upstreams are fakes."""
 
 from __future__ import annotations
 
 import asyncio
 import dataclasses
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -58,6 +59,10 @@ from tests.unit.test_scheduled_probes import _failed, _Probes
 from tests.unit.test_scheduled_probes import probes as probes  # the fixture
 from tests.unit.test_source_push import env as env  # the fixture
 from tests.unit.test_source_push import setup_notion
+from tests.unit.test_source_recheck import _Mirror, _served, _Upstream, _uri
+from tests.unit.test_source_recheck import mirror as mirror  # the fixture
+from tests.unit.test_source_recheck import reader as reader  # the fixture
+from tests.unit.test_source_recheck import upstream as upstream  # the fixture
 from tests.unit.test_store_check import World as CheckWorld
 
 KEY = (ORG, NS, "design-decks")
@@ -250,7 +255,7 @@ def test_update_pauses_and_resumes_and_the_same_value_writes_nothing(
     held = _added(fake)
     fake.states["design-decks"] = {"state_value": "cursor-7", "detail": json.dumps({"x": 1})}
     out = asyncio.run(app.handle_knowledge_source_update(_update(paused=True)))
-    # A native source's copies stay served: the answer says nothing of them.
+    # A namespace source's copies follow its card's deletion clock: no copies word.
     assert out.name == "design-decks" and out.copies == ""
     assert fake.rows[KEY].paused is True
     assert fleet["asked"] == [domain.SOURCE_PAUSE_MIGRATION]
@@ -265,6 +270,33 @@ def test_update_pauses_and_resumes_and_the_same_value_writes_nothing(
         "state_value": "cursor-7",
         "detail": json.dumps({"x": 1}),
     }
+
+
+def test_a_mirrored_sources_pause_answers_that_its_copies_age_out(
+    fake: _Store, fleet: dict[str, Any]
+) -> None:
+    """Fails when the pause of a mirrored source says nothing of its copies, which are
+    withheld once its last listing passes the permission bound, or when a resume does."""
+    _added(fake)
+    fake.rows[KEY] = dataclasses.replace(fake.rows[KEY], access=domain.MIRRORED_ACCESS)
+    out = asyncio.run(app.handle_knowledge_source_update(_update(paused=True)))
+    assert (fake.rows[KEY].paused, out.copies) == (True, "withheld_after_acl_bound")
+    out = asyncio.run(app.handle_knowledge_source_update(_update(paused=False)))
+    assert (fake.rows[KEY].paused, out.copies) == (False, "")
+
+
+def test_a_paused_mirrored_sources_copy_is_withheld_once_its_listing_passes_the_bound(
+    mirror: _Mirror, upstream: _Upstream, reader: None
+) -> None:
+    """A paused source takes no listing, so its last one only ages, and the read plan
+    reads no pause. Fails when a copy is served once the start of that listing is older
+    than `knowledge_source_acl_stale_seconds`."""
+    mirror.age = 0
+    mirror.listed = timedelta(minutes=20)  # the last listing before the pause
+    assert _served([1]) == ([[_uri(1)]], {})
+    mirror.listed = timedelta(seconds=settings.knowledge_source_acl_stale_seconds + 1)
+    assert _served([1]) == ([[]], {})
+    assert upstream.verified == []
 
 
 def test_a_pause_waits_for_every_process_and_a_resume_does_not(
@@ -504,6 +536,21 @@ def test_a_delivery_to_a_paused_source_waits_with_no_marker_for_its_resume(
     assert setup.turns.ran == [] and _detail(setup.world)["requested_at"]
     _pause(setup.world, paused=False)
     asyncio.run(source_sync.run_sync())
+    assert setup.turns.ran == ["decks"] and "requested_at" not in _detail(setup.world)
+
+
+def test_a_resume_marks_the_request_that_waited_for_the_request_worker(
+    setup: _Setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a request that waited through the pause waits on after the resume for
+    the sync pass rather than the request worker's next pass."""
+    _pause(setup.world)
+    setup.deliver()
+    assert not setup.pending() and setup.markers.writes == []
+    _op(monkeypatch, paused=False)
+    assert setup.pending()
+    setup.clock.advance(3600)
+    _pass()
     assert setup.turns.ran == ["decks"] and "requested_at" not in _detail(setup.world)
 
 

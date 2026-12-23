@@ -118,10 +118,16 @@ async def test_the_coverage_read_carries_a_native_sources_pause_alone(ch: Any) -
     """Fails when the Postgres coverage projection drops a native source's pause, which
     a read's coverage then shows as synced, or carries another of its options."""
     org = unique_org("sources-pg")
-    await sources.insert_source(_source(org, paused=True, discover_org_wide=True), ch=ch)
+    src = _source(org, paused=True, discover_org_wide=True)
+    await sources.insert_source(src, ch=ch)
     await sources.insert_source(_source(org, name="running", source_id=OTHER_ID), ch=ch)
+    stored = sources._source(sources._row(src, sources._raw_columns(src)))
     got = await sources.get_source(org, NS, "docs", ch=ch)
     assert got is not None and got.paused and got.discover_org_wide
+    # The write stamps its own time and version.
+    for field in dataclasses.fields(KnowledgeSource):
+        if field.name not in ("updated_at", "version"):
+            assert getattr(got, field.name) == getattr(stored, field.name), field.name
     covered = await sources.coverage_sources_in(org, [NS], limit=10, ch=ch)
     assert {s.name: s.paused for s in covered} == {"docs": True, "running": False}
     assert not any(s.discover_org_wide for s in covered)

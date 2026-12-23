@@ -3891,7 +3891,11 @@ async def _set_native_paused(
     pause is stored only once every live process honours it (`SOURCE_PAUSE_MIGRATION`); a
     resume writes no new shape. The sync state, its cursors and a request waiting on it
     are left as they are, so a resumed source's next turn goes on from where its last one
-    stopped. Its copies are kept, and served as before."""
+    stopped, and a resume marks a waiting request for the request worker (`start_soon`),
+    which serves it within a minute. Its copies follow their clocks: a pause of a mirrored
+    source answers `copies` `withheld_after_acl_bound`, since its copies are withheld once
+    its last listing is older than `knowledge_source_acl_stale_seconds`, and a namespace
+    source's follow its card's `deletion_lag_action`."""
     if other := sorted(catalog_admin.sent_fields(input) - {"paused"}):
         raise BadConfigError(
             f"paused is set in its own call: send it without {', '.join(other)}",
@@ -3908,7 +3912,16 @@ async def _set_native_paused(
         fresh = await _fresh_under_lease(src, "knowledge.source.update")
         if fresh.paused != paused:
             await store.insert_source(dataclasses.replace(fresh, paused=paused))
-    return KnowledgeSourceUpdateOutput(name=fresh.name, **await card_update_registration(fresh))
+            if not paused:
+                state = await _read_state(fresh)
+                if domain.json_object(state.get("detail", "")).get("requested_at"):
+                    await start_soon(dataclasses.replace(fresh, paused=False), state)
+    withheld = paused and fresh.access != domain.NAMESPACE_ACCESS
+    return KnowledgeSourceUpdateOutput(
+        name=fresh.name,
+        copies="withheld_after_acl_bound" if withheld else "",
+        **await card_update_registration(fresh),
+    )
 
 
 def _registered(

@@ -291,13 +291,13 @@ def _skip(source: KnowledgeSource, subject: str) -> str:
         return "inactive"
     if source.owner_subject != subject:
         return "owner"
-    if source.paused:
-        return "paused"
     if source.access != MIRRORED_ACCESS or not (
         source.kind in ("gdrive", "notion")
         or (source.kind == "linear" and live_provider_search.linear_projects(source))
     ):
         return "kind"
+    if source.paused:
+        return "paused"
     return ""
 
 

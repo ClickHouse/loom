@@ -1632,8 +1632,10 @@ _CONTRACT = (
 # removed), `expiring` (the copies stay until two times pass, which the answer carries),
 # `none` (nothing is stored for the source); '' for a source that is not a worker source.
 _COPIES = (
-    "What the call does to a worker source's stored copies: `kept`, `retiring`, `expiring` "
-    "or `none`; '' for any other source."
+    "What the call does to the source's stored copies: a worker source's `kept`, "
+    "`retiring`, `expiring` or `none`; `withheld_after_acl_bound` for the pause of a "
+    "mirrored native source, whose copies are withheld once its last listing is older than "
+    "knowledge_source_acl_stale_seconds; '' for any other call."
 )
 
 
@@ -1782,8 +1784,9 @@ class KnowledgeSourceEntry(BaseModel):
     # empty sync).
     owned_by_caller: bool = False
     # Whether an admin paused the source: a native source takes no sync pass and sends its
-    # upstream nothing, its copies served as before; a worker registration takes no sync
-    # pass and serves no copy; an assigned source is not claimed by its worker subject.
+    # upstream nothing, its copies served as their permission and deletion clocks allow; a
+    # worker registration takes no sync pass and serves no copy; an assigned source is not
+    # claimed by its worker subject.
     paused: bool = False
     # Namespace-wide or checked mirrored document access.
     access: str = "namespace"
@@ -2326,9 +2329,12 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
     each selected person. `paused` pauses or resumes a source. A native source takes it
     alone, from a namespace admin (and for a crawl source its current operator): a paused
     one takes no sync pass, probe or backfill and sends its upstream nothing, a live
-    search or fresh read of it answering `unavailable`, while its copies stay served; a
-    request or change notification meanwhile waits for its first sync pass after the
-    resume, which goes on from its stored cursor. A worker source takes no other change but
+    search or fresh read of it answering `unavailable`. Its copies are served as their
+    clocks allow: a mirrored source's are withheld once its last listing is older than
+    `knowledge_source_acl_stale_seconds` (`copies` `withheld_after_acl_bound`), and a
+    namespace source's follow its card's `deletion_lag_action`. A request or change
+    notification meanwhile waits for the source's first sync after the resume, which goes
+    on from its stored cursor. A worker source takes no other change but
     its card and, assigned to a worker subject, `rate_budget`: a source worker's
     registration for its owner, with writer, or a namespace admin, and a source assigned to
     a worker subject for the subject that assigned it (SOURCE_MANAGED_BY_REGISTRANT for
@@ -2864,8 +2870,9 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     # empty sync).
     owned_by_caller: bool = False
     # Whether an admin paused the source: a native source takes no sync pass and sends its
-    # upstream nothing, its copies served as before; a worker registration takes no sync
-    # pass and serves no copy; an assigned source is not claimed by its worker subject.
+    # upstream nothing, its copies served as their permission and deletion clocks allow; a
+    # worker registration takes no sync pass and serves no copy; an assigned source is not
+    # claimed by its worker subject.
     paused: bool = False
     # Namespace-wide or checked mirrored document access.
     access: str = "namespace"

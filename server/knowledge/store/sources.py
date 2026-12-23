@@ -354,7 +354,8 @@ def _crawl_options(row: dict[str, Any]) -> dict[str, Any]:
         return Options.parse(stored).stored()
     except (ValueError, RecursionError):
         # A retired row holds no selectors: this build's retirement keeps only the
-        # discovery switch, stripped above, and an N-1 one writes the column's default.
+        # discovery switch and the pause, stripped above, and an N-1 one writes the
+        # column's default.
         # Crawl authority refuses a source whose options do not parse.
         return {}
 
@@ -1110,7 +1111,7 @@ def _raw_columns(src: KnowledgeSource) -> dict[str, str]:
             raise ValueError("only inactive worker source history may be written")
         return _history_columns(src, history)
     # A live crawl source's options are written strictly; retirement and restore write a
-    # retired one with no selectors, and the discovery switch below when on.
+    # retired one with no selectors, and the discovery switch and the pause below when on.
     retired_without = not src.active and not src.crawl_options
     stored = (
         Options.parse(src.crawl_options).stored()
@@ -1118,8 +1119,8 @@ def _raw_columns(src: KnowledgeSource) -> dict[str, str]:
         else {}
     )
     if src.credential_mode != "crawl":
-        # A crawl source's options are its selectors alone: it is mirrored, never mined,
-        # tagged or rechecked live (`takes_recheck`).
+        # A crawl source's options are its selectors and the two switches below: it is
+        # mirrored, never mined, tagged or rechecked live (`takes_recheck`).
         stored = {
             **({"mine_decisions": False} if not src.mine_decisions else {}),
             **({"repo": src.repo} if src.repo else {}),
