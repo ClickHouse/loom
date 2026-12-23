@@ -14,7 +14,7 @@ commands under server/cli/ run on an operator's machine, not in a server process
   target took the pin, once, from `registrations.pin` or `checklist.reach`, which vet its
   host (`vet_host_addresses`), and returns on a refused pin before building it; and the
   builders, the target class, `Pinned` and `replace` are only called, never passed as a
-  value. No other module reaches the engine's private names.
+  value or imported under another name. No other module reaches the engine's private names.
 - A module that opens a boto3 client guards it (`guard_boto_client`); the model provider
   that takes only credentials from boto3 sends through the model client.
 - The two senders of other libraries, which
@@ -346,7 +346,7 @@ def _live_target_faults(tree: ast.Module, rule: _LiveRule) -> list[str]:
     target maker; a builder call outside any function; a pin made, or a pin's host or
     address or a target's pin or base replaced; a class that extends the target class; and a
     builder, the target class, `Pinned` or `replace` passed as a value, by name or as an
-    attribute, which the checks above would not follow."""
+    attribute, or imported under another name, which the checks above would not follow."""
     target_class, target_maker, builders = rule.target_class, rule.target_maker, rule.builders
     faults = []
     in_functions = set()
@@ -406,6 +406,13 @@ def _live_target_faults(tree: ast.Module, rule: _LiveRule) -> list[str]:
             and id(node) not in call_funcs | typed
         ):
             faults.append(f"line {node.lineno} passes {named} as a value")
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            faults += [
+                f"line {node.lineno} imports {a.name} as {a.asname}"
+                for a in node.names
+                if a.name in only_called and a.asname not in (None, a.name)
+            ]
     return faults
 
 
@@ -598,11 +605,13 @@ def test_the_private_reach_check_finds_a_planted_importer() -> None:
 
 
 # Each fault the live rule must find: a send pinned to another host, sent to the name
-# instead of the pinned address, or through a class other than the target's; a target built
-# from an unvetted pin, behind a test that refuses nothing, before its refusal, from a pin
-# taken again or shadowed, made outside its maker, or at module level; a pin made, or a
-# target's pin and base swapped, named or forwarded; a class extending the target's; and a
-# builder, the target class and `replace` passed as a value, by name or as an attribute.
+# instead of the pinned address, through a class other than the target's, or through a
+# target parameter bound again; a target built from an unvetted pin, behind a test that
+# refuses nothing, before its refusal, behind a refusal that goes on, from a pin taken again
+# or shadowed, made outside its maker, or at module level; a pin made, or a target's pin and
+# base swapped, named or forwarded; a class extending the target's; and a builder, the
+# target class and `replace` passed as a value, by name or as an attribute, or `replace`
+# imported under another name.
 _PLANTED_ENGINE = """
 async def by_header(client, target: _Target):
     await client.get(target.base, extensions={"sni_hostname": target.headers["Host"]})
@@ -682,6 +691,18 @@ async def moved(row, opts, other):
 
 def swap(targets):
     return list(map(dataclasses.replace, targets))
+
+from dataclasses import replace as _replace
+
+async def logged(row, opts):
+    pin = await registrations.pin(row)
+    if pin.refusal:
+        log.info("refused")
+    return _row_target(row, opts, pin, "")
+
+async def rebinds(client, target: _Target, other):
+    target = other
+    await client.get(target.base, extensions={"sni_hostname": target.pin.host})
 """
 
 
@@ -690,7 +711,7 @@ def test_the_live_rule_finds_a_planted_engine_s_faults() -> None:
     rule = _LIVE_PINNED["server/live/app/engines/promql.py"]
     assert _live_sni_faults(planted, rule) == [
         f"line {n} pins a send other than to the pinned address of a _Target parameter"
-        for n in (3, 6, 56)
+        for n in (3, 6, 56, 91)
     ]
     assert _live_target_faults(planted, rule) == [
         "unvetted builds a pinned target from a pin it did not vet",
@@ -698,6 +719,7 @@ def test_the_live_rule_finds_a_planted_engine_s_faults() -> None:
         "refused_late builds a pinned target before refusing a refused pin",
         "rebound binds its vetted pin's name again",
         "shadowed binds its vetted pin's name again",
+        "logged builds a pinned target before refusing a refused pin",
         "line 40 makes a target outside _target",
         "line 46 makes a pin or address no live vetter returned",
         "line 49 builds a target outside a function",
@@ -708,6 +730,7 @@ def test_the_live_rule_finds_a_planted_engine_s_faults() -> None:
         "line 70 passes _Target as a value",
         "line 76 passes replace as a value",
         "line 79 passes replace as a value",
+        "line 81 imports replace as _replace",
     ]
 
 
