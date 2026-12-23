@@ -9,6 +9,10 @@ on:
       - examples/compare_coding_agent_memory.py
       - examples/run_coding_agent_memory_comparison.sh
       - examples/coding-agent-memory-comparison/**
+      - server/cli/evaluate.py
+      - server/cli/okf.py
+      - server/memory/domain/okf_bundle.py
+      - docs/guides/evaluate-team-memory.md
 
 permissions:
   contents: read
@@ -66,6 +70,7 @@ jobs:
           | Namespace access | A credential for another project received HTTP 403. |
           | SQL history | A scoped reader saw both decisions and their writer identities. |
           | Portability | A fresh namespace restored the corrected decision. |
+          | Team memory | Every step of `loom evaluate memory` passed: sharing, replacement, past reads, the pin, export and import, and a question with no answer. |
 
           Download the `memory-evaluation` artifact for the JSON results.
           MARKDOWN

@@ -287,6 +287,26 @@ _STORAGE_GAUGES: tuple[tuple[str, str, str, str], ...] = (
         "s",
     ),
     (
+        "loom.sli.degraded_namespaces",
+        "sli_degraded_namespaces",
+        "Namespaces over 10% server faults or slow successes in 15 minutes, "
+        "by reason, with at least 20 requests or 20 successes respectively",
+        "{namespace}",
+    ),
+    (
+        "loom.sli.degraded_orgs",
+        "sli_degraded_orgs",
+        "Organizations over 10% server faults or slow successes in 15 minutes, "
+        "by reason, with at least 20 requests or 20 successes respectively",
+        "{organization}",
+    ),
+    (
+        "loom.sli.namespace_check_time",
+        "sli_namespace_check_time",
+        "Unix time of the last successful namespace health check",
+        "s",
+    ),
+    (
         "loom.sli.rollup_lag_s",
         "sli_rollup_lag_s",
         "Seconds loom_telemetry.sli_minute's mark trailed now at the last storage "
@@ -464,6 +484,30 @@ def _register_index_cache_gauges(meter: Any, probe: Callable[[], CodeSeries] | N
         "replica: one graph a part, so a read misses once for each part whose graph the "
         "replica did not hold",
         unit="{miss}",
+    )
+
+
+def _register_backup_gauges(meter: Any, probe: Callable[[], CodeSeries] | None) -> None:
+    """Each table group's age from its newest restorable backup, and its recovery point,
+    which `LoomBackupOld` compares. No probe, no gauges; a group with no backup row has no
+    series. Cached one minute."""
+    if probe is None:
+        return
+    cache = _TTLCache(60.0, probe)
+    meter.create_observable_gauge(
+        name="loom.backup.point_age_seconds",
+        callbacks=[_cached_series(cache, "backup_point_age_seconds")],
+        description="Seconds since the newest restorable backup of a table group: its newest "
+        "completed point at the newest migration head every group has one at, else its "
+        "oldest point of any status",
+        unit="s",
+    )
+    meter.create_observable_gauge(
+        name="loom.backup.recovery_point_seconds",
+        callbacks=[_cached_series(cache, "backup_recovery_point_seconds")],
+        description="The recovery point of a table group: the most data a restore of its "
+        "newest restorable backup may lose",
+        unit="s",
     )
 
 
@@ -1072,6 +1116,20 @@ def _register_vector_budget_gauges(meter: Any) -> None:
         description="Vector index cache growths a build measured outside the band of its "
         "block model, which kept the model (cumulative), by index table",
         unit="{build}",
+    )
+
+    def _copy_cb(_options: Any) -> Any:
+        from server.core.vectors.index.budget import copy_counts
+
+        return [Observation(n, attributes={"state": k}) for k, n in copy_counts().items()]
+
+    meter.create_observable_gauge(
+        name="loom.vector_index.copy_namespaces",
+        callbacks=[_copy_cb],
+        description="Document namespaces by the state of their coded copy's back-fill after "
+        "the last pass: waiting for the upgrade gate, queued for a build slot, backfilling, "
+        "or ready, when searches rescore from the copy",
+        unit="{namespace}",
     )
 
 
@@ -1900,6 +1958,27 @@ def _register_health_gauges(meter: Any) -> None:
             description=description,
             unit=unit,
         )
+    # Read from the fold worker's last pass in the lease holder, per table.
+    for name, description, unit in (
+        (
+            "rows_unfolded",
+            "Rows of a table's lightweight-update patch parts written after the last fold "
+            "of their partition",
+            "{row}",
+        ),
+        (
+            "oldest_unfolded_age_seconds",
+            "Seconds since the oldest patch part of a table that no fold covers was "
+            "written; 0 once every one is folded",
+            "s",
+        ),
+    ):
+        meter.create_observable_gauge(
+            name=f"loom.patch.{name}",
+            callbacks=[_retention(f"patch_{name}")],
+            description=description,
+            unit=unit,
+        )
     meter.create_observable_counter(
         name="loom.retention.patch_refusals",
         callbacks=[_retention("patch_refusals")],
@@ -1955,6 +2034,7 @@ def register_state_gauges(
     requalify_probe: Callable[[], CodeSeries] | None = None,
     recording_stall_probe: Callable[[], CodeSeries] | None = None,
     permission_recheck_probe: Callable[[], CodeSeries] | None = None,
+    backup_probe: Callable[[], CodeSeries] | None = None,
 ) -> None:
     """Register observable gauges for system state.
 
@@ -1973,6 +2053,9 @@ def register_state_gauges(
 
     `permission_recheck_probe` feeds the share of permission rechecks that failed, by
     source kind, from the rechecks' audit rows, on the lease holder.
+
+    `backup_probe` feeds each table group's backup age and recovery point, from one read
+    of `loom.backup_points` on the lease holder.
     """
     try:
         cache = _TTLCache(30.0, ch_probe)
@@ -1988,6 +2071,7 @@ def register_state_gauges(
         _register_recording_stall_gauge(meter, recording_stall_probe)
         _register_permission_recheck_gauge(meter, permission_recheck_probe)
         _register_index_cache_gauges(meter, index_cache_probe)
+        _register_backup_gauges(meter, backup_probe)
         _register_backlog_gauges(meter, reading)
         _register_process_gauges(meter)
         _register_read_batch_gauges(meter)

@@ -14,6 +14,8 @@ from typing import Any
 from server.core import label_scope
 from server.core.tag_sql import TagFilter
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
+from server.memory.domain.fact_scope import ServeLine
+from server.memory.domain.pack_rule import PackRule
 from server.memory.domain.search_types import RowKey
 from tests.analyzer.cases._common import (
     AGENT,
@@ -103,7 +105,8 @@ _LEXICAL_ROWS = rows_by_substring(
 
 def _leg_input(c: dict[str, Any]) -> Any:
     """A request as the handler's leg predicates read it (agent, run, tags). `tags` is
-    False, True (any one tag) or "every" (every one of two, with an excluded tag)."""
+    False, True (any one tag) or "every" (every one of two, with an excluded tag, for the
+    checkout of one repository)."""
     from types import SimpleNamespace
 
     every = c.get("tags") == "every"
@@ -121,6 +124,7 @@ def _leg_input(c: dict[str, Any]) -> Any:
         tags_soft=False,
         tags_every=every,
         exclude_tags=["wip"] if every else [],
+        _repo_tags=("repo:0123456789",) if every else (),
         include_duplicates=None,
     )
 
@@ -239,9 +243,12 @@ async def _graph_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
         object_like="tea" if c["triples"] else None,
         subject_canonical_expanded=["user", "me"] if c["accessible"] else None,
         since=_AS_OF if c["accessible"] else None,
+        rule=_PACK_RULE if c["accessible"] else None,
     )
 
 
+# What a pack asks its computed rows to rest on: the memories it would serve.
+_PACK_RULE = PackRule(ServeLine(), ("repo:0123456789",))
 # A search's hard tag filter at its widest: every one of two tags, none of another.
 _SUMMARY_TAGS = TagFilter(("kind:lesson", "kind:fact"), "exact_all", ("wip",))
 
@@ -378,6 +385,7 @@ async def _memory_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         include_lapsed=c["as_of"],
         exclude_transcripts=not c["as_of"],
         exclude_memory_types=[] if c["as_of"] else ["episodic", "reflection"],
+        repo_tags=None if c["as_of"] else ["repo:0123456789"],
         scope=WHOLE_NAMESPACE,
     )
     await M.count_by_namespace(
@@ -445,7 +453,12 @@ async def _past_time_search(ch: RecordingCH, scope: Any, record_ns: int, *, narr
             exclude_keys=("k9",) if narrowed else (),
         )
         as_of = past_time_search.as_of_set(
-            search, record_ns, scope=scope, since_s=1_700_000_000, margin_s=60
+            search,
+            record_ns,
+            scope=scope,
+            label=label_for([NS]),
+            since_s=1_700_000_000,
+            margin_s=60,
         )
         sql, params = past_time_search.vector_leg(
             as_of, ORG, NS, MODEL, VEC, 60, label=label_for([NS])
@@ -453,16 +466,19 @@ async def _past_time_search(ch: RecordingCH, scope: Any, record_ns: int, *, narr
         await past_time_search.candidates(sql, params, "value_distance", ch=ch)
         score_params: dict[str, Any] = {}
         score = _lexical_score_expr(words, score_params)
-        sql, params = past_time_search.words_leg(as_of, score, 60)
+        sql, params = past_time_search.words_leg(as_of, score, 60, label=label_for([NS]))
         await past_time_search.candidates(sql, params | score_params, "score", ch=ch)
 
 
-# A hypothesis version the ladder reads, so `ladder_versions` reads the kind versions'
-# states with its second statement.
+# A hypothesis version the ladder reads, and the request may read (no removal), so
+# `ladder_versions` reads the kind versions' states with its second statement.
 _LADDER_ROWS = rows_by_substring(
     {
         "AS aside": [
             {
+                "namespace": NS,
+                "reach_removed": [],
+                "label_set_id": 0,
                 "agent": AGENT,
                 "user_id": "-",
                 "session_id": "-",
@@ -591,6 +607,9 @@ async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await past_time.ledger_and_sizes(ORG, NS, 1_700_000_000, 60, probes, ch=ch)
     # the digest match of those probes: the candidates, then the anchors of a long text
     await refusals.refused_sized(ch, [(probe, [3, 0]) for probe in probes])
+    # the sizes leg as a statement of its own, as a write reads it to name the rows of a
+    # batch a deletion refuses
+    await refusals._read_sizes(ch, probes)
     await past_time.holders_at(
         ORG, NS, ["k1"], record_ns, user_id="u1" if c["narrowed"] else None, scope=scope, ch=ch
     )
@@ -629,8 +648,10 @@ async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         limit=10,
         ch=ch,
     )
-    await ch.query_all(*past_time._changes(changed, scope=scope, after=ids[0], up_to=ids[1]))
-    await past_time._change_details(ch, changed, [(ids[0], 3)])
+    await ch.query_all(
+        *past_time._changes(changed, scope=scope, label=label_for([NS]), after=ids[0], up_to=ids[1])
+    )
+    await past_time._change_details(ch, changed, label_for([NS]), [(ids[0], 3)])
     await past_time.change_counts(changed, scope=scope, ch=ch)
     fenced = changed.fenced_users
     await past_time.before_retained_history(
@@ -728,7 +749,7 @@ async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
     await M.find_history_target(ORG, "00000000-0000-0000-0000-000000000001", 7, ch=ch)
     copy_key = (ORG, NS, AGENT, "-", "-", "k1")
     await M.copy_traces(copy_key, "00000000-0000-0000-0000-000000000001", 8, 9, ch=ch)
-    await M.get_canonical_row(ORG, "00000000-0000-0000-0000-000000000001", ch=ch)
+    await M.get_canonical_row(ORG, NS, "00000000-0000-0000-0000-000000000001", ch=ch)
     await M.consolidated_dependents_of(ORG, NS, "k1", ch=ch)
     await M.live_source_keys(ORG, NS, ["k1"], ch=ch)
     # The user_id axis drives a rollback's two history reads with and without a retention
@@ -1138,6 +1159,7 @@ async def _link_pages(ch: RecordingCH, c: dict[str, Any]) -> None:
         limit=5,
         ch=ch,
     )
+    await code_links.deps_unchecked(ORG, "code-a", after="p.py", limit=5, ch=ch)
     await code_links._heads(ch, [(ORG, NS, AGENT, "-", "-", "k")], ["code-a"])
     # under Postgres: a page's links of every org, and the delete of those no head holds
     mid = "00000000-0000-0000-0000-000000000001"

@@ -20,10 +20,12 @@ from server.cli import okf as cli_okf
 from server.core.errors import AuthInsufficientError, LoomServerError
 from server.core.hashing import sha256_value
 from server.memory.api.models_crud import MemoryGetOutput, _MemoryListEntry
+from server.memory.app import pin_guard
 from server.memory.domain import okf_bundle as okf
 from server.memory.domain import okf_evidence as okf_ev
 from server.memory.domain import okf_lint
 from server.memory.domain.edge_relations import canonical_edge
+from server.memory.domain.files import files_for_set
 from server.memory.domain.graph_quality import canonical_entities
 from server.memory.domain.procedural_contract import RETYPE_TAG, retype_for
 from server.memory.domain.proposal_review import enforce_review
@@ -139,6 +141,11 @@ class _FakeLoom:
         # stores a proposal only for a write that asks (`proposed`), and refuses any other
         # write over a pending or rejected proposal.
         self.reviewed = False
+        # False for a server a release behind: a chunk or digest that holds a refused
+        # text fails its whole memory.import_evidence call, where this one leaves it out.
+        self.drops_refused_evidence = True
+        # The (session_id, chunk_index) of each chunk memory.import_evidence wrote.
+        self.evidence_written: list[tuple[str, int]] = []
 
     @property
     def edges(self) -> list[dict[str, str]]:
@@ -267,6 +274,8 @@ class _FakeLoom:
                 status=status,
                 actor=self.actor,
                 entities=canonical_entities(body.get("entities") or []),
+                pinned=body.get("pinned", False),
+                files=files_for_set(body.get("files"), body["value"], str(body["value"]), None),
                 content_sha256=sha256_value(body["value"]),
                 # The target labels a value it reads as a secret high, as memory.set does.
                 sensitivity="high" if "test-secret" in str(body["value"]) else "",
@@ -291,11 +300,22 @@ class _FakeLoom:
             self.link_rows[row] = body.get("explanation", "")
             return {"linked": True}
         if op == "memory.import_evidence":
-            # A chunk that holds a refused text fails the whole call.
-            chunks = body.get("chunks") or []
-            if any(text in c["content"] for c in chunks for text in self.refused):
+            # A chunk or digest that holds a refused text is left out, counted and named,
+            # and the rest of the call is written.
+            chunks, digests = body.get("chunks") or [], body.get("digests") or []
+            gone = [c for c in chunks if self._refuses(c["content"])]
+            gone_digests = [d for d in digests if self._refuses(d["summary_text"])]
+            if (gone or gone_digests) and not self.drops_refused_evidence:
                 raise _forgotten(op)
-            return {"chunks_written": len(chunks)}
+            written = [(c["session_id"], c["chunk_index"]) for c in chunks if c not in gone]
+            self.evidence_written += written
+            return {
+                "chunks_written": len(written),
+                "digests_written": len(digests) - len(gone_digests),
+                "skipped": len(gone) + len(gone_digests),
+                "forgotten_chunks": [f"{c['session_id']}:{c['chunk_index']}" for c in gone],
+                "forgotten_digests": [d["session_id"] for d in gone_digests],
+            }
         if op == "memory.delete_version":
             if self.older_server:
                 # An older build has no route for the op, so it runs nothing.
@@ -317,6 +337,10 @@ class _FakeLoom:
 
     async def __aexit__(self, *exc: object) -> None:
         pass
+
+    def _refuses(self, text: str) -> bool:
+        """Whether `text` holds a text deleted here."""
+        return any(deleted in text for deleted in self.refused)
 
     def writes(self) -> list[str]:
         return [
@@ -519,6 +543,8 @@ def test_a_second_import_of_a_high_concept_writes_nothing(tmp_path: Path, loom: 
         {"valid_to": "2026-12-01T00:00:00"},
         {"entities": ["MergeTree", "S3"]},
         {"source_class": "derived"},
+        {"files": ["src/retry.py"]},
+        {"pinned": True},
     ],
     ids=lambda c: next(iter(c), "nothing"),
 )
@@ -1189,12 +1215,42 @@ def test_a_concept_merged_into_another_key_is_counted_apart(
     async def merges(op: str, body: dict[str, Any]) -> dict[str, Any]:
         if op == "memory.set":
             loom.calls.append((op, body))
-            return {"status": "", "conflict_verdict": "merge"}
+            return {"status": "", "conflict_verdict": "merge", "merged_into_key": "kept"}
         return await serve(op, body)
 
     monkeypatch.setattr(loom, "post", merges)
-    assert _run(_bundle(tmp_path / "b", [_entry("a")])) == 0
-    assert "0 written, 0 unchanged, 0 failed, 1 merged into another key" in capsys.readouterr().out
+    assert _run(_bundle(tmp_path / "b", [_entry("a"), _entry("b", pinned=True)])) == 0
+    ran = capsys.readouterr()
+    assert "0 written, 0 unchanged, 0 failed, 2 merged into another key" in ran.out
+    # The row a pinned concept merged into takes no pin from it, so the run says so.
+    assert "! semantic/b.md: merged into kept; its pin was not written" in ran.err
+    assert "semantic/a.md: merged" not in ran.err
+
+
+def test_a_pin_stored_on_a_duplicate_is_named_by_every_run(
+    tmp_path: Path,
+    loom: _FakeLoom,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    serve = loom.post
+
+    async def duplicates(op: str, body: dict[str, Any]) -> dict[str, Any]:
+        answer = await serve(op, body)
+        if op != "memory.set":
+            return answer
+        loom.rows[(body["agent"], "-", body["memory_key"])]["status"] = "duplicate"
+        return {"status": "duplicate", "conflict_verdict": "duplicate"}
+
+    monkeypatch.setattr(loom, "post", duplicates)
+    root = _bundle(tmp_path / "b", [_entry("a"), _entry("b", pinned=True)])
+    for counts in ("2 written, 0 unchanged, 0 failed", "0 written, 2 unchanged, 0 failed"):
+        assert _run(root) == 0
+        ran = capsys.readouterr()
+        assert counts in ran.out
+        named = "! semantic/b.md: stored as a duplicate of another memory; its pin guards nothing"
+        assert named in ran.err
+        assert "semantic/a.md" not in ran.err
 
 
 def test_a_concept_stored_as_a_proposal_is_counted_apart_and_named(
@@ -1834,7 +1890,7 @@ def test_a_complete_export_carries_rows_the_source_marked_duplicate(
     assert pointer["complete"] is True and pointer["concepts"] == 2
 
 
-_LIST = ["memory_type", "source_trace", "tags", "confidence", "valid_at"]
+_LIST = ["memory_type", "source_trace", "tags", "confidence", "valid_at", "pinned"]
 _BULK = ["valid_to", "source_class", "content_sha256", "entities"]
 
 
@@ -1847,7 +1903,7 @@ def test_a_field_the_import_does_not_read_would_rewrite_every_row(
     tmp_path: Path, loom: _FakeLoom, monkeypatch: pytest.MonkeyPatch, read: str, field: str
 ) -> None:
     # The fake returns only the fields asked for, so the reads must name each one compared.
-    entry = _entry("a", valid_to="2026-12-01T00:00:00", source_class="derived")
+    entry = _entry("a", valid_to="2026-12-01T00:00:00", source_class="derived", pinned=True)
     root = _bundle(tmp_path / "b", [entry])
     assert _run(root) == 0
     loom.calls.clear()
@@ -1857,6 +1913,209 @@ def test_a_field_the_import_does_not_read_would_rewrite_every_row(
     loom.calls.clear()
     assert _run(root) == 0
     assert loom.writes() == ["memory.set"]
+
+
+def test_a_second_import_of_a_pinned_bundle_writes_nothing(tmp_path: Path, loom: _FakeLoom) -> None:
+    root = _bundle(tmp_path / "b", [_entry("a", pinned=True, files=["src/retry.py", "Makefile"])])
+    assert _run(root) == 0
+    row = loom.rows[("okf-sync", "-", "a")]
+    assert (row["pinned"], row["files"]) == (True, ["src/retry.py", "Makefile"])
+    row["files"] = ["makefile", "src/retry.py"]  # order and case are no change
+    loom.calls.clear()
+    assert _run(root) == 0
+    assert loom.writes() == []
+    row["pinned"] = False
+    assert _run(root) == 0
+    assert loom.writes() == ["memory.set"]
+
+
+def test_a_bundle_without_the_mark_leaves_the_pin(tmp_path: Path, loom: _FakeLoom) -> None:
+    root = _bundle(tmp_path / "b", [_entry("a")])
+    assert _run(root) == 0
+    loom.rows[("okf-sync", "-", "a")].update(pinned=True, files=["src/retry.py"])
+    loom.calls.clear()
+    assert _run(root) == 0
+    assert loom.writes() == []
+
+
+def test_files_are_asked_for_only_when_the_bundle_has_them(tmp_path: Path, loom: _FakeLoom) -> None:
+    def asked(root: Path) -> bool:
+        assert _run(root) == 0  # writes the row the next run reads
+        loom.calls.clear()
+        assert _run(root) == 0
+        (read,) = [b for op, b in loom.calls if op == "memory.bulk_get"]
+        return "files" in read["fields"]
+
+    assert not asked(_bundle(tmp_path / "1", [_entry("a")]))
+    assert asked(_bundle(tmp_path / "2", [_entry("a", files=["src/retry.py"]), _entry("b")]))
+
+
+def test_an_emptied_list_of_files_clears_the_rows(tmp_path: Path, loom: _FakeLoom) -> None:
+    root = _bundle(tmp_path / "b", [_entry("a", files=["src/retry.py"])])
+    assert _run(root) == 0
+    concept = root / "semantic" / "a.md"
+    listed = "  files:\n  - src/retry.py\n"
+    assert listed in concept.read_text()
+    concept.write_text(concept.read_text().replace(listed, "  files: []\n"))
+    loom.calls.clear()
+    assert _run(root) == 0
+    assert loom.writes() == ["memory.set"]
+    assert loom.rows[("okf-sync", "-", "a")]["files"] == []
+
+
+def test_an_edited_body_adds_the_file_it_names(tmp_path: Path, loom: _FakeLoom) -> None:
+    value = "Retries stop after 3 attempts."
+    entry = _entry("a", value=value, content_sha256=sha256_value(value), files=["src/retry.py"])
+    root = _bundle(tmp_path / "b", [entry])
+    concept = root / "semantic" / "a.md"
+    concept.write_text(concept.read_text().replace("3 attempts", "3 attempts, see src/backoff.py"))
+    assert _run(root) == 0
+    assert loom.rows[("okf-sync", "-", "a")]["files"] == ["src/retry.py", "src/backoff.py"]
+    loom.calls.clear()
+    assert _run(root) == 0
+    assert loom.writes() == []
+
+
+def test_pins_are_written_after_other_rows_and_before_duplicates(
+    tmp_path: Path, loom: _FakeLoom
+) -> None:
+    # A pinned row refuses a later write of its key by another agent that does not pin, and
+    # a duplicate written before it would take its place.
+    rows = [
+        _entry("a", status="duplicate"),
+        _entry("b", agent="first", pinned=True),
+        _entry("b", agent="second", value="b is slow when the disk is full."),
+        _entry("c"),
+    ]
+    assert _run(_bundle(tmp_path / "b", rows), agent=None) == 0
+    sent = [(b["memory_key"], b["agent"]) for op, b in loom.calls if op == "memory.set"]
+    assert sent == [("b", "second"), ("c", "writer-a"), ("b", "first"), ("a", "writer-a")]
+
+
+@pytest.mark.parametrize("pinned", [True, False], ids=["pinned", "unpinned"])
+def test_a_shared_row_is_written_before_a_users_row_with_its_text(
+    tmp_path: Path, loom: _FakeLoom, pinned: bool
+) -> None:
+    # A shared write is judged against every user's rows, so it would merge into alice's.
+    text = "Never raise the attempts above 3."
+    rows = [
+        _entry("a", value=text, user_id="alice", pinned=pinned),
+        _entry("z", value=text, pinned=pinned),
+    ]
+    assert _run(_bundle(tmp_path / "b", rows), agent=None) == 0
+    sent = [(b["memory_key"], b["user_id"]) for op, b in loom.calls if op == "memory.set"]
+    assert sent == [("z", "-"), ("a", "alice")]
+
+
+@pytest.mark.parametrize(
+    ("other", "pin", "first"),
+    [
+        ({}, {}, "pin"),
+        ({"value": "never raise the attempts above 3"}, {}, "pin"),
+        ({"user_id": "alice"}, {}, "pin"),
+        ({"user_id": "alice"}, {"user_id": "alice"}, "pin"),
+        ({}, {"user_id": "alice"}, "other"),
+        ({"memory_key": "pin", "agent": "writer-b"}, {}, "other"),
+        ({"value": "Never raise the attempts above 5."}, {}, "other"),
+    ],
+    ids=["text", "canonical", "shared-pin", "one-user", "shared-row", "same-key", "other-text"],
+)
+def test_a_concept_the_pinned_one_would_merge_into_is_written_after_it(
+    tmp_path: Path, loom: _FakeLoom, other: dict[str, Any], pin: dict[str, Any], first: str
+) -> None:
+    # The target merges a write into a row with its text under another key, among the rows
+    # of the user the write names, or all of them when it names none.
+    text = "Never raise the attempts above 3."
+    rows = [
+        _entry("other", **{"value": text, **other}),
+        _entry("pin", value=text, pinned=True, **pin),
+    ]
+    assert _run(_bundle(tmp_path / "b", rows), agent=None) == 0
+    sent = ["pin" if b.get("pinned") else "other" for op, b in loom.calls if op == "memory.set"]
+    assert sent == (["pin", "other"] if first == "pin" else ["other", "pin"])
+
+
+def _pin_refuses_every_set(loom: _FakeLoom, monkeypatch: pytest.MonkeyPatch) -> None:
+    serve = loom.post
+
+    async def refuses(op: str, body: dict[str, Any]) -> dict[str, Any]:
+        if op == "memory.set":
+            raw = json.dumps({"detail": pin_guard.pinned_refusal("a", "").detail}).encode()
+            raise cli_okf._OpRefused(f"{op} → HTTP 409 PINNED_CONFLICT", raw)
+        return await serve(op, body)
+
+    monkeypatch.setattr(loom, "post", refuses)
+
+
+@pytest.mark.parametrize(
+    ("status", "edited", "counted"),
+    [
+        ("duplicate", False, "0 failed, 1 merged into another key"),
+        ("duplicate", True, "1 failed ("),
+        ("active", False, "1 failed ("),
+    ],
+)
+def test_a_duplicate_a_pin_refuses_is_a_failure_only_once_edited(
+    tmp_path: Path,
+    loom: _FakeLoom,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    status: str,
+    edited: bool,
+    counted: str,
+) -> None:
+    _pin_refuses_every_set(loom, monkeypatch)
+    value = "Retries stop after 3 attempts."
+    entry = _entry("a", value=value, content_sha256=sha256_value(value), status=status)
+    root = _bundle(tmp_path / "b", [entry])
+    if edited:
+        concept = root / "semantic" / "a.md"
+        concept.write_text(concept.read_text().replace("3 attempts", "5 attempts"))
+    assert _run(root) == ("1 failed" in counted)
+    out = capsys.readouterr().out
+    assert f"0 written, 0 unchanged, {counted}" in out
+    assert ("skipped semantic/a.md: a pinned memory refuses this duplicate" in out) == (
+        "1 merged" in counted
+    )
+
+
+@pytest.mark.parametrize(
+    ("changed", "counted"),
+    [
+        ({"tags": ["lesson", "queue"]}, "1 unchanged, 0 failed"),
+        ({"value": "Retries stop after 5 attempts."}, "0 unchanged, 1 failed ("),
+        ({"pinned": True}, "0 unchanged, 1 failed ("),
+    ],
+    ids=["tags", "text", "pin"],
+)
+def test_a_change_a_pin_refuses_fails_the_run_unless_the_row_has_the_text(
+    tmp_path: Path,
+    loom: _FakeLoom,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    changed: dict[str, Any],
+    counted: str,
+) -> None:
+    assert _run(_bundle(tmp_path / "1", [_entry("a")])) == 0
+    _pin_refuses_every_set(loom, monkeypatch)
+    capsys.readouterr()
+    failed = _run(_bundle(tmp_path / "2", [_entry("a", **changed)]))
+    out = capsys.readouterr().out
+    assert f"0 written, {counted}" in out
+    assert failed == ("1 failed" in counted)
+    assert ("skipped semantic/a.md: a pinned memory refuses" in out) == (not failed)
+
+
+def test_verify_re_attests_a_row_whose_new_tags_a_pin_refuses(
+    tmp_path: Path, loom: _FakeLoom, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A person verified the memory at the source after the first copy, which adds a tag.
+    assert _run(_bundle(tmp_path / "1", [_entry("a")])) == 0
+    _pin_refuses_every_set(loom, monkeypatch)
+    loom.calls.clear()
+    verified = _entry("a", verification="human", verified_by="human:alice@example.com")
+    assert _run(_bundle(tmp_path / "2", [verified]), "--verify") == 0
+    assert [b["memory_key"] for op, b in loom.calls if op == "memory.verify"] == ["a"]
 
 
 def test_a_concept_with_a_source_is_written_on_every_run(tmp_path: Path, loom: _FakeLoom):
@@ -1984,7 +2243,7 @@ def test_a_failed_evidence_batch_exits_1_and_stays_out_of_the_row_count(
 ) -> None:
     async def evidence_fails(*_a: Any) -> dict[str, int]:
         keys = ("chunks_written", "links_written", "digests_written", "skipped", "edited")
-        return dict.fromkeys(keys, 0) | {"failed": 64}
+        return dict.fromkeys((*keys, "forgotten"), 0) | {"failed": 64}
 
     monkeypatch.setattr(cli_okf, "_walk_evidence", lambda _root: ([object()], []))
     monkeypatch.setattr(cli_okf, "_import_evidence", evidence_fails)
@@ -1994,12 +2253,10 @@ def test_a_failed_evidence_batch_exits_1_and_stays_out_of_the_row_count(
     assert "1 written, 0 unchanged, 0 failed" in out
 
 
-def test_a_chunk_that_holds_a_deleted_text_fails_its_evidence_call_and_the_run(
-    tmp_path: Path, loom: _FakeLoom, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """Fails when an evidence call the target refuses for a text deleted there is counted
-    with the concepts refused by a previous deletion, or leaves the exit code 0: the
-    refusal fails the whole call, the chunk beside the refused one too."""
+def _with_evidence_of_a_deleted_copy(tmp_path: Path, loom: _FakeLoom) -> Path:
+    """A bundle of concepts `a` and `b` imported once, the copy of `a` then deleted at the
+    target, and the bundle again with its evidence: a chunk and a digest of session s1
+    that quote the text of `a`, and a chunk of session s2 that does not."""
     assert _run(_bundle(tmp_path / "1" / "b", [_entry("a"), _entry("b")])) == 0
     text = loom.rows[("okf-sync", "-", "a")]["value"]
     _deleted_at_the_target(loom, "a")
@@ -2008,20 +2265,140 @@ def test_a_chunk_that_holds_a_deleted_text_fails_its_evidence_call_and_the_run(
         okf_ev.ChunkRecord(session_id="s1", chunk_index=0, content=f"The user said: {text}"),
         okf_ev.ChunkRecord(session_id="s2", chunk_index=0, content="Another session."),
     ]
-    for rel, file_text in okf_ev.plan_files(chunks, []).items():
-        (root / rel).parent.mkdir(parents=True)
+    digests = [okf_ev.DigestRecord(session_id="s1", summary_text=text, key_facts=[text])]
+    for rel, file_text in okf_ev.plan_files(chunks, digests).items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
         (root / rel).write_text(file_text)
+    return root
+
+
+_REFUSED_ROWS = "0 written, 1 unchanged, 0 failed, 1 refused by a previous deletion ("
+
+
+def test_evidence_that_holds_a_deleted_text_is_counted_apart_and_fails_no_run(
+    tmp_path: Path, loom: _FakeLoom, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a chunk or a digest the target left out for a text deleted there makes
+    a run exit 1, is counted as failed or among the skipped, is not printed with its
+    file in the words of a refused concept, or is not counted on the evidence line as
+    refused by a previous deletion, on the first run or the next, and when the chunk
+    beside it in the call is not written."""
+    root = _with_evidence_of_a_deleted_copy(tmp_path, loom)
+    for _ in range(2):
+        loom.evidence_written.clear()
+        capsys.readouterr()
+        assert _run(root) == 0
+        printed = capsys.readouterr()
+        assert printed.err == ""
+        assert loom.evidence_written == [("s2", 0)]
+        evidence = (
+            "1/2 raw chunks (0 links), 0/1 session digests re-embedded by the server, "
+            "2 refused by a previous deletion"
+        )
+        lines = printed.out.splitlines()
+        skipped = [line for line in lines if line.startswith("  skipped ")]
+        assert skipped == [
+            _SKIPPED_A,
+            "  skipped evidence/s1/00000.md: refused by a previous deletion",
+            "  skipped digests/s1.md: refused by a previous deletion",
+        ]
+        assert lines.index(skipped[-1]) < lines.index(f"  evidence: {evidence}")
+        assert f"2 rows from the bundle into acme/dst: {_REFUSED_ROWS}" in printed.out
+
+
+def test_a_target_that_fails_a_whole_evidence_call_for_a_deleted_text_fails_the_run(
+    tmp_path: Path, loom: _FakeLoom, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an evidence call the target refuses whole for a text deleted there (a
+    server a release behind) is counted as refused by a previous deletion, or leaves the
+    exit code 0: the answer names no item, so every item of the call counts as failed."""
+    root = _with_evidence_of_a_deleted_copy(tmp_path, loom)
+    loom.drops_refused_evidence = False
     capsys.readouterr()
     assert _run(root) == 1
     printed = capsys.readouterr()
     refusal = "HTTP 422 VALIDATION_FAILED: The value is refused by a previous deletion"
-    assert printed.err.splitlines() == [
-        f"  ✗ import_evidence batch: memory.import_evidence → {refusal}"
-    ]
-    evidence = "0/2 raw chunks (0 links), 0/0 session digests re-embedded by the server, 2 FAILED"
+    failed = f"  ✗ import_evidence batch: memory.import_evidence → {refusal}"
+    assert printed.err.splitlines() == [failed, failed]  # the chunks' call, then the digest's
+    assert loom.evidence_written == []
+    evidence = "0/2 raw chunks (0 links), 0/1 session digests re-embedded by the server, 3 FAILED"
     assert f"  evidence: {evidence}" in printed.out.splitlines()
-    counts = "0 written, 1 unchanged, 0 failed, 1 refused by a previous deletion ("
-    assert f"2 rows from the bundle into acme/dst: {counts}" in printed.out
+    assert f"2 rows from the bundle into acme/dst: {_REFUSED_ROWS}" in printed.out
+
+
+def test_a_refused_chunk_is_printed_with_the_file_the_bundle_holds(
+    tmp_path: Path, loom: _FakeLoom, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a refused chunk is printed with the path an export gives its session
+    and index, where the bundle holds it in another file: the reader looks for the file
+    to take out of the bundle."""
+    root = _with_evidence_of_a_deleted_copy(tmp_path, loom)
+    (root / "evidence" / "moved").mkdir()
+    (root / "evidence/s1/00000.md").rename(root / "evidence/moved/note.md")
+    capsys.readouterr()
+    assert _run(root) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert "  skipped evidence/moved/note.md: refused by a previous deletion" in lines
+    assert not any("evidence/s1/" in line for line in lines)
+
+
+@pytest.mark.parametrize(
+    ("quotes", "named", "written", "counted"),
+    [
+        pytest.param(
+            False,
+            ["one of evidence/s1/00000.md, evidence/s1/copy.md"],
+            [("s1", 0), ("s2", 0)],
+            "2/3 raw chunks (0 links), 0/1 session digests re-embedded by the server, 2",
+            id="one of the two refused",
+        ),
+        pytest.param(
+            True,
+            ["evidence/s1/00000.md", "evidence/s1/copy.md"],
+            [("s2", 0)],
+            "1/3 raw chunks (0 links), 0/1 session digests re-embedded by the server, 3",
+            id="both refused",
+        ),
+    ],
+)
+def test_a_refused_chunk_at_an_index_two_files_hold_is_printed_with_no_file_the_target_wrote(
+    tmp_path: Path,
+    loom: _FakeLoom,
+    capsys: pytest.CaptureFixture[str],
+    quotes: bool,
+    named: list[str],
+    written: list[tuple[str, int]],
+    counted: str,
+) -> None:
+    """Fails when two files of the bundle hold one session and index and the import
+    prints one of them alone as skipped where the target left out one chunk and wrote
+    the other (the answer names the index, not the file), prints fewer or more lines
+    than the target left out, or does not print each file where it left out both."""
+    root = _with_evidence_of_a_deleted_copy(tmp_path, loom)
+    refused = (root / "evidence/s1/00000.md").read_text()
+    plain = okf_ev.ChunkRecord(session_id="s1", chunk_index=0, content="Another text.")
+    (root / "evidence/s1/copy.md").write_text(refused if quotes else okf_ev.chunk_to_file(plain))
+    capsys.readouterr()
+    assert _run(root) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert [line for line in lines if line.startswith("  skipped ")] == [
+        _SKIPPED_A,
+        *(f"  skipped {name}: refused by a previous deletion" for name in named),
+        "  skipped digests/s1.md: refused by a previous deletion",
+    ]
+    assert loom.evidence_written == written
+    assert f"  evidence: {counted} refused by a previous deletion" in lines
+
+
+def test_the_evidence_line_names_a_refused_item_once() -> None:
+    """Fails when an item the target left out for a deleted text is counted twice on the
+    evidence line: the target counts it among its `skipped` and names it apart."""
+    ev = dict.fromkeys(("links_written", "digests_written", "edited", "failed"), 0)
+    ev |= {"chunks_written": 1, "skipped": 3, "forgotten": 1}
+    assert cli_okf._evidence_line(ev, 4, 0) == (
+        "  evidence: 1/4 raw chunks (0 links), 0/0 session digests re-embedded by the "
+        "server, 2 skipped, 1 refused by a previous deletion"
+    )
 
 
 def test_a_key_renamed_in_the_source_with_its_text_unchanged_is_pruned_and_refused(

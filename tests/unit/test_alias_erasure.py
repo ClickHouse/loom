@@ -1,9 +1,10 @@
 """A user erasure deletes the user's email aliases (`loom.person_aliases`) in both stores:
 every row whose person is one of the user's spellings, or whose address is one the claim
 check counts as the user's (their login handle or a verified email), in any state, under the
-org's alias lease, and drops the cached alias reads after. Another person's alias at an email
-the user typed and no provider vouched for stays, and the other rows the user entered as an
-org admin stay without the user's name."""
+org's alias lease, and drops the cached alias reads after, moving the org's grants watermark
+as every alias write does: the grant maps hold a person's verified aliases. Another person's
+alias at an email the user typed and no provider vouched for stays, and the other rows the
+user entered as an org admin stay without the user's name."""
 
 from __future__ import annotations
 
@@ -13,7 +14,7 @@ from typing import Any
 import pytest
 
 from server.auth import alias_rows, pg_alias_rows
-from server.core import mode_steps, pg
+from server.core import grant_cache, mode_steps, pg
 from server.erasure.app import saga_steps
 from server.erasure.store import mutations, steps_pg, steps_principals
 from tests.unit.ch_fake import RecordingCH
@@ -72,13 +73,17 @@ class _Conn:
         return f"{sql.split()[0]} {len(args[1])}"
 
 
+_Head = tuple[_Conn, list[Any], list[Any]]
+
+
 @pytest.fixture
-def head(monkeypatch: pytest.MonkeyPatch) -> tuple[_Conn, list[Any]]:
+def head(monkeypatch: pytest.MonkeyPatch) -> _Head:
     """The head's rows, persons stored lower-cased, read back as `folded_or_wide` reads who
     entered them: `ÉMILE`'s capital is not ASCII, so `lower` under the "C" collation leaves
     it, and the step folds it in Python. Kim holds émile's verified email as an alias, pat
     the email émile typed and no provider vouched for; émile entered ray's alias as an org
-    admin, and an `Édith` entered élodie's."""
+    admin, and an `Édith` entered élodie's. The changes its transaction records for the
+    grant caches (`grant_cache.writing`) are kept too."""
     conn = _Conn(
         [
             ("émile", "emile@old.example.com", "op"),
@@ -89,24 +94,25 @@ def head(monkeypatch: pytest.MonkeyPatch) -> tuple[_Conn, list[Any]]:
         ]
     )
     marked: list[Any] = []
+    changes: list[Any] = []
 
     @asynccontextmanager
-    async def transaction() -> Any:
-        yield conn
+    async def writing() -> Any:
+        yield grant_cache.Writing(conn, changes)
 
     async def mark_step(c: Any, org: str) -> None:
         marked.append(c)
 
-    monkeypatch.setattr(pg, "transaction", transaction)
+    monkeypatch.setattr(grant_cache, "writing", writing)
     monkeypatch.setattr(steps_pg, "_mark_step", mark_step)
-    return conn, marked
+    return conn, marked, changes
 
 
 @pytest.mark.asyncio
 async def test_the_postgres_step_deletes_and_marks_itself_in_one_transaction(
-    head: tuple[_Conn, list[Any]],
+    head: _Head,
 ) -> None:
-    conn, marked = head
+    conn, marked, changes = head
     spellings = ["émile", "emile@example.com", "emile@typed.example.com", "e\x00"]
     addresses = ["emile@example.com", "émile"]
     assert await steps_pg.delete_pg_person_aliases_by_user("acme", spellings, addresses) == 3
@@ -127,6 +133,8 @@ async def test_the_postgres_step_deletes_and_marks_itself_in_one_transaction(
     )
     assert blank_args == ("acme", ["ray"], ["ray@old.example.com"])
     assert marked == [conn]
+    # The deletion moves the org's grants watermark in the same transaction.
+    assert [(c.org, c.subjects, c.kind) for c in changes] == [("acme", None, grant_cache.GRANTS)]
     conn.asked.clear()
     assert await steps_pg.delete_pg_person_aliases_by_user("a\x00", ["émile"], ["émile"]) == 0
     assert not conn.asked
@@ -134,18 +142,24 @@ async def test_the_postgres_step_deletes_and_marks_itself_in_one_transaction(
 
 @pytest.mark.asyncio
 async def test_the_postgres_step_marks_itself_when_nothing_is_the_users(
-    head: tuple[_Conn, list[Any]],
+    head: _Head,
 ) -> None:
-    conn, marked = head
+    conn, marked, changes = head
     assert await steps_pg.delete_pg_person_aliases_by_user("acme", ["zoe"], ["zoe"]) == 0
     ((read, _),) = conn.asked
     assert read.startswith("SELECT") and marked == [conn]
+    assert changes == []  # no alias went, so no grant map moves
 
 
 @pytest.fixture
 def steps(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """The saga steps' calls, in order: the lease, each store's delete, the invalidation."""
+    """The saga steps' calls, in order: the lease, each store's delete, the grants
+    watermark's move."""
     calls: list[str] = []
+
+    async def changed(org: str, subjects: Any = None, *, kind: str = grant_cache.GRANTS) -> None:
+        assert (org, subjects, kind) == ("acme", None, grant_cache.GRANTS)
+        calls.append("watermark")
 
     async def folded(org: str, user_id: str) -> list[str]:
         return [user_id, f"{user_id}@example.com", f"{user_id}@typed.example.com"]
@@ -169,6 +183,7 @@ def steps(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
         return delete
 
+    monkeypatch.setattr(grant_cache, "changed", changed)
     monkeypatch.setattr(saga_steps, "folded_spellings", folded)
     monkeypatch.setattr(alias_rows, "addresses_of", addresses_of)
     monkeypatch.setattr(alias_rows, "claim_lease", lease)
@@ -195,7 +210,8 @@ async def test_each_steps_delete_holds_the_alias_lease_where_writers_take_it(
     steps.clear()
     monkeypatch.setattr(pg, "enabled", lambda: False)
     assert await by_name["person_aliases.delete"]("acme", "lee") == 1
-    assert steps == ["lease", "clickhouse", "released"]
+    # The watermark moves once the mutation has returned, inside the lease.
+    assert steps == ["lease", "clickhouse", "watermark", "released"]
     steps.clear()
     # Under Postgres no writer touches the ClickHouse rows the head's copy left.
     monkeypatch.setattr(pg, "enabled", lambda: True)

@@ -19,6 +19,7 @@ import uuid
 from collections.abc import Callable
 from typing import Any, Literal
 
+from server.core import label_scope
 from server.core.ch_params import fitting
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
@@ -62,17 +63,19 @@ async def _lineage_from_memory_tags(input: MemoryLineageInput) -> MemoryLineageO
     from server.core.ch import get_client
 
     ch = get_client()
+    params: dict[str, Any] = {"org": input.org, "k": input.memory_key}
+    in_label = await label_scope.where(params, org=input.org, targets=[input.namespace])
     row = await ch.query_one(
-        """
+        f"""
         SELECT tags, created_at, user_id, agent, actor, source_trace, source_resource_id
         FROM loom.memory FINAL
-        WHERE org = {org:String}
-          AND namespace = {ns:String}
-          AND memory_key = {k:String}
+        WHERE org = {{org:String}}
+          AND {in_label}
+          AND memory_key = {{k:String}}
           AND tombstoned_at IS NULL
         LIMIT 1
         """,
-        params={"org": input.org, "ns": input.namespace, "k": input.memory_key},
+        params=params,
     )
     if row is None:
         return MemoryLineageOutput(found=False, memory_key=input.memory_key)
@@ -280,23 +283,34 @@ async def handle_memory_dedup_list(input: MemoryDedupListInput) -> MemoryDedupLi
     """List status='duplicate' clusters under a namespace.
 
     Scans `find_duplicate_clusters`, then point-fetches each canonical row
-    to enrich the response with memory_key + agent for display.
+    to enrich the response with memory_key + agent for display. A canonical the
+    caller's label scope leaves out is not named, not even by its id, as a conflict's
+    hidden peer is not; its duplicates, which the caller reads, are listed.
     """
     import server.memory.store as memory_repo
+    from server.core.ch import get_client
+    from server.memory.store import conflicts as conflicts_repo
 
     rows = await memory_repo.find_duplicate_clusters(
         input.org,
         input.namespace,
         limit=input.limit,
     )
+    named = await conflicts_repo.ids_in_scope(
+        get_client(),
+        input.org,
+        input.namespace,
+        [r.canonical_id for r in rows if r.canonical_id],
+        WHOLE_NAMESPACE,
+    )
 
     clusters: list[_DedupCluster] = []
     for row in rows:
-        canonical_id = row.canonical_id
+        canonical_id = row.canonical_id if row.canonical_id in named else ""
         canonical_key = ""
         canonical_agent = ""
         if canonical_id:
-            canon = await memory_repo.get_canonical_row(input.org, canonical_id)
+            canon = await memory_repo.get_canonical_row(input.org, input.namespace, canonical_id)
             if canon is not None:
                 canonical_key = canon.memory_key
                 canonical_agent = canon.agent

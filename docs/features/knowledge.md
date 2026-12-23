@@ -633,12 +633,14 @@ every reader gets that one item. A place that takes no new source offers Retire 
 Pause, Resume and a registration's Sync now show only when the list entry carries
 `paused`, and a registration's only when the entry carries its `worker` block: a worker
 row the server reads as neither kind offers Retire alone. Every reader sees a **Paused**
-badge on a paused worker source. Sync now on a paused source stays listed and cannot be
-chosen, with its reason: "Paused" for a registration, "Paused by" the subject that
-assigned it for an assigned source. A registration's row shows its owner and a namespace
-admin how its last turn ended, when it ended and when a refresh was requested; a `live`
-registration takes no turn, and its row says nothing of one while none is recorded. Any
-other reader sees "Sync state is not shown for worker sources".
+badge on a paused source ([pausing a source](#pausing-a-source)). Sync now on a paused
+worker source stays listed and cannot be chosen, with its reason: "Paused" for a
+registration, "Paused by" the subject that assigned it for an assigned source. On any
+other paused source Sync now is offered, and its answer reads "Paused: resume it first."
+A registration's row shows its owner and a namespace admin how its last turn ended, when
+it ended and when a refresh was requested; a `live` registration takes no turn, and its
+row says nothing of one while none is recorded. Any other reader sees "Sync state is not
+shown for worker sources".
 
 Pause, Resume, Sync now and Retire each ask first, then say what the server answered of
 the stored copies, from the answer's `copies`: "Stored copies are kept." (after a pause,
@@ -1055,7 +1057,7 @@ creates a new connection
 | `SOURCE_DOCUMENTS_KEPT`  | `add` names a removed source whose kept documents are still live; remove them for good first with `knowledge.source.remove` and `delete_documents=true`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `SOURCE_REPLACED`        | `update`, `rotate`, `sync_now` or `push_confirm`'s source was removed and added again during the call (409); act on the current source.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `SOURCE_WORKER_OWNED`    | `check`, `rotate`, `push_configure`, `push_status` or `push_confirm` names a worker-owned source, which these operations do not manage, `update` names one with any change but `paused`, `update` with `paused` or `sync_now` names a worker row that is neither a source worker's registration nor assigned to a worker subject, or `add` or `worker_assign` names a removed one that was not assigned to a worker subject (422); a retry is refused the same way.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `SOURCE_PAUSED`          | `sync_now` names a paused worker source (409); resume it with `update` (`paused: false`), then ask again.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `SOURCE_PAUSED`          | `sync_now` names a paused source (409); resume it with `update` (`paused: false`), then ask again.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `SOURCE_RETIRING`        | `add` or `worker_assign` names a removed source assigned to a worker subject whose removal is not cleared yet (409); retry later, or use another name.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `OVERLOADED`             | Another write of the namespace's sources held the lease past a short wait; or `add` or `update` would store a source a build without items cannot read while such a build may still serve ([rolling upgrades](../architecture/rolling-upgrades.md), rule 49), or sends `kind_options` while a build that does not keep them may (rule 518, `reason: "rollout_incomplete"`); or an `update` or `rotate` found the source's items, config or credential changed by another write during its probe (503, `retry_after_s`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `SOURCE_ADDRESS_TAKEN`   | `knowledge.source.worker.put` names a document whose address holds a live document the source does not own (409); nothing is written.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
@@ -2780,6 +2782,38 @@ ahead as `<name>: archives on <date>`. `loom knowledge source update --archived-
 --preferred <name>` sets them and prints the same line; `--archived-on ""` clears the
 date and prints `archived: no`, and `--preferred ""` clears the list.
 
+### Link profiles
+
+A source's link profile says which metadata fields of its items name other items, people
+or entities (`links`, field rules), whether the absolute URLs in their prose are
+`references` links (`link_edges`, on by default), whether a field rule may name people
+(`person_edges`, off by default), which reference rules read each item's title and body
+for references and mentions (`extractors`, Loom's shipped rules by id or rules of your
+own, with `container` reading an item's own container from its address), and which
+origins make a link strong (`trust`; a field rule's link of a relation whose authority
+class is `strong` is strong too, and any other link is a lead). Each item's links are
+derived from its stored copy, and `knowledge.get` and a search's `expand.links` read
+them. `knowledge.source.list` answers each source's `extractors`, with what each matched,
+linked and dropped since its version first ran and the items it read in part, and
+`extractor_defaults`, the rules Loom ships.
+
+`profile` on `knowledge.source.update` is a patch: each key sent replaces that part, a
+key left out keeps what is stored, and `[]` clears a list. It is sent alone, with
+`dry_run` to preview the change on a sample of up to 200 readable stored items with
+nothing written, and without it to apply. A writer of the namespace previews; a
+namespace admin applies, and the change is audited (`knowledge.source.profile_changed`).
+`knowledge.source.add` takes `profile` too, and a refused profile stores no source; a
+profile that fails once the source is stored leaves `profile` out of the answer, and
+`degraded` names `profile_not_stored`.
+`knowledge.source.inspect` answers the stored `profile` with every default and its
+`profile_version`, the form `--profile-file` takes; a stored row it cannot decode, or a
+read that fails, leaves both out, and `degraded` names `profile_unread`. A dry run or an
+apply over a stored row it cannot decode is refused (409 `profile_unreadable`). A worker
+source takes no profile. The dashboard edits
+it in a source's details → **Content** → **Link profile**, and the server CLI with
+`loom knowledge source update --profile-file <file>` (a dry run unless `--apply`). The
+rules, the preview and recipes are in [source profiles](../guides/source-profiles.md).
+
 ### Excluding documents from a source
 
 A source brings in whole folders, spaces or tables, so deleting one copy does not keep
@@ -3056,9 +3090,11 @@ Settings → Connected accounts → Your email aliases they press **Confirm** an
 the alias at the identity provider, as its own account. That sign-in signs nobody in. When
 the provider vouches for the alias's address, the alias is `verified`, and an access list
 that names the address admits the person, as their own verified email does. A grant made
-to the address from then on is written under the person's login name. The namespace grant
-check ties a person's accounts alone, so a grant stored under the address before the proof
-does not admit the person there: grant the address again once the alias is verified.
+to the address from then on is written under the person's login name, and a grant stored
+under the address before the proof admits the person from the proof on, as one under their
+login name does. An address with a letter beyond ASCII admits the person through access
+lists only: the namespace grant check could not tell that no other account holds it, so
+grant such an address again once the alias is verified.
 
 - An address is one person's alias at a time. An address another person holds as an
   alias that is not removed, or that is another account's login name (active or not) or
@@ -3072,10 +3108,19 @@ does not admit the person there: grant the address again once the alias is verif
   account at it. An account that comes to hold the address another way (a link, an
   operator's account) ends the alias's admission.
 - `person.alias_remove` marks the alias `removed`, whatever the state of the person's
-  account, so the address of a person who left can go to someone else. A list that names
-  the address stops admitting the person from the next read: no server caches an alias.
-  A grant made to the address while the alias was verified was written under the person's
-  login name, as one made to their verified email is, and stays theirs.
+  account, so the address of a person who left can go to someone else. An access list that
+  names the address stops admitting the person from their next read, which resolves their
+  aliases uncached. A bot's mapping that names the address, which admits nothing while the
+  address is a person's, follows the change within `LOOM_GRANT_CACHE_TTL_SECONDS` (10 s).
+  A grant stored under the address stops admitting them as a revoked grant does: at once
+  on the server that removed the alias, and within `LOOM_ACL_WATERMARK_POLL_SECONDS` (1 s)
+  on every other, as when the person's account is deactivated or another account comes to
+  hold the address. A registry row whose write moves no grants watermark (a first write's
+  registration, `loom namespaces-adopt`, a new collection's directory row,
+  `collections._write_new`) ends the alias's admission at the gate within
+  `LOOM_GRANT_CACHE_TTL_SECONDS` (10 s) instead when its owner is the address. A grant
+  made to the address while the alias was verified was written under the person's login
+  name, as one made to their verified email is, and stays theirs.
 - Aliases are entered, removed and proved only once every server of the deployment runs
   a build that reads them (503 `rollout_incomplete` until then). The changes of one
   org's aliases run one at a time: a change that waits past a few seconds is refused with
@@ -3464,6 +3509,72 @@ retirements (30 days):
   listing	gone from Google Drive	3	last 2026-12-01T09:30:00+00:00
 last listing: 2026-12-01T09:30:00+00:00, 40 items listed, digest 1f3a9c02, profile -, 3 retired
 ```
+
+### Pausing a source
+
+A namespace admin pauses a source's sync with `knowledge.source.update` and `paused:
+true`, sent alone, and resumes it with `paused: false`; a crawl source takes either from
+its current operator too. Beside another change of a source Loom syncs itself, `paused`
+is refused with 422 `BAD_CONFIG` and `reason: "paused_alone"`, or with the other
+change's own refusal when that change is also one set alone: 422 `VALIDATION_FAILED`
+`screening_alone` beside `secret_policy`, `secret_allow_patterns` or `exclude_authors`,
+and 422 `BAD_CONFIG` `card_alone` beside a card field, `reads_as_alone` beside
+`reads_as`, `discovery_alone` beside `discover_org_wide`, `recheck_alone` beside
+`recheck_after_s` and `rate_alone` beside `rate_budget`. A pause is meant for a rollback
+or an incident: Loom starts no sync turn, probe or live read of the source, with the
+exceptions below, and what the source already stored is served as its clocks allow.
+While a source Loom syncs itself is paused:
+
+- No sync turn starts: the sync worker's pass leaves it out. No probe, store check or
+  turn backfill reaches it, and its change notification channels are not renewed, so
+  they lapse.
+- `sync_now` answers 409 `SOURCE_PAUSED`. A verified change notification, a fresh read
+  that found an item changed, an item update or an archive import records its sync
+  request as for any source, and the request waits.
+- A live search that names the source answers it `unavailable`, and one that names no
+  source leaves it out. A fresh read of one of its copies answers `fresh_unavailable`
+  `unavailable`, to a caller who may read it otherwise. A search's permission recheck
+  serves the hit as last synced and names it in `coverage.recheck_unavailable`, and a
+  copy past the source's [recheck age](#a-sources-recheck-age) is withheld as
+  `recheck_unavailable`: the source is asked nothing. A live leg is an upstream call
+  like a turn's, so it stops too.
+- Its copies are searched and read under the same grants, access lists, retention and
+  exclusion rules as before, and their clocks run on, since the source takes no listing.
+  A [mirrored](#who-reads-a-sources-copies) source's copies are withheld once its last
+  listing is older than `knowledge_source_acl_stale_seconds`, until the first listing
+  after the resume; its pause answers `copies: "withheld_after_acl_bound"` to say so. A
+  namespace source's copies follow its card's `deletion_lag_action` once its last
+  complete listing passes the deletion bound, and the `deletion_lag` contract incident
+  still opens.
+- `knowledge.source.list` and `knowledge.source.inspect` answer `paused: true`, and the
+  list's `sync.health` reads `paused` with no `lag_bound_s`; a read's coverage and the
+  catalogue card say `paused` too.
+
+Some calls still reach the upstream of a paused source. A turn already running runs to
+its end, and a probe, store check or backfill pass that read the registry before the
+pause landed may still ask the source once. An act that names the source calls the
+upstream as it does for any other source: an item update's probe, `check`,
+`push_configure` and a credential rotation's probe. So does a speaker erasure's preview
+(`erasure.speaker_preview`), which looks up a person's chat member ids with a paused
+Slack source's token, since an erasure must not miss a person's messages for a pause.
+
+A resume changes nothing but the flag: the source's next turn goes on from the cursor
+its last turn stored, and a request that waited is served as a new request would be. A
+pause and a resume write the update's audit row with `paused`, and the governance
+journal records each as the field `sync_paused`. A pause answers 503 `OVERLOADED`
+(`reason: "rollout_incomplete"`) while a process of an earlier build still serves
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 708).
+
+```bash
+loom knowledge source update --namespace docs --name handbook --pause
+loom knowledge source update --namespace docs --name handbook --resume
+```
+
+The dashboard shows a **Paused** badge on the row of any paused source; its row menu
+offers Pause and Resume for a worker source alone. A worker source's pause is its own:
+[a source worker's registration](#registering-a-worker-source) stops serving its copies,
+and [an assigned source](#a-source-assigned-to-a-worker-subject)'s copies are withheld
+and then deleted unless it is resumed.
 
 ### Change notifications
 
@@ -4755,7 +4866,7 @@ document is never served from the index. The answer says what ranked the leg:
 | Field                  | Holds                                                                                                                                                                           |
 | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `vector_methods`       | The methods that ranked the vector leg: `brute_force`, `hnsw` or both, when the search read several namespaces. Empty when no vector leg ran (`lexical` mode, `order: recent`). |
-| `vector_index_skipped` | Each searched namespace whose method is `hnsw` that this search ranked by brute force, as `{namespace, reason}`.                                                                |
+| `vector_index_skipped` | Each searched namespace whose method is `hnsw` or `ivf`, or whose complete coded copy could not be read, that this search ranked by brute force, as `{namespace, reason}`.      |
 
 `hnsw` in `vector_methods` says the vector ranking is approximate: a graph search can
 miss a near chunk that the scan finds. Send `brute_force: true` for the exact ranking;
@@ -5085,6 +5196,70 @@ A filtered search records no [knowledge gap](#knowledge-gaps), and `live_sources
 refused beside it. A server a release behind names `sources`, `kinds` and `date` in
 `ignored_args` and searches every source
 ([rolling upgrades](../architecture/rolling-upgrades.md)).
+
+### Link filters
+
+`linked_to` and `not_linked` on `knowledge.search` and `search.query` keep or leave out
+documents by their [links](#reading-an-items-links), before any leg ranks, so a filtered
+page fills from the documents the filter keeps.
+
+```bash
+loom call knowledge.search query="login timeout" sources:='["issues"]' tags:='["state:closed"]' \
+  not_linked:='{"relations": ["fixes"], "direction": "in"}'
+loom call knowledge.search query="rollback" \
+  linked_to:='{"address": "<address>", "relations": ["fixes"], "direction": "in"}'
+```
+
+- `linked_to` keeps the documents a link reaches from the item at `address`, as a search
+  hit or a graph node names it. `namespace` names the namespace that holds the item
+  (`@me`: your personal collection), the one the search addresses when unset; an item
+  you cannot read reaches nothing, as one with no links. `direction` is read from the
+  item's side: `out` the links from it, `in` the links to it, `both` the default.
+  `relations` takes 1 to 16 names, as `links` on `knowledge.get` does; unset follows
+  every relation. The item's `namespace` widens the links `linked_to` reads, never those
+  `not_linked` counts.
+- `not_linked` leaves out each document that holds a link of `relations` in
+  `direction`, both required, `direction` read from the document's side. The first
+  example keeps the closed issues no change fixes: a fix is a `fixes` link to the issue.
+  The inverse name read the other way leaves out the same documents:
+  `{"relations": ["fixed_by"], "direction": "out"}`.
+- `authority`: `strong`, the default, counts the links a trusted rule states; `all`
+  counts the leads too.
+
+A link counts only when you read the item that asserts it and both its ends, as a
+[links read](#reading-an-items-links) serves it: a fix asserted in a namespace you
+cannot read is no fix, and a document it fixes stays in a `not_linked` search. A link at
+an alias of a document's address counts for the document, and one at the address of a
+[mirrored copy](#who-reads-a-sources-copies) counts for each copy of that address you
+read. `linked_to` keeps live documents, each as the copy its link resolves to; an entity
+end, a deleted item and an address that names no stored document keep nothing.
+
+Each filter reads within bounds and refuses rather than filter part of what it names:
+
+- **Links of the item.** `linked_to` reads at most `knowledge_links_traverse_max_nodes`
+  (2,500) links of its item; an item with more answers 422 `VALIDATION_FAILED`,
+  `reason` `limit_exceeded`, with `field` `linked_to`, the `setting` and its `limit`.
+  Name relations or a direction, or ask a platform admin to raise the setting.
+- **Documents holding a link.** `not_linked` reads its candidates, the documents of the
+  namespaces searched and the mirrored copies of the sources registered there that pass
+  the search's sources, kinds, tags, `uri_prefix` and dates, and leaves out at most
+  `knowledge_links_traverse_max_nodes` of them. More answers `limit_exceeded` with
+  `field` `not_linked`: narrow the search by kinds, sources, tags, `uri_prefix` or
+  dates.
+- **Candidates.** `not_linked` reads at most 20,000 candidates; a search with more
+  answers `reason` `link_filter_candidates`, narrowed the same way, before any link is
+  read.
+
+A relation the addressed namespace does not register answers 422 `relation_unknown`
+with `field` `linked_to.relations` or `not_linked.relations`, and an address no link can
+name `link_filter_address`; both before any link is read. Neither filter applies beside
+`live_sources`, or at another time (`known_as_of`, `as_of`); the repository documents a
+[code scope](#how-do-agents-search-documents-beside-their-code) adds are left out, and a
+filtered search records no [knowledge gap](#knowledge-gaps). A cursor holds to the
+filters it was cut for. Until every live replica reads the link tables, `linked_to`
+keeps no document and `not_linked` leaves none out. A server a release behind names the
+fields in `ignored_args` and searches unfiltered, and the SDKs raise their not-applied
+error ([how the filters read](../architecture/links.md#filters)).
 
 ### Copies, seen hits and one hit per document
 
@@ -5917,11 +6092,11 @@ their order:
   `span_start` and `span_end` keep their offsets in the whole passage. A hit that fits is
   not cut. No embedding call is made.
 - **`fields`** keeps only the named hit fields. Every hit also keeps `source_uri`,
-  `namespace`, `ref`, `next` and `source_class`, and a result of `live_sources` keeps
-  `id`, `url`, `source` and `source_class`. An unknown name answers 422
-  `VALIDATION_FAILED` with reason `unknown_field`, `field` naming the first unknown name
-  sent and `known_fields` the names the op serves. The search runs only once every name
-  is known.
+  `namespace`, `ref`, `next` and `source_class`, and under `expand` its `linked` and
+  `linked_cut`; a result of `live_sources` keeps `id`, `url`, `source` and
+  `source_class`. An unknown name answers 422 `VALIDATION_FAILED` with reason
+  `unknown_field`, `field` naming the first unknown name sent and `known_fields` the
+  names the op serves. The search runs only once every name is known.
 - **`format: "table"`** sends the hits as `columns`, `rows` and `constants` in place of
   `results`, and the results of `live_sources` likewise in place of `live.results`.
   `columns` lists the hit fields in first-seen order, a field that holds an object of
@@ -6096,13 +6271,15 @@ namespace, and reads them there. See [search and ask](./memory/search-and-ask.md
 ### Reading an item's links
 
 `knowledge.get` with `links` also answers the document's links in `graph`: the document
-as its first node (`hop` 0), each item linked to it as a node (`hop` 1), once however
-many of its addresses the links name, and each link once as an edge, however many rows
-assert it.
+as its first node (`hop` 0), each item the walk reaches as a node with the hop it was
+first reached at, once however many of its addresses the links name, and each link once
+as an edge, however many rows assert it and from whichever end the walk read it.
+The dashboard's document view reads the same graph, up to two steps out, in its
+**Links** section ([the Documents page](dashboard.md#documents)).
 
 ```bash
 loom call knowledge.get source_uri=<uri> links.relations=fixes links.direction=out
-loom call knowledge.get source_uri=<uri> links.limit:=50
+loom call knowledge.get source_uri=<uri> links.depth:=2 links.limit:=50
 ```
 
 `links` takes:
@@ -6110,59 +6287,176 @@ loom call knowledge.get source_uri=<uri> links.limit:=50
 - `relations`: 1 to 16 relation names, inverse names or upstream spellings the
   namespace registers; unset follows every relation. A name the namespace does not
   register answers 422 `relation_unknown`, naming the ones it does.
-- `direction`: `out` (links from the document), `in` (links to it) or `both`, the
-  default.
+- `direction`: `out` (links from each node), `in` (links to it) or `both`, the default.
 - `authority`: `strong`, the default, serves the links a trusted rule states; `all` adds
   the leads, each marked `lead`.
-- `limit`: links at most, 1 to 20,000. Unset serves every link up to the node cap,
-  `knowledge_links_traverse_max_nodes` nodes with the document's own.
-- `depth`: this server reads 1 hop. A deeper value is served as 1 and named in
-  `applied`.
+- `depth`: the hops to walk, 1 by default. A depth past
+  `knowledge_links_traverse_max_hops` (3 unless an admin changed it) is walked at that
+  depth and named in `applied`.
+- `limit`: links per node at most, 1 to 20,000. Unset serves every link up to the node
+  cap.
+- `as_of`: the links as they stood at that time (below).
 - `cursor`: the cursor of a cut's `next`; send the other fields as you first did.
 
-Each edge names `from` and `to` by node address, the `relation` as the document reads it
-(its inverse name for a link to the document), `direction`, `authority`, `basis`
-(`declared`, `stated`, `inferred` or `decided`), the `asserters` at the served
-authority, the link's `attributes` and its `validity`. Each node names its `address`
-(read it with `knowledge.get` in its `namespace`), `title`, `kind` (the kind of source
-that wrote it, `document`, or an entity's kind), `namespace`, `source_class` (where its
-text came from, as a document read names it; left out for an entity) and `state`: `live`;
-`revised` when a link that found it names an older revision of it; `gone` when it is
-deleted; or `unresolved` for an entity no item stands for. A node whose item moved names
-the address the link holds in `moved_from`. An address is one node: when the links to one
-address find items in different namespaces, all of them name the first live item a link
-finds in key order (below), else the first deleted one.
+Each edge names `from` and `to` by node address, the `relation` as the node it was read
+at reads it (its inverse name for a link to that node), `direction`, `authority`,
+`basis` (`declared`, `stated`, `inferred` or `decided`), the `asserters` at the served
+authority, the link's `attributes`, its `validity` and the `hop` it was served at. Each
+node names its `address` (read it with `knowledge.get` in its `namespace`), `title`,
+`kind` (the kind of source that wrote it, `document`, or an entity's kind), `namespace`,
+`source_class` (where its text came from, as a document read names it; left out for an
+entity) and `state`: `live`; `revised` when a link that found it names an older revision
+of it; `gone` when it is deleted; or `unresolved` for an entity no item stands for. A
+node whose item moved names the address the link holds in `moved_from`. An address is
+one node: when the links to one address find items in different namespaces, all of them
+name the first live item a link finds in key order (below), else the first deleted one.
 
 A link is served only when you read the item that asserts it and the item at its other
-end. A link you cannot read is left out before anything is counted: the document's
-`degree`, a cut's `remaining` and every cursor count only the links you read. A source's
-copy the graph shows, or whose link it serves, is checked again before the answer is
-sent, and the answer is refused if your access to it has ended. The links come strong
-first, then newest first, over the document's first 20,001 links you read; any later
-ones follow in a fixed key order (relation, direction, then the address key of the
-other end, a hash rather than the address text), and a page past the first 20,001
-names no `degree`, since it counts from where it starts. The links are read in
-the namespaces a [knowledge search](#searching) reads for you;
-`namespaces_unread_count` counts those past its namespace cap, whose links were not
-read.
+end, and the walk goes on only through items you read: nothing is reached through an
+item you cannot read. A link you cannot read is left out before anything is counted: a
+node's `degree`, a cut's `remaining` and every cursor count only the links you read. A
+source's copy the graph shows, or whose link it serves, is checked again before the
+answer is sent, and the answer is refused if your access to it has ended. A node's links
+come strong first, then newest first; the document's are sorted over its first 20,001
+links you read, and any later ones follow in a fixed key order (relation, direction,
+then the address key of the other end, a hash rather than the address text), a page of
+them naming no `degree`, since it counts from where it starts. The links are read in the
+namespaces a [knowledge search](#searching) reads for you; `namespaces_unread_count`
+counts those past its namespace cap, whose links were not read. An entity node and a
+`gone` one are listed and not walked through.
 
-When `limit` leaves links over, the document's node carries `truncated` and a `cut` with
-reason `limit`, the links not yet served in `remaining` and the `next` call that serves
-the rest. With more nodes than the cap, whatever the `limit`, the graph carries `cut`
-with reason `nodes` and its `next`. A node marked `degree_bounded` stopped counting
-before its links ended, and its cut has no `remaining`. A graph past the reply budget is
-cut at the last link that fits, leaving the text at least its smallest page: the graph's
-`cut` names the budget's reason, `reply_budget` or `transport_ceiling` as a cut text
-does, and its `next` serves the links past it. Every `next` repeats the call's own
-`reply_chars`, `chars`, `lines`, `include_superseded`, `include_hidden`,
-`machine_authored`, `fields` and audience, so the links that follow are read under the
-same budget beside the same span of the text.
+The walk keeps each read bounded:
 
-A read with `known_as_of` or `revision`, a catalogue card and a call with `items` read no
-links and name `links` in `ignored_args`; a call with `items` still serves its items.
-`links.as_of` and `links.derived` are named there too. A server a release behind names
-`links` in `ignored_args`, and the SDKs raise their not-applied error. A deleted document
+- **Hubs.** A node reached before the last hop with more links you read than
+  `knowledge_links_hub_degree` (200) is listed with `hub: true`, its `degree` counted up
+  to that bound (`degree_bounded`), and not walked through. Its `cut` (reason `hub`)
+  names the `next` that walks on from it: a read of that item alone with the hops left,
+  asking for the graph alone. The document you read is always walked, whatever its
+  degree.
+- **Per-node limit.** When `limit` leaves links of a node over, the node carries
+  `truncated` and a `cut` with reason `limit`, the links not yet served in `remaining`
+  and the `next` call that serves the rest of that node's links. The document's links
+  past its first 20,001 are read the same way. A node marked `degree_bounded` stopped
+  counting before its links ended, and its cut has no `remaining`.
+- **Node cap.** One answer lists at most `knowledge_links_traverse_max_nodes` nodes
+  (2,500), the documents read included, and one node reached at least past them, so a
+  read of more documents than the cap still walks on. Past it the graph carries `cut`
+  with reason `nodes` and a `next` that walks on from where the answer stopped, so each
+  node and each link is served once across the pages.
+- **Reply budget.** A graph longer than what the reply budget leaves beside the rest of
+  the answer, the text keeping at least its smallest page, keeps the documents read and
+  the links that fit, and carries `cut` with the budget's reason, `reply_budget` or
+  `transport_ceiling` as a cut text does. Its `next` asks for the graph alone,
+  `fields: ["source_uri"]`, and reads on from there. When an answer that already asks
+  for the graph alone fits no link, the call is refused as too small for its reply
+  budget.
+
+Every `next` repeats the call's own `reply_chars`, `include_superseded`,
+`include_hidden`, `machine_authored`, `fields` and audience, and, unless it reads another
+node alone, its `chars` and `lines`, so the links that follow are read under the same
+budget beside the same span of the text; a `next` that asks for the graph alone names
+`fields: ["source_uri"]` instead of the call's `fields`.
+
+`as_of` reads the links asserted by that time and not retracted by it, and only those
+that held then by their `validity`. Two limits follow from reading the newest version of
+each assertion: a link retracted after `as_of` and asserted again later reads from its
+new assertion, so it is absent at `as_of`; and a link's attributes are served at their
+newest values. `as_of` selects the links that held then, while each node and each end is
+resolved as it is now: an item deleted since reads `gone` and is not walked through, and
+a moved one shows its current address. A read without `as_of` reads every page at the
+time its first page started, so a link asserted or retracted between pages changes no
+page.
+
+With `items`, one graph walks from every item at once: each item you may read is a node
+at `hop` 0, and a link between two of them is one edge at `hop` 1. A call with `links`
+may name up to `knowledge_links_traverse_max_seeds` items (50); more is refused with 422
+`limit_exceeded` naming the setting, before anything is read. The documents past
+`knowledge_fetch_max_items` are deferred, with a `cut` of reason `cap`, and still seed
+the graph. The `cut.next` that reads the deferred documents, whether deferred past
+`knowledge_fetch_max_items` or past the reply budget, is the same call with them as its
+`items`. The first answer's graph already walked from them, so that `next` leaves
+`links` out, unless it names more than `knowledge_fetch_max_items` items: then it keeps
+them, so the call is accepted, defers its own rest the same way and walks their links
+again. An item that is missing or that you cannot read answers `found: false` in `items`
+and is absent from the graph alike. A call that asks for the graph alone reads no
+document and answers no `items`.
+
+The graph is kept whatever `fields` names, as are `applied`, `ignored_args` and
+`namespaces_unread_count`. A read with `links` whose `fields` name `source_uri` alone,
+as a cut graph's `next` does, asks for the graph alone: a read of one live document then
+reads no text either, and answers `found`, its address, namespace and source class and
+the graph, with no field that describes the text and no draft. Any other `fields` read
+the document whole, with every field they name and every answer keeps. So does any
+other address, or a read that asks for a draft or reads its source with `fresh`, so its
+answer still says what it is: `found: false`, `replaced_by` for a renamed address,
+`your_draft` for a document held as a draft. The `cut.next` of a page of the
+text sends no `links`. A read with `known_as_of` or `revision` and a catalogue card read
+no links and name `links` in `ignored_args`; `links.derived` is named there too. A
+server a release behind that reads no links, or that reads links at depth 1 alone and is
+sent `items`, names `links` in `ignored_args`, and the SDKs raise their not-applied
+error ([rolling upgrade](../architecture/links.md#rolling-upgrade)). A deleted document
 answers no `graph`.
+
+### Expanding hits with links
+
+`knowledge.search` and `search.query` take `expand.links`: once the answer's hits are
+ranked, trimmed and cut, each knowledge hit carries under `linked` the links of its
+document you may read, each with the item at its other end.
+
+```bash
+loom call search.query query="rotate the signing key" expand.links.authority=all
+loom call knowledge.search query="rotate the signing key" expand.links.relations=fixes
+```
+
+`expand.links` takes `relations` and `authority` as `links` does, and `limit`, the
+linked items per hit, 1 to 100. `knowledge_links_expand_max` (10 by default) serves an
+unset `limit` and caps a larger one, which `applied` names; the setting at 0 turns
+expansion off. Each hit reads as `knowledge.get` on it does, in the namespace the hit
+is shown in: that namespace's relations resolve `relations`, and a hit whose namespace
+does not register one of them carries no linked item. A name that neither the
+addressed namespace nor any namespace the search may read registers is refused before
+the search runs (422, `relation_unknown`), whichever hits rank. Those are the
+`namespaces` you name, a collection and the collections inside it, or your fan-out,
+for `knowledge.search` with those past its namespace limit, where `sources` may read a
+selected source; and the repository a `search.query` code scope adds. When those
+registries cannot be read, nothing is refused, the search runs and the leg below is
+`unavailable`; when reading them outlasts the search's latency budget, nothing is
+refused and the leg is `cut_off` (`deadline`). A `search.query` whose knowledge section
+does not run (`sections` without `knowledge`, `reviewed_only`, or a `namespaces` list
+you read none of) checks no name, names no clamp and has no such leg. Each entry of
+`linked` holds an `edge` and a `node`, in the order `knowledge.get` with the same
+`relations` and `authority` serves them: strong first, then newest first. For a
+document with at most `knowledge_links_hub_degree` links, each is exactly as that fetch
+serves it. `fields` keeps `linked` and `linked_cut` whichever fields it names, and
+`format: "table"` sends each as one cell of the hit's row.
+
+A hit with more links than `limit` carries `linked_cut`: reason `limit`, the links not
+yet served in `remaining`, and in `next` the `knowledge.get` that reads every link of
+the document. A document with more links than `limit` or `knowledge_links_hub_degree`,
+whichever is larger, is cut without `remaining`. A hit with no link you may read
+carries neither field.
+
+The expansion changes no hit: it moves, adds and drops none, and leaves every score,
+cut and count as the search ranked them. A link you cannot read is left out before
+anything is counted, as in `knowledge.get`. The answer's coverage has a leg of its own,
+`links_expand`, whose `hits` counts the hits the expansion gave linked items. The
+expansion runs within what is left of the search's latency budget; past it the leg is
+`cut_off` (`deadline`) and no hit is expanded. When the expansion fails, the hits come
+as ranked, unexpanded, and the leg is `unavailable`. A search with `known_as_of`
+(`search.query`: with `as_of` or `known_as_of`) refuses `expand`: links are read as
+they stand now. A server a release behind names `expand` in `ignored_args`.
+
+Under a reply budget (`reply_chars`, or `mcp_reply_max_chars` over MCP), the linked
+items are the first thing a cut gives up: before any hit is dropped or clipped, hits
+lose their `linked`, the last hit first. Such a hit carries `linked_cut` with reason
+`reply_budget`, the links it held counted in `remaining`, and the `knowledge.get` that
+reads them in `next`; when the reply still does not fit, the hits lose that
+`linked_cut` too. A reply that then fits is not cut, unless it is a page of
+[parked hits](../reference/read-envelope.md#parked-continuation) that read only part of
+its list: that page is cut as shed and names the rest in `next`. The `links_expand` leg
+counts the hits as the expansion served them, before the budget: a hit that lost its
+`linked_cut` carries no trace of its links and is still counted there, and
+`knowledge.get` with `links` on it reads them.
 
 ### Hidden text
 
@@ -7943,7 +8237,8 @@ command names the `--server`, `--profile` and `--org` the listing was run with. 
 each was retired, so the passages a namespace served at a record time can be read
 again. The retired versions of an imported document are kept for a window
 ([how long](#how-long-a-replaced-version-is-kept)). Documents have one clock, the
-record time: `knowledge.get` and `knowledge.search` take `known_as_of` and no `as_of`.
+record time: `knowledge.get` and `knowledge.search` read a document at `known_as_of`, and
+take no `as_of` for it; `links.as_of` dates the links a read serves, not the document.
 
 ```bash
 curl -s "$LOOM_BASE_URL/v1/knowledge.get" -H "Authorization: Bearer $LOOM_TOKEN" \

@@ -4,7 +4,9 @@
  *  removed from its own button. A method that may not be set is a disabled entry with
  *  the server's sentence under the control, and the state of an index is said in words.
  *  Under the state of a ready index, one line says what it is built of, when it was built
- *  and last verified, its parts and its dead rows, each from a field the status answers. */
+ *  and last verified, its parts and its dead rows, each from a field the status answers.
+ *  A namespace whose method row says `ivf` shows its clusters in place of the state, and
+ *  one line says how far the namespace's coded copy has filled. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import { act, cleanup, fireEvent, render, screen, within } from "../test/rtl";
@@ -12,7 +14,7 @@ import { NamespaceSettingsDialog } from "./NamespaceSettingsDialog";
 import { useStore } from "../lib/state";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { axeViolations } from "../test/axe";
-import type { MyNamespaceEntry, NamespaceInfo, VectorSearchStatus } from "../api";
+import type { MyNamespaceEntry, NamespaceInfo, VectorIvfStatus, VectorSearchStatus } from "../api";
 
 vi.mock("../components/Toast", () => ({ toast: vi.fn(), toastError: vi.fn(), ToastViewport: () => null }));
 
@@ -68,6 +70,20 @@ const READY: VectorSearchStatus = {
   checked_recall: 0.97,
   index_bytes: 8_160_437_862,
   memory_bytes: 805_306_368,
+};
+
+/** The clusters of a namespace whose method row says `ivf`, serving its third generation. */
+const IVF: VectorIvfStatus = {
+  generation: 3,
+  clusters: 240,
+  clusters_capped_by: "",
+  probes: 64,
+  codes_multiplier: 50,
+  fresh_rows: 1_200,
+  checked_recall: 0.981,
+  checked_recall_strict: 0.975,
+  phase: "ready",
+  detail: "",
 };
 
 // The server's times carry their zone; these are minutes before the call.
@@ -169,6 +185,7 @@ const block = () => screen.getByRole("group", { name: "Document vector search" }
 const state = () => within(block()).getByRole("status");
 const button = (name: string) => within(block()).queryByRole("button", { name });
 const index = () => within(block()).queryByTestId("vector-search-index");
+const copyLine = () => within(block()).queryByTestId("vector-search-copy");
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -414,6 +431,27 @@ describe("NamespaceSettingsDialog document vector search", () => {
     }
   });
 
+  // Fails when the copy line computes a figure of its own instead of printing the
+  // status's, when a copy that fills is read once and never again, or when a server that
+  // reports no copy gets a line.
+  it("a filling copy shows the status's progress figure and is read again until ready", async () => {
+    vi.useFakeTimers();
+    await open({
+      ...OFF,
+      vector_copy: { state: "backfilling", copied: 1_234_567, total: 2_939_445, progress: 41, started_at: ago(5) },
+    });
+    expect(copyLine()).toHaveTextContent("Vector copy: backfilling 41% (1,234,567 of 2,939,445 rows) since");
+    status = { ...OFF, vector_copy: { state: "ready", copied: 2_939_445, total: 2_939_445, progress: 100 } };
+    await act(async () => void (await vi.advanceTimersByTimeAsync(10_000)));
+    expect(sent("knowledge.vector_search_status")).toHaveLength(2);
+    expect(copyLine()?.textContent).toBe("Vector copy: ready");
+    await act(async () => void (await vi.advanceTimersByTimeAsync(30_000)));
+    expect(sent("knowledge.vector_search_status")).toHaveLength(2);
+    cleanup();
+    await open(OFF);
+    expect(copyLine()).toBeNull();
+  });
+
   // Fails when a ready index no search reads loses the line that explains the sentence
   // above it, or when the line replaces or joins that sentence.
   it("a ready index no search reads keeps the line under the server's sentence", async () => {
@@ -446,6 +484,33 @@ describe("NamespaceSettingsDialog document vector search", () => {
     );
     expect(screen.getByLabelText(CONTROL)).toHaveTextContent(HNSW);
     expect(state()).toHaveTextContent(`${DISABLED} Searches use brute force.`);
+  });
+
+  // Fails when a namespace whose method row says `ivf` shows the state of an index it does
+  // not have, or its clusters in other words than the command line prints them.
+  it("an ivf namespace shows its clusters in place of the state", async () => {
+    await open({ ...OFF, ivf: IVF });
+    expect(state().textContent).toBe(
+      "Clusters of the coded copy (ivf): generation 3, 240 clusters, probes 64, multiplier 50, " +
+        "recall 0.981 (strict 0.975), fresh tier 1,200 rows; build ready.",
+    );
+    expect(index()).toBeNull();
+  });
+
+  // Fails when a copy read as one cluster prints a generation, zero clusters or a recall no
+  // check measured, or drops the server's sentence or what capped the clusters.
+  it("an ivf namespace read as one cluster says so with the server's sentence", async () => {
+    const detail =
+      "Read as one cluster until it holds 2,200,000 rows (vector_method_threshold_documents); it clusters then on its own.";
+    const one = { ...IVF, generation: 0, clusters: null, checked_recall: null, checked_recall_strict: null };
+    await open({ ...OFF, ivf: { ...one, fresh_rows: 4_000, detail } });
+    expect(state().textContent).toBe(
+      `Clusters of the coded copy (ivf): read as one cluster, probes 64, multiplier 50, fresh tier 4,000 rows; build ready. ${detail}`,
+    );
+    cleanup();
+    await open({ ...OFF, ivf: { ...IVF, clusters_capped_by: "router", phase: "clustering" } });
+    expect(state()).toHaveTextContent("generation 3, 240 clusters (capped by router), probes 64");
+    expect(state()).toHaveTextContent(/; build clustering\.$/);
   });
 
   // Fails when a server one release behind turns the dialog's block into an error.

@@ -39,8 +39,10 @@ from server.identity.app import conversation_logging, instance_transfers
 from server.identity.app import namespace as namespace_app
 from server.identity.app import namespace_classification as classification
 from server.identity.app import orgs as org_admin
+from server.insights.api.models_audit import AuditListInput
 from server.insights.api.models_usage import UsageMonthInput
 from server.insights.app import admin_routes, usage
+from server.insights.app import audit as audit_app
 from server.knowledge.app import catalog_admin, conversations, sources
 from server.memory.api.models_copy_rules import (
     MemoryCopyRuleDeleteInput,
@@ -454,8 +456,9 @@ async def test_the_screens_note_tells_no_index_it_cannot_read_from_a_missing_nam
                 assert missing == closed, (missing, closed)
                 continue
             unknown = missing["result"]["structuredContent"]
-            assert unknown["code"] == "UNKNOWN_NAMESPACE", unknown
-            assert authz.UNWIELDED_NOTE not in unknown["error"]
+            code = "abstain_code" if op.read_only else "code"
+            assert unknown[code].upper() == "UNKNOWN_NAMESPACE", unknown
+            assert authz.UNWIELDED_NOTE not in json.dumps(unknown)
 
 
 async def test_a_poster_refusal_says_why_only_where_the_wielded_role_writes(
@@ -690,6 +693,11 @@ NOTED: dict[str, Callable[[AuthInfo], Any]] = {
     "org administration": lambda a: _auth_on(org_admin._admin),
     "usage month": lambda a: _auth_on(
         lambda: usage.handle_usage_month(UsageMonthInput(month="2026-03"))
+    ),
+    "mirror purges in the audit log": lambda a: _auth_on(
+        lambda: audit_app._check_mirror_purges(
+            AuditListInput(org=HOME, namespace="team", mirror_purges=True)
+        )
     ),
     "memory copy, the source": lambda a: _copy("team", "personal"),
     "copy rule save": lambda a: copy_rules.handle_copy_rule_set(
@@ -933,6 +941,7 @@ NOTE_DECIDERS: dict[str, tuple[str, ...]] = {
         "instance transfer",
         "org administration",
         "usage month",
+        "mirror purges in the audit log",
     ),
     "server/auth/authz.py:scope_refusal": ("coverage watch", "memory copy, the target"),
     "server/auth/authz.py:wielding_admits_read": ("memory verify", "owner report"),
@@ -966,6 +975,7 @@ NOTE_DECIDERS: dict[str, tuple[str, ...]] = {
     "server/identity/app/instance_transfers.py:_admin": ("instance transfer",),
     "server/identity/app/orgs.py:_admin": ("org administration",),
     "server/insights/app/usage.py:handle_usage_month": ("usage month",),
+    "server/insights/app/audit.py:_check_mirror_purges": ("mirror purges in the audit log",),
     "server/identity/app/namespace.py:admit_restrict": ("namespace restriction",),
     "server/identity/app/namespace.py:require_admin_of_existing": (
         "namespace update",
@@ -979,7 +989,7 @@ NOTE_DECIDERS: dict[str, tuple[str, ...]] = {
     ),
     "server/knowledge/app/catalog_admin.py:_require_card_admin": ("source card update",),
     "server/knowledge/app/sources.py:_require_registrant_or_operator": ("assigned source removal",),
-    "server/knowledge/app/sources.py:_require_source_admin": ("shared source sync",),
+    "server/knowledge/app/sources.py:require_source_admin": ("shared source sync",),
     "server/memory/app/blacklist.py:_require_scope_authority": ("global blacklist pattern",),
     "server/memory/app/copy_ops.py:handle_memory_copy_to": (
         "memory copy, the source",

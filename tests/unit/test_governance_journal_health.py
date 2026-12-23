@@ -17,8 +17,8 @@ from typing import Any
 
 import pytest
 
+from server.core import backup_points, object_store, pg
 from server.core import governance_journal_store as journal_store
-from server.core import object_store, pg
 from server.settings import settings
 from server.workers import governance_journal_health as health_mod
 from server.workers import status_store
@@ -86,8 +86,13 @@ def store(monkeypatch: pytest.MonkeyPatch) -> MemoryJournalStore:
     monkeypatch.setattr(journal_store, "configured", lambda: "bucket")
     monkeypatch.setattr(journal_store, "open_store", lambda *a, **k: st)
     monkeypatch.setattr(settings, "governance_journal_failure_domain", "zone-b")
+    monkeypatch.setattr(backup_points, "first_completed", _no_point)
     health_mod._reset_for_tests()
     return st
+
+
+async def _no_point(*_: Any, **__: Any) -> datetime | None:
+    return None
 
 
 def _health() -> health_mod.JournalHealth:
@@ -150,6 +155,35 @@ def test_a_healthy_drainer_pass_meets_the_check_on_clickhouse(
     )
     h = asyncio.run(health_mod.health(ch=ch))
     assert (h.ok, h.reason, h.head_seq, h.oldest_undrained_seconds) == (True, "", 1, 2)
+
+
+def test_the_first_covered_point_is_the_first_governance_backup_after_coverage(
+    store: MemoryJournalStore, status: StatusRows, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[tuple[str, datetime]] = []
+
+    async def first(group: str, *, after: datetime, ch: Any = None) -> datetime | None:
+        asked.append((group, after))
+        return datetime(2026, 3, 1, 10, 30)
+
+    monkeypatch.setattr(backup_points, "first_completed", first)
+    status.add("deploy:workers", 3)
+    h = _health()
+    assert asked == [("governance", datetime(2026, 3, 1, 9, 58))]
+    assert h.first_covered_point == datetime(2026, 3, 1, 10, 30, tzinfo=UTC)
+    assert "first covered restore point: 2026-03-01T10:30Z" in h.detail()
+
+
+def test_an_unread_backup_record_reads_as_no_covered_point(
+    store: MemoryJournalStore, status: StatusRows, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def down(*_: Any, **__: Any) -> datetime | None:
+        raise ConnectionError("clickhouse down")
+
+    monkeypatch.setattr(backup_points, "first_completed", down)
+    status.add("deploy:workers", 3, {"oldest_undrained_seconds": 0})
+    h = _health()
+    assert (h.ok, h.first_covered_point) == (True, None)
 
 
 @pytest.mark.parametrize(

@@ -24,6 +24,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from server.core.vectors.index import classes
+from server.knowledge.domain.vector_copy import CopyState
 from server.knowledge.domain.vector_search_option import Method, Reason, State
 from server.operations.reply_shape import ReplyResume
 
@@ -89,8 +90,57 @@ class VectorClassDefault(BaseModel):
     exact_tables: list[str] = Field(default_factory=list, max_length=32)
 
 
+class VectorIvfStatus(BaseModel):
+    """The clusters of a namespace whose method is `ivf`, read through its coded copy."""
+
+    # The serving centroid generation; 0 while the copy is read as one cluster.
+    generation: int = 0
+    # The serving generation's clusters; null at generation 0.
+    clusters: int | None = None
+    # Why there are fewer clusters than rows / vector_ivf_target_cluster_rows: 'router'
+    # (the router's cap of 32,768), 'sample_memory' (the training sample's memory) or ''.
+    clusters_capped_by: str = ""
+    # Clusters a search probes besides the fresh tier, and the codes it rescores as a
+    # multiple of its candidates: the larger of the setting and the build's recall check.
+    probes: int = 0
+    codes_multiplier: int = 0
+    # Rows in the fresh tier, which every search reads, when the generation was served.
+    fresh_rows: int = 0
+    # recall@10 of the clusters against the exact scan of the copy, counting ties and
+    # strictly by key, from the check of the serving generation or of a build under way
+    # or failed; null before one, and while a ready build serves no generation.
+    checked_recall: float | None = None
+    checked_recall_strict: float | None = None
+    # clustering, verifying, ready, failed, queued, or '' before the build begins.
+    phase: str = ""
+    # One sentence on why the copy is read as one cluster, why the build failed or what
+    # it waits for; '' otherwise.
+    detail: str = ""
+
+
+class VectorCopyStatus(BaseModel):
+    """The namespace's coded copy of its vectors, which searches rescore from once ready."""
+
+    # 'waiting' (the upgrade that writes copies is not on every replica yet), 'queued'
+    # (a build slot is to come), 'backfilling' or 'ready'.
+    state: CopyState
+    # Rows copied and rows to copy, of the serving model. `copied` is an upper bound (a
+    # batch counts every row of the addresses it walked), never shown past `total`.
+    copied: int = 0
+    total: int = 0
+    # Whole percent of copied over total, rounded down; 100 only once ready. The CLI and
+    # the dashboard print this figure.
+    progress: int = Field(default=0, ge=0, le=100)
+    started_at: datetime | None = None
+    ready_at: datetime | None = None
+    # Why a copy that was ready is filled again: 'copy_rows_missing', or ''.
+    reason: str = ""
+
+
 class VectorSearchStatusOutput(BaseModel):
-    # What was chosen; 'brute_force' for a namespace that never set it.
+    # What knowledge.vector_search_set chose; 'brute_force' for a namespace that never
+    # set it, and for one whose method row says 'ivf', which that op does not write: its
+    # `ivf` block holds that method's state.
     method: Method
     # 'off': no index. 'ready': the index a search reads is built. 'failed': the build
     # failed. 'building': the index is not built yet, or is of another model or width.
@@ -147,6 +197,10 @@ class VectorSearchStatusOutput(BaseModel):
     # Every vector class with its default method, in the order documents, memory, code,
     # conversations, entities, tracker, other. Deployment-wide: no namespace's data.
     class_defaults: list[VectorClassDefault] = Field(default_factory=list, max_length=7)
+    # For a namespace whose method row says `ivf`: its clusters; null otherwise.
+    ivf: VectorIvfStatus | None = None
+    # The namespace's coded copy; null for a namespace with no live chunk and no copy.
+    vector_copy: VectorCopyStatus | None = None
 
 
 class VectorSearchSetOutput(VectorSearchStatusOutput):

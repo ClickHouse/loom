@@ -8,9 +8,10 @@ caller's checked input.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any, Final
 
+from server.core import ch_params
 from server.core.repo_base import _CHClient, _default_client
 
 TABLE: Final = "loom.namespace_ontology"
@@ -145,6 +146,51 @@ async def read_snapshot(
         "AND (status = 'accepted' OR kind = 'relation_verb') "
         "ORDER BY kind, name",
         params={"org": org, "ns": namespace, "chars": chars},
+    )
+    return rows
+
+
+async def read_relation_verbs(
+    org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """The relation verbs of `namespaces` at every status, each row with its namespace, by
+    namespace and then name: the rows `read_snapshot` builds each one's relation registry
+    from, for many namespaces in one statement (`ch_params.one_of` binds a list past one
+    form field in parts)."""
+    ch = ch or _default_client()
+    within, params = ch_params.one_of("namespace", namespaces, "namespaces")
+    rows: list[dict[str, Any]] = await ch.query_all(
+        f"SELECT namespace, kind, name, status, cardinality, transitive, {_RELATION} "
+        f"FROM {TABLE} FINAL WHERE org = {{org:String}} AND {within} "
+        "AND kind = 'relation_verb' ORDER BY namespace, name",
+        params={"org": org, **params},
+    )
+    return rows
+
+
+async def read_layers(
+    org: str,
+    namespace: str,
+    *,
+    keys: Sequence[tuple[str, str]],
+    chars: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """What a write checks, in one statement: the rows `read_snapshot` reads, every column,
+    an entity type's description cut to `chars` and another's left out, and the rows of
+    `keys` ((kind, name) pairs) at any status with their text whole."""
+    ch = ch or _default_client()
+    rows: list[dict[str, Any]] = await ch.query_all(
+        "SELECT kind, name, status, cardinality, created_by, created_at, updated_at, "
+        f"{_RELATION}, usage_notes, code_refs, transitive, ever_accepted, entity_spec, "
+        "multiIf((kind, name) IN {keys:Array(Tuple(String, String))}, description, "
+        "kind = 'entity_type', leftUTF8(description, {chars:UInt32}), '') AS description "
+        f"FROM {TABLE} FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND (status = 'accepted' OR kind = 'relation_verb' "
+        "OR (kind, name) IN {keys:Array(Tuple(String, String))}) "
+        "ORDER BY kind, name",
+        params={"org": org, "ns": namespace, "keys": list(keys), "chars": chars},
     )
     return rows
 

@@ -21,10 +21,13 @@ from server.auth.jwt import AuthInfo
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import AuthInsufficientError, PreconditionFailedError
 from server.core.hashing import sha256_value_json
+from server.identity.app import reviewers
 from server.memory.api.models_crud import MemoryVerifyInput, MemoryVerifyOutput
 from server.memory.app import after_write
 from server.memory.app import verify as mv
+from server.memory.app.code_state import CodeStateOut
 from server.memory.domain import trust
+from server.memory.domain.code_change import STALE, STATE_RANK, DependencyChange
 from server.memory.store import MEMORY_PERSISTED_COLS, MemoryRow
 from server.operations.base import Role
 from tests.unit.single_user import NOT_LOCAL, NOT_THE_USER, from_peer, serve
@@ -334,19 +337,24 @@ async def test_a_writer_grant_admits_a_token_that_does_not_name_the_namespace(
 async def test_a_reverify_writes_a_fresh_attestation_and_edit_makes_it_stale(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a repeat verify by the same actor writes nothing: its new `verified_at`
-    is what clears an out-of-date mark from an event after the first attestation."""
+    """Fails when a repeat verify by the same actor writes nothing: its new times are what
+    clear an out-of-date mark made after the first attestation."""
     sha = _sha("Tue and Thu only; never Friday.")
     live = _row(
-        verified_by="human:alice", verified_sha256=sha, verified_at=_NOW, content_sha256=sha
+        verified_by="human:alice",
+        verified_sha256=sha,
+        verified_at=_NOW,
+        confirmed_at=_NOW,
+        content_sha256=sha,
     )
     ch = _wire(monkeypatch, live)
     set_current_auth(_token("alice"))
+    monkeypatch.setattr(reviewers.invocation, "call_transport", lambda: "http")
     out = await mv.handle_memory_verify(MemoryVerifyInput(org="o", memory_id=live.memory_id))
     assert out.found and out.changed and out.verification == "human"
     ((_, (new,)),) = ch.inserted
     assert new["verified_by"] == "human:alice" and new["verified_sha256"] == sha
-    assert new["verified_at"] > _NOW
+    assert new["confirmed_at"] == new["verified_at"] > _NOW and not out.attestation_kept
 
     # the same attestation on a row whose content moved reads stale, and a
     # re-verify writes a fresh binding
@@ -369,7 +377,7 @@ async def test_a_reverify_writes_a_fresh_attestation_and_edit_makes_it_stale(
 @pytest.mark.asyncio
 async def test_revoke_clears_and_is_idempotent(monkeypatch: pytest.MonkeyPatch) -> None:
     sha = _sha("Tue and Thu only; never Friday.")
-    live = _row(verified_by="human:alice", verified_sha256=sha, verified_at=_NOW)
+    live = _row(verified_by="human:alice", verified_sha256=sha, verified_at=_NOW, confirmed_at=_NOW)
     ch = _wire(monkeypatch, live)
     set_current_auth(_token("someone-else"))
     out = await mv.handle_memory_verify(
@@ -378,12 +386,138 @@ async def test_revoke_clears_and_is_idempotent(monkeypatch: pytest.MonkeyPatch) 
     assert out.changed and out.verification == "none" and out.verified_by == ""
     new = ch.inserted[0][1][0]
     assert new["verified_by"] == "" and new["verified_at"] is None and new["verified_sha256"] == ""
+    assert new["confirmed_at"] is None
 
     ch = _wire(monkeypatch, _row())
     out = await mv.handle_memory_verify(
         MemoryVerifyInput(org="o", memory_id=_row().memory_id, revoke=True)
     )
     assert out.found and out.changed is False and ch.inserted == []
+
+
+# ---------------- an agent passes on "still true" ----------------
+
+
+def _by_a_person(**over: Any) -> MemoryRow:
+    sha = _sha("Tue and Thu only; never Friday.")
+    attested = {"verified_by": "human:alice", "verified_sha256": sha, "verified_at": _NOW}
+    return _row(**attested | over)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "caller", [_token("alice"), _token("bob"), _token("ci-bot", sa=True)], ids=lambda a: a.subject
+)
+async def test_an_agents_call_keeps_the_persons_attestation(
+    monkeypatch: pytest.MonkeyPatch, caller: AuthInfo
+) -> None:
+    """Fails when a call that is not a person's own renews, replaces or dates their
+    attestation, or does not say when the memory was last confirmed."""
+    row = _by_a_person()
+    ch = _wire(monkeypatch, row)
+    scheduled = _record_mirrors(monkeypatch)
+    set_current_auth(caller)
+    monkeypatch.setattr(reviewers.invocation, "call_transport", lambda: "mcp")
+    out = await mv.handle_memory_verify(MemoryVerifyInput(org="o", memory_id=row.memory_id))
+    ((_, (new,)),) = ch.inserted
+    assert [new[c] for c in ("verified_by", "verified_sha256", "verified_at")] == [
+        "human:alice",
+        row.verified_sha256,
+        _NOW,
+    ]
+    assert new["confirmed_at"] > _NOW and new["version"] == out.version > row.version
+    assert (out.attestation_kept, out.changed, out.verification) == (True, True, "human")
+    assert (out.verified_by, out.verified_at) == ("human:alice", _NOW)
+    assert len(scheduled) == 1
+    subject = mv.verify_audit_subject(
+        MemoryVerifyInput(org="o", memory_id=row.memory_id), out.model_dump(mode="json")
+    )
+    assert subject["attestation_kept"] is True and subject["memory_id"] == row.memory_id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "row",
+    [_row(), _by_a_person(verified_by="process:ci"), _by_a_person(verified_via="agent")]
+    + [_by_a_person(verified_sha256=_sha("an earlier text"))],
+    ids=["unattested", "a process", "an agent's call", "another text"],
+)
+async def test_an_agents_call_attests_where_no_persons_attestation_stands(
+    monkeypatch: pytest.MonkeyPatch, row: MemoryRow
+) -> None:
+    ch = _wire(monkeypatch, row)
+    set_current_auth(_token("bob"))
+    monkeypatch.setattr(reviewers.invocation, "call_transport", lambda: "mcp")
+    out = await mv.handle_memory_verify(MemoryVerifyInput(org="o", memory_id=row.memory_id))
+    new = ch.inserted[0][1][0]
+    assert new["verified_by"] == out.verified_by == "human:bob" and not out.attestation_kept
+    assert new["confirmed_at"] == new["verified_at"] == out.verified_at
+
+
+@pytest.mark.asyncio
+async def test_with_sign_in_off_only_the_single_users_agent_is_not_the_owner(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a call on a server without sign-in is taken for an agent's, or an MCP
+    call on a single-user server for the user's own."""
+    row = _by_a_person(verified_by="human:you")
+    _wire(monkeypatch, row)
+    call = MemoryVerifyInput(org="o", memory_id=row.memory_id, actor="process:you")
+    assert not (await mv.handle_memory_verify(call)).attestation_kept
+    serve(monkeypatch)
+    out = await mv.handle_memory_verify(call)
+    assert out.attestation_kept and out.verified_by == "human:you"
+    with from_peer():
+        own = await mv.handle_memory_verify(
+            MemoryVerifyInput(org="o", memory_id=row.memory_id, actor="human:you")
+        )
+    assert not own.attestation_kept and own.verified_at != _NOW
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("actor", ["human:bob", ""])
+async def test_a_projection_keeps_the_confirmation_while_somebody_stands_behind_the_text(
+    monkeypatch: pytest.MonkeyPatch, actor: str
+) -> None:
+    """Fails when a decision whose last confirmation was withdrawn keeps its marks cleared,
+    or when one another person still confirms gets them back."""
+    sha = _sha("Tue and Thu only; never Friday.")
+    row = _by_a_person(memory_type="decision", confirmed_at=_NOW, content_sha256=sha)
+    ch = _wire(monkeypatch, row)
+    _record_mirrors(monkeypatch)
+    at = _NOW if actor else None
+    await mv.write_attestation(row, actor=actor, verified_at=at, sha=sha, via="")
+    ((_, (new,)),) = ch.inserted
+    assert (new["verified_by"], new["confirmed_at"]) == (actor, at)
+
+
+_CHANGED_CALLEE = DependencyChange(path="a.py", symbol="a::f", changed_since="c" * 40)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("revoke", [False, True], ids=["attest", "revoke"])
+@pytest.mark.parametrize(
+    ("state", "deps"),
+    [*((s, []) for s in ("", *STATE_RANK)), ("fresh", [_CHANGED_CALLEE])],
+    ids=["no-link", *STATE_RANK, "dependency"],
+)
+async def test_the_answer_says_whether_a_code_mark_stood(
+    monkeypatch: pytest.MonkeyPatch, state: str, deps: list[DependencyChange], revoke: bool
+) -> None:
+    row = _by_a_person()
+    _wire(monkeypatch, row)
+
+    async def page_states(org: str, rows: list[MemoryRow], **_: Any) -> dict[str, Any]:
+        assert rows == [row]
+        return {row.memory_id: CodeStateOut(state, "", (), deps, 0)} if state else {}
+
+    monkeypatch.setattr(mv.code_state, "page_states", page_states)
+    set_current_auth(_token("alice"))
+    out = await mv.handle_memory_verify(
+        MemoryVerifyInput(org="o", memory_id=row.memory_id, revoke=revoke)
+    )
+    marked = state in STALE or bool(deps)
+    assert out.changed and out.marks_cleared is (marked and not revoke)
 
 
 # ---------------- the hash the caller read ----------------

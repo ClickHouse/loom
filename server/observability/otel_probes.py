@@ -23,6 +23,7 @@ from server.observability import integrity_census
 from server.observability.budget import SPEND_MARK_SQL
 from server.observability.otel_probe_client import _probe_client
 from server.observability.state_inputs import state_inputs
+from server.observability.store import request_health
 from server.settings import settings
 from server.workers import leader as _leader
 
@@ -548,6 +549,27 @@ def _probe_recording_stall(now: Any = None) -> _Series:
     return {"recording_window_stall": _recording_stall_series(rows, now, interval_s=interval_s)}
 
 
+def _probe_namespace_health() -> _Series:
+    """The check time distinguishes a healthy zero from a cached or missing probe."""
+    try:
+        reading = _probe_client().query(request_health.FLEET_SQL, settings=request_health.LIMITS)
+        ((failing, slow, failing_orgs, slow_orgs, checked),) = reading.result_rows
+    except Exception as e:  # noqa: BLE001 — a failed check leaves the other storage gauges intact
+        log.debug("namespace health probe failed: %s", e)
+        return {}
+    return {
+        "sli_degraded_namespaces": [
+            (float(failing), {"reason": "server"}),
+            (float(slow), {"reason": "latency"}),
+        ],
+        "sli_degraded_orgs": [
+            (float(failing_orgs), {"reason": "server"}),
+            (float(slow_orgs), {"reason": "latency"}),
+        ],
+        "sli_namespace_check_time": [(float(checked), {})],
+    }
+
+
 def _probe_storage() -> dict[str, list[tuple[float, dict[str, str]]]]:
     """The storage housekeeping gauges; cached five minutes.
     A refused `system.view_refreshes` (a login without the grant, an engine
@@ -589,6 +611,7 @@ def _probe_storage() -> dict[str, list[tuple[float, dict[str, str]]]]:
         log.debug("spend rollup missed-usd probe failed: %s", e)
     else:
         series["budget_rollup_missed_usd"] = [(float(spend_missed[0][0] or 0), {})]
+    series.update(_probe_namespace_health())
     return series
 
 
@@ -855,6 +878,18 @@ def _probe_index_cache() -> dict[str, list[tuple[float, dict[str, str]]]]:
     }
 
 
+def _probe_backups() -> dict[str, list[tuple[float, dict[str, str]]]]:
+    """Each table group's age from its newest restorable backup, and its recovery point:
+    one read of loom.backup_points (`backup_groups.restorable_set`)."""
+    from server.core import backup_groups, backup_points
+    from server.core.datetimes import naive_utc_now
+
+    result = _probe_client().query(backup_points.RESTORABLE_SQL)
+    rows = [dict(zip(result.column_names, r, strict=True)) for r in result.result_rows]
+    reading = backup_groups.restorable_set(backup_points.head_rows(rows))
+    return backup_groups.age_series(reading, naive_utc_now())
+
+
 def _state_gauge_probes() -> dict[str, Any]:
     """The probe callables `register_state_gauges` wires, named once."""
     # The fast probe (per-replica counters, 30 s) runs in every process; the whole-table
@@ -869,6 +904,7 @@ def _state_gauge_probes() -> dict[str, Any]:
             _agent_trusts_read if pg.enabled() else _census_only(_probe_agent_trusts)
         ),
         "index_cache_probe": _census_only(_probe_index_cache),
+        "backup_probe": _census_only(_probe_backups),
         # Under the Postgres authority the source sync worker's reading, exported where that
         # worker runs.
         "slack_follow_probe": (

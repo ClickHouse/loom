@@ -97,7 +97,7 @@ def test_a_derive_copy_surface_gets_an_empty_twin():
     model."""
     assert EmbeddingSurface("chunk_ivf", "embedding", "derive_copy") in EMBEDDING_SURFACES
     assert "derive_copy" not in NO_TWIN_ACTIONS
-    assert EMPTY_TWIN_TABLES == ("chunk_ivf", "embedding_cache")
+    assert EMPTY_TWIN_TABLES == ("chunk_ivf", "embedding_cache", "vector_centroids")
     assert set(EMPTY_TWIN_TABLES) <= set(REBUILD_TABLES)
     assert not set(EMPTY_TWIN_TABLES) & set(REEMBED_TABLES)
     assert "chunk_ivf" not in vector_index_ddl.INDEX_TABLES
@@ -284,3 +284,13 @@ async def test_tables_with_vectors_counts_unknown_row_counts_as_rows():
     ]
     assert await tables_with_vectors(ch=client) == ("code_chunks", "memory_embeddings")
     assert "embedding_cache" not in client.query_all.await_args.args[1]["tables"]
+
+
+def test_the_centroids_get_an_empty_twin():
+    """Centroids trained in the old model's space are worthless in the new one: the
+    table is published empty, never re-embedded, and each `ivf` scope trains again."""
+    assert (
+        EmbeddingSurface("vector_centroids", "centroid", "invalidate_cache") in EMBEDDING_SURFACES
+    )
+    assert "vector_centroids" in REBUILD_TABLES
+    assert "vector_centroids" not in REEMBED_TABLES

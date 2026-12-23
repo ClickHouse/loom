@@ -118,8 +118,10 @@ cellProbe:
 
 embedding:
   # Must match on every pod and cannot roll (see mustMatchChange below).
-  # text-embedding-3-* needs OPENAI_API_KEY in secrets.extra; fake-ngram-3072
-  # needs nothing and is for tests only.
+  # text-embedding-3-* needs OPENAI_API_KEY: a new install sets it in
+  # secrets.extra or chooses another embedder, since its pods refuse to start
+  # without it. An existing release can also hold the key in Settings → Models &
+  # keys. fake-ngram-3072 needs nothing and is for tests only.
   provider: ""
   model: text-embedding-3-large
   dim: 3072
@@ -294,6 +296,11 @@ alerts:
     # The age past which a retention sweep's backlog, held for 15 minutes, fires
     # LoomSweepBehind: a caught-up sweep reads about one pass and its interval.
     sweepBehindSeconds: 900
+    # The time past due, held for 30 minutes, past which content key retirement work fires
+    # LoomContentKeyRetireBehind: a day, beyond the largest org's heap walk and key pass at
+    # the default paces. LOOM_PG_CONTENT_KEY_RETIRE_INTERVAL_S moves when work is due, not
+    # this threshold.
+    contentKeyRetireBehindSeconds: 86400
     # The code-index fleet rules fire only above these floors: at least
     # codeTierMinEntries entries, and failing entries in at least
     # min(codeTierFailingMinOrgs, the orgs running the tier) orgs.

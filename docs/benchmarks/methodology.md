@@ -146,6 +146,30 @@ A `reader` regression under unchanged retrieval is the reader's.
 Request failures are excluded from ratios, never counted as misses (`code_intel_qa.py`
 prints `errors(excluded)`). `quality.py` aborts on any HTTP failure.
 
+### Noise tiers
+
+`memory_degradation.py` asks the same prompts for the same facts at every tier and adds
+only noise. For `G` facts and a noise share `r` of the namespace's rows, a tier holds
+`round(G * r / (1 - r))` distractors:
+
+| Noise share `r`     | 0   | 0.25 | 0.5 | 0.8 |
+| ------------------- | --- | ---- | --- | --- |
+| Full set, `G` = 60  | 0   | 20   | 60  | 240 |
+| `--small`, `G` = 12 | 0   | 4    | 12  | 48  |
+
+The four classes of noise take turns, so every tier above 0 holds all of them, and each
+tier contains the one before. The `control` arm adds as many unrelated facts instead: a
+loss there comes from the size of the namespace, not from what the noise says.
+
+Each tier is judged against tier 0 of the same run, never against a stored number: the
+fact is among the first three for at least 90 percent of the prompts it was with no noise,
+and at most 2 percent of the prompts show another repository's rule in the plugin's hook.
+One prompt of the small set is 8 percent, so there one prompt may be lost and no such rule
+shown. A run is not valid and prints no score when its rows do not read back with the labels
+they were written with, when the hook's pack lacks a section that its deadline cut or that
+failed, or when a read finds less than 80 percent of the facts at tier 0. Answers for which
+the server fell back on something are scored, and the table counts them as `degraded`.
+
 ### Trace decomposition
 
 `trace_decompose.py` measures what an agent spends to find what it reads, from the
@@ -698,8 +722,12 @@ lookup), and the recordings that serve them. The arms:
 Every arm reads one system prompt, then its tool-surface text: the cohort's description
 of its per-system tools for `a0` and `a5`, the listing's instructions for `b`, `aa` and
 the ablation arms (the six `b_` arms). Every arm but `a0` adds the parallel-call
-instruction where the cohort records one. An ablation arm offers `b`'s tools, but for
-`b_fanout`'s listing, so the model never sees a switch.
+instruction where the cohort records one. A cohort's optional `arm_text` object ends one
+arm's system prompt with a text of its own, such as `{"a0": "<text>"}` for a text only
+`a0` reads. Its keys are `a0`, `a5` and `b`, and any other key is refused: `aa` and the
+ablation arms send `b`'s prompt, its text included. A cohort without `arm_text` sends the
+prompts above unchanged. An ablation arm offers `b`'s tools, but for `b_fanout`'s
+listing, so the model never sees a switch.
 
 **Items and strata.** Each item names its cohort and one stratum: `single_fact`,
 `cross_source`, `live_investigation`, `precedent`, `identifier` or `no_answer`. It carries
@@ -732,10 +760,11 @@ the items (by a hash of their records, gold included), the strata, the hold-out 
 A/A sample, the arms and trials, the margin, the judge (the `longmemeval` judge under
 `--judge-model`), the budget against the high estimate, and per cohort the recorded,
 cutover and per-system listings, the residual tools, arm B's tools and which of them are
-offered before a tool search, the surface text, the recordings file, the A5 record, the
-hash of each arm's system prompt, the hashes of `b_fanout`'s listing and tools, and the
-number of planned items, and its goal cohorts (`--goal-cohorts`), each a cohort of the
-cohort file. The instruction is pinned by its hash and length, not its text.
+offered before a tool search, the surface text, each `arm_text` text by its hash, the
+recordings file, the A5 record, the hash of each arm's system prompt, the hashes of
+`b_fanout`'s listing and tools, and the number of planned items, and its goal cohorts
+(`--goal-cohorts`), each a cohort of the cohort file. The instruction is pinned by its
+hash and length, not its text.
 
 **Refusals.** `plan` writes no plan, and `check` lets no run start, while any of these
 holds. Every line prints together, and the exit code is 2.
@@ -1081,10 +1110,10 @@ read per-category results and the stable-only pair.
 
 ## Fake providers make scores meaningless
 
-A checkout's `.env` runs `LOOM_EMBEDDING_MODEL=fake-ngram-3072`, CI runs `fake-ngram-1024`,
-and both run `LOOM_LLM_PROVIDER=fake` (the released stack embeds with `local` and keeps the
-fake LLM). The fake embedder (`server/embedding/fake.py`) hashes character
-trigrams into buckets, so similarity tracks spelling, not meaning. The fake LLM
+CI runs `LOOM_EMBEDDING_MODEL=fake-ngram-1024` and `LOOM_LLM_PROVIDER=fake`; the stock
+`.env` of a checkout and of the released stack embeds with `local` and keeps the fake
+LLM. The fake embedder (`server/embedding/fake.py`) hashes character trigrams into
+buckets, so similarity tracks spelling, not meaning. The fake LLM
 (`server/llm/fake.py`) returns shaped JSON keyed off an anchor phrase, so pipelines run
 without extracting anything real. Under them:
 
@@ -1097,8 +1126,8 @@ A green gate on fake embeddings is worse than no gate: it reports safety that wa
 measured. So `make bench-quality-gate` and `make bench-code-intel` are not in CI
 (enforcing them needs a paid provider secret), and CI runs only the pure scoring code
 (`pytest bench`) and the gate functions' unit tests (`quality.gate`: the boundary passes,
-0/0 fails). Set `LOOM_REQUIRE_REAL_PROVIDERS=true` on a bench server so a fake or
-key-less provider makes `/v1/health` report `degraded` before you spend a run.
+0/0 fails). Set `LOOM_REQUIRE_REAL_PROVIDERS=true` on a bench server so a fake provider
+or a key-less LLM makes `/v1/health` report `degraded` before you spend a run.
 
 ## Reproducibility controls
 
@@ -1126,6 +1155,11 @@ Harnesses that seed data create throwaway namespaces (`lme-…`, `locomo-…`, `
   touched;
 - with `--keep-namespaces`, keeps them for a later re-score (`--namespaces-json`) and
   registers them `kind = "memory"` so the idle collector leaves them.
+
+`namespace.register` gives `kind = "bench"` to a new name only, so a harness mints a name
+for each throwaway namespace; a registration with `kind = "bench"` that names a namespace
+registered under another kind answers 422, which `register_bench_namespace` logs and
+answers as `False`; the harness decides whether its run goes on.
 
 Erasure needs an org-admin token. `bench/raw_sessions.py` instead erases each namespace
 with an erasure of its own (scope `namespace`), which admin on that namespace may request.

@@ -28,6 +28,7 @@ from server.core.seal import (
     seal_content,
     seal_fields,
     unseal_content,
+    unwrapped_key_sql,
 )
 
 # The document's text and the description its writer gave it. The title, like a memory's
@@ -69,10 +70,9 @@ def key_ref(row: Any) -> KeyRef:
 def key_sql(alias: str) -> str:
     """The content key of the head or delivery aliased `alias`, selected beside its row (as
     `content_key`); NULL when it has none."""
-    return (
-        f"(SELECT ck.key FROM loom.content_keys ck WHERE ck.org = {alias}.org "
-        f"AND ck.namespace = {alias}.namespace "
-        f"AND ck.key_id = {name_key_id_sql(f'{alias}.source_uri')})"
+    return unwrapped_key_sql(
+        f"ck.org = {alias}.org AND ck.namespace = {alias}.namespace "
+        f"AND ck.key_id = {name_key_id_sql(f'{alias}.source_uri')}"
     )
 
 

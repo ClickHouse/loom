@@ -54,11 +54,14 @@ and --alias replace a list, --add-... and --remove-... change the stored one, an
 --no-code-refs and --no-aliases clear it (refs in repositories you cannot read are
 kept). `retire` of a pending term rejects it,
 and `restore` brings a rejected term back as pending and any other retired term back as
-accepted.
+accepted. With --apply each saves only over the term as it read it: a term someone changed
+or added since is refused, naming who and when, and a save that would leave the term as it
+stands changes nothing.
 
 `closure` follows one relation the namespace marks transitive from an entity, in one
 direction, through the facts recorded in memories, and prints each entity reached with
-the chain of facts behind it.
+the chain of facts behind it. An alias of the relation walks as its name does, and its
+inverse walks the relation's facts the other way.
 
 `--json` prints the operation's answer: the term as listed for `show`, for a run without
 --apply `{"register_ontology": <the body --apply sends>}`, with `preview` (the try answer
@@ -67,10 +70,11 @@ for the term, null from a server that cannot try one) and `new` for `set`, and f
 `confirm_command`, or null and the `confirm_refusal` that says why the server would refuse
 it.
 
-Exit 0 when the command did what it printed, a run without --apply and a prompt that
-delivers nothing included; 1 when the server refused or did not apply the call, no term
-has the name, or the listing could not read every code ref a code ref change sends back,
-a run without --apply included; 2 for a usage error.
+Exit 0 when the command did what it printed, a run without --apply, a save that changes
+nothing and a prompt that delivers nothing included; 1 when the server refused or did not
+apply the call, the term changed after it was read, no term has the name, or the listing
+could not read every code ref a code ref change sends back, a run without --apply
+included; 2 for a usage error.
 """
 
 from __future__ import annotations
@@ -88,6 +92,7 @@ from loom import _checkout, cli_output
 from loom.cli_apply import APPLY_HINT, add_apply_flags
 from loom.cli_curator import _line, _session, _session_options
 from loom.cli_docs_marks import known_roles
+from loom.cli_person import ago
 from loom.errors import NotAppliedError, NotFound, Overloaded, PreconditionFailed, ValidationError
 
 LIST_OP = "namespace.list_ontology"
@@ -350,7 +355,12 @@ def _nodes_max(text: str) -> int:
 
 
 def _closure_arguments(p: argparse.ArgumentParser) -> None:
-    p.add_argument("relation", metavar="RELATION", help="a relation marked transitive")
+    p.add_argument(
+        "relation",
+        metavar="RELATION",
+        help="a relation marked transitive, an alias of it, or its inverse, which walks the "
+        "other way",
+    )
     p.add_argument(
         "--from", dest="seed", metavar="ENTITY", required=True, help="the entity to start at"
     )
@@ -840,6 +850,13 @@ def _set_body(
         body["aliases"] = aliases
     if args.transitive is not None:
         body["transitive"] = args.transitive
+    # Saved only over the term as read: one changed or added since is refused. A term a
+    # server a release behind listed has no digest, so none is sent; a new term always
+    # sends `absent`, which that server ignores and names in `ignored_args`: it stores the
+    # term without the check, and the call exits 1 saying so.
+    sha = stored.get("sha256") if term else "absent"
+    if sha:
+        body["if_match_sha256"] = sha
     return body
 
 
@@ -891,12 +908,21 @@ async def _new_term_lines(args: argparse.Namespace, agent: Any, kind: str) -> li
     return lines
 
 
-async def _registered(agent: Any, body: Mapping[str, Any]) -> dict[str, Any]:
+async def _registered(
+    agent: Any, args: argparse.Namespace, body: Mapping[str, Any]
+) -> dict[str, Any]:
     """The register's answer. An older server refuses an entity type's aliases as it does
     a relation's fields on another kind: said as what it is. A refused code ref is named
-    as sent: its position counts the stored refs too, and a long ref is not quoted."""
+    as sent: its position counts the stored refs too, and a long ref is not quoted. A term
+    changed after the command read it stops with who changed it and the command that shows
+    it as it is now."""
     try:
         answer: dict[str, Any] = await agent.call(REGISTER_OP, dict(body))
+    except PreconditionFailed as e:
+        detail = e.detail or {}
+        if detail.get("reason") != "ontology_entry_moved":
+            raise
+        raise _Stop(1, _moved(args, agent, body, detail)) from e
     except ValidationError as e:
         detail = e.detail or {}
         reason, index = str(detail.get("reason") or ""), detail.get("index")
@@ -908,6 +934,28 @@ async def _registered(agent: Any, body: Mapping[str, Any]) -> dict[str, Any]:
             e.add_note(f"code ref {index} is {_quoted(refs[index - 1])}")
         raise
     return answer
+
+
+def _moved(
+    args: argparse.Namespace, agent: Any, body: Mapping[str, Any], detail: Mapping[str, Any]
+) -> str:
+    """The line of a save refused because the term `body` saves changed after the command
+    read it: who changed it, and `show` for the term as it is now. The edit is the person's
+    command, run again once they have read the change: it reads the term afresh."""
+    name, at = str(body["name"]), detail.get("changed_at")
+    who = ", ".join(w for w in (_line(detail.get("changed_by") or ""), at and ago(at)) if w)
+    show = ["loom", "ontology", "show", name, "--kind", str(body["kind"])]
+    command = cli_output.printed_command(
+        show, cli_output.session_words(args), ["--namespace", agent.namespace]
+    )
+    said = f"{_line(name)} changed in {_line(agent.namespace)} after it was read"
+    return (
+        f"{said}{f' ({who})' if who else ''}; read it with `{command}`, then run this command again"
+    )
+
+
+def _unchanged(name: str) -> str:
+    return f"{_line(name)} is already stored this way; nothing changed."
 
 
 async def _tried(agent: Any, body: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -988,9 +1036,11 @@ async def _set(args: argparse.Namespace, agent: Any) -> int:
         print("\n".join([*lines, APPLY_HINT]))
         cli_output.print_notes(listing)
         return 0
-    answer = await _registered(agent, body)
+    answer = await _registered(agent, args, body)
     if args.json:
         print(_dump({"new": term is None, **answer}))
+    elif answer.get("written") is False:
+        print(_unchanged(str(body["name"])))
     else:
         entry = answer.get("entry") or answer
         verb = "Added" if term is None else "Registered"
@@ -1041,13 +1091,17 @@ async def _retire_or_restore(args: argparse.Namespace, agent: Any) -> int:
     }
     if term.get("cardinality"):
         body["cardinality"] = term["cardinality"]
+    if term.get("sha256"):
+        body["if_match_sha256"] = term["sha256"]
     if args.dry_run:
         said = f"status: {status_word(term)} -> {status_word(body)}\n{APPLY_HINT}"
         print(_dump({"register_ontology": body}) if args.json else said)
         return 0
-    answer = await _registered(agent, body)
+    answer = await _registered(agent, args, body)
     if args.json:
         print(_dump(answer))
+    elif answer.get("written") is False:
+        print(_unchanged(name))
     elif not restore:
         rejected = (answer.get("entry") or {}).get("rejected")
         then = " (it was pending; restore brings it back as pending)" if rejected else ""

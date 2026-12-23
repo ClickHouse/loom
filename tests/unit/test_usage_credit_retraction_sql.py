@@ -18,8 +18,9 @@ from server.core import lease_writes, leases, rmt_carry
 from server.core.ch import sequential_reads_active
 from server.erasure.store import steps_ledgers
 from server.erasure.store.predicates import LABEL_ACTOR, label_actors
+from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.app import run_feedback
-from server.memory.store import usage_credit
+from server.memory.store import usage, usage_credit
 from server.memory.workers import usage_fold
 from tests.unit.claims_fake import FakeLockTable
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl, migration, view
@@ -156,6 +157,57 @@ async def test_a_writer_cancels_its_own_labels_on_the_run_and_nothing_else(kept:
     again = await _retract(kept, run_id="r1", ts_from=STARTED, actors=[ALICE])
     assert (again.used, again.evidence, again.events_written) == (0, 0, 0)
     assert await _totals(kept) == {M1: (1, 1, 1, 4), M2: (0, 0, 0, 0)}
+
+
+async def test_a_run_reports_what_still_counts_and_a_retraction_takes_it_back(
+    kept: KeptCH,
+) -> None:
+    """The once-a-run read answers the labels that count for this run and these memories,
+    until a retraction nets them to zero. `misled` and `likely_used` never enter
+    the totals, whose `harm` is the one a misleading memory is charged."""
+    await _seed_run(kept)
+    await _labels(
+        kept,
+        (M2, "misled", 1, "r1", ALICE, "2026-01-05 10:00:00"),
+        (M2, "harm", 1, "r1", ALICE, "2026-01-05 10:00:00"),
+        (M1, "likely_used", 1, "r1", ALICE, "2026-01-05 10:00:00"),
+        (M1, "misled", 1, "r2", ALICE, "2026-01-05 10:00:00"),
+    )
+
+    async def reported(*ids: str) -> dict[str, set[str]]:
+        return await usage_credit.reported_kinds("o", "n", "r1", list(ids), ch=kept)
+
+    m1 = {"used", "evidence", "harm", "likely_used"}
+    m2 = {"used", "evidence", "harm", "misled"}
+    assert await reported(M1, M2) == {M1: m1, M2: m2}
+    assert await reported(M2) == {M2: m2}
+    assert await _totals(kept) == {M1: (2, 2, 1, 4), M2: (3, 3, 1, 0)}
+    done = await _retract(kept, run_id="r1", ts_from=STARTED, actors=[ALICE])
+    assert (done.used, done.harm, done.misled, done.likely_used) == (2, 1, 1, 1)
+    assert await reported(M1, M2) == {M1: {"harm"}}, "bob's label still counts"
+    assert await _totals(kept) == {M1: (1, 1, 1, 4), M2: (0, 0, 0, 0)}
+
+
+async def test_a_reported_key_answers_with_one_copys_id_type_and_identity(kept: KeptCH) -> None:
+    """Two agents' live copies of one key: the newest in scope answers with all its own
+    columns, so a procedure run is recorded under the identity whose memory took the
+    credit. A scope of one user reads only that user's copy."""
+    kept.create(ddl("memory"))
+    await kept.execute(
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        "memory_id, memory_type, value, version, updated_at) VALUES "
+        f"('o', 'n', 'a-old', 'amy', 's1', 'k1', '{M1}', 'semantic', 'v', 1, '{WRITTEN}'), "
+        f"('o', 'n', 'b-new', 'ben', 's2', 'k1', '{M2}', 'procedural', 'v', 1, '{STARTED}')"
+    )
+
+    async def copies(scope: ReadFilters) -> list[tuple[str, ...]]:
+        rows = await usage.live_memories_by_key(kept, "o", "n", ["k1", "gone"], scope=scope)
+        columns = ("memory_id", "memory_type", "agent", "user_id", "session_id")
+        return [tuple(r[c] for c in columns) for r in rows]
+
+    assert await copies(WHOLE_NAMESPACE) == [(M2, "procedural", "b-new", "ben", "s2")]
+    amy = ReadFilters(scope="own_user", user_id="amy", session_id=None)
+    assert await copies(amy) == [(M1, "semantic", "a-old", "amy", "s1")]
 
 
 async def test_an_admin_cancels_every_principals_labels_on_the_run(kept: KeptCH) -> None:
@@ -340,11 +392,14 @@ async def test_the_fold_counts_a_memory_with_compensations_as_reinforcing(kept: 
     ]
     by_id = {("o", "n", M2): idents}
     (target,) = usage_fold._targets(totals, by_id)
-    # No credit of M2 still counts and it was never recalled: its clock is its own write.
+    # No credit of M2 still counts: its clock is its own write.
     assert target.reinforcement == 1 and target.last_activity.replace(tzinfo=None) == WRITTEN
+    # It takes the row whatever memory of the key it was folded for; without compensations
+    # it would only take its own.
+    assert not target.resets
     idents[0]["retractions"] = 0
     (untouched,) = usage_fold._targets(totals, by_id)
-    assert untouched.reinforcement is None
+    assert untouched.resets
 
 
 async def _fold_totals(kept: KeptCH, mid: str) -> dict[str, Any]:
@@ -411,14 +466,15 @@ async def test_retracting_the_newest_credit_moves_the_clock_back_to_the_one_befo
     kept: KeptCH,
 ) -> None:
     """r2's label is M1's newest credit. Once it is retracted, M1's last activity is the
-    newest credit left (bob's harm on r1), not the time of the label it cancelled."""
+    newest credit left (the server's evidence), not the time of the label it cancelled, nor
+    of bob's later harm on r1, which is no credit."""
     await _memories(kept)
     await _seed_run(kept)
     before = await _target(kept, M1)
     assert before.last_activity.replace(tzinfo=None) == datetime(2026, 1, 7, 10, 0, 0)
     await _retract(kept, run_id="r2", ts_from=STARTED, actors=[ALICE])
     after = await _target(kept, M1)
-    assert after.last_activity.replace(tzinfo=None) == datetime(2026, 1, 6, 10, 0, 0)
+    assert after.last_activity.replace(tzinfo=None) == datetime(2026, 1, 5, 10, 0, 1)
     assert after.reinforcement is not None and before.reinforcement is not None
     assert after.reinforcement < before.reinforcement
 
@@ -444,15 +500,14 @@ async def test_an_answers_citations_keep_their_newest_time_once_summed(kept: Kep
     assert after.last_activity.replace(tzinfo=None) == datetime(2026, 1, 6, 18, 0, 0)
 
 
-async def test_a_later_recall_stays_a_retracted_memorys_last_activity(kept: KeptCH) -> None:
-    """The identity read leaves recalls out; their time comes from the totals'
-    `last_recalled`, so a retraction never moves the clock back past a later recall."""
+async def test_a_later_recall_moves_no_clock(kept: KeptCH) -> None:
+    """Being shown is no activity: M1's last one stays r2's label."""
     await _memories(kept)
     await _seed_run(kept)
     await _labels(kept, (M1, "recall", 1, "", "", "2026-01-10 08:00:00"))
     await _retract(kept, run_id="r1", ts_from=STARTED, actors=[ALICE])
     after = await _target(kept, M1)
-    assert after.last_activity.replace(tzinfo=None) == datetime(2026, 1, 10, 8, 0, 0)
+    assert after.last_activity.replace(tzinfo=None) == datetime(2026, 1, 7, 10, 0, 0)
 
 
 async def test_a_namespace_erasure_deletes_its_usage_events(kept: KeptCH) -> None:

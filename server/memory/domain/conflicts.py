@@ -14,6 +14,25 @@ from server.core.datetimes import to_naive_utc
 from server.memory.domain.memory_types import JUDGED_ALONE_TYPES
 from server.memory.domain.merge_guard import negations
 
+# What a write refused for a pinned memory is told: to follow it, and never a way round
+# the pin (an update, an unpin, a write that pins, another key).
+_PINNED_ADVICE = (
+    "Keep following it. If it is wrong or out of date, tell the user what you would change. "
+    "Do not save your version under another key."
+)
+
+
+def pinned_key_text(memory_key: str) -> str:
+    """The refusal of a write to a key a pinned memory holds."""
+    return f"`{memory_key}` is pinned and was not changed. {_PINNED_ADVICE}"
+
+
+def pinned_peer_text(memory_key: str) -> str:
+    """The refusal of a write whose text is close to the pinned memory `memory_key`, "" for
+    one its writer may not read."""
+    peer = f"`{memory_key}`, which is pinned" if memory_key else "a pinned memory"
+    return f"Nothing was saved: this text is close to {peer}. {_PINNED_ADVICE}"
+
 
 @dataclass(frozen=True)
 class ConflictPeer:
@@ -38,6 +57,9 @@ class ConflictPeer:
     # The peer reads undecided (`memory_stage`): an idea nobody decided is no rule to
     # contradict, so a write's verdict and its resolver mark leave it out.
     undecided: bool = False
+    # The peer's tags its scope is read from (`fact_scope.scope_tag_subset`): one that
+    # another repository alone is served stands for no write.
+    scope_tags: tuple[str, ...] = ()
 
 
 def conflict_peer(row: Any) -> ConflictPeer:

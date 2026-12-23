@@ -5,7 +5,10 @@ A defect these fail on: a `set` without `--apply` that changes the method, a sta
 that prints the index's time without its recall, a reference line invented where the
 benchmark has no row, a method outside the closed set sent to the server, a
 `set --json` that words the answer or drops a field of it, a `--json` that turns a
-dry run into a write, and a status that leaves out a vector class's default.
+dry run into a write, a status that leaves out a vector class's default, an `ivf`
+line that fails on a generation whose cluster count is not recorded or that the feature
+page shows otherwise, and an `ivf` namespace's status that names another method or an
+index state.
 """
 
 from __future__ import annotations
@@ -13,6 +16,7 @@ from __future__ import annotations
 import argparse
 import json
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -22,6 +26,7 @@ from server.cli import knowledge_vector_search as cli
 from tests.unit.cli_notes import NOTED, NOTES
 
 Call = tuple[str, dict[str, Any]]
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def _answer(**over: Any) -> dict[str, Any]:
@@ -230,6 +235,36 @@ def test_status_prints_every_class_default_and_its_exact_tables(
     assert "Class defaults" not in capsys.readouterr().out
 
 
+def test_status_prints_the_copy_line_with_the_statuss_own_progress_figure(
+    calls: _Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The copy line prints the status's whole percent, never one of its own: the
+    dashboard prints the same figure. A ready copy is one word; a server that reports
+    no copy gets no line."""
+    calls.answer = _answer(
+        vector_copy={
+            "state": "backfilling",
+            "copied": 1_234_567,
+            "total": 2_939_445,
+            "progress": 41,
+            "started_at": "2026-12-01T10:00:00Z",
+            "ready_at": None,
+            "reason": "",
+        }
+    )
+    args = _parse("status", "--namespace", "docs")
+    assert args.func(args) == 0
+    assert (
+        "Vector copy: backfilling 41% (1,234,567 of 2,939,445 rows) since 2026-12-01T10:00:00Z"
+    ) in capsys.readouterr().out.splitlines()
+    calls.answer = _answer(vector_copy={"state": "ready", "copied": 9, "total": 9, "progress": 100})
+    assert args.func(args) == 0
+    assert "Vector copy: ready" in capsys.readouterr().out.splitlines()
+    calls.answer = _answer()
+    assert args.func(args) == 0
+    assert "Vector copy" not in capsys.readouterr().out
+
+
 def test_a_width_without_a_benchmark_row_prints_no_figure(
     calls: _Calls, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -351,3 +386,65 @@ def test_the_text_ends_with_the_notes_and_the_json_form_prints_none(
     assert args.func(args) == 0
     printed = capsys.readouterr()
     assert json.loads(printed.out) == _answer() | NOTED and printed.err == ""
+
+
+def _ivf_block(**over: Any) -> dict[str, Any]:
+    block: dict[str, Any] = {
+        "generation": 3,
+        "clusters": 240,
+        "clusters_capped_by": "",
+        "probes": 64,
+        "codes_multiplier": 50,
+        "fresh_rows": 1_200,
+        "checked_recall": 0.981,
+        "checked_recall_strict": 0.975,
+        "phase": "ready",
+        "detail": "",
+    }
+    return block | over
+
+
+def test_the_ivf_line_names_what_the_generation_records() -> None:
+    # the line the feature page shows, as a ready namespace's status gives it
+    page = (ROOT / "docs/features/document-vector-search.md").read_text()
+    [line] = cli._ivf({"ivf": _ivf_block()})
+    assert line == (
+        "ivf: generation 3, 240 clusters, probes 64, multiplier 50, recall 0.981 "
+        "(strict 0.975), fresh tier 1,200 rows; build ready."
+    )
+    assert f"\n{line}\n" in page
+    # a build that waits says what for
+    waiting = _ivf_block(phase="verifying", detail="The build waits for ClickHouse.")
+    assert cli._ivf({"ivf": waiting})[0].endswith(
+        "; build verifying. The build waits for ClickHouse."
+    )
+    # a generation whose detail records no cluster count names none
+    unrecorded = _ivf_block(clusters=None, checked_recall=None, phase="clustering")
+    assert cli._ivf({"ivf": unrecorded}) == [
+        "ivf: generation 3, probes 64, multiplier 50, fresh tier 1,200 rows; build clustering."
+    ]
+    # every count takes thousands separators, as the dashboard prints it
+    wide = _ivf_block(generation=1_024, probes=4_096, codes_multiplier=1_000)
+    assert cli._ivf({"ivf": wide})[0].startswith(
+        "ivf: generation 1,024, 240 clusters, probes 4,096, multiplier 1,000, recall"
+    )
+    whole = _ivf_block(generation=0, clusters=None, detail="Read as one cluster.")
+    assert cli._ivf({"ivf": whole})[0].startswith("ivf: read as one cluster, probes 64")
+    assert cli._ivf({"ivf": None}) == [] and cli._ivf({}) == []
+
+
+def test_status_of_an_ivf_namespace_names_the_method_and_no_index_state(
+    calls: _Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The op answers `brute_force` and `off` for a namespace whose method row says
+    `ivf`, which `set` does not write: the command names `ivf` and prints its line,
+    which holds the build's phase, in place of an index state."""
+    calls.answer = _answer(ivf=_ivf_block())
+    args = _parse("status", "--namespace", "docs")
+    assert args.func(args) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[:2] == [
+        "Method: ivf (Clusters of the coded copy)",
+        cli._ivf({"ivf": _ivf_block()})[0],
+    ]
+    assert not any(line.startswith("State:") for line in lines)

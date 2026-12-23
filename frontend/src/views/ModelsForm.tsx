@@ -319,13 +319,19 @@ export function ModelsForm({ status, onValidate, onSave }: Props) {
         )}
         <p className="text-sm text-text-muted">
           LLM and embedding models are configured separately. Bedrock uses the deployment's AWS credentials and local
-          models need no key; no AWS access keys are saved here. Other providers use API keys.
+          models need no key; no AWS access keys are saved here. An OpenAI-compatible endpoint takes a key only if it
+          asks for one. Other providers use API keys.
         </p>
         {configuration.embedding.provider === "local" && (
           <p className="text-sm text-text-muted">
-            Enter local (bge-small, 384 dimensions), local:bge-base (768 dimensions, slower and larger) or local:minilm
-            (384 dimensions). The model runs on this server with no key. The image carries local; the first check of
-            another model downloads it into LOOM_LOCAL_EMBEDDING_MODEL_DIR, which must be writable.
+            Enter local (bge-small, 384 dimensions), local:bge-base (768 dimensions, slower and larger), local:minilm
+            (384 dimensions), local:arctic-m-v2 (768 dimensions, multilingual, a 1.23 GB download and about 2.2 GB of
+            memory in each server process, up to 3.8 GB while it embeds long texts) or local:qwen3-0.6b (1024
+            dimensions, multilingual, a 1.12 GB download and about 2 GB of memory in each server process, up to 3.2 GB
+            while it embeds). The model runs on this server with no key. A check of another model loads one copy; once
+            applied, every server process loads its own, so set LOOM_WEB_WORKERS to the processes the server&apos;s
+            memory holds copies for. The image carries local; the first check of another model downloads it into
+            LOOM_LOCAL_EMBEDDING_MODEL_DIR, which must be writable.
           </p>
         )}
         {configuration.embedding.provider === "bedrock" && (

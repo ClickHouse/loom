@@ -18,6 +18,7 @@ from pydantic import BaseModel
 
 from server.memory.domain.prompt_fence import UNTRUSTED_ANY_CLASS_FIELDS, UNTRUSTED_TEXT_FIELDS
 from server.transport.arg_check import asks_namespace
+from server.transport.mcp_runs import CLAIM_RUN_OPS
 
 if TYPE_CHECKING:
     from server.operations.base import Operation
@@ -288,6 +289,9 @@ def _strip_org_from_input_schema(schema: Any, op_name: str) -> Any:
        (`arg_check.asks_namespace`: a tracker op's names a tracker index):
        the server fills it, and strict-schema LLMs otherwise refuse or guess
        nonsense values.
+    3. ``run_id`` removed from ``required`` on the ops that take the run the connection
+       claims (`mcp_runs.CLAIM_RUN_OPS`), so a client that checks a call against the
+       schema sends one without it.
 
     The wire-level fields stay accepted by the server — purely a schema
     shape change to keep the LLM's surface narrow.
@@ -300,8 +304,12 @@ def _strip_org_from_input_schema(schema: Any, op_name: str) -> Any:
         out["properties"] = {k: v for k, v in props.items() if k not in _HIDDEN_IDENTITY_PROPS}
     req = out.get("required")
     if isinstance(req, list):
-        filled = () if asks_namespace(op_name) else ("namespace",)
-        out["required"] = [r for r in req if r not in (*_HIDDEN_IDENTITY_PROPS, *filled)]
+        filled = {*_HIDDEN_IDENTITY_PROPS}
+        if not asks_namespace(op_name):
+            filled.add("namespace")
+        if op_name in CLAIM_RUN_OPS:
+            filled.add("run_id")
+        out["required"] = [r for r in req if r not in filled]
     return out
 
 

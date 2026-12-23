@@ -138,6 +138,7 @@ that answered, and their matches stay.
 | `snippet_chars`      | 40–4,000: cut each document hit's text to a window around the match ([shaping a reply](#shaping-a-reply)).                                                                                                                                                                                                               |
 | `fields`             | Only these hit fields; each hit keeps what addresses it ([shaping a reply](#shaping-a-reply)).                                                                                                                                                                                                                           |
 | `format`             | `objects` (default) or `table`: each section's hits as `columns`, `rows` and `constants` ([shaping a reply](#shaping-a-reply)).                                                                                                                                                                                          |
+| `expand`             | `{"links": {}}` adds each knowledge hit's readable links under `linked`, `relations` and `limit` choosing which; the ranking is unchanged ([linked items](#linked-items)).                                                                                                                                               |
 
 ### Live connected sources
 
@@ -444,10 +445,12 @@ answer holds or their order:
 - `fields` keeps only the named hit fields, in every section. Each hit also keeps what
   addresses it (a document's `source_uri`, a memory's `memory_key`, an issue's `kind`,
   `number` and `url`, a catalogue card's `type` and `name`, a connected source's result's
-  `id` and `url`), its `namespace`, `ref`, `next` and `source_class` where it has them.
-  A name that no section's hits carry answers 422 `VALIDATION_FAILED` with reason
-  `unknown_field`, before any section runs. Profile hits and the live section's
-  `op_results` stay whole, and a field name only they carry is refused.
+  `id` and `url`), its `namespace`, `ref`, `next` and `source_class` where it has them,
+  and a knowledge hit under `expand` its `linked` and `linked_cut`
+  ([linked items](#linked-items)). A name that no section's hits carry answers 422
+  `VALIDATION_FAILED` with reason `unknown_field`, before any section runs. Profile hits
+  and the live section's `op_results` stay whole, and a field name only they carry is
+  refused.
 - `format: "table"` sends each section's hits as `columns`, `rows` and `constants` in
   place of `results`; a section with no hit keeps `results: []`. Each section's
   coverage, cut and reader block, and the live section's `op_results`, stay as they
@@ -744,9 +747,10 @@ sections that read then: per kind the level of the one that answered it, their g
 and what is today's (the ranking, the vectors and the access check). The text of the
 result starts with that block's sentence. `namespaces`, `page`, `live`, `bodies:
 "unit"`, `reviewed_only`, a date window, the literal filters (`contains`, `match:
-"all"`, `uri_prefix`), the source filters, an order by date, `recheck_permissions` and
-a `sections` list that names no section answering then are refused beside a time field with
-`PAST_TIME_UNSUPPORTED` ([past-time reads](./memory/past-time-reads.md#search-and-ask)),
+"all"`, `uri_prefix`), the source filters, an order by date, `recheck_permissions`,
+`expand` and a `sections` list that names no section answering then are refused beside a
+time field with `PAST_TIME_UNSUPPORTED`
+([past-time reads](./memory/past-time-reads.md#search-and-ask)),
 and so are the document filters (`session_ids`, `source_classes`, `formats`,
 `block_types`) beside `as_of`, under which no section that answers reads documents.
 
@@ -781,6 +785,23 @@ knowledge section answered them:
     ]
   }
 }
+```
+
+### Linked items
+
+`expand.links` makes each knowledge hit of `search.query` carry, under `linked`, the
+links of its document you may read and the item at each one's other end, once the
+answer is ranked: no hit moves, and no score, cut or count changes. A hit with more
+links than the limit carries `linked_cut` with the `knowledge.get` that reads the rest,
+and `coverage` holds a `links_expand` leg
+([expanding hits with links](./knowledge.md#expanding-hits-with-links)). A reply budget
+takes the linked items out before it leaves out any hit of any section. `loom_search`
+lists `expand` on every toolset but `context` alone, which hides it, and those with a
+`coding` or `tasks` part, whose listings sit at their token ceilings; a call that sends
+it is served there too.
+
+```bash
+loom call search.query query="rotate the signing key" expand.links.limit:=5
 ```
 
 ### A date window
@@ -937,6 +958,27 @@ answer.
 curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
   -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
   -d '{"org": "acme", "namespace": "team-a", "query": "quota error", "contains": "ERR_QUOTA_EXCEEDED"}'
+```
+
+### Link filters
+
+`linked_to` keeps the documents a link reaches from one item, and `not_linked` leaves out
+the documents that hold a link of the relations it names, as they filter
+`knowledge.search` ([link filters](./knowledge.md#link-filters)). The knowledge section
+applies them before it ranks; memory, profile, conversations, tracker, catalogue cards
+and live sources hold no links a filter reads, so each is `skipped` with `filtered_out`,
+which leaves the answer `complete`. The filters are compiled before any section runs:
+a filter refused for an unknown relation, an address no link can name, or past its
+bound (`limit_exceeded`, `link_filter_candidates`) refuses the whole request with 422
+`VALIDATION_FAILED`, the message naming the narrowing to send. Beside `known_as_of` or
+`as_of` they are refused with 422 `PAST_TIME_UNSUPPORTED`. A server that does not know
+the filters names them in `ignored_args` and serves every section unfiltered; the SDKs
+raise their not-applied error on such an answer.
+
+```bash
+curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
+  -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"org": "acme", "namespace": "team-a", "query": "login timeout", "tags": ["state:closed"], "not_linked": {"relations": ["fixes"], "direction": "in"}}'
 ```
 
 ### Reviewed rows only

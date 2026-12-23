@@ -893,7 +893,7 @@ def _patch_memory_io(mp: pytest.MonkeyPatch, ch: Any, row: Any) -> None:
             on_inserted()
         return None
 
-    mp.setattr("server.memory.store.lifecycle.heads_by_ids", heads_from(get_by_id))
+    mp.setattr("server.memory.store.lifecycle.heads_by_ids_for_write", heads_from(get_by_id))
     mp.setattr("server.memory.store.lifecycle.insert_memory_versions", no_insert)
     mp.setattr("server.memory.store.insert_memory_versions", no_insert)
     mp.setattr("server.memory.store.insert_versions_over_heads", no_insert)
@@ -945,9 +945,11 @@ async def _site_orphan_reconcile(ch, mp):
 
 async def _site_sensitivity_high(ch, mp):
     from server.memory.app import sensitivity_sweep as sweep
+    from server.memory.domain import protection
     from server.memory.store.sensitivity_sweep_sql import SORT_KEY
 
     async def relabelled(*_a, **_k):
+        assert protection.exempt_now()  # a person's pin keeps no secret in search
         return 1
 
     async def scanned_head(keys, **_k):

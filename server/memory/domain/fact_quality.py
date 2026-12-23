@@ -38,6 +38,7 @@ from functools import lru_cache
 from typing import Any, NamedTuple
 
 from server.memory.domain.activity_facts import is_activity_narration
+from server.memory.domain.memory_stage import may_be_undecided
 from server.memory.domain.transcript_rows import is_hint_key, is_transcript_row
 from server.settings import settings
 
@@ -307,13 +308,16 @@ def facts_first(hits: list[Any], *, margin: float = FACT_LEAD_MARGIN) -> list[An
     return lead + [h for h in hits if id(h) not in lead_ids]
 
 
-def drop_junk_and_restatements(hits: list[Any]) -> tuple[list[Any], dict[str, int]]:
+def drop_junk_and_restatements(
+    hits: list[Any], *, settled_only: bool = False
+) -> tuple[list[Any], dict[str, int]]:
     """The fused pool without junk-class fact rows and without
     a fact whose claim is contained in a higher-ranked fact's (the same
     statement stored under a second key — "espresso" and "User's coffee type
     is Espresso"). A hint note is never tested as a fact's restatement, nor a fact as
     its. Chunks and summaries pass untouched (they are not rows this classifier judges).
-    Order is kept; returns (kept, counts by reason)."""
+    With `settled_only` the caller drops the undecided facts later, so one that may be
+    undecided takes no other row with it. Order is kept; returns (kept, counts by reason)."""
     kept: list[Any] = []
     seen: list[frozenset[str]] = []
     dropped: dict[str, int] = {}
@@ -349,9 +353,10 @@ def drop_junk_and_restatements(hits: list[Any]) -> tuple[list[Any], dict[str, in
         if words and any(words <= prev or prev <= words for prev in seen if prev):
             dropped["restatement"] = dropped.get("restatement", 0) + 1
             continue
-        seen.append(words)
+        if not (settled_only and may_be_undecided(h)):
+            seen.append(words)
         kept.append(h)
-    ordered = _drop_redundant_evidence(facts_first(kept), dropped)
+    ordered = _drop_redundant_evidence(facts_first(kept), dropped, settled_only=settled_only)
     lifted = sum(
         1 for h in ordered if "fact_first_lift" in (getattr(h, "score_components", None) or {})
     )
@@ -360,11 +365,14 @@ def drop_junk_and_restatements(hits: list[Any]) -> tuple[list[Any], dict[str, in
     return ordered, dropped
 
 
-def _drop_redundant_evidence(hits: list[Any], dropped: dict[str, int]) -> list[Any]:
+def _drop_redundant_evidence(
+    hits: list[Any], dropped: dict[str, int], *, settled_only: bool = False
+) -> list[Any]:
     """A summary or chunk that states a fact ranked above it adds nothing the
     fact does not (the fact was distilled from it): the non-fact whose words
     contain a higher-ranked kept fact's claim leaves. A hint note is a note of several
-    claims: it neither drops evidence nor is dropped as evidence."""
+    claims: it neither drops evidence nor is dropped as evidence. Nor does a fact that may
+    be undecided drop any under `settled_only`."""
     out: list[Any] = []
     facts: list[frozenset[str]] = []
     for h in hits:
@@ -374,7 +382,7 @@ def _drop_redundant_evidence(hits: list[Any], dropped: dict[str, int]) -> list[A
             continue
         words = content_words(_hit_text(h))
         if src == "fact":
-            if words:
+            if words and not (settled_only and may_be_undecided(h)):
                 facts.append(words)
             out.append(h)
             continue

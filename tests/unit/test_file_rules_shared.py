@@ -176,6 +176,7 @@ def _wire(monkeypatch: pytest.MonkeyPatch, existing: memory_repo.MemoryRow | Non
         return existing
 
     monkeypatch.setattr("server.memory.store.get_by_key", _existing)
+    monkeypatch.setattr("server.memory.store.get_by_key_for_write", _existing)
     monkeypatch.setattr("server.memory.store.get_by_id", _existing)
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     monkeypatch.setattr(_bl, "get_client", lambda: ch, raising=False)
@@ -1088,16 +1089,21 @@ class _TakenCH(_OwnCH):
     broken = False
     slow = 0.0
 
+    def __init__(self, by_ns: dict[str, list[dict[str, Any]]]) -> None:
+        super().__init__(by_ns)
+        self.taken: list[dict[str, Any]] = []
+
     async def query_all(self, sql: str, params: dict[str, Any] | None = None):
         import asyncio
 
         from server.core.ch import statement_timeout_var
 
         p = dict(params or {})
-        if "repo_tags" not in p:
+        if "BY namespace" not in sql:
             return await super().query_all(sql, p)
         self.taken_sql, self.taken_deadline = sql, statement_timeout_var.get()
         self.calls.append(p)
+        self.taken.append(p)
         if self.broken:
             raise RuntimeError("the taken-up read failed")
         if self.slow:
@@ -1124,8 +1130,8 @@ def _take_up(monkeypatch: pytest.MonkeyPatch, namespaces: list[str]) -> list[tup
     return asked
 
 
-def _taken(ch: _NsCH) -> list[dict[str, Any]]:
-    return [c for c in ch.calls if "repo_tags" in c]
+def _taken(ch: _TakenCH) -> list[dict[str, Any]]:
+    return ch.taken
 
 
 def _noted() -> list[str]:

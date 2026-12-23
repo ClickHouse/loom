@@ -96,8 +96,9 @@ if [[ $dry_run -eq 1 ]]; then
   if [[ $code -eq 0 ]]; then
     printf '%s\n' "$out" | head -n 1
   else
-    # The CLI's ERROR lines name a path, an item index or a JSON position.
-    printf '%s\n' "$out" | grep '^ERROR:' >&2 || true
+    # The CLI's ERROR lines name a path, an item index or a JSON position, and its stop
+    # on a .env it cannot load names the file and the error, never transcript text.
+    printf '%s\n' "$out" | grep -e '^ERROR:' -e '^✗ cannot load ' >&2 || true
     printf 'ingest: dry run failed (loom exit %s); nothing was sent\n' "$code" >&2
   fi
   exit "$code"

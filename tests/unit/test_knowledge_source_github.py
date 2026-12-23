@@ -31,7 +31,14 @@ from server.knowledge.domain.kinds import github
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from server.transport import arg_check, mcp_op
-from tests.unit.github_issues_fake import INSTALLATION, FakeGitHub, at, credential, pem
+from tests.unit.github_issues_fake import (
+    INSTALLATION,
+    MARKED_LEVELS,
+    FakeGitHub,
+    at,
+    credential,
+    pem,
+)
 from tests.unit.test_knowledge_source_slack import _World
 from tests.unit.test_knowledge_source_slack import world as world  # the fixture
 from tests.unit.test_knowledge_sources import NS, ORG
@@ -362,6 +369,61 @@ def test_an_installation_that_could_write_is_refused_naming_each_permission(
     assert refused["permissions"] == ["contents:write", "issues:write"]
     assert "read-only access to issues and metadata" in refused["message"]
     assert world.store.rows == {}
+
+
+@pytest.mark.parametrize("level", list(MARKED_LEVELS.values()), ids=list(MARKED_LEVELS))
+def test_a_probe_s_refusal_holds_nothing_of_a_level_of_another_shape(
+    world: _World, hub: FakeGitHub, key: tuple[str, Any], draw_scope: Any, level: Any
+) -> None:
+    """Fails when the probe's refusal, its message or its `detail`, holds any of a level
+    the installation's answer states in another shape."""
+    hub.permissions |= {"contents": level}
+    with pytest.raises(source_probes.CredentialRefused) as refused:
+        asyncio.run(source_probes.probe("github", {}, credential(key[0]), items=[_repo(API)]))
+    named = ["contents:unrecognised_level"]
+    assert refused.value.detail == {"reason": "permission_refused", "permissions": named}
+    assert str(refused.value).endswith("and nothing more: contents:unrecognised_level")
+    assert "marker" not in str(refused.value)
+
+
+def test_an_add_and_a_check_name_a_level_of_another_shape_by_its_fixed_word(
+    world: _World, hub: FakeGitHub, key: tuple[str, Any]
+) -> None:
+    asyncio.run(app.handle_knowledge_source_add(_add(key)))
+    hub.permissions |= {"contents": "Write <b>marker</b>"}
+    checked = asyncio.run(
+        app.handle_knowledge_source_check(
+            KnowledgeSourceCheckInput(org=ORG, namespace=NS, name="issues")
+        )
+    )
+    assert not checked.reachable
+    assert checked.summary.endswith("and nothing more: contents:unrecognised_level")
+    refused = _refusal(app.handle_knowledge_source_add(_add(key, name="issues-again")))
+    assert (refused["code"], refused["reason"]) == ("CREDENTIAL_REFUSED", "permission_refused")
+    assert refused["permissions"] == ["contents:unrecognised_level"]
+    assert "marker" not in checked.summary and "marker" not in json.dumps(refused)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"add_items": [_repo(WEB)]},
+        {"add_items": [_repo(API, ignore_labels=["wontfix"])]},
+        {"kind_options": ATTESTED},
+    ],
+    ids=["adds_a_repository", "changes_a_held_one", "attests"],
+)
+def test_an_update_that_probes_names_a_level_of_another_shape_by_its_fixed_word(
+    world: _World, hub: FakeGitHub, key: tuple[str, Any], change: dict[str, Any]
+) -> None:
+    asyncio.run(app.handle_knowledge_source_add(_add(key)))
+    stored = _stored(world)
+    hub.permissions |= {"contents": "Write <b>marker</b>"}
+    refused = _refusal(app.handle_knowledge_source_update(_update(**change)))
+    assert (refused["code"], refused["reason"]) == ("CREDENTIAL_REFUSED", "permission_refused")
+    assert refused["permissions"] == ["contents:unrecognised_level"]
+    assert "marker" not in json.dumps(refused)
+    assert _stored(world) == stored
 
 
 def test_an_installation_github_does_not_know_is_a_refused_credential(

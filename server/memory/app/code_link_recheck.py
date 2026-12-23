@@ -1,7 +1,7 @@
 """Follow a repository's code-memory links from the commit they were last checked at to
 its indexed head. The links are a subject of the follow engine (`MEMORY_LINKS`,
 `server.code.app.anchor_follow`), which decides moves, renames, edits, removals and
-parse failures; this pass adds pending names, re-hashes and policies."""
+parse failures; this pass adds pending names, re-hashes, changed callees and policies."""
 
 from __future__ import annotations
 
@@ -9,6 +9,8 @@ import asyncio
 import itertools
 from collections import defaultdict
 from collections.abc import Sequence
+from dataclasses import replace
+from datetime import datetime
 from functools import cache
 from time import time_ns
 from typing import Any
@@ -23,13 +25,13 @@ from server.code.domain.index.repos import derived_once, repo_for_namespace
 from server.core import org_registry
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now
+from server.memory.app import code_link_deps, code_link_reads
 from server.memory.app import code_link_pass as link_pass
 from server.memory.app import code_link_policy as policy
-from server.memory.app import code_link_reads
 from server.memory.app import code_link_rehash as rehash
 from server.memory.app import code_links as links
 from server.memory.app.code_link_reads import SERVED, memory_inputs
-from server.memory.domain import fix_record
+from server.memory.domain import code_change, fix_record
 from server.memory.store import code_links as store
 from server.memory.store.code_links import LinkRow, PendingLink
 from server.memory.store.key_write_lock import LeaseBusy
@@ -131,7 +133,10 @@ async def _recheck_repository(
         await anchor_follow.catch_up(
             MEMORY_LINKS, org, cns, head, files, result, batch=int(settings.memory_code_links_batch)
         )
+        await code_link_deps.follow_dependencies(org, cns, head, files, result)
     result.wide_ranges += files.wide_ranges
+    result.since_walks += files.since_walks
+    result.since_capped += files.since_capped
     await policy.apply_policies(org, cns, head, files, budget, result)
 
 
@@ -469,8 +474,9 @@ async def _relink(
 
 
 async def _current_moves(org: str, moves: Sequence[Move[LinkRow]]) -> list[Move[LinkRow]]:
-    """The moves of links made from their memory as it is now, still served: a link the
-    queue replaced or dropped since the recheck read it is not moved back in."""
+    """The moves of links made from their memory as it is now, still served, each as
+    `_marked_anew` has it: a link the queue replaced or dropped since the recheck read it
+    is not moved back in."""
     if not moves:
         return []
     heads = await store.memory_heads(org, [m.row["memory_id"] for m in moves])
@@ -481,12 +487,36 @@ async def _current_moves(org: str, moves: Sequence[Move[LinkRow]]) -> list[Move[
 def _moves_for_current_heads(
     org: str, moves: Sequence[Move[LinkRow]], heads: list[dict[str, Any]]
 ) -> list[Move[LinkRow]]:
-    expected = {
-        head["mid"]: code_link_reads.inputs_now(org, head)
+    served = {
+        head["mid"]: (code_link_reads.inputs_now(org, head), code_change.clear_times(head))
         for head in heads
         if head["tombstoned_at"] is None and head["status"] in SERVED
     }
-    return [m for m in moves if m.row["inputs_hash"] == expected.get(m.row["memory_id"])]
+    out = []
+    for m in moves:
+        now = served.get(m.row["memory_id"])
+        if now is not None and m.row["inputs_hash"] == now[0]:
+            out.append(_marked_anew(m, *now[1]))
+    return out
+
+
+def _marked_anew(
+    m: Move[LinkRow], confirmed_at: datetime | None, verified_at: datetime | None
+) -> Move[LinkRow]:
+    """`m`, naming the edit it is of (`edited_at`) where the mark its link carried was
+    cleared (`code_change.standing`), so that the link is marked again. A mark nobody has
+    answered keeps the first commit that changed the code.
+
+    A "still true" that lands between the read of these times and the insert of `m` is not
+    seen: it clears the mark `m` keeps, and this edit goes unmarked until the next one. A
+    second read after the insert would still miss most of them, as a mark and an answer of
+    the same second count as seen."""
+    if m.link is None or not m.edited_at:
+        return m
+    (was,) = code_change.standing([m.row], confirmed_at, verified_at)
+    if not was["confirmed"]:
+        return m
+    return replace(m, link=replace(m.link, changed_since=m.edited_at))
 
 
 async def _write_moves(moves: Sequence[Move[LinkRow]], head: str) -> None:
@@ -508,6 +538,8 @@ async def _write_moves(moves: Sequence[Move[LinkRow]], head: str) -> None:
         # a correction holds only for a changed method its class did not carry: the
         # method's text cannot show what changed around it
         corrected = link.state == "changed" and not link.carried
+        # found again: no pass followed what its code calls while it was lost
+        back = link.state in code_change.LOCATED and a["state"] not in code_change.LOCATED
         rows.append(
             store.link_row(
                 a,
@@ -531,6 +563,7 @@ async def _write_moves(moves: Sequence[Move[LinkRow]], head: str) -> None:
                 **anchor_follow.baseline_moved(a, link, head),
                 suggestion=a["suggestion"] if corrected else "",
                 judged_hash=a["judged_hash"] if corrected else "",
+                deps_checked_commit="" if back else a["deps_checked_commit"],
                 # due for the judge (never a file link: `revise` judges definitions), or
                 # for its memory's text to be brought up to where the link now is: a
                 # `moved` link, and a definition's that lands elsewhere with its text

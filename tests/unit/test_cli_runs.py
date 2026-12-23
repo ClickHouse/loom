@@ -633,8 +633,9 @@ def test_retract_credit_is_a_dry_run_until_apply(
 ) -> None:
     server = _wired(monkeypatch, tmp_path, _Server([_row()]))
     server.retracted = {"used_retracted": 3, "evidence_retracted": 2, "harm_retracted": 1}
-    server.retracted["events_written"] = 6
+    server.retracted |= {"misled_retracted": 1, "likely_used_retracted": 4, "events_written": 11}
     counts = ["  used            3", "  evidence        2", "  harm            1"]
+    counts += ["  misled          1", "  likely used     4"]
     code, out, err = _run(capsys, "retract-credit", "r1")
     assert (code, err) == (0, "")
     retract = {**SCOPE, "run_id": "r1"}
@@ -646,7 +647,7 @@ def test_retract_credit_is_a_dry_run_until_apply(
     code, out, err = _run(capsys, "retract-credit", "r1", "--apply")
     assert (code, err) == (0, "")
     assert server.calls[-1] == (RETRACT, {**retract, "dry_run": False})
-    written = "  events written  6"
+    written = "  events written  11"
     assert out.split("\n") == ["retracted the credit of run r1", *counts, written, ""]
     server.retracted["more"] = True
     code, out, _ = _run(capsys, "retract-credit", "r1")
@@ -660,7 +661,7 @@ def test_retract_credit_is_a_dry_run_until_apply(
     assert (code, err) == (0, cli_runs.DRY_RUN_HINT + "\n")
     assert json.loads(out) == server.answers[-1] and json.loads(out)["dry_run"] is True
     code, out, err = _run(capsys, "retract-credit", "r1", "--apply", "--json")
-    assert (code, err) == (0, "") and json.loads(out)["events_written"] == 6
+    assert (code, err) == (0, "") and json.loads(out)["events_written"] == 11
 
 
 def test_retract_credit_takes_a_run_or_a_window(

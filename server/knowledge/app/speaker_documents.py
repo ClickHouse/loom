@@ -521,7 +521,8 @@ async def resolve_slack_org(
     whose token cannot read emails, or whose workspace did not answer, is a miss of its
     namespace; one whose workspace did not answer, or that holds no usable token, is
     `unanswered`. A token's calls draw from the budget of the served source with the
-    lowest id that holds it."""
+    lowest id that holds it, one its admin did not pause first. A paused source's token is
+    still asked, since an erasure must not lose a person's member ids to a pause."""
     wanted = sorted(set(emails))
     if not wanted and not names_wanted:
         return SlackResolution({})
@@ -530,7 +531,9 @@ async def resolve_slack_org(
     unanswered = {(s.namespace, s.name) for s in srcs.slack} - read
     if not tokens:
         return SlackResolution({}, unanswered=tuple(sorted(unanswered)))
-    drawers = {token: min(held, key=lambda s: s.source_id) for token, held in tokens.items()}
+    drawers = {
+        token: min(held, key=lambda s: (s.paused, s.source_id)) for token, held in tokens.items()
+    }
     answers = await asyncio.gather(
         *(_workspace(token, drawers[token], deadline) for token in tokens)
     )
@@ -941,11 +944,16 @@ async def purge_older_versions(
     """Every version below each address's head (`below`), clean later ones included, and
     a `knowledge.document.purged` row naming `cause`, `older_versions` and `pass_id` (the
     id of the erasure, run or held item that purged) for each address done: the head
-    stays."""
+    stays. An erasure's receipt counts the content keys the purge deletes."""
     if not below:
         return PurgeResult(done=[], left=[], statements=0)
     res = await document_purge.purge_documents(
-        org, ns, sorted(below), below_revision=dict(below), vectors="now"
+        org,
+        ns,
+        sorted(below),
+        below_revision=dict(below),
+        vectors="now",
+        sagas=[pass_id] if cause == "erasure" else [],
     )
     await removal_audit.audit_removed(
         [_removed_row(org, ns, u, cause, older_versions=True) for u in res.done],
@@ -1055,6 +1063,7 @@ async def purge_deleted(
         removed_doc_ids=removed_ids,
         removed_at=removed_at,
         vectors="now",
+        sagas=[erasure_id],
     )
     if res.unremoved:
         again = [by_uri[u] for u in res.unremoved if u in by_uri]

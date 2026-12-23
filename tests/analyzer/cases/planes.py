@@ -21,12 +21,15 @@ from dataclasses import replace
 from typing import Any
 
 from server.auth.context import OrgScopeFilter
+from server.core import label_scope
+from server.core.label_scope import LabelScope
 from server.core.naming import not_reserved_sql
 from server.core.tag_sql import TagFilter
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.knowledge.app import copy_freshness
 from server.knowledge.domain.date_range import DateRange
 from server.memory.domain import fact_scope
+from server.memory.domain.clean_up import GROUPS
 from tests.analyzer.cases._common import AGENT, MODEL, NS, ORG, SMALL_VEC, rows_by_substring
 from tests.analyzer.corpus import Case, RecordingCH, is_drive_defect
 from tests.unit.session_reach_fakes import mine_only
@@ -1375,17 +1378,17 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
         "dim": len(SMALL_VEC),
         **fact_scope.peer_params(ew),
     }
+    label = LabelScope((NS,))
     for method in ("exact", "codes_first"):
-        await conflict_candidates.peer_candidates(ch, _peer, "", 50, method=method)
-    await ch.query_all(
-        conflict_candidates._PEER_ROWS_SQL, params={**_peer, "ids": [(AGENT, "-", "-", "k2")]}
-    )
+        await conflict_candidates.peer_candidates(ch, _peer, "", 50, label=label, method=method)
+    peer_rows = label_scope.fill(conflict_candidates._PEER_ROWS_SQL, label, _peer)
+    await ch.query_all(peer_rows, params={**_peer, "ids": [(NS, AGENT, "-", "-", "k2")]})
     # A writer bounded to one user: its peers in its scope, others' pinned rows.
     one_user = ReadFilters(scope="own_user", user_id="u1", session_id=None)
     await CF.nearest_peer_rows(ch, dict(_peer), one_user, write_scope=ew)
     await CF._foreign_pinned_rows(ch, dict(_peer), one_user, write_scope=ew)
     # Its candidates all inside the reach with places left: its pinned rows past them.
-    await CF._pinned_past(ch, dict(_peer), one_user, set())
+    await CF._pinned_past(ch, dict(_peer), one_user, set(), label)
     # A move's destination write: the same reads, the key it renames left out.
     renamed = {**_peer, "renamed_key": "k0"}
     await CF.nearest_peer_rows(ch, dict(renamed), write_scope=ew)
@@ -1930,6 +1933,29 @@ async def _rebuild_session_chunks(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.insights.store import provider_staging
 
     await provider_staging.session_chunks(ORG, NS, "s1", 0, 64, ch=ch)
+
+
+async def _clean_up(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The clean-up report: a group's rows, the last day each was served, and since when
+    the org's reads are kept."""
+    from server.memory.store import clean_up
+
+    await clean_up.group_rows(
+        ORG, NS, c["group"], since=_DT, operations=["memory.search"], limit_s=2.0, ch=ch
+    )
+    await clean_up.kept_since(ORG, limit_s=2.0, ch=ch)
+
+
+_CLEAN_UP_ROW = {
+    "mid": _UUID,
+    "memory_key": "k",
+    "agent": AGENT,
+    "user_id": "-",
+    "session_id": "-",
+    "sha": "",
+    "written_on": _DT.date(),
+    "total": 1,
+}
 
 
 async def _profiles(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -3115,6 +3141,7 @@ async def _legal_holds(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.behind_record([(ORG, NS, 1, 1)], ch=ch)
     await store.copy_page(None, ch=ch)
     await store.held_originals(ORG, NS, ["0" * 64], ch=ch)
+    await store.addresses_naming(ORG, NS, ["0" * 64], ch=ch)
 
 
 async def _copy_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -3164,7 +3191,7 @@ async def _copy_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
         )
     pairs = [("k1", "a" * 64), ("k2", "b" * 64)]
     await receipt_reads.readers_by_key(ORG, NS, pairs, since=_DT, ch=ch)
-    await rows_at_keys(ORG, "n2", ["k1", "k2"], ch=ch)
+    await rows_at_keys(ORG, "n2", ["k1", "k2"], label=LabelScope(targets=("n2",)), ch=ch)
     source_id = "00000000-0000-4000-8000-000000000001"
     await store.copies(ORG, "n2", "runbooks", NS, [source_id], listed=100, ch=ch)
 
@@ -3878,6 +3905,17 @@ def cases() -> list[Case]:
             "server.insights.store.provider_staging",
             _rebuild_session_chunks,
             {},
+        )
+    )
+    out.append(
+        Case(
+            "clean_up.report",
+            "server.memory.store.clean_up",
+            _clean_up,
+            {"group": GROUPS},
+            rows=rows_by_substring(
+                {"OVER () AS total": [_CLEAN_UP_ROW], "minOrNull(ts)": [{"since": _DT}]}
+            ),
         )
     )
     out.append(Case("profiles", "server.memory.store.profile_sources", _profiles, {}))

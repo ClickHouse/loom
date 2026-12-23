@@ -192,8 +192,9 @@ def _background_children(
             assert process["parent"] == web["pid"], "Background child parent changed"
             assert process["namespace"] == web["namespace"], "Background child namespace changed"
             assert process["executable"] == web["executable"], "Background child executable changed"
-            assert len(command) == 7, "Background child command mismatch"
-            fds = [int(command[4]), int(command[6])]
+            # The two descriptors close `child_argv`, whatever interpreter flags open it.
+            assert len(command) == len(child_argv(0, 0)), "Background child command mismatch"
+            fds = [int(command[-3]), int(command[-1])]
             assert min(fds) >= 0 and command == child_argv(*fds), (
                 "Background child command mismatch"
             )

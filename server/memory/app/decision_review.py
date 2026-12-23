@@ -83,14 +83,16 @@ from server.memory.app.decision_trust import (
 )
 from server.memory.app.id_namespace import live_head_by_id, namespace_for_id, refuse_wildcard_row
 from server.memory.app.log_once import LogOnce
-from server.memory.app.provenance import deciding_actor
-from server.memory.domain import trust
+from server.memory.app.provenance import deciding_actor, hold_mark
+from server.memory.domain import protection, trust
 from server.memory.domain.lineage import LineageEdge, MemoryKey, parse_citation
 from server.memory.domain.lock import assert_unlocked
+from server.memory.domain.protection import MemoryProtectedError
 from server.memory.domain.review_copy import CHANGED, ERROR_COPY, refusal_text
 from server.memory.domain.review_state import (
     ADMIN_REQUIRED,
     AS_ADMIN,
+    AS_AGENT,
     CORRECTABLE_FIELDS,
     DECISION_REVIEW_MIGRATION,
     FIELDS,
@@ -129,10 +131,10 @@ from server.memory.domain.review_state import (
 )
 from server.memory.domain.sensitivity import ATTRIBUTE_TAG_PREFIX, SENSITIVITY_TAG_PREFIX
 from server.memory.store import decision_reviews as store
-from server.memory.store import decision_sources
+from server.memory.store import decision_sources, protection_gate
 from server.memory.store.lifecycle import reject_by_identity, reopen_by_id
 from server.memory.store.pg_memory import AdmissionContendedError, HeadMoved
-from server.memory.store.reads import heads_by_ids
+from server.memory.store.reads import heads_by_ids, heads_by_ids_for_write
 from server.memory.store.records import live_writer_record
 from server.memory.store.rows import MemoryRow
 from server.observability import audit, degradations
@@ -173,8 +175,9 @@ _logged = LogOnce()
 
 
 class VerifyPlan(NamedTuple):
-    """What memory.verify writes for a decision: the projection, and whether to write it
-    (False only for a revoke that wrote no record while the stored attestation agrees)."""
+    """What memory.verify writes for a decision: the projection, and whether to write it.
+    False while the stored attestation agrees, for a revoke that wrote no record and for an
+    agent's verify of a decision a person's own confirmation stands on."""
 
     projection: Projection
     write: bool
@@ -446,17 +449,31 @@ async def _store_adopted(
     return [*records, stored] if stored is not None else records
 
 
+async def _insert_records(
+    row: MemoryRow, records: Sequence[ReviewRecord], new: Sequence[ReviewRecord], sha: str
+) -> None:
+    """Store `new`, the caller's records of the decision `row` beside its `records`. The
+    review leg writes what stored records project, whoever made them, so ones that would
+    end a person's own verification of a protected decision are refused (423) first."""
+    head_actor = trust.fold_principal(row.actor)
+    after = projection([*records, *new], current_sha256=sha, head_actor=head_actor)
+    if protection.person_verified(row) and not after.persons_own:
+        await protection_gate.refuse_early([row], "unverify")
+    await store.insert_records([_stored_row(row, r) for r in new])
+
+
 async def on_verify(row: MemoryRow, *, actor: str, revoke: bool, sha: str) -> VerifyPlan:
     """memory.verify of a decision, under its review lease: the record the call makes, if
     any, and the projection memory.verify writes. An attestation by an actor whose
     confirmation already stands at this content writes no record and still moves
-    `verified_at` past every record (what clears an out-of-date mark); a revoke writes
-    `cleared` only when a confirmation or a process check stands at this content. Under
-    `via` the op's own records stand already and none is written. `row` is the head read
-    under the lease."""
+    `verified_at` past every record (what clears an out-of-date mark), but an agent's
+    leaves a person's own confirmation as it is; a revoke writes `cleared` only when a
+    confirmation or a process check stands at this content. Under `via` the op's own
+    records stand already and none is written. `row` is the head read under the lease."""
+    mark = await hold_mark()
     facts = row_facts(row, current_sha256=sha)
     records = await _adopted_stored(row, facts)
-    repeat = None if revoke else repeat_of(records, actor=actor, current_sha256=sha)
+    repeat = None if revoke else repeat_of(records, actor=actor, current_sha256=sha, mark=mark)
     new: ReviewRecord | None = None
     via_repeat = _VIA_REPEAT.get()
     if via_repeat is not None:
@@ -466,16 +483,30 @@ async def on_verify(row: MemoryRow, *, actor: str, revoke: bool, sha: str) -> Ve
         if revoke and stands_at(records, sha):
             new = _new_record(row, records, action="cleared", via_op=_VERIFY, actor=actor, sha=sha)
         elif repeat is None and not revoke:
-            action = "process_checked" if actor.startswith(trust.PROCESS_PREFIX) else "confirm"
-            new = _new_record(row, records, action=action, via_op=_VERIFY, actor=actor, sha=sha)
+            action, fields = _confirming(actor, mark)
+            new = _new_record(
+                row, records, action=action, via_op=_VERIFY, actor=actor, sha=sha, fields=fields
+            )
         if new is not None:
-            await store.insert_records([_stored_row(row, new)])
+            await _insert_records(row, records, [new], sha)
     after = [*records, new] if new is not None else records
     proj = projection(after, current_sha256=sha, head_actor=facts.head_actor)
-    if repeat is not None and proj.actor and repeat.action in kind_of(proj.actor):
-        proj = Projection(proj.actor, next_second(_now(), max(r.at for r in after)))
-    write = not revoke or new is not None or not attestation_agrees(facts, after, proj)
-    return VerifyPlan(proj, write)
+    # A process's check is never a person's own call, on a server without sign-in either.
+    by_agent = bool(mark) or actor.startswith(trust.PROCESS_PREFIX)
+    kept = not revoke and by_agent and proj.persons_own
+    if repeat is not None and not kept and proj.actor and repeat.action in kind_of(proj.actor):
+        proj = proj._replace(at=next_second(_now(), max(r.at for r in after)))
+    says_more = new is not None if revoke else not kept
+    return VerifyPlan(proj, says_more or not attestation_agrees(facts, after, proj))
+
+
+def _confirming(actor: str, mark: str) -> tuple[str, tuple[str, ...]]:
+    """The action and `fields` of the record `actor`'s confirmation makes: a service
+    account's check, or a person's confirm, marked when an agent makes it for them (`mark`,
+    `provenance.hold_mark`)."""
+    if actor.startswith(trust.PROCESS_PREFIX):
+        return "process_checked", ()
+    return "confirm", (AS_AGENT,) if mark else ()
 
 
 async def on_stewardship(row: MemoryRow, *, result: str, actor: str) -> bool:
@@ -488,6 +519,7 @@ async def on_stewardship(row: MemoryRow, *, result: str, actor: str) -> bool:
     lease; one gone or holding other content than `row`, the content the steward
     reviewed, refuses (409) before anything is written. True for the steward's repeat of
     a confirmation (`via`'s `repeat`)."""
+    mark = await hold_mark()
     async with review_lease(row.org, str(row.memory_id)):
         sha = trust.row_content_sha256(row)
         head = await _head(row.org, row.namespace, str(row.memory_id))
@@ -503,17 +535,23 @@ async def on_stewardship(row: MemoryRow, *, result: str, actor: str) -> bool:
         new: list[ReviewRecord] = []
         repeat = False
 
-        def record(action: str) -> None:
+        def record(action: str, fields: tuple[str, ...] = ()) -> None:
             new.append(
                 _new_record(
-                    head, [*records, *new], action=action, via_op=_STEWARD, actor=actor, sha=sha
+                    head,
+                    [*records, *new],
+                    action=action,
+                    via_op=_STEWARD,
+                    actor=actor,
+                    sha=sha,
+                    fields=fields,
                 )
             )
 
         if result == "confirmed":
-            repeat = repeat_of(records, actor=actor, current_sha256=sha) is not None
+            repeat = repeat_of(records, actor=actor, current_sha256=sha, mark=mark) is not None
             if not repeat:
-                record("confirm")
+                record("confirm", (AS_AGENT,) if mark else ())
         else:
             if stands_at(records, sha):
                 record("cleared")
@@ -522,7 +560,7 @@ async def on_stewardship(row: MemoryRow, *, result: str, actor: str) -> bool:
             )
             if result == "needs_evidence" and not folded.needs_evidence:
                 record("needs_evidence")
-        await store.insert_records([_stored_row(head, r) for r in new])
+        await _insert_records(head, records, new, sha)
         # `row`'s columns, as the caller's choice of whether a verify follows reads them.
         if result != "confirmed" and not trust.attests(row.verified_by, row.verified_sha256, sha):
             await _project_now(head, actor=actor, cause=result)
@@ -533,7 +571,7 @@ async def _project_now(row: MemoryRow, *, actor: str, cause: str) -> None:
     """The projection a stewardship result no memory.verify follows: from the records and
     head read again; one still behind is left to the leg."""
     try:
-        head, records = await _reread(row.org, row.namespace, str(row.memory_id))
+        head, records = await _reread(row.org, row.namespace, str(row.memory_id), for_write=True)
         if head is not None:
             await sync_projection(head, records, cause=cause, caller=actor)
     except Exception as e:  # noqa: BLE001 — the record stands; the leg finishes the rest
@@ -541,21 +579,27 @@ async def _project_now(row: MemoryRow, *, actor: str, cause: str) -> None:
         degradations.partial("stewardship.review", "followup_behind", e)
 
 
-async def _head(org: str, namespace: str, memory_id: str) -> MemoryRow | None:
+async def _head(
+    org: str, namespace: str, memory_id: str, *, for_write: bool = False
+) -> MemoryRow | None:
     """The decision's head, read where its last write went: under the review lease, the
-    version another review wrote while this one waited for it."""
+    version another review wrote while this one waited for it. A head the request's label
+    scope leaves out reads as None, unless `for_write`: a status, edge or projection write
+    goes on from the head whatever its caller may read (`heads_by_ids_for_write`)."""
+    read = heads_by_ids_for_write if for_write else heads_by_ids
     with own_write_reads():
-        heads = await heads_by_ids(org, namespace, [memory_id], strong=True)
+        heads = await read(org, namespace, [memory_id], strong=True)
     return heads.get(memory_id)
 
 
 async def _reread(
-    org: str, namespace: str, memory_id: str
+    org: str, namespace: str, memory_id: str, *, for_write: bool = False
 ) -> tuple[MemoryRow | None, list[ReviewRecord]]:
-    """The decision's head and records, read where their last writes went."""
+    """The decision's head (`_head`) and records, read where their last writes went."""
     with own_write_reads():
         head, read = await asyncio.gather(
-            _head(org, namespace, memory_id), store.records_of(org, [(namespace, memory_id)])
+            _head(org, namespace, memory_id, for_write=for_write),
+            store.records_of(org, [(namespace, memory_id)]),
         )
     return head, read.get(memory_id)
 
@@ -590,10 +634,16 @@ async def sync_projection(
                 return None
         try:
             version = await write_attestation(
-                row, actor=proj.actor, verified_at=_second(proj.at), sha=facts.current_sha256
+                row,
+                actor=proj.actor,
+                verified_at=_second(proj.at),
+                sha=facts.current_sha256,
+                via=proj.via,
             )
         except (HeadMoved, AdmissionContendedError, OverloadedError):
-            head, records = await _reread(row.org, row.namespace, str(row.memory_id))
+            head, records = await _reread(
+                row.org, row.namespace, str(row.memory_id), for_write=True
+            )
             if head is None:
                 return None
             row = head
@@ -756,7 +806,8 @@ async def _review(input: DecisionReviewInput, row: MemoryRow, actor: str) -> Dec
     reason = offer.refusals.get(action)
     if reason == PERSON_REQUIRED:
         raise AuthInsufficientError(refusal_text(action, reason, origin=origin), reason=reason)
-    record = _repeated(action, records, actor, facts, offer.actions)
+    mark = await hold_mark()
+    record = _repeated(action, records, actor, facts, offer.actions, mark=mark)
     changed = record is None
     after: MemoryRow | None = head
     pending: PublicationPending | None = None
@@ -775,7 +826,7 @@ async def _review(input: DecisionReviewInput, row: MemoryRow, actor: str) -> Dec
             _note_unread_grant(action, why, reads)
             raise ValidationError(ERROR_COPY[why], reason=why)
         record, after, pending = await _dispatch(
-            input, head, records, actor, sha, offer.participant
+            input, head, records, actor, sha, offer.participant, mark=mark
         )
         stored = [*stored, record]
     if after is not None:
@@ -837,6 +888,8 @@ def _repeated(
     actor: str,
     facts: RowFacts,
     offered: Collection[str],
+    *,
+    mark: str,
 ) -> ReviewRecord | None:
     """The caller's record a repeat of `action` finds standing, which it writes no record
     over: their confirmation (a process's check) at this content for a confirm; their
@@ -848,7 +901,7 @@ def _repeated(
     it is: another path's reject after their withdraw wins."""
     sha = facts.current_sha256
     if action == "confirm":
-        return repeat_of(records, actor=actor, current_sha256=sha)
+        return repeat_of(records, actor=actor, current_sha256=sha, mark=mark)
     if action == "reject":
         mine = own_reject(records, actor)
         return mine if mine is not None and mine.sha256_before == sha else None
@@ -876,13 +929,18 @@ async def _dispatch(
     actor: str,
     sha: str,
     participant: bool,
+    *,
+    mark: str,
 ) -> tuple[ReviewRecord, MemoryRow | None, PublicationPending | None]:
     """Record the caller's action and make its own write: a correction's version, a mark's
     status, a reopen's status. The record written, the head to converge (None for one gone
-    since) and a correction's pending publication, raised once the head converged."""
+    since) and a correction's pending publication, raised once the head converged. `mark`:
+    an agent acts for the person (`provenance.hold_mark`)."""
     if input.action == "correct":
-        return await _correct(input, head, records, actor, sha, participant)
+        return await _correct(input, head, records, actor, sha, participant, mark=mark)
     if input.action == "reject":
+        # Before the record, which the leg would apply.
+        await protection_gate.refuse_early([head], "reject")
         record = _new_record(
             head,
             records,
@@ -897,8 +955,8 @@ async def _dispatch(
         await store.insert_records([_stored_row(head, record)])
         after = await _write_reject(head, [*records, record], record, sha, undo=True)
         return record, after, None
-    record = _review_record(input, head, records, actor, sha, participant=participant)
-    await store.insert_records([_stored_row(head, record)])
+    record = _review_record(input, head, records, actor, sha, participant=participant, mark=mark)
+    await _insert_records(head, records, [record], sha)
     if record.action == "withdraw" and head.status == "rejected":
         # Written here, not left to `converge`: a mark's own status write may share the
         # withdraw's second, which `expected_status` cannot order by time alone.
@@ -914,6 +972,7 @@ def _review_record(
     sha: str,
     *,
     participant: bool,
+    mark: str,
 ) -> ReviewRecord:
     """The record of a confirm (a process's check) or a withdraw: of the caller's standing
     confirmation, or on a rejected decision of the standing mark, the caller's own or, as
@@ -921,7 +980,7 @@ def _review_record(
     withdraws = ""
     fields: tuple[str, ...] = ()
     if input.action == "confirm":
-        action = "process_checked" if actor.startswith(trust.PROCESS_PREFIX) else "confirm"
+        action, fields = _confirming(actor, mark)
     elif head.status == "rejected":
         action, target = "withdraw", standing_reject(records)
         withdraws = target.review_id if target is not None else ""
@@ -975,6 +1034,8 @@ async def _correct(
     actor: str,
     sha: str,
     participant: bool,
+    *,
+    mark: str,
 ) -> tuple[ReviewRecord, MemoryRow, PublicationPending | None]:
     """A reviewer's correction: the decision's record and row written again with the
     fields changed, under the same key, by the reviewer (which freezes the row against the
@@ -1023,7 +1084,7 @@ async def _correct(
         actor=actor,
         sha=sha,
         sha_after=served_content_sha256(new.value),
-        fields=tuple(f for f in CORRECTABLE_FIELDS if f in changed),
+        fields=(*(f for f in CORRECTABLE_FIELDS if f in changed), *((AS_AGENT,) if mark else ())),
         participant=participant,
         note=input.note,
     )
@@ -1057,8 +1118,8 @@ async def _write_reject(
 ) -> MemoryRow | None:
     """The status of the mark `record`: the decision rejected at the content it marked,
     then its head read again, which `converge` decides on (None: gone since). With `undo`
-    (the mark's first attempt), a definitive refusal (a lock since, the row gone or its
-    content moved) first records the mark as withdrawn by its maker, not applied."""
+    (the mark's first attempt), a definitive refusal (a lock or a person's hold since, the
+    row gone or its content moved) first records the mark as withdrawn by its maker, not applied."""
     mid = str(head.memory_id)
     try:
         written = await reject_by_identity(
@@ -1070,7 +1131,7 @@ async def _write_reject(
             reject_reason_text(record.review_id),
             skip=lambda h: str(h.memory_id) != mid or served_content_sha256(h.value) != sha,
         )
-    except HTTPException as e:
+    except (HTTPException, MemoryProtectedError) as e:
         if undo and e.status_code == 423:
             await _not_applied(head, records, record, "locked")
         raise
@@ -1203,13 +1264,13 @@ async def _write_status(row: MemoryRow, standing: ReviewRecord | None) -> Memory
             or h.status == "rejected"
         ),
     )
-    return await _head(row.org, row.namespace, mid)
+    return await _head(row.org, row.namespace, mid, for_write=True)
 
 
 async def _reopen(row: MemoryRow) -> MemoryRow | None:
     """Set the rejected decision `row` back to active; its head read again."""
     await reopen_by_id(row.org, row.namespace, str(row.memory_id))
-    return await _head(row.org, row.namespace, str(row.memory_id))
+    return await _head(row.org, row.namespace, str(row.memory_id), for_write=True)
 
 
 async def _move_edges(
@@ -1513,7 +1574,8 @@ async def _repair_pairs(
     left: list[tuple[str, str]] = []
     for ns, ids in by_ns.items():
         heads, read = await asyncio.gather(
-            heads_by_ids(org, ns, ids, strong=True), store.records_of(org, [(ns, i) for i in ids])
+            heads_by_ids_for_write(org, ns, ids, strong=True),
+            store.records_of(org, [(ns, i) for i in ids]),
         )
         edges = await _key_edges(org, heads.values())
         for mid in ids:
@@ -1541,14 +1603,19 @@ async def _repair(org: str, namespace: str, memory_id: str) -> int:
     nothing (gone, or a review since wrote it). An edge write cut short twice raises, and
     the row stays pending."""
     async with review_lease(org, memory_id, wait_s=0):
-        head, records = await _reread(org, namespace, memory_id)
+        head, records = await _reread(org, namespace, memory_id, for_write=True)
         if head is None:
             return 0
         with own_write_reads():
             edges = await _key_edges(org, [head])
-        done = await converge(
-            head, records, edges.get(_key_of(head), []), caller=RECONCILE_ACTOR, cause="reconcile"
-        )
+        with protection.exempt("review_record"):  # each was judged when it was stored
+            done = await converge(
+                head,
+                records,
+                edges.get(_key_of(head), []),
+                caller=RECONCILE_ACTOR,
+                cause="reconcile",
+            )
     if done.projection is not None:
         await audit.emit(
             "decision.review.reconcile",
@@ -1587,7 +1654,7 @@ async def _backfill_one(org: str, namespace: str, memory_id: str) -> int:
     stored. Its id is the attestation's, so running it twice stores one record."""
     try:
         async with review_lease(org, memory_id, wait_s=0):
-            head, records = await _reread(org, namespace, memory_id)
+            head, records = await _reread(org, namespace, memory_id, for_write=True)
             if head is None or records:
                 return 0
             folded = adopted([], row_facts(head))

@@ -37,7 +37,8 @@ reserved name writes its rows to `loom.read_receipts_private` instead
 ## What gets a receipt
 
 Two things meet when a receipted op returns (`records_receipts` in
-`server/memory/app/read_receipts.py`, applied where the op is declared):
+`server/memory/app/read_receipts.py`, applied where the op is declared, or around the
+one branch of an op that answers item text: the dry run of a source's profile change):
 
 - **A note.** The code that holds a row while the op runs notes the revision it holds
   (`note_row`, `note_selected`, `note_memory`, `note_document`, `note_skill`). Nothing is
@@ -64,6 +65,7 @@ Two things meet when a receipted op returns (`records_receipts` in
 | `knowledge.list`                                    | each document listed, a source's copy where its mirror stores it                                  | none: each entry carries its revision                                                    |
 | `memory.list`                                       | each entry listed                                                                                 | none: each entry carries its version                                                     |
 | `skill.get`                                         | the revision of a namespace's skill whose text it answers                                         | the handler: the served text, or with `known_as_of` the text of the revision served then |
+| `knowledge.source.update` with `dry_run`            | each stored item its profile preview lists, whose title and match context it answers              | the preview, as it reads each item                                                       |
 
 A search hit that is a disputed definition carries the other definitions of its name
 ([using retrieved guidance](../features/memory/history-and-provenance.md#using-retrieved-guidance)).
@@ -413,7 +415,7 @@ indexed; they are read whole until retention drops them.
 | `doc_version`, `chunk_idx`          | Document: the version of the stored document the read held, which its chunks carry as `doc_version` in `loom.chunks` (0: not recorded), and the chunk; `-1` is the whole.                                                                                                                                                        |
 | `operation`, `request_id`, `run_id` | The op the caller invoked, its request, and the run the request is filed under (`-`: none).                                                                                                                                                                                                                                      |
 | `actor`, `token_id`                 | The token's subject and id.                                                                                                                                                                                                                                                                                                      |
-| `agent`, `user_id`, `session_id`    | The identity the read ran as: the input's, else the token's read scope, else the request's.                                                                                                                                                                                                                                      |
+| `agent`, `user_id`, `session_id`    | The identity the read ran as: the input's, else the token's read scope, else the request's. A session the request does not name is the conversation its client declared ([the session](#the-session-of-a-read-that-names-none)).                                                                                                 |
 | `as_of_ns`                          | The record time the read answered for, in epoch nanoseconds, when the request carried a time field (`known_as_of`, `as_of`, `version` or `revision`). 0: a read of the current state.                                                                                                                                            |
 | `consumer`                          | The client the request named ([the consumer](#the-consumer)). Empty: it named none.                                                                                                                                                                                                                                              |
 | `receipt_id`                        | The row's id: a random UUID, or for a row an older build wrote, a hash of its identity columns, which reads the same each time.                                                                                                                                                                                                  |
@@ -515,8 +517,21 @@ a malformed value off rather than refuse the answer. No token subject and no
 `X-Loom-On-Behalf-Of` may start with `unmapped:`, in any case (`subject_refusal` in
 `server/core/principals.py`), so such a value never names a Loom principal.
 
-Over MCP, a read that names no session carries the id of its connection, which groups
-one client's reads; the exposure row of the same request has `-`.
+### The session of a read that names none
+
+A read that names no session carries the conversation its client declared, in the
+`X-Loom-Conversation-Id` header or as `conversation_id` in an MCP call's `_meta.loom`, as
+its op ledger row does (`with_declared_session` in `server/transport/_common.py`). The
+Claude Code plugin declares its session on its MCP connection, so the receipts of the
+agent's reads name the session its hooks name. The session a call names and the one a
+narrowed token is pinned to win over it. It is a label the client chooses: it scopes no
+read, earns no recall credit and widens no access. Over MCP, a read whose client declares
+none (the plugin with `LOOM_SHUNT_REPORT=off`, and Codex) carries the id of its
+connection, which groups one client's reads, and its ledger row has `-`. The exposure row
+of a read that names no session, under a token pinned to none, has `-` whether or not the
+client declared a conversation.
+
+### The run of a read
 
 The run is the one every ledger files the request under (`ledger_run_for` in
 `server/observability/run_context.py`): the `run_id` of the op's input when the request
@@ -674,14 +689,17 @@ For a document, filter `kind = 'document'` with the source URI as `item_key`, an
 
 A session capture that counts [user corrections](../features/memory/user-corrections.md)
 reads the memory keys its run was served, newest first (`keys_served_to_run`): the start
-pack, prompt recall and file context the session's reads were labelled with. The plugin's
-file-context lookups (`memory.for_file`) send the session's run in `X-Loom-Run-Id`, so
-the rows they print are filed under that run. The statement
-filters on `run_id` alone, which `run_id_bloom_idx` serves; an `OR session_id` would read
-the namespace's receipts of the whole month. For a correction of a memory the corrections
-call was shown but the session was not served, one more statement asks whether the session
-or its run read that key (`keys_read_in_session`). Both return key names only, which never leave the
-server.
+pack, prompt recall and file context the session's reads were labelled with. The
+plugin's file-context lookups (`memory.for_file`) and its packs for a session's start, a
+prompt, a subagent's task and a failed command (`context.pack`) send the session's run
+in `X-Loom-Run-Id`, so the rows they print are filed under that run. A pack's body names
+the run too, which files its receipts and its ledger row; the search inside the pack is
+handed no run, so its exposure row takes the header's. The statement filters on `run_id`
+alone, which `run_id_bloom_idx` serves; an `OR session_id` would read the namespace's
+receipts of the whole month. For a correction of a memory the corrections call was shown
+but the session was not served, one more statement asks whether the session or its run
+read that key (`keys_read_in_session`). Both return key names only, which never leave
+the server.
 
 A [copy rule](copy-rules.md#candidates) whose conditions hold `served_to` reads the table
 when it is evaluated: the receipts of kind `memory` in the rule's source namespace, by
@@ -879,9 +897,10 @@ have no statement:
 - **A begin sent again from another MCP session** replaces the stored id with that
   session's, so the first session's reads leave the answer.
 - **A run opened over HTTP whose agent reads over MCP** has those reads under the
-  session's run, and its row names no session run, so nothing ties them to the run. The
+  session's run, and its row names no session run, so no run id ties them to the run. The
   coding-agent plugins work this way: a hook calls `run.begin`, the model calls the MCP
-  tools.
+  tools. Where the client declares its conversation, the receipts name the run's
+  `session_id`.
 
 When writing a statement over the table:
 
@@ -901,10 +920,11 @@ When writing a statement over the table:
   `server/transport/mcp_runs.py`). The op ledger row of
   a call names the run its receipts name, and no run where they name `-`: both read
   the run from the op's input, so a `run_id` named on an op whose input has no such
-  field, as on the reads listed by name, names no run on either. Three kinds of call
+  field, as on the reads listed by name, names no run on either. Four kinds of call
   are filed otherwise: a read that names a `run_id` its input has a field for, under
-  that run; a call of the assistant toolset, under the answer it serves; and a call
-  in a session that has no run, under `-`. A session has no run when its calls send
+  that run; a call of the assistant toolset, under the answer it serves; a call in a
+  session that has no run, under `-`; and a profile dry run (`knowledge.source.update`
+  with `dry_run`), a write whose input takes no run, under `-`. A session has no run when its calls send
   no `Mcp-Session-Id` and when its token has no default namespace (`session_label`);
   a `run.begin` in such a session records no `session_run`. In a session that has a
   run, a call of a labelled op joins it exactly when the read scope gate resolves the
@@ -2137,8 +2157,8 @@ on an insert only, so the rows already stored stay, and a rollback keeps it.
   that carries an item under a reserved name write their receipts to
   `loom.read_receipts_private` alone, with no content hash, under the reader any other
   receipt of the request would name.
-- Over MCP the session's run labels every receipted op, not every call of one: an op
-  whose input takes no `run_id` is in `_LABELLED_READS`, and
+- Over MCP the session's run labels every receipted read, not every call of one: a
+  read whose input takes no `run_id` is in `_LABELLED_READS`, and
   [reading the table](#reading-the-table) lists the calls that are filed otherwise. A
   call has a caller for the session's run exactly when the read scope gate resolves its
   read scope from the op's input: an argument the input does not declare changes

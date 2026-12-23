@@ -70,17 +70,12 @@ export function sessionContextOn(env = process.env) {
   return claudeEntryInUse(env) && planeEnabled("code", env) && envSwitch("LOOM_MCP_CODE_SCOPE", true, env);
 }
 
-/** Whether the headers helper names the checkout's repository (X-Loom-Repo):
- *  Claude Code's plugin entry with the memory plane on, whatever the code
- *  scope says. Code mode lists no memory tool, so nothing would be hidden. */
-export function repoContextOn(env = process.env) {
-  return claudeEntryInUse(env) && planeEnabled("memory", env);
-}
-
-/** Whether SessionStart publishes the checkout context and the headers helper
- *  waits for it: for the code scope or for the repository header. */
+/** Whether SessionStart publishes the checkout context, the headers helper
+ *  waits for it and names the checkout's repository (X-Loom-Repo): for the
+ *  memory plane, whatever the code scope says, and for the code scope, so the
+ *  server can answer that a checkout has no index. */
 export function projectContextOn(env = process.env) {
-  return sessionContextOn(env) || repoContextOn(env);
+  return sessionContextOn(env) || (claudeEntryInUse(env) && planeEnabled("memory", env));
 }
 
 /** The Codex plugin ships a fixed MCP entry (`plugin-defaults.json`), which
@@ -126,9 +121,9 @@ const installStatePath = (tmp) => tmpStatePath("install", PLUGIN_ROOT, { tmp });
  *  agent's shell does not carry: the endpoint's URL and mode, the setting of
  *  the prompt's code pointers (`prompt_pack` alone: a session that turns the
  *  prompt's context off leaves the answer as it is), the `prompt_context`,
- *  `prompt_recall`, `native_memory`, `capture_review`, `local_first` and
- *  `pr_decisions` options as written, and whether Claude Code ran the hook as
- *  its plugin's.
+ *  `prompt_recall`, `error_recall`, `no_recall_agents`, `native_memory`,
+ *  `capture_review`, `local_first` and `pr_decisions` options as written, and
+ *  whether Claude Code ran the hook as its plugin's.
  *  A session whose Claude entry is not in use removes a stale file. */
 export function saveInstall(env = process.env, { tmp } = {}) {
   if (!claudeCodeHooks(env)) return;
@@ -151,6 +146,8 @@ export function saveInstall(env = process.env, { tmp } = {}) {
     pointers: promptPointersSetting(env),
     context: String(env.CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT || ""),
     recall: String(env.CLAUDE_PLUGIN_OPTION_PROMPT_RECALL || ""),
+    errorRecall: String(env.CLAUDE_PLUGIN_OPTION_ERROR_RECALL || ""),
+    noRecallAgents: String(env.CLAUDE_PLUGIN_OPTION_NO_RECALL_AGENTS || ""),
     native: String(env.CLAUDE_PLUGIN_OPTION_NATIVE_MEMORY || ""),
     review: String(env.CLAUDE_PLUGIN_OPTION_CAPTURE_REVIEW || ""),
     localFirst: String(env.CLAUDE_PLUGIN_OPTION_LOCAL_FIRST || ""),
@@ -203,6 +200,16 @@ export function installContext({ tmp } = {}) {
 /** The saved `prompt_recall` option, "" when no session saved one. */
 export function installRecall({ tmp } = {}) {
   return String(readJsonFile(installStatePath(tmp), {}).recall || "");
+}
+
+/** The saved `error_recall` option, "" when no session saved one. */
+export function installErrorRecall({ tmp } = {}) {
+  return String(readJsonFile(installStatePath(tmp), {}).errorRecall || "");
+}
+
+/** The saved `no_recall_agents` option, "" when no session saved one. */
+export function installNoRecallAgents({ tmp } = {}) {
+  return String(readJsonFile(installStatePath(tmp), {}).noRecallAgents || "");
 }
 
 /** The saved `native_memory` option, "" when no session saved one. */

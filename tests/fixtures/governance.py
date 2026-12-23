@@ -175,11 +175,6 @@ class MemoryJournalStore(BucketStore):
         self.objects.pop(key, None)
         self.versions.pop(key, None)
 
-    def drop_data_key(self, period: str) -> None:
-        """Destroy a month's data key, as a key retirement does."""
-        self.objects.pop(f"keys/data/{period}", None)
-        self.versions.pop(f"keys/data/{period}", None)
-
     def _forget(self) -> None:
         self._objects.clear()
         self._first.clear()
@@ -321,6 +316,8 @@ class JournalPg:
         if sql == journal_store.PG_CONTROL:
             kinds = journal_store.CONTROL_KINDS
             return [self.rows[s] for s in sorted(self.rows) if self.rows[s]["kind"] in kinds]
+        if sql == journal_store.PG_KEY_PERIODS:
+            return [{"period": period} for period in sorted(self.keys)]
         raise AssertionError(sql)
 
     async def fetchrow(self, sql: str, *args: Any) -> Any:
@@ -337,6 +334,9 @@ class JournalPg:
         self._check()
         if sql == journal_store.PG_KEY_INSERT:
             self.keys.setdefault(args[0], args[1])
+            return
+        if sql == journal_store.PG_KEY_DELETE:
+            self.keys.pop(args[0], None)
             return
         raise AssertionError(sql)
 
@@ -393,11 +393,15 @@ def outbox_row(
 
 
 def genesis_pending(
-    ring: AuditKeyRing, *, store: str = "bucket", at: datetime | None = None
+    ring: AuditKeyRing,
+    *,
+    store: str = "bucket",
+    at: datetime | None = None,
+    coverage_start: str = "2026-03-01T09:58:00.000000Z",
 ) -> journal_store.Pending:
     """The genesis the drainer appends, naming every key of `ring`."""
     body = {
-        "coverage_start": "2026-03-01T09:58:00.000000Z",
+        "coverage_start": coverage_start,
         "outbox_migration": 279,
         "store": store,
         "failure_domain": "zone-b",

@@ -17,12 +17,13 @@ from typing import TYPE_CHECKING, Any, Final
 
 from pydantic import BaseModel, ValidationError
 
-from server.auth import bot_flags, reach
+from server.auth import bot_flags, reach, tenancy
 from server.auth.context import caller_org
 from server.code.api.models_search import CodeSearchInput
 from server.code.api.models_symbol import CodeSymbolInput
 from server.code.app.common import schedule_code_trace_validation_failure
 from server.code.app.repo_scope import session_repo_tag
+from server.code.app.symbol.not_found import SymbolNotFoundError
 from server.code.domain.scope import apply_code_scope, current_code_scope
 from server.core import (
     idempotency,
@@ -67,7 +68,12 @@ from server.observability.consumer import (
     startup_recall,
 )
 from server.observability.ledger import acting_party, required_call_exit, run_id_of
-from server.observability.run_context import claimed_run, clean_run_id, set_ledger_run
+from server.observability.run_context import (
+    claimed_run,
+    clean_run_id,
+    set_claim_stamped,
+    set_ledger_run,
+)
 from server.operations.base import Operation
 from server.operations.toolsets import (
     ASSISTANT_DROPPED_ARGS,
@@ -78,7 +84,7 @@ from server.operations.toolsets import (
 )
 from server.tasks.app.run_resolve import claimed_active_run
 from server.transport import access_refusal as ar
-from server.transport import gates
+from server.transport import code_answers, gates
 from server.transport import mcp_runs as _mcp_runs
 from server.transport._common import (
     begin_call,
@@ -157,6 +163,7 @@ from server.transport.mcp_tools import (
     assistant_connection,
     hint_naming,
 )
+from server.transport.namespace_resolve import UNKNOWN_NAMESPACE
 from server.transport.next_render import (
     Listing,
     continuation_places,
@@ -166,6 +173,7 @@ from server.transport.next_render import (
 from server.transport.reply_budget import connection_chars, parked_refs, reply_budget
 
 if TYPE_CHECKING:
+    from server.code.app.source import CodeSource
     from server.core.idempotency import Scope
     from server.core.ratelimit import CheckResult
 
@@ -320,7 +328,6 @@ async def _address_away(arguments: dict[str, Any], auth: Any, request_id: str) -
     a refused subject answers the gate's refusal, a server fault answers as raised, any
     error that is not Loom's a 503, and the caller's own (an org another cell holds, one
     its registry refuses, a name past the limit) a tool error, as the gate's."""
-    from server.auth import tenancy
     from server.auth.fanout import resolve_fanout
 
     org = present(arguments.get("org")) or ""
@@ -452,20 +459,21 @@ async def _call_tool(
     schema_profile: str | None = None,
 ) -> dict[str, Any]:
     """One MCP `tools/call`, in phases (each below this function, in order):
-    resolve the tool → session-content admission → bind the caller's identity → stamp
-    the session run's id → argument refusal + validation → the audience, and where it
-    narrows the call an unaddressed search's namespace → authorization → the org's
-    slot for a call whose token names no org → admission (traffic class,
-    namespace rate tier, audit row and registration, read scope, policy) → the run the
-    call is filed under: the claimed run for a decision or an SDK connection's call whose
-    claim holds, else the session run, which begins here → stamp admitted trace identity
-    → idempotency replay (as `gates.idempotency_check` admits) → capture consent (so a
-    replay skips its lookup) → the handler → success telemetry → the response. The early
-    rate charge and an org token's in-flight slot come before all of these
-    (`mcp._charged_call`). Every phase that can end the call returns its response
-    and this function returns it at once, so no gate runs after a refusal. After the
-    handler nothing refuses: `gates.handled` writes the restricted-access audit row of
-    the namespace the handler's own check admitted the caller on."""
+    resolve the tool → session-content admission → bind the caller's identity, and the
+    repository a code read that names none reads (one no index holds ends the call) → stamp
+    the session run's id, or the claimed run's into a report that names none → argument
+    refusal + validation → the audience, and where it narrows the call an unaddressed
+    search's namespace → authorization → the org's slot for a call whose token names no
+    org → admission (traffic class, namespace rate tier, audit row and registration, read
+    scope, policy) → the run the call is filed under: the claimed run for a decision or an
+    SDK connection's call whose claim holds, else the session run, which begins here →
+    stamp admitted trace identity → idempotency replay (as `gates.idempotency_check`
+    admits) → capture consent (so a replay skips its lookup) → the handler → success
+    telemetry → the response. The early rate charge and an org token's in-flight slot come
+    before all of these (`mcp._charged_call`). Every phase that can end the call returns
+    its response and this function returns it at once, so no gate runs after a refusal.
+    After the handler nothing refuses: `gates.handled` writes the restricted-access audit
+    row of the namespace the handler's own check admitted the caller on."""
     name, arguments = params.get("name"), params.get("arguments") or {}
 
     if not name or not isinstance(name, str):
@@ -475,22 +483,20 @@ async def _call_tool(
 
     begin_call()
 
-    tool = await _resolve_connection_tool(
+    op = await _resolve_connection_tool(
         req_id, name, arguments, auth, client_name, toolset, schema_profile
     )
-    if isinstance(tool, dict):
-        return tool  # loom_activate's answer, or the not-available refusal
-    op = tool
+    if isinstance(op, dict):
+        return op  # loom_activate's answer, or the not-available refusal
 
-    if (refused := await _session_content_refusal(req_id, op, auth)) is not None:
-        return refused
-
-    refused = await _another_cells_org(req_id, op, arguments, auth)
+    refused = await _session_content_refusal(req_id, op, auth) or await _another_cells_org(
+        req_id, op, arguments, auth
+    )
     if refused is not None:
         return refused
     # A scope the call names, which a retry example (made of the rest) would drop.
     explicit_identity = not filled_identity_keys(op).isdisjoint(arguments)
-    addressed = present(arguments.get("namespace")) is not None
+    named_ns = present(arguments.get("namespace")) or ""
     try:
         request_id, defaults = await _bind_caller_identity(op, arguments, auth, client_name)
     except (
@@ -508,11 +514,16 @@ async def _call_tool(
             else refusal_result(e),
         )
 
+    source = await _bind_code_source(req_id, op, arguments, auth, request_id, named=named_ns)
+    if isinstance(source, dict):
+        return source  # no index holds the checkout's repository
+
     run_caller, stamped_run = _stamp_session_run(op, arguments, defaults, mcp_session_id)
+    _stamp_claimed_run(op, arguments, defaults)
 
     client_idem_key = _pop_idempotency_key(op, arguments)
 
-    validated = await _named_input(
+    input_obj = await _named_input(
         req_id,
         op,
         arguments,
@@ -521,9 +532,8 @@ async def _call_tool(
         toolset=toolset,
         include_example=not explicit_identity,
     )
-    if isinstance(validated, dict):
-        return validated  # misspelled-argument refusal, or VALIDATION_FAILED
-    input_obj = validated
+    if isinstance(input_obj, dict):
+        return input_obj  # misspelled-argument refusal, or VALIDATION_FAILED
 
     bound = await _call_reach(req_id, op, input_obj, arguments, auth, request_id)
     if isinstance(bound, dict):
@@ -536,7 +546,7 @@ async def _call_tool(
         # From the gate to the response, with what its coverage says of the consent.
         slots.enter_context(reach.bound(resolved, delegation=delegation))
         validated = await _address_for_audience(
-            req_id, input_obj, arguments, auth, request_id, addressed=addressed
+            req_id, input_obj, arguments, auth, request_id, addressed=bool(named_ns)
         )
         if isinstance(validated, dict):
             return validated  # nothing both the caller and the audience read to search
@@ -567,6 +577,7 @@ async def _call_tool(
             toolset,
             schema_profile,
             fenced_structured=_client_name_to_agent(client_name) in STRUCTURED_READERS,
+            source=source,
         )
         refused = _hold_tenant_slot(call, slots) or await _admission_refusal(call)
         if refused is not None:
@@ -629,7 +640,8 @@ async def _handled_within_budget(
     (`_handler_failed`); a success's telemetry and ledger row follow the fit, so a refused
     reply counts in no search metric, as over HTTP, and the row records the cut. Either
     row's time counts the commit of the receipts the call held (`held_commit_ms`), as a
-    direct read's counts the commit inside its handler. A built success response is noted
+    direct read's counts the commit inside its handler. A symbol no index holds is an
+    answer, not a failure (`code_answers.symbol_not_found`). A built success response is noted
     served for the bound reach (`reach.note_served`), as over HTTP."""
     op, arguments, auth, request_id = call.op, call.arguments, call.auth, call.request_id
 
@@ -661,8 +673,15 @@ async def _handled_within_budget(
                 hint_naming(call.toolset, call.schema_profile) as namer,
             ):
                 result = await gates.handled(op, auth, call.target, input_obj, transport="mcp")
+            if op.name == "code.symbol_history":
+                result = await code_answers.with_near_names(
+                    result, call.rl_org, call.rl_ns, input_obj
+                )
+        except SymbolNotFoundError as e:
+            result = gates.echoed(op, await code_answers.symbol_not_found(op.name, e))
         except Exception as e:  # noqa: BLE001 — any handler error becomes a refusal or RPC error
-            return failed(await gates.handler_refusal(op, e, auth), request_work.ms_since(began))
+            refusal = await gates.handler_refusal(op, e, auth, transport="mcp")
+            return failed(refusal, request_work.ms_since(began))
         _with_argument_clamps(result)
         elapsed_ms = request_work.ms_since(began)
         mentor_hint = _mentor_hint(op.name, arguments, result, call.mcp_session_id, namer)
@@ -774,6 +793,23 @@ def _stamp_session_run(
     except Exception as _run_err:  # noqa: BLE001 — the ledger never fails a tool call
         log.debug("mcp session run failed for %s (non-fatal): %s", op.name, _run_err)
         return None, False
+
+
+def _stamp_claimed_run(
+    op: Operation, arguments: dict[str, Any], defaults: dict[str, str] | None
+) -> None:
+    """Give a report that names no run (`_mcp_runs.CLAIM_RUN_OPS`) the run the connection's
+    X-Loom-Run-Id header claims, before validation, which requires one. With no claim, or
+    in a call addressed to another namespace than the connection's, where the claimed run
+    is not, validation refuses it. The handler answers a claim it cannot find as it does
+    an id the caller sent, and the replay hash holds it: each run's report is its own. It
+    leaves the run open whoever began it, so the handler is told (`set_claim_stamped`)."""
+    if op.name not in _mcp_runs.CLAIM_RUN_OPS or named(str(arguments.get("run_id") or "")):
+        return
+    claim = claimed_run()
+    if claim and defaults and _mcp_runs.addressed_home(arguments, defaults):
+        arguments["run_id"] = claim
+        set_claim_stamped(True)
 
 
 async def _input_with_session_run(
@@ -1043,8 +1079,6 @@ async def _another_cells_org(
 
     if auth is None or not settings.cell:
         return None
-    from server.auth import tenancy
-
     org = acting_org(op, arguments, auth)
     if not org or org != caller_org(auth):
         return None
@@ -1066,6 +1100,27 @@ async def _another_cells_org(
         emit_token_refusal(op.name, auth, error_code=e.code, org=org, server_fault=True)
         raise
     return None
+
+
+async def _bind_code_source(
+    req_id: Any, op: Operation, arguments: dict[str, Any], auth: Any, request_id: str, *, named: str
+) -> CodeSource | dict[str, Any] | None:
+    """The repository a code read reads whose caller named `named` ("" for none), left in
+    `arguments` for the gate (`code_answers.bind_source`), or the response where no index
+    holds the checkout's repository and no other stands in. A caller the gate refuses
+    whatever it names (its subject or its org) goes on to that refusal, the one it gets from
+    an indexed checkout."""
+    source = await code_answers.bind_source(op, arguments, auth, named)
+    if source is None or source.basis != "none" or not source.unindexed:
+        return source
+    try:
+        await tenancy.acted_for_and_held(
+            gates.org_for_op(op.name, arguments.get("org"), auth), auth
+        )
+    except (PermissionError, LoomServerError):
+        return source  # the gate makes the same check, and words and counts the refusal
+    _emit_refused(op.name, arguments, error_code=UNKNOWN_NAMESPACE, request_id=request_id)
+    return _ok(req_id, code_answers.not_indexed())
 
 
 async def _bind_caller_identity(
@@ -1656,6 +1711,8 @@ class _AdmittedCall:
     # The client hands its model `structuredContent` (`lean_results.STRUCTURED_READERS`),
     # which `fence_structured` fences after the fit: the fit measures that half fenced.
     fenced_structured: bool = False
+    # The repository a code read that names none reads, and why (`code_answers.bind_source`).
+    source: CodeSource | None = None
 
     def listing(self) -> Listing:
         """What the call's connection can call: the continuations of its result name

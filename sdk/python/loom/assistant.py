@@ -23,12 +23,10 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
 from loom.errors import LoomError, _set_sdk_class, from_response
-from loom.transport import merge_caller_headers
+from loom.transport import ASSISTANT_ROUTE, merge_caller_headers
 
 if TYPE_CHECKING:
     from loom.agent import Agent
-
-ROUTE = "/v1/assistant/chat/completions"
 
 # How long one read waits by default: the answer is silent while one tool call runs.
 DEFAULT_READ_TIMEOUT_S = 300.0
@@ -393,7 +391,7 @@ def _completion(raw: Any) -> AssistantCompletion | None:
 def _cut_off(what: str, request_id: str) -> LoomError:
     """A stream that ended before its end: `dependency`, as a response cut off is, and
     not retryable, since the answer may have run."""
-    err = LoomError(f"{ROUTE}: {what}")
+    err = LoomError(f"{ASSISTANT_ROUTE}: {what}")
     err.request_id = request_id
     _set_sdk_class(err, "dependency", False)
     return err
@@ -498,7 +496,7 @@ class AssistantClient:
         reading = _Reading()
         complete = False
         async with self._agent.transport.stream(
-            ROUTE,
+            ASSISTANT_ROUTE,
             json=body,
             headers=self._headers(namespace, on_behalf_of, extra_headers),
             read_timeout_s=read_timeout_s,

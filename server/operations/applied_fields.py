@@ -17,11 +17,14 @@ takes `ReplyResume`: a server a release behind serves a continuation from the st
 
 APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind answers every row of the namespace, unfiltered, as though
-    # each were about the document or the term; it names the fields in `ignored_args`.
+    # each were about the document or the term, and with `mirror_purges` the namespace's
+    # rows alone, as though its mirrors held no purge; it names the fields in
+    # `ignored_args`.
     "audit.list": {
         "document": "",
         "document_day": "",
         "document_source": "",
+        "mirror_purges": "",
         "term_kind": "",
         "term_name": "",
     },
@@ -103,9 +106,14 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     # A server that counts answers the counts on the rows it may; `ignored_args` tells.
     "namespace.list_mine": {"include_review_counts": ""},
-    # A server a release behind stores the entry without its vocabulary fields and names
-    # them in `ignored_args`.
-    "namespace.register_ontology": {"code_refs": "", "transitive": "", "usage_notes": ""},
+    # A server a release behind stores the entry without its vocabulary fields, or over
+    # whatever is stored without checking a digest, and names them in `ignored_args`.
+    "namespace.register_ontology": {
+        "code_refs": "",
+        "if_match_sha256": "",
+        "transitive": "",
+        "usage_notes": "",
+    },
     # A server a release behind answers every entry, unfiltered, and names `names` in
     # `ignored_args`.
     "namespace.list_ontology": {"names": ""},
@@ -113,7 +121,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # code, and names the three fields in `ignored_args`.
     "namespace.tune": {"code_repos": "", "max_code_proposals": "", "sources": ""},
     # A server that stores a source's card answers it in `card`. A server a release behind
-    # stores no `discover_org_wide` and names it in `ignored_args`.
+    # stores no `discover_org_wide` and names it in `ignored_args`, and so for `profile`,
+    # which a dry run answers no `profile` for.
     "knowledge.source.add": {
         "repo": "",
         "members_notified": "",
@@ -128,6 +137,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "preferred_sources": "",
         "tags": "card",
         "discover_org_wide": "",
+        "profile": "",
     },
     # A server a release behind records a plain sync request in place of a qualification,
     # and names `qualify` in `ignored_args`; one that qualifies no revision names
@@ -139,7 +149,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # source's config and names `config` in `ignored_args`. A server that stores a bot
     # mapping echoes it in `reads_as`, `{}` included. A server a release behind stores a
     # `reads_as` mapping sent with `dry_run`, unchecked, and names `dry_run` in
-    # `ignored_args`, which alone tells.
+    # `ignored_args`, which alone tells. A server a release behind names `profile` and
+    # `dry_run` and changes nothing.
     "knowledge.source.update": {
         "repo": "",
         "config": "",
@@ -164,6 +175,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "terms": "contract",
         "deletion_lag_action": "contract",
         "reads_as": "reads_as",
+        "profile": "",
         "dry_run": "",
     },
     # A server a release behind answers the sources of every state and kind, with an
@@ -259,17 +271,23 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # release behind ranks as `prefer: []` does, an order that drops no hit, and serves
     # no rewrite, the answer a deployment with the rewrite leg off gives. One a release
     # behind serves its hits as last synced, unrechecked, and names `recheck_permissions`.
+    # One a release behind names `expand` in `ignored_args`, and its hits carry no
+    # `linked`, which a hit with no readable link lacks too. One a release behind serves
+    # documents without the link filters, and names `linked_to` and `not_linked`.
     "knowledge.search": {
         "collapse_documents": "",
         "contains_whole": "",
         "date": "",
         "exclude": "",
         "exclude_tags": "",
+        "expand": "",
         "include_hidden": "",
         "include_turns": "",
         "kinds": "",
         "lifecycle": "",
+        "linked_to": "",
         "machine_authored": "",
+        "not_linked": "",
         "page": "",
         "recheck_permissions": "",
         "reply_chars": "",
@@ -343,6 +361,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind stores the edge as a plain re-link: the call's fields and
     # the caller as its author, at to_key.
     "memory.link": {"reaffirm": "", "successor_key": ""},
+    # A server a release behind stores a one-off as a rule that applies everywhere and an
+    # open idea as decided, and names both fields in `ignored_args`.
+    "memory.pin": {"only_for": "", "stage": ""},
+    "memory.set": {"only_for": "", "stage": ""},
     # The answer echoes no class: `ignored_args` alone tells.
     "memory.set_from_messages": {"source_class": ""},
     # No answer field proves it was applied: `ignored_args` alone tells.
@@ -366,7 +388,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # One a release behind searches its default scope for `namespaces`, and serves the
     # documents without `session_ids`, `source_classes`, `formats` or `block_types`; it
     # names each in `ignored_args`. The ranking options change the order, not what is
-    # read, so they are not checked. `recheck_permissions` as for knowledge.search.
+    # read, so they are not checked. `recheck_permissions`, `expand` and the link filters
+    # as for knowledge.search.
     "search.query": {
         "block_types": "",
         "collapse_documents": "",
@@ -375,13 +398,16 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "date": "",
         "exclude": "",
         "exclude_tags": "",
+        "expand": "",
         "formats": "",
         "include_turns": "",
         "kinds": "",
         "lifecycle": "",
+        "linked_to": "",
         "live_deadline_ms": "",
         "match": "",
         "namespaces": "",
+        "not_linked": "",
         "order": "",
         "recheck_permissions": "",
         "reply_chars": "",
@@ -408,5 +434,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind lists every question, another person's too, and counts no
     # fleet's questions; `ignored_args` alone tells.
     "task.counts": {"question_namespaces": ""},
+    # A server a release behind answers a task's first events again for `since_seq`, and
+    # names it in `ignored_args`.
+    "task.history": {"since_seq": ""},
     "task.list": {"for_me": ""},
 }

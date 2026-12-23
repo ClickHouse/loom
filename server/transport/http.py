@@ -73,6 +73,7 @@ from server.memory.domain.request_repo import (
     set_request_client,
     set_request_lineage,
     set_request_repo,
+    set_request_repos,
 )
 from server.observability import capture_consent, genai, invocation, otel
 from server.observability.consumer import (
@@ -335,7 +336,9 @@ def _bind_token_identity(
     op: Operation, request: Request, auth: AuthInfo | None, request_id: str
 ) -> None:
     """Bind who the verified token names before the body is read, as MCP binds it before
-    validation: a refusal's ledger row reads the token's org and pins from it."""
+    validation: a refusal's ledger row reads the token's org and pins from it. The token's
+    org then takes over what the request holds in the process's pools
+    (`admission.identify`): 429 SERVER_BUSY when a pool's tenant reserve refuses it."""
     from server.auth.context import set_current_auth
     from server.auth.single_user import bind_http_peer
 
@@ -784,6 +787,8 @@ async def _bind_context_and_policy(
     # the automatic surfaces only on that line.
     set_request_lineage(request.headers.get("X-Loom-Lineage"))
     set_request_branch(request.headers.get("X-Loom-Branch"))
+    # Every repository the checkout answers to: another's memories are not served there.
+    set_request_repos(request.headers.get("X-Loom-Repo-Ids"))
 
     # Read scope first: a body naming another user than the token's pin is refused
     # before any rule is evaluated for that user, and the policy sees the pinned input.
@@ -907,7 +912,7 @@ async def _run_handler(op: Operation, payload: Any, call: _HttpCall) -> tuple[An
         detail = handler_failure_detail(he.detail, he.status_code, op.idempotent)
         raise HTTPException(he.status_code, detail=detail, headers=he.headers) from he
     except LoomServerError as le:
-        le = await gates.handler_refusal(op, le, call.auth)
+        le = await gates.handler_refusal(op, le, call.auth, transport="http")
         elapsed_ms = request_work.ms_since(began)
         _emit_event(
             op,

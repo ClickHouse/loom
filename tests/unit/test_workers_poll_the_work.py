@@ -603,7 +603,7 @@ def ee_env(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(memory_repo, "apply_entities_batch", _batch)
     monkeypatch.setattr(ee, "namespaces_over_cap", _caps)
     monkeypatch.setattr(ee, "_extract", _extract)
-    monkeypatch.setattr(ee, "emit_worker_cost_event_for", lambda **kw: None)
+    monkeypatch.setattr(ee, "emit_split_cost_events", lambda *a, **kw: None)
     monkeypatch.setattr(ee, "_heal_due", lambda now=None: False)
     ee._parse_fail_streaks.clear()
     return env

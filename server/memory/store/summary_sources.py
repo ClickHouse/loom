@@ -13,6 +13,7 @@ from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now
 from server.core.errors import BackendUnavailableError
 from server.core.repo_base import _CHClient
+from server.memory.domain.pack_rule import PackRule
 from server.memory.domain.sensitivity import value_reads_high
 from server.memory.domain.summary_provenance import render_summary, source_text
 from server.memory.store import blacklist_policy, pg_memory
@@ -91,6 +92,7 @@ def _verified(
     *,
     org: str,
     namespace: str,
+    rule: PackRule | None = None,
 ) -> list[dict[str, Any]]:
     now = naive_utc_now()
     result = []
@@ -100,7 +102,9 @@ def _verified(
         texts = []
         for key in row["derived_from"]:
             source = heads.get((org, namespace, *_identity(row), key))
-            text = source_text(source, now=now) if source else None
+            if source is None or (rule and not rule.serves(source)):
+                break
+            text = source_text(source, now=now)
             if text is None:
                 break
             texts.append(text)
@@ -115,12 +119,15 @@ async def current_summary_sources(
     *,
     org: str,
     namespace: str,
+    rule: PackRule | None = None,
 ) -> list[dict[str, Any]]:
-    """Withhold missing, unverifiable and rewritten lineage, including legacy digests."""
+    """Withhold missing, unverifiable and rewritten lineage, including legacy digests, and
+    with a pack's `rule` a digest of any memory the pack would not serve: a digest repeats
+    its memories word for word."""
     if not rows:
         return []
     heads = await _source_heads(ch, rows, org=org, namespace=namespace)
-    verified = _verified(rows, heads, org=org, namespace=namespace)
+    verified = _verified(rows, heads, org=org, namespace=namespace, rule=rule)
     if not verified:
         return []
     policy = await blacklist_policy.current_policy().capture(org)
@@ -242,7 +249,10 @@ async def insert_verified_summaries(ch: _CHClient, rows: list[dict[str, Any]]) -
     return written
 
 
-def _policy_row(row: Mapping[str, Any]) -> dict[str, Any]:
+def policy_row(row: Mapping[str, Any]) -> dict[str, Any]:
+    """The policy row a digest `row` is checked by before its insert: its summary text and
+    key facts under its identity. A caller that leaves out the digests a deletion refuses
+    (`refusals.without_forgotten`) asks about the same values."""
     from server.memory.store import refusals
 
     return refusals.content_policy_row(row, [row["summary_text"], *row["key_facts"]])
@@ -257,13 +267,13 @@ async def _send_fenced(
 
     async with lease_writes.fenced_many(
         [],
-        slots=refusals.fence_slots([_policy_row(r) for r in batch]),
+        slots=refusals.fence_slots([policy_row(r) for r in batch]),
         ch=refusals._lease_client(ch),
         wait_s=refusals._admission_wait_s(),
     ) as mark:
         heads = await _source_heads(ch, batch, org=org, namespace=namespace)
         admitted = _verified(batch, heads, org=org, namespace=namespace)
-        await refusals.check_clickhouse(ch, [_policy_row(r) for r in admitted])
+        await refusals.check_clickhouse(ch, [policy_row(r) for r in admitted])
         if not admitted:
             return 0
         mark(True)
@@ -292,7 +302,7 @@ async def _send_delivered(
     # Before the transaction, so the deadline comes before the rows' `lease_until`.
     started = time.monotonic()
     async with pg.transaction() as conn:
-        await refusals.lock_postgres(conn, [_policy_row(r) for r in batch])
+        await refusals.lock_postgres(conn, [policy_row(r) for r in batch])
         try:
             await pg_memory.check_policy(conn, pg_memory.policy_part(generations, org))
         except pg_memory.AdmissionMoved:
@@ -306,7 +316,7 @@ async def _send_delivered(
             if key in durable and pg_memory.unchanged(durable[key], row)
         }
         admitted = _verified(batch, heads, org=org, namespace=namespace)
-        await refusals.check_postgres(conn, [_policy_row(r) for r in admitted])
+        await refusals.check_postgres(conn, [policy_row(r) for r in admitted])
         if not admitted:
             return 0
         await conn.execute(

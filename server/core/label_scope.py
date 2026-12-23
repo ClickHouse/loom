@@ -84,6 +84,17 @@ DEPENDENT_COLUMNS_DDL: Final = (
 )
 
 
+def newest_label(order: str = "version") -> str:
+    """The label columns of a group's row with the greatest `order` (its newest version),
+    each under its column's name: a read that resolves versions with argMax tests the label
+    condition (`namespaces_sql`) in its HAVING, where these names stand for the
+    aggregates."""
+    return ", ".join(f"argMax({c}, {order}) AS {c}" for c in ("reach_removed", "label_set_id"))
+
+
+NEWEST_LABEL: Final = newest_label()
+
+
 def head_defaults() -> dict[str, Any]:
     """`HEAD_COLUMNS` as a new row stores them: fresh lists, never shared."""
     return {c: list(v) if isinstance(v, tuple) else v for c, v in HEAD_COLUMNS.items()}
@@ -234,7 +245,9 @@ class LabelScope:
     def reads_labels(self) -> bool:
         """Whether the condition reads a label column of the row (a removal, or the label
         set of a readable shadow), so it holds of one version of a key and not another: a
-        read that applies it merges versions first (`FINAL`)."""
+        read that applies it merges versions first (`FINAL`). A read that selects those
+        columns to test them selects them only then, so a scope with nothing to leave out
+        renders the statement the plain filter had."""
         return self.narrows or bool(_readable_shadows(self, self.targets or ()))
 
     @property
@@ -360,8 +373,14 @@ def key_sql(
         params[f"{prefix}_r"] = naming.RESERVED_NAME_PATTERN
         return f"NOT match({col}, {{{prefix}_r:String}})"
     shadows = [shadow for shadow, _ in _readable_shadows(scope, scope.targets)]
-    params[f"{prefix}_n"] = [*scope.targets, *shadows]
-    return f"{col} IN {{{prefix}_n:Array(String)}}"
+    params[names_param(prefix)] = [*scope.targets, *shadows]
+    return f"{col} IN {{{names_param(prefix)}:Array(String)}}"
+
+
+def names_param(prefix: str = "lk") -> str:
+    """The parameter `key_sql` binds a scope's list of namespaces under, for a read that
+    cuts a long list across statements."""
+    return f"{prefix}_n"
 
 
 def pieces(targets: Iterable[str]) -> Iterator[list[str]]:
@@ -375,6 +394,43 @@ def pieces(targets: Iterable[str]) -> Iterator[list[str]]:
 def _key_width(target: str) -> tuple[int]:
     """What `target` and its shadow add to `key_sql`'s list."""
     return (ch_params.rendered_width(target) + ch_params.rendered_width(naming.shadow_of(target)),)
+
+
+# A place in a statement for `scope`'s condition (`fill`): `/*label*/` for the whole
+# condition and `/*key*/` for the names alone, each optionally over an alias (`/*label:m*/`);
+# `/*newest_label*/` for the label columns of an argMax read's newest version (by `version`,
+# or by the column after a colon), and `/*label_columns*/` for the columns themselves.
+_PLACE: Final = re.compile(r"/\*(label_columns|newest_label|label|key)(?::(\w+))?\*/")
+
+
+def fill(sql: str, scope: LabelScope, params: dict[str, Any]) -> str:
+    """`sql` with `scope`'s condition in each of its places, every value bound in `params`:
+    the whole condition (`namespaces_sql`) at `/*label*/`, where versions are resolved (the
+    `WHERE` after `FINAL`, the outer level or `HAVING` of an `argMax` read, each row of an
+    append-only table), and the names alone (`key_sql`) at `/*key*/`, before that or on a
+    table that holds no label column. `/*label:m*/` and `/*key:m*/` render over the alias
+    `m`. A select list whose outer level or `HAVING` tests the condition carries the label
+    columns it tests only while the condition reads them (`reads_labels`), so a scope with
+    nothing to leave out selects none: `/*newest_label*/` adds each group's newest version
+    of them (`newest_label`; `/*newest_label:newest*/` orders by `newest`), and
+    `/*label_columns*/` the columns of the row itself."""
+    rendered: dict[str, str] = {}
+
+    def term(place: re.Match[str]) -> str:
+        if place[0] not in rendered:
+            kind, arg = place[1], place[2] or ""
+            if kind in ("label", "key"):
+                render = namespaces_sql if kind == "label" else key_sql
+                rendered[place[0]] = render(scope, params, alias=arg)
+            elif not scope.reads_labels:
+                rendered[place[0]] = ""
+            elif kind == "newest_label":
+                rendered[place[0]] = f", {newest_label(arg or 'version')}"
+            else:
+                rendered[place[0]] = f", {', '.join(DEPENDENT_COLUMNS)}"
+        return rendered[place[0]]
+
+    return _PLACE.sub(term, sql)
 
 
 def pg_namespaces(
@@ -426,6 +482,19 @@ def pg_namespaces(
             )
         condition = f"({condition}) AND {unread}"
     return f"({condition})"
+
+
+def pg_key(
+    scope: LabelScope, bind: Callable[[Any], str], *, column: str = "namespace", alias: str = ""
+) -> str:
+    """`key_sql` for Postgres, `bind` binding each value and returning its placeholder: the
+    namespace names alone, for a read that judges each head it fetched by its label fields
+    (`admits`)."""
+    col, _ = _column(column, alias)
+    if scope.targets is None:
+        return f"{col} !~ {bind(naming.RESERVED_NAME_PATTERN)}::text"
+    shadows = [shadow for shadow, _ in _readable_shadows(scope, scope.targets)]
+    return f"{col} = ANY({bind([*scope.targets, *shadows])}::text[])"
 
 
 def admits(row: object, scope: LabelScope) -> bool:
@@ -488,6 +557,16 @@ async def scope(org: str, targets: Iterable[str] | None) -> LabelScope:
     return await _loader(org, key)
 
 
+def every_row(*namespaces: str) -> LabelScope:
+    """The plain filter of `namespaces`, which leaves out no row of them: what a write reads
+    of the rows it decides on, whatever its caller may read, so each rewrite carries the
+    row's label columns into its versions and no row is skipped, written over blind or left
+    out of a refusal or scrub; and what a read takes where no loader is installed. A read
+    that serves rows takes the request's `scope`. Every function that calls it is listed
+    with its reason beside the label scope check's exemptions."""
+    return LabelScope(targets=tuple(sorted(set(namespaces))))
+
+
 async def admits_row(org: str, namespace: str, row: object) -> bool:
     """`admits` of `row`, one row a keyed read of `namespace` fetched, under the current
     request's `scope(org, [namespace])`."""
@@ -499,6 +578,14 @@ async def kept_rows[R](org: str, namespace: str, rows: Iterable[R]) -> list[R]:
     the current request's `scope(org, [namespace])`."""
     held = await scope(org, [namespace])
     return [row for row in rows if admits(row, held)]
+
+
+async def hides(org: str, namespace: str, row: object) -> bool:
+    """Whether `admits_row` leaves out `row`, a row of `namespace` that a write read
+    whatever its caller may read; False for no row (None). A read answers such a row as
+    missing, so a refusal over it names none of its content, and of the row at most the id
+    a write that lands above it answers too."""
+    return row is not None and not await admits_row(org, namespace, row)
 
 
 async def where(
@@ -516,6 +603,33 @@ async def where(
     )
 
 
+async def terms(
+    params: dict[str, Any],
+    *,
+    org: str,
+    targets: Iterable[str] | None,
+    column: str = "namespace",
+    alias: str = "",
+) -> tuple[str, str]:
+    """The whole condition and the names alone of the current request's `scope(org,
+    targets)`, as `fill` renders them at `/*label*/` and `/*key*/`: the first
+    (`namespaces_sql`) for the labelled rows a statement reads where versions are resolved,
+    the second (`key_sql`) for a step before version resolution or a table beside them that
+    holds no label column (a ledger, a projection, a link table)."""
+    current = await scope(org, targets)
+    return (
+        namespaces_sql(current, params, column=column, alias=alias),
+        key_sql(current, params, column=column, alias=alias),
+    )
+
+
+async def filled(
+    sql: str, params: dict[str, Any], *, org: str, targets: Iterable[str] | None
+) -> str:
+    """`fill` of the current request's `scope(org, targets)`."""
+    return fill(sql, await scope(org, targets), params)
+
+
 async def where_pg(
     args: list[Any],
     *,
@@ -527,12 +641,20 @@ async def where_pg(
 ) -> str:
     """`pg_namespaces` of the current request's `scope(org, targets)`, each value appended
     to `args` and named by its `$n`."""
+    return pg_namespaces(
+        await scope(org, targets), binder(args), column=column, row=row, alias=alias
+    )
+
+
+def binder(args: list[Any]) -> Callable[[Any], str]:
+    """The `bind` of `pg_namespaces` for a statement whose values are `args`: it appends
+    each value and names it by its `$n`."""
 
     def bind(value: Any) -> str:
         args.append(value)
         return f"${len(args)}"
 
-    return pg_namespaces(await scope(org, targets), bind, column=column, row=row, alias=alias)
+    return bind
 
 
 # --- Content tables that carry no label column, each with its reason ---------------------
@@ -637,6 +759,7 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
                 "loom.code_pr_decision_reads",
                 "loom.code_pr_history",
                 "loom.code_pr_reviews",
+                "loom.code_registrations",
                 "loom.code_repair_done",
                 "loom.code_review_briefs",
                 "loom.code_scip_batches",

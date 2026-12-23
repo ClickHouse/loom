@@ -54,6 +54,7 @@ from server.core.schema.vector_codec_ddl import codec_width
 from server.core.vectors import code_tables
 from server.core.vectors.codes_state import CODED_COLUMNS_SQL
 from server.core.vectors.search_settings import shortlist_multiplier
+from server.knowledge.domain.vector_index import CANDIDATE_SPARE_KEYS
 from server.settings import settings
 
 # not a setting: the gate's bar. A read set at or under a shortlist reads the same rows
@@ -310,6 +311,23 @@ CODED_READS: tuple[Read, ...] = (
         multiplier=_MULTIPLIER,
         read_filter=_KNOWLEDGE_FILTER,
         filter_from=("server/knowledge/domain/live_chunks.py:live_chunk_sql",),
+    ),
+    Read(
+        name="knowledge_copy",
+        file="server/knowledge/store/vector_copy.py",
+        function="candidates",
+        table="loom.chunk_ivf",
+        resolved="module constant",
+        final=False,
+        # the knowledge scan's rows and the keyed read's spare keys, over a namespace whose
+        # whole copy is read in place of its chunks; through clusters the same statement
+        # runs at the multiplier the `ivf` build checked on the namespace's own vectors
+        limit=55,
+        multiplier=_MULTIPLIER,
+        read_filter=(
+            "org = {org:String} AND namespace = {ns:String}"
+            " AND embedding_model = {model:String} AND set_id = 0 AND hidden = 0"
+        ),
     ),
     Read(
         name="conversation_search",
@@ -688,6 +706,9 @@ class Probe:
         force. A renamed entry raises a KeyError here instead of losing its step."""
         reads = {r.name: [r] for r in CODED_READS}
         reads["knowledge_scan"] = [self.knowledge_limit(reads["knowledge_scan"][0])]
+        reads["knowledge_copy"] = [
+            self.knowledge_limit(reads["knowledge_copy"][0], spare=CANDIDATE_SPARE_KEYS)
+        ]
         reads["memory_set_peer_scan"] = [
             dataclasses.replace(
                 reads["memory_set_peer_scan"][0],
@@ -706,12 +727,13 @@ class Probe:
             for label in self.alias_labels
         ]
 
-    def knowledge_limit(self, read: Read) -> Read:
-        """The knowledge scan at the LIMIT a default search binds under the settings in
-        force: a default reranker's head is a LIVE setting."""
+    def knowledge_limit(self, read: Read, *, spare: int = 0) -> Read:
+        """A knowledge read at the LIMIT a default search binds under the settings in
+        force, the vector leg's rows and the `spare` keys it asks for past them: a default
+        reranker's head is a LIVE setting."""
         from server.knowledge.app.knowledge_search import default_vector_leg_rows
 
-        return dataclasses.replace(read, limit=default_vector_leg_rows("-", "-"))
+        return dataclasses.replace(read, limit=default_vector_leg_rows("-", "-") + spare)
 
     def check_label_mismatch(self, read: Read, table: str) -> None:
         """A counting namespace whose rows are all under other labels: no read under the

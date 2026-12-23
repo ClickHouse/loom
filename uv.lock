@@ -846,6 +846,7 @@ dependencies = [
     { name = "pydantic" },
     { name = "pydantic-settings" },
     { name = "pyjwt", extra = ["crypto"] },
+    { name = "python-dotenv" },
     { name = "pywin32", marker = "sys_platform == 'win32'" },
     { name = "pyyaml" },
     { name = "snowballstemmer" },
@@ -927,6 +928,7 @@ lemma = [
 ]
 local-embedder = [
     { name = "fastembed" },
+    { name = "onnxruntime" },
     { name = "pillow" },
     { name = "tokenizers" },
 ]
@@ -977,6 +979,7 @@ requires-dist = [
     { name = "numpy", specifier = ">=1.26" },
     { name = "numpy", marker = "extra == 'transcriber'", specifier = ">=2.5,<3" },
     { name = "onnx-asr", marker = "extra == 'transcriber'", specifier = ">=0.13,<0.14" },
+    { name = "onnxruntime", marker = "extra == 'local-embedder'", specifier = ">=1.23" },
     { name = "onnxruntime", marker = "extra == 'transcriber'", specifier = "==1.32.0" },
     { name = "opentelemetry-api", specifier = ">=1.46.1" },
     { name = "opentelemetry-exporter-otlp-proto-http", specifier = ">=1.27" },
@@ -999,6 +1002,7 @@ requires-dist = [
     { name = "pytest-randomly", marker = "extra == 'dev'", specifier = ">=3.15" },
     { name = "pytest-rerunfailures", marker = "extra == 'dev'", specifier = ">=15.0" },
     { name = "pytest-xdist", marker = "extra == 'dev'", specifier = ">=3.6" },
+    { name = "python-dotenv", specifier = ">=1.2.0" },
     { name = "pywin32", marker = "sys_platform == 'win32'", specifier = ">=311" },
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "referencing", marker = "extra == 'dev'", specifier = ">=0.37.0" },
@@ -1009,7 +1013,7 @@ requires-dist = [
     { name = "sqlglot", marker = "extra == 'extractor'", specifier = ">=30.27,<31" },
     { name = "tenacity", specifier = ">=9.0" },
     { name = "tokenizers", marker = "extra == 'local-embedder'", specifier = ">=0.23.2" },
-    { name = "tree-sitter", marker = "extra == 'code'", specifier = ">=0.23" },
+    { name = "tree-sitter", marker = "extra == 'code'", specifier = ">=0.25" },
     { name = "tree-sitter-bash", marker = "extra == 'code'", specifier = ">=0.23" },
     { name = "tree-sitter-c-sharp", marker = "extra == 'code'", specifier = ">=0.24" },
     { name = "tree-sitter-cpp", marker = "extra == 'code'", specifier = ">=0.23" },

@@ -532,7 +532,8 @@ async def _apply_round(run: _Run, records: list[PathSnapshot]) -> None:
     reads: Any  # the repository, with the round's reads answered from memory
     with sequential_reads():
         async with RoundReads(run.repo, run.org, run.ns) as reads:
-            await reads.prefetch_live([r.path for r in records], model)
+            retired = [r.path for r in records if r.deleted]
+            await reads.prefetch_live([r.path for r in records], model, retired=retired)
             await _write_file_rows(reads, run, live)
             for record in records:
                 if record.deleted:
@@ -671,7 +672,7 @@ async def _retire_unlisted(run: _Run) -> Outcome | None:
         reads: Any
         with sequential_reads():  # live rows the rounds before may have just written
             async with RoundReads(run.repo, run.org, run.ns) as reads:
-                await reads.prefetch_live(paths, run.model)
+                await reads.prefetch_live(paths, run.model, retired=paths)
                 for path in paths:
                     await _retire_path(reads, run, path, gone)
         await _retire_files(run, gone)

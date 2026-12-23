@@ -16,9 +16,10 @@ and the authorization code an approval answers.
    and the one the link was made for, then under the bot's claim
    (`grant_claims.bot_change`) the bot read again, active, consented and still registering
    the link's return URL, the namespaces shown cut to those it still holds a role on, the
-   nonce spent once, the consent row (`record`), and a redirect to the bot with an
-   authorization code and its state. Deny (`deny`) spends the nonce too, so a link gets
-   one answer.
+   revocation of the person's group-consent tokens for the bot when the link names
+   audiences (`_end_group_tokens`), the nonce spent once and the consent row (`record`).
+   With the claim released, a redirect to the bot with an authorization code and its
+   state. Deny (`deny`) spends the nonce too, so a link gets one answer.
 4. The bot redeems the code at the token endpoint with a proof of its key, the PKCE
    verifier and the redirect URI (`redeem_code`), for an access token and a refresh grant.
 5. With the refresh grant and a fresh proof of its key each time, the bot exchanges for
@@ -893,18 +894,29 @@ def opt_out_id(org: str, bot: str, person: str) -> str:
 
 async def _end_group_tokens(org: str, bot: str, person: str, *, reason: str) -> None:
     """Revoke every group-consent token of `bot` issued for `person`, the canonical subject
-    an exchange names: each names `opt_out_id` among its parents. The revocation outlives
-    every token issued before the change it precedes lands, an exchange that read before
-    that change racing it included: past the longest lifetime and the leeway at the
-    setting's cap, which a replica whose leeway was raised during a roll verifies within,
-    so they end on every replica within the revocation list's refresh. While it holds, the
-    exchange refuses the person (`exchange_for_member`). Called under the change's claim.
-    ConsentUnavailable when it cannot be written."""
+    an exchange names: each names `opt_out_id` among its parents. Called under the claim of
+    the change it precedes. The revocation lasts past the end of every token issued before
+    that change lands, including one minted by an exchange that read the store before the
+    change landed: the longest lifetime, the leeway at the setting's cap (a replica whose
+    leeway was raised during a roll verifies within it), the time the change takes to land
+    and the replicas' clock skew (`revocation.CLOCK_SKEW_S`). Those tokens end on every
+    replica within the revocation list's refresh, and while the revocation holds, the
+    exchange refuses the person (`exchange_for_member`). ConsentUnavailable when it cannot
+    be written."""
     from server.auth.oauth import setting_cap
 
     lifetime = TOKEN_TTL_MAX_S + setting_cap("jwt_leeway_seconds")
-    # The change's write lands within its claim's TTL of now, which is taken under that
-    # claim (`to_its_end_within_claims`), and the minting replica's clock may run ahead.
+    # `_now()` is read under the claim this revocation is written under, of TTL
+    # `CLAIM_TTL_S` (`grant_claims.TTL_S`): the bot's for an approval, the pair's for an
+    # opt-out. The change itself is cut off `grant_claims.CHANGE_S` after its claims are
+    # taken, or sooner (`grant_claims._bounded`). The consent's write runs on past that
+    # (`_write`, through `to_its_end_within_claims`) until the earliest end of the claims
+    # held, which `grant_claims._held` keeps: the TTL less two statement bounds past this
+    # claim (`grant_claims._claimed_all`, `grant_claims._STATEMENT_S` each), since an
+    # approval takes the bot's claim before the pair's. A statement sent before then may
+    # still commit within one more bound: the write lands by the TTL less one bound, and the
+    # bound left up to `CLAIM_TTL_S` is margin. The minting replica's clock may also run
+    # ahead (`CLOCK_SKEW_S`).
     lands = CLAIM_TTL_S + revocation.CLOCK_SKEW_S
     until = _now() + timedelta(seconds=lifetime + lands)
     with unavailable("revoke the bot's tokens"):
@@ -1994,12 +2006,13 @@ async def exchange_for_member(
     the bot binds audiences gets that `delegation_required` answer too, with a link that
     asks for those audiences, before their groups are read: a group consent's token would
     read wider than they consented to, and the answer says nothing of their membership.
-    A member whose opt-out id this process's revocation list holds revoked gets the answer
-    a person no group consent covers gets, once their coverage is read: until that
-    revocation lapses after the approval of a consent of theirs that binds audiences
-    (`approve`), even once it binds none, or before their opt-out's row lands. A token
-    minted then would be refused on every request. `since` was taken before anything was
-    read; `jkt`, when given, the DPoP key the token is bound to."""
+    Once their coverage is read, a member whose opt-out id this process's revocation list
+    holds gets the answer a person no group consent covers gets, since requests refuse a
+    token minted then until the revocation lapses. That answer runs from the approval of a
+    consent of theirs that binds audiences (`approve`) until the revocation lapses, even
+    after that consent ends or binds none, and from an opt-out (`opt_out`) until its row
+    lands, which the coverage read then answers as an opt-out. `since` was taken before
+    anything was read; `jkt`, when given, the DPoP key the token is bound to."""
     from server.auth import login
     from server.auth.oauth_store import token_id
 

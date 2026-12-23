@@ -108,6 +108,7 @@ from server.erasure.domain.scopes import (
 )
 from server.erasure.store import exports as erasure_exports
 from server.erasure.store import ledger as erasure_ledger
+from server.erasure.store import pg_ledger as erasure_pg_ledger
 from server.erasure.store import writes_left
 from server.erasure.store.rows import RequestStatusRow
 from server.erasure.store.stamped import may_have_tombstoned
@@ -928,6 +929,8 @@ async def _erasure_status(input: ErasureStatusInput) -> ErasureStatusOutput:
         reference=str(row.get("reference") or ""),
     )
     out.copies_reached = _detail_copies(out.erasure_id, detail, row.get("completed_at"))
+    if pg.enabled() and out.status == "completed":
+        out.keys_retired = await _keys_retired(str(row["org"]), out.erasure_id)
     if scope_type == "speaker":
         _set_speaker_counts(out, _detail_counts(detail))
         _set_speaker_receipt(out, speaker, detail, auth)
@@ -983,6 +986,17 @@ def _set_hold_fields(
         else [WaitingOnHold(**w) for w in fields.waiting_on_holds]
     )
     out.holds_partial = fields.holds_partial
+
+
+async def _keys_retired(org: str, erasure_id: str) -> bool | None:
+    """The receipt's `keys_retired` from Postgres's ledger; None, noted, when it could not
+    be read: the status answers from ClickHouse's ledger without it."""
+    try:
+        return await erasure_pg_ledger.keys_retired(org, erasure_id)
+    except Exception as e:  # noqa: BLE001 — the status answers without the receipt
+        log.warning("erasure.status: keys_retired unread (%s)", type(e).__name__)
+        degradations.partial("erasure.status", "keys_retired_unread")
+        return None
 
 
 async def _sources_left(org: str) -> tuple[list[SourceWithoutReader] | None, bool]:

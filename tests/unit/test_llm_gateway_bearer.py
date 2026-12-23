@@ -275,11 +275,12 @@ def test_a_bearer_deployment_builds_real_providers_with_no_key(token_file, monke
     from server.llm.client import provider_key_missing
     from server.observability.problems import HealthState, collect_problems
 
+    monkeypatch.setattr(settings, "embedding_model", "gemini-embedding-2")
     monkeypatch.setattr(settings, "embedding_provider", "compatible")
     monkeypatch.setattr(settings, "embedding_base_url", "https://gateway.example/v1")
     monkeypatch.setattr(settings, "embedding_dim", 8)
     monkeypatch.setattr(settings, "llm_provider", "openai")
-    assert isinstance(embedder._served("gemini-embedding-2"), CompatibleEmbedder)
+    assert isinstance(embedder._served(), CompatibleEmbedder)
     assert not provider_key_missing("openai") and not provider_key_missing("anthropic")
     codes = {p.code for p in collect_problems(settings, HealthState(env={}))}
     assert "llm_key_missing" not in codes and "embedder_key_missing" not in codes

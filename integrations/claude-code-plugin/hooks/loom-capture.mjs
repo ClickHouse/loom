@@ -40,6 +40,7 @@ import {
   readCodeStash,
   writeCodeStash,
 } from "../lib/after-tool.mjs";
+import { codeResponsePaths } from "../lib/code-answer.mjs";
 import { hookClient } from "../lib/hook-client.mjs";
 import {
   checkoutAt,
@@ -49,6 +50,7 @@ import {
   inferActionType,
   planeEnabled,
   postFireAndForget,
+  promptRecallMode,
   readStdinJson,
   redactHead,
   redactTail,
@@ -267,36 +269,6 @@ export function buildObservation(event, payload, scope) {
 
 const CODE_OUTCOME_OP = "code.outcome";
 
-/** Repo paths a code op's response points at, whatever its shape. Exported
- *  for tests via handleCodeSignals' behaviour; kept tiny and total. */
-export function codeResponsePaths(body) {
-  const out = new Set();
-  const take = (rows, key = "path") => {
-    if (!Array.isArray(rows)) return;
-    for (const r of rows) {
-      const v = r && typeof r === "object" ? r[key] : r;
-      if (typeof v === "string" && v) out.add(v);
-    }
-  };
-  take(body.results); // search
-  take(body.definitions); // symbol, trace
-  take(body.citations); // ask
-  take(body.edges); // callers / callees (call-site file)
-  take(body.impacted_symbols); // impact
-  take(body.touched_symbols);
-  take(body.matches); // grep
-  take(body.related?.matches);
-  take(body.related?.definitions);
-  take(body.related?.dependencies);
-  take(body.evidence); // verify
-  take(body.frames); // trace (resolved frames)
-  take(body.paths, null); // history (plain strings)
-  if (Array.isArray(body.definitions)) {
-    for (const definition of body.definitions) take(definition?.examples);
-  }
-  return [...out].slice(0, 50);
-}
-
 /** Why a grep followed a code answer, from the server's closed vocabulary:
  *  the answer abstained, or it came back with no path to
  *  open, or the agent grepped despite an answer it could have used. The
@@ -456,16 +428,19 @@ async function main() {
       /* the spool stays for the idle sweep */
     }
   }
-  // Which store a call saved to, for the run's close. Codex starts this script
-  // itself after a tool call; under Claude Code loom-record counts the call.
-  if (
+  // Codex starts this script itself after a tool call; under Claude Code loom-record
+  // does both of these.
+  const inCodex =
     resolvedEvent === "PostToolUse" &&
     hookClient() === "codex" &&
-    path.basename(process.argv[1] || "") === "loom-capture.mjs" &&
-    planeEnabled("ledger") &&
-    runLedgerEnabled()
-  ) {
+    path.basename(process.argv[1] || "") === "loom-capture.mjs";
+  // Which store a call saved to, for the run's close.
+  if (inCodex && planeEnabled("ledger") && runLedgerEnabled()) {
     (await import("../lib/store-writes.mjs")).noteStoreWrite(payload);
+  }
+  // The files the call read or edited, for the topic gate at the next prompts.
+  if (inCodex && planeEnabled("memory") && promptRecallMode() === "topic") {
+    (await import("../lib/session-paths.mjs")).notePaths(payload);
   }
 
   const token = resolveToken();

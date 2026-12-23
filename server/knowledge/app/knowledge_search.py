@@ -13,6 +13,7 @@ import functools
 import heapq
 import logging
 import time
+from collections.abc import Collection
 from contextlib import nullcontext, suppress
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -70,6 +71,8 @@ from server.knowledge.app import (
     hit_priors,
     lexical_leg,
     lifecycle,
+    link_filters,
+    links_expand,
     links_read,
     live_search,
     permission_recheck,
@@ -80,6 +83,7 @@ from server.knowledge.app import (
 )
 from server.knowledge.app import gaps as gaps_app
 from server.knowledge.app.coverage_sources import Sources, SourcesUnread, beside
+from server.knowledge.app.link_filters import LinkFilterTerms
 from server.knowledge.app.marks_read import Key
 from server.knowledge.app.readable import readable_namespaces, readable_subset
 from server.knowledge.app.source_access import (
@@ -313,6 +317,7 @@ class _SearchRenderer:
                 *(self.clamp.applied if self.clamp is not None else ()),
                 *applied,
                 *_literal_applied(self.input),
+                *self.vector.applied(),
                 *hit_priors.unapplied(self.input, self.preferred, documents=self.document_fields),
                 *rewrite_leg.applied(self.rewrite, dropped=self.lexical.rewrite_dropped),
             ],
@@ -646,14 +651,19 @@ def _literal_split(hits: list[_SearchHit]) -> tuple[list[_SearchHit], list[_Sear
     return pinned, [h for h in hits if "literal" not in h.matched_by]
 
 
-def _covered(input: KnowledgeSearchInput, output: KnowledgeSearchOutput) -> Coverage:
+def _covered(
+    input: KnowledgeSearchInput,
+    output: KnowledgeSearchOutput,
+    expanded: LegCoverage | None,
+) -> Coverage:
     """The coverage (`input.coverage`) of a knowledge.search answer, read once its every
-    read ended: its documents leg (`knowledge_leg`), the sources of the namespaces it
-    read, the copies its reads left out for their state and the chunks they left out for
-    the audience (`coverage_tally`), and the notes its producers added to the output,
-    naming only the hits it serves. The leg reads partly searched for the audience only
-    when part of what the audience cost it went uncounted: its reads count every namespace
-    the audience cut from its scope, and the mirrored copies it cost them, which no count
+    read ended: its documents leg (`knowledge_leg`) and the leg of its hits' linked items
+    when it has one (`links_expand`), the sources of the namespaces it read, the copies
+    its reads left out for their state and the chunks they left out for the audience
+    (`coverage_tally`), and the notes its producers added to the output, naming only the
+    hits it serves. The documents leg reads partly searched for the audience only when
+    part of what the audience cost it went uncounted: its reads count every namespace the
+    audience cut from its scope, and the mirrored copies it cost them, which no count
     covers, mark the tally (`note_audience_mirrors`)."""
     leg = knowledge_leg(
         output._lexical,
@@ -671,8 +681,11 @@ def _covered(input: KnowledgeSearchInput, output: KnowledgeSearchOutput) -> Cove
         ("no_created_at", output._no_created_at),
     )
     trimmed = {reason: n for reason, n in counts if n}
+    legs = [audience_marked(leg, coverage_tally.audience_uncounted())]
+    if expanded is not None:
+        legs.append(expanded)
     return present_coverage(
-        [audience_marked(leg, coverage_tally.audience_uncounted())],
+        legs,
         sources=output._sources,
         withheld=coverage_tally.withheld(),
         trimmed=trimmed or None,
@@ -926,9 +939,16 @@ async def _knowledge_search(input: KnowledgeSearchInput) -> KnowledgeSearchOutpu
     rechecks, recheck_applied = permission_recheck.clamp(input.recheck_permissions)
     if recheck_applied is not None:
         input = input.model_copy(update={"recheck_permissions": rechecks})
+    expanding = await links_expand.prepare(
+        input.org,
+        input.namespace,
+        input.expand,
+        op="knowledge.search",
+        reads=functools.partial(_expansion_reads, input),
+    )
     # Every read below counts the copies it leaves out for their state into the answer's
     # coverage, and the rechecks of every render of the page count their asks together.
-    with coverage_tally.collect(), permission_recheck.one_page():
+    with coverage_tally.collect() as tally, permission_recheck.one_page():
         if input.glossary:
             from server.knowledge.app import glossary_search
 
@@ -939,12 +959,21 @@ async def _knowledge_search(input: KnowledgeSearchInput) -> KnowledgeSearchOutpu
             output = await _ordinary_search(input)
         if recheck_applied is not None:
             output = output.model_copy(update={"applied": [*output.applied, recheck_applied]})
-        coverage = _covered(input, output)
+    # After the glossary's passages, and outside the tally: the linked items move no hit,
+    # and the copies their reads leave out count nowhere in the answer.
+    with private_work() if request_work.mirror_marked() else nullcontext():
+        expanded = await links_expand.decorate(
+            input.org, input.namespace, expanding, output.results, op="knowledge.search"
+        )
+    # The coverage reads the search's own tally again.
+    with coverage_tally.collect(tally):
+        coverage = _covered(input, output, expanded)
     metrics.record_coverage("knowledge.search", coverage)
     # on the reply, not the render: a checked search can render again, and the glossary
     # adds and drops hits
     request_work.note_served_hits(hit_marks.served_key(hit) for hit in output.results)
-    return output.model_copy(update={"coverage": coverage})
+    applied = [*output.applied, *(expanding.applied if expanding is not None else ())]
+    return output.model_copy(update={"coverage": coverage, "applied": applied})
 
 
 async def _ordinary_search(
@@ -952,6 +981,9 @@ async def _ordinary_search(
 ) -> KnowledgeSearchOutput:
     if input.live_sources:
         return await _search_with_live_sources(input)  # records no miss (`_missed`)
+    if link_filtered(input) and input._links is None:
+        # Onto `input`, once a request: the glossary's pass copies it after this search.
+        await compile_links(input)
     checked = await checked_knowledge_search(input, gaps=gaps)
     source_publication.retain(checked.proofs)
     return _sourced(checked.output, checked.sources)
@@ -1152,6 +1184,8 @@ async def resolve_search(
         after = search_cursor.decode(input.cursor, _cursor_digest(input))
     if scope is None:
         scope = await resolve_scope(input)
+    if input._links is None:
+        await compile_links(input, scope=scope)
     return SearchRequest(
         input,
         scope.namespaces,
@@ -1198,6 +1232,30 @@ async def resolve_scope(input: KnowledgeSearchInput, *, refuse: bool = True) -> 
     return SearchScope(tuple(namespaces), tuple(skipped), selection, cut)
 
 
+def link_filtered(input: KnowledgeSearchInput) -> bool:
+    """Whether `input` sends a link filter."""
+    return input.linked_to is not None or input.not_linked is not None
+
+
+async def compile_links(
+    input: KnowledgeSearchInput,
+    *,
+    scope: SearchScope | None = None,
+    among: Collection[tuple[str, str]] | None = None,
+) -> None:
+    """Compile `input`'s link filters over the documents its search reads (`scope`,
+    resolved here when not given) onto it (`input._links`), so a caller refuses a filter
+    before any section reads and the search compiles it no second time. With `among`, the
+    documents a later page serves again, `not_linked` reads theirs alone
+    (`link_filters.compile_link_filters`)."""
+    if scope is None:
+        # A later page serves what its first answer kept: a source gone since refuses none.
+        scope = await resolve_scope(input, refuse=among is None)
+    input._links = await link_filters.compile_link_filters(
+        input, scope.namespaces, scope.sources, among=among
+    )
+
+
 def _scoped_for_caller(input: KnowledgeSearchInput) -> KnowledgeSearchInput:
     """`input` as the caller's search reads it: an end user's search reads what it names
     (`namespaces`), not every collection the user reaches, so another agent's files stay
@@ -1207,6 +1265,15 @@ def _scoped_for_caller(input: KnowledgeSearchInput) -> KnowledgeSearchInput:
     if is_end_user(current_auth()) and "namespace_scope" not in input.model_fields_set:
         return input.model_copy(update={"namespace_scope": "this"})
     return input
+
+
+async def _expansion_reads(input: KnowledgeSearchInput) -> list[str]:
+    """Every readable namespace of the scope of a search of `input` (`_search_scope`),
+    those its namespace limit left unread among them, since a source filter reads a
+    selected source there in place of a namespace that holds none (`resolve_scope`): the
+    namespaces whose hits its expansion may decorate, and maybe more."""
+    (read, skipped), _cut = await _search_scope(_scoped_for_caller(input))
+    return [*read, *skipped]
 
 
 async def _search_scope(input: KnowledgeSearchInput) -> tuple[Split, AudienceCut]:
@@ -1474,6 +1541,8 @@ _HARD_FILTERS = (
     "contains",
     "sources",
     "kinds",
+    "linked_to",
+    "not_linked",
 )
 
 # The filters a live source cannot honour. `namespaces` is not one: it is how a request
@@ -1768,11 +1837,17 @@ def _cursor_digest(input: KnowledgeSearchInput) -> str:
     # The kinds an unset date compares by creation: a listing whose dated arm differs never
     # pages on the same cursor.
     by_creation = _created_kinds(input)
+    links = {
+        name: sent.model_dump(mode="json")
+        for name in ("linked_to", "not_linked")
+        if (sent := getattr(input, name)) is not None
+    }
     return filters_digest(
         {
             "tokens": query_words(input),
             **{name: getattr(input, name) for name in (*scope, *filters, *kinds, *exact)},
             **({"created_kinds": list(by_creation)} if by_creation else {}),
+            **links,
         }
     )
 
@@ -2008,10 +2083,20 @@ def scoped_query(
         block_types=list(input.block_types),
         every_token=words if input.match == "all" else [],
         docset=docset_of(input),
+        **_link_docs(input),
         brute_force=input.brute_force,
         include_hidden=input.include_hidden,
         **legs,
     )
+
+
+def _link_docs(input: KnowledgeSearchInput) -> dict[str, Any]:
+    """The documents `input`'s compiled link filters keep and leave out, as the legs
+    take them. A filter sent and not compiled reads nothing rather than unfiltered."""
+    links: LinkFilterTerms | None = input._links
+    if links is None:
+        return {"linked_docs": ()} if link_filtered(input) else {}
+    return {"linked_docs": links.linked, "unlinked_docs": links.unlinked}
 
 
 def _namespaces_search(

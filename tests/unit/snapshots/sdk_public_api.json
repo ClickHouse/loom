@@ -221,7 +221,8 @@
           "document_source",
           "document_day",
           "term_kind",
-          "term_name"
+          "term_name",
+          "mirror_purges"
         ],
         "reads": [
           "since",
@@ -1772,6 +1773,10 @@
               "options"
             ],
             "changes": [
+              "body",
+              "options"
+            ],
+            "clean_up": [
               "body",
               "options"
             ],
@@ -3668,6 +3673,9 @@
             "ratelimit_set": [
               "body"
             ],
+            "request_alerts": [
+              "body"
+            ],
             "reset_model_configuration": [
               "body"
             ],
@@ -3970,7 +3978,8 @@
           "reply_chars",
           "include_hidden",
           "include_superseded",
-          "fresh"
+          "fresh",
+          "links"
         ],
         "get_pages": [
           "source_uri",
@@ -5088,7 +5097,9 @@
           "summary",
           "checks",
           "commits",
-          "pr_number"
+          "pr_number",
+          "memories_misled",
+          "memories_likely_used"
         ],
         "get": [
           "run_id"
@@ -5239,6 +5250,7 @@
         ],
         "history": [
           "task_id",
+          "since_seq",
           "limit"
         ],
         "list": [

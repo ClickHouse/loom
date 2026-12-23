@@ -81,6 +81,8 @@ PASSTHROUGH: Final = (
     "brute_force",
     "rerank",
     "snippet_chars",
+    "linked_to",
+    "not_linked",
 )
 
 
@@ -128,13 +130,18 @@ def instants_asked(input: SearchInput, order: Order) -> Instants | None:
             "match": input.match == "all",
             "uri_prefix": bool(input.uri_prefix),
             "sections": input.sections is not None and not answering & set(input.sections),
-            # The source filters read today's registry, and a listing by date today's rows.
+            # The source filters read today's registry, the link filters today's links,
+            # and a listing by date today's rows.
             "sources": bool(input.sources),
             "kinds": bool(input.kinds),
+            "linked_to": input.linked_to is not None,
+            "not_linked": input.not_linked is not None,
             "date": input.date == "created",
             "order": order == "recent",
             # A recheck asks the source whether the caller reads the item now.
             "recheck_permissions": input.recheck_permissions > 0,
+            # Links are read as they stand now.
+            "expand": input.expand is not None and input.expand.links is not None,
             # The document filters, which only the knowledge section honours.
             "session_ids": validity and bool(input.session_ids),
             "source_classes": validity and bool(input.source_classes),
@@ -234,7 +241,8 @@ async def build_plan(
     knowledge scope and source access are prepared after the consent is narrowed,
     unless the knowledge section does not run; at a record time the knowledge section
     reads the addressed namespace's passages then, and what that read cannot honour is
-    refused here."""
+    refused here. The link filters are compiled before the knowledge scope is prepared
+    (`compile_links`), so a filter they refuse refuses the request."""
     from server.knowledge.app import past_time as knowledge_past
     from server.knowledge.app.knowledge_search import resolve_scope
 
@@ -330,7 +338,7 @@ async def build_plan(
     knowledge = None
     if reads and "knowledge" in sections and not input.reviewed_only and instants is None:
         with named_scope(input.org, names):
-            knowledge = await _prepare_knowledge(know_input, repo_namespace, scope)
+            knowledge = await _linked_knowledge(know_input, repo_namespace, scope)
     live_deadline_s, live_applied = _live_deadline(
         input.live_deadline_ms if "live" in sections else None
     )
@@ -519,6 +527,20 @@ def knowledge_input(
         recheck_permissions=recheck_permissions,
         **{name: getattr(input, name) for name in PASSTHROUGH},
     )
+
+
+async def _linked_knowledge(
+    input: KnowledgeSearchInput, repo_namespace: str, scope: SearchScope | None
+) -> tuple[repo_docs.RepoSearchRequest | Exception, ReadPlan]:
+    """`_prepare_knowledge`, with `input`'s link filters compiled onto it first, outside
+    the preparation, whose error only the knowledge section would report: a filter they
+    refuse refuses the request. The search reads the scope they were compiled over."""
+    from server.knowledge.app.knowledge_search import compile_links, link_filtered, resolve_scope
+
+    if link_filtered(input):
+        scope = scope or await resolve_scope(input)
+        await compile_links(input, scope=scope)
+    return await _prepare_knowledge(input, repo_namespace, scope)
 
 
 async def _prepare_knowledge(

@@ -579,6 +579,16 @@ _PATHS: dict[str, PathRule] = {
             "them; the import's receipt is their record"
         ),
     ),
+    "backup.restore": PathRule(
+        "housekeeping",
+        _EVERY,
+        "cli",
+        reason=(
+            "empties the tables of a fresh database of what its own migration wrote, then "
+            "restores a backup into them before any server starts; `loom reconcile` runs "
+            "the removals after the backup's point again"
+        ),
+    ),
     "pg.boot_copy": PathRule(
         "replace",
         frozenset({"pg:loom.knowledge_schema_checks"}),
@@ -725,6 +735,23 @@ _PATHS: dict[str, PathRule] = {
             "that deleted the namespace's index state"
         ),
     ),
+    # The deletes of a document namespace's `ivf` build
+    # (`server/knowledge/app/vector_ivf_build.py`), its rewrite's and its prune's, and the
+    # copy back-fill's of the generations it trains
+    # (`server/knowledge/app/vector_copy_backfill.py`).
+    "vector_index.ivf_build": PathRule(
+        "housekeeping",
+        frozenset({"loom.chunk_ivf", "loom.vector_centroids"}),
+        "worker",
+        reason=(
+            "deletes the coded copy rows an `ivf` build's rewrite inserted again under their "
+            "cluster, which serve in their place; the centroid generations below the one "
+            "the namespace serves, once no read routes by them; and a generation the copy "
+            "back-fill trained that failed its recall check or was named past an erasure's "
+            "wait, which no read routes by; all are copies or means of vectors loom.chunks "
+            "holds, and a removal of chunk rows deletes their copy rows on its own path"
+        ),
+    ),
     "conflict.unallow": PathRule(
         "housekeeping",
         frozenset({"pg:loom.conflict_allowlist"}),
@@ -802,6 +829,11 @@ _PATHS: dict[str, PathRule] = {
             "loom.entity_triple_memories",
             "loom.entity_edges",
             "loom.entity_triples",
+            # The names only the purged rows projected (`entity_names.prune_names`).
+            "loom.entity_canonical_map",
+            "loom.entity_name_keys",
+            "loom.entity_degree",
+            "loom.entity_decisions",
             # A row derived from a decision a provider's terms purge, and its copies.
             "loom.shared",
             "loom.shared_versions",
@@ -1066,6 +1098,12 @@ def stable_record_id(kind: str, key: str) -> str:
     return str(uuid.uuid5(OUTBOX_NS, f"{kind}:{key}"))
 
 
+def erasure_record_id(erasure_id: str) -> str:
+    """The record id the saga of erasure `erasure_id` writes its record under, and
+    `loom reconcile` finds that record by."""
+    return stable_record_id("erasure", erasure_id)
+
+
 # -- writing ------------------------------------------------------------------------------
 
 # Refused outbox writes by effect, and the records left unwritten after a failed removal
@@ -1073,6 +1111,35 @@ def stable_record_id(kind: str, key: str) -> str:
 FAILED: Counter[str] = Counter()
 # kind -> when its last refusal was logged (`time.monotonic()`).
 _WARNED: dict[str, float] = {}
+# The record id of the journalled change a reconcile is making again (`replaying`).
+_replaying: ContextVar[str] = ContextVar("governance_replaying", default="")
+# Whether a restore drill is running (`drilling`).
+_drilling: ContextVar[bool] = ContextVar("governance_drilling", default=False)
+
+
+@contextmanager
+def replaying(record_id: str) -> Iterator[None]:
+    """Inside the block `loom reconcile` makes the journalled change `record_id` again:
+    `record` writes no outbox row and answers that id, since the replay is that change and
+    the journal holds it already."""
+    token = _replaying.set(record_id)
+    try:
+        yield
+    finally:
+        _replaying.reset(token)
+
+
+@contextmanager
+def drilling() -> Iterator[None]:
+    """Inside the block a restore drill (`loom reconcile --journal-read-only`) runs over
+    restored copies of the stores: `record` writes no outbox row and answers the ids it
+    would have written, so nothing the drill changes reaches, through a drainer of its
+    outbox, the journal it reads."""
+    token = _drilling.set(True)
+    try:
+        yield
+    finally:
+        _drilling.reset(token)
 
 
 def _row(change: Change, n: int) -> dict[str, Any]:
@@ -1107,9 +1174,11 @@ async def record(changes: Change | Sequence[Change], *, pg_conn: Any = None) -> 
     if where is None:
         return []
     batch = [changes] if isinstance(changes, Change) else list(changes)
+    if replayed := _replaying.get():
+        return [replayed] * len(batch)
     rows = [_row(c, n) for n, c in enumerate(batch)]
-    if not rows:
-        return []
+    if not rows or _drilling.get():
+        return [r["record_id"] for r in rows]
     try:
         if where == "postgres":
             await outbox.insert_pg(rows, conn=pg_conn)
@@ -1371,12 +1440,12 @@ def _kind(table: str) -> str:
     return table.removeprefix("loom.")
 
 
-async def _stored(
-    table: str, rows: Sequence[Mapping[str, Any]], pg_conn: Any
+async def stored_rows(
+    table: str, rows: Sequence[Mapping[str, Any]], pg_conn: Any = None, *, client: Any = None
 ) -> Sequence[Mapping[str, Any]]:
     """The stored rows of the keys `rows` name, read from the table's store at sequential
     consistency, never a cache: a Postgres head on the caller's connection when there is
-    one, else ClickHouse's newest version."""
+    one, else ClickHouse's newest version, through `client` when given."""
     spec = TABLE_KEYS[table]
     keys = list(rows_by_key(table, rows))
     if not keys:
@@ -1398,7 +1467,7 @@ async def _stored(
         where = f"({', '.join(names)}) IN {{keys:Array(Tuple({', '.join(types)}))}}"
         param = [tuple(k) for k in keys]
     with ch.sequential_reads():
-        return await ch.get_client().query_all(
+        return await (client or ch.get_client()).query_all(
             f"SELECT * FROM {table} FINAL WHERE {where}", params={"keys": param}
         )
 
@@ -1518,7 +1587,7 @@ async def _held(
     """The stored rows a governed write compares: the caller's, its reader's, else the
     table's own read."""
     if stored is None:
-        return await _stored(table, keyed, pg_conn)
+        return await stored_rows(table, keyed, pg_conn)
     return await stored() if callable(stored) else stored
 
 

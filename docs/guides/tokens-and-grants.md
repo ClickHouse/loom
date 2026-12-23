@@ -218,8 +218,9 @@ Roles are ordered; a higher role satisfies every check for a lower one. Each op 
 | `org_admin`      | Every standard namespace of its own org, never a restricted one, a repository or another org's, with the org's accounts and its org-wide views (for example `cost.summary` without a namespace). Carried from sign-in by the org's org admins ([org admins](#org-admins)).                                                                                                                                         |
 | `platform_admin` | Every namespace of every org but restricted ones and repositories (which it reads), and the cross-org operator views. Conferred at login to the handles in `LOOM_PLATFORM_ADMINS`, to its emails only when an IdP verified them, and to members of the IdP group `LOOM_OIDC_PLATFORM_ADMIN_GROUP` names; to every token of a bot registered `--platform-admin`; minted only for a service account, with an expiry. |
 
-Grants carry only `viewer`, `writer` or `admin`, and so do tokens, except a
-`platform_admin` one: a bot's ([Bots and CI](../operations/sso.md#bots-and-ci)) or
+Grants carry only `viewer`, `writer` or `admin`, and so do tokens, except an
+[org admin's](#org-admins) and a `platform_admin` one. A `platform_admin` token is a bot's
+([Bots and CI](../operations/sso.md#bots-and-ci)) or one minted with
 `loom mint-token --platform-admin --subject sa:<name> --ttl-days <n>`, which refuses a token
 that never expires. The role spans every org, so `/v1/admin/bots.create` registers such a
 bot only for a person every org of the namespace directory, and on a cell every org the
@@ -241,12 +242,19 @@ An account becomes an org admin, from its next sign-in, when:
 
 - it redeems its org's owner claim, the first org admin of an org that `org.create` or a
   self-service sign-up made;
+- it is a personal org's first account, made by its owner's first sign-in
+  ([personal orgs](../operations/sso.md#personal-orgs));
 - it signs in through the org's own
   [sign-in connection](../architecture/security.md#an-orgs-own-sign-in-connection) as a
   member of the connection's `admin_group`;
 - an org admin of the org makes it one: **Make org admin** on the **Users** page, or
   `org.admin.add` with `org` and `subject`;
 - a platform admin makes it one: the same page, or `org.update` with `add_org_admin`.
+
+Every way but the connection's admin group writes a row of `loom.org_admins`, which a cell
+keeps, or, with no router, a deployment under the ClickHouse authority. A Postgres-authority
+deployment with no router keeps none: there every change to them and the mint below refuse,
+and only a connection's admin group or a gateway's `roles` claim gives the role.
 
 On a deployment where nobody signs in, the operator mints an org admin's token with
 `loom mint-token --org <org> --subject <account> --roles org_admin`, which refuses a
@@ -426,6 +434,18 @@ curl -s "$LOOM_BASE_URL/v1/grants.create" -H "Authorization: Bearer $ADMIN_TOKEN
   unverified account naming it, and the grants there of the tokens those accounts made.
   When the address held a row of its own there, its revoke also takes the grants of the
   tokens those accounts made there, unless one still holds an active grant of its own.
+- **A grant under an address reaches the person who proved it as an alias.** Once a person
+  proves an address as their
+  [verified alias](../features/knowledge.md#a-persons-email-aliases), a grant stored under
+  it admits them, one made before the proof included, while the alias admits them: their
+  account is active with a verified email and no other account holds the address. An
+  address with a letter beyond ASCII is the exception: grant it again once the alias is
+  verified, which writes the grant under the person's login name. A removal of the alias
+  ends it as a revoke does, within `LOOM_ACL_WATERMARK_POLL_SECONDS` in every process. A
+  registry row whose write moves no grants watermark (a first write's registration,
+  `loom namespaces-adopt`, a new collection's directory row, `collections._write_new`)
+  ends it within `LOOM_GRANT_CACHE_TTL_SECONDS` (10 s) instead when its owner is the
+  address.
 - **Registering is owning.** `namespace.register` makes the caller the namespace's `admin`.
   With self-signup (`LOOM_IDENTITY_PROVIDER=trust-network`) the first principal to claim a
   name owns it; `loom claim-release --org <org> --namespace <ns>` revokes its grants,
@@ -469,10 +489,11 @@ curl -s "$LOOM_BASE_URL/v1/grants.create" -H "Authorization: Bearer $ADMIN_TOKEN
 email tied to it and an address the person holds as a
 [verified alias](../features/knowledge.md#a-persons-email-aliases) fold into one row, the
 other spellings in `also`. A person with an active grant reads `active` at their highest
-active role, with any request of theirs in `pending_role`. The gate admits nobody by a row
-stored under an alias's address before the person proved it, since it ties accounts alone:
-such a row sets no role and stays in `also`, and a person with no other row is listed by
-it, under the address. A page holds up to `limit` rows (default 100, at most 500). When
+active role, with any request of theirs in `pending_role`. A row stored under an alias's
+address before the person proved it counts as theirs, as the gate admits them by it,
+except at an address with a letter beyond ASCII, by which the gate admits nobody: such a
+row sets no role and stays in `also`, and a person with no other row is listed by it,
+under the address. A page holds up to `limit` rows (default 100, at most 500). When
 more people follow, the answer carries `truncated: true` and a `next_cursor`; send it back
 as `cursor`, with the same `org` and `namespace`, until `next_cursor` is null. A person is
 folded before the page is cut, so no page splits one. The cursor names the namespace it
@@ -497,8 +518,10 @@ walks every page, up to `max_pages`.
   `grants.list`; a client walking the pages stops there with an error, as the SDK does.
 - **Every page reads the whole namespace.** A page groups all of the namespace's live grants,
   scans the org's account directory for their ties and reads the verified aliases at every
-  address ever granted there, so a late page costs what the first does: two statements, and
-  a third when an alias is found.
+  address ever granted there, so a late page costs what the first does: under ClickHouse two
+  statements, and a third when an alias is found (its admission); under the Postgres
+  authority up to five (the verified aliases, the admission of an alias found, the subjects
+  ever granted there, their accounts and the page).
 
 `grants.list_invites`, `admin.users`, `namespace.list` and `erasure.list` page the same
 way: send `next_cursor` back as `cursor` with the same filters until it is null. A cursor
@@ -556,9 +579,10 @@ in the Python SDK sends the same call.
   spelling for and `grants.revoke` of the spelling reaches; anything else folds onto itself
   in any case. An unverified email or an alias not yet proved ties nothing: it is covered
   only by a row stored under it. Only the rows the gate reads answer for a person: a row
-  stored under an address before the person proved it as an alias admits nobody, so it
-  covers no spelling of theirs, the address included, and the grant the program then makes
-  to the address is written under the login handle.
+  stored under an address before the person proved it as an alias admits them and covers
+  every spelling of theirs, unless the address has a letter beyond ASCII. Such a row
+  admits nobody, so it covers no spelling of theirs, the address included, and the grant
+  the program then makes to the address is written under the login handle.
 - **An email two active accounts verify names neither**, so it is answered `null`. A row
   stored under such an email folds onto the account whose handle sorts first, as
   `grants.list` lists it, though the gate admits both accounts by it, so the other
@@ -585,9 +609,24 @@ in the Python SDK sends the same call.
   `grants.list`, and `granted_by` names it by its `sa:` subject on the grants it gave. The
   answer names only the spellings sent and the subjects `grants.list` already lists on
   that namespace; a spelling with no live row there is `null` whatever account holds it,
-  so the call is no directory of the org's accounts. It does show which listed subject an
-  email folds onto, which an admin also learns by granting the email and listing the
-  namespace.
+  so the call is no directory of the org's accounts.
+- **It tells an admin which member holds an address.** A namespace admin learns which
+  listed member an email or a verified alias folds onto, for up to 500 spellings a call,
+  so the call confirms that an address is a member's verified email or verified alias. A
+  `null` for a member's own verified email tells them that a second active account in the
+  org verifies it, or that the member's account is deactivated. Each answer writes an
+  audit row, `grants.resolve`, holding the number of spellings asked and an HMAC of each
+  distinct spelling, keyed by the root secret and bound to the org and the namespace; it
+  holds no spelling and nothing of the answer
+  ([audit](../features/observability/audit.md)). The call's ledger row keeps nothing of
+  the spellings, so the ledger rows `erasure.export` returns hold no value to test a guess
+  against. A reader of the row without the root secret can confirm a guessed address only
+  by calling `grants.resolve` on that namespace, which takes the admin role there. Such an
+  admin can tell which of the addresses they guess were asked about on the namespace, by
+  whom and when, and each call that tests guesses writes an audit row of its own, which
+  names that admin as its actor; an admin of another namespace gets other values from
+  their own calls. `grants.list`, which a viewer may call, shows a member's alias address
+  in `also` when a row is stored under it.
 - **A failed read fails the call.** When the grants or the account directory cannot be
   read, the answer is 503 `BACKEND_UNAVAILABLE` with `reason: "grant_directory_unread"`
   and `retryable: true`. A ClickHouse that is unreachable answers 503

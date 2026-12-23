@@ -294,8 +294,10 @@ class MemorySearchFields(BaseModel):
     # known-noise markers (e.g. "recurring_false_positive") that still surface.
     demote_tags: list[str] = Field(default_factory=list, fail_fast=True)
     # Decayed-reinforcement boost overrides (None → server default). weight sizes
-    # the boost from reinforcement_count (recall + positive memory.outcome),
-    # half_life_days sets how fast it decays since last reinforcement.
+    # the boost from reinforcement_count (reported use, citations and evidence),
+    # half_life_days sets how fast it decays since last reinforcement. A pinned row
+    # takes no boost, a locked or verified one does not decay, and semantic mode
+    # has none.
     reinforcement_weight: float | None = Field(default=None, ge=0.0, le=1.0)
     # Per-request override of the recency pool re-rank weight
     # applied on a recency-intent query; None = the namespace's
@@ -462,6 +464,7 @@ class MemorySearchFields(BaseModel):
     # Personalization arm. "full" = the default ranking. "none"
     # drops every user-derived rank term in every mode — preference boost,
     # discretionary prior group, reinforcement — and keeps relevance terms.
+    # The rows `include_top_n_unmatched` adds are then ordered without their use too.
     # Per request, so the two arms can be compared on one server; the
     # score_components on each hit name what "full" added.
     personalization: Literal["full", "none"] = "full"
@@ -551,10 +554,17 @@ class MemorySearchFields(BaseModel):
     # read spans sessions (context.pack under a read scope wider than own_session). The
     # exposure ledger and the query node name it; no leg filters on it.
     _reader_session_id: str | None = None
-    # Internal: the line of work context.pack serves (`serve_line.current_serve_line`). A
-    # taken-up hit off it gives its place to the next one before the cut to
-    # `TAKEN_UP_HITS`. None (every other search) answers every hit, labelled.
+    # Internal: the line of work context.pack serves (`serve_line.current_serve_line`), set
+    # by a pack alone. The undecided hits leave before the verdict, and until then none
+    # takes another hit with it (`memory_stage.may_be_undecided`); a taken-up hit off the
+    # line, or undecided, gives its place to the next one before the cut to
+    # `TAKEN_UP_HITS`; and a computed row or a digest rests on the memories the pack serves
+    # (`pack_rule.rule_of`). None (every other search) answers every hit, labelled.
     _serve_line: ServeLine | None = None
+    # Internal: the `repo:` tags of the checkout an automatic surface serves
+    # (`request_repo.current_request_repos`). A row tagged only with other repositories
+    # leaves in each leg's statement. () (every other search) reads every repository's.
+    _repo_tags: tuple[str, ...] = ()
 
     @model_validator(mode="after")
     def _tags_every_needs_a_hard_filter(self) -> Self:

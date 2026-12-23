@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, NamedTuple, cast
 
@@ -22,7 +22,15 @@ from server.identity.app.request_scope import request_narrowed
 from server.identity.domain.read_scope import ReadFilters
 from server.llm import endpoint_posture
 from server.memory.domain import memory_stage, pr_block_select, record_kinds
-from server.memory.domain.code_change import LOCATED, relocation, worst
+from server.memory.domain.code_change import (
+    confirmed,
+    dependencies,
+    dependency_fields,
+    located,
+    relocation,
+    without_dependencies,
+    worst,
+)
 from server.memory.domain.decision_schema import CONSTRAINT_TAG
 from server.memory.store import code_links as links_store
 from server.memory.store import code_plane_reads as reads
@@ -92,10 +100,12 @@ async def lessons_for_symbol(
     """The served memories of `namespaces` linked to this symbol, current ones first,
     each with the state of the symbol's code on the branch read, `rev` (the first 12
     characters of the commit its link was anchored at), `first_written` (the day it was
-    first written) and `code_moved` when the read found that code at another path or
-    symbol than the memory was written against (`_moved_here`).
+    first written), `code_moved` when the read found that code at another path or
+    symbol than the memory was written against (`_moved_here`) and, on trunk, what that
+    code calls or reads that changed (`code_change.dependencies`).
     `fresh_at_commit` restricts the answer to lessons confirmed fresh at that revision.
-    Otherwise an unreadable branch uses trunk's state."""
+    Otherwise an unreadable branch uses trunk's state. The caller applies the token cap
+    (`fit_symbol_lessons`), once to everything it serves together."""
     from server.code.app import memory_links as code
     from server.memory.app.code_link_reads import current_links, inputs_now, readable_namespaces
     from server.memory.app.for_file import current_file_rows, guided_file_rows
@@ -103,6 +113,7 @@ async def lessons_for_symbol(
     if not namespaces:
         return []
     trunk = code.trunk_namespace(org, code_namespace) or code_namespace
+    on_trunk = code_namespace == trunk
     stored, head = await asyncio.gather(
         links_store.for_paths(
             org, [trunk], list(paths), include_former=True, namespaces=list(namespaces)
@@ -131,7 +142,7 @@ async def lessons_for_symbol(
         trunk_only = frozenset(a["memory_id"] for a, _, _ in matched)
     else:
         matched = _matched(
-            links, here, on_trunk=code_namespace == trunk, require_fingerprint=bool(fresh_at_commit)
+            links, here, on_trunk=on_trunk, require_fingerprint=bool(fresh_at_commit)
         )
     if fresh_at_commit:
         matched = [entry for entry in matched if entry[1] == "fresh"]
@@ -149,9 +160,10 @@ async def lessons_for_symbol(
     served, _dropped = await current_file_rows(org, served)
     rows = {str(r["mid"]): r for r in served}
     # a place in the trunk repository is named only to a caller who may read it
-    names_trunk = any(relocation({**a, "state": state}) for a, state, _ in matched) and bool(
-        await readable_namespaces(org, {trunk})
-    )
+    names_trunk = any(
+        (on_trunk and a["deps_changed"]) or relocation(_on_branch(a, state))
+        for a, state, _ in matched
+    ) and bool(await readable_namespaces(org, {trunk}))
     out: dict[str, tuple[tuple[Any, ...], dict[str, Any], dict[str, Any]]] = {}
     local_code_changes: set[str] = set()
     for a, state, suggestion in matched:
@@ -176,6 +188,8 @@ async def lessons_for_symbol(
         }
         if names_trunk and (moved := _moved_here(a, state, here)):
             lesson["code_moved"] = moved
+        if names_trunk and on_trunk:  # a mark names a commit of trunk
+            lesson |= dependency_fields(*dependencies([_on_branch(a, state)]))
         out[row["mid"]] = (rank, row, lesson)
     ranked = sorted(out.values(), key=lambda x: x[0])[:limit]
     await guided_file_rows(
@@ -184,9 +198,19 @@ async def lessons_for_symbol(
         local_code_changes=local_code_changes,
         unchecked=trunk_only,  # the branch's files were not read: trunk's check is not theirs
     )
-    return fit_symbol_lessons(
-        [lesson | {"use_guidance": row["use_guidance"].model_dump()} for _, row, lesson in ranked]
-    )
+    return [
+        lesson | {"use_guidance": row["use_guidance"].model_dump()} for _, row, lesson in ranked
+    ]
+
+
+def _on_branch(a: LinkRow, state: str) -> dict[str, Any]:
+    """Link `a` as the branch read has its code: in `state`, and found."""
+    return {
+        **a,
+        "state": state,
+        "stored_state": state,
+        "changed_since": a["changed_since"] if state == "changed" else "",
+    }
 
 
 def _moved_here(
@@ -202,29 +226,46 @@ def _moved_here(
     now = here.get((a["path"], a["qualified_name"])) if here is not None else None
     if here is not None and now is None:
         return []
-    link: dict[str, Any] = {
-        **a,
-        "state": state,
-        "changed_since": a["changed_since"] if state == "changed" else "",
-    }
+    link = _on_branch(a, state)
     if now is not None:
         link |= {"start_line": now.start_line, "end_line": now.end_line}
     return [moved.model_dump(exclude_defaults=True) for moved in relocated([link])]
 
 
+def lesson_tokens(lesson: Mapping[str, Any]) -> int:
+    """The row's wire cost: its serialized JSON at 4 characters a token."""
+    return len(json.dumps(lesson, ensure_ascii=False)) // 4 + 1
+
+
 def fit_symbol_lessons(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Keep whole lesson rows within the configured aggregate budget."""
+    """Keep whole lesson rows within the configured aggregate budget, the changed code they
+    name last (`fit_dependencies`)."""
     budget = settings.code_result_lessons_tokens
     if not budget:
         return rows
     kept: list[dict[str, Any]] = []
     spent = 0
     for lesson in rows:
-        cost = len(json.dumps(lesson, ensure_ascii=False)) // 4 + 1
+        cost = lesson_tokens(without_dependencies(lesson))
         if spent + cost <= budget:
             kept.append(lesson)
             spent += cost
-    return kept
+    return fit_dependencies(kept, budget - spent)
+
+
+def fit_dependencies(lessons: list[dict[str, Any]], room: int) -> list[dict[str, Any]]:
+    """`lessons`, each with the changed code it names (`dependency_fields`) while the `room`
+    they left holds it: a change there leaves no lesson out."""
+    out = []
+    for lesson in lessons:
+        alone = without_dependencies(lesson)
+        cost = lesson_tokens(lesson) - lesson_tokens(alone)
+        if cost <= room:
+            room -= cost
+            out.append(lesson)
+        else:
+            out.append(alone)
+    return out
 
 
 # Each path's read keeps this many rows.
@@ -281,8 +322,8 @@ async def decisions_for_paths(
     if trunk_ns not in await readable_namespaces(org, {trunk_ns}):
         return DecisionRows([], [], refused=True)
     unique = list(dict.fromkeys(paths))
-    # One pre-edit read per path. The read follows code links only into the trunk an
-    # extra namespace names, so the trunk is named there too (it is not read twice).
+    # One pre-edit read per path: with no other repository named, it follows the trunk's
+    # own code links.
     per_path = await asyncio.gather(
         *(
             listing_rows(
@@ -291,7 +332,6 @@ async def decisions_for_paths(
                     namespace=trunk_ns,
                     path=p,
                     top_k=PER_PATH_ROWS,
-                    extra_namespaces=[trunk_ns],
                 ),
                 whole_only=True,
             )
@@ -486,7 +526,7 @@ def _as_trunk_has_it(links: list[LinkRow], qualified_name: str) -> list[tuple[Li
     """(link, code state, suggestion) of each link to the symbol, as trunk's last check
     left it: what is served where the branch's own files cannot be read. A link trunk
     lost is left out, since nothing here shows the code exists."""
-    live = [a for a in links if a["state"] in LOCATED]
+    live = [a for a in links if located(a)]
     defs = [
         Definition(a["path"], a["qualified_name"], bare_name(a["qualified_name"])) for a in live
     ]
@@ -521,10 +561,12 @@ def _lesson_state(
 ) -> str:
     """The code state of link `a` for the definition `now` a read found it at: where
     trunk has it now (`at_current`), where it was before a move (with the `baseline` it
-    had there), or where the memory was written against (`at_anchor`).
+    had there), or where the memory was written against (`at_anchor`). The text trunk's
+    check last found is as good as the baseline once somebody said the memory still
+    holds (`code_change.standing`).
     A verified read needs a comparison under the current fingerprint rules."""
     stored = a["state"] if a["state"] in ("changed", "moved") else "fresh"
-    if a["carried"] and not at_anchor:
+    if a["carried"] and not at_anchor and not confirmed(a):
         return "changed"  # a renamed class carried it: what surrounds it is not the original
     if a["fingerprint_version"] != fingerprint_version():
         return "unresolved" if require_fingerprint else stored
@@ -534,7 +576,7 @@ def _lesson_state(
         on_trunk
         and at_current
         and now.body_hash == a["checked_hash"]
-        and (not require_fingerprint or a["state"] in LOCATED)
+        and (not require_fingerprint or located(a))
     ):
         return stored  # trunk's definition as the worker last checked it
     # compare with the baseline; a branch that still has the code under its anchored
@@ -542,6 +584,8 @@ def _lesson_state(
     linked = {a["body_hash"], baseline}
     if at_anchor:
         linked.add(a["anchored_hash"])
+    if confirmed(a):
+        linked.add(a["checked_hash"])
     linked.discard("")
     if require_fingerprint and not linked:
         return "unresolved"

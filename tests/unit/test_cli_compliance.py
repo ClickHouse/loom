@@ -25,7 +25,7 @@ from loom.cli_compliance import window_of
 
 from server.cli import app
 from server.insights.domain.compliance import MANIFEST_SENTENCES
-from tests.unit.cli_notes import sdk_answers
+from tests.unit.cli_notes import NOTED, NOTES, sdk_answers
 
 SERVER = "https://loom.example"
 # A pack's bytes as far as the CLI reads them: a local entry's header, then the 22-byte
@@ -67,16 +67,18 @@ def env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     return tmp_path
 
 
-def _serve(monkeypatch: pytest.MonkeyPatch, pack: bytes = b"PK-pack") -> list[tuple[str, dict]]:
-    """A fake server: the plan op answers the plan of what it was sent, the stream route
-    the pack's bytes."""
+def _serve(
+    monkeypatch: pytest.MonkeyPatch, pack: bytes = b"PK-pack", notes: dict[str, Any] | None = None
+) -> list[tuple[str, dict]]:
+    """A fake server: the plan op answers the plan of what it was sent, with `notes`, the
+    stream route the pack's bytes."""
     seen: list[tuple[str, dict]] = []
 
     def respond(request: httpx.Request) -> httpx.Response:
         sent = json.loads(request.content) if request.content else {}
         seen.append((request.url.path, sent))
         if request.url.path == "/v1/compliance.export":
-            return httpx.Response(200, json=_plan(sent))
+            return httpx.Response(200, json={**_plan(sent), **(notes or {})})
         if request.url.path == "/v1/compliance/pack":
             return httpx.Response(200, content=pack, headers={"content-type": "application/zip"})
         return httpx.Response(404, json={})
@@ -132,6 +134,24 @@ def test_check_plans_and_writes_nothing(env, monkeypatch, capsys) -> None:
     assert seen[0][1]["org"] == "globex"
     assert json.loads(capsys.readouterr().out)["key_id"] == "ak-1"
     assert list(env.glob("*.zip*")) == []
+
+
+def test_text_output_ends_with_the_plans_notes(env, monkeypatch, capsys) -> None:
+    """Fails when `loom compliance export` prints text without the fields the server did
+    not apply and the parts it could not read, or prints them beside `--json`, whose
+    answer holds them; or when the command it prints to check the pack is not one a
+    shell splits back into the file's name."""
+    _serve(monkeypatch, PACK, NOTED)
+    argv = ["compliance", "export", "--from", "2026-01-01", "--to", "2026-01-31"]
+    assert sdk_cli.main([*argv, "--check"]) == 0
+    assert capsys.readouterr().err == NOTES
+    assert sdk_cli.main([*argv, "--out", "my pack.zip"]) == 0
+    out, err = capsys.readouterr()
+    assert out.splitlines()[-1] == "Check it with: loom compliance verify 'my pack.zip'"
+    assert err == NOTES
+    assert sdk_cli.main([*argv, "--check", "--json"]) == 0
+    out, err = capsys.readouterr()
+    assert err == "" and json.loads(out)["degraded"] == NOTED["degraded"]
 
 
 def test_sections_and_read_rows_are_sent_as_given(env, monkeypatch) -> None:
@@ -381,7 +401,9 @@ def test_verify_chain_runs_with_the_checkout_env_and_the_sdk_commands_without(
 
     loaded: list[bool] = []
     ran: list[tuple[str, list[str]]] = []
-    monkeypatch.setattr(_entrypoint, "_load_dotenv_like_the_container", lambda: loaded.append(True))
+    monkeypatch.setattr(
+        _entrypoint, "_load_dotenv_like_the_container", lambda _env_file: loaded.append(True)
+    )
     monkeypatch.setattr(app, "run_sdk_command", lambda sent: ran.append(("sdk", sent)) or 0)
     monkeypatch.setattr(compliance_chain, "main", lambda sent: ran.append(("server", sent)) or 0)
     assert _entrypoint.main(argv) == 0

@@ -101,7 +101,15 @@ from server.knowledge.api.models_docset import (
     known_source_classes,
 )
 from server.knowledge.api.models_legal_holds import omit_none
-from server.knowledge.api.models_links import Graph, LinksRequest
+from server.knowledge.api.models_links import (
+    ExpandRequest,
+    Graph,
+    LinkedItem,
+    LinkedTo,
+    LinksRequest,
+    NodeCut,
+    NotLinked,
+)
 from server.knowledge.api.models_live_search import (
     KnowledgeLiveHit,
     KnowledgeLiveResults,
@@ -176,6 +184,16 @@ SectionCodeState = Literal["", "fresh", "moved", "changed", "unresolved", "missi
 ReplacesEntry = Annotated[str, Field(min_length=1, max_length=2048)]
 # One `decisions` entry: a decision key as written, with an optional trailing comment.
 DecisionEntry = Annotated[str, Field(min_length=1, max_length=300)]
+# How a writer says it knows a document's text. None is not '' (unknown), and a tool listing
+# does not show '', so the first 120 characters, which every profile keeps, say what None does.
+SentEvidenceClass = Annotated[
+    EvidenceClass | None,
+    Field(
+        description="How the writer knows the text; left out, unchanged text keeps its class "
+        "and new text has none; `firsthand` is seen or done, `reported` told by someone else, "
+        "`inferred` concluded from other facts."
+    ),
+]
 
 
 class KnowledgeAddInput(PerItemInput, AudienceInput):
@@ -224,10 +242,7 @@ class KnowledgeAddInput(PerItemInput, AudienceInput):
     # Declare the text machine-written, `bot` or `agent`; '' lets Loom decide from the
     # writer.
     author_kind: DeclaredAuthorKind = ""
-    # How the writer knows the text: `firsthand`, `reported` by someone else, or
-    # `inferred`; '' is unknown. Unset (null), a write that keeps the document's text
-    # keeps its class, and new text stores ''.
-    evidence_class: EvidenceClass | None = None
+    evidence_class: SentEvidenceClass = None
     # Store only over this live revision, the `revision` knowledge.get answered: 0 stores
     # only when no document is live at `source_uri`, another number only when the live
     # revision is that number. A mismatch stores nothing and answers `outcome: conflict`
@@ -443,6 +458,10 @@ class _SearchHit(Evidence):
             data.pop("alternates", None)  # only a hit copies folded into carries it
         if not self.snippet_truncated:
             data.pop("snippet_truncated", None)  # only a hit `snippet_chars` cut carries it
+        if self.linked is None:  # only a hit of a search that sent `expand` carries them
+            data.pop("linked", None)
+        if self.linked_cut is None:
+            data.pop("linked_cut", None)
         return data
 
     use_guidance: UseGuidance | None = None
@@ -550,9 +569,10 @@ class _SearchHit(Evidence):
     # its marks; '' when the section tracks no code. Same names and meaning as on memory
     # hits.
     code_state: SectionCodeState = ""
-    # The commit that put `code_state` at changed, unresolved or missing, and the commit
-    # its worst anchor was anchored at; '' otherwise and for a caller who cannot read the
-    # repository.
+    # The newest commit that changed or removed the code when `code_state` is changed,
+    # unresolved or missing (for code that changes again while marked, the newest that
+    # changed its file), and the commit its worst anchor was anchored at; '' otherwise and
+    # for a caller who cannot read the repository.
     code_changed_since: str = ""
     code_rev: str = ""
     # The section's anchors whose code is now at another path or name, as on memory hits.
@@ -590,6 +610,14 @@ class _SearchHit(Evidence):
     # Why the original hid this text: hidden_slide or hidden_sheet on any hit; a detected
     # reason only with include_hidden. '' for none.
     hidden: str = ""
+    # With `expand.links`: the links of the hit's document you may read and the item at
+    # each one's other end, as knowledge.get with `links` serves them; absent when it has
+    # none, and on every hit of a search without `expand`.
+    linked: list[LinkedItem] | None = None
+    # With `expand.links`: the links past `linked`, how many when counted, and the
+    # knowledge.get that reads them; absent when `linked` holds every link. A reply
+    # budget that leaves `linked` out counts its links here too, reason `reply_budget`.
+    linked_cut: NodeCut | None = None
     # The chunk's context (title, description, breadcrumb), shown to a reranker; not served.
     _context: str = PrivateAttr(default="")
     # A mirrored chunk's stored document, `(mirror, source_uri)`; not served.
@@ -687,6 +715,19 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput, AudienceInput):
     # Keep only documents from sources of these kinds (a source's `kind`); with `sources`,
     # both must hold. At most `search_sources_max` kinds. Empty = every kind.
     kinds: list[SourceKind] = Field(default_factory=list, max_length=SOURCE_FILTER_WIRE_MAX)
+    # Keep only documents with a visible link to the item at `address`, of `relations`
+    # (unset: any), `direction` read from the address's side (default both). A link counts
+    # only when the caller reads the item that asserts it and both its ends. Unset = no
+    # such filter.
+    linked_to: LinkedTo | None = None
+    # Keep only documents with no visible link of `relations`, `direction` read from the
+    # document's side. Unset = no such filter.
+    not_linked: NotLinked | None = None
+    # The link filters as the documents they keep and leave out
+    # (`link_filters.LinkFilterTerms`), set in process by a caller that compiled them
+    # before any section reads, so the search compiles them no second time. Never on the
+    # wire.
+    _links: Any = PrivateAttr(default=None)
     # At most this many hits are returned (1 to `search_top_k_max`, 100 by default).
     top_k: int = Field(default=5, ge=1, le=SEARCH_TOP_K_WIRE_MAX)
     # "this" → input.namespace only, and for a collection the collections inside it the
@@ -872,6 +913,10 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput, AudienceInput):
     # text), each hit saying why. A person's token over HTTP only; refused to agents and
     # over MCP.
     include_hidden: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+    # What to add to each hit once the hits are ranked, which moves none: `links` adds the
+    # links of its document you may read under `linked`. Refused with `known_as_of`;
+    # unset adds nothing.
+    expand: ExpandRequest | None = None
 
     # The options `search.query` does not take, each with why; the op reference lists them
     # and `tests/unit/test_search_option_parity.py` keeps the list whole. Not a field.
@@ -981,11 +1026,14 @@ class KnowledgeSearchOutput(AudienceEcho):
     # authority the older version of a document being replaced.
     stale_dropped: int = 0
     # The methods that ranked the vector leg: `brute_force` (exact), `hnsw` (a
-    # namespace's vector index, approximate) or both; empty when no vector leg ran.
+    # namespace's vector index, approximate), `ivf` (a namespace's clusters,
+    # approximate), or more than one; empty when no vector leg ran.
     vector_methods: list[str] = Field(default_factory=list)
-    # Each searched namespace whose method is `hnsw` that this search ranked by brute
-    # force, as `{namespace, reason}` with the reason `building`, `merging`, `filtered`,
-    # `page_size`, `requested`, `unverified` or `failed`; empty when there is none.
+    # Each searched namespace ranked by brute force in place of its `hnsw` index, `ivf`
+    # clusters or complete copy, as `{namespace, reason}` with the reason `building`,
+    # `merging`, `filtered`, `page_size`, `requested`, `unverified` or `failed`. The copy
+    # is the coded copy a namespace ranked by brute force is read from once it is
+    # complete; a read of it that fails is `failed`. Empty when there is none.
     vector_index_skipped: list[VectorIndexSkip] = Field(default_factory=list)
     # What ranked the lexical leg: `postings` (a namespace's stored term counts), `text`
     # (its chunks' text) or both, when the search read namespaces in both states; empty
@@ -1135,9 +1183,7 @@ class _KnowledgeBulkEntry(BaseModel):
     expected_draft_sha256: str | None = Field(default=None, min_length=64, max_length=64)
     # As `knowledge.add`'s: `bot` or `agent` declares this entry's text machine-written.
     author_kind: DeclaredAuthorKind = ""
-    # As `knowledge.add`'s: how the writer knows this entry's text; unset keeps the
-    # document's class over the same text.
-    evidence_class: EvidenceClass | None = None
+    evidence_class: SentEvidenceClass = None
     access: AccessListIn | None = Field(
         None,
         description="An access list, refused with the whole call (422 VALIDATION_FAILED, "
@@ -1338,9 +1384,11 @@ class KnowledgeGetInput(ReplyResume, PerItemInput, AudienceInput):
     source_uri: str = ""
     # Several documents in one call, answered in `items` in this order, each read as
     # current and whole or by its own `lines` or `chars`, at most
-    # `knowledge_fetch_max_items` (reason `limit_exceeded`). Not with `source_uri` or
-    # another field of a single document's read (reason `items_with_source_uri`). Past
-    # the reply budget the rest answer `deferred: true`, and `cut.next` reads them.
+    # `knowledge_fetch_max_items` (reason `limit_exceeded`); with `links`, at most
+    # `knowledge_links_traverse_max_seeds`, those past the first `knowledge_fetch_max_items`
+    # deferred. Not with `source_uri` or another field of a single document's read (reason
+    # `items_with_source_uri`). Past the reply budget the rest answer `deferred: true`,
+    # and `cut.next` reads them.
     items: list[FetchItem] | None = Field(
         default=None, min_length=1, max_length=FETCH_ITEMS_CEILING
     )
@@ -1379,8 +1427,11 @@ class KnowledgeGetInput(ReplyResume, PerItemInput, AudienceInput):
     # (`replaced_by`, `your_draft`, `draft`, and at another time `as_recorded`, `since`,
     # `history_coverage`) and what says which span the answer holds and how it continues
     # (`range`, `complete`, `evidence`, `body_total`, `truncated`, `cut`, `set_changed`,
-    # and with `fresh` `fresh` and `fresh_unavailable`), and the answer's `audience`; an
-    # unknown name is refused (reason `unknown_field`). Unset = every field.
+    # and with `fresh` `fresh` and `fresh_unavailable`), the answer's `audience`, and with
+    # `links` the graph and how it was read (`applied`, `ignored_args`,
+    # `namespaces_unread_count`): a read with `links` that names `source_uri` alone reads
+    # the graph alone, and any other names read the document. An unknown name is refused
+    # (reason `unknown_field`). Unset = every field.
     fields: list[FieldName] | None = Field(default=None, max_length=FIELDS_MAX)
     # Also read each document served from its source now, answered in `fresh` or
     # `fresh_unavailable` and never stored; false serves the stored copy alone.
@@ -1412,9 +1463,9 @@ class KnowledgeGetInput(ReplyResume, PerItemInput, AudienceInput):
     # the trunk.
     draft_id: str | None = Field(default=None, min_length=36, max_length=36)
 
-    # Linked items: relations, direction, depth, limit per item and cursor; strong links
-    # unless authority says otherwise. The answer's `graph` holds them; unset reads none.
-    # With `items` the items are read without links, and `ignored_args` names it.
+    # Linked items, hop by hop: relations, direction, depth, limit per node and cursor;
+    # strong links unless authority says otherwise. With `items`, one graph walks from
+    # every item. The answer's `graph` holds them; unset reads none.
     links: LinksRequest | None = None
 
     @model_validator(mode="after")
@@ -1905,10 +1956,21 @@ class DocumentAnswer(FetchEvidence):
 
 # What a deferred item of a read of several documents serves: its address alone.
 _DEFERRED_ITEM_FIELDS = frozenset({"found", "source_uri", "namespace", "deferred"})
-# What the answer of a read of several documents serves beside its items, the audience
-# echo and the `links` it did not read included.
+# What the answer of a read of several documents serves beside its items: their graph
+# too, with `links`.
 _ITEMS_ANSWER_FIELDS = frozenset(
-    {"found", "source_uri", "items", "truncated", "cut", "audience", "ignored_args"}
+    {
+        "found",
+        "source_uri",
+        "items",
+        "truncated",
+        "cut",
+        "audience",
+        "graph",
+        "applied",
+        "ignored_args",
+        "namespaces_unread_count",
+    }
 )
 
 
@@ -1929,31 +1991,34 @@ class FetchItemOut(DocumentAnswer):
 class KnowledgeGetOutput(DocumentAnswer, AudienceEcho):
     # With `items`: each document in the order the call named it, its `namespace` the one
     # it was read in; the answer then holds `found` (true when any item was found),
-    # `source_uri` '', `truncated`, `cut`, `audience` and `ignored_args` alone. Absent on
-    # a read of one document.
+    # `source_uri` '', `truncated`, `cut` and the `audience` sent, and with `links` also
+    # `graph`, `applied`, `ignored_args` and `namespaces_unread_count`, and no other
+    # field. Absent on a read of one document.
     items: list[FetchItemOut] | None = None
 
     # Links, answered to a request that sent `links`
-    # The document's links the caller may read: the document and each linked item as
-    # nodes, each logical link once as an edge. Null when `links` was not sent.
+    # The links the caller may read, walked from the document or from every item: each
+    # item read and each item reached as nodes, each logical link once as an edge. Null
+    # when `links` was not sent.
     graph: Graph | None = None
-    # The `links` fields served otherwise than sent: a deeper `depth` is read as 1.
+    # The `links` fields served otherwise than sent: a `depth` past
+    # `knowledge_links_traverse_max_hops` is walked at that depth.
     applied: list[Applied] = Field(default_factory=list)
-    # The request fields this answer did not apply: `links` on a read at a past time, of
-    # a catalogue card or of several documents, and `links.as_of` and `links.derived`,
-    # which this server does not serve.
+    # The request fields this answer did not apply: `links` on a read at a past time or of
+    # a catalogue card, and `links.derived`, which this server does not serve.
     ignored_args: list[str] | None = None
     # The caller's namespaces past the fan-out cap, whose links the graph does not read.
     namespaces_unread_count: int | None = Field(default=None, ge=0)
 
     def _shaped(self, data: dict[str, Any]) -> dict[str, Any]:
         # The links fields ride only on an answer to a request that sent `links`.
-        if self.items is not None:
-            return omit_none(project(data, _ITEMS_ANSWER_FIELDS), ("ignored_args",))
-        data.pop("items", None)
         if not self.applied:
             data.pop("applied", None)
-        return omit_none(data, ("graph", "ignored_args", "namespaces_unread_count"))
+        data = omit_none(data, ("graph", "ignored_args", "namespaces_unread_count"))
+        if self.items is not None:
+            return project(data, _ITEMS_ANSWER_FIELDS)
+        data.pop("items", None)
+        return data
 
 
 class KnowledgeListInput(ReplyChars, PerItemInput, AudienceInput):

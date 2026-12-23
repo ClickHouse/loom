@@ -124,6 +124,7 @@ from server.transport.mcp_op import (
 )
 from server.transport.mcp_op import route as route_loom_op
 from server.transport.mcp_primer import (
+    _code_connection,
     _emit_initialize_event,
     _fenced,
     _get_prompt,
@@ -133,6 +134,7 @@ from server.transport.mcp_primer import (
     _resources_descriptor,
     audience_bound,
     audience_refusal,
+    count_code_connection,
     inlines_profile,
     must_name_audience,
     profile_withheld,
@@ -264,7 +266,8 @@ async def _gate_and_observe(
     """A message with no `id` runs nothing; then refuse an id no answer can return, then
     an unsupported protocol version, then dispatch; a `tools/call` runs in its own call
     span. ``toolset`` is the connection's listing, which every ledger row the message
-    files names, an `initialize`'s and a primer read's as well as a call's."""
+    files names, an `initialize`'s and a primer read's as well as a call's. The client
+    ``headers`` declare is bound for each too: an `initialize` is counted by it."""
     if not isinstance(payload, dict):
         return await dispatch(payload)
     # A message with no `id` is a notification whatever its method: it gets no answer,
@@ -276,7 +279,8 @@ async def _gate_and_observe(
         return _err(_TRANSPORT_ERROR_ID, INVALID_REQUEST, REQUEST_ID_ERROR)
     refusal = _version_refusal(payload)
     if payload.get("method") != "tools/call":
-        with invocation.bind({"toolset": toolset}):
+        client = invocation.from_headers(headers).get("client", "")
+        with invocation.bind({"toolset": toolset, "client": client}):
             return refusal if refusal is not None else await dispatch(payload)
     params = payload.get("params")
     params = params if isinstance(params, dict) else {}
@@ -371,9 +375,14 @@ async def _dispatch_request(
                 }
             },
         }
+        binding, code_line = await _code_connection(auth, toolset, schema_profile)
         try:
             instructions = await _initialize_instructions(
-                auth, toolset, schema_profile=schema_profile, client_name=client_name
+                auth,
+                toolset,
+                schema_profile=schema_profile,
+                client_name=client_name,
+                code_line=code_line,
             )
         except Exception as e:  # noqa: BLE001 — the handshake must not fail on a primer render
             # Enhancement only — the handshake must not fail on a render hiccup.
@@ -394,6 +403,7 @@ async def _dispatch_request(
                 and inlines_profile(toolset, schema_profile)
             ):
                 await _emit_initialize_event(auth, client_name)
+        count_code_connection(binding, client_name)
         return _ok(req_id, result)
 
     # These two methods get no answer with or without an `id`; a message with no `id`
@@ -540,9 +550,14 @@ async def _discover_result(
         # The instructions are the caller's (profile, namespaces): private.
         **cache_hints(LIST_TTL_MS, "private"),
     }
+    _, code_line = await _code_connection(auth, toolset, schema_profile)
     try:
         instructions = await _initialize_instructions(
-            auth, toolset, schema_profile=schema_profile, client_name=client_name
+            auth,
+            toolset,
+            schema_profile=schema_profile,
+            client_name=client_name,
+            code_line=code_line,
         )
     except Exception as e:  # noqa: BLE001 — discover must not fail on a primer render
         log.warning("discover instructions render failed (non-fatal): %s", e)

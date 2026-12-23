@@ -1,0 +1,81 @@
+# promtool tests for rules/backup.rules.yaml, run by `make check-alerts` against the
+# rendered rules (scripts/gates/alerts_promtool.py). Every series carries the job a
+# release named loom in namespace loom exports under, and every attribute its
+# instrument records.
+rule_files:
+  - alerts.rules.yaml
+evaluation_interval: 1m
+tests:
+  - name: a missed governance backup fires once its age passes the hour
+    interval: 1m
+    input_series:
+      - series: loom_backup_point_age_seconds{job="loom/loom.loom",instance="loom-workers-0:7",table_group="governance"}
+        values: 0+60x90
+      - series: loom_backup_recovery_point_seconds{job="loom/loom.loom",instance="loom-workers-0:7",table_group="governance"}
+        values: 3600x90
+      - series: loom_backup_point_age_seconds{job="loom/loom.loom",instance="loom-workers-0:7",table_group="memory"}
+        values: 300+60x29 300+60x29 300+60x29
+      - series: loom_backup_recovery_point_seconds{job="loom/loom.loom",instance="loom-workers-0:7",table_group="memory"}
+        values: 3600x90
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: LoomBackupOld
+        exp_alerts: []
+      - eval_time: 62m
+        alertname: LoomBackupOld
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: loom/loom.loom
+              table_group: governance
+            exp_annotations:
+              summary: "governance: the last restorable backup is older than its recovery point"
+              description: "The newest restorable backup of the governance tables was taken 1h 2m 0s ago. loom doctor names the migration head of the restorable set and any group behind it: after a migration, run loom backup run --group content. Otherwise read the failed rows of loom.backup_points for the error, and run loom backup run --group governance."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loombackupold
+  - name: a day of 30-minute backups that take 5 minutes each stays quiet
+    interval: 1m
+    input_series:
+      - series: loom_backup_point_age_seconds{job="loom/loom.loom",instance="loom-workers-0:7",table_group="memory"}
+        values: 300+60x29 300+60x29 300+60x29 300+60x29 300+60x29 300+60x29 300+60x29 300+60x29 300+60x29 300+60x29 300+60x29 300+60x29 300+60x29 300+60x29 300+60x29 300+60x29 300+60x29 300+60x29 300+60x29 300+60x29 300+60x29 300+60x29 300+60x29 300+60x29 300+60x29 300+60x29 300+60x29 300+60x29 300+60x29 300+60x29 300+60x29 300+60x29 300+60x29 300+60x29 300+60x29 300+60x29 300+60x29 300+60x29 300+60x29 300+60x29 300+60x29 300+60x29 300+60x29 300+60x29 300+60x29 300+60x29 300+60x29 300+60x29
+      - series: loom_backup_recovery_point_seconds{job="loom/loom.loom",instance="loom-workers-0:7",table_group="memory"}
+        values: 3600x1440
+    alert_rule_test:
+      - eval_time: 12h
+        alertname: LoomBackupOld
+        exp_alerts: []
+      - eval_time: 23h59m
+        alertname: LoomBackupOld
+        exp_alerts: []
+  - name: a content backup 20 hours old stays quiet
+    interval: 1m
+    input_series:
+      - series: loom_backup_point_age_seconds{job="loom/loom.loom",instance="loom-workers-0:7",table_group="content"}
+        values: 72000+60x60
+      - series: loom_backup_recovery_point_seconds{job="loom/loom.loom",instance="loom-workers-0:7",table_group="content"}
+        values: 86400x60
+    alert_rule_test:
+      - eval_time: 1h
+        alertname: LoomBackupOld
+        exp_alerts: []
+  - name: patch rows unfolded past one backup interval fire after five minutes
+    interval: 1m
+    input_series:
+      - series: loom_patch_oldest_unfolded_age_seconds{job="loom/loom.loom",instance="loom-workers-0:7",table="loom.memory"}
+        values: 2000x10
+      - series: loom_patch_oldest_unfolded_age_seconds{job="loom/loom.loom",instance="loom-workers-0:7",table="loom.chunks"}
+        values: 1500x10
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: LoomPatchFoldBehind
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: LoomPatchFoldBehind
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+              table: loom.memory
+            exp_annotations:
+              summary: "loom.memory: patch rows unfolded for more than one backup interval"
+              description: "A lightweight-update patch part of loom.memory has not been folded for 33m 20s. A backup taken now copies no patch part. Look for a failing APPLY PATCHES in system.mutations."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loompatchfoldbehind

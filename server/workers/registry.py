@@ -356,6 +356,14 @@ _WORKERS: tuple[_Worker, ...] = (
         "retention_reconcile_enabled",
         "retention_reconcile_interval_seconds",
     ),
+    # Always on: a native backup copies no patch part, whatever wrote it. Its gauges stay
+    # current for three of these passes (`patch_fold.PASS_S`).
+    _Worker(
+        "patch_fold",
+        "server.erasure.workers.patch_fold",
+        None,
+        60,
+    ),
     _Worker(
         "document_blob_gc",
         "server.knowledge.workers.blob_gc",
@@ -497,6 +505,24 @@ _WORKERS: tuple[_Worker, ...] = (
         "server.memory.workers.usage_reconcile",
         "usage_fold_enabled",
         300,
+        runs_under="postgres",
+    ),
+    # The retirement of the content key wraps that key deletes made owed, paced by its
+    # statements' own WAL and reads; a pass turns until 80% of its deadline.
+    _Worker(
+        "content_key_retire",
+        "server.erasure.workers.content_key_retire",
+        None,
+        10,
+        max_pass_attr="MAX_PASS_S",
+        runs_under="postgres",
+    ),
+    # The rewrite of the wraps and answer key tables while their deletes are owed one.
+    _Worker(
+        "key_tables_rewrite",
+        "server.erasure.workers.key_tables_rewrite",
+        None,
+        60,
         runs_under="postgres",
     ),
     # A tick every 300 s; a namespace's pass is due once a `curator_cadence_seconds`.
@@ -1030,7 +1056,11 @@ _WORKERS: tuple[_Worker, ...] = (
         behind_interval="decision_cascade_behind_interval_seconds",
     ),
     # Builds, verifies and drops the document vector index of each namespace whose
-    # method is `hnsw`; one read of the state table when there is none.
+    # method is `hnsw`, then completes, clusters and checks the coded copy of each whose
+    # method is `ivf`, then back-fills every other namespace's copy, most searched
+    # first, in the same build slots. Once every copy is ready a pass reads the state
+    # table and the copy rows, the back-fill's order once a day, and each ready copy's
+    # rows written since its last check hourly.
     _Worker(
         "knowledge_vector_index",
         "server.knowledge.workers.vector_index",
@@ -1421,6 +1451,8 @@ ORG_FREE_WORKERS: dict[str, str] = {
     "retention_recalc": "recalculates the expiry parts record, so TTLs delete by age",
     "retention_backfill": "writes each row's retention stamps, so TTLs delete by age",
     "retention_restamp": "writes a retention change onto older rows, so TTLs delete by age",
+    "patch_fold": "folds lightweight-update patch parts into their parts within one backup "
+    "interval",
     "document_blob_gc": "deletes originals no live document names",
     "context_offload_gc": "deletes offload objects no head names",
     "namespace_gc": "erases idle bench namespaces: a deletion",
@@ -1452,6 +1484,9 @@ ORG_FREE_WORKERS: dict[str, str] = {
     "org_delete": "erases the orgs a platform admin deleted: a deletion",
     "org_usage_recount": "corrects each org's usage counters from its live rows; no org's rows",
     "usage_cost_rollup": "meters each org's share of the stores' work from their own records",
+    "key_tables_rewrite": (
+        "rewrites the tables of wraps and answer keys after their deletes: a deletion"
+    ),
 }
 
 _CODE_TIER = _picks("server.code.app.index.compiler_tier.run_tier")
@@ -1506,6 +1541,13 @@ ORG_PICKS: dict[str, OrgPicks] = {
     "usage_reconcile": _picks(
         "server.memory.workers.usage_reconcile.run_pass",
         "server.memory.workers.usage_reconcile._step",
+    ),
+    "content_key_retire": _picks(
+        (
+            "server.erasure.store.key_retirement.due",
+            "server.erasure.store.key_retirement.next_in_progress",
+        ),
+        "server.erasure.workers.content_key_retire._turn",
     ),
     "curator": _picks(
         "server.memory.store.curator.opted_in", "server.memory.workers.curator._tick"
@@ -1666,7 +1708,16 @@ ORG_PICKS: dict[str, OrgPicks] = {
         "server.knowledge.app.scheduled_probes.run_once",
         "server.knowledge.app.scheduled_probes._candidates",
     ),
-    "knowledge_vector_index": _picks("server.core.vectors.index.build.run_once"),
+    # The `ivf` pass and the copy back-fill check the orgs of the state the `hnsw` pass
+    # read; they read none.
+    "knowledge_vector_index": _picks(
+        "server.core.vectors.index.build.run_once",
+        (
+            "server.core.vectors.index.build.run_once",
+            "server.knowledge.app.vector_ivf_build.run_once",
+            "server.knowledge.app.vector_copy_backfill.run_once",
+        ),
+    ),
     "knowledge_chunk_terms": _picks("server.knowledge.workers.chunk_terms.run_once"),
     "memory_vector_index": _picks("server.core.vectors.index.build.run_once"),
     "knowledge_source_push": _picks("server.knowledge.workers.source_push.run_pass"),
@@ -1749,6 +1800,12 @@ NOT_PICKS: dict[str, str] = {
     "owed, would keep a stale row that admits what its head took away",
     "server.core.scan_slots.CLAIM_SQL": "takes a scan slot for a search, no queued work",
     "server.erasure.store.pg_ledger.sweep": "deletes ledger rows by age",
+    "server.erasure.store.key_retirement._heap_page": (
+        "re-wraps the rows of an org its retirement claimed, skipping a row a delete holds"
+    ),
+    "server.erasure.store.key_retirement._key_page": (
+        "re-wraps the rows of an org its retirement claimed, skipping a row a delete holds"
+    ),
     "server.identity.store.pg_invites.EXPIRE_SQL": "deletes invitations a week past expiry",
     "server.knowledge.store.pg_conversation_states.delete_older": (
         "deletes the message heads a retention round found past their window"
@@ -1775,6 +1832,7 @@ NOT_PICKS: dict[str, str] = {
 _MEMORY_RETENTION = ("server.memory.workers.pg_retention_sweep",)
 _KNOWLEDGE_RETENTION = ("server.knowledge.workers.pg_retention_sweep",)
 _ORG_DELETE = ("server.erasure.app.org_delete",)
+_KEY_RETIRE = ("server.erasure.workers.content_key_retire",)
 
 # The Postgres writes only leader-run code sends (a worker pass or a leader duty, never a
 # request, a CLI, a bench or a gate), each with the modules that may reference it: every
@@ -1846,6 +1904,13 @@ LEADER_WRITES: dict[str, tuple[str, ...]] = {
     "server.core.store.governance_outbox.delete_journalled": (
         "server.workers.governance_journal_drainer",
     ),
+    "server.erasure.store.key_retirement.claim": _KEY_RETIRE,
+    "server.erasure.store.key_retirement.heap_page": _KEY_RETIRE,
+    "server.erasure.store.key_retirement.key_page": _KEY_RETIRE,
+    "server.erasure.store.key_retirement.rewrap_held": _KEY_RETIRE,
+    "server.erasure.store.key_retirement.finish": _KEY_RETIRE,
+    # Called by `key_tables.rewrite`, its own module, after the rewrite's dedicated session.
+    "server.erasure.store.key_tables._record": (),
 }
 
 # The Postgres writes leader-run code sends that LEADER_WRITES leaves out, and why: (a) a

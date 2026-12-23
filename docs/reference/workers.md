@@ -214,6 +214,10 @@ Each worker's row carries `state`, the first of these that holds:
 The row also carries `description`, the worker's sentence in the [table](#workers), and,
 when its freshest report is a stored pass, what that pass counted: `items_planned`,
 `items_done`, `rows_written`, `llm_calls`, `spent_usd` and `partial_failures`.
+`llm_calls` and `spent_usd` hold only what no other ledger row of the pass took, so they
+read 0 for a worker that books its spend to the memories or requests it worked on, such as
+`embedding_worker` and `observe_extract`
+([worker spend](../features/observability/cost-and-usage.md#where-the-numbers-come-from)).
 `loom workers status` prints the state, the counts that are not zero and the numbers of
 the pass's outcome; `--failing` also lists a worker the server answered no state for.
 
@@ -232,8 +236,8 @@ operator with database access
 ([worker status](../operations/monitoring.md#worker-status)).
 
 Every finished pass, idle ones included, writes one `loom.worker_status` row.
-A pass that spent LLM or embedder money, or failed, also writes one
-`loom.agent_events` row with operation `worker.<name>.pass`, so maintenance
+A pass that failed, or spent LLM or embedder money that no other row of the pass took, also
+writes one `loom.agent_events` row with operation `worker.<name>.pass`, so maintenance
 spend appears in the same ledger as request spend. The runbook for a worker
 that keeps failing is in [Troubleshooting](../operations/troubleshooting.md).
 
@@ -315,6 +319,7 @@ adding its row.
 | `code_scip_ts_delta` | Per-merge compiler-tier freshness for TypeScript. | `LOOM_CODE_SCIP_TS_DELTA_ENABLED` | True | `LOOM_CODE_SCIP_TS_DELTA_INTERVAL_SECONDS` | 600 |
 | `code_summary` | Weekly LLM file/module summary cards for code.map orientation. | `LOOM_CODE_SUMMARY_ENABLED`; needs a server-side LLM | False | `LOOM_CODE_SUMMARY_INTERVAL_SECONDS` | 604800 |
 | `conflict_resolver` | Judge the writes the conflict check marked, one LLM call per row, up to `memory_conflict_resolver_concurrency` at once, and act on the verdicts (`memory.app.conflict_resolver`). | `LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED`; needs a server-side LLM | True | `LOOM_MEMORY_CONFLICT_RESOLVER_INTERVAL_SECONDS` | 10.0 |
+| `content_key_retire` | content_key_retire — retires the content key wraps that key deletes made owed, so the keys an erasure, a purge or a document's key drop deleted cannot be unwrapped (storage-authority.md, "Content… | always on under the Postgres memory authority |  | fixed | 10 |
 | `context_offload_gc` | Deletes the context offload objects no head names, once a day old, under the Postgres authority. | `LOOM_DOCUMENT_BLOB_GC_ENABLED` under the Postgres memory authority | True | `LOOM_DOCUMENT_BLOB_GC_INTERVAL_SECONDS` | 3600 |
 | `conversation_titler` | Conversation-titler worker. | `LOOM_CONVERSATION_TITLER_ENABLED`; needs a server-side LLM | True | `LOOM_CONVERSATION_TITLER_INTERVAL_SECONDS` | 1800 |
 | `copy_rule_runs` | The copy rule schedule worker: every 15 minutes, one pass that runs each copy rule whose schedule is live and due (`copy_rule_unattended.run_unattended`, the run a service account asks for). | always on |  | fixed | 900 |
@@ -338,6 +343,7 @@ adding its row.
 | `identity_pg_retention_sweep` | Postgres retention worker for the identity plane: deletes each `loom.namespace_invites` row a week past its expiry, as the ClickHouse table's TTL drops it there, in keyset batches from the cursor its… | always on under the Postgres memory authority |  | `LOOM_PG_DELIVERY_INTERVAL_SECONDS` | 2 |
 | `instance_transfers` | Runs the exports, uploads and imports a platform admin queues over the API, one a pass. | always on |  | `LOOM_INSTANCE_TRANSFER_INTERVAL_SECONDS` | 30 |
 | `keeper_sweep` | Delete the KeeperMap keys a process died holding (`server.core.leases.DEAD_KEYS`): leases and claims an hour past their expiry, and graph projection slots a day old; in Postgres mode also the… | always on |  | `LOOM_KEEPER_SWEEP_INTERVAL_SECONDS` | 3600.0 |
+| `key_tables_rewrite` | key_tables_rewrite — rewrites `loom.content_key_wraps` and `loom.answer_keys` while deletes in them are owed a rewrite, so a retired wrap or an erased answer key leaves its table's file, and… | always on under the Postgres memory authority |  | fixed | 60 |
 | `knowledge_chunk_terms` | Postings fill: completes each namespace's postings, checks them hourly and removes the postings of chunks that are gone. | always on |  | fixed | 60 |
 | `knowledge_document_purge` | Purge of documents removed for privacy (docs/architecture/decision-lineage.md, "Purge"): every version and copy of each document whose privacy record reads `removed`, within 24 hours of its removal. | always on |  | fixed | 600 |
 | `knowledge_gaps` | Once a day, group each namespace's recent misses into the gaps `knowledge.gaps.list` serves. | `LOOM_KNOWLEDGE_GAPS_ENABLED` | False | `LOOM_KNOWLEDGE_GAPS_INTERVAL_SECONDS` | 86400 |
@@ -372,6 +378,7 @@ adding its row.
 | `org_directory_sync` | org_directory_sync — a cell's copy of its orgs' rows in the router's org directory (docs/architecture/cells.md, "The org directory"). | always on with LOOM_CELL set |  | fixed | 2 |
 | `org_usage_recount` | org_usage_recount — counts each org's live memories and live knowledge sources under the Postgres authority and corrects its usage counters (`server.core.usage_counts`… | always on under the Postgres memory authority |  | fixed | 60 |
 | `orphan_vector_reconcile` | Orphan-vector reconcile worker. | `LOOM_ORPHAN_VECTOR_RECONCILE_ENABLED` | True | `LOOM_ORPHAN_VECTOR_RECONCILE_INTERVAL_SECONDS` | 600 |
+| `patch_fold` | Patch fold worker: keeps every table's lightweight-update patch parts folded into their parts within one backup interval. | always on |  | fixed | 60 |
 | `pg_delivery` | Postgres delivery worker: publishes the audit outbox, runs the publish loop over the Postgres heads with a ClickHouse projection (`server.workers.pg_publish_jobs`, `PUBLISHERS`) until half a delivery… | `LOOM_PG_DELIVERY_ENABLED` under the Postgres memory authority | True | `LOOM_PG_DELIVERY_INTERVAL_SECONDS` | 2 |
 | `pg_journal_partitions` | pg_journal_partitions — keeps the memory journal's hourly partitions (`loom.memory_journal`) 48 hours ahead of the Postgres clock and drops those past the journal's horizon (storage-authority.md… | always on under the Postgres memory authority |  | fixed | 10 |
 | `pg_retention_sweep` | Postgres retention worker for the memory plane: deletes idempotency keys past their retention, erased memories' ids past LOOM_PG_ERASURE_EVIDENCE_HOURS, settled deliveries past the insert bound… | always on under the Postgres memory authority |  | `LOOM_PG_DELIVERY_INTERVAL_SECONDS` | 2 |

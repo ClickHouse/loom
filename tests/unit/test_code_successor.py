@@ -139,8 +139,9 @@ def test_a_successor_is_named_only_on_corroborated_evidence(after: str, state: s
     [
         # nothing new in its scope: removed, with no doubt
         (_KEPT, False, False),
-        # new definitions there, none close to it: it is not among them
-        (_KEPT + '\n\n__all__ = ["other"]\n', True, True),
+        # a constant there: another kind, so removed with no doubt
+        (_KEPT + '\n\n__all__ = ["other"]\n', False, False),
+        # a new function there, not close to it: it is not among them
         (_KEPT + "\n\ndef warm_up(host, port):\n    connect(host, port).ping()\n", True, True),
         # two close candidates: it may be either
         (
@@ -170,6 +171,19 @@ def test_new_definitions_that_are_not_close_leave_the_old_one_unmatched(
     was = next(d for d in old.defs if d.name == "fetch_rows")
     found = successor(was, old, new)
     assert (found.definition, found.uncertain, found.unmatched) == (None, uncertain, unmatched)
+
+
+def test_a_constant_is_no_candidate_for_a_function() -> None:
+    """In its file or in another, a new constant that holds the function's text is not it
+    and leaves no doubt, where a new function that holds it is it, edited."""
+    table = "{" + "".join(f'\n    "row_{n}": {n},' for n in range(8)) + "\n}"
+    before = f"{_KEPT}\n\ndef fetch_rows(n):\n    return {table}\n"
+    for new, state in (
+        (f"LOADED = {table}\n", "missing"),
+        (f"def fetch_all(n):\n    return {table}[n]\n", "changed"),
+    ):
+        assert _after(("a.py", before), ("a.py", f"{_KEPT}\n\n{new}")).state == state
+        assert _elsewhere({"a.py": before}, {"a.py": _KEPT, "b.py": new}).state == state
 
 
 def test_a_namespace_renamed_with_its_file_is_not_a_renamed_class() -> None:

@@ -133,7 +133,8 @@ about itself, promoted to the namespace's knowledge.
 
 **Line of work** — the session line, repository branch and person a request works for,
 named by its `X-Loom-Lineage`, `X-Loom-Branch` and `X-Loom-Repo` headers and its session
-owner. The automatic surfaces serve a scoped memory only on its line. See
+owner. The automatic surfaces serve a scoped memory only on its line. `X-Loom-Repo-Ids`
+names the repositories whose memories they serve, apart from the line. See
 [scoped memories](architecture/memory-architecture.md#scoped-memories). Work a person names
 across branches and sessions is a **workstream**.
 
@@ -177,7 +178,7 @@ other changes (`radius`). Advisory: Loom never locks a file. See
 [intents and overlaps](features/runs.md#intents-and-overlaps).
 
 **Pinned** — a memory written with `pinned: true` (`memory.set`, or `memory.pin`). A conflicting write against a pinned memory
-is rejected with `409 PINNED_CONFLICT`.
+is rejected with `409 PINNED_CONFLICT`, whatever agent sends it.
 
 **Plane** — a product area with its own ops and tables: memory, knowledge, conversation,
 graph, code, tracker, runs and tasks, audit.
@@ -241,8 +242,9 @@ are computed from it at read time. See [live state](features/runs.md#live-state)
 **Scope** — where a memory applies: everywhere, or one session (`scope:session`), one
 branch of one repository (`scope:branch`) or one person (`scope:person`), from its tags.
 A coding-session capture stores an instruction the user limits to this session or branch
-with that scope, and a write is compared only with rows of its own scope. A session
-memory ends once its session lineage idles, a branch memory once its branch merges.
+with that scope, and so does a save with `only_for`; a write is compared only with rows of
+its own scope. A session memory ends once its session lineage idles, a branch memory once
+its branch merges.
 `memory.apply_everywhere` makes a scoped memory apply everywhere. Scope decides relevance;
 read scope decides what a read can reach.
 
@@ -269,9 +271,11 @@ about how the memory or the document is served or ranked.
 **Tier** — which extractor produced a code-index fact (parser or compiler); answers say
 which tier backs them.
 
-**Tombstone** — a higher-version row marking a memory deleted. Automatic tombstones can
-be reversed within the grace window when no refusal exists. Explicit deletion also records
-permanent refusal; its historical rows remain until physical erasure.
+**Tombstone** — a higher-version row marking a memory deleted. Automatic tombstones, and
+the tombstone of a version withdrawn by `memory.delete_version` with `withdraw_version`,
+can be reversed within the grace window when no refusal exists. Any other explicit
+deletion also records permanent refusal; its historical rows remain until physical
+erasure.
 
 **Toolset** — the MCP listing a client asks for (`core`, `coding`, `atomic`, `tasks`,
 `tracker`, `readonly`, `context`, `all`); it changes what is listed, not what the token

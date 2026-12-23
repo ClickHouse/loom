@@ -1,4 +1,4 @@
-// Pure helpers for the loom-usage Stop hook (unit-tested; no I/O).
+// Helpers for the loom-usage Stop hook (unit-tested; no I/O but the plugin's version).
 //
 // Claude Code writes the session transcript as JSONL; every assistant message
 // carries the Messages API `usage` block. The hook reads the tail on each Stop,
@@ -13,6 +13,7 @@
 
 import { hookClient } from "./hook-client.mjs";
 import { validId } from "./prompt-context.mjs";
+import { recallLabels } from "./recall-labels.mjs";
 import { promptText } from "./session-switches.mjs";
 
 function isCount(v) {
@@ -87,6 +88,8 @@ export function extractTurns(objs, seen = new Set(), { cap = 200, promptId = "" 
   return { turns, next };
 }
 
+/** Body for cost.record_turns: `turns`, with what the session runs under now, which holds
+ *  for all of them. */
 export function recordBody(scope, sessionId, turns, consumer = hookClient()) {
   return {
     org: scope.org,
@@ -95,6 +98,7 @@ export function recordBody(scope, sessionId, turns, consumer = hookClient()) {
     user_id: scope.user_id || "-",
     session_id: String(sessionId || "nosession"),
     consumer,
+    ...recallLabels(process.env, sessionId),
     turns,
   };
 }

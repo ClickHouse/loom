@@ -27,6 +27,7 @@ from decimal import Decimal
 from typing import Any, Final, Literal
 
 from server.core.datetimes import as_aware_utc, iso_utc_ms
+from server.core.ifc import HOLD_COLUMNS_MIGRATION
 
 Effect = Literal["restrictive", "widening"]
 FiledOn = Literal["namespace", "org", "deployment"]
@@ -148,6 +149,8 @@ _CONSENT_AUDIENCES_SINCE: Final = 357
 _INHERITANCE_SINCE: Final = 339
 # schemas/migrations/354_repo_audience.sql, which creates the repository audience table.
 _REPO_AUDIENCE_SINCE: Final = 354
+# schemas/migrations/365_source_pause_gate.sql, from which a native source's pause is stored.
+_SOURCE_PAUSE_SINCE: Final = 365
 _LIVE_GRANT = {"status": "active", "revoked_at": None}
 _OPEN_INVITE = {"state": "open"}
 _EXCLUSION = {"kind": EXCLUSION_RULE_KINDS}
@@ -223,6 +226,15 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
         "flag_off_restrictive", "namespace", _NS_REDO, default=False
     ),
     ("loom.namespaces", "released_aliases"): FieldRule("set_diff", "namespace", _NS_REDO),
+    # `people` keeps agents from changing what a person pinned or verified.
+    ("loom.namespaces", "memory_protection"): FieldRule(
+        "per_value",
+        "namespace",
+        _NS_REDO,
+        values={"people": "restrictive", "": "widening"},
+        default="",
+        since=HOLD_COLUMNS_MIGRATION,
+    ),
     # -- legal holds: a hold keeps rows from deletion
     ("loom.legal_holds", ""): FieldRule(
         "presence", "namespace", "knowledge.legal_hold.release", live_when={"state": "active"}
@@ -286,6 +298,16 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
         "knowledge.source.update",
         json_path=("config_json", "worker_assignment", "paused"),
         default=False,
+    ),
+    # A native source's pause, in its options (`sources.PAUSED`): on, Loom starts no turn
+    # or live read of the source, and resuming lets its upstream's content in again.
+    ("loom.knowledge_sources", "sync_paused"): FieldRule(
+        "flag_on_restrictive",
+        "namespace",
+        "knowledge.source.update",
+        json_path=("options_json", "paused"),
+        default=False,
+        since=_SOURCE_PAUSE_SINCE,
     ),
     # On, search and listing show the source's org-wide and link-shared copies to every
     # reader their list admits (`sources.discovers_org_wide`).
@@ -650,6 +672,7 @@ ORDINARY_FIELDS: Final[Mapping[tuple[str, str], str]] = {
         "captured_conflict_policy",
         "captured_conflict_confidence",
         "review_policy",
+        "clean_up_auto",
         "user_corrections",
         "link_suggestions",
         "archived_on",
@@ -723,8 +746,8 @@ ORDINARY_FIELDS: Final[Mapping[tuple[str, str], str]] = {
     **_ordinary("loom.knowledge_sources", _SECRET, "credential_enc", "secret_enc", "approval_enc"),
     **_ordinary(
         "loom.knowledge_sources",
-        "source options; the discovery switch and the reads_as mapping inside it are "
-        "governed on their own",
+        "source options; the discovery switch, the reads_as mapping and a native source's "
+        "pause inside it are governed on their own",
         "options_json",
     ),
     **_ordinary(
@@ -1064,7 +1087,8 @@ def _committed(
     return {**new, **omitted} if omitted else new
 
 
-def _decoded(value: Any) -> Any:
+def decoded(value: Any) -> Any:
+    """A JSON text's value, None for a text that does not parse; any other value as is."""
     if isinstance(value, str | bytes):
         try:
             return json.loads(value)
@@ -1086,28 +1110,29 @@ def _read(rule: FieldRule, name: str, row: Mapping[str, Any] | None) -> Any:
         return row.get(name, rule.default)
     value: Any = row.get(rule.json_path[0])
     for key in rule.json_path[1:]:
-        value = _decoded(value)
+        value = decoded(value)
         if not isinstance(value, Mapping) or key not in value:
             return rule.default
         value = value[key]
     return value
 
 
-def _members(rule: FieldRule, value: Any) -> set[str]:
+def members(rule: FieldRule, value: Any) -> set[str]:
+    """A `set_diff` field's value as the members its records name."""
     if value in (None, ""):
         return set()
     if rule.items == "comma":
         return {v.strip() for v in str(value).split(",") if v.strip()}
     if rule.items == "json_pairs":
         # A list value is one pair per item: a source's reads_as maps a label to several.
-        pairs = _decoded(value)
+        pairs = decoded(value)
         if not isinstance(pairs, Mapping):
             return set()
         return {
             f"{k}:{v}" for k, vs in pairs.items() for v in (vs if isinstance(vs, list) else [vs])
         }
     if rule.items == "jwks":
-        keys = (_decoded(value) or {}).get("keys") or []
+        keys = (decoded(value) or {}).get("keys") or []
         return {_digest(k) for k in keys} if isinstance(keys, list) else {_digest(value)}
     return {v if isinstance(v, str) else json.dumps(canon(v), sort_keys=True) for v in value}
 
@@ -1161,7 +1186,7 @@ def effect_of(rule: FieldRule, old: Any, new: Any) -> Effects:
         effects = {"widening"} if up else ({"restrictive"} if down else set())
         return effects, {"old": canon(old), "new": canon(new)}
     if kind == "set_diff":
-        before, after = _members(rule, old), _members(rule, new)
+        before, after = members(rule, old), members(rule, new)
         removed, added = sorted(before - after), sorted(after - before)
         out: set[Effect] = set()
         fragment: dict[str, Any] = {}
@@ -1281,7 +1306,7 @@ def override_value(
     With no row, or a cleared one, `default`, the value in force with no override, which
     the writer passes; else a setting's own default, or UNREAD."""
     if row is not None and not _truthy(row.get("deleted")):
-        value = _decoded(row.get("value"))
+        value = decoded(row.get("value"))
     elif default is not UNREAD:
         value = default
     else:

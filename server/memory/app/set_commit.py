@@ -19,14 +19,16 @@ from fastapi import HTTPException
 from server.core import pg, pg_lease
 from server.core.datetimes import to_naive_utc
 from server.core.error_summary import error_summary
-from server.core.errors import BackendUnavailableError
+from server.core.errors import BackendUnavailableError, ValidationError
 from server.core.hashing import served_content_sha256
+from server.core.naming import named
 from server.embedding import get_embedder
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import (
     WHOLE_NAMESPACE,
     row_in_read_scope,
 )
+from server.memory.api.models_bulk import _BulkSetEntry
 from server.memory.api.models_common import (
     SET_PEERS_MAX,
     MemorySetPeer,
@@ -45,10 +47,15 @@ from server.memory.app.high_fence import fence_high, fenced_once_committed
 from server.memory.app.set_entities import declared_entities
 from server.memory.app.triple_projections import project_stated_relations
 from server.memory.app.write_fence import lift_after_insert, lift_before_insert
-from server.memory.domain import fact_scope, memory_stage
-from server.memory.domain.conflicts import conflict_date
+from server.memory.domain import fact_scope, memory_stage, protection
+from server.memory.domain.conflicts import conflict_date, pinned_peer_text
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.memory_types import judged_alone
+from server.memory.domain.request_repo import (
+    current_request_branch,
+    current_request_lineage,
+    current_request_repo,
+)
 from server.memory.domain.webhook_events import EventType
 from server.memory.store import pg_publish
 from server.memory.store.inserts import insert_memory_versions
@@ -73,6 +80,28 @@ def _write_scope(input: MemorySetInput) -> tuple[str, ...]:
     return fact_scope.scope_key(input.tags or (), input.session_id)
 
 
+def said_tags(save: MemorySetInput | _BulkSetEntry, session: str) -> list[str]:
+    """The tags of a direct save with what its `stage` and `only_for` say
+    (`fact_scope.said_tags`), on the request's lineage, else the `session` the save names,
+    and on the request's branch and repository."""
+    if save.stage == "undecided" and save.pinned:
+        raise ValidationError(
+            "A pin decides: send stage='undecided' without pinned.",
+            field="stage",
+            memory_key=save.memory_key,
+        )
+    return fact_scope.said_tags(
+        save.tags,
+        stage=save.stage,
+        only_for=save.only_for,
+        session=named(session) or "",
+        lineage=current_request_lineage(),
+        branch=current_request_branch(),
+        repo=current_request_repo(),
+        memory_key=save.memory_key,
+    )
+
+
 def count_attribute_tags(tags: list[str]) -> None:
     """Record one attribute-tag tick per `attribute:<class>` label a write added."""
     try:
@@ -91,10 +120,10 @@ def count_write(outcome: str) -> None:
     a `merged` write means the caller restated something Loom already knew
     (no row inserted), a `duplicate` means it inserted a near-copy the
     conflict checker could not canonicalize, and `rejected` means a pinned
-    row blocked it. Counting only requests — which is all `loom.requests`
-    does — makes all four look like the same successful POST, so a namespace
-    that has stopped learning anything new is indistinguishable from one
-    that is ingesting steadily.
+    row blocked it or its body was refused (422). Counting only requests —
+    which is all `loom.requests` does — makes all four look like the same
+    successful POST, so a namespace that has stopped learning anything new
+    is indistinguishable from one that is ingesting steadily.
 
     Outcome is a bounded enum:
 
@@ -182,6 +211,31 @@ def set_peers(conflict_result: Any) -> list[Any]:
     return out
 
 
+def pinned_blocker(conflict_result: Any) -> tuple[str, str]:
+    """The id and the key of the pinned memory that rejected a write, which need not be its
+    closest peer: no id for one outside the read scope, no key for one that is no peer."""
+    blocker = str(getattr(conflict_result, "pinned_blocker_id", "") or "")
+    blocker = peer_id_in_read_scope(conflict_result, blocker)
+    named = (str(p.memory_key) for p in conflict_result.peers if str(p.memory_id) == blocker)
+    return blocker, next(named, "")
+
+
+def pinned_peer_refusal(conflict_result: Any, **fields: str) -> HTTPException:
+    """The 409 of a write whose text is close to a pinned memory of another key. A pinned
+    row outside the read scope still refuses it but is not named."""
+    blocker, blocker_key = pinned_blocker(conflict_result)
+    return HTTPException(
+        status_code=409,
+        detail={
+            "code": "PINNED_CONFLICT",
+            "message": pinned_peer_text(blocker_key),
+            "pinned_blocker_id": blocker,
+            "peer_ids": [p.memory_id for p in set_peers(conflict_result)],
+            **fields,
+        },
+    )
+
+
 async def _project_set_entities_fail_open(
     input: MemorySetInput,
     *,
@@ -258,6 +312,12 @@ class _SetWrite:
     memory_id: str = ""
     had_existing_row: bool = False
     restated: bool = False
+    # An agent's restatement of a protected row: what the row holds stays as it is.
+    held: bool = False
+    # Whether the pin sent is a person's (`protection.pin_mark`), which the one the guard sets
+    # for a restatement of a pinned row is not, and who a new pin records as its maker.
+    persons_pin: bool = False
+    hold_mark: str = ""
     # The key's head as read, under Postgres a deleted head too: what the commit holds
     # the write to (`commit_set_rows`).
     head: Any = None
@@ -831,6 +891,8 @@ async def _set_conflict_verdict(
             new_user_id=input.user_id,
             new_valid_at=conflict_date(input.valid_at, input.valid_to),
             write_scope=_write_scope(input),
+            write_tags=input.tags or (),
+            undecided=memory_stage.row_stage(w.memory_row) == "undecided",
             **check_kwargs,
         )
     # An undecided write, or a distilled event, disputes nothing: its conflict lands clear,
@@ -840,9 +902,11 @@ async def _set_conflict_verdict(
         input.memory_type,
         input.tags or (),
         pinned=input.pinned,
-        person_attested=_head_attested(w),
+        person_attested=_attested(w),
         source_trace=str(w.memory_row.get("source_trace") or ""),
     )
+    if w.held and conflict_result.verdict != "merge":  # a merge leaves the row as it is
+        conflict_result = protection.undemoted(conflict_result, w.existing)
     # The rows the verdict was reached against ride the response so the caller can act on
     # the verdict without a second read.
     peers_out = set_peers(conflict_result)
@@ -865,27 +929,16 @@ async def _set_conflict_verdict(
                 degraded=_degradations.current(),
                 conflict_verdict="rejected",
                 peers=peers_out,
-                next=set_next_hint("rejected", peers_out),
+                next=set_next_hint(
+                    "rejected", peers_out, blocker_key=pinned_blocker(conflict_result)[1]
+                ),
                 noop=True,
                 dry_run=True,
             ),
         )
     if conflict_result.verdict == "rejected":
         # Counted at the handler boundary via _WRITE_OUTCOME_BY_ERROR_CODE.
-        # A blocker outside the read scope still blocks but is not named.
-        blocker = peer_id_in_read_scope(conflict_result, conflict_result.pinned_blocker_id or "")
-        raise HTTPException(
-            status_code=409,
-            detail={
-                "code": "PINNED_CONFLICT",
-                "message": (
-                    f"write conflicts with a pinned memory{f' ({blocker!r})' if blocker else ''}; "
-                    "update the pinned row explicitly via memory.update_by_id or unpin it first"
-                ),
-                "pinned_blocker_id": blocker,
-                "peer_ids": [p.memory_id for p in peers_out],
-            },
-        )
+        raise pinned_peer_refusal(conflict_result)
     return _cfg, conflict_result, peers_out, None
 
 
@@ -932,6 +985,26 @@ async def _pg_peer_rows(w: _SetWrite, cfg: Any) -> str:
 def _writers_own(row: Any, input: MemorySetInput) -> bool:
     """The same agent and user: another session of theirs is still theirs."""
     return (row.agent, row.user_id) == (input.agent, input.user_id)
+
+
+def _still_undecided(w: _SetWrite, merged_into: Any) -> list[str]:
+    """What a decided save that merged into an open idea is told: no row was written, so
+    the idea still reads undecided. memory.update finds the key whoever wrote it, where a
+    second memory.set from another agent, user or session would merge again."""
+    if (
+        merged_into is None
+        or memory_stage.row_stage(merged_into) != "undecided"
+        or memory_stage.row_stage(w.memory_row) == "undecided"
+    ):
+        return []
+    return [
+        f"still_undecided: {merged_into.memory_key!r} holds this text as an idea nobody "
+        "decided, and nothing was written. Until it is decided, automatic recall serves "
+        "neither. To decide it, send memory.update for that key "
+        "with its current `tags` except `decision:proposed`. When the user decided it, send "
+        "the `kept_tags` memory.get answers instead, which mark the text as said by the user; "
+        "an idea only the assistant said stays undecided without them."
+    ]
 
 
 async def _set_merge(
@@ -1015,10 +1088,12 @@ async def _set_merge(
         merged_into_key=merged_into_key,
         merged_into_user=_merged_into_user(existing, input) if merged_into_key else "",
     )
+    advisories = _still_undecided(w, existing)
     if input.dry_run:
         # The verdict without the side effects: no evidence event, no
         # drop counter, no write tick.
         return MemorySetOutput(
+            advisories=advisories,
             retyped_from=retyped_from,
             version=0,
             pinned=input.pinned,
@@ -1053,6 +1128,7 @@ async def _set_merge(
     # ingesting" from "only ever hearing the same things again".
     count_write("merged")
     return MemorySetOutput(
+        advisories=advisories,
         retyped_from=retyped_from,
         version=version,
         pinned=input.pinned,
@@ -1326,11 +1402,12 @@ def _stored_status(w: _SetWrite) -> str:
     return "conflicted" if w.memory_id in w.flagged and status != "proposed" else status
 
 
-def _head_attested(w: _SetWrite) -> bool:
-    """Whether the live row's attestation, which a revision carries, binds the new text."""
-    head = w.existing
-    return head is not None and memory_stage.person_attested(
-        head.verified_by, head.verified_sha256, w.new_sha
+def _attested(w: _SetWrite) -> bool:
+    """Whether a person's attestation binds the text the row stores: the live row's, which a
+    revision carries, or the one a person's own edit writes (`protection.vouched`)."""
+    row = w.memory_row
+    return memory_stage.person_attested(
+        row.get("verified_by"), row.get("verified_sha256"), w.new_sha
     )
 
 
@@ -1383,7 +1460,7 @@ async def _set_post_insert(
     input, memory_id = w.input, w.memory_id
 
     async def _supersession() -> None:
-        batch = _same_key_batch(input, memory_id, person_attested=_head_attested(w))
+        batch = _same_key_batch(input, memory_id, person_attested=_attested(w))
         await supersede_same_key_rows(
             org=input.org,
             namespace=input.namespace,

@@ -95,6 +95,23 @@ class _ExampleHidden:
 # not in the metadata.
 EXAMPLE_HIDDEN = _ExampleHidden()
 
+
+class _LedgerHidden:
+    def __repr__(self) -> str:
+        return "LEDGER_HIDDEN"
+
+
+# An input field whose value the op's other records hold only as a hash keyed by the root
+# secret: the addresses a `grants.resolve` call asks about, a suite's cases, a crawl's
+# people. The `args` of the call's ledger row and their digest (`_sha256`) are built
+# without it, and without every argument the input does not declare, where such a value
+# can be sent under another name (`server.observability.event_args.read_args`): the
+# digest is unkeyed and names no scope, so with the value in it a reader of the row tests
+# guesses of the value offline. Written `Annotated[T, LEDGER_HIDDEN]` on a field of the
+# input model itself, as `EXAMPLE_HIDDEN` is, and read by identity from the field's
+# metadata, so the mark changes neither validation nor the schema.
+LEDGER_HIDDEN = _LedgerHidden()
+
 # The `client_timeout_s` of an op that, under the Postgres storage authority, first
 # waits until no process can still be copying what it removes into ClickHouse
 # (`pg.wait_out`): 110 s for one wait with the server's defaults, 220 s for an

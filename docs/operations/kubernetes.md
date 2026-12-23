@@ -77,9 +77,14 @@ the `secrets.existingSecret` Secret, whose contents the chart cannot check; a se
 wrapped root goes in `secrets.extra.LOOM_SEALING_KMS_KEY` and its command in
 `env.LOOM_SEALING_KMS_COMMAND`; readiness checks both. The chart refuses all of them in
 `env`, `extraEnv`, `settingsFile` and `secrets.extra`, and an `envFrom` source must not
-carry them either. The deployment probe port goes through `cellProbe.port` below. Every other
-setting goes in `env` (plain values) or `secrets.extra` (keys), named as in
-the [configuration reference](../reference/configuration.md), except the
+carry them either. The default embedder, `text-embedding-3-large`, needs `OPENAI_API_KEY`.
+A new install sets it in `secrets.extra` or chooses another embedder: without it the pods
+refuse to start, their log naming the missing variable, and no dashboard runs to save one
+in. Settings → Models & keys can also hold it for an existing release
+([upgrades](./upgrades.md#embedding-key-at-boot)). The deployment probe port goes through
+`cellProbe.port` below. Every other setting goes in `env` (plain values) or
+`secrets.extra` (keys), named as in the
+[configuration reference](../reference/configuration.md), except the
 [compiler-tier switches](#compiler-tiers), which go in `env`, `extraEnv` or
 `settingsFile`. `settingsFile` takes the same settings as the YAML settings file holds
 them, lowercase and typed:
@@ -1036,7 +1041,9 @@ minute: a write's flush lands within `LOOM_PG_PUBLISH_INTERVAL_MS` and its inser
 the insert bound, 15 + `LOOM_CH_TIMEOUT_WRITE_S` + 5), `backlogNotReadSeconds` (three
 `LOOM_OTEL_METRICS_EXPORT_INTERVAL_S` periods), `sweepRescanAlertSeconds` (twice
 `LOOM_PG_SWEEP_RESCAN_SECONDS`) and `sweepBehindSeconds`; change them with those settings.
-The code-index rules' ratios and floors are the `codeTier*` and `codeLinksBehindRiseRatio`
+`contentKeyRetireBehindSeconds` (a day) sits beyond the largest org's key retirement at the
+default paces ([content key retirement](./monitoring.md#content-key-retirement)). The
+code-index rules' ratios and floors are the `codeTier*` and `codeLinksBehindRiseRatio`
 values; when an entry counts as failing is the `LOOM_CODE_TIER_FAILING_*` settings
 ([when a tier fails](./code-index-operations.md#when-a-tier-fails)).
 `documentIndexCacheMissesPerRead` is the vector index cache misses a replica's document

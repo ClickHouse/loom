@@ -1852,9 +1852,9 @@ class MemoryClient:
         Two modes:
           • `sort_by="recency"` (default) — newest first by `created_at` (whole
             seconds), then by memory_key within a second.
-          • `sort_by="score"` — order by `evidence_count + recall_count*0.5`
-            DESC. The "hot memory" view. Optional `quotas: dict[memory_type, int]`
-            caps per-type slot counts.
+          • `sort_by="score"` — the most helpful first, by reported use, citations
+            and evidence, less harm; being shown does not count. Optional
+            `quotas: dict[memory_type, int]` caps per-type slot counts.
 
         A time field reads the version history, as on `get`. `known_as_of` is a
         record time: the keys a list at that instant would have returned. `as_of`
@@ -2625,14 +2625,16 @@ class MemoryClient:
 
         Returns the server response: `written` in input order (each row's
         `memory_key`, `version`, `conflict_verdict`), and the keys that were
-        not written and why — `skipped_pinned` / `skipped_locked` (the live
-        row is pinned or locked), `skipped_blacklisted`, `merged`,
-        `rejected_pinned`, and `skipped_checks_required` (entries whose text a
-        required regression suite holds, each with its suite and the
-        `content_sha256` to record results under). A row not written has
-        version 0, and its `conflict_verdict` says why: `blacklisted`,
-        `blacklist_unchecked` (too long for this request's blacklist regexes:
-        send it in a smaller request), `pinned`, `locked`, `rejected` (close to
+        not written and why — `skipped_pinned` (a pinned row holds the key in
+        its scope: the writer's own, the same user's under another agent or
+        session, or a shared one), `skipped_locked` (the live row is locked),
+        `skipped_blacklisted`, `merged`, `rejected_pinned`, and
+        `skipped_checks_required` (entries whose text a required regression
+        suite holds, each with its suite and the `content_sha256` to record
+        results under). A row not written has version 0, and its
+        `conflict_verdict` says why: `blacklisted`, `blacklist_unchecked` (too
+        long for this request's blacklist regexes: send it in a smaller
+        request), `pinned`, `locked`, `rejected` (close to
         a pinned row; `pinned_blocker_id` names the pinned row for `pinned` and
         `rejected`), `checks_required` or `review_required`. Where the
         namespace requires independent review, a service account's batch also

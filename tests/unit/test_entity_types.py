@@ -260,7 +260,7 @@ async def test_a_type_outside_the_accepted_set_warns_once() -> None:
     )
 
     async def ontology(org: str, namespace: str) -> dict[str, list[str]]:
-        return {"entity_type": ["Service"], "relation_verb": ["owns"]}
+        return {"entity_type": ["Service"], "relation_verb": ["own"]}  # `owns` as stored
 
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr("server.identity.app.namespace_ontology.load_namespace_ontology", ontology)
@@ -411,7 +411,13 @@ async def test_an_entitys_type_is_the_one_the_most_rows_gave_it() -> None:
     )
     assert got == {"billing api": "service", "maria": "team"}
     (read,) = ch.statements("FROM loom.entity_type_rows")
-    assert read.params == {"org": "o", "ns": "n", "entities": ["billing api", "maria"]}
+    # The vote counts the rows of the memory rows the request's label scope admits.
+    assert read.params == {
+        "org": "o",
+        "ns": "n",
+        "entities": ["billing api", "maria"],
+        "ls_t0": "n",
+    }
 
 
 @pytest.mark.asyncio

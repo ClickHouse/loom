@@ -31,6 +31,7 @@ _FOREGROUND_FLAGS = (
     "ephemeral",
     "ready_file",
     "stop_on_stdin_close",
+    "local_llm",
 )
 
 
@@ -40,13 +41,16 @@ class ServiceError(Exception):
 
 def _executable() -> list[str]:
     # Keep the invoking environment even when the login PATH has no pipx or uv.
+    # -P keeps the directory the service manager starts the unit in (the home directory
+    # under systemd --user) off the supervisor's module path on macOS and Linux. Windows
+    # stores the command and never runs it: there -P keeps it the one form `arguments` reads.
     if sys.platform == "win32":
-        return [sys.executable, "-m", "server.cli", "lite"]
+        return [sys.executable, "-P", "-m", "server.cli", "lite"]
     entry = Path(sys.argv[0])
     if entry.name in {"clickhouse-loom-lite", "loom"}:
         path = Path(shutil.which(sys.argv[0]) or entry).absolute()
         return [str(path)] if entry.name == "clickhouse-loom-lite" else [str(path), "lite"]
-    return [sys.executable, "-m", "server.cli", "lite"]
+    return [sys.executable, "-P", "-m", "server.cli", "lite"]
 
 
 @dataclass(frozen=True)
@@ -264,7 +268,7 @@ def _installed(manager: _Manager, *, interpreter: Path | None = None) -> _Config
                 if (
                     (Path(exe).name == "clickhouse-loom-lite" and not prefix)
                     or (Path(exe).name == "loom" and prefix == ["lite"])
-                    or prefix == ["-m", "server.cli", "lite"]
+                    or prefix == ["-P", "-m", "server.cli", "lite"]
                 ):
                     return _Config(Path(data), int(port))
         raise ValueError("unexpected arguments")

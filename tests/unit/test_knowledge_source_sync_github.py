@@ -21,7 +21,14 @@ from server.knowledge.domain import failures, kinds
 from server.knowledge.domain.kinds import github
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
 from server.settings import settings
-from tests.unit.github_issues_fake import INSTALLATION, FakeGitHub, at, credential, pem
+from tests.unit.github_issues_fake import (
+    INSTALLATION,
+    MARKED_LEVELS,
+    FakeGitHub,
+    at,
+    credential,
+    pem,
+)
 from tests.unit.test_knowledge_source_sync import _detail, _source, _World
 from tests.unit.test_knowledge_source_sync import world as world  # the fixture
 from tests.unit.upstream_budget_fake import FakeBudgets
@@ -333,13 +340,25 @@ def test_an_installation_that_could_write_fails_the_turn_naming_the_permission(
     assert world.upserts == []
 
 
-def test_a_turn_s_failure_names_no_permission_of_another_shape_and_cuts_a_long_level(
+def test_a_turn_s_failure_names_no_permission_or_level_of_another_shape(
     world: _World, hub: FakeGitHub
 ) -> None:
     hub.permissions = {"issues": "read", "metadata": "read", "<b>": "write", "contents": "w" * 40}
     _sync()
-    named = "contents:" + "w" * 16 + ", unrecognised_permission"
+    named = "contents:unrecognised_level, unrecognised_permission"
     assert _detail(world)["error"] == "write permission: " + named
+
+
+@pytest.mark.parametrize("level", list(MARKED_LEVELS.values()), ids=list(MARKED_LEVELS))
+def test_a_turn_s_failure_holds_nothing_of_a_level_of_another_shape(
+    world: _World, hub: FakeGitHub, level: Any
+) -> None:
+    """Fails when the source's sync state holds any of a level the installation's answer
+    states in another shape."""
+    hub.permissions = {"issues": "read", "metadata": "read", "contents": level}
+    _sync()
+    assert _detail(world)["error"] == "write permission: contents:unrecognised_level"
+    assert "marker" not in world.states["decks"]["detail"]
 
 
 def test_a_turn_s_failure_of_many_permissions_is_cut_as_a_client_error_is(

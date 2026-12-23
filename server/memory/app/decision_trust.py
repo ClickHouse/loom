@@ -113,6 +113,7 @@ _FACT_COLUMNS: Final = (
     "verified_by",
     "verified_sha256",
     "verified_at",
+    "confirmed_at",
 )
 # Which of a row's own edges speaks for it: live, else kept, else refused, else the first.
 _EDGE_RANK: Final = {"live": 0, "kept": 1, "refused": 2}
@@ -492,6 +493,7 @@ def row_facts(row: Row, *, current_sha256: str | None = None) -> RowFacts:
         verified_by=str(_field(row, "verified_by") or ""),
         verified_sha256=str(_field(row, "verified_sha256") or ""),
         verified_at=as_aware_utc(verified_at) if verified_at is not None else None,
+        verified_via=str(_field(row, "verified_via") or ""),
         updated_at=as_aware_utc(updated_at) if updated_at is not None else None,
         rejection_reason=str(_field(row, "rejection_reason") or ""),
     )

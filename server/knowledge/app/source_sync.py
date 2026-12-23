@@ -193,6 +193,7 @@ from server.knowledge.app import (
     source_draw,
     source_freshness,
     source_gate,
+    source_profile,
     suite_checks,
     suppression,
     sync_health,
@@ -228,6 +229,7 @@ from server.knowledge.domain.source_controls import (
 )
 from server.knowledge.domain.source_exclusions import UNREADABLE as EXCLUSIONS_UNREADABLE
 from server.knowledge.domain.source_exclusions import ExclusionsUnreadable
+from server.knowledge.domain.source_profile import StoredProfile
 from server.knowledge.domain.source_rules import Fetched, RulesUnreadable, recorded_fields
 from server.knowledge.domain.sources import (
     BUDGET_UNAVAILABLE,
@@ -359,8 +361,8 @@ class SourceGone(Exception):
 
 
 class NotDue(Exception):
-    """The source's last turn is younger than half the sync interval, or held its upstream
-    past now: no turn starts."""
+    """The source's last turn is younger than half the sync interval, held its upstream
+    past now, or its admin paused it since the pass read it: no turn starts."""
 
 
 class StartBusy(Exception):
@@ -810,6 +812,8 @@ class Pass:
     # deadline or for a failed connection: no later turn of the pass sends them one, so a
     # worker that hangs costs the pass one deadline and not one a source.
     unwatched: set[UUID] = field(default_factory=set)
+    # Each source's link profile, read once a pass (`source_profile.pass_profiles`).
+    profiles: dict[tuple[str, str, str], StoredProfile] = field(default_factory=dict)
 
     def cut_by(self) -> str:
         """Which of the pass's bounds is reached: the document bound before the time
@@ -1176,9 +1180,12 @@ async def _active(found: list[KnowledgeSource]) -> list[KnowledgeSource]:
 
 async def _usable(active: list[KnowledgeSource]) -> list[KnowledgeSource]:
     """The sources a pass syncs of those of active namespaces (`_active`): those it syncs
-    (`_syncable`), a slack source of private channels only while it may be read
-    (`_readable`)."""
-    return [s for s in active if _syncable(s) and await _readable(s)]
+    (`_syncable`) that their admin has not paused, judged on the registry row the pass
+    read, a slack source of private channels only while it may be read (`_readable`). A
+    paused source's freshness is judged `paused`, which the freshness gauges leave out
+    (`source_freshness.publish`), and nothing of its sync state changes, so its first turn
+    after the resume starts from its stored cursor and serves a request that waited."""
+    return [s for s in active if _syncable(s) and not s.paused and await _readable(s)]
 
 
 async def _readable(src: KnowledgeSource) -> bool:
@@ -1329,9 +1336,10 @@ async def _turn_start(
     order the turns: another copy's turn, a request or an update may have written
     since, and a turn run on the older copy would write its waits and bookkeeping
     back over them. SourceGone when the source was removed or replaced since the pass
-    read it; NotDue when a namespace source was turned within half the interval
-    (`_turned_lately`) or its upstream is held (`_upstream_held`), each judged on this
-    fresh read; StartBusy when the sources lease stays busy past its wait. A pass's
+    read it; NotDue when its admin paused it since, or when a namespace source was
+    turned within half the interval (`_turned_lately`) or its upstream is held
+    (`_upstream_held`), each judged on this fresh read; StartBusy when the sources lease
+    stays busy past its wait. A pass's
     turn of a source the request worker serves clears the source's pending marker: the
     turn serves the request, which then starts no second one."""
     async with contextlib.AsyncExitStack() as held:
@@ -1347,6 +1355,8 @@ async def _turn_start(
             fresh = await _registered(src)
             if fresh is None:
                 raise SourceGone(_cursor_of(src))
+            if fresh.paused:
+                raise NotDue(_cursor_of(src))
             state = await _due_state(src, fresh)
             marked = served(fresh) and await request_markers.read(src.org, src.namespace, src.name)
             if marked and not await source_ops.erasure_open(src.org, src.namespace):
@@ -1412,10 +1422,10 @@ async def _prompt_start(src: KnowledgeSource) -> tuple[KnowledgeSource, dict[str
     copy's turn took it), and the marker stays (`wait_s`) while an erasure of the
     namespace will still run or the gap since the source's last turn has not passed.
     The marker is cleared, with no turn, when no prompt turn serves it: a source that
-    is gone, not shown to every reader of its namespace or one of private channels
-    that may not be read (`_readable`), an inactive namespace, a state with no request,
-    a last turn that did not end ok. A request, if there is one, then stays for the
-    pass."""
+    is gone, paused, not shown to every reader of its namespace or one of private
+    channels that may not be read (`_readable`), an inactive namespace, a state with no
+    request, a last turn that did not end ok. A request, if there is one, then stays for
+    the pass, which serves a paused source's once it is resumed."""
     org, ns, name = src.org, src.namespace, src.name
     if not await request_markers.read(org, ns, name):
         raise NoPromptTurn
@@ -1427,6 +1437,7 @@ async def _prompt_start(src: KnowledgeSource) -> tuple[KnowledgeSource, dict[str
     if (
         fresh is not None
         and served(fresh)
+        and not fresh.paused
         and await _readable(fresh)
         and not await store.inactive_namespaces([(org, ns)])
     ):
@@ -1502,8 +1513,9 @@ async def _sync_turn(
         log.info("knowledge_source_sync: %s was removed before its turn", _cursor_of(src))
         return None
     except (NotDue, StartBusy) as e:
-        # Turned within half the interval or its upstream held (NotDue), or other turns
-        # held the namespace's sources lease past the start's wait (StartBusy).
+        # Turned within half the interval, its upstream held or paused since the pass
+        # read it (NotDue), or other turns held the namespace's sources lease past the
+        # start's wait (StartBusy).
         log.debug(
             "knowledge_source_sync: %s does not turn now (%s)", _cursor_of(src), type(e).__name__
         )
@@ -1565,6 +1577,7 @@ async def _kind_turn(
             discussion_writes.turn_reads(),
             screening.sync_turn(policy) as screened,
             item_links_write.tally_into(links),
+            source_profile.pass_profiles(run.profiles),
         ):
             turn = await _turn_of(src)(src, await _read_held(src, state), run)
             await revalidation.run_phase(src, state, run, turn)
@@ -2849,9 +2862,11 @@ async def sync_item(
     the turn must stop listing); then it costs one of the pass bound and
     `fetch_and_write` runs, answering `written`, `unchanged` (fetched again and nothing
     to write), `skipped`, `waiting`, `given_up` or `stop`; only a new item `written`
-    takes room under the bound. A written item that moved to a new address has its old
-    one retired. With `refetch`, a stored copy at this revision is fetched again all
-    the same (a kind's own conversion changed, a page read too soon after its edit).
+    takes room under the bound. An item that moved to a new address owns `moved` aliases
+    from its earlier addresses before the fetch (`item_links_write.record_move`), and
+    once written has its old one retired. With `refetch`, a stored copy at this revision
+    is fetched again all the same (a kind's own conversion changed, a page read too soon
+    after its edit).
     In a gated turn, right after the address check, an item the gate keeps out (past the
     source's retention, or matched by an exclusion rule) is recorded in `kept_out` and
     never fetched or written; `meta` is the listing's own description of it, else
@@ -2926,8 +2941,7 @@ async def sync_item(
         return False
     if (kept := await _rechecked(src, f, uri, prior, turn, meta)) is not None:
         return kept
-    run.left -= 1
-    outcome = await streak_checked(src, turn, await fetch_and_write())
+    outcome = await streak_checked(src, turn, await _fetched(src, uri, prior, run, fetch_and_write))
     if outcome == "stop":
         return False
     if outcome not in ("waiting", "given_up"):
@@ -2939,6 +2953,22 @@ async def sync_item(
     if outcome == "written":
         await _written(src, uri, prior, run, turn)
     return True
+
+
+async def _fetched(
+    src: KnowledgeSource,
+    uri: str,
+    prior: dict[str, str] | None,
+    run: Pass,
+    fetch_and_write: Callable[[], Awaitable[str]],
+) -> str:
+    """The item's fetch and write, which cost one of the pass bound. An item that moved
+    records its `moved` aliases first: no text a later derive reads holds the move, and
+    a failure fails the turn, so the next pass meets the move again."""
+    run.left -= 1
+    if prior and prior["source_uri"] != uri:
+        await item_links_write.record_move(src, prior["source_uri"], uri)
+    return await fetch_and_write()
 
 
 def _fetches_stopped(run: Pass, turn: TurnResult) -> bool:
@@ -4089,6 +4119,7 @@ def _record_turn(detail: dict[str, Any], turn: TurnResult, now: str) -> None:
         detail["dependency_hold"] = turn.dependency_hold
     else:
         detail.pop("dependency_hold", None)
+    _count_extractors(detail, turn)
     detail.update(turn.kind_state)
     if turn.rederived:
         prior = detail.get(rolling.REDERIVED_KEY)
@@ -4133,6 +4164,17 @@ def _date_first_full(detail: dict[str, Any], turn: TurnResult, now: str) -> None
     walked = turn.kind_state.get("full_listed_at")
     if (turn.full and turn.complete) or (walked and walked != detail.get("full_listed_at")):
         detail.setdefault(FIRST_FULL_KEY, now)
+
+
+def _count_extractors(detail: dict[str, Any], turn: TurnResult) -> None:
+    """Each reference extractor's counts since its version first ran, in the sync state
+    `detail`: a new version's label starts at zero, and a label the turn's derives no
+    longer run is dropped."""
+    extractors = turn.links.extractor_counts(detail.get("extractor_counts"))
+    if extractors:
+        detail["extractor_counts"] = extractors
+    else:
+        detail.pop("extractor_counts", None)
 
 
 def _ok_at(stored: Mapping[str, Any], turn: TurnResult, now: str) -> str:

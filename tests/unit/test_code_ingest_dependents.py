@@ -502,6 +502,9 @@ class _IngestRepo:
         self.reads.append("misses")
         return []
 
+    async def live_registrations_for_path(self, *_):
+        return []
+
     async def name_candidates(self, org, ns, names):
         return {n: self.table[n] for n in names if n in self.table}
 
@@ -1018,6 +1021,111 @@ async def test_worker_counts_dependents_and_records_failures(monkeypatch) -> Non
 
 
 @pytest.mark.asyncio
+async def test_a_commit_records_each_round_before_it_writes_and_the_step_runs_from_it(
+    monkeypatch,
+) -> None:
+    """Each round's paths are recorded (`dependents.OWED_KEY`) before the round writes
+    them, the step's delta is what the rows say changed since, and the record is cleared
+    only once the step has run: a failed step keeps it for the next step or reconcile."""
+    from server.code.app.index import pass_budget as ingest_budget
+    from server.code.app.index import pass_commit as ingest_commit
+    from server.code.app.index import round_reads
+
+    monkeypatch.setattr(settings, "code_ingest_dependents_enabled", True)
+    monkeypatch.setattr(settings, "code_closure_repair_enabled", True)
+    monkeypatch.setattr(settings, "code_ingest_round_files", 1)
+    repo = _Repo()
+    repo.symbols = {"src/a.cpp": [{"name": "kept", "symbol_id": "idK"}]}
+    seen: list[tuple[str, dict[str, Any]]] = []
+
+    class _Reads:
+        hits = misses = 0
+
+        def __init__(self, *a: Any, **k: Any) -> None:
+            return None
+
+        async def prefetch(self, *a: Any, **k: Any) -> None:
+            return None
+
+        async def flush(self) -> None:
+            return None
+
+    async def nothing(*a: Any, **k: Any) -> None:
+        return None
+
+    async def write_round(reads, org, ns, sha, round_entries, sources, **kw) -> None:
+        for e in round_entries:
+            seen.append((e.path, _owed(repo)))  # what the record held when the write began
+            if e.path == "src/a.cpp":
+                repo.symbols[e.path] = [
+                    {"name": "kept", "symbol_id": "idK"},
+                    {"name": "added", "symbol_id": "idA"},
+                ]
+            kw["changed_paths"].append(e.path)
+
+    class _Git:
+        @staticmethod
+        async def show_file(git_dir, sha, path, max_bytes=0):
+            return b"int x;"
+
+    monkeypatch.setattr(round_reads, "RoundReads", _Reads)
+    monkeypatch.setattr(ingest_commit, "_prefetch_round_models", nothing)
+    monkeypatch.setattr(ingest_commit, "_ingest_round_files", write_round)
+    entries = [SimpleNamespace(path=p, status="M") for p in ("src/a.cpp", "src/b.cpp")]
+    result = ingest_budget.CodeIngestResult()
+    owed: dict[str, Any] = {}
+    await ingest_commit._ingest_commit_files(
+        repo,
+        "o",
+        "n",
+        "/g",
+        SHA,
+        entries,
+        embedder=None,
+        llm=None,
+        describe=False,
+        embed_reuse_from="",
+        denylist=Denylist(),
+        result=result,
+        gitrepo=_Git,
+        ingest_file=object(),
+        tombstone_file=object(),
+        owed=owed,
+    )
+    assert seen == [
+        ("src/a.cpp", {"src/a.cpp": [["kept", "idK"]]}),
+        ("src/b.cpp", {"src/a.cpp": [["kept", "idK"]], "src/b.cpp": []}),
+    ]
+
+    async def fail(*a, **k):
+        raise RuntimeError("ch down")
+
+    step = {
+        "embedding_model": "m",
+        "gitrepo": _Git,
+        "ingest_file": object(),
+        "denylist": Denylist(),
+        "result": result,
+    }
+    with patch("server.code.app.index.dependents.run_for_commit", new=fail):
+        await ingest_commit._resolve_owed(repo, "o", "n", "/g", SHA, owed, **step)
+    assert result.errors == [f"{SHA[:12]} dependents: RuntimeError: ch down"]
+    assert _owed(repo) == owed, "the failed step keeps the record"
+
+    got: dict[str, Any] = {}
+
+    async def fake_run(repo, org, ns, **kw):
+        got.update(kw)
+        return None, None
+
+    with patch("server.code.app.index.dependents.run_for_commit", new=fake_run):
+        await ingest_commit._resolve_owed(repo, "o", "n", "/g", SHA, owed, **step)
+    assert got["delta"].names_added == {"added"} and got["delta"].names_removed == set()
+    assert got["delta"].touched_paths == {"src/a.cpp", "src/b.cpp"}
+    assert _owed(repo) == {}, "cleared once the step has run"
+
+
+@pytest.mark.asyncio
 async def test_reconcile_drains_the_queue_inside_the_heal_budget(monkeypatch) -> None:
     from server.code.app.index import ingest_pass as w
     from server.code.app.index import pass_budget as ingest_budget
@@ -1521,3 +1629,301 @@ def test_a_writer_whose_clock_is_behind_keeps_the_paths_it_owes(tmp_path: Path) 
     both, after = asyncio.run(run())
     assert both == {"src/a.cpp": [["a", "id-a"]], "src/b.cpp": [["b", "id-b"]]}
     assert after == {"src/b.cpp": [["b", "id-b"]]}
+
+
+@pytest.mark.asyncio
+async def test_a_commit_reads_the_record_with_sequential_consistency(monkeypatch) -> None:
+    """A killed step's record may sit on another replica: read stale and empty, the
+    rounds would record the symbols the commit already wrote, and the step's delta
+    would come out empty."""
+    from server.code.app.index import pass_budget as ingest_budget
+    from server.code.app.index import pass_commit as ingest_commit
+
+    monkeypatch.setattr(settings, "code_ingest_dependents_enabled", True)
+    sequential: list[bool] = []
+
+    async def read_owed_record(repo, org, ns):
+        sequential.append(sequential_reads_active())
+        return {}, ""
+
+    class _Git:
+        @staticmethod
+        async def diff_files(git_dir, base, sha):
+            return []
+
+        @staticmethod
+        async def commit_subject(git_dir, sha):
+            return ""
+
+    async def nothing(*a: Any, **k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(d, "read_owed_record", read_owed_record)
+    monkeypatch.setattr(ingest_commit, "_refresh_unit_risk", nothing)
+    await ingest_commit._ingest_commit(
+        _Repo(),
+        "o",
+        "n",
+        "/g",
+        "b" * 40,
+        SHA,
+        embedder=SimpleNamespace(model_name="m"),
+        llm=None,
+        describe=False,
+        prefixes=("src/",),
+        result=ingest_budget.CodeIngestResult(),
+        build_pack=None,
+        estimate_tokens=None,
+        build_row=None,
+        gitrepo=_Git,
+        ingest_file=object(),
+        tombstone_file=object(),
+    )
+    assert sequential == [True]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fails", ["symbol_read", "settle"])
+async def test_a_commit_step_whose_record_read_or_settle_fails_is_recorded_not_raised(
+    monkeypatch, fails: str
+) -> None:
+    """The step's own reads and writes of the record fail like the step: recorded, the
+    record kept for the next step, and the commit lands."""
+    from server.code.app.index import pass_budget as ingest_budget
+    from server.code.app.index import pass_commit as ingest_commit
+
+    monkeypatch.setattr(settings, "code_ingest_dependents_enabled", True)
+    repo = _Repo()
+    owed = {"src/a.cpp": [["kept", "idK"]]}
+    await d.owe(repo, "o", "n", owed)
+
+    async def boom(*a: Any, **k: Any) -> Any:
+        raise RuntimeError("ch down")
+
+    async def fake_run(repo_, org, ns, **kw):
+        return None, None
+
+    if fails == "symbol_read":
+        monkeypatch.setattr(repo, "live_symbols_for_paths", boom)
+    else:
+        monkeypatch.setattr(d, "settle_owed", boom)
+    result = ingest_budget.CodeIngestResult()
+    with patch("server.code.app.index.dependents.run_for_commit", new=fake_run):
+        await ingest_commit._resolve_owed(
+            repo,
+            "o",
+            "n",
+            "/g",
+            SHA,
+            owed,
+            embedding_model="m",
+            gitrepo=SimpleNamespace(show_file=object()),
+            ingest_file=object(),
+            denylist=Denylist(),
+            result=result,
+        )
+    assert result.errors == [f"{SHA[:12]} dependents: RuntimeError"]
+    assert _owed(repo) == owed, "the record stays for the next step"
+
+
+class _LaggingRepo(_Repo):
+    """A replica that has not seen the commit's writes yet: an ordinary read answers the
+    symbols as they were before them, a sequential read the ones the writes left."""
+
+    def __init__(self, before, after):
+        super().__init__()
+        self.before, self.after = before, after
+        self.reads: list[bool] = []
+
+    async def live_symbols_for_paths(self, org, ns, paths, tier):
+        sequential = sequential_reads_active()
+        self.reads.append(sequential)
+        rows = self.after if sequential else self.before
+        return {p: list(rows.get(p, [])) for p in paths}
+
+
+@pytest.mark.asyncio
+async def test_a_retried_commit_step_reads_past_a_lagging_replica(monkeypatch) -> None:
+    """The record says `lib.cpp` had no symbols; the commit added `helper`. A step whose
+    reads land on a replica that lags the writes sees no change, resolves nothing and
+    clears the record. The step reads the symbols after the writes, and resolves, where
+    the writes landed, so the retry after a failed step binds the caller."""
+    from server.code.app.index import pass_budget as ingest_budget
+    from server.code.app.index import pass_commit as ingest_commit
+
+    monkeypatch.setattr(settings, "code_ingest_dependents_enabled", True)
+    repo = _LaggingRepo(before={}, after={"src/lib.cpp": [{"name": "helper", "symbol_id": "idH"}]})
+    owed: dict[str, Any] = {"src/lib.cpp": []}
+    await d.owe(repo, "o", "n", owed)
+    runs: list[tuple[set[str], bool]] = []
+
+    async def fails(*a, **k):
+        raise RuntimeError("ch down")
+
+    async def fake_run(repo_, org, ns, **kw):
+        runs.append((set(kw["delta"].names_added), sequential_reads_active()))
+        return None, None
+
+    step = {
+        "embedding_model": "m",
+        "gitrepo": SimpleNamespace(show_file=object()),
+        "ingest_file": object(),
+        "denylist": Denylist(),
+        "result": ingest_budget.CodeIngestResult(),
+    }
+    with patch("server.code.app.index.dependents.run_for_commit", new=fails):
+        await ingest_commit._resolve_owed(repo, "o", "n", "/g", SHA, owed, **step)
+    assert _owed(repo) == owed, "the failed step keeps the record"
+    with patch("server.code.app.index.dependents.run_for_commit", new=fake_run):
+        await ingest_commit._resolve_owed(repo, "o", "n", "/g", SHA, _owed(repo), **step)
+    assert runs == [({"helper"}, True)], "the retry sees helper and resolves where it landed"
+    assert repo.reads and all(repo.reads)
+    assert _owed(repo) == {}
+
+
+@pytest.mark.asyncio
+async def test_a_round_records_its_symbols_past_a_lagging_replica(monkeypatch) -> None:
+    """A round records what its paths held before it writes them, read where the last
+    writes landed, not a lagging replica's older rows."""
+    from server.code.app.index import pass_commit as ingest_commit
+
+    repo = _LaggingRepo(before={}, after={"src/a.cpp": [{"name": "kept", "symbol_id": "idK"}]})
+    seen: list[dict[str, Any]] = []
+
+    async def stop(*a: Any, **k: Any) -> None:
+        seen.append(_owed(repo))
+        raise RuntimeError("stop after the record")
+
+    class _Reads:
+        hits = misses = 0
+
+        def __init__(self, *a: Any, **k: Any) -> None:
+            return None
+
+        async def prefetch(self, *a: Any, **k: Any) -> None:
+            return None
+
+        async def flush(self) -> None:
+            return None
+
+    from server.code.app.index import round_reads
+
+    monkeypatch.setattr(round_reads, "RoundReads", _Reads)
+    monkeypatch.setattr(ingest_commit, "_prefetch_round_models", stop)
+
+    class _Git:
+        @staticmethod
+        async def show_file(git_dir, sha, path, max_bytes=0):
+            return b"int x;"
+
+    from server.code.app.index import pass_budget as ingest_budget
+
+    with pytest.raises(RuntimeError):
+        await ingest_commit._ingest_commit_files(
+            repo,
+            "o",
+            "n",
+            "/g",
+            SHA,
+            [SimpleNamespace(path="src/a.cpp", status="M")],
+            embedder=None,
+            llm=None,
+            describe=False,
+            embed_reuse_from="",
+            denylist=Denylist(),
+            result=ingest_budget.CodeIngestResult(),
+            gitrepo=_Git,
+            ingest_file=object(),
+            tombstone_file=object(),
+            owed={},
+        )
+    assert seen == [{"src/a.cpp": [["kept", "idK"]]}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("owner", "skip"), [("", 0), ("base", 0), ("sha", 0), ("sha", 1)])
+async def test_an_earlier_record_runs_at_the_revision_whose_writes_it_holds(
+    monkeypatch, owner: str, skip: int
+) -> None:
+    """Before a commit writes, the record an earlier step left runs at the revision the
+    record keeps: the previous commit's, or the commit's own when its rounds wrote it
+    (a resumed slice, or its only round, whose cursor still reads 0), else, for a
+    reconcile's, the commit the index holds (`base_sha`). Its sibling texts are read at
+    that same revision, not at the commit the pass is ingesting."""
+    from server.code.app.index import ingest_resolve
+    from server.code.app.index import pass_budget as ingest_budget
+    from server.code.app.index import pass_commit as ingest_commit
+
+    monkeypatch.setattr(settings, "code_ingest_dependents_enabled", True)
+    repo = _Repo()
+    repo.symbols = {"src/a.cpp": []}
+    base = "b" * 40
+    at = {"": "", "base": base, "sha": SHA}[owner]
+    await d.owe(repo, "o", "n", {"src/a.cpp": [["gone", "idG"]]}, sha=at)
+    revisions: list[str] = []
+    text_sources: list[tuple[str, str] | None] = []
+
+    async def fake_run(repo_, org, ns, **kw):
+        revisions.append(kw["commit_sha"])
+        text_sources.append(ingest_resolve._GIT_TEXT_SOURCE.get())
+        return None, None
+
+    class _Git:
+        @staticmethod
+        async def diff_files(git_dir, base_sha, sha):
+            return []
+
+        @staticmethod
+        async def commit_subject(git_dir, sha):
+            return ""
+
+        show_file = object()
+
+    async def nothing(*a: Any, **k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(ingest_commit, "_refresh_unit_risk", nothing)
+    # the pass reads sibling texts at the commit it ingests, as `pass_stream` sets it
+    with (
+        patch("server.code.app.index.dependents.run_for_commit", new=fake_run),
+        ingest_budget.git_text_source("/g", SHA),
+    ):
+        await ingest_commit._ingest_commit(
+            repo,
+            "o",
+            "n",
+            "/g",
+            base,
+            SHA,
+            embedder=SimpleNamespace(model_name="m"),
+            llm=None,
+            describe=False,
+            prefixes=("src/",),
+            result=ingest_budget.CodeIngestResult(),
+            build_pack=None,
+            estimate_tokens=None,
+            build_row=None,
+            gitrepo=_Git,
+            ingest_file=object(),
+            tombstone_file=object(),
+            skip=skip,
+        )
+    assert revisions == [at or base]
+    assert text_sources == [("/g", at or base)]
+    assert _owed(repo) == {}
+    assert d.owed_revision(repo.state) == "", "a settled record keeps no revision"
+
+
+@pytest.mark.asyncio
+async def test_the_record_keeps_its_revision_while_it_owes_anything() -> None:
+    """A record that owes paths keeps the revision of the writes it holds; one emptied
+    and written again takes the new writer's."""
+    repo = _Repo()
+    await d.owe(repo, "o", "n", {"a": []}, sha="A")
+    await d.owe(repo, "o", "n", {"b": []}, sha="B")
+    assert (set(_owed(repo)), d.owed_revision(repo.state)) == ({"a", "b"}, "A")
+    await d.settle_owed(repo, "o", "n", {"a": []})
+    assert (set(_owed(repo)), d.owed_revision(repo.state)) == ({"b"}, "A")
+    await d.settle_owed(repo, "o", "n", {"b": []})
+    await d.owe(repo, "o", "n", {"c": []}, sha="C")
+    assert (set(_owed(repo)), d.owed_revision(repo.state)) == ({"c"}, "C")

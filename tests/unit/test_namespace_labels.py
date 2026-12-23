@@ -512,7 +512,7 @@ async def test_an_all_mine_fanout_leaves_the_namespace_out_with_auth_off(
     from server.auth import fanout
     from server.core import pg
 
-    async def spellings(org: str, subject: str) -> list[str]:
+    async def spellings(org: str, subject: str, gate: Any) -> list[str]:
         return [subject]
 
     async def granted(org: str, subjects: list[str]) -> set[str]:

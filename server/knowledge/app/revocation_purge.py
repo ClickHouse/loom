@@ -30,23 +30,22 @@ it, which it makes over the stored entry read again, so a revocation queued mean
 kept.
 
 The records of what the pass purged are written once every entry it reached is walked
-(`document_removals.record_org`): under the Postgres authority after one rewrite of each
-org's content key partition, as the document purge worker writes its runs'. Then each entry
-whose walk ended is finished until the share is spent. When no record of the source is left
-`removed`, it deletes the read receipts of the copies its records name, whatever source a
-receipt names (a recalled document's names none), and those that name the source, keeping
-its position between passes; each delete first writes the audit chain's `revoked` markers
-of the receipts it takes (`receipt_markers.revoked`), so a sealed window's recount reads
-the removal as lawful. It pulls each home's vector purge window in to the entry's
-bound, as the document purge worker can have purged its records first. Then it files one
-`knowledge.source.copies_purged` audit row, the receipt, naming the source, its counts and
-the holds that keep the rest, and the entry is `done`, unless a home was added since its
-walk. A hold's release removes what it kept (`revoked_verdicts`); each pass then reads the
-done entries a hold defers copies of, and for each one some of whose records changed state
-since it last looked, deletes the read receipts filed for the copies a release removed
-while the hold kept them (`_clean_released`). A finish a later pass resumes deletes those
-of a copy released meanwhile, and a new entry over a done one whose copies a hold defers
-takes over following their release (`queue`).
+(`document_removals.record_org`). Then each entry whose walk ended is finished until the
+share is spent. When no record of the source is left `removed`, it deletes the read receipts
+of the copies its records name, whatever source a receipt names (a recalled document's names
+none), and those that name the source, keeping its position between passes; each delete
+first writes the audit chain's `revoked` markers of the receipts it takes
+(`receipt_markers.revoked`), so a sealed window's recount reads the removal as lawful. It
+pulls each home's vector purge window in to the entry's bound, as the document purge worker
+can have purged its records first. Then it files one `knowledge.source.copies_purged` audit
+row, the receipt, naming the source, its counts and the holds that keep the rest, and the
+entry is `done`, unless a home was added since its walk. A hold's release removes what it
+kept (`revoked_verdicts`); each pass then reads the done entries a hold defers copies of,
+and for each one some of whose records changed state since it last looked, deletes the read
+receipts filed for the copies a release removed while the hold kept them
+(`_clean_released`). A finish a later pass resumes deletes those of a copy released
+meanwhile, and a new entry over a done one whose copies a hold defers takes over following
+their release (`queue`).
 
 Every write is idempotent: `privacy_remove` writes its records before its tombstones, the
 next pass reads the records it wrote and purges again those still `removed`, and a receipt
@@ -308,9 +307,8 @@ class _PassPurges:
 
     async def record(self, tally: Tally) -> set[str]:
         """Write the records of every purged batch, an org's together
-        (`document_removals.record_org`: under the Postgres authority after one rewrite
-        of the org's content key partition). Answers the orgs some of whose records were
-        not written: they stay `removed` for the next pass."""
+        (`document_removals.record_org`). Answers the orgs some of whose records were not
+        written: they stay `removed` for the next pass."""
         by_org: dict[str, list[document_removals.Purged]] = {}
         for b in self.batches:
             by_org.setdefault(b.org, []).append(b)

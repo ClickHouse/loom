@@ -58,7 +58,6 @@ from server.erasure.app.saga_steps import (
     DOCUMENT_STEPS,
     HOLD_WAITS_STEP,
     JOB_DELETE_STEPS,
-    KEY_DELETING_STEPS,
     MEDIA_JOBS_CUT,
     NAMESPACE_STEPS,
     PG_ONLY_STEPS,
@@ -341,7 +340,7 @@ def _erasure_change(
         body=body,
         actor=actor,
         filed_on=filed_on,
-        record_id=governance_journal.stable_record_id("erasure", erasure_id),
+        record_id=governance_journal.erasure_record_id(erasure_id),
     )
 
 
@@ -539,8 +538,7 @@ async def _reopen_checkpointed_steps(
     document no row waits for. A step that owns a table the last census found rows in
     runs again, and under Postgres its mark in the ledger row is dropped
     (`pg_ledger.unmark_steps`); `memory.refusals.delivered` runs again whenever
-    `pg_memory.delete` does, and `content_keys.rewrite` whenever a step that deletes keys
-    does, its mark dropped too."""
+    `pg_memory.delete` does."""
     always = {"verify.residue", DOCUMENT_PEOPLE_STEP, HOLD_WAITS_STEP}
     completed = set(previously_completed) - always
     reopened = erasure_census.steps_to_reopen(residue, census_scope) & completed
@@ -559,11 +557,6 @@ async def _reopen_checkpointed_steps(
         # Its rerun waits out the deliveries it removes again, and only the capture after it
         # finds what lands during that wait.
         completed.discard("memory.refusals.delivered")
-    if KEY_DELETING_STEPS - completed and "content_keys.rewrite" in completed:
-        # A rerun may delete keys, and only a rewrite that starts after it leaves them out.
-        completed.discard("content_keys.rewrite")
-        if pg.enabled():
-            await erasure_pg_ledger.unmark_steps(org, erasure_id, ["content_keys.rewrite"])
     return completed
 
 

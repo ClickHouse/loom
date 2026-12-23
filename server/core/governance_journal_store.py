@@ -76,7 +76,7 @@ ZERO_HASH: Final = bytes(32)
 NOTES_PER_OBJECT: Final = 64
 # not a setting: bucket requests one call keeps in flight (marker writes, `holds`)
 MARKER_BATCH: Final = 16
-# Records one verification page holds.
+# not a setting: records one verification page holds; a verification reads every page
 VERIFY_PAGE: Final = 1_000
 # How far before a replay start the anchor record was appended: covers the skew between
 # the drainer's clock and the clock that stamps committed_at.
@@ -95,8 +95,9 @@ _OBJECT_CACHE: Final = 64
 _FIRST_CACHE: Final = 4_096
 # not a setting: how long a writer waits on an object number another write holds open
 _CONFLICT_TRIES: Final = 20
-_CONFLICT_WAIT_S: Final = 0.1
-# How long a read-only bucket store keeps the key history it read.
+_CONFLICT_WAIT_S: Final = 0.1  # not a setting: the pause between those tries
+# not a setting: how long a read-only bucket store keeps the key history it read, so
+# it sees another process's rotation within that time
 HISTORY_TTL_S: Final = 60.0
 
 
@@ -139,7 +140,7 @@ class Head:
 
 @dataclass(frozen=True)
 class StoredRecord:
-    seq: int  # 0 for a pending record of a restored outbox
+    seq: int  # 0 for a pending record of an outbox row
     record_id: str
     note: bytes  # the signed note as stored
     prev_hash: bytes  # hash of record seq-1 as stored (record 1: 32 zero bytes)
@@ -517,7 +518,13 @@ def opened_data_key(sealed: str) -> bytes:
     return base64.b64decode(text)
 
 
-async def open_body(st: JournalStore, record: StoredRecord) -> dict[str, Any]:
+class DataKeys(Protocol):
+    """What opens a sealed value: a store, or a reader that keeps the keys it read."""
+
+    async def existing_data_key(self, period: str) -> bytes | None: ...
+
+
+async def open_body(st: DataKeys, record: StoredRecord) -> dict[str, Any]:
     """The record's JSON with each sealed value opened; DataKeyDestroyed for a month
     whose key no longer exists. A pending record (seq 0) is returned as it is."""
     parsed = json.loads(record.body)
@@ -556,6 +563,8 @@ class JournalStore(Protocol):
     async def coverage(self) -> list[StoredRecord]: ...
     async def data_key_for_seal(self, period: str) -> bytes: ...
     async def existing_data_key(self, period: str) -> bytes | None: ...
+    async def data_key_periods(self) -> list[str]: ...
+    async def destroy_data_key(self, period: str) -> None: ...
 
 
 def _key_entry(stated: Mapping[str, Any], from_seq: int) -> KeyEntry:
@@ -1142,6 +1151,16 @@ class BucketStore:
                 out.append((key.removeprefix(DATA_KEYS), found[0].decode(), found[1]))
         return out
 
+    async def data_key_periods(self) -> list[str]:
+        """The months (YYYY-MM) whose data key exists."""
+        return sorted(k.removeprefix(DATA_KEYS) for k in await self._list(DATA_KEYS))
+
+    async def destroy_data_key(self, period: str) -> None:
+        """Delete the month's key object and every version of it; idempotent."""
+        self._writable()
+        await self._drop(DATA_KEYS + period)
+        self._seal_keys.pop(period, None)
+
     async def reseal_data_key(self, period: str, sealed: str, tag: str) -> bool:
         """Write the month's key as `sealed` (the same key sealed under another root) only
         while it is still the version read (`tag`), and remove its earlier versions, which
@@ -1229,6 +1248,8 @@ PG_KEY_INSERT: Final = (
     "ON CONFLICT (period) DO NOTHING"
 )
 PG_KEY_READ: Final = "SELECT sealed_key FROM loom.governance_journal_keys WHERE period = $1"
+PG_KEY_PERIODS: Final = "SELECT period FROM loom.governance_journal_keys ORDER BY period"
+PG_KEY_DELETE: Final = "DELETE FROM loom.governance_journal_keys WHERE period = $1"
 
 
 def _pg_head(row: Mapping[str, Any] | None) -> Head | None:
@@ -1446,6 +1467,16 @@ class PostgresStore:
         stored = await self._call(pg.fetchval, PG_KEY_READ, period)
         return None if stored is None else opened_data_key(str(stored))
 
+    async def data_key_periods(self) -> list[str]:
+        """The months (YYYY-MM) whose data key exists."""
+        return [str(r["period"]) for r in await self._call(pg.fetch, PG_KEY_PERIODS)]
+
+    async def destroy_data_key(self, period: str) -> None:
+        """Delete the month's key row; idempotent."""
+        self._writable()
+        await self._call(pg.execute, PG_KEY_DELETE, period)
+        self._seal_keys.pop(period, None)
+
 
 def configured() -> Literal["bucket", "postgres", ""]:
     """The journal store this deployment uses (`governance_journal.store`); '' for none."""
@@ -1595,7 +1626,11 @@ def verify_history(history: KeyHistory) -> Verification:
 
 
 async def verify_range(
-    st: JournalStore, *, first: int = 1, last: int | None = None
+    st: JournalStore,
+    *,
+    first: int = 1,
+    last: int | None = None,
+    on_page: Callable[[Sequence[StoredRecord]], None] | None = None,
 ) -> Verification:
     """The key history whole, then whether the store shows a record of the range written
     over or removed (`overwritten`), then records first..last in pages of VERIFY_PAGE, with
@@ -1603,7 +1638,8 @@ async def verify_range(
     its hash only, by the same read, so the range is placed from the object the store
     checked. An empty journal verifies only while the store shows no fault and holds no
     genesis: a delete marker over the bucket's first object hides every record. Stops at
-    the first fault."""
+    the first fault. `on_page` is given each page once it verified, so a reader keeps what
+    it needs of the range without holding all of it."""
     head = await st.head()
     if head is None:
         if (fault := await st.overwritten(first)) is not None:
@@ -1632,11 +1668,15 @@ async def verify_range(
             result = verify(page, history, prev=prev)
             if not result.ok:
                 return replace(result, first=first, last=until)
+            if on_page is not None:
+                on_page(page)
             prev, page = page[-1], []
         reached = record.seq
     result = verify(page, history, prev=prev)
     if not result.ok:
         return replace(result, first=first, last=until)
+    if on_page is not None and page:
+        on_page(page)
     if reached < until:  # the store ends before its head: a record is missing
         return Verification(False, first, until, reached + 1, "", "gap")
     return Verification(True, first, until)

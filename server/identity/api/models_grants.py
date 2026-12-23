@@ -13,7 +13,7 @@ from typing import Annotated, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from server.operations.base import GrantRoleStr
+from server.operations.base import LEDGER_HIDDEN, GrantRoleStr
 from server.operations.read_projection import ProjectedRow
 from server.operations.reply_shape import ReplyResume
 
@@ -104,10 +104,11 @@ class GrantsResolveInput(BaseModel):
     org: str
     namespace: str
     # The people to look up, each a login handle, an email or a service-account `sub`; 1 to
-    # 500, each answered in the order sent.
-    subjects: list[Annotated[str, Field(min_length=1, max_length=320)]] = Field(
-        min_length=1, max_length=RESOLVE_MAX_SUBJECTS
-    )
+    # 500, each answered in the order sent. The audit row keeps each only as a keyed hash,
+    # and the ledger row nothing of them.
+    subjects: Annotated[
+        list[Annotated[str, Field(min_length=1, max_length=320)]], LEDGER_HIDDEN
+    ] = Field(min_length=1, max_length=RESOLVE_MAX_SUBJECTS)
 
 
 class _ResolvedGrant(BaseModel):
@@ -115,7 +116,8 @@ class _ResolvedGrant(BaseModel):
     asked: str
     # The person's live grant row on the namespace that covers the spelling, named as
     # grants.list names the person; None when no live row there that the gate reads covers
-    # it (a row stored under an address only a verified alias ties admits nobody).
+    # it (a row stored under an address beyond ASCII that only a verified alias ties admits
+    # nobody).
     subject: str | None = None
     # The person's highest active role there, or the role a pending request asks for.
     role: GrantRoleStr | None = None

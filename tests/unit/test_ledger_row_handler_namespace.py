@@ -43,6 +43,7 @@ from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.core import request_work
 from server.core.errors import AuthInsufficientError, NotFoundError, register_exception_handler
+from server.core.label_scope import LabelScope
 from server.identity.app import policy_gate
 from server.identity.domain import policy_rules
 from server.identity.domain.read_scope import row_in_read_scope
@@ -896,6 +897,7 @@ def _a_read_at_a_past_time(
             instants,
             window=None,
             fence=fence,
+            label=LabelScope(targets=(namespace,)),
             stated_dates_only=False,
             now=datetime(2030, 1, 1, tzinfo=UTC),
         )
@@ -1285,7 +1287,9 @@ def test_a_review_whose_decision_is_gone_after_its_write_leaves_no_namespace_not
                 if_match_sha256=sha,
                 fields={"outcome": "as corrected"},
             )
-            written = decision_review._correct(review, head, [], "human:reviewer", sha, False)
+            written = decision_review._correct(
+                review, head, [], "human:reviewer", sha, False, mark=""
+            )
         else:
             mark = SimpleNamespace(review_id="r1")
             written = decision_review._write_reject(head, [], mark, sha, undo=False)

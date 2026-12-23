@@ -45,6 +45,7 @@ from collections.abc import (
     Iterator,
     Mapping,
     Sequence,
+    Set,
 )
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -89,6 +90,7 @@ from server.knowledge.api.models_catalog import KnowledgeSourceRate
 from server.knowledge.api.models_held import HELD_LIST_MAX
 from server.knowledge.api.models_inspect import CascadeCounts
 from server.knowledge.api.models_sources import (
+    ExtractorDefault,
     KnowledgeSourceAccessRule,
     KnowledgeSourceAddInput,
     KnowledgeSourceAddOutput,
@@ -124,9 +126,11 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceUpdateOutput,
     KnowledgeSourceWorker,
     ListingDecision,
+    ProfilePreview,
     ReadsAsLabel,
     RetirementCount,
     SourceDecisions,
+    SourceExtractor,
     SourceRetirements,
 )
 from server.knowledge.app import (
@@ -148,6 +152,7 @@ from server.knowledge.app import (
     source_items_view,
     source_notices,
     source_probes,
+    source_profile,
     source_publication,
     source_titles,
     sources_queue,
@@ -160,11 +165,19 @@ from server.knowledge.app.source_reads_as import (
     refusal,
     target_counts,
 )
-from server.knowledge.domain import failures, kinds, rate_budget, recording_scope, rolling
+from server.knowledge.domain import (
+    failures,
+    kinds,
+    rate_budget,
+    recording_scope,
+    reference_rules,
+    rolling,
+)
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain import source_controls as controls_domain
 from server.knowledge.domain import source_exclusions as exclusions
 from server.knowledge.domain import source_probe_state as probe_state
+from server.knowledge.domain import source_profile as profiles
 from server.knowledge.domain import source_worker_schedule as schedule
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain import store_check as check_domain
@@ -177,6 +190,7 @@ from server.knowledge.domain.assigned_source import (
     decode_assigned_source,
 )
 from server.knowledge.domain.discussion import TurnMap
+from server.knowledge.domain.item_links import ExtractorCount
 from server.knowledge.domain.kinds import github
 from server.knowledge.domain.kinds.slack import AUDIENCE_ATTESTATION
 from server.knowledge.domain.legal_holds import hold_label
@@ -213,6 +227,7 @@ from server.knowledge.store import store_check as check_store
 from server.knowledge.store.source_retirements import REMOVED, Retirement
 from server.memory.app import decision_lineage
 from server.memory.app.provenance import writer_actor
+from server.memory.app.read_receipts import records_receipts
 from server.observability import audit, degradations
 from server.observability.budget_shape import note_budget_shape
 from server.operations.base import Role
@@ -254,6 +269,7 @@ _DISCOVERY_WORKER = (
     "source worker's own registration keeps its copies for its owner"
 )
 _RECHECK_ADMIN = "recheck_after_s is set by a namespace administrator"
+_PAUSE_ADMIN = "a namespace administrator pauses and resumes a source"
 _RECHECK_WORKER = (
     "recheck_after_s applies to a source whose copies the namespace's readers read; a "
     "source worker's own registration keeps its copies for its owner"
@@ -796,7 +812,7 @@ async def _source_or_404(org: str, namespace: str, name: str) -> KnowledgeSource
     return src
 
 
-async def _fresh_under_lease(src: KnowledgeSource, op: str) -> KnowledgeSource:
+async def fresh_under_lease(src: KnowledgeSource, op: str) -> KnowledgeSource:
     """`src` read again under the sources lease its caller holds. A source removed and
     added again under its name since `src` was read raises SourceReplacedError, so a
     change meant for `src` is never written to another source: the caller calls `op`
@@ -823,7 +839,7 @@ def _require_served(src: KnowledgeSource) -> None:
         )
 
 
-async def _require_source_admin(
+async def require_source_admin(
     org: str,
     namespace: str,
     refused: str = "a namespace administrator is required for a shared source",
@@ -1622,11 +1638,14 @@ async def handle_knowledge_source_list(
     )
     rated: list[KnowledgeSource] = []  # the sources whose budget the caller may be shown
     shown_details: list[bool] = []  # per source, whether the caller is shown its details
+    counted: set[str] = set()  # the sources whose sync counts the caller is shown
     for s in found:
         owned, details = await _source_access(s, caller)
         shown_details.append(details)
         if _rate_shown(s, details):
             rated.append(s)
+        if details and domain.served(s):
+            counted.add(s.name)
         detail = sync_details[s.name]
         assigned, assignment = _assignment(s, detail)
         registration = await _worker_registration(s, viewer, states.get(s.name))
@@ -1648,7 +1667,7 @@ async def handle_knowledge_source_list(
                 owner_subject=await _owner_shown(s, details, viewer),
                 crawl_options=s.crawl_options if details and s.credential_mode == "crawl" else {},
                 owned_by_caller=owned or registration.owned,
-                paused=registration.paused or bool(assignment and assignment.paused),
+                paused=s.paused or registration.paused or bool(assignment and assignment.paused),
                 **(assigned or {"items": items}),
                 include=_answered_include(s) if details else [],
                 config=await _config_shown(s, details, viewer),
@@ -1705,6 +1724,7 @@ async def handle_knowledge_source_list(
     await legal_holds.fill_sources(input.org, input.namespace, entries)
     _fill_governance(found, entries, views)
     await _fill_cascades(input.org, input.namespace, found, entries)
+    await _fill_extractors(input.org, input.namespace, found, entries, states, counted)
     revoked = await _unlisted_revocations(input.org, input.namespace, found, viewer)
     accepts = await place_refusal(input.org, input.namespace) is None
     self_service = bool(settings.knowledge_source_self_service_enabled)
@@ -1716,6 +1736,10 @@ async def handle_knowledge_source_list(
         enabled=bool(settings.knowledge_source_sync_enabled),
         self_service=self_service,
         slack_private_channels=await _private_channels_offered(input, accepts and self_service),
+        extractor_defaults=[
+            ExtractorDefault(id=r.id, version=r.version)
+            for r in sorted(reference_rules.default_rules(), key=lambda r: r.id)
+        ],
     )
 
 
@@ -1728,6 +1752,51 @@ async def _private_channels_offered(input: KnowledgeSourceListInput, adds: bool)
     from server.knowledge.app import source_controls  # it imports this module
 
     return await source_controls.is_admin(input.org, input.namespace)
+
+
+async def _fill_extractors(
+    org: str,
+    namespace: str,
+    found: Sequence[KnowledgeSource],
+    entries: Sequence[KnowledgeSourceEntry],
+    states: Mapping[str, Mapping[str, str]],
+    counted: Set[str],
+) -> None:
+    """Each listed source's reference extractors, from its stored profile, read for every
+    source this server syncs in one statement per batch of sources
+    (`source_profile.read_profile_rows`): id, version and origin wherever the source is
+    listed, and the counters its sync state holds since each version first ran for the
+    sources in `counted`, zero for the others.
+    A failed read, or a source's row that does not decode, leaves its extractors empty
+    and is noted."""
+    synced = [s for s in found if not domain.is_worker_source(s)]
+    if not synced:
+        return
+    try:
+        rows = await source_profile.read_profile_rows(org, namespace, [s.name for s in synced])
+    except Exception as e:  # noqa: BLE001 — the extractors must not fail the source list
+        degradations.partial("knowledge.source.list", "profile_unread", e)
+        return
+    shipped = reference_rules.default_rules()
+    by_name = {e.name: e for e in entries}
+    for s in synced:
+        try:
+            stored = source_profile.stored_of(rows.get(s.name, []), s.source_id)
+        except profiles.ProfileUnreadable as e:
+            degradations.partial("knowledge.source.list", "profile_unread", e)
+            continue
+        detail = _state_detail(states.get(s.name)) if s.name in counted else {}
+        counts = detail.get("extractor_counts")
+        counts = counts if isinstance(counts, Mapping) else {}
+        by_name[s.name].extractors = [
+            SourceExtractor(
+                id=spec.rule.id,
+                version=spec.rule.version,
+                origin=spec.origin,
+                **ExtractorCount.stored(counts.get(spec.label)).stored_form(),
+            )
+            for spec in profiles.extractor_specs(stored.profile.extractors, shipped)
+        ]
 
 
 async def _governance(
@@ -1929,7 +1998,7 @@ async def handle_knowledge_source_inspect(
             owner_subject=await _owner_shown(src, details, viewer),
             crawl_options=src.crawl_options if details and src.credential_mode == "crawl" else {},
             owned_by_caller=owned or registration.owned,
-            paused=registration.paused or bool(assignment and assignment.paused),
+            paused=src.paused or registration.paused or bool(assignment and assignment.paused),
             **(assigned or {"items": items}),
             include=_answered_include(src) if details else [],
             config=await _config_shown(src, details, viewer),
@@ -2039,9 +2108,25 @@ async def handle_knowledge_source_inspect(
         await _fill_decisions(src, output)
         await _fill_retirements(src, output, viewer)
         await _fill_rate(src, output, viewer, detail, details=details)
+        await _fill_profile(src, output)
         _fill_governance([src], [output], views)
         output.archive_imports = await _archive_imports(src, viewer)
         return output
+
+
+async def _fill_profile(src: KnowledgeSource, output: KnowledgeSourceInspectOutput) -> None:
+    """The source's stored link profile and its version, as the profile file of
+    `update --profile-file` holds it; none for a worker source, which takes no profile
+    (`_set_profile`). A stored row that does not decode, or a read that fails, leaves both
+    out and is noted: the rest of the answer stands."""
+    if domain.is_worker_source(src):
+        return
+    try:
+        stored = await source_profile.read(src)
+    except Exception as e:  # noqa: BLE001 — the link profile must not fail the source's inspect
+        degradations.partial("knowledge.source.inspect", "profile_unread", e)
+        return
+    output.profile, output.profile_version = stored.profile, stored.version
 
 
 async def _list_rates(
@@ -2198,6 +2283,33 @@ async def _fill_retirements(
 
 
 async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> KnowledgeSourceAddOutput:
+    if input.profile is None:
+        return await _add(input)
+    # Checked before the source is stored: a refused profile stores no source, so its
+    # retry is no duplicate name. The apply after the store checks again under the lease.
+    # A dry run writes no profile row, so it does not wait for the gate.
+    await require_source_admin(input.org, input.namespace, source_profile.ADMIN_REASON)
+    if not input.dry_run:
+        await source_profile.require_open()
+    await source_profile.validate_all(
+        input.org, input.namespace, profiles.merge(profiles.SourceProfile(), input.profile)
+    )
+    out = await _add(input)
+    if input.dry_run:
+        return out
+    try:
+        with sequential_reads():
+            src = await _source_or_404(input.org, input.namespace, out.name)
+        out.profile = await source_profile.apply(src, input.profile)
+    except Exception as e:  # noqa: BLE001 — the stored source must be answered
+        # Refused, its retry would read as a duplicate name: the answer leaves `profile`
+        # out and `degraded` names why, and an update applies the profile.
+        log.warning("source %s stored without its profile: %s", out.name, type(e).__name__)
+        degradations.partial("knowledge.source.add", "profile_not_stored", e)
+    return out
+
+
+async def _add(input: KnowledgeSourceAddInput) -> KnowledgeSourceAddOutput:
     from server.knowledge.app import slack_sources  # it imports this module
 
     _require_self_service()
@@ -2277,7 +2389,7 @@ async def _added_rate_budget(input: KnowledgeSourceAddInput, kind: str) -> dict[
     if not budget:
         return {}
     source_draw.check_rate_budget(kind, budget)
-    await _require_source_admin(input.org, input.namespace, refused=_RATE_ADMIN)
+    await require_source_admin(input.org, input.namespace, refused=_RATE_ADMIN)
     return budget
 
 
@@ -2286,7 +2398,7 @@ async def _require_discovery(org: str, namespace: str, *, dry_run: bool = False)
     every live process reads the option, since an older build's rewrite would drop it and
     its crawl reads a crawl source's options that hold it as unavailable. A dry run writes
     nothing, so it does not wait."""
-    await _require_source_admin(org, namespace, refused=_DISCOVERY_ADMIN)
+    await require_source_admin(org, namespace, refused=_DISCOVERY_ADMIN)
     if not dry_run:
         await machines.require_fleet(ch.get_client(), DISCOVERABILITY_MIGRATION)
 
@@ -2311,7 +2423,7 @@ async def _add_shared(
     `budget` its checked declared rate."""
     from server.knowledge.app import slack_sources  # it imports this module
 
-    await _require_source_admin(input.org, input.namespace)
+    await require_source_admin(input.org, input.namespace)
     mine = _mined_on_add(input, kind, options)
     if kind == "slack":
         await slack_sources.require_private_allowed(input, options)
@@ -2838,7 +2950,7 @@ async def _check_by_mode(
         from server.knowledge.app.connected_sources import check
 
         return await check(src)
-    await _require_source_admin(input.org, input.namespace)
+    await require_source_admin(input.org, input.namespace)
     _require_served(src)
     _require_supported_recording_provider(src)
     checked_at = _now_iso()
@@ -3071,19 +3183,61 @@ async def _stop_revoked_clock(src: KnowledgeSource) -> None:
 async def handle_knowledge_source_update(
     input: KnowledgeSourceUpdateInput,
 ) -> KnowledgeSourceUpdateOutput:
+    _require_profile_alone(input)
     src = await _source_to_update(input)
     with source_draw.live_scope(src):
+        if input.profile is not None:  # sent alone (`_require_profile_alone`)
+            return await _set_profile(src, input, input.profile)
         return await _update(src, input)
+
+
+# Update fields that change nothing of a source: the profile's own, and the audience.
+_PROFILE_CALL = frozenset({"profile", "dry_run", "audience"})
+
+
+def _require_profile_alone(input: KnowledgeSourceUpdateInput) -> None:
+    """A profile change goes in a call of its own (`sent_fields`), beside only its
+    `dry_run`: refused before any read, so a refused profile never follows other changes
+    already stored."""
+    if input.profile is not None and (
+        other := sorted(catalog_admin.sent_fields(input) - _PROFILE_CALL)
+    ):
+        raise ValidationError(
+            f"profile is changed on its own: send it without {', '.join(other)}.",
+            reason="profile_alone",
+            field="profile",
+        )
+
+
+async def _set_profile(
+    src: KnowledgeSource, input: KnowledgeSourceUpdateInput, sent: profiles.SourceProfile
+) -> KnowledgeSourceUpdateOutput:
+    """Preview (`dry_run`) or apply a profile change of a source this server syncs. A
+    worker source's items are its worker's: it takes no profile. A preview answers the
+    text of the items it lists, so it leaves a read receipt of each, at the revision it
+    read, as a read of the items would (`records_receipts`)."""
+    _require_native(src)
+    registration = await card_update_registration(src)
+    if input.dry_run:
+
+        async def dry_run(_: KnowledgeSourceUpdateInput) -> ProfilePreview:
+            return await source_profile.preview(src, sent)
+
+        preview = await records_receipts()(dry_run)(input)
+        return KnowledgeSourceUpdateOutput(name=src.name, preview=preview, **registration)
+    answer = await source_profile.apply(src, sent)
+    return KnowledgeSourceUpdateOutput(name=src.name, profile=answer, **registration)
 
 
 async def _update(
     src: KnowledgeSource, input: KnowledgeSourceUpdateInput
 ) -> KnowledgeSourceUpdateOutput:
-    # A dry run previews a `reads_as` mapping alone: no other change runs as one.
+    # A dry run previews a `reads_as` mapping or a profile (`_set_profile`): no other change
+    # runs as one.
     if input.reads_as is None and (input.dry_run or input.preview_sha256):
         raise BadConfigError(
-            "dry_run and preview_sha256 preview and confirm a reads_as mapping: send them "
-            "with reads_as",
+            "dry_run previews a reads_as mapping or a profile, and preview_sha256 confirms "
+            "a reads_as mapping: send them with reads_as or profile",
             reason="nothing_to_preview",
         )
     # First: the secret policy, of a source of any kind, set in a call of its own.
@@ -3104,7 +3258,8 @@ async def _update(
         return await _set_rate_budget(src, input, budget)
     if input.paused is not None:
         # Before the mining check: `paused` beside any other change of a worker source,
-        # mining turned on included, is refused as one (SOURCE_WORKER_OWNED).
+        # mining turned on included, is refused as one (SOURCE_WORKER_OWNED), and of a
+        # native source as a change of its own (`paused_alone`).
         return await _set_paused(src, input, input.paused)
     _require_mined(src, input.mine_decisions, input.kind_options)
     _require_native(src)
@@ -3123,7 +3278,7 @@ async def _update(
         from server.knowledge.app.connected_sources import update
 
         return await update(src, input)
-    await _require_source_admin(input.org, input.namespace)
+    await require_source_admin(input.org, input.namespace)
     _require_served(src)
     _require_supported_recording_provider(src)
     if src.kind == "slack":
@@ -3251,7 +3406,7 @@ async def _set_screening(
             f"call: send them without {', '.join(other)}",
             reason="screening_alone",
         )
-    await _require_source_admin(input.org, input.namespace)
+    await require_source_admin(input.org, input.namespace)
     # After the role check: the refusal names the source's kind.
     authors = None if input.exclude_authors is None else tuple(input.exclude_authors)
     if authors is not None and src.kind not in controls_domain.AUTHORED_KINDS:
@@ -3264,7 +3419,7 @@ async def _set_screening(
     for p in patterns or ():
         compile_caller_regex(p, match_only=True, max_mem=screening.ALLOW_PATTERN_MAX_MEM)
     async with sources_lease(input.org, input.namespace):
-        fresh = await _fresh_under_lease(src, "knowledge.source.update")
+        fresh = await fresh_under_lease(src, "knowledge.source.update")
         stored = await source_controls.stored_controls(fresh)
         now = stored.controls
         after = dataclasses.replace(
@@ -3302,9 +3457,9 @@ async def _set_rate_budget(
     source_draw.check_rate_budget(src.kind, budget)
     if src.credential_mode == "connected":
         await _require_rate_owner(src)
-    await _require_source_admin(input.org, input.namespace, refused=_RATE_ADMIN)
+    await require_source_admin(input.org, input.namespace, refused=_RATE_ADMIN)
     async with sources_lease(input.org, input.namespace):
-        fresh = await _fresh_under_lease(src, "knowledge.source.update")
+        fresh = await fresh_under_lease(src, "knowledge.source.update")
         if fresh.rate_budget != budget:
             await store.insert_source(dataclasses.replace(fresh, rate_budget=budget))
     return KnowledgeSourceUpdateOutput(name=fresh.name, **await card_update_registration(fresh))
@@ -3333,14 +3488,14 @@ async def _set_discovery(
     if on:
         await _require_discovery(input.org, input.namespace)
     else:
-        await _require_source_admin(input.org, input.namespace, refused=_DISCOVERY_ADMIN)
+        await require_source_admin(input.org, input.namespace, refused=_DISCOVERY_ADMIN)
     if domain.is_assigned(src):
         from server.knowledge.app.assigned_sources import set_discovery
 
         await set_discovery(src, on)
         return KnowledgeSourceUpdateOutput(name=src.name, **await card_update_registration(src))
     async with sources_lease(input.org, input.namespace):
-        fresh = await _fresh_under_lease(src, "knowledge.source.update")
+        fresh = await fresh_under_lease(src, "knowledge.source.update")
         if fresh.discover_org_wide != on:
             await store.insert_source(dataclasses.replace(fresh, discover_org_wide=on))
     return KnowledgeSourceUpdateOutput(name=fresh.name, **await card_update_registration(fresh))
@@ -3369,7 +3524,7 @@ async def _set_reads_as(
             f"reads_as is changed on its own: send it without {', '.join(other)}",
             reason="reads_as_alone",
         )
-    await _require_source_admin(input.org, input.namespace)
+    await require_source_admin(input.org, input.namespace)
     mapping = domain.parse_reads_as(sent)
     if input.dry_run:
         _require_mappable(src)
@@ -3377,7 +3532,7 @@ async def _set_reads_as(
         await _refuse_persons(input.org, added)
         return await _reads_as_preview(src, mapping, added)
     async with sources_lease(input.org, input.namespace):
-        fresh = await _fresh_under_lease(src, "knowledge.source.update")
+        fresh = await fresh_under_lease(src, "knowledge.source.update")
         _require_mappable(fresh)
         added = domain.reads_as_added(mapping, fresh.reads_as)
         await _refuse_persons(input.org, added)
@@ -3545,11 +3700,11 @@ async def _set_recheck_age(
             "is read within (knowledge_source_acl_stale_seconds)",
             reason="recheck_above_bound",
         )
-    await _require_source_admin(input.org, input.namespace, refused=_RECHECK_ADMIN)
+    await require_source_admin(input.org, input.namespace, refused=_RECHECK_ADMIN)
     if seconds:
         await source_gates.require_fleet(domain.RECHECK_AGE_MIGRATION)
     async with sources_lease(input.org, input.namespace):
-        fresh = await _fresh_under_lease(src, "knowledge.source.update")
+        fresh = await fresh_under_lease(src, "knowledge.source.update")
         if fresh.recheck_after_s != seconds:
             await store.insert_source(dataclasses.replace(fresh, recheck_after_s=seconds))
     return KnowledgeSourceUpdateOutput(name=fresh.name, **await card_update_registration(fresh))
@@ -3568,7 +3723,7 @@ async def _set_assigned_rate_budget(
     if set(budget.get("classes", {})) - {"default"}:
         raise BadConfigError(_RATE_ASSIGNED_CLASSES, reason="rate_budget")
     source_draw.check_rate_budget(src.kind, budget)
-    await _require_source_admin(input.org, input.namespace, refused=_RATE_ADMIN)
+    await require_source_admin(input.org, input.namespace, refused=_RATE_ADMIN)
     answer = (
         await _set_paused(src, input, input.paused)
         if input.paused is not None
@@ -3585,7 +3740,7 @@ async def _set_worker_rate_budget(src: KnowledgeSource, budget: dict[str, Any]) 
     null, which reads as none, and an equal value writes nothing. A source with no state
     gets one holding the key alone, which reads as a source never turned."""
     async with sources_lease(src.org, src.namespace):
-        fresh = await _fresh_under_lease(src, "knowledge.source.update")
+        fresh = await fresh_under_lease(src, "knowledge.source.update")
         state = await _read_state(fresh)
         detail = domain.json_object(state.get("detail", ""))
         if rate_budget.parsed(detail.get(rate_budget.DETAIL_KEY)) != budget:
@@ -3835,17 +3990,17 @@ def _names_items(input: KnowledgeSourceUpdateInput) -> bool:
 async def _set_paused(
     src: KnowledgeSource, input: KnowledgeSourceUpdateInput, paused: bool
 ) -> KnowledgeSourceUpdateOutput:
-    """Pause or resume a worker source, the one change `update` makes to one beside the
-    declared rate of a source assigned to a worker subject (`_set_assigned_rate_budget`,
-    which calls this first). A source worker's registration: by its owner or a namespace
-    administrator, as its removal; one new version of the row holds the flag, written
-    under the sources lease, and a value it already holds writes nothing. No account
-    fence is taken: the write changes no authority, generation or selection. A source
-    assigned to a worker subject: by the subject that assigned it
-    (`assigned_sources.set_paused`). The answer's `copies` says what the call does to the
-    stored copies."""
+    """Pause or resume a source. A native source: `_set_native_paused`. A worker source:
+    the one change `update` makes to one beside the declared rate of a source assigned to
+    a worker subject (`_set_assigned_rate_budget`, which calls this first). A source
+    worker's registration: by its owner or a namespace administrator, as its removal; one
+    new version of the row holds the flag, written under the sources lease, and a value it
+    already holds writes nothing. No account fence is taken: the write changes no
+    authority, generation or selection. A source assigned to a worker subject: by the
+    subject that assigned it (`assigned_sources.set_paused`). The answer's `copies` says
+    what the call does to the stored copies."""
     if not domain.is_worker_source(src):
-        raise BadConfigError("paused: only a worker source is paused")
+        return await _set_native_paused(src, input, paused)
     other = (input.crawl_options, input.mine_decisions, input.repo, input.recording_links)
     if _names_items(input) or any(change is not None for change in other):
         _require_native(src)
@@ -3857,7 +4012,7 @@ async def _set_paused(
 
     await require_operator(src)
     async with sources_lease(src.org, src.namespace):
-        fresh = await _fresh_under_lease(src, "knowledge.source.update")
+        fresh = await fresh_under_lease(src, "knowledge.source.update")
         await require_operator(fresh)
         config, selection = _registered(fresh)
         if config.paused != paused:
@@ -3876,6 +4031,49 @@ async def _set_paused(
             )
     return KnowledgeSourceUpdateOutput(
         name=src.name, copies="none" if config.mode == "live" else "kept"
+    )
+
+
+async def _set_native_paused(
+    src: KnowledgeSource, input: KnowledgeSourceUpdateInput, paused: bool
+) -> KnowledgeSourceUpdateOutput:
+    """Pause or resume a native source, sent with no other change, for a namespace
+    administrator, and for a crawl source its current operator too, as every change of
+    one needs; under the sources lease, and a value the source holds writes nothing. The
+    flag is the row's options' (`domain.PAUSED`), whose governed write journals it. A
+    pause is stored only once every live process honours it (`SOURCE_PAUSE_MIGRATION`); a
+    resume writes no new shape. The sync state, its cursors and a request waiting on it
+    are left as they are, so a resumed source's next turn goes on from where its last one
+    stopped, and a resume marks a waiting request for the request worker as `start_soon`
+    marks any request. Its copies follow their clocks: a pause of a mirrored
+    source answers `copies` `withheld_after_acl_bound`, since its copies are withheld once
+    its last listing is older than `knowledge_source_acl_stale_seconds`, and a namespace
+    source's follow its card's `deletion_lag_action`."""
+    if other := sorted(catalog_admin.sent_fields(input) - {"paused"}):
+        raise BadConfigError(
+            f"paused is set in its own call: send it without {', '.join(other)}",
+            reason="paused_alone",
+        )
+    if src.credential_mode == "crawl":
+        from server.knowledge.app.crawl_sources import require_operator as crawl_operator
+
+        await crawl_operator(src)
+    await require_source_admin(input.org, input.namespace, refused=_PAUSE_ADMIN)
+    if paused:
+        await source_gates.require_fleet(domain.SOURCE_PAUSE_MIGRATION)
+    async with sources_lease(input.org, input.namespace):
+        fresh = await fresh_under_lease(src, "knowledge.source.update")
+        if fresh.paused != paused:
+            await store.insert_source(dataclasses.replace(fresh, paused=paused))
+            if not paused:
+                state = await _read_state(fresh)
+                if domain.json_object(state.get("detail", "")).get("requested_at"):
+                    await start_soon(dataclasses.replace(fresh, paused=False), state)
+    withheld = paused and fresh.access != domain.NAMESPACE_ACCESS
+    return KnowledgeSourceUpdateOutput(
+        name=fresh.name,
+        copies="withheld_after_acl_bound" if withheld else "",
+        **await card_update_registration(fresh),
     )
 
 
@@ -4644,7 +4842,7 @@ async def require_manager(src: KnowledgeSource) -> None:
 
         await crawl_operator(src)
     else:
-        await _require_source_admin(src.org, src.namespace)
+        await require_source_admin(src.org, src.namespace)
 
 
 def _require_registrant_or_operator(src: KnowledgeSource, does: str = "removes it") -> None:
@@ -4672,6 +4870,7 @@ def _require_registrant_or_operator(src: KnowledgeSource, does: str = "removes i
 
 
 async def _require_syncable(src: KnowledgeSource) -> None:
+    """A native source the caller may ask a sync of, and one not paused (SOURCE_PAUSED)."""
     _require_native(src)
     if src.credential_mode == "connected":
         from server.knowledge.app.connected_sources import require_operator
@@ -4682,8 +4881,10 @@ async def _require_syncable(src: KnowledgeSource) -> None:
 
         await crawl_operator(src)
     else:
-        await _require_source_admin(src.org, src.namespace)
+        await require_source_admin(src.org, src.namespace)
         _require_served(src)
+    if src.paused:
+        raise _paused(src)
 
 
 async def handle_knowledge_source_sync_now(
@@ -4709,7 +4910,7 @@ async def handle_knowledge_source_sync_now(
     async with sources_lease(input.org, input.namespace):
         # A request meant for the source this call read must not be recorded on another
         # source added under the name meanwhile.
-        fresh = await _fresh_under_lease(src, "knowledge.source.sync_now")
+        fresh = await fresh_under_lease(src, "knowledge.source.sync_now")
         await _require_syncable(fresh)
         # Only an assigned source holds a retirement, so here `accept_absent` asks for a
         # full pass.
@@ -4728,7 +4929,7 @@ async def _require_retry(src: KnowledgeSource, input: KnowledgeSourceSyncNowInpu
     """`retry` is a namespace administrator's, for a source this server syncs (a worker
     keeps no failed items on the server), and never rides with `full`, which already
     tries every failed item again."""
-    await _require_source_admin(
+    await require_source_admin(
         input.org, input.namespace, "a namespace administrator re-queues a source's failed items"
     )
     if domain.is_assigned(src) or domain.is_worker_source(src):
@@ -4785,9 +4986,10 @@ async def start_soon(src: KnowledgeSource, state: dict[str, str]) -> str:
     sync worker's next pass serves instead: a source that is not shown to every reader
     of its namespace, one whose last turn did not end ok (a failing source gets no more
     turns than polling gives it), an inactive namespace, and a namespace an erasure
-    will still run on."""
+    will still run on. A paused source's request waits in its sync state for the first
+    pass after its resume, with no marker."""
     detail = domain.json_object(state.get("detail", ""))
-    if not domain.served(src) or str(detail.get("status") or "ok") != "ok":
+    if not domain.served(src) or src.paused or str(detail.get("status") or "ok") != "ok":
         return ""
     with sequential_reads():
         if await store.inactive_namespaces([(src.org, src.namespace)]):
@@ -4828,7 +5030,7 @@ async def _request_assigned_sync(
     turn already running started before that stamp, so only a turn claimed after the
     acceptance retires under it, and it ends with that turn (`schedule.ended`)."""
     async with sources_lease(input.org, input.namespace):
-        fresh = await _fresh_under_lease(src, "knowledge.source.sync_now")
+        fresh = await fresh_under_lease(src, "knowledge.source.sync_now")
         if input.accept_absent:
             _require_registrant_or_operator(fresh, "accepts its held retirement")
         try:
@@ -4876,7 +5078,7 @@ async def _request_qualification(
     assigned spec made earlier (`conformance.revision_due`). Refused for anyone but a
     namespace admin, for any other source, which no qualification turn reaches, beside
     `full` or `accept_absent`, and for a paused source, which no turn reaches."""
-    await _require_source_admin(
+    await require_source_admin(
         input.org, input.namespace, "a namespace administrator asks for a qualification"
     )
     if not domain.is_assigned(src):
@@ -4887,7 +5089,7 @@ async def _request_qualification(
             reason="qualify_alone",
         )
     async with sources_lease(input.org, input.namespace):
-        fresh = await _fresh_under_lease(src, "knowledge.source.sync_now")
+        fresh = await fresh_under_lease(src, "knowledge.source.sync_now")
         try:
             config, _items = decode_assigned_source(fresh)
         except AssignedSourceRefused:
@@ -4938,7 +5140,7 @@ async def _request_worker_refresh(src: KnowledgeSource) -> KnowledgeSourceSyncNo
     await _require_source_namespace(src.org, src.namespace)
     _refreshable(src)
     async with sources_lease(src.org, src.namespace):
-        fresh = await _fresh_under_lease(src, "knowledge.source.sync_now")
+        fresh = await fresh_under_lease(src, "knowledge.source.sync_now")
         await require_operator(fresh)
         _refreshable(fresh)
         state = await _read_state(fresh)

@@ -195,7 +195,7 @@ def test_measure_reports_the_memory_tables_new_parts_alone(
         for i, t in enumerate(["memory", "memory_embeddings", "memory_versions", "audit_log"])
     }
     for name, fake in {
-        "_env": lambda path: {},
+        "harness_env": lambda path: {},
         "ch_client": lambda env: None,
         "active_parts": lambda ch: {},
         "sample_keys": lambda ch, shape, n: [],
@@ -320,7 +320,7 @@ def test_flush_logs_flushes_the_named_log_alone() -> None:
 def test_a_run_writes_only_under_a_new_harness_org(
     monkeypatch: pytest.MonkeyPatch, command: Any
 ) -> None:
-    monkeypatch.setattr(scale_load, "_env", lambda path: {})
+    monkeypatch.setattr(scale_load, "harness_env", lambda path: {})
     monkeypatch.setattr(scale_load, "own_stores", lambda ch: None)
     monkeypatch.setattr(scale_load, "ch_client", lambda env: _Fixed([[0]]))
     # An org outside `scale-` would make the harness's commands that rewrite stores refuse
@@ -335,7 +335,7 @@ def test_a_run_writes_only_under_a_new_harness_org(
         command(argparse.Namespace(org="scale-fleet", env=".env", rate=8.0, seconds=1.0, orgs=1))
     # or, under the Postgres authority, heads not yet published
     monkeypatch.setattr(scale_load, "ch_client", lambda env: _Fixed([[0]]))
-    monkeypatch.setattr(scale_load, "_env", lambda path: {"LOOM_PG_DSN": "postgres://x"})
+    monkeypatch.setattr(scale_load, "harness_env", lambda path: {"LOOM_PG_DSN": "postgres://x"})
     asked: list[tuple[str, str]] = []
 
     async def heads(sql: str, org: str) -> int:
@@ -410,7 +410,7 @@ def test_a_fleet_that_would_send_no_write_is_refused_before_it_connects(
     with pytest.raises(SystemExit, match="no finite count"):
         fleet(argparse.Namespace(rate=1e200, seconds=1e200, env=".env"))
     # one write is enough, also one the float product puts just under 1: the run goes on
-    monkeypatch.setattr(scale_load, "_env", lambda path: {})
+    monkeypatch.setattr(scale_load, "harness_env", lambda path: {})
     for rate, seconds in ((1.0, 1.0), (0.3, 3.333333333333333)):  # 0.9999999999999999
         with pytest.raises(AssertionError, match="connected"):
             fleet(argparse.Namespace(rate=rate, seconds=seconds, env=".env"))
@@ -624,7 +624,7 @@ def test_the_fleet_writes_under_its_org_and_measures_the_writes_window_alone(
 ) -> None:
     events: list[Any] = []
     bodies: list[dict[str, Any]] = []
-    monkeypatch.setattr(scale_load, "_env", lambda path: {})
+    monkeypatch.setattr(scale_load, "harness_env", lambda path: {})
     made: list[_Stores] = []
     monkeypatch.setattr(
         scale_load, "ch_client", lambda env: made.append(_Stores(events)) or made[-1]
@@ -713,7 +713,7 @@ def test_a_fleet_run_whose_reads_after_it_fail_still_saves_its_writes(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
     events: list[Any] = []
-    monkeypatch.setattr(scale_load, "_env", lambda path: {})
+    monkeypatch.setattr(scale_load, "harness_env", lambda path: {})
     monkeypatch.setattr(scale_load, "ch_client", lambda env: _RefusesAfter(events))
     _fake_clock(monkeypatch, events, _fake_watcher(monkeypatch, events))
     real_client = httpx.AsyncClient
@@ -754,7 +754,7 @@ def test_a_parts_run_whose_reads_after_it_fail_still_saves_its_batches(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
     events: list[Any] = []
-    monkeypatch.setattr(scale_load, "_env", lambda path: {})
+    monkeypatch.setattr(scale_load, "harness_env", lambda path: {})
     monkeypatch.setattr(scale_load, "ch_client", lambda env: _RefusesAfter(events))
     monkeypatch.setattr(scale_load, "own_stores", lambda ch: None)
     _fake_watcher(monkeypatch, events)
@@ -822,7 +822,7 @@ def _parts_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> SimpleNamespac
     sampled: set[bool] = set()
     inserted_by: set[int] = set()
     made: list[_Stores] = []
-    monkeypatch.setattr(scale_load, "_env", lambda path: {})
+    monkeypatch.setattr(scale_load, "harness_env", lambda path: {})
 
     def connect(env: Any) -> _Stores:
         events.append("connect")
@@ -1150,7 +1150,7 @@ def test_a_refused_insert_or_connection_is_counted_and_the_other_inserts_go_on(
         made.append(_RefusesOnce(events))
         return made[-1]
 
-    monkeypatch.setattr(scale_load, "_env", lambda path: {})
+    monkeypatch.setattr(scale_load, "harness_env", lambda path: {})
     monkeypatch.setattr(scale_load, "ch_client", client)
     monkeypatch.setattr(scale_load, "own_stores", lambda ch: None)
     _fake_watcher(monkeypatch, events)
@@ -1253,7 +1253,7 @@ def test_a_publisher_keeps_its_pace_and_sends_the_ticks_a_slow_insert_missed(
         if seconds == 0.45:
             run_over.wait(5)
 
-    monkeypatch.setattr(scale_load, "_env", lambda path: {})
+    monkeypatch.setattr(scale_load, "harness_env", lambda path: {})
     monkeypatch.setattr(scale_load, "ch_client", lambda env: _FirstSlow(events))
     monkeypatch.setattr(scale_load, "own_stores", lambda ch: None)
     _fake_watcher(monkeypatch, events)
@@ -1302,7 +1302,7 @@ def test_the_fleet_spreads_its_writes_over_new_orgs(
     keys = {"scale-fleet-t-0": 0, "scale-fleet-t-1": 0, "scale-fleet-t-2": 0}
     checked: list[str] = []
     bodies: list[dict[str, Any]] = []
-    monkeypatch.setattr(scale_load, "_env", lambda path: {})
+    monkeypatch.setattr(scale_load, "harness_env", lambda path: {})
     monkeypatch.setattr(scale_load, "ch_client", lambda env: object())
     monkeypatch.setattr(scale_load, "published", lambda ch, org: checked.append(org) or keys[org])
     monkeypatch.setattr(scale_load, "_part_rates_after", lambda ch, t0, t1: {})
@@ -1408,7 +1408,7 @@ def test_a_fleet_whose_postgres_watcher_cannot_connect_writes_nothing(
         pytest.fail("the run started without its watcher")
 
     monkeypatch.setitem(sys.modules, "asyncpg", SimpleNamespace(connect=connect))
-    monkeypatch.setattr(scale_load, "_env", lambda path: {"LOOM_PG_DSN": "postgres://x"})
+    monkeypatch.setattr(scale_load, "harness_env", lambda path: {"LOOM_PG_DSN": "postgres://x"})
     monkeypatch.setattr(scale_load, "ch_client", lambda env: object())
     monkeypatch.setattr(scale_load, "_new_org", lambda ch, org, env: None)
     monkeypatch.setattr(scale_load, "_sampled_run", sampled)

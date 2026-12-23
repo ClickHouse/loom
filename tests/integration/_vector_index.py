@@ -5,12 +5,17 @@ clock of the store that holds them (ClickHouse's, or Postgres's under the Postgr
 authority); and the build's turns for that one namespace, run in the test's process
 against the test's stores. Each is called inside `tests.integration._in_process`, which
 connects the client and closes the Postgres pool. `audit_due` makes the ready index's
-hourly audit due at its next turn.
+hourly audit due at its next turn. `ivf_until_ready` runs the `ivf` build's turns for a
+namespace until it is `ready`: as one cluster below the scan threshold, past it once its
+clusters pass their recall check. `ivf_turn` runs one more, and `fills_aged` makes the
+build's last fill batch two hours old, so an erasure waits out none. `copy_until_ready`
+fills a namespace's coded copy as the copy back-fill does.
 """
 
 from __future__ import annotations
 
 import json
+import time
 from typing import Any
 
 from server.core import instances, pg
@@ -19,9 +24,11 @@ from server.core.vectors.index import budget, pg_state
 from server.core.vectors.index import build as engine
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
+from server.knowledge.app import vector_copy_fill, vector_ivf_build
 from server.knowledge.app import vector_index_build as build
 from server.knowledge.domain.chunk_terms import TERMS, TERMS_RESET
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
+from server.knowledge.store import vector_copy as copy_repo
 
 _SLOTS = (vi.METHOD, vi.RESET, vi.BUILD, vi.PURGE, vi.PURGE_DUE, TERMS, TERMS_RESET)
 _ROWS = (
@@ -115,3 +122,77 @@ async def audit_due(org: str, namespace: str) -> None:
         detail=json.dumps({**state.detail, vi.AUDITED_AT: old, vi.FILL_STARTED_AT: old}),
         actor="test",
     )
+
+
+async def ivf_until_ready(org: str, namespace: str, *, turns: int = 8) -> list[str]:
+    """The `ivf` build's turns for a namespace until it is `ready`: below the scan
+    threshold a walk that copies the chunks the copy lacks, its catch-up walk, and
+    `ready` as one cluster; past it a training, the walk, the rewrite into the clusters
+    and the recall check first. The test is the namespace's only writer, so the walk
+    does not wait out its settle."""
+    settle_ms, vector_copy_fill.settle_ms = vector_copy_fill.settle_ms, lambda: 0
+    try:
+        outcomes: list[str] = []
+        while vi.READY not in outcomes[-1:] and len(outcomes) < turns:
+            outcomes.append(await ivf_turn(org, namespace))
+        assert outcomes[-1] == vi.READY, outcomes
+        return outcomes
+    finally:
+        vector_copy_fill.settle_ms = settle_ms
+
+
+async def ivf_turn(org: str, namespace: str) -> str:
+    """One turn of the namespace's `ivf` build, in a pass of its own. No other org's
+    build holds a slot of the builds in flight: those of other tests' orgs are none of
+    this one's."""
+    state = await index_state.build_state(DOCUMENT_INDEX, org, namespace)
+    flights = budget.Flights()
+
+    async def held() -> budget.Flights:
+        return flights
+
+    env = await vector_ivf_build.read_pass(engine.AfterPass([state], time.monotonic(), [], held))
+    return await vector_ivf_build.turn(state, env)
+
+
+async def fills_aged(org: str, namespace: str) -> None:
+    """Write the namespace's build row again as its last fill batch began two hours ago:
+    an erasure then waits out no batch of it."""
+    state = await index_state.build_state(DOCUMENT_INDEX, org, namespace)
+    old = stamp(await store_now_ms() - 2 * 3600 * 1000)
+    await index_state.write_build(
+        DOCUMENT_INDEX,
+        org,
+        namespace,
+        state.build,
+        detail=json.dumps({**state.detail, vi.FILL_STARTED_AT: old}),
+        actor="test",
+    )
+
+
+async def copy_until_ready(org: str, namespace: str, *, model: str) -> None:
+    """The namespace's coded copy walked until it is `ready`, as the copy back-fill
+    walks it: a walk, its catch-up, and one more for a catch-up that found rows. The test
+    is the namespace's only writer, so the walk does not wait to settle."""
+    settle_ms, vector_copy_fill.settle_ms = vector_copy_fill.settle_ms, lambda: 0
+    try:
+        walked: list[str] = []
+        while vi.READY not in walked[-1:] and len(walked) < 8:
+            copied = await copy_repo.copy_rows(org, namespace, model=model)
+            walked.append(
+                await vector_copy_fill.walk(
+                    org,
+                    namespace,
+                    model=model,
+                    cents=None,
+                    spent=lambda: False,
+                    before=vector_copy_fill.stamp_batches(
+                        org, namespace, actor=DOCUMENT_INDEX.actor
+                    ),
+                    actor=DOCUMENT_INDEX.actor,
+                    copied=copied,
+                )
+            )
+        assert walked[-1] == vi.READY, walked
+    finally:
+        vector_copy_fill.settle_ms = settle_ms

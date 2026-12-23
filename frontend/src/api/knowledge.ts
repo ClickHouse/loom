@@ -631,6 +631,120 @@ export async function liveRevision(
   return d.found ? liveOf(d) : null;
 }
 
+// ===== A document's links =====
+
+export type LinkDirection = "both" | "out" | "in";
+
+/** `knowledge.get`'s `links`: which of the document's links its `graph` holds. A field left
+ *  out takes the server's default, so `{}` reads what a fetch naming no option reads. */
+export interface LinksRequest {
+  /** Relation names to follow; unset follows every relation. */
+  relations?: string[];
+  /** Unset: both. */
+  direction?: LinkDirection;
+  /** Unset: strong links only; `all` adds the leads. */
+  authority?: "strong" | "all";
+  /** Hops to walk; unset: 1. */
+  depth?: number;
+}
+
+/** A linked item, listed once however many links reach it. */
+export interface LinkNode {
+  /** Its address: `knowledge.get` with `namespace` and this source URI reads it. */
+  address: string;
+  /** "" for an entity. */
+  title: string;
+  kind: string;
+  /** The namespace to read it in; "" for an entity. */
+  namespace: string;
+  /** `revised`: changed since a link named a revision; `gone`: deleted; `unresolved`: an
+   *  entity no item stands for. */
+  state: "live" | "revised" | "gone" | "unresolved";
+  /** Hops from the document read: 0 for the document itself. */
+  hop: number;
+  /** The address a link named, when the item has moved from it since. */
+  moved_from?: string;
+  /** More links than a walk expands: listed, not walked through. */
+  hub?: boolean;
+  /** Its links the reader may read, counted up to a bound (`degree_bounded`). */
+  degree?: number;
+  degree_bounded?: boolean;
+  truncated?: boolean;
+  /** Why its links were not all served. The server counts the links a cut leaves only
+   *  for a read that sends `limit`, which the dashboard never sends. */
+  cut?: { reason: "limit" | "hub"; next: NextCall };
+}
+
+/** One logical link, read from the node nearer the document: `relation` and `direction`
+ *  are as that node reads them. */
+export interface LinkEdge {
+  from: string;
+  to: string;
+  relation: string;
+  direction: "out" | "in";
+  /** `lead`: worth following, though no trusted rule stated it. */
+  authority: "strong" | "lead";
+  basis: string;
+  asserters: string[];
+  attributes: Record<string, string>;
+  validity: { from?: string; to?: string };
+  hop: number;
+}
+
+export interface LinkGraph {
+  nodes: LinkNode[];
+  edges: LinkEdge[];
+  truncated: boolean;
+  /** `nodes`: past the server's node cap; `reply_budget`: past the reply's size. */
+  cut?: { reason: "nodes" | "reply_budget"; next: NextCall };
+}
+
+/** A request option the server served otherwise than sent, and the setting that bounded it. */
+export interface AppliedOption {
+  field: string;
+  requested: unknown;
+  served: unknown;
+  setting?: string | null;
+  reason?: string | null;
+}
+
+/** A links read: `graph` is null when the answer carried none (a missing document, or a
+ *  server that names `links` in `ignored`). */
+export interface DocumentLinks {
+  found: boolean;
+  graph: LinkGraph | null;
+  ignored: string[];
+  applied: AppliedOption[];
+}
+
+type LinksAnswer = Pick<KnowledgeDocument, "found" | "ignored_args"> & {
+  graph?: LinkGraph | null;
+  applied?: AppliedOption[];
+};
+
+/** One `knowledge.get` of a document's links, its first line alone of text. */
+async function readLinks(body: Record<string, unknown>, signal?: AbortSignal): Promise<DocumentLinks> {
+  const a = await post<LinksAnswer>("/v1/knowledge.get", { ...body, lines: { start: 1, end: 1 } }, signal);
+  return { found: a.found, graph: a.graph ?? null, ignored: a.ignored_args ?? [], applied: a.applied ?? [] };
+}
+
+/** The links of the document at `sourceUri`, as `links` asks. */
+export function documentLinks(
+  id: Pick<Identity, "org" | "namespace">,
+  sourceUri: string,
+  links: LinksRequest,
+  signal?: AbortSignal,
+): Promise<DocumentLinks> {
+  return readLinks({ org: id.org, namespace: id.namespace, source_uri: sourceUri, links }, signal);
+}
+
+/** The page a cut's `next` serves, called with its arguments as given: they name the item
+ *  and the links fields its cursor is bound to. Every cut of a graph reads on with
+ *  `knowledge.get`. */
+export function moreLinks(org: string, next: NextCall, signal?: AbortSignal): Promise<DocumentLinks> {
+  return readLinks({ ...next.arguments, org }, signal);
+}
+
 /** Edit doc-level metadata (title / description / tags) without
  *  re-chunking or re-embedding the body unless `reindex` is set. Without
  *  it, cheap (single doc-row insert). Returns the post-update state so the
@@ -1534,6 +1648,33 @@ export async function searchKnowledgeLive(
 /** A namespace's document vector search method. */
 export type VectorSearchMethod = "brute_force" | "hnsw";
 
+/** The clusters of a namespace whose method row says `ivf`, read through its coded copy. */
+export interface VectorIvfStatus {
+  /** The serving centroid generation; 0 while the copy is read as one cluster. */
+  generation: number;
+  /** The serving generation's clusters; null at generation 0. */
+  clusters: number | null;
+  /** Why there are fewer clusters than the rows ask for: `router` (the router's cap) or
+   *  `sample_memory` (the training sample's memory); "" when nothing capped them. */
+  clusters_capped_by: string;
+  /** Clusters a search probes besides the fresh tier, and the codes it rescores as a
+   *  multiple of its candidates. */
+  probes: number;
+  codes_multiplier: number;
+  /** Rows in the fresh tier, which every search reads, when the generation was served. */
+  fresh_rows: number;
+  /** recall@10 of the clusters against the exact scan of the copy, counting ties and
+   *  strictly by key, from the check of the serving generation or of a build under way
+   *  or failed; null before one, and while a ready build serves no generation. */
+  checked_recall: number | null;
+  checked_recall_strict: number | null;
+  /** `clustering`, `verifying`, `ready`, `failed`, `queued`, or "" before the build begins. */
+  phase: string;
+  /** One sentence on why the copy is read as one cluster, why the build failed or what it
+   *  waits for; "" otherwise. */
+  detail: string;
+}
+
 /** What `knowledge.vector_search_status` answers: the method chosen, the state of the
  *  index, and what an index of the namespace costs. */
 export interface VectorSearchStatus {
@@ -1592,6 +1733,30 @@ export interface VectorSearchStatus {
   /** Whether `hnsw` may be set now, and the sentence a set to it is refused with. */
   eligible: boolean;
   refusal?: string;
+  /** For a namespace whose method row says `ivf`: its clusters; null otherwise, and absent
+   *  from a server one release behind. */
+  ivf?: VectorIvfStatus | null;
+  /** The namespace's coded copy of its vectors, which searches rescore from once it is
+   *  ready; null for a namespace with no documents and no copy, absent from a server one
+   *  release behind. */
+  vector_copy?: VectorCopyStatus | null;
+}
+
+/** The back-fill of a namespace's coded copy of its document vectors. */
+export interface VectorCopyStatus {
+  /** `waiting` (the upgrade is not on every replica yet), `queued`, `backfilling` or
+   *  `ready`. */
+  state: "waiting" | "queued" | "backfilling" | "ready";
+  /** Rows copied, and rows to copy. */
+  copied: number;
+  total: number;
+  /** Whole percent of copied over total, rounded down: the figure the command line
+   *  prints too. */
+  progress: number;
+  started_at?: string | null;
+  ready_at?: string | null;
+  /** Why a copy that was ready is filled again: `copy_rows_missing`, or "". */
+  reason?: string;
 }
 
 /** A namespace's document vector search method and the status of its index

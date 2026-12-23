@@ -258,6 +258,7 @@ CODE_INDEX_TABLES: tuple[str, ...] = (
     "loom.code_pr_decision_reads",
     "loom.code_pr_history",
     "loom.code_pr_reviews",
+    "loom.code_registrations",
     "loom.code_repair_done",
     "loom.code_review_briefs",
     "loom.code_scip_batches",
@@ -761,6 +762,8 @@ _CENSUS: tuple[Substrate, ...] = (
         "memory_webhook_outbox.delete",
         not_residue="event_type = 'memory.erased'",
     ),
+    # Each entity's degree, by name. Namespace axis only, as the map: `entity_names.prune`
+    # deletes a gone name's degree rows with its map rows.
     Substrate("loom.entity_degree", None, "entity_graph.delete", None),
     # In the user scope: a bot rule left with no supporter, and a curator's draft whose
     # missing-knowledge report is gone, each while it still holds its text.
@@ -925,6 +928,14 @@ _CENSUS: tuple[Substrate, ...] = (
     # version. Deleted by row: by user through `user_bloom`, by namespace, by document
     # under legal holds.
     Substrate("loom.chunk_ivf", UID, "chunk_ivf.delete", "chunk_ivf.delete"),
+    # Centroids are means of a scope's vectors, with no identity column. A namespace
+    # erasure deletes them; a user erasure's `chunk_ivf.delete` deletes every document
+    # generation of each namespace it touched, since a centroid can be one erased
+    # chunk's vector, and the clustered ones train again from the rows left; a copy the
+    # back-fill trained is read as one cluster from then on. A held namespace's build
+    # trains again from the documents its holds keep, so its rows are not counted
+    # (`steps_held.RETRAINED_TABLES`).
+    Substrate("loom.vector_centroids", None, "vector_centroids.delete", None),
     Substrate(
         "loom.documents",
         f"({UID} OR {DOCUMENT_PERSON})",
@@ -1100,12 +1111,12 @@ _CENSUS: tuple[Substrate, ...] = (
 # Steps that mutate a table the census does not count, with the reason. The
 # registry test holds each saga's step list to `_CENSUS` owners ∪ these, so a
 # step cannot appear without saying whether the census sees its table.
-#   entity_names.prune               — the alias map rows, their blocking keys and
-#                                       the one-time pass's entries of the names only
-#                                       the user's rows held: namespace-axis census
-#                                       tables, whose user rows the step counts again
-#                                       itself
-#                                       before the user's rows go.
+#   entity_names.prune               — the alias map rows, their blocking keys, the
+#                                       degree rows and the one-time pass's entries of
+#                                       the names only the user's rows held:
+#                                       namespace-axis census tables, whose user rows
+#                                       the step counts again itself before the user's
+#                                       rows go.
 #   agent_events.scrub               — identity scrubbed, rows kept for cost;
 #                                       the user's rows of the hourly spend
 #                                       rollup deleted and counted by the step
@@ -1162,9 +1173,9 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # Has each worker delete the token an account row names, then deletes the confirmed
     # rows of `loom.mcp_worker_accounts`, which `pg_knowledge.delete` owns in the census.
     "worker_credentials.revoke": (),
-    # Deletes rows of three census tables of the namespace axis (the alias map, its
-    # blocking keys and the identity decisions) and fails while any of the rows it deleted
-    # is still stored.
+    # Deletes rows of four census tables of the namespace axis (the alias map, its
+    # blocking keys, the degree rows and the identity decisions) and fails while any of
+    # the rows it deleted is still stored.
     "entity_names.prune": (),
     # Rewrites a user's name on rows of `loom.documents`, which `documents.tombstone`
     # owns in the census and whose count includes the versions that name the user, and
@@ -1559,6 +1570,10 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "no tenant data."
     ),
     "loom.instances": "one heartbeat row per Loom process: build, fingerprints, host; no content.",
+    "loom.backup_points": (
+        "One row per native backup attempt of a table group: its point, status, migration "
+        "head, table names, sizes and the hash of its path; no org, namespace or content."
+    ),
     "loom.upstream_budgets_km": (
         "one upstream budget per org, credential id, upstream and method class (KeeperMap): "
         "rates, times, a fencing token, and each drawing principal as a pseudonymous digest, "

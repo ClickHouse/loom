@@ -15,7 +15,8 @@ import pytest
 import server.memory.store as memory_repo
 from server.core.errors import BackendUnavailableError, LoomServerError
 from server.core.hashing import sha256_value
-from server.memory.api.models_bulk import MemoryBulkSetInput
+from server.core.label_scope import LabelScope
+from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry
 from server.memory.app import bulk_set, conflicts, pg_admission, pipeline, value_updates
 from server.memory.app.extract import line_isolation
 from server.memory.app.pipeline_state import WorkflowState
@@ -27,6 +28,7 @@ from server.memory.store.rows import identity_key
 from server.settings import settings
 
 REPO = "0a1b2c3d4e"
+HERE, ELSEWHERE = f"repo:{REPO}", "repo:9999999999"
 SESSION = ["scope:session", "lineage:abc"]
 OTHER_SESSION = ["scope:session", "lineage:other"]
 BRANCH_X = ["scope:branch", f"repo:{REPO}", "branch:feat/x"]
@@ -425,6 +427,11 @@ async def test_conversation_capture_context_leaves_out_session_and_branch_rows(
     }
     conversation = await context([f"repo:{REPO}", "branch:feat/x"])
     assert set(conversation) == {"everywhere", "person"}
+    # A fact the extractor sees as known is not written: one another repository alone is
+    # served is not known here.
+    rows[:] = [_memory("ours", [HERE]), _memory("theirs", [ELSEWHERE]), _memory("all", [])]
+    assert set(await context([HERE])) == {"ours", "all"}
+    assert set(await context(["source:claude-code"])) == {"all"}
 
 
 async def test_stored_neighbours_same_scope_key(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -456,6 +463,10 @@ async def test_stored_neighbours_same_scope_key(monkeypatch: pytest.MonkeyPatch)
     ]
     near = await pipeline._stored_neighbours(state, facts)
     assert [[r.memory_key for r in rows] for rows in near] == [["rule"], ["override"], []]
+    # Nor by a row another repository alone is served.
+    stored[:] = [_memory("theirs", [ELSEWHERE]), _memory("ours", [HERE])]
+    [rows] = await pipeline._stored_neighbours(state, facts[:1])
+    assert [r.memory_key for r in rows] == ["ours"]
 
 
 async def test_hash_dedup_one_scope() -> None:
@@ -485,6 +496,7 @@ def _peer(mid: str, value: str, dist: float, scope_tags: list[str], **over: Any)
         "memory_key": f"key_{mid}",
         "value": value,
         "pinned": 0,
+        "namespace": "n",
         "agent": "a",
         "user_id": "-",
         "session_id": "s-other",
@@ -539,11 +551,12 @@ class _PeerCH:
         if "loom.memory_embeddings FINAL" in sql:
             near = sorted(self.rows.values(), key=lambda r: r["dist"])[: int(params["k"])]
             return [
-                {k: r[k] for k in ("agent", "user_id", "session_id", "memory_key", "dist")}
+                {k: r[k] for k in ("namespace", "agent", "user_id", "session_id", "memory_key")}
+                | {"dist": r["dist"]}
                 for r in near
             ]
         if "{ids:Array(Tuple" in sql:
-            keys = {i[3] for i in params["ids"]}
+            keys = {i[4] for i in params["ids"]}
             return [
                 {k: v for k, v in r.items() if k != "dist"}
                 for key, r in self.rows.items()
@@ -577,16 +590,23 @@ def write_config(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(conflicts, "namespace_conflict_policy", policy)
 
 
-async def _check(value: str, write_scope: tuple[str, ...], **kw: Any) -> Any:
+async def _check(
+    value: str,
+    write_scope: tuple[str, ...],
+    *,
+    new_user_id: str = "-",
+    memory_type: str = "semantic",
+    **kw: Any,
+) -> Any:
     return await conflicts.check_on_commit(
         org="o",
         namespace="n",
         agent="a",
-        memory_type="semantic",
+        memory_type=memory_type,
         memory_key="new_key",
         new_value=value,
         new_embedding=[0.1, 0.2],
-        new_user_id="-",
+        new_user_id=new_user_id,
         write_scope=write_scope,
         **kw,
     )
@@ -602,6 +622,86 @@ async def test_check_on_commit_filters_candidate_rows(write_config: None) -> Non
     assert everywhere.verdict == "merge" and [p.memory_id for p in everywhere.peers] == ["e"]
     scoped = await _check("The dev server uses port 8080", ("session", "abc"), candidate_rows=rows)
     assert scoped.verdict == "conflict" and [p.memory_id for p in scoped.peers] == ["s"]
+
+
+PORT = "The dev server uses port 8080"
+
+
+@pytest.mark.parametrize("theirs", [PORT, "The dev server uses the port 8080"])
+@pytest.mark.parametrize("pinned", [0, 1])
+@pytest.mark.parametrize("tags", [[HERE], []], ids=["tagged", "untagged"])
+async def test_another_repositorys_copy_stands_for_no_write(
+    write_config: None, theirs: str, pinned: int, tags: list[str]
+) -> None:
+    """Fails when a save whose words another repository's memory holds merges into it, is its
+    duplicate, disputes it or is refused for it: this repository is served that row in no
+    session. A write with no `repo:` tag applies here too."""
+    row = _peer("theirs", theirs, 0.01, [ELSEWHERE], pinned=pinned)
+
+    async def verdict(*rows: dict[str, Any], **kw: Any) -> tuple[str, str]:
+        kw = {"write_tags": tags, **kw}
+        got = await _check(PORT, EVERYWHERE_KEY, candidate_rows=list(rows), **kw)
+        return got.verdict, got.existing_memory_id or got.duplicate_of_id or ""
+
+    assert await verdict(row) == ("clear", "")
+    # One that is served here is what the write repeats, though the other is nearer.
+    ours = _peer("ours", PORT, 0.02, [])
+    assert await verdict(row, ours) == ("merge", "ours")
+    # From its own repository the write repeats it, or is refused for its pin.
+    own = "merge" if theirs == PORT else "rejected" if pinned else "duplicate"
+    assert (await verdict(row, write_tags=[ELSEWHERE]))[0] == own
+    # Another text is refused for the pin, whatever repository either names.
+    changed = {**row, "value": "The dev server uses port 9090"}
+    assert (await verdict(changed))[0] == ("rejected" if pinned else "conflict")
+
+
+@pytest.mark.parametrize("theirs", [PORT, "The dev server uses the port 8080"])
+async def test_a_foreign_pin_of_another_repository_refuses_no_write(
+    write_config: None, monkeypatch: pytest.MonkeyPatch, theirs: str
+) -> None:
+    """Fails when a write that names its user is refused for a shared pin, outside that
+    user's rows, that says the same fact in another repository."""
+    row = _peer("theirs", theirs, 0.01, [ELSEWHERE], pinned=1)
+
+    async def verdict(value: str, *tags: str) -> str:
+        got = await _check(
+            value, EVERYWHERE_KEY, new_user_id="u1", candidate_rows=[row], write_tags=tags
+        )
+        return got.verdict
+
+    assert await verdict(PORT, HERE) == "clear"
+    assert await verdict(PORT) == "clear"
+    # In the pin's own repository only its exact words pass.
+    assert await verdict(PORT, ELSEWHERE) == ("clear" if theirs == PORT else "rejected")
+    assert await verdict("The dev server uses port 9090", HERE) == "rejected"
+    # A token bounded to one user learns nothing about the value another user pinned.
+    monkeypatch.setattr(conflicts, "request_narrowed", lambda: True)
+    assert await verdict(PORT, HERE) == "rejected"
+
+
+@pytest.mark.parametrize("theirs", [PORT, "The dev server uses the port 8080"])
+async def test_another_repositorys_decision_that_says_the_same_is_no_conflict(
+    write_config: None, theirs: str
+) -> None:
+    """Fails when a decision disputes one of another repository that says the same, or
+    asks the resolver to judge the two."""
+
+    async def verdict(value: str, tag: str, dist: float = 0.01) -> tuple[str, bool]:
+        rows = [_peer("theirs", theirs, dist, [ELSEWHERE])]
+        got = await _check(
+            value, EVERYWHERE_KEY, memory_type="decision", write_tags=[tag], candidate_rows=rows
+        )
+        return got.verdict, got.review
+
+    assert await verdict(PORT, HERE) == ("clear", False)
+    # In its own repository a close decision under another key is a conflict, whatever it says.
+    assert await verdict(PORT, ELSEWHERE) == ("conflict", True)
+    # So is another text, and other words below the duplicate threshold, in any repository.
+    assert await verdict("The dev server uses port 9090", HERE) == ("conflict", True)
+    other_words = theirs != PORT
+    assert await verdict(PORT, HERE, 0.05) == (
+        ("conflict", True) if other_words else ("clear", False)
+    )
 
 
 async def test_peer_rows_filters_by_write_scope(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -715,14 +815,17 @@ async def test_scoped_write_beside_pinned_everywhere_is_clear(
 
 async def test_update_write_scope_from_revised_tags(monkeypatch: pytest.MonkeyPatch) -> None:
     """A revision is judged against the peers of the revised row's scope key: an
-    apply-everywhere (tags without the scope tag) against everywhere rows."""
+    apply-everywhere (tags without the scope tag) against everywhere rows. The check is told
+    the revised tags and stage, which decide what peer may stand for the row."""
     from server.memory.app import update
     from server.memory.domain.conflicts import ConflictResult
 
     scopes: list[tuple[str, ...]] = []
+    written: list[tuple[list[str], bool]] = []
 
     async def check(**kw: Any) -> ConflictResult:
         scopes.append(kw["write_scope"])
+        written.append((list(kw["write_tags"]), kw["undecided"]))
         return ConflictResult(verdict="clear", peers=[])
 
     async def cfg() -> Any:
@@ -738,8 +841,10 @@ async def test_update_write_scope_from_revised_tags(monkeypatch: pytest.MonkeyPa
             embedding=[0.1],
             cfg_task=asyncio.ensure_future(cfg()),
             op="memory.update_by_id",
+            undecided=tags is None,
         )
     assert scopes == [("session", "abc"), EVERYWHERE_KEY, ("branch", REPO, "feat/x")]
+    assert written == [(SESSION, True), (["lineage:abc"], False), (BRANCH_X, False)]
 
 
 async def test_resolver_peers_same_scope_only() -> None:
@@ -864,6 +969,25 @@ def test_same_key_victims_same_scope_key() -> None:
     # An everywhere new row never retires a scoped live row.
     rule = [{"memory_id": "n2", "memory_key": "x_this_branch", "session_id": "s3", "tags": []}]
     assert [v["memory_id"] for v in same_key_victims(rule, live)] == ["everywhere"]
+
+
+def test_the_same_text_learned_in_another_repository_is_not_retired() -> None:
+    """Fails when a session of one repository that learns what another's memory says retires
+    it: the other repository would be served neither row."""
+    from server.memory.app.key_supersession import same_key_victims
+
+    new = {"memory_id": "n1", "memory_key": "port", "session_id": "s2", "value": "8080"}
+    live = [
+        _live("theirs", "s1", [ELSEWHERE], "port") | {"value": "8080"},
+        _live("ours", "s1", [HERE], "port") | {"value": "8080"},
+        _live("their_old", "s1", [ELSEWHERE], "port") | {"value": "9090"},
+    ]
+
+    def retired(tags: list[str]) -> list[str]:
+        return [v["memory_id"] for v in same_key_victims([{**new, "tags": tags}], live)]
+
+    assert retired([HERE]) == ["ours", "their_old"]
+    assert retired([]) == ["theirs", "ours", "their_old"]
 
 
 async def test_same_key_batches_carry_session_id(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -996,6 +1120,7 @@ async def test_identity_dupes_one_scope(monkeypatch: pytest.MonkeyPatch) -> None
         {"head_sha": sha, "session_id": "s-old", "memory_key": "rule"}
         | {"memory_id": "m2", "memory_type": "semantic", "head_tags": []},
     ]
+    found = [r | {"namespace": _bulk_input().namespace} for r in found]
 
     class _CH:
         async def query_all(self, sql: str, params: Any = None, **_: Any) -> Any:
@@ -1004,20 +1129,21 @@ async def test_identity_dupes_one_scope(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setattr(settings, "memory_bulk_dedup_scope", "identity")
     got = await bulk_set._bulk_identity_dupes(_CH(), _bulk_input())
     assert got == {
-        (sha, ("session", "abc")): ("note_this_session", "m1"),
-        (sha, EVERYWHERE_KEY): ("rule", "m2"),
+        (sha, ("session", "abc")): [("note_this_session", "m1", tuple(SESSION))],
+        (sha, EVERYWHERE_KEY): [("rule", "m2", ())],
     }
 
     async def heads(keys: Any) -> dict[Any, Any]:
         tags = {"note_this_session": SESSION, "rule": []}
         return {
             k: {"status": "active", "memory_type": "semantic", "memory_id": f"auth-{k[5]}"}
-            | {"content_sha256": sha, "tags": tags[k[5]]}
+            | {"namespace": k[1], "content_sha256": sha, "tags": tags[k[5]]}
             for k in keys
         }
 
     monkeypatch.setattr(pg_memory, "heads_by_keys", heads)
-    kept = await bulk_set._keepers_on_the_authority(_bulk_input(), found)
+    label = LabelScope((_bulk_input().namespace,))
+    kept = await bulk_set._keepers_on_the_authority(_bulk_input(), found, label)
     assert [(r["memory_key"], r["head_tags"]) for r in kept] == [
         ("note_this_session", SESSION),
         ("rule", []),
@@ -1029,7 +1155,18 @@ def test_restatement_under_other_scope_revises() -> None:
 
     state = _BulkWriteState()
     state.existing_rows["k"] = _memory("k", [])
-    same = NS(memory_key="k", tags=["code"], sensitivity="", pinned=False, ttl_seconds=None)
+    same = _BulkSetEntry(memory_key="k", value="v", tags=["code"])
     assert _restates_stored_row(state, same)
-    scoped = NS(memory_key="k", tags=SESSION, sensitivity="", pinned=False, ttl_seconds=None)
-    assert not _restates_stored_row(state, scoped)
+    assert not _restates_stored_row(state, same.model_copy(update={"tags": SESSION}))
+    # The same bytes that name no scope keep the one stored.
+    state.existing_rows["k"] = _memory("k", SESSION)
+    assert _restates_stored_row(state, same)
+    # Another repository's own copy of the bytes is served in both after the write.
+    here = same.model_copy(update={"tags": [HERE]})
+    state.existing_rows["k"] = _memory("k", [ELSEWHERE])
+    assert not _restates_stored_row(state, here)
+    state.existing_rows["k"] = _memory("k", [ELSEWHERE, HERE])
+    assert _restates_stored_row(state, here)
+    # One stored for every repository is served in this one as it is.
+    state.existing_rows["k"] = _memory("k", [])
+    assert _restates_stored_row(state, here)

@@ -1,7 +1,13 @@
 import { Fragment, useId, useRef, useState, type ReactNode } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Select } from "@clickhouse/click-ui/Select";
-import { vectorSearchSet, vectorSearchStatus, type VectorSearchMethod, type VectorSearchStatus } from "../api";
+import {
+  vectorSearchSet,
+  vectorSearchStatus,
+  type VectorIvfStatus,
+  type VectorSearchMethod,
+  type VectorSearchStatus,
+} from "../api";
 import { toast, toastError } from "../components/Toast";
 import { ListTime } from "../components/ui/ListTime";
 import { parseChTime } from "../lib/chTime";
@@ -16,7 +22,7 @@ import { useOpReason } from "../lib/useOpReason";
 const METHODS = ["brute_force", "hnsw"] as const;
 const LABEL: Record<VectorSearchMethod, string> = { brute_force: "Brute force (full scan)", hnsw: "HNSW index" };
 
-// How often the status is read again while the index builds.
+// How often the status is read again while the index builds or the copy fills.
 const BUILDING_POLL_MS = 10_000;
 
 /** A byte count as the server and the command line print it: `1.3 GiB`. */
@@ -59,9 +65,32 @@ function hnswText(status: VectorSearchStatus): string {
   );
 }
 
-/** The state of the namespace's index in words; "" for a namespace with none. What a ready
- *  index is built of is the line under it (`IndexLine`), outside the announced sentence. */
+/** The clusters of a namespace whose method row says `ivf`, in the words the command
+ *  line prints them: the serving generation, or the copy read as one cluster, then the
+ *  probes, the codes multiplier, the last check's recall, the fresh tier and the build's
+ *  phase, and the server's sentence when it has one. */
+function ivfText(ivf: VectorIvfStatus): string {
+  let clusters = "read as one cluster";
+  if (ivf.generation) {
+    clusters = `generation ${fmtInt(ivf.generation)}`;
+    if (ivf.clusters) clusters += `, ${fmtInt(ivf.clusters)} clusters`;
+    if (ivf.clusters_capped_by) clusters += ` (capped by ${ivf.clusters_capped_by})`;
+  }
+  let line = `Clusters of the coded copy (ivf): ${clusters}, probes ${fmtInt(ivf.probes)}, multiplier ${fmtInt(ivf.codes_multiplier)}`;
+  if (typeof ivf.checked_recall === "number") {
+    line += `, recall ${ivf.checked_recall.toFixed(3)}`;
+    if (typeof ivf.checked_recall_strict === "number") line += ` (strict ${ivf.checked_recall_strict.toFixed(3)})`;
+  }
+  line += `, fresh tier ${fmtInt(ivf.fresh_rows)} rows`;
+  if (ivf.phase) line += `; build ${ivf.phase}`;
+  return `${line}.${ivf.detail ? ` ${ivf.detail}` : ""}`;
+}
+
+/** The state of the namespace's index in words; "" for a namespace with none. A namespace
+ *  whose method row says `ivf` shows its clusters in its place. What a ready index is
+ *  built of is the line under it (`IndexLine`), outside the announced sentence. */
 function stateText(status: VectorSearchStatus): string {
+  if (status.ivf) return ivfText(status.ivf);
   // A queued build copies no chunks yet, and a held one keeps its copied chunks while
   // searches scan: each shows its sentence, not a build's progress.
   const waiting = status.reason === "queued" || status.reason === "held";
@@ -128,6 +157,34 @@ function IndexLine({ status }: { status: VectorSearchStatus }) {
   );
 }
 
+/** The coded copy's line under the method, with the status's own progress figure, as the
+ *  command line prints it: `Vector copy: backfilling 42% (1,234,567 of 2,939,445 rows)
+ *  since …`, or `Vector copy: ready`. Nothing from a server that reports no copy. */
+function CopyLine({ status }: { status: VectorSearchStatus }) {
+  const copy = status.vector_copy;
+  if (!copy) return null;
+  if (copy.state !== "backfilling") {
+    return (
+      <p className="m-0 text-xs text-text-muted" data-testid="vector-search-copy">
+        Vector copy: {copy.state}
+      </p>
+    );
+  }
+  const again = copy.reason === "copy_rows_missing" ? " (copy rows were missing)" : "";
+  return (
+    <p className="m-0 text-xs text-text-muted" data-testid="vector-search-copy">
+      Vector copy: backfilling {copy.progress}% ({fmtInt(copy.copied)} of {fmtInt(copy.total)} rows)
+      {parseChTime(copy.started_at) && (
+        <>
+          {" since "}
+          <ListTime time={copy.started_at} />
+        </>
+      )}
+      {again}
+    </p>
+  );
+}
+
 /** What the status read answered: null while it is out, "absent" from a server that does
  *  not serve the operation, "failed" when it gave no answer. */
 type Read = VectorSearchStatus | "absent" | "failed" | null;
@@ -135,7 +192,8 @@ type Read = VectorSearchStatus | "absent" | "failed" | null;
 /** A namespace's document vector search method, in the settings dialog: brute force or an
  *  HNSW index, each with what it found and took in the benchmark, and what an index of
  *  this namespace costs. Under the state of a ready index, one line says what it is built
- *  of, when it was built and last verified, its parts and its dead rows. A pick sends
+ *  of, when it was built and last verified, its parts and its dead rows. A namespace
+ *  whose method row says `ivf` shows its clusters in place of the state. A pick sends
  *  nothing; the index is built or removed from its own button, never by the dialog's
  *  saves. A namespace with no documents, a server that does not serve the operations and a
  *  caller who may not read the status show `empty`. */
@@ -182,7 +240,7 @@ export function NamespaceVectorSearchControl({
     },
     BUILDING_POLL_MS,
     // Not while a set is out: its answer is the newer state.
-    status?.state === "building" && !busy,
+    (status?.state === "building" || status?.vector_copy?.state === "backfilling") && !busy,
   );
 
   if (read === "failed") {
@@ -253,6 +311,7 @@ export function NamespaceVectorSearchControl({
         {stateText(status)}
       </p>
       <IndexLine status={status} />
+      <CopyLine status={status} />
       {canSet && pending === "brute_force" && (
         <p className="m-0 text-sm">The index is removed. Searches use brute force within about 30 seconds.</p>
       )}

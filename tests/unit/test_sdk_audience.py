@@ -5,8 +5,10 @@ and the note that tells the asker when sources were left out."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import functools
 import json
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -160,6 +162,72 @@ async def test_a_scope_reaches_the_download_and_stays_in_its_task(
         await outside  # created inside, so it holds a copy of the scope
         await asyncio.create_task(other())  # created after the block: none
     assert [r.headers.get("X-Loom-Audience") for r in seen] == [GROUP, None, GROUP, None]
+
+
+# A pack's bytes as far as the SDK reads them: a local entry's header, then the 22-byte
+# end-of-central-directory record a whole pack ends in.
+PACK = b"PK\x03\x04" + b"\x00" * 100 + b"PK\x05\x06" + b"\x00" * 18
+PLAN = {"key_id": "ak-1", "stream": {"path": "/v1/compliance/pack", "body": {"org": "acme"}}}
+
+
+def _refused(reason: str) -> httpx.Response:
+    detail = {"code": "AUTH_INSUFFICIENT", "message": "refused", "reason": reason}
+    return httpx.Response(403, json={"detail": detail})
+
+
+def _streamed_routes(req: httpx.Request) -> httpx.Response:
+    """The two streamed routes as the server answers them: the evidence pack takes no
+    audience and refuses one 403 `audience_unsupported`; the assistant's chat reads it and
+    refuses it 403 `assistant_audience_unsupported` while it cannot keep an answer to one."""
+    audience = (req.headers.get("X-Loom-Audience") or "").strip()
+    if req.url.path == "/v1/compliance/pack":
+        if audience:
+            return _refused("audience_unsupported")
+        return httpx.Response(200, content=PACK, headers={"content-type": "application/zip"})
+    return _refused("assistant_audience_unsupported") if audience else httpx.Response(404)
+
+
+@pytest.mark.parametrize("scoped", [False, True])
+async def test_a_stream_carries_the_audience_only_to_a_route_that_takes_one(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, scoped: bool
+) -> None:
+    """Fails when a client with an audience, its own or a `with_audience` block's, sends it
+    with the evidence pack's stream, which refuses the header (`loom compliance export`
+    under `LOOM_AUDIENCE` stopped there), or leaves it off the assistant's chat, which
+    would then answer for the caller alone."""
+    seen = _server(monkeypatch, _streamed_routes)
+    async with _agent(audience="" if scoped else GROUP) as a:
+        with a.with_audience(GROUP) if scoped else contextlib.nullcontext():
+            out = await a.compliance.export(tmp_path / "pack.zip", plan=PLAN)
+            with pytest.raises(AuthInsufficient) as refused:
+                await a.assistant.ask("When are deploys frozen?")
+    assert (out["bytes"], (tmp_path / "pack.zip").read_bytes()) == (len(PACK), PACK)
+    assert refused.value.detail["reason"] == "assistant_audience_unsupported"
+    sent = [(r.url.path, r.headers.get("X-Loom-Audience")) for r in seen]
+    assert sent == [("/v1/compliance/pack", None), ("/v1/assistant/chat/completions", GROUP)]
+
+
+async def test_a_callers_own_audience_header_goes_with_no_stream_but_the_chat(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an audience header the caller passes itself, in any letter case, goes
+    with the evidence pack's stream, which refuses it, or is left off the assistant's
+    chat."""
+    seen = _server(monkeypatch, _streamed_routes)
+    async with _agent(audience="") as a:
+        async with a.transport.stream(
+            "/v1/compliance/pack",
+            json={"org": "acme"},
+            headers={"x-loom-audience": GROUP},
+            accept="application/zip",
+        ) as resp:
+            assert await resp.aread() == PACK
+        with pytest.raises(AuthInsufficient):
+            await a.assistant.ask(
+                "When are deploys frozen?", extra_headers={"X-LOOM-AUDIENCE": GROUP}
+            )
+    sent = [(r.url.path, r.headers.get("X-Loom-Audience")) for r in seen]
+    assert sent == [("/v1/compliance/pack", None), ("/v1/assistant/chat/completions", GROUP)]
 
 
 async def test_one_scope_entered_by_concurrent_tasks_ends_in_each(

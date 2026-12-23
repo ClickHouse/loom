@@ -20,8 +20,8 @@ and conversations in one call. `memory.search` is not an MCP tool of its own. Se
 | `memory.search_trace`     | The vector leg of `memory.search`, with a per-hit scoring breakdown (no fusion, assembly or reranker).                                                                |
 | `memory.search_trace_log` | Past searches of the namespace: keys and scores returned, abstain, risk, latency.                                                                                     |
 | `memory.get`              | One row by exact key: `agent`'s row first, then the user's under any agent, a live row before a retired one. A miss that names no user gets the key's user in `next`. |
-| `memory.bulk_get`         | Up to 1,000 keys in one round trip, each as `memory.get` answers it (without `conflict_verdict` and `code`); `missing` lists misses.                                  |
-| `memory.list`             | Keys and types under the identity, by recency or score; at most 1,000 per call.                                                                                       |
+| `memory.bulk_get`         | Up to 1,000 keys in one round trip, each as `memory.get` answers it (without `conflict_verdict`); `missing` lists misses.                                             |
+| `memory.list`             | Keys, types and the [state of linked code](#code-state) under the identity, by recency or score; at most 1,000 per call.                                              |
 | `memory.timeline`         | Rows about an entity, tag set or key prefix, in time order.                                                                                                           |
 | `memory.related`          | Rows that share entities with a known key, ranked by overlap.                                                                                                         |
 | `memory.recall`           | The raw conversation turns behind the facts. See [below](#memoryrecall).                                                                                              |
@@ -31,6 +31,25 @@ All are viewer ops. Reads default to `agent="*"` (every author in the namespace)
 membership is the read boundary, and `agent` records authorship. Pass `agent` only to
 narrow to one author. When a `memory.search` narrowed that way abstains, its
 `abstain_reason` names the agent, with or without a time field.
+
+### Code state
+
+A row of `memory.list`, `memory.get`, `memory.bulk_get` or `memory.get_by_id` that is
+[linked to code](../../concepts/memory.md#memories-linked-to-code) carries `code_state`, the
+state of that code as last indexed: `fresh`, `moved`, `changed`, `unresolved` or `missing`,
+the worst of its links. When the code changed, was not found again or is gone,
+`changed_since` names the commit. A row with no link, or with links only in repositories the
+caller may not read, carries neither field. `changed`, `unresolved` and `missing` ask the
+reader to check the code before acting on the memory.
+
+`memory.get` also names code that the linked code calls or reads and that changed since the
+memory was written, in `dependencies_changed`, with a sentence for the reader in
+`dependencies_note`. The other three reads leave it out.
+
+`known_version` on `memory.list` compares the memories, not their code: an `unchanged`
+answer reads no link. When the links cannot be read in time, the rows come without a state
+and `degraded` holds `<op>: code_links_dropped`, for example
+`memory.list: code_links_dropped`.
 
 ## `memory.search`
 
@@ -153,11 +172,11 @@ A chunk of a row's value is tested by its key, among the rows the read reaches (
 session and run bounds): it is served when some live row of that key passes the required
 tags and none carries an excluded tag, so another writer's row under the same key decides
 for it too. Records, entity summaries and `derived_aggregate` carry no tags to check, so a
-search with a hard tag filter serves none of them. A session digest is written from a
-session's turns, not from memory rows, and is served as without the filter. A `page` call
-reads the rows the first page's filter kept: one whose hard tag filter (`tags` without
-`tags_soft`, with or without `tags_every`, and `exclude_tags`) keeps other rows than the
-first page's answers 422, and one that sends none reads the page as parked.
+search with a hard tag filter serves none of them. A session digest repeats the texts of
+its session's memories, is not checked for their tags, and is served as without the filter.
+A `page` call reads the rows the first page's filter kept: one whose hard tag filter
+(`tags` without `tags_soft`, with or without `tags_every`, and `exclude_tags`) keeps other
+rows than the first page's answers 422, and one that sends none reads the page as parked.
 
 `entity_filter` accepts at most 64 names before deduplication. In each namespace searched,
 a name expands to its cluster in that namespace's identity ([a name's cluster](../entity-graph.md#a-names-cluster))
@@ -187,7 +206,8 @@ says what taking a namespace up is).
   `candidates_total`, the page handle and `next` are those of the same request with
   `this`. The taken-up hits are answered whether or not the home search abstains.
 - **Its bounds.** The first three taken-up namespaces, in fan-out order, are each read
-  once, for three rows, by the dense leg with the request's query vector and filters.
+  once, for three rows, by the dense leg with the request's query vector and filters. A
+  `context.pack` reads ten more of each, as it drops some of them.
   The reinforcement boost (`reinforcement_weight`) and the recency re-rank
   (`recency_pool_weight`) do not apply to its rows: a namespace's rows are ranked by
   similarity alone. No model is called and the query is not embedded again.
@@ -393,6 +413,30 @@ lineage the request names with `X-Loom-Lineage`, the branch it names with
 no session or branch memory. `loom_search` serves every scoped memory, labelled, when the
 call sets `include_scoped: true`, as an agent does to review the notes kept for its task.
 
+Of these surfaces, all but `loom_search` also leave out two kinds of memory, in every mode:
+
+- one nobody decided (`stage=undecided`, see
+  [stage and speaker](extraction.md#stage-and-speaker)), until a person decides it, as a
+  pin does; a pack also leaves out the copy `memory.promote` made of one, while the memory
+  holds the copied text;
+- one tagged only with repositories the request does not name: a memory with no `repo:`
+  tag, or with one of the request's, is served. `context.pack` and `memory.stack` take
+  the request's repositories from `X-Loom-Repo-Ids`, which lists every repository the
+  checkout answers to, a fork and its upstream for example; `memory.for_file` takes them
+  from the `repo:` tags of its `tags`. A request that names none is served every
+  repository's memories, except that `memory.for_file` then reads only the untagged ones
+  of a namespace the caller took up.
+
+Such a memory leaves before the limit, so the next one takes its place; a pack with a query
+drops the undecided ones at the end of its search, which looks for a few more hits and does
+not count them for its confidence. A chunk of a session's raw turns is judged by its
+memory's repository alone, so the turns an undecided or scoped memory came from can still be
+printed. A count or a sum a pack prints rests only on memories it would serve, so on none
+kept for another session, branch or person either. A session digest that repeats a memory
+the pack leaves out is not printed. A pack prints no date difference, no current-state
+observation and no entity summary. `memory.search`, `memory.list` and `loom_search` still
+serve both kinds, the undecided one labelled.
+
 `memory.apply_everywhere` makes a scoped memory apply everywhere, as a new version
 without its scope tags; the provenance tags (`lineage:`, `branch:`, `repo:`) stay, and
 `undo: true` restores the scope the last one removed. `loom memory apply-everywhere
@@ -486,11 +530,11 @@ from the tags the search legs already read with each hit:
 ### Ranking terms beyond relevance
 
 Each has a request field and a deployment default. `personalization="none"` turns every
-user-derived term off for one request.
+user-derived term off for one request, and `semantic` mode, the default, has none of them.
 
 | Term          | Control                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Reinforcement | Use lifts a row, decaying with a half-life (`LOOM_MEMORY_SEARCH_REINFORCEMENT_WEIGHT` 0.15, `…_HALF_LIFE_DAYS` 90). Use comes from `run.complete(memories_used=…)`, `memory.outcome_run`, `memory.outcome` and the keys `memory.ask` cites; the `usage_fold` worker folds it. A `harm` event takes back earned boost but never ranks a row below its relevance.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| Reinforcement | Use lifts a row, decaying with a half-life (`LOOM_MEMORY_SEARCH_REINFORCEMENT_WEIGHT` 0.15, `…_HALF_LIFE_DAYS` 90). Use comes from `run.complete(memories_used=…)`, `memory.outcome_run`, `memory.outcome` and the keys `memory.ask` cites; the `usage_fold` worker folds it. A `harm` event takes back earned boost but never ranks a row below its relevance. Being shown adds nothing. A pinned row takes no boost, and a locked or verified one does not decay.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | Confidence    | `confidence_weight` (default 0.1) × the row's `confidence`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | Metadata      | Soft tags and categories, `demote_tags`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | Key match     | Rows whose key covers the question's content words, as a tie-break (`LOOM_MEMORY_SEARCH_KEY_MATCH_MODE`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
@@ -722,10 +766,16 @@ unless `order="asc"`. It needs one of `entity`, `tags` or `memory_key_prefix`;
 there is more.
 
 `memory.related` finds rows that share entities with a known `memory_key`, ranked by the
-number shared (`min_overlap`, default 1). It depends on entity extraction
+number shared (`min_overlap`, default 1). It leaves out the rows a search leaves out by
+default for their status or their time: a superseded, rejected, proposed or duplicate
+row, and one past its `expires_at` or `valid_to`. It depends on entity extraction
 (`LOOM_ENTITY_EXTRACT_ENABLED`, on by default). A source row with no entities answers
-`results=[]` with `reason="source_has_no_entities"`. For multi-hop walks use the
-[entity graph](../entity-graph.md).
+`results=[]` with `reason="source_has_no_entities"`. Decisions are among the rows it
+finds: a mined decision holds the names its quotes write, and the `entity_extractor`
+worker tags a recorded one ([entity graph](../entity-graph.md#how-the-graph-is-built)). A
+decision hit carries `origin`, `confirmation` and `check_flags`, as the point reads serve
+them ([where a decision came from](../tasks-and-decisions.md#where-a-decision-came-from)).
+For multi-hop walks use the [entity graph](../entity-graph.md).
 
 ## `memory.recall`
 

@@ -6,10 +6,15 @@ other writers put in the target, under another agent or under the import's own a
 stay; a link removed at the source leaves the target with the import's own row of it,
 while another author's row of that link, a link made by hand and a link between rows of
 another agent stay); every namespace into one folder and back under each row's writer; a bundle
-coming home to the namespace it was exported from; a copy deleted at the target, which
-stays deleted and fails no run, beside a rejected one, which is written again; rows the
-target stores with other tags or another type than the bundle sends, which are written
-once; and the commands with no token on a server without sign-in, as Loom Lite runs."""
+coming home to the namespace it was exported from; a pinned row with files and an older
+row of its key, copied to another namespace, one beside its duplicates, one beside another
+user's row with its text, and one retired by a decision at the source; a copy deleted at
+the target, which stays deleted and fails no run, beside a rejected one, which is written
+again; a raw chunk that quotes the deleted copy, which is left out while the chunk beside
+it is written; the chunks and digests of one call under one user and under two, of which
+those that quote a text their own user deleted are left out and no other; rows the target
+stores with other tags or another type than the bundle sends, which are written once; and
+the commands with no token on a server without sign-in, as Loom Lite runs."""
 
 from __future__ import annotations
 
@@ -18,6 +23,7 @@ import subprocess
 import sys
 import time
 import uuid
+from operator import itemgetter
 from pathlib import Path
 from typing import Any
 
@@ -410,6 +416,178 @@ def test_every_namespace_comes_back_under_the_identity_it_was_exported_with(
     assert {row: versions(*row) for row in rows} == before
 
 
+def test_pins_and_files_reach_the_other_namespace(
+    control_plane_url: str, mint_test_token: Any, tmp_path: Path
+) -> None:
+    """A pinned row with a file its text does not name, and another agent's older row of
+    the same key, which the pin refuses once it is in: a copy into an empty namespace holds
+    both as they were and serves the first for its file; a second import writes nothing."""
+    url, org = control_plane_url, unique_org("okfpins")
+    src, dst = (f"okf-{name}-{uuid.uuid4().hex[:6]}" for name in ("pins", "pins-copy"))
+    token = mint_test_token(org=org, namespaces=[src, dst], subject="copier")
+    key, path = "retry-rule", "src/retry.py"
+    rows: dict[str, tuple[str, bool, list[str]]] = {
+        "codex": ("The retry queue drains in ten minutes.", False, []),
+        "claude": ("Never raise the attempts above 3.", True, [path]),
+    }
+    for agent, (value, pinned, files) in rows.items():
+        row = {"agent": agent, "memory_key": key, "value": value, "pinned": pinned, "files": files}
+        _op(url, token, org, "memory.set", {"namespace": src, **row})
+
+    bundle = str(tmp_path / "bundle")
+    _loom(url, token, "export", "--org", org, "--namespace", src, "--out", bundle)
+    to = ["--org", org, "--namespace", dst]
+    assert "2 written, 0 unchanged, 0 failed" in _loom(url, token, "import", bundle, *to)
+    for agent, row_was in rows.items():
+        body = {"namespace": dst, "agent": agent, "memory_key": key}
+        got = _op(url, token, org, "memory.get", body)
+        assert (got["value"], got["pinned"], got.get("files", [])) == row_was
+    about = _op(url, token, org, "memory.for_file", {"namespace": dst, "path": path})["hits"]
+    assert [(h["agent"], h["pinned"], h["matched_files"]) for h in about] == [
+        ("claude", True, [path])
+    ]
+    assert "0 written, 2 unchanged, 0 failed" in _loom(url, token, "import", bundle, *to)
+
+
+def test_a_pin_reaches_the_copy_beside_its_duplicates(
+    control_plane_url: str, mint_test_token: Any, tmp_path: Path
+) -> None:
+    """A pinned row and two duplicates of it whose files sort before its own, one with its
+    text and one in other words: the copy holds the pinned row, live and pinned, and each
+    run counts the duplicates as merged, whether the target folds or refuses them. A target
+    where another writer holds the text in other words stores the pinned row as a duplicate
+    of theirs, and each run says that its pin guards nothing."""
+    url, org = control_plane_url, unique_org("okfdups")
+    names = ("dups", "dups-copy", "dups-held")
+    src, dst, held = (f"okf-{name}-{uuid.uuid4().hex[:6]}" for name in names)
+    token = mint_test_token(org=org, namespaces=[src, dst, held], subject="copier")
+    # Long enough, under keys close enough, that a word left out is still a duplicate.
+    rule = (
+        "Never raise the retry attempts of the upload queue above 3: the provider blocks the "
+        "account for an hour, and every tenant behind it waits until the block ends."
+    )
+    reworded = rule.replace("raise the retry", "raise retry")
+    pinned = {"agent": "claude", "memory_key": "rules/retry-limit"}
+    fact = {"namespace": src, **pinned, "value": rule}
+    _op(url, token, org, "memory.set", fact)
+    for key, value in (("notes/retry-limit", rule), ("chats/retry-limit", reworded)):
+        row = {"agent": "claude", "memory_key": key, "value": value, "run_id": "another-run"}
+        stored = _op(url, token, org, "memory.set", {"namespace": src, **row})
+        assert stored["status"] == "duplicate"
+    _op(url, token, org, "memory.pin", fact)
+
+    bundle = str(tmp_path / "bundle")
+    _loom(url, token, "export", "--org", org, "--namespace", src, "--out", bundle)
+    to = ["--org", org, "--namespace", dst]
+    for written, unchanged in ((1, 0), (0, 1)):
+        ran = _loom(url, token, "import", bundle, *to)
+        assert f"{written} written, {unchanged} unchanged, 0 failed, 2 merged into" in ran
+        got = _op(url, token, org, "memory.get", {"namespace": dst, **pinned})
+        assert (got["value"], got["pinned"], got["status"]) == (rule, True, "active")
+
+    theirs = {"agent": "codex", "memory_key": "talks/retry-limit", "value": reworded}
+    _op(url, token, org, "memory.set", {"namespace": held, **theirs})
+    idle = "rules-retry-limit.md: stored as a duplicate of another memory; its pin guards nothing"
+    for _run in (1, 2):
+        ran = _loom(url, token, "import", bundle, "--org", org, "--namespace", held)
+        assert "0 failed" in ran and idle in ran
+
+
+def test_a_text_two_users_hold_is_copied_with_its_pin(
+    control_plane_url: str, mint_test_token: Any, tmp_path: Path
+) -> None:
+    """A shared pinned rule that a user's own row restates, a shared fact that a user pinned
+    as their own, and a rule pinned both as shared and as a user's own. A copy that keeps
+    each row's writer holds the six rows with their pins, and a second import writes nothing.
+    A copy under one agent folds each text into one row, a pinned one."""
+    url, org = control_plane_url, unique_org("okftwo")
+    names = ("two", "two-copy", "two-merged")
+    src, dst, merged = (f"okf-{name}-{uuid.uuid4().hex[:6]}" for name in names)
+    token = mint_test_token(org=org, namespaces=[src, dst, merged], subject="copier")
+    rule = "Never raise the retry attempts of the upload queue above 3."
+    fact = "The staging cluster restarts every Monday morning."
+    both = "Billing deploys need two approvals from finance."
+    rows = [  # (user_id, memory_key, value, pinned)
+        ("-", "rules/retry-limit", rule, True),
+        ("alice", "notes/retry-limit", rule, False),
+        ("-", "facts/staging", fact, False),
+        ("alice", "notes/staging", fact, True),
+        ("-", "rules/billing", both, True),
+        ("alice", "notes/billing", both, True),
+    ]
+    for user, key, value, pinned in rows:
+        row = {"agent": "claude", "user_id": user, "memory_key": key, "value": value}
+        _op(url, token, org, "memory.set", {"namespace": src, **row, "pinned": pinned})
+
+    bundle = str(tmp_path / "bundle")
+    _loom(url, token, "export", "--org", org, "--namespace", src, "--out", bundle)
+    to = ["--org", org, "--namespace", dst]
+    assert "6 written, 0 unchanged, 0 failed" in _loom(url, token, "import", bundle, *to)
+    for user, key, value, pinned in rows:
+        body = {"namespace": dst, "agent": "claude", "user_id": user, "memory_key": key}
+        got = _op(url, token, org, "memory.get", body)
+        assert (got["value"], got["pinned"], got["status"]) == (value, pinned, "active")
+    assert "0 written, 6 unchanged, 0 failed" in _loom(url, token, "import", bundle, *to)
+
+    ran = _loom(
+        url, token, "import", bundle, "--org", org, "--namespace", merged, "--agent", "sync"
+    )
+    assert "3 written, 0 unchanged, 0 failed, 3 merged into another key" in ran
+    held = _op(url, token, org, "memory.list", {"namespace": merged, "agent": "sync"})["entries"]
+    assert {(r["memory_key"], r["pinned"]) for r in held} == {
+        ("rules/retry-limit", True),
+        ("notes/staging", True),
+        ("notes/billing", True),
+    }
+
+
+def test_a_conflict_settled_at_the_source_fails_no_copy_and_carries_no_retired_pin(
+    control_plane_url: str, mint_test_token: Any, tmp_path: Path
+) -> None:
+    """A pinned row and an unpinned one in conflict with it, copied, then settled at the
+    source for the unpinned one. The copy's pin refuses the new tags of the row that won,
+    whose text is there already, and the run still exits 0. A first copy made after the
+    decision holds the retired row without its pin."""
+    url, org = control_plane_url, unique_org("okfsettled")
+    src, dst, later = (f"okf-{name}-{uuid.uuid4().hex[:6]}" for name in ("open", "copy", "later"))
+    token = mint_test_token(org=org, namespaces=[src, dst, later], subject="copier")
+    admin = mint_test_token(org=org, namespaces=[src], roles=["admin"], subject="reviewer")
+    rule = (
+        "Never raise the retry attempts of the upload queue above {}, whatever the provider says."
+    )
+    pinned, won = "rules/retry-limit", "notes/retry-limit"
+    ids: dict[str, str] = {}
+    for key, value in ((pinned, rule.format(3)), (won, rule.format(5))):
+        row = {"namespace": src, "agent": "claude", "memory_key": key, "value": value}
+        ids[key] = _op(url, token, org, "memory.set", row)["memory_id"]
+    held = {"namespace": src, "agent": "claude", "memory_key": pinned, "value": rule.format(3)}
+    _op(url, token, org, "memory.pin", held)
+
+    def copied(bundle: str, ns: str) -> tuple[str, dict[str, bool]]:
+        out = str(tmp_path / bundle)
+        _loom(url, token, "export", "--org", org, "--namespace", src, "--out", out)
+        ran = _loom(url, token, "import", out, "--org", org, "--namespace", ns)
+        pins = {}
+        for key in ids:
+            at = {"namespace": ns, "agent": "claude", "memory_key": key}
+            pins[key] = _op(url, token, org, "memory.get", at)["pinned"]
+        return ran, pins
+
+    ran, pins = copied("open", dst)
+    assert "2 written, 0 unchanged, 0 failed" in ran
+    assert pins == {pinned: True, won: False}
+    settled = {"namespace": src, "memory_id": ids[won], "decision": "revise"}
+    assert _op(url, admin, org, "conflicts.resolve", settled)["resolved"]
+
+    ran, pins = copied("settled", dst)
+    assert "skipped semantic/notes-retry-limit.md: a pinned memory refuses" in ran
+    assert "1 written, 1 unchanged, 0 failed" in ran
+    assert pins == {pinned: True, won: False}  # an import never takes a pin away
+    ran, pins = copied("settled", later)
+    assert "2 written, 0 unchanged, 0 failed" in ran
+    assert pins == {pinned: False, won: False}
+
+
 def test_a_bundle_coming_home_writes_only_the_edit_and_leaves_a_later_revision(
     control_plane_url: str, mint_test_token: Any, tmp_path: Path
 ) -> None:
@@ -594,6 +772,148 @@ def test_a_row_the_target_stores_with_its_own_tags_or_type_is_written_once(
     assert f"0 written, {len(keys)} unchanged, 0 failed" in sync()
     assert stored() == parked
     assert "set-aside:priority" in owned(copy("req:plain"))
+
+
+def test_a_chunk_that_quotes_a_copy_deleted_at_the_target_is_left_out_and_fails_no_run(
+    control_plane_url: str, mint_test_token: Any, tmp_path: Path
+) -> None:
+    """A bundle carries two raw chunks of two sessions, each quoting one concept. A writer
+    of the target deletes the copy of one concept. Each later import of the unchanged
+    bundle exits 0, prints the file of the chunk that quotes the deleted text, counts it
+    as refused by a previous deletion and not as failed, and writes the other chunk and
+    its link again."""
+    url = control_plane_url
+    ns = f"okf-ev-{uuid.uuid4().hex[:6]}"
+    seed = mint_test_token(org=SRC_ORG, namespaces=[ns], subject="seeder")
+    writer = mint_test_token(org=DST_ORG, namespaces=[ns], subject="okf-sync-writer")
+    values = {
+        "deleted": "The rota for the payments on-call changes every Monday morning.",
+        "keep": "The backup of the orders database is taken at midnight.",
+    }
+    for key, value in values.items():
+        body = {"namespace": ns, "agent": "writer-a", "memory_key": key, "value": value}
+        _op(url, seed, SRC_ORG, "memory.set", {**body, "memory_type": "semantic"})
+    quotes = {key: f"The user said: {value}" for key, value in values.items()}
+    chunks = [
+        {"session_id": f"sess-{key}", "content": quote, "memory_keys": [key]}
+        for key, quote in quotes.items()
+    ]
+    sent = {"namespace": ns, "agent": "writer-a", "chunks": chunks}
+    seeded = _op(url, seed, SRC_ORG, "memory.import_evidence", sent)
+    assert (seeded["chunks_written"], seeded["links_written"]) == (2, 2)
+    bundle = tmp_path / "bundle"
+    _loom(url, seed, "export", "--org", SRC_ORG, "--namespace", ns, "--out", str(bundle))
+    files = sorted(p.relative_to(bundle).as_posix() for p in (bundle / "evidence").rglob("*.md"))
+    assert files == ["evidence/sess-deleted/00000.md", "evidence/sess-keep/00000.md"]
+
+    def sync() -> str:
+        imp = ["import", str(bundle), "--org", DST_ORG, "--namespace", ns]
+        return _loom(url, writer, *imp, "--agent", "follow", "--prune")
+
+    def served() -> dict[str, tuple[str, list[str]]]:
+        """The content and linked keys of each session's chunk the target serves."""
+        page = _op(url, writer, DST_ORG, "memory.export_evidence", {"namespace": ns})
+        return {c["session_id"]: (c["content"], c["memory_keys"]) for c in page["chunks"]}
+
+    digests = "0/0 session digests re-embedded by the server"
+    first = sync()
+    assert f"  evidence: 2/2 raw chunks (2 links), {digests}\n" in first
+    assert "2 written, 0 unchanged, 0 failed (" in first
+    who = {"namespace": ns, "agent": "follow"}
+    gone = _op(url, writer, DST_ORG, "memory.delete", {**who, "memory_key": "deleted"})
+    assert gone["tombstoned"]
+
+    for _ in range(2):
+        again = sync()
+        counted = f"1/2 raw chunks (1 links), {digests}, 1 refused by a previous deletion"
+        assert f"  evidence: {counted}\n" in again
+        assert "  skipped evidence/sess-deleted/00000.md: refused by a previous deletion\n" in again
+        assert "0 written, 1 unchanged, 0 failed, 1 refused by a previous deletion (" in again
+        assert "FAILED" not in again and "import_evidence batch" not in again
+        assert served()["sess-keep"] == (quotes["keep"], ["keep"])
+
+    # The call itself: the chunk and the digest that quote the deleted text are named,
+    # each in its field, and the other chunk is written.
+    digest = {"session_id": "sess-deleted", "summary_text": quotes["deleted"]}
+    target = {**who, "chunks": chunks, "digests": [digest]}
+    answer = _op(url, writer, DST_ORG, "memory.import_evidence", target)
+    counts = ("chunks_written", "links_written", "digests_written", "skipped")
+    assert [answer[count] for count in counts] == [1, 1, 0, 2]
+    named = (answer["forgotten_chunks"], answer["forgotten_digests"])
+    assert named == (["sess-deleted:0"], ["sess-deleted"])
+
+
+@pytest.mark.parametrize("users", [("-",), ("ana", "ben")], ids=["one user", "two users"])
+def test_the_items_a_call_leaves_out_are_those_that_quote_a_text_their_own_user_deleted(
+    control_plane_url: str, mint_test_token: Any, users: tuple[str, ...]
+) -> None:
+    """One `memory.import_evidence` call carries eight chunks and two digests under each
+    user. A short text and one long enough to be found through its anchor were deleted
+    at the target: both by the one user, or one by each of two. Fails when an item that
+    quotes a text its own user deleted is written or not named, or when a chunk that
+    quotes only the other user's deleted text, or none, is left out, named or not
+    served."""
+    url = control_plane_url
+    ns = f"okf-refused-{uuid.uuid4().hex[:6]}"
+    writer = mint_test_token(org=DST_ORG, namespaces=[ns], subject="okf-sync-writer")
+    short = "the orchard gate stays open on Sundays"
+    long = "The rota for the payments on-call changes every Monday morning."
+    deleted_by = {short: users[0], long: users[-1]}
+    for at, (text, user) in enumerate(deleted_by.items()):
+        who = {"namespace": ns, "agent": "follow", "user_id": user, "memory_key": f"gone-{at}"}
+        _op(url, writer, DST_ORG, "memory.set", {**who, "memory_type": "semantic", "value": text})
+        assert _op(url, writer, DST_ORG, "memory.delete", who)["tombstoned"]
+    contents = [
+        f"The user said: {short}",
+        "A plain note about the parade.",
+        f"Remember that {long}",
+        "A plain note about the harbour.",
+        f"Twice now: {long}",
+        "A plain note about the ferry.",
+        f"Until Friday {short.upper()}, as agreed.",
+        "A plain note about the market.",
+    ]
+
+    def refused(user: str, content: str) -> bool:
+        return any(
+            text.lower() in content.lower() and by == user for text, by in deleted_by.items()
+        )
+
+    chunks, digests = [], []
+    for n, user in enumerate(users):
+        for index, content in enumerate(contents):
+            where = {"session_id": f"sess-{n}-{index // 4}", "chunk_index": index % 4}
+            chunks.append({**where, "user_id": user, "content": f"{index}. {content}"})
+        for half, text in enumerate(deleted_by):
+            summary = f"The session was about this: {text}"
+            digests.append(
+                {"session_id": f"sess-{n}-{half}", "user_id": user, "summary_text": summary}
+            )
+    answer = _op(
+        url,
+        writer,
+        DST_ORG,
+        "memory.import_evidence",
+        {"namespace": ns, "agent": "follow", "chunks": chunks, "digests": digests},
+    )
+    left_out = [c for c in chunks if refused(c["user_id"], c["content"])]
+    assert (len(left_out), len(chunks)) == (4, 8 * len(users))
+    assert answer["forgotten_chunks"] == [f"{c['session_id']}:{c['chunk_index']}" for c in left_out]
+    assert answer["forgotten_digests"] == [
+        d["session_id"] for d in digests if refused(d["user_id"], d["summary_text"])
+    ]
+    # A digest that quotes no text of its user's has no source proof here: skipped, unnamed.
+    counts = ("chunks_written", "digests_written", "skipped")
+    assert [answer[count] for count in counts] == [
+        len(chunks) - len(left_out),
+        0,
+        len(left_out) + len(digests),
+    ]
+    page = _op(url, writer, DST_ORG, "memory.export_evidence", {"namespace": ns})
+    fields = itemgetter("user_id", "session_id", "chunk_index", "content")
+    assert sorted(fields(c) for c in page["chunks"]) == sorted(
+        fields(c) for c in chunks if c not in left_out
+    )
 
 
 def test_without_a_token_a_server_without_sign_in_takes_an_export_and_a_pruning_import(

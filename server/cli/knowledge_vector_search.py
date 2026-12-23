@@ -14,6 +14,9 @@ from server.cli.knowledge_source import _call, _common
 from server.knowledge.domain.vector_search_option import size
 
 _LABELS = {"brute_force": "Brute force (full scan)", "hnsw": "HNSW index"}
+# A namespace whose method row says `ivf`, which `set` does not write: the op answers
+# `brute_force` and its `ivf` block holds the method's state.
+_IVF_LABEL = "Clusters of the coded copy"
 _NO_REFERENCE = (
     "The benchmark has no row at this vector width. Each build checks recall on the "
     "namespace's own chunks before a search uses the index."
@@ -28,9 +31,9 @@ def register_knowledge_vector_search_cli(ksub: Any) -> None:
     vsub = p.add_subparsers(dest="vector_search_command", required=True)
     p_status = vsub.add_parser(
         "status",
-        help="Print the namespace's method, the state of its index, the measured "
-        "trade between the two methods and each vector class's default method "
-        "(knowledge.vector_search_status).",
+        help="Print the namespace's method, the state of its index, the back-fill of "
+        "its coded copy, the measured trade between the two methods and each vector "
+        "class's default method (knowledge.vector_search_status).",
     )
     _common(p_status, "The namespace whose documents are searched")
     p_status.add_argument("--json", action="store_true", help="Print the op's answer as JSON")
@@ -96,6 +99,13 @@ _COUNTED_BY = {"observed": " (observed)", "block_capacity": " (block model)"}
 
 
 def _show_status(out: dict[str, Any]) -> None:
+    # An `ivf` namespace's `ivf` line holds its build's phase, in place of the index state.
+    head = [f"Method: ivf ({_IVF_LABEL})"] if out.get("ivf") else _method(out)
+    print("\n".join(head + _ivf(out) + _copy(out) + _trade(out) + _class_defaults(out)))
+
+
+def _method(out: dict[str, Any]) -> list[str]:
+    """The method, the state of its index and, for `hnsw`, the index's figures."""
     lines = [f"Method: {out['method']} ({_LABELS.get(out['method'], out['method'])})"]
     state = f"State: {out['state']}"
     limit = out.get("budget_limit") or ""
@@ -121,7 +131,52 @@ def _show_status(out: dict[str, Any]) -> None:
                 f"Checked recall@10 on this namespace's own chunks: {out['checked_recall']:.3f} "
                 f"(built {out['built_at'] or 'never'}, verified {out['verified_at'] or 'never'})."
             )
-    print("\n".join(lines + _trade(out) + _class_defaults(out)))
+    return lines
+
+
+def copy_line(block: dict[str, Any]) -> str:
+    """The line of a namespace's coded copy, with the status's own progress figure:
+    `Vector copy: backfilling 42% (1,234,567 of 2,939,445 rows) since <time>`."""
+    if block["state"] != "backfilling":
+        return f"Vector copy: {block['state']}"
+    since = f" since {block['started_at']}" if block.get("started_at") else ""
+    again = " (copy rows were missing)" if block.get("reason") == "copy_rows_missing" else ""
+    return (
+        f"Vector copy: backfilling {block['progress']}% ({block['copied']:,} of "
+        f"{block['total']:,} rows){since}{again}"
+    )
+
+
+def _copy(out: dict[str, Any]) -> list[str]:
+    """The namespace's coded copy; no line for a namespace with none, or from a server
+    that does not report it."""
+    block = out.get("vector_copy")
+    return [copy_line(block)] if block else []
+
+
+def _ivf(out: dict[str, Any]) -> list[str]:
+    """The clusters of a namespace whose method is `ivf`; no line for any other, or from
+    a server that does not report them."""
+    block = out.get("ivf")
+    if not block:
+        return []
+    if not block["generation"]:
+        clusters = "read as one cluster"
+    else:
+        clusters = f"generation {block['generation']:,}"
+        if block["clusters"]:
+            clusters += f", {block['clusters']:,} clusters"
+        if block["clusters_capped_by"]:
+            clusters += f" (capped by {block['clusters_capped_by']})"
+    line = f"ivf: {clusters}, probes {block['probes']:,}, multiplier {block['codes_multiplier']:,}"
+    if block["checked_recall"] is not None:
+        line += f", recall {block['checked_recall']:.3f}"
+        if block["checked_recall_strict"] is not None:
+            line += f" (strict {block['checked_recall_strict']:.3f})"
+    line += f", fresh tier {block['fresh_rows']:,} rows"
+    if block["phase"]:
+        line += f"; build {block['phase']}"
+    return [line + "." + (f" {block['detail']}" if block["detail"] else "")]
 
 
 def _show_set(out: dict[str, Any]) -> None:

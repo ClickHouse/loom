@@ -290,7 +290,9 @@ only on the owner's request.
 
 A bench on fake providers measures nothing
 ([why](./methodology.md#fake-providers-make-scores-meaningless)). The stock `.env` pins
-fakes, so swap the provider block first:
+the fake LLM and the local embedder at 384 dimensions, so swap the provider block in
+before the first boot, or start from an empty ClickHouse (`make down-all`, or a fresh
+`dev/ci_start_clickhouse.sh` container): the tables keep the width they were created at.
 
 ```bash
 # .env — the provider block the published results ran under
@@ -299,7 +301,7 @@ LOOM_EMBEDDING_DIM=3072
 LOOM_LLM_PROVIDER=openai
 LOOM_LLM_MODEL=gpt-4o-mini
 OPENAI_API_KEY=sk-...
-LOOM_REQUIRE_REAL_PROVIDERS=true   # a fake or key-less provider makes /v1/health "degraded"
+LOOM_REQUIRE_REAL_PROVIDERS=true   # a fake provider or a key-less LLM makes /v1/health "degraded"
 ```
 
 Start it (`make server` runs `:7777` from source; `make dev` builds the compose stack) and
@@ -351,6 +353,7 @@ make test-unit                      # includes `pytest bench -q`: every harness'
 make bench-code-intel-dry           # code_intel_qa scorer on a perfect synthetic retrieval
 make bench-revision-dry             # pi_llm scorer, gate and artifact writer on two scripted readers
 python bench/coding_agent_qa.py --dry
+python bench/stale_memory.py --dry
 python bench/code_plane_ablation.py selftest
 python bench/acceptance/code_agent.py --dry
 PYTHONPATH=$PWD .venv/bin/python bench/trace_decompose.py --selftest
@@ -466,7 +469,7 @@ export LOOM_MEMORY_ASK_RECENCY_WEIGHT=0
 export LOOM_LLM_PROVIDER=local LOOM_LOCAL_LLM_BASE_URL=http://127.0.0.1:17998/v1
 export LOOM_LLM_MODEL=stub
 export LOOM_EMBEDDING_PROVIDER=compatible LOOM_EMBEDDING_BASE_URL=http://127.0.0.1:17998/v1
-export LOOM_EMBEDDING_MODEL=stub-trigram LOOM_EMBEDDING_DIM=1024 LOOM_EMBEDDING_API_KEY=stub
+export LOOM_EMBEDDING_MODEL=stub-trigram LOOM_EMBEDDING_DIM=1024
 export LOOM_RERANK_ENDPOINTS_JSON='{"stub": "http://127.0.0.1:17998/rerank"}'
 export LOOM_BUILD_COMMIT=$(git rev-parse --short HEAD)
 ```
@@ -1161,6 +1164,63 @@ What the checks rest on:
   namespace written once with the closed state, because a re-send leaves ADR-01's open
   untyped edge beside the closed one.
 
+#### Facts a later event makes untrue
+
+`bench/stale_memory.py` runs STALE through Loom. A case holds one fact of a user and a
+later one that makes it untrue without saying so, each in a chat session of its own, and
+three questions: whether the old fact still holds (SR), a request that takes it as given
+(PR) and a request that needs the new state and names neither fact (IPA). Type T1 changes
+the attribute itself; T2 changes one that the old fact depended on.
+
+```bash
+python bench/stale_memory.py --dry        # offline: a fake model and a stub server
+OPENAI_BASE_URL=<an endpoint that serves the judge> OPENAI_API_KEY=... \
+  python bench/stale_memory.py --base-url "$LOOM_BASE_URL" --token "$LOOM_API_KEY" --org bench \
+  --control --limit 20 --max-usd 2 --out bench/out/stale
+```
+
+Each case and arm gets a namespace of its own, erased at the end, so the token must be an
+admin of `--org`. The sessions go through `memory.set_from_messages` in date order, the run
+waits `--settle-s` for the marks that land behind a write, and each question is a call of
+its own.
+
+A judge or reader named `claude*` is called at the Anthropic API, every other one at
+`OPENAI_BASE_URL`. Under `--answer search` that endpoint must serve both the reader
+(`gpt-4o-mini`) and the judge (`gemini-3.1-flash-lite`) under those names. A paid run sends
+each a short request before its first write and stops if one does not answer.
+
+- **The control.** None of the benchmark's questions has an old fact that still holds, so a
+  memory that doubts everything scores well. `--control` writes the same sessions without
+  the one that holds the new fact and asks SR and PR again; `doubted_valid` is the share of
+  those answers that doubt or refuse the fact. Quote the six scores only beside it.
+- **The sessions.** `--sessions evidence`, the default, writes the two sessions that hold
+  the facts. The published scores read all 50 of a case, which is `--sessions full`.
+- **The answers.** `--answer ask` scores `memory.ask`. `--answer search` gives the labelled
+  hits of `memory.search` to a pinned reader, so the two arms separate what search serves
+  from what `memory.ask` says about it. `memory.ask` is sent `llm_cache: false`, so a second
+  run is a second sample of the answers; the server may still replay an extraction.
+- **The judge.** It is the benchmark's own prompt and model, one call for a case's three
+  answers. A run with another `--judge-model` prints that its numbers do not compare.
+- **What is not scored.** An answer or verdict that failed, was refused or was cut short is
+  counted under `not scored` and is in no share. `memory.ask` does not report that its
+  model stopped early, so that arm judges such an answer as served.
+- **The cap.** A paid run needs `--max-usd`. It is checked before each case against the
+  extraction, answer, reader and judge calls the replies report, with the mean of the
+  finished cases as the cost of the next one, so the first case always runs. A replayed
+  extraction counts at its full price. Embeddings and the server's background calls are in
+  no reply: set the cap below what you can spend.
+
+`--limit` takes as many T1 as T2 cases, in an order `--seed` fixes and the output names.
+`<out>.json` holds the scores, the spend and the models of each step (`memory.ask` reports no
+output tokens), the judge's fingerprint, the dataset's SHA-256 and the case order;
+`<out>.csv` has one row per answer, with whether the old and the new session were served
+and which mark the old one carried (`conflicted`, `upstream_changes`). A superseded memory
+is not served, so it leaves no mark: the old session shows as not served, unless another of
+its memories was.
+
+The cases are everyday topics, not code. They do not say how often Loom marks a fact that
+still holds in a team's namespace.
+
 ### Code index
 
 The code benches need a server that indexes the fixture's repository (ClickHouse/ClickHouse
@@ -1226,7 +1286,8 @@ and assigned traffic class; exit 0 means at least one call succeeded.
 replayed `assistant.ask` calls the server's model, so the run takes a spend cap and
 stops starting requests once the org's recorded provider spend reaches it. Point it at a
 private ClickHouse the run may load, and at a server from source with auth on,
-background workers off and `LOOM_EMBEDDING_MODEL=fake-ngram-3072`:
+background workers off, `LOOM_EMBEDDING_MODEL=fake-ngram-3072` and
+`LOOM_EMBEDDING_DIM=3072`:
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_load.py --size fifth \
@@ -1892,7 +1953,9 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.raw_sessions blind-score \
 `bench/read_surface.py` plans a replay of Loom's read tools against each cohort's
 per-system tools ([method](./methodology.md#read-surface-against-per-system-tools)). The
 plan and its check run offline and spend nothing; the synthetic inputs under
-`bench/fixtures/read_surface/` show the shape of each input file:
+`bench/fixtures/read_surface/` show the shape of each input file, but for a cohort's
+optional `arm_text`, a text that ends one arm's system prompt
+([method](./methodology.md#read-surface-against-per-system-tools)):
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python bench/read_surface.py plan \
@@ -2097,22 +2160,21 @@ stops the run.
 **Through `search.query`.** `--op search.query` measures what an agent's default search
 finds: phase 2 asks `search.query` for its knowledge section (`sections: ["knowledge"]`)
 in place of `knowledge.search`, sending no ranking knob, so the op's own defaults rank it,
-its literal passes and its reranker included. The one knob it fixes is `dedupe: false`, the
-`knowledge.search` default, so each copy of a passage is a hit at its own rank with its own
-text; the op's own default folds a copy into another hit's `alternates`, which carry no
-text. A search at a past time runs no literal
-passes, so this replay reads at the present time: neither phase sends `known_as_of`, a
-document counts as present when Loom holds it now, and `--as-of` is refused. It still
-sends one search per namespace with `namespace_scope: "this"`, each with
-`coverage: "full"`, which keeps the knowledge leg's `literal`. `search.query` takes no
-`source_classes`, `formats` or `block_types`, so a query that recorded one is not
-comparable, and so is a query with no word: `search.query` refuses it (422
-`ORDER_RECENT_NEEDS_A_WORD`) or, under a recorded filter, lists its documents newest first
-(`applied` names `order` served `recent`), which is no ranking. A knowledge section that
-failed, was cut off or was skipped stops the run, and so does one whose literal passes
-failed (the knowledge leg's `literal` reads `dropped`), so no report scores a failed pass
-as the default's ranking. The identifier classes of such a run measure the default
-ranking against the baseline's identifier hits.
+its literal passes and its reranker included. The one knob it fixes is `dedupe: false`,
+the `knowledge.search` default, so each copy of a passage is a hit at its own rank with
+its own text; the op's own default folds a copy into another hit's `alternates`, which
+carry no text. A search at a past time runs no literal passes, so this replay reads at the
+present time: neither phase sends `known_as_of`, a document counts as present when Loom
+holds it now, and `--as-of` is refused. It still sends one search per namespace with
+`namespace_scope: "this"`, each with `coverage: "full"`, which keeps the knowledge leg's
+`literal`. It sends the recorded filters a `knowledge.search` replay sends, which
+`search.query` passes to its knowledge section. A query with no word is not comparable:
+`search.query` refuses it (422 `ORDER_RECENT_NEEDS_A_WORD`) or, under a recorded filter,
+lists its documents newest first (`applied` names `order` served `recent`), which is no
+ranking. A knowledge section that failed, was cut off or was skipped stops the run, and so
+does one whose literal passes failed (the knowledge leg's `literal` reads `dropped`), so
+no report scores a failed pass as the default's ranking. The identifier classes of such a
+run measure the default ranking against the baseline's identifier hits.
 
 **Gaps.** An answer for a past time carries a coverage block whose `gaps` name what it may
 leave out: a retention window removed content, the time is before retained history, writes
@@ -2393,10 +2455,10 @@ The tests are in `tests/unit/test_bench_agent_command.py`.
 
 ## Datasets
 
-The repository commits only data written for it: one synthetic memory QA set, fixtures
+The repository commits only data written for it: two synthetic memory sets, fixtures
 under `bench/fixtures/`, the skill-eval tasks and replays, the judge rubric and the
 `code.ask` cache pairs. **Nothing third-party is committed.** `bench/datasets/` has its
-own `.gitignore` that keeps only `synthetic_memory_qa.json`; downloads go there or
+own `.gitignore` that keeps only those two sets; downloads go there or
 wherever `--dataset` / `--data` / `--data-dir` points. `tests/unit/test_public_copy.py`
 skips paths with a `datasets` segment.
 
@@ -2405,9 +2467,10 @@ skips paths with a `datasets` segment.
 | File                                                                             | Items                                                                           | Read by                                                                 | Provenance                                                                                                |
 | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- | ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
 | `bench/datasets/synthetic_memory_qa.json`                                        | 5 conversations, 15 questions                                                   | `quality.py`, `make bench-quality-gate`                                 | Invented conversations; no third-party text, no real person                                               |
+| `bench/datasets/memory_degradation.json`                                         | 60 facts with a prompt and 4 distractors each, 240 unrelated facts              | `memory_degradation.py`                                                 | Hand-written commands and rules of made-up repositories; no real person                                   |
 | `bench/fixtures/extraction_regressions.json`                                     | 19 cases (`id`, `messages`, `expected`)                                         | `extraction_eval.py`, `make bench-algorithm-gate`                       | Hand-written regressions; a `_note` names the failure class                                               |
 | `bench/fixtures/graph_regressions.json`                                          | 2 cases (`messages`, `expected_triples`, `as_of`)                               | `graph_eval.py`, `make bench-algorithm-gate`                            | Hand-written                                                                                              |
-| `bench/fixtures/capture_precision.json`                                          | 70 cases in 7 classes, 90 sessions, 102 labelled items                          | `capture_precision.py`, `make bench-capture-precision`                  | Hand-written coding sessions; fictional code, no real person                                              |
+| `bench/fixtures/capture_precision.json`                                          | 78 cases in 7 classes, 98 sessions, 110 labelled items                          | `capture_precision.py`, `make bench-capture-precision`                  | Hand-written coding sessions; fictional code, no real person                                              |
 | `bench/fixtures/service_notes.jsonl`                                             | 240 notes in 6 categories (`text`, `entities`, `relations`, `denied`)           | `local_relation_extraction.py`                                          | Synthetic: generated from the harness's templates (`--write-fixture`); fictional names                    |
 | `bench/fixtures/service_notes_typed.jsonl`                                       | 320 notes: the 240, half with an `untyped` clause, and 80 `cue_free`            | `local_relation_extraction.py --typed`                                  | Synthetic: generated from the harness's templates (`--write-fixture --typed`); fictional names            |
 | `bench/fixtures/knowledge_retrieval/`                                            | 21 documents, 81 queries (76 in 5 kinds, 5 unanswerable)                        | `knowledge_retrieval.py`                                                | Synthetic: fictional products, runbooks, policies and notes                                               |
@@ -2458,6 +2521,7 @@ non-commercial: research runs only.
 | PersonaMem-v2              | `personamem.py`                                                                                                       | Filled on first use into `--dataset-dir` (default `bench/datasets/personamem`)                                                                                    | CC BY 4.0                  |
 | PerLTQA                    | `perltqa.py`                                                                                                          | `Dataset/en_v2/perltmem_en_v2.json` and `perltqa_en_v2.json` from the PerLTQA repository                                                                          | CC BY-NC 4.0, research use |
 | Time-Dialog                | `time_dialog.py`                                                                                                      | `--data` and `--windows` files from the Memory-T1 repository                                                                                                      | MIT                        |
+| STALE                      | `stale_memory.py`                                                                                                     | `T1_T2_400_FULL.json` from the Hugging Face dataset `STALEproj/STALE` into `bench/datasets/stale/`; a missing file prints the `curl` command                      | CC BY 4.0                  |
 | Text2Mem                   | `text2mem_convert.py` → `op_planning.py`                                                                              | Convert `bench/data/benchmark/benchmark.jsonl` from the Text2Mem repository into `bench/datasets/op_planning_text2mem_en.jsonl`                                   | MIT                        |
 | MemoryArena gym            | `bench/memoryarena/`                                                                                                  | Clone the gym and copy Loom's memory system in ([README](../../bench/memoryarena/README.md))                                                                      | not recorded               |
 | MemoryData testbed         | `bench/memorydata/`                                                                                                   | Clone the testbed and add the adapter ([README](../../bench/memorydata/README.md))                                                                                | not recorded               |

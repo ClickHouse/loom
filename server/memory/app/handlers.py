@@ -9,14 +9,16 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Collection, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, NamedTuple
 
 from fastapi import HTTPException
 
+from server.auth import machines
 from server.auth.context import current_auth
 from server.code.app.member_writes import assert_own_row
-from server.core import governance_journal, pg, request_work, tenant_slots
+from server.core import governance_journal, label_scope, pg, request_work, tenant_slots
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
@@ -34,7 +36,6 @@ from server.identity.app.policy_gate import gate_row
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, narrower
 from server.memory.api.models_crud import (
-    CodeLink,
     MemoryClearInput,
     MemoryClearOutput,
     MemoryDeleteInput,
@@ -56,6 +57,14 @@ from server.memory.api.models_crud import (
 from server.memory.api.models_instructions import InstructionRef
 from server.memory.api.models_kinds import kind_state
 from server.memory.app import graph_write_marks, past_time, pg_admission, webhooks
+from server.memory.app.code_state import (
+    CodeStateOut,
+    read_states,
+    set_dependencies,
+    set_states,
+    wants_dependencies,
+    wants_states,
+)
 from server.memory.app.decision_trust import apply_row_trust, row_trust
 from server.memory.app.extract.line_isolation import in_line_rows
 from server.memory.app.get_output import (
@@ -83,7 +92,11 @@ from server.memory.domain.served import served_totals
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.domain.webhook_events import memory_change
 from server.memory.store import key_write_lock, pg_delete_checks
-from server.memory.store.delete_checks import checked_state_sha256
+from server.memory.store.delete_checks import (
+    WITHDRAWAL_MIGRATION,
+    checked_state_sha256,
+    refuses,
+)
 from server.memory.store.embeddings import vector_models
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.lifecycle import hear_new_rows
@@ -138,12 +151,16 @@ async def _fetch_relevant_existing_memories(
     *,
     limit: int = 50,
     line: ServeLine | None = None,
+    write_tags: Sequence[str] | None = None,
 ) -> list[dict[str, str]]:
     """Retrieve the `limit` existing memories under `identity` most
     semantically relevant to `msgs`, as extractor cross-session dedup
     context (recency alone loses early sessions in long haystacks). With
     `line`, only the rows that line is served: a session or branch row of
-    another line is no context for this capture.
+    another line is no context for this capture. With `write_tags`, the tags its facts are
+    written with, nor is a row one of their repositories is not served
+    (`fact_scope.covers_repositories`): a fact left out as already known would be served in
+    no session there.
 
     Returns `{memory_key, value, content_sha256, scope}` dicts, `scope` the
     row's `fact_scope.scope_id`. Fail-open: caller wraps in try/except; we
@@ -159,6 +176,12 @@ async def _fetch_relevant_existing_memories(
     top_k = existing_context_limit(msgs, limit)
     if top_k <= 0:
         return []
+    repos = [t for t in write_tags or () if t.startswith(fact_scope.REPO_PREFIX)]
+    if write_tags is not None and not repos:
+        # The bare prefix names no repository: the search keeps only rows with no `repo:`
+        # tag, all that a capture with none is shown.
+        repos = [fact_scope.REPO_PREFIX]
+    nearest = await nearest_existing_rows(identity, query_text, top_k, repo_tags=repos)
     return [
         {
             "memory_key": r.memory_key,
@@ -167,7 +190,8 @@ async def _fetch_relevant_existing_memories(
             "content_sha256": served_content_sha256(r.value),
             "scope": fact_scope.scope_id(r.tags, r.session_id),
         }
-        for r in in_line_rows(await nearest_existing_rows(identity, query_text, top_k), line)
+        for r in in_line_rows(nearest, line)
+        if write_tags is None or fact_scope.covers_repositories(r.tags, write_tags)
     ]
 
 
@@ -178,12 +202,14 @@ async def nearest_existing_rows(
     *,
     query_vec: list[float] | None = None,
     tags: list[str] | None = None,
+    repo_tags: Collection[str] = (),
 ) -> list[Any]:
     """The rows read back for the fact hits of `identity`'s agent and user, in any
     session, nearest `query_text` (`query_vec` when the caller has its vector), nearest
     first: each hit's key as the row a read of it in any session serves, a live row before
-    a retired one. With `tags`, only hits and rows that carry one of them. Never a row that
-    is or reads 'high': the callers show these rows to an LLM provider."""
+    a retired one. With `tags`, only hits and rows that carry one of them; with `repo_tags`,
+    no hit tagged only with other repositories takes a place. Never a row that is or reads
+    'high': the callers show these rows to an LLM provider."""
     import server.memory.store as memory_repo
     from server.memory.app import retrieval as memory_search
 
@@ -202,6 +228,7 @@ async def nearest_existing_rows(
         query_text=query_text,
         search_mode="semantic",
         tags=tags or [],
+        repo_tags=tuple(repo_tags),
         # Only a fact row can be updated or restated. Chunk hits would take about half of
         # the slots and resolve to nothing, and the chunk leg would be a second query on
         # every extraction.
@@ -297,11 +324,13 @@ async def _get_chunk_with_neighbors(input: MemoryGetInput) -> MemoryGetOutput:
     ).user_id
     params: dict[str, Any] = {
         "org": input.org,
-        "ns": input.namespace,
         "sid": session_id,
         "lo": max(0, idx - 1),
         "hi": idx + 1,
     }
+    # A chunk carries its memory row's label columns: one the request may not read is
+    # absent, as its row is.
+    in_label = await label_scope.where(params, org=input.org, targets=[input.namespace])
     user_pred = ""
     if bound is not None:
         user_pred = "AND user_id = {uid:String}"
@@ -312,7 +341,7 @@ async def _get_chunk_with_neighbors(input: MemoryGetInput) -> MemoryGetOutput:
         SELECT chunk_index, content, parent_memory_key, embedding_dim
         FROM loom.memory_chunks FINAL
         WHERE org = {{org:String}}
-          AND namespace = {{ns:String}}
+          AND {in_label}
           AND session_id = {{sid:String}}
           AND chunk_index BETWEEN {{lo:UInt32}} AND {{hi:UInt32}}
           {user_pred}
@@ -845,12 +874,11 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
 
     canonical = await _canonical_keys_for_rows(input.org, input.namespace, [row])
     duplicate_of = duplicate_of_shown(row, canonical.get(input.memory_key))
-    from server.memory.app.code_link_reads import head_of, links_of
+    from server.memory.app.code_link_reads import head_of
     from server.memory.app.event_ref_reads import events_of
     from server.memory.app.instructions import instruction_refs_of
     from server.memory.app.served_superseded import shown_successors
 
-    wants_code = not input.fields or "code" in input.fields
     wants_events = not input.fields or "events" in input.fields
     wants_refs = not input.fields or "instruction_refs" in input.fields
     # A decision's use guidance reads the row's upstream state.
@@ -859,13 +887,14 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
         or "upstream_changes" in input.fields
         or (row.memory_type == "decision" and "use_guidance" in input.fields)
     )
-    head = head_of(row)
 
-    async def code() -> list[CodeLink]:
-        return await links_of(input.org, head) if wants_code else []
+    async def code_states() -> dict[str, CodeStateOut]:
+        if not (wants_states(input.fields) or wants_dependencies(input.fields)):
+            return {}
+        return await read_states("memory.get", input.org, [row], within_s=None)
 
     async def events() -> list[EventRef]:
-        return await events_of(input.org, head) if wants_events else []
+        return await events_of(input.org, head_of(row)) if wants_events else []
 
     async def instruction_refs() -> list[InstructionRef]:
         if not wants_refs:
@@ -879,9 +908,9 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
             return RowUpstream([], 0)
         return await upstream_changes(input.org, row, scope=request_scope(), op="memory.get")
 
-    successors, links, served_events, refs, upstream_read, trust = await asyncio.gather(
+    successors, states, served_events, refs, upstream_read, trust = await asyncio.gather(
         shown_successors(input.org, input.namespace, [row]),
-        code(),
+        code_states(),
         events(),
         instruction_refs(),
         upstream(),
@@ -901,7 +930,6 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
         ),
         duplicate_of=duplicate_of,
         superseded_by=successors.get(str(row.memory_id), ""),
-        code=links,
         events=served_events,
         resolved_from=resolved_from,
         conflict_verdict=verdict_from_status(row.status, duplicate_of),
@@ -911,6 +939,8 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
         upstream_changes_more=upstream_read.more,
         **served,
     )
+    set_states([out], states)
+    set_dependencies(out, states)
     apply_row_trust(out, trust, upstream_state=upstream_read.state)
     await _read_flagged_fields(input, row, sha, out)
     return out
@@ -1130,11 +1160,20 @@ async def handle_memory_delete_version(
     (`write_fence`); under Postgres a tombstone it did not read refuses its commit and it
     starts over above it (`pg_memory.write_recheck`), and the check reads the key's history
     once ClickHouse holds every row of the key committed (`_history_in_clickhouse`).
-    Either way the write after the named version stays."""
+    Either way the write after the named version stays.
+
+    `withdraw_version` writes the same tombstone, check and removal record and records no
+    refusal of the removed text. It answers 503 `rollout_incomplete` until every live
+    replica reads a check's choice (`WITHDRAWAL_MIGRATION`); a delete never waits."""
     import server.memory.store as memory_repo
 
     if input.agent == "*":
         raise ValidationError("memory.delete_version needs a concrete agent, not '*'")
+    # Cached: a caller withdrawing many copies sends one call per row. A replica a release
+    # behind does not read a check's choice, so its recovery of this withdrawal's check
+    # would record a refusal, which nothing lifts.
+    if input.withdraw_version:
+        await machines.require_fleet_cached(WITHDRAWAL_MIGRATION)
     identity = memory_repo.Identity(
         org=input.org,
         namespace=input.namespace,
@@ -1178,10 +1217,14 @@ async def _delete_version_locked(
             input.session_id,
             input.memory_key,
         )
-        if pg.enabled():
-            check = await pg_delete_checks.find_open(*ident, checked=int(input.version))
-        else:
-            check = await memory_repo.find_delete_check(*ident, checked=int(input.version))
+        # The lookup names this call's choice. A check of the other choice is another
+        # removal's, left to its own retry or the worker: until it has run, this call
+        # answers as a read of the key does, which finds no row. So a caller that asked
+        # for a refusal is never told its text is refused when the open check records none.
+        find = pg_delete_checks.find_open if pg.enabled() else memory_repo.find_delete_check
+        check = await find(
+            *ident, checked=int(input.version), refuse_value=not input.withdraw_version
+        )
         if check is not None and not check["done"]:
             try:
                 answer = await rerun_delete_check(check)
@@ -1201,6 +1244,7 @@ async def _delete_version_locked(
     # leaves nothing to run, but one that timed out can still commit: it answers the
     # same 503, and a retry or the worker finishes that delete. Under Postgres the
     # tombstone's commit inserts the check's job instead, so both land or neither does.
+    # The check holds the caller's choice, which a tombstone its recovery writes reads.
     check = {
         "org": existing.org,
         "namespace": existing.namespace,
@@ -1211,20 +1255,26 @@ async def _delete_version_locked(
         "checked": int(input.version),
         "tombstone": version,
         "checked_state_sha256": checked_state_sha256(existing),
+        "refuse_value": not input.withdraw_version,
     }
     owed = check if pg.enabled() else None
-    body = {"ids": [existing.memory_id], "version": int(input.version)}
+    body: dict[str, Any] = {"ids": [existing.memory_id], "version": int(input.version)}
+    if input.withdraw_version:
+        body["withdrawn"] = True  # the record says the removal refused no text
     # The recovery and the check run inside the removal too: a tombstone the recovery
     # writes commits the record, and what the check retires goes as quorum writes.
     async with _removal("memory.delete_version", existing, body):
         try:
             if owed is None:
                 await memory_repo.record_delete_check(check, done=False)
+            # `exact`: a withdrawal takes no forget fence, so the head compare under the
+            # key fence is asked for by name, not left to follow from the refusal.
             await _write_tombstone_row(
                 existing,
                 version=version,
-                trace=delete_version_trace(input.version),
-                refuse_value=True,
+                trace=_own_trace(check),
+                refuse_value=check["refuse_value"],
+                exact=True,
                 owed=owed,
             )
         except AdmissionContendedError:
@@ -1308,7 +1358,9 @@ async def finish_delete_check(
     # Not for the delete's own tombstone: `_after_checked` sets it aside, and one whose
     # flush went unanswered stays owed under its writer's lease past this wait's budget.
     await _history_in_clickhouse(existing, except_version=tombstone, deadline=deadline)
-    moved_on = await _key_moved_on(existing, checked=checked, tombstone=tombstone)
+    moved_on = await _key_moved_on(
+        existing, checked=checked, tombstone=tombstone, withdrawn=not refuses(check)
+    )
     if moved_on is not None:
         answer = moved_on
     else:
@@ -1344,7 +1396,9 @@ async def rerun_delete_check(
     another tombstone of this same delete (a retry's), or writes one when nothing came
     after the removed version, at a new version so the namespace's watermark moves, or
     otherwise answers how the key moved on. An insert that timed out can still commit: it
-    lands aimed at the same version and counts as this same delete (`_key_moved_on`).
+    lands aimed at the same version and counts as this same delete (`_key_moved_on`). A
+    tombstone the other choice wrote over that version, a withdrawal's for a delete or a
+    delete's for a withdrawal, is never this check's (`_own_trace`, `_after_checked`).
     `deadline` bounds the waits for ClickHouse (`_history_in_clickhouse`). `owes_job`,
     under Postgres only: no job of the check exists, so a tombstone written here commits
     one; a retry and the worker run a check whose job exists."""
@@ -1364,9 +1418,8 @@ async def rerun_delete_check(
     mine = {r.version: r for r in rows if (r.agent, r.user_id, r.session_id) == ident}
     removed = mine.get(checked)
     committed = mine.get(tombstone)
-    if committed is not None and (
-        committed.tombstoned_at is None or committed.source_trace != delete_version_trace(checked)
-    ):
+    own = _own_trace(check)
+    if committed is not None and (committed.tombstoned_at is None or committed.source_trace != own):
         committed = None
     if committed is not None:
         # History can lose the checked state to a same-version collision. The
@@ -1388,15 +1441,18 @@ async def rerun_delete_check(
             tombstone = recovered
             if tombstone != int(check["tombstone"]):
                 committed = await _version_row(removed, tombstone)
-                if (
-                    committed.tombstoned_at is None
-                    or committed.source_trace != delete_version_trace(checked)
-                ):
+                if committed.tombstoned_at is None or committed.source_trace != own:
                     raise BackendUnavailableError(
                         "the recovered tombstone no longer matches its check"
                     )
                 removed = committed.model_copy(update={"version": checked, "tombstoned_at": None})
         return await finish_delete_check(removed, check, tombstone=tombstone, deadline=deadline)
+
+
+def _own_trace(check: dict[str, Any]) -> str:
+    """The trace of every tombstone the removal of `check` writes: its choice's marker
+    over the version it removed. A check without a choice refuses (`refuses`)."""
+    return delete_version_trace(check["checked"], withdrawn=not refuses(check))
 
 
 async def _close_check(check: dict[str, Any]) -> None:
@@ -1431,11 +1487,16 @@ async def _history_in_clickhouse(
 async def _recover_missing_tombstone(
     removed: Any, check: dict[str, Any], tombstone: int, *, owes_job: bool = False
 ) -> int | MemoryDeleteVersionOutput:
-    """Retry known pre-send races; an uncertain send leaves the check owed. `owes_job`:
-    the tombstone written here commits the check's job (`rerun_delete_check`)."""
+    """Retry known pre-send races; an uncertain send leaves the check owed. The tombstone
+    written here refuses the removed text or not as the check's choice says (`refuses`: a
+    check without one refuses). `owes_job`: it commits the check's job
+    (`rerun_delete_check`)."""
     for _ in range(4):
         same_delete, others = await _after_checked(
-            removed, checked=int(check["checked"]), tombstone=tombstone
+            removed,
+            checked=int(check["checked"]),
+            tombstone=tombstone,
+            withdrawn=not refuses(check),
         )
         if same_delete:
             return max(same_delete)
@@ -1459,8 +1520,9 @@ async def _recover_missing_tombstone(
             await _write_tombstone_row(
                 removed,
                 version=replacement,
-                trace=delete_version_trace(check["checked"]),
-                refuse_value=True,
+                trace=_own_trace(check),
+                refuse_value=refuses(check),
+                exact=True,
                 owed=check if owes_job else None,
             )
             return replacement
@@ -1470,29 +1532,37 @@ async def _recover_missing_tombstone(
 
 
 async def _key_moved_on(
-    existing: Any, *, checked: int, tombstone: int
+    existing: Any, *, checked: int, tombstone: int, withdrawn: bool
 ) -> MemoryDeleteVersionOutput | None:
     """The answer when the key moved on after the version check (`checked`), read with
     sequential consistency; None when it did not. Every tombstone of this same delete (the
-    split `_after_checked` makes) is set aside, and the newest version left decides. A live
-    row means `version_changed`; another remover's tombstone (a delete, a sweep, a dedup or
-    a conflict resolution) means it removed the key, not this one (`found=False`). Either
-    one below this delete's newest tombstone is written again above it (under Postgres only
-    over this delete's own tombstone, `_write_above`), a tombstone stamped as this delete's
-    own so the key's head is the row it removed; a head that already carries that row is
-    left. A write still in flight lands above it (`write_fence`, whose module docstring
-    says how under each authority)."""
-    same_delete, others = await _after_checked(existing, checked=checked, tombstone=tombstone)
+    split `_after_checked` makes for its choice, `withdrawn`) is set aside, and the newest
+    version left decides. A live row means `version_changed`; another remover's tombstone
+    (a delete, a sweep, a dedup, a conflict resolution, or the other choice's removal of
+    this version) means it removed the key, not this one (`found=False`). Either one below
+    this delete's newest tombstone is written again above it (under Postgres only over
+    this delete's own tombstone, `_write_above`), a tombstone stamped as this delete's own
+    so the key's head is the row it removed; a head that already carries that row is
+    left, and so is the other choice's tombstone, which holds the row this delete names.
+    A write still in flight lands above it (`write_fence`, whose module docstring says
+    how under each authority)."""
+    same_delete, others = await _after_checked(
+        existing, checked=checked, tombstone=tombstone, withdrawn=withdrawn
+    )
     if not others:
         return None
     row = await _version_row(existing, max(others))
     gone = row.tombstoned_at is not None  # another remover took the key
     top = max([tombstone, *same_delete])
-    if row.version == top or (
-        row.version < top and not (gone and await _head_carries(existing, top, row))
+    # A copy of the other choice's tombstone under this delete's marker would read as a
+    # tombstone this delete wrote, with the refusal or without it as this choice says.
+    rival = gone and row.source_trace == delete_version_trace(checked, withdrawn=not withdrawn)
+    if not rival and (
+        row.version == top
+        or (row.version < top and not (gone and await _head_carries(existing, top, row)))
     ):
         # A sweep's marker stays on the sweep's tombstone, which keeps the writes it caught.
-        trace = delete_version_trace(checked) if gone else None
+        trace = delete_version_trace(checked, withdrawn=withdrawn) if gone else None
         await _write_above(row, tombstone=top, source_trace=trace)
     if gone:
         return MemoryDeleteVersionOutput(tombstoned=False, found=False)
@@ -1606,8 +1676,9 @@ async def _own_newer_chunks(existing: Any, *, tombstone: int) -> frozenset[tuple
     identity (other than the delete's own `tombstone`) when search serves it."""
     from server.memory.app import set_chunks as _set_chunks
 
+    # Either choice's tombstone of the version is the same removal to a chunk read.
     same_delete, others = await _after_checked(
-        existing, checked=int(existing.version), tombstone=tombstone
+        existing, checked=int(existing.version), tombstone=tombstone, withdrawn=None
     )
     if not others or max(same_delete, default=0) > max(others):
         return frozenset()  # nothing after it, or this delete's own tombstone on top
@@ -1620,12 +1691,19 @@ async def _own_newer_chunks(existing: Any, *, tombstone: int) -> frozenset[tuple
 
 
 async def _after_checked(
-    existing: Any, *, checked: int, tombstone: int
+    existing: Any, *, checked: int, tombstone: int, withdrawn: bool | None
 ) -> tuple[list[int], list[int]]:
     """The key's committed versions above `checked` under the identity of `existing`, read
     with sequential consistency, other than the delete's own `tombstone`: the other
     tombstones of this same delete (aimed at `checked`: a late or retried insert of it, or a
-    copy it wrote back), and the rest. A check reads it after `_history_in_clickhouse`."""
+    copy it wrote back), and the rest. A check reads it after `_history_in_clickhouse`.
+
+    `withdrawn` is the delete's choice, and only that choice's tombstones are its own. One
+    the other choice wrote over `checked` is another remover's while none of its own is
+    in: a delete then answers `found=False` and never says a withdrawal's tombstone
+    refused the text, and a withdrawal never says a delete's refused none. Beside a
+    tombstone of its own it is set aside, so each removal stands and retires what the
+    version derived. None counts either choice's as the same removal of the version."""
     import server.memory.store as memory_repo
 
     key = {
@@ -1639,12 +1717,17 @@ async def _after_checked(
     above = committed.get(
         (existing.agent, existing.user_id, existing.session_id, existing.memory_key), []
     )
-    same_delete: list[int] = []
+    own: list[int] = []
+    rival: list[int] = []
     others: list[int] = []
-    for v, deleted, target, _sha in above:
-        if v != tombstone or not deleted or target != checked:
-            (same_delete if deleted and target == checked else others).append(v)
-    return same_delete, others
+    for v, deleted, target, _sha, by_withdrawal in above:
+        if not deleted or target != checked:
+            others.append(v)
+        elif withdrawn is None or by_withdrawal == withdrawn:
+            own.append(v)
+        else:
+            rival.append(v)
+    return [v for v in own if v != tombstone], (others if own else others + rival)
 
 
 async def _find_version_row(existing: Any, version: int) -> Any | None:
@@ -2300,9 +2383,12 @@ def _not_served() -> MemoryGetByIdOutput:
     return MemoryGetByIdOutput(found=False)
 
 
-async def handle_memory_get_by_id(input: MemoryGetByIdInput) -> MemoryGetByIdOutput:
+async def handle_memory_get_by_id(
+    input: MemoryGetByIdInput, *, code_states: bool = False
+) -> MemoryGetByIdOutput:
     """Resolve an opaque memory_id to the full memory row (latest version,
-    non-tombstoned). Returns found=False if no row matches."""
+    non-tombstoned), with the state of the code it is linked to under `code_states`.
+    Returns found=False if no row matches."""
     import server.memory.store as memory_repo
     from server.memory.app.id_namespace import namespace_for_id
 
@@ -2378,4 +2464,12 @@ async def handle_memory_get_by_id(input: MemoryGetByIdInput) -> MemoryGetByIdOut
         upstream_changes_more=upstream_read.more,
     )
     apply_row_trust(out, trust, upstream_state=upstream_read.state)
+    if code_states:
+        set_states([out], await read_states("memory.get_by_id", input.org, [row]))
     return out
+
+
+async def handle_memory_get_by_id_op(input: MemoryGetByIdInput) -> MemoryGetByIdOutput:
+    """The memory.get_by_id op: `handle_memory_get_by_id` with the memory's code state.
+    Only the op serves it: a correction and a removal request read the row alone."""
+    return await handle_memory_get_by_id(input, code_states=True)

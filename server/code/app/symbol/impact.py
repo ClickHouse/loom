@@ -30,6 +30,7 @@ from server.code.app.symbol.coverage import (
     _declined_safe,
     _env_fields,
     _graph_paths,
+    _replaced,
     _unindexed_paths,
 )
 from server.code.app.symbol.diff import (
@@ -50,6 +51,7 @@ from server.code.app.symbol.edges import (
     _overlay_added_rows,
     _pr_overlay,
 )
+from server.code.app.symbol.not_found import SymbolNotFoundError
 from server.code.app.symbol.resolve import _resolve_symbols, _seed_ids_of
 from server.code.app.symbol.test_links import (
     LINK_DEPTH,
@@ -90,7 +92,7 @@ from server.code.domain.spread import round_robin_by_file
 from server.code.store.index import CodeRepo
 from server.code.store.index.symbols import FUNCTION_KINDS
 from server.core.ch import shared_work
-from server.core.errors import NotFoundError, caller_text
+from server.core.errors import caller_text
 from server.core.ttl_cache import TtlCache
 from server.observability import degradations
 from server.settings import settings
@@ -727,7 +729,7 @@ async def _impact(
         # coverage of the seed files) and the test links are independent of the walk:
         # gathered with it, they add no round trip. Both shapes size their floor.
         (
-            (impacted, capped),
+            (impacted, capped, _),
             (unresolved_n, ambiguous_n),
             (scip_paths, marked, stale),
             unindexed,
@@ -744,7 +746,7 @@ async def _impact(
                 read_limit=max(_IMPACT_READ_LIMIT, input.per_hop_limit),
                 overlay=overlay,
             ),
-            _declined_safe(repo, org, ns, seeds),
+            _declined_safe(repo, org, ns, seeds, overlay),
             _coverage_marks_and_stale(
                 repo, org, ns, known_paths, symbol_rows if diff_shaped else seeds
             ),
@@ -783,7 +785,7 @@ async def _impact(
         unresolved=unresolved_n,
         ambiguous=ambiguous_n,
         seed_paths=[*known_paths, *sorted(unindexed)],
-        scip_paths=scip_paths,
+        scip_paths=scip_paths - _replaced(overlay),
         unindexed_paths=unindexed,
         dispatch_missing=dispatch_missing,
         scip_stale=bool(marked or stale),
@@ -920,7 +922,7 @@ async def _symbol_seeds(
         seeds = await _resolve_symbols(repo, org, ns, symbol_id=input.symbol_id, name=input.name)
         span_attrs(sp, results=len(seeds), tier=tier_of(seeds))
     if not seeds:
-        raise NotFoundError(f"symbol not found: {input.name or input.symbol_id}")
+        raise SymbolNotFoundError(org, ns, name=input.name, symbol_id=input.symbol_id)
     seed_ids = _seed_ids_of(seeds)
     seed_paths = sorted({str(r["path"]) for r in seeds})
     # Same virtual-dispatch rule as code.callers: an override's blast radius flows
