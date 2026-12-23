@@ -23,6 +23,7 @@ from collections.abc import (
     Awaitable,
     Callable,
     Collection,
+    Coroutine,
     Iterable,
     Mapping,
     Sequence,
@@ -93,7 +94,7 @@ from server.core import (
     request_work,
     write_deadline,
 )
-from server.core.ch import own_write_reads, sequential_reads
+from server.core.ch import mark_write_in_flight, own_write_reads, sequential_reads
 from server.core.datetimes import naive_utc_now
 from server.core.errors import (
     AuthInsufficientError,
@@ -1936,6 +1937,19 @@ async def _directory_row(ch: Any, org: str, namespace: str) -> dict[str, Any] | 
         return await namespace_row(org, namespace, ch=ch)
 
 
+async def _rows(ch: Any, cfg: Any) -> tuple[dict[str, Any] | None, dict[str, Any] | None] | None:
+    """`cfg`'s directory row and its live registry row (`reg.live_row`), read in that
+    order under the caller's claims, as `_standing` takes them; None for an entry removed
+    since this process listed it, which `reg.live_row` refuses as NOT_A_REPO."""
+    row = await _directory_row(ch, cfg.org, cfg.namespace)
+    try:
+        return row, await reg.live_row(cfg, ch)
+    except ValidationError as e:
+        if e.extra.get("code") != "NOT_A_REPO":
+            raise
+        return None
+
+
 def _require_confirm(namespace: str, confirm: str) -> None:
     """Widening restricted → standard needs `confirm` = namespace."""
     if confirm.strip() != namespace:
@@ -2128,11 +2142,11 @@ async def handle_code_repo_set_access(input: Any) -> Any:
 @dataclass(frozen=True)
 class _TrunkRead:
     """A trunk access change's read of its trunk, which each of its writes holds to under
-    that write's claims (`_hold_to`)."""
+    that write's claims (`_hold_to`), and the access the call writes to the trunk."""
 
     trunk: Any
     # The trunk's classification and join policy (`_standing`): they fill what the call
-    # omits, and a branch is written only while it takes the trunk's readers by them.
+    # omits, and a branch is written only where the call reaches it by them (`_reaches`).
     access: tuple[str, str]
     # The trunk's directory row and registry row as the next write expects to find them
     # (`_stored_access`): as read before the trunk's own write, as that write left them
@@ -2141,15 +2155,17 @@ class _TrunkRead:
     # The trunk's branches the call found, those that take its readers and those that
     # keep their own: the trunk is written only while it has no other.
     listed: frozenset[str]
-    # The access a narrowing writes, None for a widening. A narrowing writes the trunk
-    # only while no branch that takes its readers stands with another access.
-    narrows_to: tuple[str, str] | None
+    # The access the call writes to the trunk, and whether that narrows it. A narrowing
+    # writes the trunk only while no branch it reaches stands with another access than the
+    # one it writes there (`_require_branches_narrowed`).
+    writes: tuple[str, str]
+    narrows: bool
 
 
 class _LeftAlone(Exception):
-    """A branch of a trunk call that, by its rows once its claims are held, does not take
-    the trunk's readers, or was removed since the call found it: the call leaves it as
-    it is."""
+    """A branch of a trunk call that the call does not reach by its rows once its claims
+    are held (`_reaches`), or that was removed since the call found it: the call leaves
+    it as it is."""
 
 
 class _TrunkChanged(Exception):
@@ -2182,21 +2198,24 @@ def _branch_entries(trunk: Any, namespaces: Iterable[str]) -> list[Any]:
 async def _set_trunk_access(
     input: Any, cfg: Any, cls: str | None, pol: str | None
 ) -> CodeRepoSetAccessOutput:
-    """A trunk's access, and the same access on every branch that takes its readers,
-    never on another (docs/architecture/branch-inheritance.md, "A trunk's access change").
-    The trunk's access is read here, before any claim, from its two rows (`_standing`): it
-    fills what the call omits and decides the order. A widening writes the trunk first
-    and then the branches the classification snapshot says take its readers. A narrowing
-    writes the branches first, trying every branch of the trunk, and the trunk last. So a
-    call cut short leaves a branch narrower than its trunk, never wider. Every write
-    holds the trunk's account claim, a branch's with the branch's own, and holds to this
-    read under it (`_hold_to`): the trunk's two rows are as the call expects them, else
-    the call is refused (`GrantBusyError`); a branch takes the trunk's readers by its own
-    rows, else it is left as it is; and the trunk has no branch the call did not find,
-    nor, for a narrowing, one left wider than the access written. The answer names the
-    branches written and those left that `code.repos` lists to the caller; no refusal
-    names a branch (`_write_branches`); the audit row of a call that succeeds names every
-    branch it wrote (`repo_set_access_audit_subject`)."""
+    """A trunk's access, and the same access on every branch that takes its readers. A
+    restriction also restricts each branch that is set to take them and stands with the
+    trunk's classification under a stricter join rule, which that branch keeps
+    (`_reaches`). No other branch is written (docs/architecture/branch-inheritance.md,
+    "A trunk's access change"). The trunk's access is read here, before any claim, from
+    its two rows (`_standing`): it fills what the call omits and decides the order. A
+    widening writes the trunk first and then the branches the classification snapshot
+    says take its readers. A narrowing writes the branches first, trying every branch of
+    the trunk, and the trunk last. So a call cut short leaves a branch narrower than its
+    trunk, never wider. Every write holds the trunk's account claim, a branch's with the
+    branch's own, and holds to this read under it (`_hold_to`): the trunk's two rows are
+    as the call expects them, else the call is refused (`GrantBusyError`); a branch is
+    one the call reaches by its own rows, else it is left as it is; and the trunk has no
+    branch the call did not find, nor, for a narrowing, one the call reaches that stands
+    with another access than the one it writes there. The answer names the branches
+    written and those left that `code.repos` lists to the caller; no refusal names a
+    branch (`_write_branches`); the audit row of a call that succeeds names every branch
+    it wrote (`repo_set_access_audit_subject`)."""
     from server.code.app.repos import listed
     from server.core.ch import get_client
     from server.identity.app.directory import trunk_branches
@@ -2224,23 +2243,19 @@ async def _set_trunk_access(
         _require_confirm(cfg.namespace, input.confirm)  # before any claim, by the rows
     widening = opening or (cls == was_class and inheritance.stricter(was_policy, pol))
     read = _TrunkRead(
-        cfg,
-        access,
-        _stored_access(row, current),
-        frozenset(entries),
-        None if widening else (cls, pol),
+        cfg, access, _stored_access(row, current), frozenset(entries), (cls, pol), not widening
     )
     # A narrowing leaves no branch to the snapshot: each is decided under its claims.
     branches = [entries[ns] for ns in (taking if widening else found)]
     before, after = ([], branches) if widening else (branches, [])
     try:
-        first = await _write_branches(input, before, cls, pol, read, opened=False)
+        first = await _write_branches(input, before, read, opened=False)
         out = await _write_access(input, cfg, cls, pol, opened=False, trunk_read=read)
         # The trunk's write leaves its registry row with this access, and its directory
         # row where it wrote one.
         left = ((cls, pol) if out.directory_updated else None, (cls, pol))
         written = replace(read, stored=left)
-        last = await _write_branches(input, after, cls, pol, written, opened=opening)
+        last = await _write_branches(input, after, written, opened=opening)
     except _TrunkChanged:
         raise GrantBusyError(
             f"the access of {quoted_name(cfg.namespace)} changed while this call ran; send it again"
@@ -2259,7 +2274,7 @@ async def _set_trunk_access(
 
 
 async def _write_branches(
-    input: Any, branches: Sequence[Any], cls: str, pol: str, read: _TrunkRead, *, opened: bool
+    input: Any, branches: Sequence[Any], read: _TrunkRead, *, opened: bool
 ) -> list[Any]:
     """`branches` written in turn as the trunk call `read`'s, but those `_LeftAlone`. What
     a claim raises for a branch's write (`_of_a_claim`), which holds the trunk's account
@@ -2269,7 +2284,7 @@ async def _write_branches(
     written: list[Any] = []
     for branch in branches:
         try:
-            await _write_access(input, branch, cls, pol, opened=opened, trunk_read=read)
+            await _write_access(input, branch, *read.writes, opened=opened, trunk_read=read)
         except _LeftAlone:
             continue
         except (GrantBusyError, BackendUnavailableError) as e:
@@ -2330,23 +2345,47 @@ def _follows(
     return inheritance.inherits(branch, inheritance.BranchAccess(None, *read.access, False))
 
 
+def _reaches(
+    read: _TrunkRead, cfg: Any, stands: tuple[str, str], current: dict[str, Any] | None
+) -> tuple[str, str] | None:
+    """The access the trunk call `read` writes to the trunk's branch `cfg`, which stands
+    with the access `stands` (`_standing`) and holds the value of its registry row
+    `current`; None for a branch the call leaves as it is. A branch that takes the
+    trunk's readers as the call read them (`_follows`) gets the access the call writes to
+    the trunk. A restriction also reaches a branch that holds the value yes and the
+    trunk's classification as the call read it under a stricter join rule, as a
+    tightening of the trunk's rule leaves one when it stops before the trunk's write:
+    left standard, it would be set to take the readers of a restricted trunk. It is
+    restricted, and keeps its own rule where that is stricter than the one written. An
+    operator entry that sets no value holds no under a stricter rule
+    (`inheritance.decided_value`)."""
+    if _follows(read, cfg, stands, current):
+        return read.writes
+    restricts = (read.access[0], read.writes[0]) == ("standard", "restricted")
+    held = _held_inheritance(cfg, current)
+    if restricts and stands[0] == read.access[0] and held == inheritance.YES:
+        own, written = stands[1], read.writes[1]
+        return "restricted", own if inheritance.stricter(own, written) else written
+    return None
+
+
 async def _hold_to(
     read: _TrunkRead,
     ch: Any,
     cfg: Any,
     row: dict[str, Any] | None,
     current: dict[str, Any] | None,
-) -> None:
+) -> tuple[str, str]:
     """Under the claims of a write of the trunk call `read`, the trunk's account claim
-    among them, that the write still holds to what the call read. The trunk's directory
-    row and registry row must store the access the call expects (`row` and `current` on
-    the trunk itself, else read here, in order), else `_TrunkChanged`: what the call
-    filled in from them, and its order, are stale. The trunk must have no branch the
-    call did not list (`_require_branches_listed`) and, where the call narrows it, none
-    left wider than the access written (`_require_branches_narrowed`). A branch, as it
-    stands by its
-    `row` and its registry row `current` (`_standing`), must take the trunk's readers as
-    the call read them, else `_LeftAlone`: one turned off or set apart keeps its own
+    among them, that the write still holds to what the call read; answers the access it
+    writes. The trunk's directory row and registry row must store the access the call
+    expects (`row` and `current` on the trunk itself, else read here, in order), else
+    `_TrunkChanged`: what the call filled in from them, and its order, are stale. The
+    trunk must have no branch the call did not list (`_require_branches_listed`) and,
+    where the call narrows it, none the call reaches that stands with another access
+    than the one it writes there (`_require_branches_narrowed`). A branch, as it stands
+    by its `row` and its registry row `current` (`_standing`), must be one the call
+    reaches (`_reaches`), else `_LeftAlone`: one turned off or set apart keeps its own
     access, and the trunk's confirm never opens it."""
     top = read.trunk
     on_trunk = top.namespace == cfg.namespace
@@ -2360,12 +2399,14 @@ async def _hold_to(
     if stored != read.stored:
         raise _TrunkChanged
     if not on_trunk:
-        if not _follows(read, cfg, _standing(cfg, row, current), current):
+        reached = _reaches(read, cfg, _standing(cfg, row, current), current)
+        if reached is None:
             raise _LeftAlone
-        return
+        return reached
     branches = await _require_branches_listed(read, ch)
-    if read.narrows_to is not None:
+    if read.narrows:
         await _require_branches_narrowed(read, ch, branches)
+    return read.writes
 
 
 async def _require_branches_listed(read: _TrunkRead, ch: Any) -> list[Any]:
@@ -2392,22 +2433,18 @@ async def _require_branches_listed(read: _TrunkRead, ch: Any) -> list[Any]:
 
 async def _require_branches_narrowed(read: _TrunkRead, ch: Any, branches: Sequence[Any]) -> None:
     """Under the trunk's claims, before the narrowing `read` writes the trunk: none of
-    `branches` takes the trunk's readers as the call read them and stands with another
-    access than the one the call writes, by its two rows read here in order, else
+    `branches` is one the call reaches (`_reaches`) that stands with another access than
+    the one the call writes there, by its two rows read here in order, else
     GrantBusyError with the trunk not written. Every write that opens a branch, or has
     it take its trunk's readers, holds the trunk's account claim. So one that landed
     since this call tried the branch is in these rows, none lands before the trunk's
     write, and sent again the call narrows that branch."""
     for branch in branches:
-        row = await _directory_row(ch, branch.org, branch.namespace)
-        try:
-            current = await reg.live_row(branch, ch)
-        except ValidationError as e:
-            if e.extra.get("code") != "NOT_A_REPO":
-                raise
+        rows = await _rows(ch, branch)
+        if rows is None:
             continue  # removed since the registry read: no access is left to narrow
-        stands = _standing(branch, row, current)
-        if stands != read.narrows_to and _follows(read, branch, stands, current):
+        stands = _standing(branch, *rows)
+        if _reaches(read, branch, stands, rows[1]) not in (None, stands):
             raise _branches_changed(read.trunk.namespace)
 
 
@@ -2428,10 +2465,11 @@ async def _write_access(
     of a branch addressed by name. A change that classifies that branch otherwise than
     its trunk, or gives it a stricter join policy, also stops it taking the trunk's
     readers, in the same row: taking them again is a call of its own. `trunk_read`: the
-    trunk call this write is one of, whose read it holds to under its claims
-    (`_hold_to`). A branch of that call is asked for no confirm: the confirm is the
-    trunk's, and a branch this write would open is left under its claims. One removed
-    since the call found it is left too (`_LeftAlone`)."""
+    trunk call this write is one of, whose read it holds to under its claims and which
+    says what it writes (`_hold_to`). A branch of that call is asked for no confirm: the
+    confirm is the trunk's, and a branch this write would open is left under its claims.
+    One removed since the call found it is left too (`_LeftAlone`). The rows are written
+    to their end within the claims (`_to_its_end`)."""
     from server.code.app.index import maintainers
     from server.core.ch import get_client
     from server.identity.app import namespace_classification as nc
@@ -2463,7 +2501,7 @@ async def _write_access(
                 raise _LeftAlone from None
             raise
         if trunk_read is not None:
-            await _hold_to(trunk_read, ch, cfg, row, current)
+            cls, pol = await _hold_to(trunk_read, ch, cfg, row, current)
         was_class, was_policy = _standing(cfg, row, current)
         cls, pol = cls or was_class, pol or was_policy
         _require_not_restricted_open(cls, pol)
@@ -2472,48 +2510,18 @@ async def _write_access(
             await _require_widening(cfg.org, cfg.namespace, input.confirm, subject, ch)
         if trunk is not None and _held_inheritance(cfg, current) == inheritance.YES:
             turned_off = await _sets_apart(ch, trunk, cls, pol)
-        if was_class == "restricted" or cls == "restricted":
-            # A restricted repository is never served to public. A call that leaves the
-            # repository restricted, or opens it, drops `public` from its stored audience
-            # grants before anything else, whoever restricted it (a previous build, an
-            # operator entry, a call cut short): an opening through this op serves
-            # `public` again only after a new confirmed dry run.
-            await repo_audience.drop_public(cfg.org, cfg.namespace)
-        # The directory row first, which every replica reads now: a restriction cut short
-        # after it still stops copies, and the registrar widens no row newer than the
-        # access row.
-        directory_updated = False
-        if row is None and cfg.source == "registry":
-            # Not registered yet: a copy onto it reads the directory row, so the
-            # decision is written there now rather than waiting for the ingest pass.
-            from server.code.app.index.registry import describe, insert_first_row
-
-            await insert_first_row(
+        directory_updated = await _to_its_end(
+            _store_access(
                 ch,
-                org=cfg.org,
-                namespace=cfg.namespace,
-                description=describe(cfg.repo, cfg.git_branch),
-                restricted=cls == "restricted",
-                join_policy=pol,
-            )
-            directory_updated = True
-        elif row is not None:
-            changes = {
-                "classification": cls,
-                "join_policy": pol,
-                "visibility": "private",
-                "updated_at": datetime.now(UTC).replace(microsecond=0, tzinfo=None),
-            }
-            await _write_directory_access(ch, cfg, row, changes)
-            directory_updated = True
-        await reg.upsert_access(
+                cfg,
+                row,
+                current,
+                (cls, pol),
+                drops_public="restricted" in (was_class, cls),
+                created_by=subject or "maintainer",
+                turned_off=turned_off,
+            ),
             cfg,
-            classification=cls,
-            join_policy=pol,
-            created_by=subject or "maintainer",
-            current=current,
-            inherits_trunk_access=inheritance.NO if turned_off else None,
-            ch=ch,
         )
     if cls == "restricted":
         # Joins this process's snapshot at once, with its join policy; a reset first
@@ -2540,6 +2548,81 @@ async def _write_access(
         inherits_trunk_access=False if turned_off else inheritance.field_of(held),
         inheritance_turned_off=turned_off,
     )
+
+
+async def _store_access(
+    ch: Any,
+    cfg: Any,
+    row: dict[str, Any] | None,
+    current: dict[str, Any] | None,
+    access: tuple[str, str],
+    *,
+    drops_public: bool,
+    created_by: str,
+    turned_off: bool,
+) -> bool:
+    """The rows of a change of `cfg`'s access to `access`, over its directory row `row`
+    and its registry row `current` as read under the claims; whether a directory row was
+    written. A restricted repository is never served to public. So a change that leaves
+    the repository restricted, or opens it (`drops_public`), first drops `public` from
+    its stored audience grants, whoever restricted it (a previous build, an operator
+    entry, a call cut short): an opening through this op serves `public` again only after
+    a new confirmed dry run. Then the directory row, which every replica reads now: a
+    restriction cut short after it still stops copies, and the registrar widens no row
+    newer than the access row. Then the registry row, with the value off where the
+    change sets a branch apart from its trunk (`turned_off`)."""
+    cls, pol = access
+    if drops_public:
+        await repo_audience.drop_public(cfg.org, cfg.namespace)
+    directory_updated = False
+    if row is None and cfg.source == "registry":
+        # Not registered yet: a copy onto it reads the directory row, so the
+        # decision is written there now rather than waiting for the ingest pass.
+        from server.code.app.index.registry import describe, insert_first_row
+
+        await insert_first_row(
+            ch,
+            org=cfg.org,
+            namespace=cfg.namespace,
+            description=describe(cfg.repo, cfg.git_branch),
+            restricted=cls == "restricted",
+            join_policy=pol,
+        )
+        directory_updated = True
+    elif row is not None:
+        changes = {
+            "classification": cls,
+            "join_policy": pol,
+            "visibility": "private",
+            "updated_at": datetime.now(UTC).replace(microsecond=0, tzinfo=None),
+        }
+        await _write_directory_access(ch, cfg, row, changes)
+        directory_updated = True
+    await reg.upsert_access(
+        cfg,
+        classification=cls,
+        join_policy=pol,
+        created_by=created_by,
+        current=current,
+        inherits_trunk_access=inheritance.NO if turned_off else None,
+        ch=ch,
+    )
+    return directory_updated
+
+
+async def _to_its_end[T](write: Coroutine[Any, Any, T], cfg: Any) -> T:
+    """`write`, the rows of a change of `cfg`'s access or of its value, run to its end
+    within the change's claims (`to_its_end_within_claims`), as an add's and a removal's
+    are. The change's bound does not cut it. Cut off at the claims' end, or by a stop that
+    does not wait for it, it may still land, so the claims are left to expire: no other
+    change of the repository's access reads or writes beside a statement that may land.
+    A call whose bound ran out while `write` ran is refused once it ended, as a change
+    cut off at a write (`outcome_unknown`): its rows may hold the new access."""
+    try:
+        return await to_its_end_within_claims(write, name=f"code.repo.set_access {cfg.namespace}")
+    except asyncio.CancelledError as e:
+        mark_write_in_flight(e)
+        raise
 
 
 async def _settle(cfgs: Sequence[Any]) -> None:
@@ -2570,14 +2653,8 @@ async def _trunk_standing(ch: Any, trunk: Any) -> tuple[str, str] | None:
     """`trunk`'s classification and join policy as they stand by its two rows
     (`_standing`), read in order under its account claim, which the caller holds; None
     for a trunk removed since this process listed it."""
-    row = await _directory_row(ch, trunk.org, trunk.namespace)
-    try:
-        current = await reg.live_row(trunk, ch)
-    except ValidationError as e:
-        if e.extra.get("code") != "NOT_A_REPO":
-            raise
-        return None
-    return _standing(trunk, row, current)
+    rows = await _rows(ch, trunk)
+    return None if rows is None else _standing(trunk, *rows)
 
 
 async def _sets_apart(ch: Any, trunk: Any, cls: str, pol: str) -> bool:
@@ -2649,7 +2726,7 @@ async def _write_inheritance(
     the branch takes no readers the trunk no longer has. A restricted branch is written
     once its preview, taken again there, is the one confirmed (`sent`), and with none
     sent the preview is answered. The access the claim read is written back with the
-    value and answered."""
+    value, to the write's end within the claims (`_to_its_end`), and answered."""
     from server.core.ch import get_client
 
     value = inheritance.YES if want else inheritance.NO
@@ -2667,14 +2744,17 @@ async def _write_inheritance(
         access = await _kept_access(ch, cfg, current)
         written = _held_inheritance(cfg, current) != value
         if written:
-            await reg.upsert_access(
+            await _to_its_end(
+                reg.upsert_access(
+                    cfg,
+                    classification=access[0],
+                    join_policy=access[1],
+                    created_by=subject or "maintainer",
+                    current=current,
+                    inherits_trunk_access=value,
+                    ch=ch,
+                ),
                 cfg,
-                classification=access[0],
-                join_policy=access[1],
-                created_by=subject or "maintainer",
-                current=current,
-                inherits_trunk_access=value,
-                ch=ch,
             )
     if written:
         with sequential_reads():

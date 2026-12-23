@@ -2067,7 +2067,7 @@ A maintainer sets a repository's access — its classification (`standard` | `re
 | `effective_within_s` | `int` | every process re-reads the access row within this many seconds |
 | `inherits_trunk_access` | `bool \| None` | Whether the namespace takes its trunk's readers, as stored or configured after this call; null for an undecided value. |
 | `inheritance_turned_off` | `bool` | This call's access change set the branch apart from its trunk (classified otherwise, or a stricter join policy), so it no longer takes the trunk's readers. |
-| `applied_to` | `list[str]` | A call on a trunk: the branches that take its readers and got the same access, of those `code.repos` lists to the caller. |
+| `applied_to` | `list[str]` | A call on a trunk: the branches it wrote, of those `code.repos` lists to the caller: those that take its readers, with the same access, and those a restriction restricted under their own stricter join policy. |
 | `left_unchanged` | `list[str]` | A call on a trunk: its other branches that `code.repos` lists to the caller, which keep their own readers and access. |
 | `preview` | `InheritancePreview \| None` | A dry run's answer, and a confirm's counts as it applied: who reads the branch then. |
 | `audience_grants` | `list[str]` | A call that sends `audience_grants`: the repository's list after it, as it stays after a dry run. [] on any other call, which changes the list only when a restriction drops `public`; `code.repos` lists it. |

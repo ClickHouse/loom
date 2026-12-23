@@ -11,6 +11,7 @@ import dataclasses
 import json
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import partial
 from types import SimpleNamespace
@@ -24,7 +25,7 @@ from server.code.api.models_repos import CodeRepoSetAccessInput, CodeRepoSetAcce
 from server.code.app import repo_admin as h
 from server.code.app import repos as repos_app
 from server.code.app.audit_names import listed_namespaces
-from server.code.app.index import maintainers, registry
+from server.code.app.index import inheritance_decide, maintainers, registry
 from server.code.app.index import repo_registry as reg
 from server.code.domain import inheritance
 from server.code.domain.index import repos
@@ -46,6 +47,7 @@ from server.identity.app import direct_roles
 from server.identity.app import directory as identity_directory
 from server.identity.app import namespace_classification as nc
 from server.observability.event_args import bounded_error
+from tests.unit.claims_fake import MemoryClaims
 
 ORG = "acme"
 TRUNK, B1, B3 = "code-app", "code-app-1-0", "code-app-1-3"
@@ -77,9 +79,11 @@ def _cfg(
 class World:
     """A repository whose trunk and two branches start with one classification: B3 takes
     the trunk's readers and B1 is set not to. `classes` and `policies` are each namespace's
-    access, as its registry row and its directory row both store it; `rowless` the
-    namespaces that have no directory row, whose first one a write records in
-    `first_rows`; `configured` the operator's entries, the others being added from the
+    access, as its registry row and its directory row both store it; `directory` the
+    access a namespace's directory row stores where that differs from its registry row's,
+    until a write of the namespace's access leaves both with the access written;
+    `rowless` the namespaces that have no directory row, whose first one a write records
+    in `first_rows`; `configured` the operator's entries, the others being added from the
     page; `grants` its live grants; `events` the registry writes, reads and maintainer
     syncs in order; `hidden` the branches `code.repos` hides from the caller; `on_read`
     what another call changes once a namespace's directory row has been read; `branches`
@@ -103,6 +107,7 @@ class World:
         default_factory=lambda: {TRUNK: "approval", B1: "approval", B3: "approval"}
     )
     fields: dict[str, int] = field(default_factory=lambda: {TRUNK: 2, B1: 0, B3: 1})
+    directory: dict[str, tuple[str, str]] = field(default_factory=dict)
     grants: dict[str, list[tuple[str, str]]] = field(default_factory=dict)
     writes: list[tuple[str, str, str, int | None]] = field(default_factory=list)
     events: list[Any] = field(default_factory=list)
@@ -129,6 +134,10 @@ class World:
 
     def classify(self, classification: str) -> None:
         self.classes = dict.fromkeys(self.classes, classification)
+
+    def restricted(self, ns: str) -> bool:
+        """Whether `ns` stands restricted: by its registry row or by its directory row."""
+        return "restricted" in (self.classes[ns], self.directory.get(ns, ("", ""))[0])
 
     async def step(self, waits_for: str = "") -> None:
         """Where a schedule decides which call goes on: before a call takes the account
@@ -211,7 +220,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         }
 
     async def directory_row(_ch: Any, _org: str, ns: str) -> dict[str, Any] | None:
-        row = {"classification": w.classes[ns], "join_policy": w.policies[ns], "kind": "code"}
+        classification, policy = w.directory.get(ns, (w.classes[ns], w.policies[ns]))
+        row = {"classification": classification, "join_policy": policy, "kind": "code"}
         if ns in w.on_read:
             w.on_read.pop(ns)()
         return None if ns in w.rowless else row
@@ -239,6 +249,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         w.writes.append((cfg.namespace, classification, join_policy, value))
         w.events.append(("write", cfg.namespace))
         w.classes[cfg.namespace], w.policies[cfg.namespace] = classification, join_policy
+        w.directory.pop(cfg.namespace, None)
         if value is not None:
             w.fields[cfg.namespace] = value
 
@@ -672,22 +683,31 @@ _SOURCES = pytest.mark.parametrize(
 
 @pytest.mark.asyncio
 @_SOURCES
-async def test_a_narrowing_leaves_a_branch_closed_by_its_registry_row_alone(
+async def test_a_narrowing_keeps_a_branch_closed_by_its_registry_row_alone(
     world: World, configured: bool
 ) -> None:
-    """Fails when a trunk's narrowing writes a branch that its registry row closes and
-    that has no directory row: the entry, as the process holds it, keeps no `closed`, so
-    by the entry alone the branch reads as joined by approval, takes the trunk's readers,
-    and is written `approval` over `closed`. Its registry row, read under its claims,
-    sets it apart: it keeps its own access and readers."""
+    """Fails when a trunk's restriction writes `approval` over `closed` on a branch that
+    its registry row closes and that has no directory row: the entry, as the process
+    holds it, keeps no `closed`, so by the entry alone the branch reads as joined by
+    approval and takes the trunk's readers. Its registry row, read under its claims,
+    closes it. An operator's entry that sets no value holds no under the stricter rule
+    and keeps its own access and readers. A branch added from the page holds yes, so the
+    restriction reaches it, and its registry row and its first directory row keep
+    `closed`."""
     _without_directory_row(world, B3, configured=configured)
     world.policies[B3] = "closed"
     out = await _call(TRUNK, classification="restricted")
     assert B3 in world.claimed
-    assert world.writes == [(TRUNK, "restricted", "approval", None)]
-    assert (out.applied_to, out.left_unchanged) == ([], [B1, B3])
-    assert (world.classes[B3], world.policies[B3]) == ("standard", "closed")
-    assert world.first_rows == []
+    trunk = (TRUNK, "restricted", "approval", None)
+    if configured:
+        assert world.writes == [trunk]
+        assert (out.applied_to, out.left_unchanged) == ([], [B1, B3])
+        assert (world.classes[B3], world.first_rows) == ("standard", [])
+    else:
+        assert world.writes == [(B3, "restricted", "closed", None), trunk]
+        assert (out.applied_to, out.left_unchanged) == ([B3], [B1])
+        assert world.first_rows == [(B3, True, "closed")]
+    assert world.policies[B3] == "closed"
 
 
 @pytest.mark.asyncio
@@ -1167,6 +1187,11 @@ async def test_a_preview_past_its_bound_is_refused(
     assert detail["reason"] == "preview_too_large" and world.writes == []
 
 
+# The call a step is of, by its place in `_Steps.play`. An access change writes its rows
+# in a task of its own, which takes the context of the call's task.
+_CALL: ContextVar[int] = ContextVar("stepped_call")
+
+
 class _Steps:
     """Several calls run as tasks, one step at a time. A step ends where its call asks
     for an account claim or is about to write a registry row (`World.step`), and a call
@@ -1174,18 +1199,18 @@ class _Steps:
 
     def __init__(self, world: World) -> None:
         self.world = world
-        self.calls: dict[Any, int] = {}
-        # Each parked call's turn, and the namespace whose claim it waits for ("": none).
+        # Each parked call's turn, and the claim it waits for ("": none).
         self.parked: dict[int, tuple[asyncio.Future[None], str]] = {}
         self.moved = asyncio.Event()
 
     async def park(self, waits_for: str) -> None:
         turn: asyncio.Future[None] = asyncio.get_running_loop().create_future()
-        self.parked[self.calls[asyncio.current_task()]] = (turn, waits_for)
+        self.parked[_CALL.get()] = (turn, waits_for)
         self.moved.set()
         await turn
 
-    async def _answer(self, call: Callable[[], Awaitable[Any]]) -> Any:
+    async def _answer(self, place: int, call: Callable[[], Awaitable[Any]]) -> Any:
+        _CALL.set(place)
         await self.park("")
         try:
             return await call()
@@ -1201,8 +1226,7 @@ class _Steps:
         tasks: list[asyncio.Task[Any]] = []
         for i, call in enumerate(calls):
             self.moved.clear()
-            task = asyncio.ensure_future(self._answer(call))
-            self.calls[task] = i
+            task = asyncio.ensure_future(self._answer(i, call))
             task.add_done_callback(lambda _task: self.moved.set())
             tasks.append(task)
             await self.moved.wait()
@@ -1245,12 +1269,10 @@ async def _orders(
 
 
 def _left_wider(world: World, ns: str) -> bool:
-    """Whether the branch `ns` is set to take its trunk's readers and stands standard
-    under the trunk restricted."""
+    """Whether the branch `ns` is set to take its trunk's readers and stands standard,
+    whatever its join rule, under the trunk restricted, each by its two rows."""
     return (
-        world.fields[ns] == inheritance.YES
-        and world.classes[ns] == "standard"
-        and world.classes[TRUNK] == "restricted"
+        world.fields[ns] == inheritance.YES and not world.restricted(ns) and world.restricted(TRUNK)
     )
 
 
@@ -1353,16 +1375,20 @@ async def test_each_write_of_a_repository_s_access_holds_the_trunk_s_account_cla
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "policy", ["approval", "closed"], ids=["the-trunk-s-join-rule", "a-stricter-join-rule"]
+)
 async def test_a_narrowing_refuses_where_a_branch_it_left_was_opened_before_the_trunk_s_write(
-    world: World,
+    world: World, policy: str
 ) -> None:
     """Fails when a restriction writes the trunk although a branch it tried and left,
-    restricted then, was opened since by another call and takes the trunk's readers
-    again: the branch would stand standard under the trunk restricted, with a call that
-    answered success. The trunk's write reads each branch again under the trunk's
-    claims and refuses, naming no branch. Sent again, the call restricts the branch
-    first."""
-    world.classes[B3] = "restricted"
+    restricted then, was opened since by another call and is set to take the trunk's
+    readers, with the trunk's join rule or a stricter one: the branch would stand
+    standard under the trunk restricted, with a call that answered success. The trunk's
+    write reads each branch again under the trunk's claims and refuses, naming no
+    branch. Sent again, the call restricts the branch first, which keeps a stricter
+    rule."""
+    world.classes[B3], world.policies[B3] = "restricted", policy
     world.on_read = {B3: lambda: world.classes.update({B3: "standard"})}
     with pytest.raises(GrantBusyError) as e:
         await _call(TRUNK, classification="restricted")
@@ -1370,10 +1396,94 @@ async def test_a_narrowing_refuses_where_a_branch_it_left_was_opened_before_the_
     assert world.writes == [] and world.classes[TRUNK] == "standard"
     out = await _call(TRUNK, classification="restricted")
     assert world.writes == [
-        (B3, "restricted", "approval", None),
+        (B3, "restricted", policy, None),
         (TRUNK, "restricted", "approval", None),
     ]
     assert (out.applied_to, out.left_unchanged) == ([B3], [B1])
+
+
+@pytest.mark.asyncio
+async def test_a_restriction_reaches_a_branch_a_refused_tightening_left_under_a_stricter_rule(
+    world: World,
+) -> None:
+    """Fails when a restriction leaves a branch standard because its join rule is
+    stricter than the trunk's, although the branch is set to take the trunk's readers: a
+    tightening of the trunk's rule that failed at the trunk's write leaves the branch
+    so, and it would stand standard under the trunk restricted, which neither call sent
+    again changes. The restriction restricts the branch, which keeps its `closed` rule
+    and its value, and the answer and the audit row name it as changed."""
+    world.fail_on = TRUNK
+    with pytest.raises(BackendUnavailableError):
+        await _call(TRUNK, join_policy="closed")
+    assert world.writes == [(B3, "standard", "closed", None)]
+    world.fail_on = ""
+    with request_work.bind(request_work.RequestWork()):
+        out = await _call(TRUNK, classification="restricted")
+        noted = request_work.audit_notes()
+    assert world.writes[1:] == [
+        (B3, "restricted", "closed", None),
+        (TRUNK, "restricted", "approval", None),
+    ]
+    assert (out.applied_to, out.left_unchanged, noted["applied_to"]) == ([B3], [B1], [B3])
+    assert world.fields[B3] == inheritance.YES and not _left_wider(world, B3)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("trunk", "branch", "sent", "written"),
+    [
+        ("open", "approval", "closed", "closed"),
+        ("open", "approval", "approval", "approval"),
+        ("open", "closed", "approval", "closed"),
+        ("approval", "closed", None, "closed"),
+    ],
+    ids=["a-stricter-rule-sent", "its-own-rule-sent", "a-looser-rule-sent", "no-rule-sent"],
+)
+async def test_a_branch_a_restriction_reaches_under_a_stricter_rule_keeps_the_stricter_of_the_two(
+    world: World, trunk: str, branch: str, sent: str | None, written: str
+) -> None:
+    """Fails when a restriction gives a branch it reaches under a stricter join rule a
+    looser rule than its own, or leaves it one looser than the rule written to the
+    trunk: restricted, it keeps its own rule where that is the stricter, else takes the
+    trunk's, and is never `open`."""
+    world.policies.update({TRUNK: trunk, B3: branch})
+    change = {"classification": "restricted"} | ({"join_policy": sent} if sent else {})
+    out = await _call(TRUNK, **change)
+    assert world.writes == [
+        (B3, "restricted", written, None),
+        (TRUNK, "restricted", sent or trunk, None),
+    ]
+    assert (out.applied_to, out.left_unchanged) == ([B3], [B1])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("change", "apart"),
+    [
+        ({"classification": "restricted"}, "a-value-off"),
+        ({"classification": "restricted"}, "an-operator-entry-that-sets-none"),
+        ({"join_policy": "closed"}, "a-value-on"),
+    ],
+    ids=["a-restriction-and-a-value-off", "and-an-entry-that-sets-none", "a-tightening"],
+)
+async def test_a_narrowing_leaves_a_branch_under_a_stricter_rule_that_it_does_not_reach(
+    world: World, change: dict[str, str], apart: str
+) -> None:
+    """Fails when a trunk's narrowing writes a branch whose join rule is stricter than
+    the trunk's and that a restriction does not reach: one set not to take the trunk's
+    readers, an operator's entry that sets no value, which holds no under a stricter
+    rule, and, for a change of the join rule alone, any branch. Each keeps its own
+    access and is named in `left_unchanged`."""
+    world.policies[B3] = "closed"
+    if apart == "a-value-off":
+        world.fields[B3] = inheritance.NO
+    elif apart == "an-operator-entry-that-sets-none":
+        world.configured.add(B3)
+        world.fields[B3] = inheritance.UNDECIDED
+    out = await _call(TRUNK, **change)
+    assert [ns for ns, *_ in world.writes] == [TRUNK]
+    assert (out.applied_to, out.left_unchanged) == ([], [B1, B3])
+    assert (world.classes[B3], world.policies[B3]) == ("standard", "closed")
 
 
 @pytest.mark.asyncio
@@ -1414,14 +1524,18 @@ async def test_two_narrowings_of_one_trunk_leave_no_branch_with_a_wider_access_i
     the branch that takes the trunk's readers, by its rows, with another access than the
     trunk's, or when both answer success with the trunk holding one call's access and
     the branch the other's. One of two calls that read the trunk before either wrote it
-    is refused. The branch it wrote before that stays narrower than the trunk was."""
+    is refused. The branch it wrote before that stays narrower than the trunk was. Fails
+    too when the branch, closed by the one call and then left by the restriction for its
+    stricter rule, stands standard and set to take the readers of the trunk restricted:
+    the restriction restricts it, with the `closed` rule it holds."""
     restriction = partial(_call, TRUNK, classification="restricted")
     closing = partial(_call, TRUNK, join_policy="closed")
-    orders = 0
+    orders = kept_closed = 0
     async for answers in _orders(world, lambda w: None, [restriction, closing]):
         orders += 1
         for answer in answers:
             assert isinstance(answer, GrantBusyError | CodeRepoSetAccessOutput), answer
+        assert not _left_wider(world, B3), world.writes
         trunk, branch = world.access(world.cfg(TRUNK)), world.access(world.cfg(B3))
         if inheritance.inherits(branch, trunk):
             assert (branch.classification, branch.join_policy) == (
@@ -1432,12 +1546,18 @@ async def test_two_narrowings_of_one_trunk_leave_no_branch_with_a_wider_access_i
             assert (world.classes[TRUNK], world.policies[TRUNK]) == ("restricted", "closed")
             assert (world.classes[B3], world.policies[B3]) == ("restricted", "closed")
         assert (world.classes[B1], world.policies[B1]) == ("standard", "approval")
-    assert orders > 10
+        kept_closed += (B3, "restricted", "closed", None) in world.writes and (
+            world.policies[TRUNK] == "approval"
+        )
+    assert orders > 10 and kept_closed
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "restricted_by", ["both-rows", "its-directory-row-alone", "its-registry-row-alone"]
+)
 async def test_a_branch_s_own_opening_and_its_trunk_s_restriction_leave_it_apart_or_restricted(
-    world: World,
+    world: World, restricted_by: str
 ) -> None:
     """Fails when, in some order of their steps, a confirmed opening of a restricted
     branch by a call of its own and a restriction of its standard trunk leave the branch
@@ -1446,10 +1566,18 @@ async def test_a_branch_s_own_opening_and_its_trunk_s_restriction_leave_it_apart
     branch. The opening holds the trunk's account claim and reads the trunk's rows under
     it. So it lands before the trunk's write, which then refuses or finds the branch
     restricted again, or after it, and then stops the branch taking the trunk's
-    readers."""
+    readers. The branch is restricted by both of its rows, or by one alone while the
+    other says standard, as after `namespace.register` restricted the directory row or
+    an opening stopped before its registry row: either row restricts it for both
+    calls."""
 
     def setup(w: World) -> None:
-        w.classes[B3] = "restricted"
+        if restricted_by == "its-directory-row-alone":
+            w.directory[B3] = ("restricted", "approval")
+        else:
+            w.classes[B3] = "restricted"
+        if restricted_by == "its-registry-row-alone":
+            w.directory[B3] = ("standard", "approval")
 
     opening = partial(_call, B3, classification="standard", confirm=B3)
     restriction = partial(_call, TRUNK, classification="restricted")
@@ -1485,6 +1613,200 @@ async def test_a_branch_set_to_take_its_trunk_s_readers_is_not_left_standard_und
         assert not _left_wider(world, B1) and not _left_wider(world, B3)
         refused += isinstance(turned_on, ValidationError)
     assert orders > 5 and refused
+
+
+def _own_claims(monkeypatch: pytest.MonkeyPatch, take: Any) -> None:
+    """The handler's claims are `grant_claims`' own, each lease taken by `take`."""
+    monkeypatch.setattr(grant_claims, "take", take)
+    for name in ("account_change", "accounts_change", "admins_change"):
+        monkeypatch.setattr(h, name, getattr(grant_claims, name))
+
+
+class _Registry:
+    """The world's registry rows as the refresher's store reads and decides them."""
+
+    def __init__(self, world: World) -> None:
+        self.world = world
+
+    async def code_repo_row(self, _org: str, ns: str) -> dict[str, Any]:
+        w = self.world
+        return {
+            "namespace": ns,
+            "active": ns not in w.removed,
+            "classification": w.classes[ns],
+            "inherits_trunk_access": w.fields[ns],
+        }
+
+    async def decide_inheritance(self, row: dict[str, Any], value: int) -> bool:
+        await self.world.step()
+        self.world.fields[row["namespace"]] = value
+        return True
+
+
+@pytest.mark.asyncio
+async def test_the_refresher_s_decision_and_a_restriction_leave_no_branch_wider_in_any_order(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when, in some order of their steps, the refresher's decision of an undecided
+    branch (`inheritance_decide._decide`, with the claims it takes itself) and a
+    restriction of the trunk leave the branch standard and set to take the readers of
+    the trunk restricted: the restriction tried the branch while it was undecided and
+    left it, and the yes landed beside the trunk's write. Both take the trunk's account
+    claim through `grant_claims`, over leases held in process memory. A yes that lands
+    before the trunk's write is read by that write, which refuses and, sent again,
+    restricts the branch. A decision that finds a claim held waits for no writer and
+    leaves the branch to a later pass, which decides no by the trunk's directory row
+    whatever classification its copy of the trunk's entry still holds."""
+    claims = MemoryClaims()
+
+    async def take(name: str, *, wait_s: float = 0.0, **_k: Any) -> Any:
+        # An account claim is a step, and one asked for with no wait is tried once.
+        if name.startswith("account:"):
+            await world.step(waits_for=name if wait_s > 0 else "")
+        return await claims.take(name)
+
+    async def directory_row(org: str, ns: str, **_k: Any) -> dict[str, Any] | None:
+        return await h._directory_row(None, org, ns)
+
+    async def emitted(*_a: Any, **_k: Any) -> str:
+        return ""
+
+    def setup(w: World) -> None:
+        w.held = claims.held  # the schedule reads the claims held
+        w.branches = [B1]
+        w.fields[B1] = inheritance.UNDECIDED
+
+    _own_claims(monkeypatch, take)
+    monkeypatch.setattr(inheritance_decide, "namespace_row", directory_row)
+    monkeypatch.setattr(inheritance_decide.audit, "emit", emitted)
+    setup(world)
+    # The entries as the refresher's pass listed them: the trunk standard.
+    decide = partial(inheritance_decide._decide, _Registry(world), world.cfg(B1), world.cfg(TRUNK))
+    restriction = partial(_call, TRUNK, classification="restricted")
+    orders = left = read_again = 0
+    async for decided, restricted in _orders(world, setup, [partial(decide, None), restriction]):
+        orders += 1
+        assert isinstance(restricted, GrantBusyError | CodeRepoSetAccessOutput), restricted
+        assert decided == (world.fields[B1] != inheritance.UNDECIDED)
+        assert not _left_wider(world, B1), world.writes
+        if isinstance(restricted, GrantBusyError):
+            read_again += restricted.to_detail()["message"] == _BRANCHES_CHANGED
+            await restriction()
+        assert world.restricted(TRUNK)
+        if not decided:
+            left += 1
+            assert await decide(None) == 1 and world.fields[B1] == inheritance.NO
+        assert world.restricted(B1) == (world.fields[B1] == inheritance.YES)
+        assert not claims.held
+    assert orders > 10 and left and read_again
+
+
+def _unanswered_registry_write(
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[asyncio.Event, list[Any]]:
+    """The registry write is sent and never answered: the event set once it is sent, and
+    the task that sent it. A cancel that cuts it carries the mark the client puts on the
+    cancel of a write statement whose attempt had started."""
+    sent = asyncio.Event()
+    senders: list[Any] = []
+
+    async def unanswered(*_a: Any, **_k: Any) -> None:
+        senders.append(asyncio.current_task())
+        sent.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError as e:
+            e.write_in_flight = True  # type: ignore[attr-defined]
+            raise
+
+    monkeypatch.setattr(reg, "upsert_access", unanswered)
+    return sent, senders
+
+
+_CUT_AT_A_WRITE = {
+    "code": BackendUnavailableError.code,
+    "operation": "grant_change",
+    "outcome_unknown": True,
+    "retry_after_s": 10,
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cut", ["at-the-claims-end", "by-a-stop"])
+@pytest.mark.parametrize(
+    ("namespace", "change"),
+    [(B3, {"classification": "standard", "confirm": B3}), (B1, {"inherits_trunk_access": True})],
+    ids=["a-branch-s-own-opening", "a-branch-set-to-take-its-trunk-s-readers"],
+)
+async def test_an_access_write_cut_off_leaves_its_claims_to_expire(
+    world: World, monkeypatch: pytest.MonkeyPatch, namespace: str, change: dict[str, Any], cut: str
+) -> None:
+    """Fails when an access change whose registry write is cut off, at the end of its
+    claims' time or by a stop that does not wait for it, releases a claim it holds: the
+    insert may still land. A restriction of the trunk started meanwhile would read the
+    branch as its registry row still holds it, restricted or set not to take the trunk's
+    readers, leave it and restrict the trunk, and the insert would land after: the
+    branch standard and set to take the readers of a restricted trunk. Every claim is
+    left to expire, so the restriction answers GRANT_BUSY and writes nothing. Fails too
+    when the change cut at the claims' end loses the marks of a change cut at a write."""
+    world.classes[B3] = "restricted"
+    claims = MemoryClaims()
+    _own_claims(monkeypatch, claims.take)
+    written = reg.upsert_access
+    sent, senders = _unanswered_registry_write(monkeypatch)
+    with monkeypatch.context() as short:
+        if cut == "at-the-claims-end":
+            # The change's bound, then the claims' end half a second after the first take.
+            short.setattr(grant_claims, "CHANGE_S", 0.05)
+            short.setattr(grant_claims, "TTL_S", 2 * grant_claims._STATEMENT_S + 0.5)
+        call = asyncio.create_task(_call(namespace, **change))
+        await asyncio.wait_for(sent.wait(), 30)
+        if cut == "by-a-stop":
+            senders[0].cancel()  # the server stops without waiting for the insert's answer
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(call, 30)
+        else:
+            with pytest.raises(BackendUnavailableError) as e:
+                await asyncio.wait_for(call, 30)
+            detail = e.value.to_detail()
+            assert "was cut off at a write and may be in force" in detail.pop("message")
+            assert detail == _CUT_AT_A_WRITE
+    assert claims.held == set(claims.taken)
+    assert grant_claims._account(ORG, TRUNK)[0] in claims.held
+    monkeypatch.setattr(reg, "upsert_access", written)
+    monkeypatch.setattr(grant_claims, "WAIT_S", 0.05)
+    with pytest.raises(GrantBusyError):
+        await _call(TRUNK, classification="restricted")
+    assert world.writes == [] and not world.restricted(TRUNK)
+    assert claims.held == set(claims.taken)
+
+
+@pytest.mark.asyncio
+async def test_an_access_write_that_outlasts_the_change_s_bound_runs_to_its_end(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the bound of an access change cuts a registry write its claims still
+    cover: the directory row would hold the new access and the registry row the old one,
+    with the claims released. The write runs to its end. The call is then refused with
+    the marks of a change cut off at a write, since its rows hold the new access, and
+    its claims, whose write ended inside them, are released."""
+    claims = MemoryClaims()
+    _own_claims(monkeypatch, claims.take)
+    written = reg.upsert_access
+
+    async def slow(*a: Any, **k: Any) -> None:
+        await asyncio.sleep(0.3)  # past the change's bound, inside the claims
+        await written(*a, **k)
+
+    monkeypatch.setattr(reg, "upsert_access", slow)
+    monkeypatch.setattr(grant_claims, "CHANGE_S", 0.05)
+    with pytest.raises(BackendUnavailableError) as e:
+        await _call(B1, join_policy="open")
+    detail = e.value.to_detail()
+    assert "was cut off at a write and may be in force" in detail.pop("message")
+    assert detail == _CUT_AT_A_WRITE
+    assert world.writes == [(B1, "standard", "open", None)]
+    assert claims.taken and not claims.held
 
 
 @pytest.mark.asyncio

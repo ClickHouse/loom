@@ -1248,9 +1248,13 @@ readers while the call runs keeps its own access too. A narrowing change writes 
 branches before the trunk, so a call that stops part way leaves no branch wider than its
 trunk; repeat it. It does not go by the server's copy of the classifications and join
 rules, which can be 30 seconds old: it tries every branch of the trunk and changes each
-one that takes the trunk's readers by its own rows. A repository is restricted where its
-directory row or its registry row is, and its join rule is its directory row's or, with
-no directory row, its registry row's. The server's copy of an entry counts only for an
+one that takes the trunk's readers by its own rows. A restriction also restricts a branch
+that is set to take the trunk's readers and is standard under a stricter join rule, as a
+tightening of the trunk's rule leaves one when it stops part way. That branch keeps its
+stricter rule and is named in `applied_to`; it keeps its own readers until its rule is
+loosened by a call on its own namespace. A repository is restricted where its directory
+row or its registry row is, and its join rule is its directory row's or, with no
+directory row, its registry row's. The server's copy of an entry counts only for an
 operator entry with no registry row. A branch the change would have to open is left as
 it is, with no `confirm` asked for it, and is opened only by a call on its own namespace.
 A widening change writes the trunk first, so a call that stops part way leaves each
@@ -1264,25 +1268,40 @@ A call answers 503 `GRANT_BUSY`, and is safe to send again, where:
 - a branch was registered since the call found the trunk's branches: sent again, the
   call finds that branch, changes it where it takes the trunk's readers and leaves it
   otherwise;
-- a narrowing change is about to write the trunk and a branch that takes the trunk's
-  readers holds another access than the one written, such as a branch its admin opened
-  meanwhile: sent again, the call narrows that branch first;
+- a narrowing change is about to write the trunk and a branch it reaches holds another
+  access than the one it writes there, such as a branch its admin opened meanwhile: sent
+  again, the call narrows that branch first;
 - it cannot take, within 10 seconds, a claim one of its writes needs.
 
 Every write of the call holds the trunk's claim, and a branch's write holds the branch's
 own with it. So does a change of a branch's own classification or join rule, and a call
 that has a branch take its trunk's readers: the access changes of one repository run one
-at a time, and a change on a branch is decided by the trunk's access as it stands then. A
-branch add cut off at its write holds its entry's claim for up to 60 seconds, the trunk's
-when the branch is added from the trunk. One busy branch refuses the whole call, and a
-narrowing change takes the claim of every branch of the trunk, so changes that keep one
-branch's claim busy hold back the trunk's narrowing until they stop. A call whose claim
-cannot be taken at all, or whose change of a branch does not finish in time, up to 20
-seconds for each branch, answers 503 `BACKEND_UNAVAILABLE`, with `outcome_unknown: true`
-where the change was cut off at a write and may be in force. The call is safe to send
-again after either, and `code.repos` shows the access each branch holds meanwhile. Where
-a branch is the cause, the refusal names the trunk alone, whether or not `code.repos`
-lists that branch to you. A branch removed since the call found it is passed over.
+at a time, and a change on a branch is decided by the trunk's access as it stands then.
+One busy branch refuses the whole call, and a narrowing change takes the claim of every
+branch of the trunk, so changes that keep one branch's claim busy hold back the trunk's
+narrowing until they stop. A call whose claim cannot be taken at all, or whose change of
+a branch does not finish in time, up to 20 seconds for each branch, answers 503
+`BACKEND_UNAVAILABLE`, with `outcome_unknown: true` where the change was cut off at a
+write and may be in force. The call is safe to send again after either, and `code.repos`
+shows the access each branch holds meanwhile. Where a branch is the cause, the refusal
+names the trunk alone, whether or not `code.repos` lists that branch to you. A branch
+removed since the call found it is passed over.
+
+A write that has started is not cut off at the 20 seconds: the call waits for it, up to
+20 seconds more, and then answers 503 `BACKEND_UNAVAILABLE` with `outcome_unknown: true`.
+A write still running then is cut off, as is one whose server stops without waiting for
+it. It can still land, so the change keeps its claims, the trunk's among them, for up to
+60 seconds after it took them. Until they expire the repository's other access changes
+answer 503 `GRANT_BUSY`, except a call that stops a branch taking the trunk's readers. A
+branch add cut off at its write holds its entry's claim the same way, the trunk's when
+the branch is added from the trunk.
+
+Before a narrowing change writes the trunk, it reads each branch of the trunk once more
+under the trunk's claim, within the trunk's 20 seconds. So the time it takes grows with
+the number of branches, and on a trunk with very many the call can run out of that bound
+and answer 503 `GRANT_BUSY` or `BACKEND_UNAVAILABLE` with the trunk not written. An org
+holds at most `LOOM_CODE_SELF_SERVICE_MAX_REPOS` (20) entries added from the page unless
+its quota is raised.
 
 The audit row of a call that succeeds names every branch that call changed, and
 `audit.list` names to each reader only the branches `code.repos` lists to that reader,

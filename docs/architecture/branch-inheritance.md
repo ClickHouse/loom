@@ -106,16 +106,17 @@ a cluster lease. A pass decides at most 32 branches and leaves the rest for the 
 so the refresher's other steps never wait on every branch of an upgrade.
 
 Each decision holds the branch's account claim, which every whole-row writer holds, and
-its trunk's, which every access change of the repository holds. It reads the registry row
-again under them and writes only a row still undecided, so a value a maintainer wrote
-meanwhile is kept, and no restriction of the trunk lands beside a 1; a branch whose claim
-or whose trunk's claim another writer holds is left for the next pass. The value is
-decided on the branch's registry row and directory row and the trunk's directory row as
-read under those claims, not on the snapshot: a branch restricted, or given a
-stricter join rule, since the snapshot was read gets 0. A branch is left undecided, with no
-lease taken for it, while its repository has no trunk, when its trunk was registered after
-it, and while either join rule is not in the org's snapshot: a directory row not registered
-yet, or not of kind `code`, would otherwise close the branch for good.
+its trunk's, which every change of the trunk's classification or join rule holds. It
+reads the registry row again under them and writes only a row still undecided, so a value
+a maintainer wrote meanwhile is kept, and no restriction of the trunk lands beside a 1; a
+branch whose claim or whose trunk's claim another writer holds is left for the next pass.
+The value is decided on the branch's registry row and directory row and the trunk's
+directory row as read under those claims, not on the snapshot: a branch restricted, or
+given a stricter join rule, since the snapshot was read gets 0. A branch is left
+undecided, with no lease taken for it, while its repository has no trunk, when its trunk
+was registered after it, and while either join rule is not in the org's snapshot: a
+directory row not registered yet, or not of kind `code`, would otherwise close the branch
+for good.
 
 Each decision goes through the governance journal (`governed_write`), as the writer
 `process:code_inheritance`. A 0 is a restrictive record written before the change, and a 1
@@ -225,13 +226,18 @@ made. A widening change writes the branches the snapshot says take the trunk's r
 one it misses stays narrower than its trunk. A narrowing change tries every branch of the
 trunk, whatever the snapshot or this process's copy of the registry holds for it, and
 each write decides, by the branch's access as it stands under its claims, whether the
-branch takes the trunk's readers. A branch whose write would open it does not take the
-trunk's readers as the call read them: it is left as it is, no `confirm` is asked for it,
-and it is opened only by a call of its own. The answer names the changed branches in
-`applied_to` and those left as they are in `left_unchanged`, each holding only the
-branches `code.repos` lists to the caller, so it never names a restricted branch the
-listing hides. The set does not wait for the fleet gate, since the trunk's readers are
-what the branches would take. The trunk is the one `branch_trunk` names, grouped by
+branch takes the trunk's readers. A restriction also reaches a branch whose value is yes
+and that stands standard under a stricter join rule than the trunk's, as a tightening of
+the trunk's rule leaves one when it stops before the trunk's write. That branch is
+restricted and keeps its own join rule where that is stricter than the one the call
+writes (`_reaches`): left standard, it would be set to take the readers of a restricted
+trunk and read more widely than the trunk. A branch whose write would open it does not
+take the trunk's readers as the call read them: it is left as it is, no `confirm` is
+asked for it, and it is opened only by a call of its own. The answer names the changed
+branches in `applied_to` and those left as they are in `left_unchanged`, each holding
+only the branches `code.repos` lists to the caller, so it never names a restricted branch
+the listing hides. The set does not wait for the fleet gate, since the trunk's readers
+are what the branches would take. The trunk is the one `branch_trunk` names, grouped by
 repository as the gate groups entries; `code.repos` lists it on each row as
 `trunk_namespace` (`access_trunk`), which is how the card knows which row's controls
 reach the others.
@@ -257,10 +263,14 @@ leaves out and decides the order. Each write checks it again under its claims
   write, the ones that write left in it. Otherwise the call answers 503 `GRANT_BUSY` and
   writes nothing more; sent again, it reads the new access. A trunk removed since the
   call read it answers `NOT_A_REPO`, which names the trunk.
-- A branch must take the trunk's readers by the access the call read, as the branch
-  stands under its claims. One whose value is off, or that is set apart, keeps its own
-  access and is named in `left_unchanged`: the trunk's `confirm` never opens it. One
-  removed since the call found it has no access left to write and is passed over.
+- A branch must be one the call reaches, as the branch stands under its claims
+  (`_reaches`): it takes the trunk's readers by the access the call read, or the call
+  restricts the trunk and the branch holds the value yes and stands standard under a
+  stricter join rule. Any other branch keeps its own access and is named in
+  `left_unchanged`: one whose value is off, one classified otherwise than the trunk, and,
+  for a call that does not restrict the trunk, one under a stricter join rule. The
+  trunk's `confirm` never opens it. One removed since the call found it has no access
+  left to write and is passed over.
 - The trunk must have no branch the call did not find. The trunk's own write reads the
   registry again under the trunk's claims, in order (`_require_branches_listed`), and
   where it lists a branch of the trunk that the call did not find, the call answers 503
@@ -271,14 +281,14 @@ leaves out and decides the order. Each write checks it again under its claims
   before the call's write, is in that read. A branch that `code.repo.add_branch` adds
   after that write, from the trunk or from a branch the call wrote, is no wider than the
   access written.
-- A narrowing writes the trunk only while no branch that takes the trunk's readers, as
-  the call read them, stands with another access than the one the call writes. The
-  trunk's write reads the two rows of every branch of the trunk again under the trunk's
-  claims, in order (`_require_branches_narrowed`), and where one does, the call answers
-  503 `GRANT_BUSY` before it writes the trunk. Every write that opens a branch, or has it
-  take its trunk's readers, holds the trunk's account claim. So one that landed since the
-  call tried the branch is in that read, and none lands between the read and the trunk's
-  write. Sent again, the call narrows that branch.
+- A narrowing writes the trunk only while no branch the call reaches stands with another
+  access than the one the call writes there. The trunk's write reads the two rows of
+  every branch of the trunk again under the trunk's claims, in order
+  (`_require_branches_narrowed`), and where one does, the call answers 503 `GRANT_BUSY`
+  before it writes the trunk. Every write that opens a branch, changes its join rule or
+  has it take its trunk's readers holds the trunk's account claim. So one that landed
+  since the call tried the branch is in that read, and none lands between the read and
+  the trunk's write. Sent again, the call narrows that branch.
 
 The writes run one target at a time, in the order that never leaves a branch wider than
 its trunk. Each holds the trunk's account claim, and a branch's write holds the branch's
@@ -286,7 +296,11 @@ own with it:
 
 - A narrowing change writes the branches first and the trunk last. A call that stops part
   way leaves some branches narrower than the trunk, and the gate then reads them as not
-  inheriting until the call is repeated.
+  inheriting until the call is repeated. A restriction that runs after a tightening
+  stopped part way restricts the branches the tightening closed, and each keeps its
+  stricter rule: it stays narrower than the trunk, with its own readers, until a call on
+  its own namespace loosens its rule or the tightening, sent again, gives the trunk that
+  rule.
 - A widening change writes the trunk first and the branches after it. Opening a restricted
   trunk with `confirm` equal to its namespace opens the inheriting branches with it. A
   call that stops after the trunk's write leaves each branch it had not reached narrower
@@ -301,8 +315,10 @@ own with it:
 After the last write the process reads the registry once and syncs each written
 repository's maintainers.
 
-Every change of a repository's access holds its trunk's account claim, except the one
-that stops a branch taking the trunk's readers (`_access_claims`):
+Every change of a repository's classification, join rule or value holds its trunk's
+account claim, except the one that stops a branch taking the trunk's readers
+(`_access_claims`). A change of its audience grants holds the account claim of the
+namespace it names alone (`_set_audience`):
 
 | Write                                                        | Account claims                          |
 | ------------------------------------------------------------ | --------------------------------------- |
@@ -311,9 +327,16 @@ that stops a branch taking the trunk's readers (`_access_claims`):
 | A call on a branch that sets its classification or join rule | the trunk's and the branch's            |
 | A call that has a branch take its trunk's readers            | the trunk's and the branch's            |
 | A call that stops a branch taking them                       | the branch's                            |
+| A call that sets a namespace's `audience_grants`             | the namespace's                         |
 | `code.repo.add_branch`                                       | the source entry's and the new branch's |
 
-So no two writes that hold the trunk's claim run at once, and the second reads what the
+The audience change needs no other claim. It decides by the classification of the
+namespace it names, read under the claim that every write of that namespace's access
+holds, and a restriction drops `public` from the namespace's list under the same claim.
+A branch that takes its trunk's readers is served the trunk's list, so no audience
+change is decided by another namespace's row.
+
+No two writes that hold the trunk's claim run at once, and the second reads what the
 first wrote:
 
 - Of a widening's write of a branch and a narrowing's write of the trunk, the one that
@@ -373,14 +396,26 @@ call is bounded (`server/auth/grant_claims.py`):
   the namespace's (`admins_change`), up to 10 seconds each, count in the 20. So do the
   reads a narrowing makes before it writes the trunk: the registry, and two rows of each
   branch of the trunk.
-- A branch add cut off at its write leaves its claims to expire, up to 60 seconds
-  (`TTL_S`) after it took them. Added from the trunk, it holds the trunk's claim, and
-  until then every change of the repository's access, except stopping a branch taking the
-  trunk's readers, answers 503 `GRANT_BUSY`.
+- The rows of an access change, and of a change of the value, are written to their end
+  within the change's claims (`to_its_end_within_claims`), as an add's and a removal's
+  are. A write still running when the 20 seconds run out is not cut there: the call
+  waits for it and then answers 503 `BACKEND_UNAVAILABLE` with `outcome_unknown: true`,
+  since its rows may hold the new access. A write still running 40 seconds after the
+  change took its first claim (`TTL_S` less two statements' bounds) is cut off, and so
+  is one whose process stops without waiting for it.
+- A write cut off that way can still land, so its claims are left to expire, up to 60
+  seconds (`TTL_S`) after the change took them, and no other change reads or writes
+  beside it. An access change cut off at its write holds the trunk's account claim, and
+  until then every other change of the repository's access, except stopping a branch
+  taking the trunk's readers, answers 503 `GRANT_BUSY`. It holds the two admins claims
+  as well, which a maintainer sync of the repository and a revoke of an admin grant on
+  the namespace wait for. A branch add cut off at its write, added from the trunk, holds
+  the trunk's claim the same way.
 - So each target takes up to about 30 seconds and a trunk with n branches up to about
-  30 × (n + 1) seconds, before the registry read and the maintainer syncs. No write of
-  the call starts later than 600 seconds after it was admitted
-  (`server/core/write_deadline.py`): one that would answers 504 `REQUEST_DEADLINE`.
+  30 × (n + 1) seconds, before the registry read and the maintainer syncs. A write that
+  runs on past its 20 seconds ends the call within 20 more. No write of the call starts
+  later than 600 seconds after it was admitted (`server/core/write_deadline.py`): one
+  that would answers 504 `REQUEST_DEADLINE`.
 
 Only a call that succeeds writes an audit row. Its row stores every branch that call
 changed in `applied_to` (`request_work.note_audit`), and each reader is named only those

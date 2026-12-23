@@ -628,8 +628,9 @@ class CodeRepoSetAccessOutput(BaseModel):
     # This call's access change set the branch apart from its trunk (classified otherwise,
     # or a stricter join policy), so it no longer takes the trunk's readers.
     inheritance_turned_off: bool = False
-    # A call on a trunk: the branches that take its readers and got the same access, of
-    # those `code.repos` lists to the caller.
+    # A call on a trunk: the branches it wrote, of those `code.repos` lists to the caller:
+    # those that take its readers, with the same access, and those a restriction
+    # restricted under their own stricter join policy.
     applied_to: list[str] = Field(default_factory=list)
     # A call on a trunk: its other branches that `code.repos` lists to the caller, which
     # keep their own readers and access.

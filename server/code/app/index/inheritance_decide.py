@@ -122,6 +122,12 @@ async def _decide(store: CodeRepo, cfg: RepoConfig, trunk: RepoConfig, ch: Any |
                 # Decided on the rows as they read now, not on the snapshot: a branch
                 # restricted, or given a stricter join rule, since it was read gets no.
                 branch = await _access(cfg, str(row.get("classification") or ""), ch)
+                # The trunk's registry classification is the snapshot's, as this pass
+                # listed the entry, not a read under the claim. A restriction writes the
+                # trunk's directory row before its registry row, and that row is read
+                # here under the claim; a trunk with none is not decided against. So a
+                # copy that lags a restriction decides by the restricted directory row,
+                # and one that still holds an opened trunk restricted only decides no.
                 trunk_access = await _access(trunk, trunk.classification, ch)
                 if branch is None or trunk_access is None:
                     return 0
