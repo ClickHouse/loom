@@ -100,19 +100,46 @@ def person(org: str, ns: str, subject: str, role: str) -> str:
     )
 
 
-async def private_channel(org: str, ns: str, member: str) -> _mirrored_copy.MirroredCopy:
+async def private_channel(
+    org: str, ns: str, member: str, *, chat: str = ""
+) -> _mirrored_copy.MirroredCopy:
     """A mirrored source `private` of `ns` with a current listing, and its catalogue rows
     in the mirror: the private item `PRIVATE_KEY`, named `PRIVATE_NAME`, counted 4
     documents under an access list that admits `member` and 9 under one that admits only
-    another person, and its four clocks current. The source's copy."""
+    another person, and its four clocks current. With `chat`, a chat source whose private
+    channels are read for their members, its channel item `p` named `chat` in its sync
+    state under the mirror and in its item row; else a folder-store source. The source's
+    copy."""
     from server.knowledge.domain.access_list import AccessList, to_json
     from server.knowledge.domain.catalog_card import access_digest
     from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
     from server.knowledge.store import catalog as store
+    from server.knowledge.store import sources
 
+    chat_kind: dict[str, Any] = {
+        "kind": "slack",
+        "item": {"type": "channel", "id": "p"},
+        "kind_options": {"private_channels": {"access": "members"}},
+    }
     copy = await _mirrored_copy.install(
-        org, ns, "a private plan", AccessList(owner=member), name="private", actor=SYNC_WORKER_ACTOR
+        org,
+        ns,
+        "a private plan",
+        AccessList(owner=member),
+        name="private",
+        actor=SYNC_WORKER_ACTOR,
+        **(chat_kind if chat else {}),
     )
+    if chat:
+        # A mirrored source's channels live in its own state under the mirror.
+        await sources.write_state(
+            org,
+            copy.mirror,
+            copy.source,
+            source_id=copy.source,
+            state_value="",
+            detail={"slack_channels": {"p": {"name": chat, "status": "ok"}}},
+        )
     at = datetime.now(UTC).replace(microsecond=0) - timedelta(minutes=1)
 
     def row(kind: Any, **columns: Any) -> Any:
@@ -144,7 +171,7 @@ async def private_channel(org: str, ns: str, member: str) -> _mirrored_copy.Mirr
             row(
                 "item",
                 item_key=PRIVATE_KEY,
-                item_name=PRIVATE_NAME,
+                item_name=chat or PRIVATE_NAME,
                 item_private=True,
                 follow_state="ok",
                 confirmation="confirmed",

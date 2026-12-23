@@ -13604,6 +13604,17 @@ pub enum OpsCapabilitiesOutputWriteLabels {
     Enforced,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OpsCapabilitiesOutputAuditReadsRequired {
+    #[serde(rename = "off")]
+    Off,
+    #[serde(rename = "bots")]
+    Bots,
+    #[serde(rename = "all")]
+    All,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct OpsCapabilitiesOutput {
@@ -13633,6 +13644,8 @@ pub struct OpsCapabilitiesOutput {
     pub assistant_audience: OpsCapabilitiesOutputAssistantAudience,
     #[serde(default = "default_ops_capabilities_output_write_labels")]
     pub write_labels: OpsCapabilitiesOutputWriteLabels,
+    #[serde(default = "default_ops_capabilities_output_audit_reads_required")]
+    pub audit_reads_required: Option<OpsCapabilitiesOutputAuditReadsRequired>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -64880,6 +64893,12 @@ pub struct KnowledgeSourceChannel {
     pub pending_since: String,
     #[serde(default = "default_knowledge_source_channel_confirmed_at")]
     pub confirmed_at: String,
+    #[serde(default = "default_knowledge_source_channel_documents")]
+    pub documents: Option<Integer>,
+    #[serde(default = "default_knowledge_source_channel_listing_state")]
+    pub listing_state: String,
+    #[serde(default = "default_knowledge_source_channel_acl_state")]
+    pub acl_state: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -141984,6 +142003,10 @@ fn default_ops_capabilities_output_assistant_audience() -> OpsCapabilitiesOutput
 fn default_ops_capabilities_output_write_labels() -> OpsCapabilitiesOutputWriteLabels {
     serde_json::from_str("\"pending\"").expect("schema default")
 }
+fn default_ops_capabilities_output_audit_reads_required(
+) -> Option<OpsCapabilitiesOutputAuditReadsRequired> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_ops_health_check_detail() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -150105,6 +150128,15 @@ fn default_knowledge_source_channel_pending_since() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_channel_confirmed_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_channel_documents() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_channel_listing_state() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_channel_acl_state() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_probe_channels() -> Vec<KnowledgeSourceChannel> {

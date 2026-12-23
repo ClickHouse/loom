@@ -40,6 +40,20 @@ for it. `impersonated_by` is `""` when the header is ignored, as it is from a be
 `LOOM_TRUSTED_CALLERS`, and an end-user token reports the service that signed it, with or
 without the header. A server that predates them returns neither.
 
+A trusted caller that sends the header also gets `acted_for_active`: whether a call for
+that subject passes the acted-for check, false for a subject revoked outright, deprovisioned
+or an ended bot. A check that cannot be read answers 503 `AUTH_UNAVAILABLE`. With
+`?ceiling_access=true` a trusted caller also gets `ceiling_access`, one
+`{"namespace", "open", "granted"}` for each namespace of its own `ns_roles` (`*` aside, at
+most 100, in name order): `open` when `everyone` holds a grant there or on a collection
+above it, or the public principal holds one there; `granted` when a person or a group holds
+a live grant there or on a collection above it. A restricted namespace is listed only where
+the caller holds a live direct grant that admits it, and is never `open`. It names no
+grantee and describes the caller's own token, never the subject it acts for; each such
+request reads the grants once, and a read that fails answers 503. Any other bearer gets
+neither key, and a server that predates them returns neither
+([chat app identity](../architecture/security.md#chat-app-identity)).
+
 `GET /v1/whoami` also returns `bot_flags`, whether every replica enforces bot flags
 (`pending` or `enforced`, as `ops.capabilities` reports it), and never the token's claim of
 the same name, and `write_labels`, whether a write is labelled with the namespaces its
@@ -165,7 +179,7 @@ the same routes), and the curated `agent.deployment` methods over them.
 | `POST /v1/admin/audit.summary` | `platform_admin` | Aggregate audit_log by event_type in a window, over the orgs the caller may read; a namespace the body names is counted only where the caller may read it. |
 | `POST /v1/admin/bots.create` | `platform_admin` | Register a bot. |
 | `POST /v1/admin/bots.disable` | `platform_admin` | Disable a bot: its proofs are refused, and the tokens it holds and every consent people gave it in its org revoked, whether or not it delegates now. |
-| `POST /v1/admin/bots.list` | `org_admin` | The registered bots of the orgs the caller may read: each bot's namespaces and roles, key or issuer, limits, flags (`flags`, worded once in `label`), audience groups, redirect URIs, quota, the sources that map its identity labels (`reads_as`) and its use over the last day (`use`). |
+| `POST /v1/admin/bots.list` | `org_admin` | The registered bots of the orgs the caller may read: each bot's namespaces and roles, key or issuer, limits, flags (`flags`, worded once in `label`), audience groups, redirect URIs, quota, the sources that map its identity labels (`reads_as`), its use over the last day (`use`) and whether it answered people it could not match to a Loom account over the last 30 days (`answers_unmapped`). |
 | `POST /v1/admin/bots.provision_agent` | `platform_admin` | Make the namespace of a trust's agent before its first exchange, as that exchange would, so grants can name the agent first. |
 | `POST /v1/admin/budget.set` | `platform_admin` | Install or clear a per-operation latency-budget override. |
 | `POST /v1/admin/budget.violations` | `platform_admin` | Aggregate recent `budget.violated` events (loom.events): a sampled per-namespace drill-down of the requests over their latency budget, in the orgs and namespaces the caller may read. |

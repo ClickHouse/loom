@@ -34,8 +34,9 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from server.auth import aliases, authz, machines
+from server.auth.fail_closed import note_answered_unverified
 from server.auth.jwt import AuthInfo
-from server.auth.org_view import admits_org_wide, org_wide_view
+from server.auth.org_view import admits_org_wide, org_wide_view_read
 from server.code.app import person_rows
 from server.core import governance_journal, leases, pg
 from server.core.background import bounded_gather
@@ -432,8 +433,9 @@ def _needs_admin(ns: str) -> AuthInsufficientError:
 async def authorize(input: ErasureRequestInput, auth: AuthInfo | None) -> DecisionReach:
     """Who may erase this scope: admin on its one namespace, or an org admin for several;
     an org admin admitted by the org-wide view alone never names a restricted namespace
-    hidden from it or a collection it may not read. The reach of the decisions the saga
-    purges: the org for an org-wide admin, else the scope's namespaces."""
+    hidden from it or a collection it may not read. A refusal by a view a failed read cut
+    is marked the server's (`org_view.org_wide_view_read`). The reach of the decisions the
+    saga purges: the org for an org-wide admin, else the scope's namespaces."""
     scope = parse_speaker_scope(input.scope_value)
     org, named = input.org, sorted(scope.namespaces)
     if any(is_reserved_name(ns) for ns in named):
@@ -450,9 +452,11 @@ async def authorize(input: ErasureRequestInput, auth: AuthInfo | None) -> Decisi
             raise _needs_admin(named[0])
         view_needed = True
     if view_needed:
-        view = await org_wide_view(auth, org, erasing=True)
+        view, cut = await org_wide_view_read(auth, org, erasing=True)
         for ns in named:
             if view is None or not admits_org_wide(ns, view):
+                if cut:
+                    note_answered_unverified()
                 raise _needs_admin(ns)
     return "org" if authz.org_wide_admin(auth, org) else "scope"
 

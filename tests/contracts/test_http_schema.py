@@ -19,9 +19,11 @@ from hypothesis import strategies as st
 
 from server.auth import authz
 from server.auth.jwt import mint_token
+from server.core.read_envelope import AudienceInput
 from server.memory.store import blacklist
 from server.operations.base import Role
 from server.operations.registry import ALL_OPERATIONS
+from server.operations.reply_shape import ReplyResume
 from server.settings import settings
 from server.transport import http
 
@@ -76,9 +78,15 @@ def transport(monkeypatch: pytest.MonkeyPatch):
     ]
     assert request["type"] == "object"
     request["additionalProperties"] = False
-    # A budget below the synthetic reply refuses it: tests/unit/test_reply_budget_receipts.py
-    # holds that answer.
-    del request["properties"]["reply_chars"]
+    # Left out: `ReplyResume.model_fields`, the reply budget and the resume fields only a cut's
+    # `next` sends (a budget below the synthetic reply or a `reply_offset` past its one row
+    # answers otherwise, and the request schema does not state the validator's 422 for a
+    # nonzero `reply_item_offset` or a `reply_set` without `reply_offset`), and `audience`,
+    # which no group, person or grant here satisfies. Their answers:
+    # tests/unit/test_reply_resume.py, tests/unit/test_reply_budget_receipts.py,
+    # tests/unit/test_reach_audience.py.
+    for name in [*ReplyResume.model_fields, *AudienceInput.model_fields]:
+        del request["properties"][name]
     for field in request["properties"].values():
         if field.get("type") == "string":
             field["maxLength"] = min(field.get("maxLength", 32), 32)

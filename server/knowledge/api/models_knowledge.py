@@ -451,7 +451,7 @@ class _SearchHit(Evidence):
     distance: float  # cosine distance; 0=identical, 2=opposite
     similarity: float  # 1 - distance (caller-friendly)
     namespace: str = ""  # source namespace; populated on cross-namespace search
-    ingested_at: datetime | None = None  # when the document was written
+    ingested_at: datetime | None = None  # when the document's text was written
     # The document's title; '' when it has none or its row was not found.
     title: str = ""
     # The https link to the document at its source, as the document's `metadata` holds
@@ -656,7 +656,7 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput, AudienceInput):
     # Leave out chunks whose document carries any one of these tags, exact case, at most
     # 64; empty (the default) leaves none out. A blank tag is dropped.
     exclude_tags: BlankFreeTags = Field(default_factory=list, max_length=64)
-    # Keep only chunks Loom wrote in the last this many seconds: the write time, whatever
+    # Keep only chunks whose text was written in the last this many seconds, whatever
     # the source's date. Unset = any age.
     since_seconds: int | None = None
     # Keep only chunks of documents dated at or after this time, ISO 8601 with an
@@ -1706,7 +1706,7 @@ class DocumentAnswer(FetchEvidence):
     tags: Annotated[list[str] | None, CONTENT] = None
     # The document's metadata JSON; `{}` when it was empty or unreadable.
     metadata: Annotated[dict[str, Any] | None, CONTENT] = None
-    # When this version of the document was written.
+    # When this version's text was written.
     ingested_at: datetime | None = None
     # True when the returned version is soft-deleted or superseded.
     superseded: bool | None = None
@@ -2796,8 +2796,8 @@ class KnowledgeIngestRetryInput(BaseModel):
     sent again. The job keeps its identity and its first writer's authorship; its
     attempts start over. Refused with 409 PRECONDITION_FAILED and a `reason`:
     `cancel_requested` for a cancelled job, `original_gone` once its upload is no longer
-    stored, `superseded` when the document was written or deleted after the job was
-    submitted. A namespace administrator's call."""
+    stored, `superseded` when the document's text was written, or the document deleted,
+    after the job was submitted. A namespace administrator's call."""
 
     org: str
     namespace: str

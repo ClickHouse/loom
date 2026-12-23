@@ -62,7 +62,8 @@ async def handle_erasure_suppressions_list(
 async def _requesters(org: str, erasure_ids: Collection[str]) -> dict[str, str]:
     """The requester of each erasure the caller may read, by `saga_visible`'s rule as
     `erasure.status` applies it: one ledger read, then the page's scopes decided together
-    (`visible_scopes`: one view read, at most one `row_in_scope` per namespace)."""
+    (`visible_scopes`: one view read, at most one `row_in_scope` per namespace). None while
+    the view cannot be told or a failed read cut it, which `visible_scopes` marks."""
     if not erasure_ids:
         return {}
     sagas = await ledger.speaker_requesters(org, sorted(erasure_ids))

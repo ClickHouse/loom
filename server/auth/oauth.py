@@ -1076,6 +1076,22 @@ async def _finish_oidc_login(request: Request) -> Response:
     if not first:
         await oidc.revoke(upstream, provider=provider)
         return expired_sign_in()
+    return await _hand_off_vouched(pending, address, id_claims, upstream, connection)
+
+
+async def _hand_off_vouched(
+    pending: dict[str, Any],
+    address: str,
+    id_claims: dict[str, Any],
+    upstream: str,
+    connection: org_connections.Connection | None,
+) -> Response:
+    """The answer to a round trip the IdP vouched for, from the flow its `kind` started: an
+    org claim, an alias confirmation, a sign-in handed to its org's host, a platform
+    sign-in routed elsewhere, else the sign-in to the verified email's account."""
+    from server.auth import oidc, platform_signin
+
+    kind = pending["kind"]
     email = oidc.verified_email(id_claims)
     if kind == "org_claim":
         from server.auth import org_claims
@@ -1977,7 +1993,8 @@ async def end_session(grant: Grant | Device, reason: str) -> FamilyEnd | None:
 
     When the revocation cannot be written, a `revocation_owed` row stands in
     for it: the revocation snapshot every process loads counts the family as
-    revoked. Raises only when neither landed. Returns how the key ended: None
+    revoked. Raises only when neither is confirmed written: a write whose
+    commit answer was lost may be in force. Returns how the key ended: None
     when Keeper could not end it."""
     family = grant["family"]
     assert family, "a grant with no family (a pending device grant) names no session"
@@ -2090,7 +2107,7 @@ async def end_replayed_session(e: CodeReplayed, what: str) -> OAuthError:
         return _ended_session_error()
     try:
         end = await end_session(e.grant, f"{what} replayed")
-    except Exception:  # nothing durable landed: the presenter is told to retry
+    except Exception:  # neither row is confirmed written: the presenter is told to retry
         log.exception("oauth: ending a replayed %s's session failed", what)
         return _unavailable()
     # A logout or a replay ended it before: no new theft.
@@ -2111,13 +2128,13 @@ async def _refuse_ended_session(e: SessionEnded) -> OAuthError:
 async def _record_ended_session(e: SessionEnded, reason: str) -> bool:
     """While the ended session's tokens may verify, write its revocation row if it
     is missing and revoke the IdP token the credential holds; past that the key
-    answers alone. False when the row could not be written: the presenter retries."""
+    answers alone. False when the row is not confirmed written: the presenter retries."""
     if _outlived_its_tokens(e.ended_at):
         return True
     if not await _revocation_stored(e.grant["family"]):
         try:
             await end_session(e.grant, reason)
-        except Exception:  # nothing durable landed
+        except Exception:  # neither row is confirmed written
             log.exception("oauth: writing ended session %s's revocation failed", e.grant["family"])
             return False
     await _revoke_upstream(e.grant)
@@ -2896,7 +2913,7 @@ async def _log_out_spent(grant: Grant | Device, reason: str) -> None:
 async def _end_for_logout(grant: Grant | Device, reason: str) -> FamilyEnd | None:
     try:
         return await end_session(grant, reason)
-    except Exception as e:  # nothing durable landed: the client must not think it did
+    except Exception as e:  # neither row is confirmed written: the client is told to retry
         log.exception("oauth: logout could not end session %s", grant["family"])
         raise _unavailable() from e
 

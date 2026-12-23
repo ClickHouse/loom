@@ -942,6 +942,25 @@ def test_a_cli_revocation_the_lease_store_refuses_writes_nothing_and_says_so(
     assert store.revocations == [] and store.audits == []
 
 
+@pytest.mark.parametrize("target", [["--subject", "lee"], ["--jti", "tok-1"]])
+def test_a_cli_revocation_whose_commit_answer_was_lost_says_it_may_be_recorded(
+    store: _Store,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    target: list[str],
+) -> None:
+    from server.core import pg
+
+    async def lost(*_a: Any, **_k: Any) -> None:
+        raise pg.PostgresUnavailableError("the commit's answer was lost", outcome_unknown=True)
+
+    monkeypatch.setattr(revocation, "revoke", lost)
+    assert cli.main(["revoke-token", *target]) == 1
+    err = capsys.readouterr().err
+    assert "revocation may be recorded, run it again" in err and "answer was lost" in err
+    assert "not recorded" not in err and "nothing was written" not in err
+
+
 def test_a_cli_repeat_says_already_revoked_and_keeps_the_first_reason(
     store: _Store, capsys: pytest.CaptureFixture[str]
 ) -> None:

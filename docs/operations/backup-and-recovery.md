@@ -718,16 +718,17 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   whose text was written up to that second, and another writer's head that names the
   user with a name set up to that second; for a namespace's also a head first committed
   in the namespace up to that second whose text was written up to it. A commit that
-  stores no text (a metadata edit without `reindex`, a protection, a retag) moves the
+  stores no new text (a metadata edit with or without `reindex`, a write that sends the
+  text the document holds with no new original, `loom rechunk`, a protection, a retag)
+  moves the
   head's last commit: the writer, the text's time, the first commit and the time of
   every name it does not set stay, so
   a kept document the user wrote, or any of a namespace's, is recorded however often such
   a commit followed. A document whose text was written after that second gets no row,
   at an address the erasure kept too: one first written after the erasure, a text the
   user wrote after it over their own document or another writer's, whatever name of the
-  user it carries from before, and a text stored again unchanged after it (a metadata
-  edit with `reindex`, an unguarded write that sends the same text), which takes the
-  time of that write. A document that names the user only since after that second gets
+  user it carries from before, and a revision published from a draft after it, which
+  takes the time of its publish. A document that names the user only since after that second gets
   none, nor does one moved into an erased namespace after its erasure. Such a document
   stays once its hold is released, until an erasure requested after the release reaches
   it. Another writer's document that names the user since before is recorded whenever

@@ -18,8 +18,9 @@ from server.core.read_envelope import Envelope, NextCall
 from server.operations.reply_shape import ReplyChars
 
 # As audit.list pages (models_audit.py).
+# not a setting: the wire bound of a page of receipts
 _MAX_LIMIT = 500
-_DEFAULT_LIMIT = 50
+_DEFAULT_LIMIT = 50  # not a setting: the wire default of a page's `limit`
 _MAX_ACTORS = 20  # not a setting: the bound of one bound array of exact values
 
 
