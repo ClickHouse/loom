@@ -1174,8 +1174,8 @@ def _note_vouched(
 
 
 class _Denied(NamedTuple):
-    """A verified email that signs in to no account: why, for the audit row, and what the
-    page shows in place of that reason with the usual advice ('' for none)."""
+    """A verified email that signs in to no account: the audit reason, and the page's text
+    when it is not that reason with the usual advice."""
 
     reason: str
     shown: str = ""
@@ -1193,16 +1193,13 @@ async def no_account(
     and a device sign-in it was for is denied."""
     from server.auth import device, oidc
 
-    if isinstance(resolved, _Denied):
-        reason, shown = resolved
-    else:
-        reason = "no loom account for this email" if email else "verified email required"
-        shown = ""
-    await signin_denied(str(id_claims.get("email") or ""), reason)
+    if resolved is None:
+        resolved = _Denied("no loom account for this email" if email else "verified email required")
+    await signin_denied(str(id_claims.get("email") or ""), resolved.reason)
     await oidc.revoke(upstream, provider=provider)
     if pending["kind"] == "device":
         await device.deny(pending.get("user_code", ""))
-    return denied_page(shown or f"{reason}; ask your Loom operator for access")
+    return denied_page(resolved.shown or f"{resolved.reason}; ask your Loom operator for access")
 
 
 async def pending_connection(pending: dict[str, Any]) -> org_connections.Connection | None:

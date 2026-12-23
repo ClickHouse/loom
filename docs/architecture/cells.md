@@ -2157,13 +2157,14 @@ would then refuse its reactivation too.
 - **Sign-ins.** A sign-in in the org mints nothing either, and just-in-time provisioning
   writes no account in it: each reads the org's state as a call does
   (`login.refuse_unadmitted_org`; JIT through `tenancy.ensure_held`), with no router from
-  the deployment's own directory. The audit row of a refused sign-in gives `org not active`
-  or `org not registered` as its reason, whether the check or JIT refused it. A
-  password sign-in (`/v1/auth/login`) answers 403 `ORG_SUSPENDED` with the message a call
-  gets, and an MCP client's password form answers `access_denied` with it. A sign-in through
-  the identity provider (the dashboard's, a device's, an MCP client's) or a device sign-in
-  with a password shows a denied page with that message and, for a device, ends its grant.
-  Each answers 503 when the state cannot be read, as a call does.
+  the deployment's own directory. A password sign-in (`/v1/auth/login`) answers 403
+  `ORG_SUSPENDED` with the message a call gets, and an MCP client's password form answers
+  `access_denied` with it. A sign-in through the identity provider (the dashboard's, a
+  device's, an MCP client's) or a device sign-in with a password shows a denied page with
+  that message and, for a device, ends its grant. Such a sign-in also writes an
+  `auth.signin_denied` row whose reason is `org not active` or `org not registered`, whether
+  the check or JIT refused it. Every sign-in answers 503 when the state cannot be read, as a
+  call does.
 - **The release.** The build before the one that writes a suspension already refuses every
   state but `active`, in its gate and in its workers' check, so a process of either build
   refuses a suspended org during the rollout and after a rollback
