@@ -360,13 +360,13 @@ async def test_a_failing_slow_or_abstaining_decision_search_leaves_the_base(
     monkeypatch.setattr(
         "server.memory.app.search.handle_memory_search", _search(PLANES, [], delay=0.05)
     )
-    assert await repo_decisions.search_repo_decisions(BASE, TRUNK) is None
+    assert await repo_decisions.search_repo_decisions(BASE, TRUNK) == "dropped"
     # the decision search abstains: its hits are not an answer
     empty = _search({}, [])
     monkeypatch.setattr("server.memory.app.search.handle_memory_search", empty)
     degradations.begin()
     assert await repo_decisions.search_repo_decisions(BASE, TRUNK) is None
-    assert not degradations.happened("repo_decisions_dropped")
+    assert degradations.current() == []
 
     # its vector leg failed open: that it found none says nothing
     async def fails_open(inp: MemorySearchInput) -> MemorySearchOutput:
@@ -375,8 +375,8 @@ async def test_a_failing_slow_or_abstaining_decision_search_leaves_the_base(
         return out
 
     monkeypatch.setattr("server.memory.app.search.handle_memory_search", fails_open)
-    assert await repo_decisions.search_repo_decisions(BASE, TRUNK) is None
-    assert degradations.happened("repo_decisions_dropped")
+    assert await repo_decisions.search_repo_decisions(BASE, TRUNK) == "dropped"
+    assert degradations.current() == ["loom_search: repo_decisions_dropped (vector_leg_empty)"]
 
 
 @pytest.mark.asyncio
@@ -431,9 +431,9 @@ async def test_the_decision_search_is_merged_llm_free_and_carries_the_tokens_rea
         assert (settled.top_k, settled.legs, settled.memory_type) == (fetch, ["memory"], "decision")
         assert settled.floor_mode == "drop"
         assert _is_llm_free(settled) and settled._merged_into_parent
-        # an own_user token that names no user is refused, and the leg answers nothing
+        # an own_user token that names no user is refused, and the leg is dropped
         set_current_auth(unresolvable)
-        assert await repo_decisions.search_repo_decisions(BASE, TRUNK) is None
+        assert await repo_decisions.search_repo_decisions(BASE, TRUNK) == "dropped"
     finally:
         set_current_auth(None)
 

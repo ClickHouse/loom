@@ -56,7 +56,7 @@ from server.memory.app.search import date_window
 from server.memory.app.search.output import page_expired_output
 from server.memory.app.search_pages import PAGE_VERSION
 from server.memory.domain.search_types import Looked, NotesRead, RecentNote
-from server.observability import degradations, metrics
+from server.observability import metrics
 from server.observability.invocation import call_transport
 from server.operations import read_projection
 
@@ -213,8 +213,8 @@ async def _where(
     read: list[str] = []
     whole: list[str] = []
     unread: list[str] = []
-    for leg, namespaces, dropped in _reads(plan):
-        if leg in answered and not dropped:
+    for leg, namespaces, joined in _reads(plan):
+        if leg in answered and not (joined and looked[leg].repo_dropped):
             read.extend(looked[leg].read(namespaces))
             whole.extend(looked[leg].whole(namespaces))
             unread.extend(looked[leg].failed)
@@ -233,23 +233,21 @@ async def _where(
 
 def _reads(plan: SearchPlan) -> list[tuple[str, Sequence[str], bool]]:
     """The reads of `plan`'s memory and knowledge sections: the section, the namespaces, and
-    whether it was dropped without failing the section, as the reads of a code scope's
-    repository can be."""
+    whether it is the read of a code scope's repository that joins the section's own, which
+    can be dropped without failing the section (`Looked.repo_dropped`)."""
     repo = [plan.repo_namespace] if plan.repo_namespace else []
-    no_decisions = degradations.happened("repo_decisions_dropped")
-    no_documents = degradations.happened("repo_docs_dropped")
     own: Sequence[str] = plan.namespaces
     joined = repo
     request = plan.knowledge[0] if plan.knowledge is not None else None
     if isinstance(request, RepoSearchRequest):
         own = request.base.namespaces
         # None join a search filtered by source or link, nor one ordered by date.
-        joined = repo if request.extra is not None or no_documents else []
+        joined = repo if request.extra is not None or request.dropped else []
     return [
         ("memory", plan.namespaces, False),
-        ("memory", repo, no_decisions),
+        ("memory", repo, True),
         ("knowledge", own, False),
-        ("knowledge", joined, no_documents),
+        ("knowledge", joined, True),
     ]
 
 

@@ -424,6 +424,9 @@ class Looked:
     # The namespaces whose read failed or ran out of time.
     failed: list[str] = field(default_factory=list)
     notes: NotesRead = ""
+    # Whether the read of a code scope's repository, which joins the search, was dropped.
+    # Apart from `failed`: the search may read the repository's namespace itself.
+    repo_dropped: bool = False
 
     def read(self, scope: Iterable[str]) -> list[str]:
         """The namespaces of `scope` it read to the end."""

@@ -13,10 +13,10 @@ import pytest
 from server.assistant.api.models import AssistantAskOutput
 from server.auth.context import set_current_auth
 from server.core.read_envelope import Coverage, LegCoverage
-from server.knowledge.api.models_knowledge import KnowledgeSearchOutput
-from server.knowledge.app import coverage_sources, repo_docs
+from server.knowledge.api.models_knowledge import KnowledgeSearchInput, KnowledgeSearchOutput
+from server.knowledge.app import coverage_sources, knowledge_search, repo_docs
 from server.knowledge.app.coverage_sources import SourcesUnread
-from server.knowledge.app.knowledge_search import CheckedSearch
+from server.knowledge.app.knowledge_search import CheckedSearch, SearchRequest
 from server.knowledge.app.repo_docs import RepoSearchRequest
 from server.knowledge.app.source_access import ReadPlan
 from server.memory.api.models_crud import MemoryGetOutput
@@ -106,22 +106,17 @@ async def test_only_the_caller_reads_that_their_notes_were_not_searched(
     )
 
 
-def _documents(*namespaces: str, repo: str = "") -> Any:
-    """The knowledge scope of a plan: documents of `namespaces`, and of `repo` when named."""
+def _documents(*namespaces: str, repo: str = "", dropped: bool = False) -> Any:
+    """The knowledge scope of a plan: documents of `namespaces`, and of `repo` when named,
+    whose scope did not resolve when `dropped`."""
     base, extra = (SimpleNamespace(namespaces=read) for read in (namespaces, (repo,)))
-    request: Any = RepoSearchRequest(base, extra if repo else None, repo, 0.0)  # type: ignore[arg-type]
-    return request, None
+    joined: Any = extra if repo and not dropped else None
+    return RepoSearchRequest(base, joined, repo, 0.0, dropped), None  # type: ignore[arg-type]
 
 
-async def _where(
-    plan: SearchPlan, *dropped: str, looked: dict[str, Looked] | None = None, **states: str
-) -> str:
+async def _where(plan: SearchPlan, looked: dict[str, Looked] | None = None, **states: str) -> str:
     """What the search of `plan` says when its sections ended in `states`, none with a hit
-    and each with what it did not read in `looked`, and the reads of the repository noted
-    in `dropped` failed. The team's ledger counts the same."""
-    degradations.begin()
-    for effect in dropped:
-        degradations.partial("loom_search", effect)
+    and each with what it did not read in `looked`. The team's ledger counts the same."""
     legs = [
         LegCoverage.model_validate({"leg": n, "state": s, "hits": 0}) for n, s in states.items()
     ]
@@ -191,14 +186,22 @@ async def test_a_repository_is_unread_when_neither_section_read_it() -> None:
         repo_namespace="code",
         knowledge=_documents("home", repo="code"),
     )
-    both: Any = {"memory": "searched", "knowledge": "searched"}
-    for dropped in ((), ("repo_decisions_dropped",), ("repo_docs_dropped",)):
-        assert await _where(plan, *dropped, **both) == (
+    both = {"memory": "searched", "knowledge": "searched"}
+    for dropped in ((), ("memory",), ("knowledge",)):
+        looked = {leg: Looked(repo_dropped=True) for leg in dropped}
+        assert await _where(plan, looked, **both) == (
             "Nothing found. Searched: home, code, nothing else."
         )
     unread = "Nothing found. Searched: home, nothing else. Not searched in time: code."
-    assert await _where(plan, "repo_decisions_dropped", "repo_docs_dropped", **both) == unread
-    assert await _where(plan, "repo_docs_dropped", knowledge="searched") == unread
+    neither = {leg: Looked(repo_dropped=True) for leg in both}
+    assert await _where(plan, neither, **both) == unread
+    unresolved = dataclasses.replace(plan, knowledge=_documents("home", repo="code", dropped=True))
+    assert await _where(unresolved, neither, knowledge="searched") == unread
+    # The memory search of an `all_mine` scope read the repository's namespace itself.
+    fanned = dataclasses.replace(plan, namespaces=("home", "code"))
+    assert await _where(fanned, neither, **both) == (
+        "Nothing found. Searched: home, code, nothing else."
+    )
     filtered = dataclasses.replace(plan, knowledge=_documents("home"))
     assert await _where(filtered, memory="skipped", knowledge="searched") == (
         "Nothing found. Searched: home, nothing else."
@@ -264,6 +267,54 @@ async def test_loom_search_names_what_its_sections_read_of_their_namespaces(
         "Nothing found. Searched: home, nothing else. Not searched in time: ops.",
         "Nothing found. Searched: home, deploy, wiki, nothing else. Not searched in time: ops.",
     )
+
+
+@pytest.mark.parametrize("scope_fails", [False, True])
+async def test_a_dropped_repository_is_unread_when_the_request_lists_no_more_notes(
+    monkeypatch: pytest.MonkeyPatch, scope_fails: bool
+) -> None:
+    """Its decisions and its documents failed after eight other notes: `degraded` names
+    neither, and the sentence still says that the repository was not searched."""
+
+    async def memory_search(input: MemorySearchInput) -> MemorySearchOutput:
+        if input.namespace == "code":
+            raise RuntimeError("decisions unreadable")
+        return MemorySearchOutput(results=[], embedding_model="m", abstain=True)
+
+    async def resolve(input: KnowledgeSearchInput, *, scope: Any = None) -> SearchRequest:
+        if input.namespace == "code" and scope_fails:
+            raise RuntimeError("scope unreadable")
+        return SearchRequest(input, (input.namespace,), ())
+
+    async def run(request: SearchRequest, _: ReadPlan) -> CheckedSearch:
+        if request.namespaces == ("code",):
+            raise RuntimeError("documents unreadable")
+        renderer: Any = SimpleNamespace(marked=False)
+        found = KnowledgeSearchOutput(results=[], embedding_model="m")
+        return CheckedSearch(found, None, renderer, [], 0)
+
+    async def beside(search: Any, *_: Any, **__: Any) -> tuple[Any, SourcesUnread]:
+        return await search, SourcesUnread(TimeoutError())
+
+    monkeypatch.setattr("server.memory.app.search.handle_memory_search", memory_search)
+    monkeypatch.setattr(knowledge_search, "resolve_search", resolve)
+    monkeypatch.setattr(knowledge_search, "run_checked_search", run)
+    monkeypatch.setattr(coverage_sources, "beside", beside)
+    degradations.begin()
+    for i in range(8):
+        degradations.partial("search.query", f"step_{i}")
+    asked = KnowledgeSearchInput(org="acme", namespace="home", query="deploy day")
+    request = await repo_docs.resolve_repo_search(asked, repo_namespace="code")
+    plan = dataclasses.replace(
+        section_plan("memory", "knowledge"),
+        repo_namespace="code",
+        knowledge=(request, ReadPlan("acme")),
+    )
+    payload, cov = await fanout.search_sections(plan, NO_DEADLINE)
+    assert not any("repo_" in note for note in degradations.current())
+    out = SearchOutput(coverage=cov, memory=payload["memory"])
+    told = await handler._where(plan, cov, payload[fanout.SERVED_LOOKED], out)
+    assert told.own == ("Nothing found. Searched: home, nothing else. Not searched in time: code.")
 
 
 async def _memory_says(**asked: Any) -> str:

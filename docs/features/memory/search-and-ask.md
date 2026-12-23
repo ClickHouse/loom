@@ -655,7 +655,8 @@ An answer that found nothing says where it looked, in one sentence in `searched`
   `coverage` names the section that failed.
 - **What it leaves out.** Memories the caller may not read are never counted or mentioned.
   The sentence is the same whether or not one matched in another person's private notes or
-  in a namespace the caller does not reach.
+  in a namespace the caller does not reach. For the same reason a repository is named as
+  searched when the permission checks of its connected documents ran out of time.
 
 ### Paging
 

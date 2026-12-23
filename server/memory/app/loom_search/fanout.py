@@ -354,8 +354,9 @@ class _Knowledge(NamedTuple):
     otherwise than sent and the archived hits left out of the search whose hits it
     serves, with those that held no creation date under `date: "created"`, why the
     reranker did not run, the passages `collapse_documents` folded into each of its
-    hits, by ref, and the namespaces the search ended before (`_unreached`); the section
-    carries none of them."""
+    hits, by ref, the namespaces the search ended before (`_unreached`) and whether the
+    repository's documents were dropped from it (`_repo_dropped`); the section carries none
+    of them."""
 
     section: dict[str, Any]
     lexical: str | None
@@ -368,6 +369,7 @@ class _Knowledge(NamedTuple):
     documents_folded: Mapping[str, int] = MappingProxyType({})
     tier: str | None = None
     unreached: tuple[str, ...] = ()
+    repo_dropped: bool = False
 
 
 async def _filtered_knowledge(
@@ -430,6 +432,7 @@ async def _filtered_knowledge(
         documents,
         tier,
         served._unreached,
+        served._repo_dropped,
     )
 
 
@@ -861,6 +864,7 @@ async def _knowledge_result(
         documents,
         tier,
         unreached,
+        repo_dropped,
     ) = knowledge
     leg = knowledge_leg(
         lexical,
@@ -876,7 +880,7 @@ async def _knowledge_result(
         applied=list(applied),
         literal=literal,
         documents_folded=documents,
-        looked=Looked(unreached),
+        looked=Looked(unreached, repo_dropped=repo_dropped),
     )
     result.notes.add(notes)
     result.trimmed["below_floor"] = int(section.get(BELOW_FLOOR_DROPPED) or 0)

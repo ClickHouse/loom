@@ -13,7 +13,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
-from typing import Any
+from typing import Any, Literal
 
 from server.core.errors import VectorInputTooLargeError
 from server.core.shielded import to_its_end
@@ -28,10 +28,10 @@ log = logging.getLogger("loom.loom_search")
 
 async def search_repo_decisions(
     mem_input: MemorySearchInput, repo_namespace: str
-) -> tuple[MemorySearchOutput, MemorySearchInput] | None:
+) -> tuple[MemorySearchOutput, MemorySearchInput] | Literal["dropped"] | None:
     """The decision memories in `repo_namespace` that match `mem_input`'s
     query, with the input the search settled on; None when there is nothing to
-    add, when the search abstains, or on ordinary backend failures. Typed input
+    add or the search abstains, `dropped` on ordinary backend failures. Typed input
     refusals propagate. The token read scope is pinned as for the base search."""
     from server.memory.app.search import handle_memory_search
     from server.memory.app.search.scoring import one_per_key, per_key_fetch
@@ -98,7 +98,7 @@ async def search_repo_decisions(
         log.info(
             "repo decisions search on %s/%s did not answer: %s", mem_input.org, repo_namespace, e
         )
-        return None
+        return "dropped"
     # Only decision rows: no computed row, digest or entity summary from this pass.
     decisions = [h for h in out.results if h.memory_type == "decision" and h.source == "fact"]
     decisions = one_per_key(decisions, repo_namespace, mem_input.top_k)
@@ -106,6 +106,7 @@ async def search_repo_decisions(
     if out.abstain or not decisions or settled is None:
         if out._looked.failed:  # its vector leg failed open: not an answer of no decision
             degradations.partial("loom_search", "repo_decisions_dropped", "vector_leg_empty")
+            return "dropped"
         return None
     for h in decisions:
         if not h.namespace:
@@ -191,7 +192,8 @@ async def memory_with_repo_decisions(
             pass  # Preserve the base read's first failure after its sibling stops.
         raise
     found = await extra
-    if found is None:
+    if not isinstance(found, tuple):
+        base._looked.repo_dropped = found == "dropped"
         return base
     decisions, settled = found
     hits, added = merge_memory_hits(base.results, decisions.results, mem_input.namespace)

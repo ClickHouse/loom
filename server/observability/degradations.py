@@ -201,11 +201,6 @@ def current() -> list[str]:
     return _flat(_notes.get())
 
 
-def happened(effect: str) -> bool:
-    """Whether a note of this request has the effect `effect`."""
-    return any(entry.partition(": ")[2].partition(" (")[0] == effect for entry in current())
-
-
 def restore(entries: Any) -> None:
     """List `entries`, the notes of the request whose stored answer this one serves (a
     later page), as they were. Provider health counted them when they happened. Bounded
@@ -281,7 +276,6 @@ __all__ = [
     "Held",
     "begin",
     "current",
-    "happened",
     "hold",
     "keepable",
     "note",
