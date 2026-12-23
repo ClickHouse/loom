@@ -938,8 +938,10 @@ share of sessions with a recall apart from the comparison.
 
 **The comparison.** Both ratios are sums over the repetitions that `program` and the other arm
 both have valid and graded: dollars over resolved sessions, and seconds over resolved sessions.
-The bounds resample whole chains (`paired_ratio_bootstrap`), since repetitions of one chain
-move together. With few chains they are too narrow ([few clusters](#few-clusters)).
+The bounds resample whole chains (`bootstrap_statistic`), since repetitions of one chain
+move together. A resample in which an arm resolved nothing has no ratio, and with more than 1%
+of those the bounds are not measured. With few chains they are too narrow
+([few clusters](#few-clusters)).
 `bench/session_steps/preregistration.txt` fixes the measure, the order and the stop rule.
 
 Limits: a released plugin of another version can also differ from `program` in what is not an

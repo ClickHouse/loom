@@ -2440,7 +2440,7 @@ curl --retry 30 --retry-all-errors --silent --output /dev/null localhost:7777/v1
 for chain in $(jq -r '.[].id' bench/session_steps/tasks.json); do
   python bench/session_steps/run.py index --chain "$chain"
 done
-orders=("none today program irrelevant" "today program irrelevant none" "program irrelevant none today")
+orders=("none today program irrelevant" "today irrelevant none program" "none irrelevant program today")
 for chain in $(jq -r '.[].id' bench/session_steps/tasks.json); do
   for repetition in 1 2 3; do
     for arm in ${orders[repetition - 1]}; do
@@ -2456,9 +2456,11 @@ python bench/session_steps/run.py report --out var/steps
 
 - `session` adds one row to `<out>/sessions.tsv` and keeps the stream and the patch in
   `<out>/<chain>/<arm>-<repetition>/`. It exits 2 for a session that is not valid and 1 when it
-  starts none: the folder exists, or the arm's mean cost so far (3 dollars before its first
-  session) is more than what `--max-usd` has left. It passes what is left to the client as its
-  budget. One `session` at a time for an `<out>`.
+  starts none: the folder exists, or the arm's expected cost is more than what `--max-usd` has
+  left. That cost is the mean of the arm's sessions that ended all five turns, or 3 dollars before
+  the first. A session that ended inside a turn counts as at least that much, since the client
+  states no dollars for the turn. `session` passes what is left to the client as its budget. One
+  `session` at a time for an `<out>`.
 - `grade` applies each valid session's patch and the hidden tests in a new container. No test of
   a fix is ever in a container that an agent runs in.
 - `report` prints a table on stderr and JSON on stdout, and exits 2 when no repetition has

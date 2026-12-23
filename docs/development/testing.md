@@ -637,11 +637,13 @@ without blocking the turn) on the Ubuntu, macOS and Windows runners, and without
 on Windows.
 
 `.github/workflows/memory-evaluation.yml` runs when a change touches the sample evaluation,
-`bench/session_steps/`, the agent client's pin or the plugin's hooks: `evaluate` is the
+`bench/session_steps/` or a helper it imports, the agent client's pin, or the plugin's hooks,
+`lib/` or `bin/`: `evaluate` is the
 [team memory evaluation](../guides/evaluate-team-memory.md) on a sample repository, and
 `session-steps` runs a real Claude Code session of five turns in each arm of the
 [five-turn benchmark](../benchmarks/running.md#sessions-of-five-turns) against a scripted model
-and a server from source, and fails when a session was not set up as its arm says.
+and a server from source. It fails when a session was not set up as its arm says, when the
+scripted fixes are not graded as resolved, or when an arm with its recalls on recalls nothing.
 
 `.github/workflows/codeql.yml` runs CodeQL on pull requests into `main` or a `release/X.Y`
 line, on pushes to them, weekly and on demand: one `codeql (<language>)` check each for

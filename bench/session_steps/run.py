@@ -77,6 +77,7 @@ PROGRAM: Final = {
 OPTIONS: Final = {"program": PROGRAM, "irrelevant": PROGRAM}  # by arm; the others have none
 # A background task that ends late would start a turn of its own.
 CLIENT: Final = {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"}
+TURNS: Final = 5  # the prompts of every chain
 BREAK_TURN: Final = 4  # the planned failure comes before this prompt
 FIRST_SESSION_USD: Final = 3.0  # what an arm's first session is expected to cost
 TESTS_CAP_S: Final = 30 * 60
@@ -91,6 +92,12 @@ DATA_RUNNER: Final = {"pylint-dev/pylint": "tests/test_functional.py"}
 OUTCOME = re.compile(r"^(PASSED|FAILED|ERROR) (.+?)(?: - .*)?$", re.M)
 # The hooks that can print a memory.
 RECALL_HOOK = re.compile(r"/loom-(session-start|record|file-context|subagent-recall)\.mjs$")
+# Through a shell: a hook takes its nearest ancestor that is not a shell for the client, and names
+# the session's checkout to the MCP connection under that process. The status is the hook's.
+IRRELEVANT: Final = (
+    *("-o", "pipefail", "-c", 'node "$@" | node "$0"'),
+    "${CLAUDE_PLUGIN_ROOT}/irrelevant_hook.mjs",
+)
 ANSWERED: Final = (
     "SELECT success FROM analysis_agent_events WHERE operation = 'context.pack' ORDER BY ts LIMIT 1"
 )
@@ -446,14 +453,21 @@ def keep(out: Path, rows: Iterable[Mapping[str, Any]]) -> None:
     written.replace(out / "sessions.tsv")
 
 
-def allowance(rows: Iterable[Mapping[str, str]], arm: str, cap: float) -> float:
+def allowance(rows: Sequence[Mapping[str, str]], arm: str, cap: float) -> float:
     """What the next session of `arm` may spend: what the sessions so far, invalid ones too, left
-    of `cap`. Refused when its expected cost, the arm's mean so far, is more than that."""
-    spent = [(row["arm"], float(row["dollars"])) for row in rows]
-    left = cap - sum(dollars for _, dollars in spent)
-    expected = statistics.fmean([d for a, d in spent if a == arm and d] or [FIRST_SESSION_USD])
-    if expected > left:
-        sys.exit(f"${left:.2f} of ${cap:.2f} is left and a session of {arm} costs ${expected:.2f}")
+    of `cap`. A turn that was cut has no bill, so a session that ended inside a turn counts as at
+    least its arm's expected cost. Refused when that of `arm` is more than what is left."""
+    bills = [(row["arm"], float(row["dollars"]), int(row["turns"]) >= TURNS) for row in rows]
+
+    def expected(arm: str) -> float:
+        """The mean of the arm's sessions so far that ended their last turn."""
+        whole = [dollars for of, dollars, ended in bills if of == arm and ended and dollars]
+        return statistics.fmean(whole or [FIRST_SESSION_USD])
+
+    left = cap - sum(d if ended else max(d, expected(of)) for of, d, ended in bills)
+    costs = expected(arm)
+    if costs > left:
+        sys.exit(f"${left:.2f} of ${cap:.2f} is left and a session of {arm} costs ${costs:.2f}")
     return left
 
 
@@ -466,8 +480,8 @@ def version(plugin: Path) -> str:
 
 
 def irrelevant_copy(copy: Path) -> Path:
-    """This checkout's plugin with `irrelevant_hook.mjs` in front of every hook that can print a
-    memory."""
+    """This checkout's plugin with the output of every hook that can print a memory piped through
+    `irrelevant_hook.mjs`."""
     shutil.copytree(PLUGIN, copy, ignore=shutil.ignore_patterns("tests"))
     for name in ("irrelevant_hook.mjs", "irrelevant.txt"):
         shutil.copy(HERE / name, copy)
@@ -476,7 +490,7 @@ def irrelevant_copy(copy: Path) -> Path:
     for matchers in wired["hooks"].values():
         for hook in (hook for matcher in matchers for hook in matcher["hooks"]):
             if RECALL_HOOK.search(hook["args"][0]):
-                hook["args"].insert(0, "${CLAUDE_PLUGIN_ROOT}/irrelevant_hook.mjs")
+                hook.update(command="bash", args=[*IRRELEVANT, *hook["args"]])
     wiring.write_text(json.dumps(wired), encoding="utf-8")
     return copy
 
@@ -605,6 +619,10 @@ def converse(
         stream.write(line)
         if read.results(read.rows_of([line])):
             ask()
+    # The prompt that an ended client did not take is still in the buffer. The close sends it once
+    # more, which would raise in `Popen.__exit__`.
+    with contextlib.suppress(BrokenPipeError):
+        stdin.close()
     client.wait()
 
 
@@ -634,10 +652,12 @@ def play(
     ):
         try:
             converse(client, prompts, stream, before)
-            # Against the base commit, so a fix the agent committed is in the patch too.
-            patch = made.sh(f"git add -A && git diff --cached --binary {chain['base_commit']}")
+            # Against the base commit, so a fix the agent committed is in the patch too. `grade`
+            # leaves the hidden test files out by name, and a rename goes by its new name alone.
+            diff = f"git diff --cached --binary --no-renames {chain['base_commit']}"
+            patch = made.sh(f"git add -A && {diff}")
         except (KeyboardInterrupt, SystemExit) as e:  # what it spent still has to be in a row
-            client.terminate()  # `timeout` passes this on to the client
+            client.terminate()  # or its `docker exec`: the client then ends with the container
             stopped = f"the runner stopped it: {str(e).splitlines()[0] if str(e) else 'Ctrl-C'}"
     (cell / "patch.diff").write_text(patch, encoding="utf-8", errors="surrogateescape")
     return time.monotonic() - started, stopped
@@ -651,8 +671,8 @@ def network_of(args: argparse.Namespace) -> str:
 
 
 def session(args: argparse.Namespace) -> int:
-    """One session and its row, which holds what it spent whatever ended it. Exits 2 when the
-    session is not valid."""
+    """One session and its row, which whatever ended it holds the dollars the client last stated:
+    a turn that was cut has none. Exits 2 when the session is not valid."""
     out = Path(args.out)
     row: dict[str, Any] = {name: getattr(args, name) for name in ("chain", "arm", "repetition")}
     cell = cell_of(out, row)
@@ -748,11 +768,11 @@ def main() -> int:
         each.add_argument("--fake", action="store_true", help="the made-up chain, on this machine")
     for each in (one, indexed):
         each.add_argument("--server", default="loom-server", help="the Loom server's container")
-    indexed.add_argument("--tokens", default="var/session-steps/tokens", help="the tokens' folder")
     one.add_argument("--arm", choices=read.ARMS, required=True)
     one.add_argument("--repetition", type=int, default=1)
     one.add_argument("--baseline-plugin", default="", help="the plugin of the arm today")
-    one.add_argument("--max-usd", type=float, default=0.0, help="the cap on all rows of --out")
+    cap = "the cap on all rows of --out, with an estimate for a turn that was cut"
+    one.add_argument("--max-usd", type=float, default=0.0, help=cap)
     one.add_argument("--api-key-file", default="")
     one.add_argument("--claude", default="claude", help="the client, where it runs")
     one.add_argument("--loom-url", default="http://loom:7777", help="as the container reaches it")

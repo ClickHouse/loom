@@ -1,12 +1,11 @@
 #!/usr/bin/env node
-// The arm `irrelevant` of run.py: runs a hook of the plugin and puts prose about gardening, as
-// long as the real text, in every recalled-data block that the hook prints. The line above the
-// block, its tags and its guard stay. So the arm pays for the hook's time and characters, and
-// gets no memory. The length of each replaced text goes to stderr, which the client shows to
-// no model and run.py checks against what the session got.
+// The arm `irrelevant` of run.py: what a hook of the plugin prints goes through here, and prose
+// about gardening, as long as the real text, takes the place of every recalled-data block's
+// body. The line above the block, its tags and its guard stay. So the arm pays for the hook's
+// time and characters, and gets no memory. The length of each replaced text goes to stderr,
+// which the client shows to no model and run.py checks against what the session got.
 //
-//   node irrelevant_hook.mjs <hook script> [its arguments]
-import { spawnSync } from "node:child_process";
+//   node <hook script> [its arguments] | node irrelevant_hook.mjs
 import fs from "node:fs";
 
 const PROSE = fs.readFileSync(new URL("irrelevant.txt", import.meta.url), "utf8");
@@ -19,18 +18,13 @@ function irrelevant(text) {
   });
 }
 
-// The hook reads the host's own stdin.
-const { status, stdout } = spawnSync(process.execPath, process.argv.slice(2), {
-  stdio: ["inherit", "pipe", "inherit"],
-  encoding: "utf8",
-});
+const printed = fs.readFileSync(0, "utf8");
 let answer = null;
 try {
-  answer = JSON.parse(stdout);
+  answer = JSON.parse(printed);
 } catch {
   /* plain text, which is the context itself, or nothing */
 }
 const added = answer?.hookSpecificOutput;
 if (added?.additionalContext) added.additionalContext = irrelevant(added.additionalContext);
-process.stdout.write(answer ? JSON.stringify(answer) : irrelevant(stdout));
-process.exitCode = status ?? 1;
+process.stdout.write(answer ? JSON.stringify(answer) : irrelevant(printed));

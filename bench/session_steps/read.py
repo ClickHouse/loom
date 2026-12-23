@@ -3,19 +3,20 @@ was set up, what the arm did) and the rows of the sessions, compared by arm."""
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Final
 
-from bench.bootstrap import paired_ratio_bootstrap
+from bench.bootstrap import bootstrap_statistic
 
 HERE = Path(__file__).resolve().parent
 ARMS: Final = ("none", "today", "program", "irrelevant")
 COLUMNS: Final = (
     "chain repository arm repetition plugin_version state reason dollars wall_seconds turns "
-    "prompt_recalls error_recalls recall_characters seeded_keys fix_before_edit resolved"
+    "prompt_recalls error_recalls added_characters seeded_keys fix_before_edit resolved"
 ).split()
 
 Row = Mapping[str, Any]  # one line of a client's stream
@@ -76,12 +77,11 @@ def blocks(row: Row, kind: str) -> list[dict[str, Any]]:
 
 
 def shown(text: str, memories: Iterable[Memory]) -> set[str]:
-    """The keys of the seeded `memories` whose text or citation is in `text`. A line can be cut,
-    so a text counts by its first words."""
+    """The keys of the seeded `memories` whose text or citation, `[memory:<namespace>/<key>`, is in
+    `text`. A line can be cut, so a text counts by its first words."""
+    cited = set(re.findall(r"\[memory:[^/\s\]]+/([^\s\]]+)[\s\]]", text))
     return {
-        m["memory_key"]
-        for m in memories
-        if m["value"][:40] in text or re.search(rf"/{re.escape(m['memory_key'])}[\s\]]", text)
+        m["memory_key"] for m in memories if m["memory_key"] in cited or m["value"][:40] in text
     }
 
 
@@ -122,24 +122,24 @@ def not_rewritten(rows: Iterable[Row], memories: Collection[Memory]) -> list[str
     return problems
 
 
-def read_by_tool(rows: Iterable[Row], memories: Collection[Memory]) -> set[str]:
+def loom_calls(rows: Iterable[Row]) -> set[str]:
+    """The ids of the agent's calls of Loom's MCP tools."""
+    calls = (call for row in rows for call in blocks(row, "tool_use"))
+    return {call["id"] for call in calls if re.match(r"mcp__.*loom.*__", call["name"])}
+
+
+def read_by_tool(rows: Sequence[Row], memories: Collection[Memory]) -> set[str]:
     """The seeded keys the agent read itself, by Loom's MCP tools."""
-    calls: set[str] = set()
-    keys: set[str] = set()
-    for row in rows:
-        calls |= {
-            b["id"] for b in blocks(row, "tool_use") if re.match(r"mcp__.*loom.*__", b["name"])
-        }
-        for answer in blocks(row, "tool_result"):
-            if answer["tool_use_id"] in calls:
-                keys |= shown(json.dumps(answer.get("content"), ensure_ascii=False), memories)
-    return keys
+    calls = loom_calls(rows)
+    answers = [b for row in rows for b in blocks(row, "tool_result") if b["tool_use_id"] in calls]
+    return shown(json.dumps(answers, ensure_ascii=False), memories)
 
 
-def fix_before_edit(rows: Iterable[Row], signature: str, fix: Memory) -> str:
+def fix_before_edit(rows: Sequence[Row], signature: str, fix: Memory) -> str:
     """Whether the stored `fix` reached the agent between the first command that failed with
     `signature` and its next edit: "yes" or "no", and "" when no command failed so."""
     failed = False
+    reads = loom_calls(rows)  # the note about the failure holds its signature too
     for row in rows:
         if row.get("subtype") == "hook_response":
             # The client can report the failed call's own hook before the call's result.
@@ -148,7 +148,10 @@ def fix_before_edit(rows: Iterable[Row], signature: str, fix: Memory) -> str:
                 return "yes"
         elif failed and any(b["name"] in EDITS for b in blocks(row, "tool_use")):
             return "no"
-        failed |= any(signature in str(b.get("content")) for b in blocks(row, "tool_result"))
+        failed |= any(
+            signature in str(b.get("content")) and b["tool_use_id"] not in reads
+            for b in blocks(row, "tool_result")
+        )
     return "no" if failed else ""
 
 
@@ -220,7 +223,7 @@ def session_row(
         "turns": len(results(rows)),
         "prompt_recalls": sum("Loom recall for this prompt:" in text for text in added),
         "error_recalls": sum("Loom recall for this error:" in text for text in added),
-        "recall_characters": sum(map(len, added)),
+        "added_characters": sum(map(len, added)),
         "seeded_keys": len(shown("\n".join(added), memories)),
         "fix_before_edit": fix_before_edit(rows, signature, memories[0]),
     }
@@ -275,23 +278,32 @@ def _resolved(rows: Iterable[Mapping[str, str]]) -> list[Mapping[str, str]]:
 def _per_resolved(
     column: str, ours: Sequence[Mapping[str, str]], theirs: Sequence[Mapping[str, str]]
 ) -> dict[str, Any] | None:
-    """Both arms' `column` for each resolved session and the difference with its 95% bounds; None
-    when an arm resolved nothing, which has no such ratio."""
-    if not _resolved(ours) or not _resolved(theirs):
+    """Both arms' `column` for each resolved session and the difference with its 95% bounds. An arm
+    that resolved nothing has no such ratio: None when that is so over all pairs, and no `bounds`
+    when it is in more than 1% of the resamples."""
+
+    def ratio(rows: Collection[Mapping[str, str]]) -> float | None:
+        resolved = len(_resolved(rows))
+        return sum(float(row[column]) for row in rows) / resolved if resolved else None
+
+    def difference(pairs: Sequence[tuple[Mapping[str, str], Mapping[str, str]]]) -> float | None:
+        mine, others = (ratio(side) for side in zip(*pairs, strict=True))
+        return None if mine is None or others is None else mine - others
+
+    program, other = ratio(ours), ratio(theirs)
+    if program is None or other is None:
         return None
-
-    def items(rows: Iterable[Mapping[str, str]]) -> list[tuple[float, float]]:
-        return [(float(row[column]), float(row["resolved"] == "yes")) for row in rows]
-
-    def ratio(rows: Sequence[Mapping[str, str]]) -> float:
-        return sum(spent for spent, _ in items(rows)) / len(_resolved(rows))
-
-    difference = paired_ratio_bootstrap(items(ours), items(theirs), [r["chain"] for r in ours])
+    bounds = None
+    with contextlib.suppress(ValueError):  # too many resamples have no ratio
+        found = bootstrap_statistic(
+            list(zip(ours, theirs, strict=True)), difference, [row["chain"] for row in ours]
+        )
+        bounds = [round(found.lb, 4), round(found.ub, 4)]
     return {
-        "program": round(ratio(ours), 4),
-        "other": round(ratio(theirs), 4),
-        "difference": round(difference.mean, 4),
-        "bounds": [round(difference.lb, 4), round(difference.ub, 4)],
+        "program": round(program, 4),
+        "other": round(other, 4),
+        "difference": round(program - other, 4),
+        "bounds": bounds,
     }
 
 
@@ -310,7 +322,7 @@ def table(found: Mapping[str, Any]) -> str:
             got = versus[measure]
             said = "an arm resolved nothing"
             if got:
-                low, high = got["bounds"]
-                said = f"{got['program']} and {got['other']}, {got['difference']:+} [{low}, {high}]"
+                bounds = got["bounds"] or "(bounds not measured: too few resolved sessions)"
+                said = f"{got['program']} and {got['other']}, {got['difference']:+} {bounds}"
             lines.append(f"  {measure.replace('_', ' ')}: {said}")
     return "\n".join(lines)

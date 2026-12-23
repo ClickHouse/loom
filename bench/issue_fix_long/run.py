@@ -146,8 +146,8 @@ def settings(listed: list[dict[str, Any]]) -> str:
 
 def index(task: dict[str, Any], args: argparse.Namespace) -> None:
     """One task's repository indexed at its base commit in the server container --server names,
-    from a clone that ends at that commit, with its graph statistics, and a token that reads it.
-    It restarts that container, so one `index` runs at a time and no session runs beside it."""
+    from a clone that ends at that commit, with its graph statistics. It restarts that container,
+    so one `index` runs at a time and no session runs beside it."""
     name, base = code_namespace(task), task["base_commit"]
     git = f"git -C /app/var/code_repos/{name}.git"
     cut = (
@@ -173,6 +173,12 @@ def index(task: dict[str, Any], args: argparse.Namespace) -> None:
             break
     else:
         sys.exit(f"{task['id']}: no graph statistics 20 minutes after {args.server} restarted")
+    print(f"{task['id']}: indexed at {base[:10]} in {name}")
+
+
+def token(task: dict[str, Any], args: argparse.Namespace) -> None:
+    """A token that reads the task's index and a memory namespace of its own, in --tokens."""
+    name = code_namespace(task)
     memory = name.replace("code-", "fix-", 1)
     mint = ["loom", "mint-token", "--subject", "issue-fix-long", "--org", org(task)]
     minted = docker("exec", args.server, *mint, "--namespaces", memory, name, "--saves-to", memory)
@@ -182,7 +188,7 @@ def index(task: dict[str, Any], args: argparse.Namespace) -> None:
     file.parent.mkdir(parents=True, exist_ok=True)
     file.touch(mode=0o600)
     file.write_text(minted.stdout.strip().splitlines()[-1], encoding="utf-8")
-    print(f"{task['id']}: indexed at {base[:10]} in {name}; token in {file}")
+    print(f"{task['id']}: token in {file}")
 
 
 def bug_report(task: dict[str, Any]) -> str:
@@ -368,7 +374,9 @@ def main() -> None:
     if args.action == "settings":
         print(settings(tasks()))
     elif args.action == "index":
-        index(task_of(args.task), args)
+        task = task_of(args.task)
+        index(task, args)
+        token(task, args)
     else:
         session(args)
 

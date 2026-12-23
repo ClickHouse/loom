@@ -1,10 +1,13 @@
 """The five-turn session benchmark reads a client's stream the way its report needs: the bill, the
 proof that a session was set up as its arm says, and the tests that decide a chain."""
 
+import io
 import json
+import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +20,7 @@ FIX, OTHER = (
     {"memory_key": "billing/total", "value": "total() gets the prices of an order in cents."},
 )
 SIGNATURE = "KeyError: 'SHOP_STORE'"
+TOOL = "mcp__plugin_clickhouse-loom_loom__memory_search"
 CHAINS = json.loads((run.HERE / "tasks.json").read_text(encoding="utf-8"))
 
 
@@ -78,7 +82,7 @@ def _row(rows: list[Any], arm: str = "program", **says: Any) -> dict[str, Any]:
 def _kept(arm: str, chain: str, dollars: float, **columns: Any) -> dict[str, str]:
     row = dict.fromkeys(read.COLUMNS, "") | {"arm": arm, "chain": chain, "repetition": "1"}
     row |= {"state": "valid", "resolved": "yes", "dollars": dollars, "wall_seconds": 10}
-    row |= {"prompt_recalls": 0, "error_recalls": 0} | columns
+    row |= {"turns": run.TURNS, "prompt_recalls": 0, "error_recalls": 0} | columns
     return {name: str(value) for name, value in row.items()}
 
 
@@ -110,16 +114,41 @@ def test_a_cap_stops_the_next_session() -> None:
     # An arm with no session yet is expected to cost the default.
     with pytest.raises(SystemExit, match=r"today costs \$3\.00"):
         run.allowance(rows, "today", cap=9.9)
+    # A turn that was cut has no bill: its session counts as at least one of its arm that ended.
+    assert run.allowance([*rows, _kept("none", "c", 0.5, turns=2)], "none", cap=13) == 3.0
+    assert run.allowance([_kept("today", "a", 0.0, turns=0)], "none", cap=6) == 3.0
+    assert run.allowance([_kept("today", "a", 3.5, turns=2)], "none", cap=6.5) == 3.0
 
 
-def test_irrelevant_text_has_the_same_length(tmp_path: Path) -> None:
+def test_a_client_that_ended_between_two_turns_keeps_its_stream() -> None:
+    says = 'input(); print(\'{"type": "result"}\')'
+    pipe, stream = subprocess.PIPE, io.StringIO()
+    with subprocess.Popen([sys.executable, "-c", says], stdin=pipe, stdout=pipe, text=True) as one:
+        run.converse(one, ["first", "second"], stream, lambda turn: turn == 2 and one.wait())
+    assert read.results(read.rows_of(stream.getvalue().splitlines())) == [{"type": "result"}]
+
+
+def test_a_patch_that_renames_a_hidden_test_file_is_graded(tmp_path: Path) -> None:
+    chains = run.Chains(tmp_path)
+    (chain,) = chains.listed
+    agent = 'git mv tests/test_total.py tests/test_sum.py; echo \'{"type": "result"}\''
+    with run.box(chains, chain, "session") as made:
+        for task in chains.pair(chain):
+            made.apply(chains.change(task).fix_patch)
+        assert run.play(made, chain, ["fix"], ["sh", "-c", agent], {}, tmp_path)[1] == ""
+    patch = (tmp_path / "patch.diff").read_text(encoding="utf-8")
+    assert "tests/test_sum.py" in patch
+    assert run.resolved(chains, chain, patch, "grade")
+    assert not run.resolved(chains, chain, "", "grade")
+
+
+def test_irrelevant_text_has_the_same_length() -> None:
     node = shutil.which("node") or pytest.skip("needs node")
     body = f'- [memory:steps/{FIX["memory_key"]}] "{FIX["value"]}" é\n- another line'
     real = _hook("UserPromptSubmit", _recall("Loom recall for this prompt:", body))["stdout"]
-    hook = tmp_path / "hook.mjs"
-    hook.write_text(f"process.stdout.write({json.dumps(real)});", encoding="utf-8")
     replaced = subprocess.run(
-        [node, run.HERE / "irrelevant_hook.mjs", hook],
+        [node, run.HERE / "irrelevant_hook.mjs"],
+        input=real,
         capture_output=True,
         encoding="utf-8",
         check=True,
@@ -131,6 +160,41 @@ def test_irrelevant_text_has_the_same_length(tmp_path: Path) -> None:
     )
     assert not read.not_rewritten([row], [FIX])
     assert read.not_rewritten([row | {"stdout": real}], [FIX])
+
+
+def test_an_irrelevant_session_starts_as_the_plugins_own(tmp_path: Path) -> None:
+    shutil.which("node") or pytest.skip("needs node")
+    plugin = run.irrelevant_copy(tmp_path / "plugin")
+    wired = json.loads((plugin / "hooks/hooks.json").read_text(encoding="utf-8"))["hooks"]
+    (hook,) = wired["SessionStart"][0]["hooks"]
+    args = [arg.replace("${CLAUDE_PLUGIN_ROOT}", str(plugin)) for arg in hook["args"]]
+    home = {"HOME": str(tmp_path), "TMPDIR": str(tmp_path), "PATH": os.environ["PATH"]}
+    payload = json.dumps({"cwd": str(tmp_path), "session_id": "s", "source": "startup"})
+
+    def start(*args: str) -> int:
+        env = home | {"LOOM_BASE_URL": "http://127.0.0.1:9", "LOOM_API_KEY": "none"}
+        command = [hook["command"], *args]
+        done = subprocess.run(
+            command, input=payload, env=env, capture_output=True, encoding="utf-8", check=False
+        )
+        return done.returncode
+
+    assert start(*args) == 0
+    # The client's MCP headers helper looks the checkout up under the client, here this process.
+    (project,) = tmp_path.glob("loom-mcp-project-*.json")
+    assert json.loads(project.read_text(encoding="utf-8"))["identity"]["pid"] == os.getpid()
+    # A hook that fails says so to the client.
+    assert start(*(arg.replace("loom-session-start", "missing") for arg in args)) == 1
+
+
+def test_a_path_that_ends_in_a_key_is_no_note() -> None:
+    line = f"python -m pytest shop/{OTHER['memory_key']} -q"
+    assert read.shown(line, [FIX, OTHER]) == set()
+    for cited in (
+        f"[memory:steps/{OTHER['memory_key']}]",
+        f"[memory:s/{OTHER['memory_key']} by=me]",
+    ):
+        assert read.shown(cited, [FIX, OTHER]) == {OTHER["memory_key"]}
 
 
 def test_a_session_whose_plugin_did_not_load_is_not_compared() -> None:
@@ -169,6 +233,25 @@ def test_a_session_without_a_recall_stays_in_the_comparison() -> None:
     assert against["dollars_per_resolved"]["other"] == 4
 
 
+def test_too_few_resolved_sessions_leave_the_bounds_unmeasured() -> None:
+    def against(resolved: int) -> tuple[Any, str]:
+        ours = [_kept("program", str(n), 1) for n in range(8)]
+        theirs = [
+            _kept("today", str(n), 2, resolved="yes" if n < resolved else "no") for n in range(8)
+        ]
+        found = read.report([*ours, *theirs])
+        return found["program_against"]["today"]["dollars_per_resolved"], read.table(found)
+
+    # A third of the resamples hold no resolved session of `today`: they have no ratio.
+    cell, printed = against(1)
+    assert (cell["other"], cell["difference"], cell["bounds"]) == (16, -15, None)
+    assert "not measured: too few resolved sessions" in printed
+    cell, printed = against(6)
+    low, high = cell["bounds"]
+    assert low < cell["difference"] < high < 0
+    assert f"[{low}, {high}]" in printed
+
+
 def test_an_extra_result_makes_the_session_invalid() -> None:
     assert "3 results for 2 prompts" in _row(_session(turns=3))["reason"]
     short = _session(turns=1)
@@ -189,11 +272,13 @@ def test_the_fix_counts_when_it_comes_before_the_next_edit() -> None:
     assert _row(_session(*failure, edit, _error_recall(FIX)))["fix_before_edit"] == "no"
     assert _row(_session(*failure, _error_recall(OTHER), edit))["fix_before_edit"] == "no"
     assert _row(_session(edit))["fix_before_edit"] == ""
+    # The note names the failure too: an agent that reads it has met none.
+    noted = _call(TOOL), _answer(TOOL, FIX["value"])
+    assert _row(_session(*noted, edit))["fix_before_edit"] == ""
 
 
 def test_an_agent_that_reads_a_memory_itself_leaves_the_irrelevant_arm() -> None:
-    tool = "mcp__plugin_clickhouse-loom_loom__memory_search"
-    rows = _session(_call(tool), _answer(tool, FIX["value"]))
+    rows = _session(_call(TOOL), _answer(TOOL, FIX["value"]))
     assert _row(rows, arm="irrelevant")["state"] == "set_aside"
     assert _row(rows)["state"] == "valid"
 
@@ -217,7 +302,7 @@ def test_a_chain_without_failing_tests_is_refused() -> None:
 @pytest.mark.parametrize("chain", CHAINS, ids=lambda chain: chain["id"])
 def test_a_listed_chain_is_whole(chain: run.Chain) -> None:
     prompts, memories = chain["prompts"], chain["memories"]
-    assert len(prompts) == 5 and "{first}" in prompts[0] and "{second}" in prompts[2]
+    assert len(prompts) == run.TURNS and "{first}" in prompts[0] and "{second}" in prompts[2]
     assert list(chain["fail_to_pass"]) == [chain["first"], chain["second"]]
     assert all(chain["fail_to_pass"].values()), "not qualified"
     assert chain["repository"] in run.long_task.INSTALL

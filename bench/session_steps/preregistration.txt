@@ -16,9 +16,10 @@ Sessions
 - Arms: `none`, `today`, `program`, `irrelevant`, as `run.py` sets them up. The version of the plugin
   of `today` is chosen before the first session and is one version for the whole run.
 - 3 repetitions of each arm on each chain.
-- Order: chain by chain, repetition by repetition, one session at a time. The first arm of a
-  repetition is `none`, then `today`, then `program`, and the others follow in the order above, so no
-  arm always starts on the prompt cache that the same other arm left.
+- Order: chain by chain, repetition by repetition, one session at a time. The arms of a chain's three
+  repetitions run as `none today program irrelevant`, `today irrelevant none program` and
+  `none irrelevant program today`. From chain to chain each arm comes directly after each other arm
+  once, so no arm always starts on the prompt cache that the same other arm left.
 - Model, container and time limit: those of `bench/issue_fix_long/run.py`.
 - A namespace holds the chain's 8 notes, belongs to one session and is erased after it.
 
@@ -35,9 +36,10 @@ Measure
 Comparison
 - Pairs: the repetitions of a chain that both arms have valid and graded.
 - Clusters: chains. The 95% bounds come from 10,000 resamples of whole chains
-  (`bench/bootstrap.py`, `paired_ratio_bootstrap`).
+  (`bench/bootstrap.py`, `bootstrap_statistic`). A resample in which an arm resolved nothing has no
+  ratio. When more than 1% of the resamples have none, the bounds are not measured.
 - `program` costs less when the upper bound of its difference is below 0, more when the lower bound
-  is above 0, and otherwise the run is unresolved.
+  is above 0, and otherwise, also without bounds, the run is unresolved.
 - A verdict needs 40 chains. A run on fewer is a pilot: it reports its estimates and bounds, gives no
   verdict and changes no default.
 
@@ -45,6 +47,8 @@ Which sessions count
 - Invalid, counted and not compared: a session that was not set up as its arm says, one in which the
   client gave more results than prompts or ended inside a turn, one that the runner stopped, and one
   in which --max-usd ran out. Its dollars count against --max-usd.
+- A session that ended inside a turn counts against --max-usd as at least the mean of its arm's
+  sessions that ended all five turns, or 3 dollars before the first: its last turn has no bill.
 - Set aside, counted and not compared: a session of `irrelevant` in which the agent read a seeded
   note itself, by one of Loom's tools.
 - A session with no recall stays in: that an arm recalled nothing is its result.

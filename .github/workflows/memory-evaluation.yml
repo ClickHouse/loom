@@ -15,7 +15,12 @@ on:
       - docs/guides/evaluate-team-memory.md
       - bench/session_steps/**
       - bench/issue_fix_long/run.py
+      - bench/_http.py
+      - bench/bench_namespaces.py
+      - bench/bootstrap.py
       - .github/agent-clis/**
+      - scripts/code-toolchains/bind-native.cjs
+      - integrations/claude-code-plugin/bin/**
       - integrations/claude-code-plugin/hooks/**
       - integrations/claude-code-plugin/lib/**
       - integrations/claude-code-plugin/tests/e2e/agent-session.mjs
@@ -168,6 +173,10 @@ jobs:
           "${steps[@]}" grade --fake --out "$out"
           "${steps[@]}" report --out "$out" > "$RUNNER_TEMP/session-steps.json"
           cat "$out/sessions.tsv"
+          # The script fixes both bugs in every arm, and the planned failure starts a recall.
+          jq -e '([.arms[].resolved_share] | all(. == 1))
+            and .arms.program.recall_share == 1 and .arms.irrelevant.recall_share == 1' \
+            "$RUNNER_TEMP/session-steps.json"
       # The stream of a fake session holds no secret: its token ended with the server.
       - name: Upload the sessions
         if: ${{ !cancelled() }}
