@@ -3529,11 +3529,13 @@ changed. A page holding a meeting block is a meeting (`source_item_type`
 platform's assistant, each `<speaker>: <text>` paragraph of its transcript a turn of the
 speaker named (a transcript with no such paragraph gives none), and its notes the turns
 of their blocks' creators; a search hit in it names its speakers as a meeting's do. Any
-other page is `other_document`, whose hits name no speaker. A
-[person erasure](../architecture/speaker-erasure.md) finds each page by the user ids of
-its map and removes the person's blocks whole, keeping everyone else's, and every later
-write of the page leaves out the blocks of a person the namespace keeps out. A page's
-windows are cut at its turns' edges, as a meeting's are.
+other page is `other_document`, whose hits name no speaker. The
+[person erasure](../architecture/speaker-erasure.md) reads a page by the user ids of its
+map: an erasure keyed by a person's page store id removes their blocks whole, keeping
+everyone else's, and every later write of the page leaves out the blocks of a person the
+namespace keeps out. The preview takes no page store id yet, so it answers a `notion`
+source as `no_author_ids`. A page's windows are cut at its turns' edges, as a meeting's
+are.
 
 A child page is a document of its own. The child pages a read page holds are kept in the
 source's sync state, at most 200 per source (more are counted in their parent's
