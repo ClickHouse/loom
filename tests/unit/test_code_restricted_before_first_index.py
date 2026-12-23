@@ -98,6 +98,9 @@ class _Client:
     async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
         return dict(self.row) if self.row else None
 
+    async def query_all(self, sql: str, *_a: Any, **_k: Any) -> list[dict[str, Any]]:
+        return []  # no repository names an audience
+
     async def insert(self, table: str, rows: list[dict[str, Any]]) -> None:
         self.inserted.append((table, rows))
 

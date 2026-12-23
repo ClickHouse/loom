@@ -343,8 +343,10 @@ class _CH:
         return None
 
     async def query_all(
-        self, sql: str, params: dict[str, Any] | None = None
+        self, sql: str, params: dict[str, Any] | None = None, **_settings: Any
     ) -> list[dict[str, Any]]:
+        if "loom.code_repo_audience" in sql:  # no repository names an audience
+            return []
         if "loom.namespaces" in sql:  # the restricted or closed directory rows, as selected
             return [
                 {
@@ -2678,10 +2680,10 @@ async def test_a_trunk_is_not_restricted_past_a_branch_registered_while_the_call
     registry_reads: list[tuple[Any, dict[str, Any]]] = []  # the task, the settings sent
     answer = plane.ch.query_all
 
-    async def _recorded(sql: str, params: dict[str, Any] | None = None) -> Any:
+    async def _recorded(sql: str, params: dict[str, Any] | None = None, **settings: Any) -> Any:
         if "loom.code_repos" in sql and "count() AS n" not in sql:
             registry_reads.append((asyncio.current_task(), ch_mod.query_settings()))
-        return await answer(sql, params)
+        return await answer(sql, params, **settings)
 
     monkeypatch.setattr(plane.ch, "query_all", _recorded)
 

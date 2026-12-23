@@ -2866,7 +2866,9 @@ async def _set_audience(input: Any, cfg: Any) -> CodeRepoSetAccessOutput:
 
     ch = get_client()
     async with account_change(cfg.org, cfg.namespace):
-        access = _standing(cfg, await _directory_row(ch, cfg.org, cfg.namespace))
+        row = await _directory_row(ch, cfg.org, cfg.namespace)
+        # By its two rows, read under the claim; a branch removed meanwhile is refused.
+        access = _standing(cfg, row, await reg.live_row(cfg, ch))
         change = await repo_audience.validate_change(
             cfg,
             input.audience_grants,
