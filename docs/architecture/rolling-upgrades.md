@@ -17120,6 +17120,41 @@ in ClickHouse as before.
      `tests/unit/test_speaker_decisions_revisions.py` check N's side; the mixed-version
      gate does not check this rule.
 
+737. **A person erasure reads each scope namespace past the listed documents by every
+     stored version** (`375_speaker_scope_versions_gate.sql`, no statement;
+     `scopes.SCOPE_VERSIONS_MIGRATION`): in each namespace a `speaker` erasure names,
+     N's saga reads, past the documents the preview listed and never one the request left
+     out, every document any stored version of which names the person by email, Slack id
+     or upstream id (S6a), not only those whose head does. It records `erased` one whose
+     head no longer holds the person, names them by a name alone or has none, purges the
+     versions below its head, or every row under a deleted head that does not name them
+     by a name alone, and counts it in `copies_purged`; `speaker.decisions` judges the
+     decisions mined from its versions, and N's census counts such a document the saga
+     did not record and reopens `speaker.rewrite`. N-1 reads a scope namespace by its
+     heads alone: it leaves the versions below a head that stopped naming the person
+     before the preview, and its census counts none of them. So every confirmation on N
+     answers 503 `OVERLOADED`, reason `rollout_incomplete`, until `machines.fleet_at`
+     says every live replica runs migration 375, which implies 371 and 327, erasing
+     nothing; and N stores every scope with `scope_versions: true`, a top-level key N-1's
+     parser refuses, as it refuses any key it does not know (rule 695). An N-1 replica
+     that resumes a saga N started fails it before any step, having erased nothing more,
+     and N-1's `erasure.status` and `erasure.list` read every scope N stored as
+     unreadable and show it to an org-wide admin only; N's
+     `loom erasure-re-verify --resume` finishes it, after a rollback once N serves again.
+     A scope N-1 stored parses on N: N resumes it reading the scope's namespaces by every
+     version from the step it resumes at, and its census, which ends every run, counts
+     what a step N-1 completed left there, so the next resume runs that step again. When
+     N-1 then runs `speaker.purge_versions` of such a saga, it purges the documents N
+     recorded `erased` and counts them in `copies_purged`, as N does. Both builds'
+     release runners judge a held document N recorded `erased` alike, by the entry's
+     choices and every name. The fence form of a speaker saga is unchanged, so N-1's
+     fences hold N's sagas as before. A saga a build before 375 completed may have left
+     such versions: once N serves alone,
+     `loom erasure-re-verify --completed-since <time> --resume` counts them and runs the
+     steps that own them again. `tests/unit/test_speaker_prepare_refusals.py`,
+     `tests/unit/test_speaker_scope.py` and `tests/unit/test_speaker_saga_steps.py`
+     check N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

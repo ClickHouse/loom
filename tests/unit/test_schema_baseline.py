@@ -454,6 +454,7 @@ def test_the_journal_files() -> None:
         "372_memory_protection_gate.sql",
         "373_run_reads.sql",
         "374_receipt_coverage_gate.sql",
+        "375_speaker_scope_versions_gate.sql",
     ]
 
 

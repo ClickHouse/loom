@@ -81,20 +81,29 @@ SPEAKER_ERASURE_MIGRATION = 261
 # The migration whose build keys a speaker erasure by the person's upstream ids, writes
 # their hashes into the keep-out entry, strips the code plane's change-history rows
 # (`speaker.code_rows`), rewrites the copies a mirror line includes and purges the copies of
-# a passage its source removed since the preview. A confirmation that needs any of these
-# waits until every live replica runs it: an older build parses no such scope, refuses such
-# a passage as stale, and has no such step. tests/unit/test_speaker_prepare_refusals.py
+# a passage its source removed since the preview: an older build parses no such scope,
+# refuses such a passage as stale, and has no such step. SCOPE_VERSIONS_MIGRATION, which
+# every confirmation waits for, implies it. tests/unit/test_speaker_prepare_refusals.py
 # ties it to the file. Not a setting.
 PERSON_SOURCES_MIGRATION = 327
 
 # The migration whose build reads an included mirror by every stored version of its
 # documents, not their heads alone, and purges the versions below a head that no longer
-# holds the person. A confirmation that includes a mirror waits until every live replica
-# runs it, and the stored scope then holds `mirror_versions`, which an older build's
-# parser refuses: such a build would run the saga with those versions left and its census
-# blind to them. tests/unit/test_speaker_prepare_refusals.py ties it to the file. Not a
-# setting.
+# holds the person. A scope that includes a mirror holds `mirror_versions`, which an older
+# build's parser refuses: such a build would run the saga with those versions left and its
+# census blind to them. SCOPE_VERSIONS_MIGRATION implies it.
+# tests/unit/test_speaker_prepare_refusals.py ties it to the file. Not a setting.
 MIRROR_VERSIONS_MIGRATION = 371
+
+# The migration whose build reads each of the scope's namespaces past the documents the
+# preview listed by every stored version, not by heads alone: a document whose head
+# stopped naming the person before the preview is not listed, and the versions below it
+# that still name them by email, Slack id or upstream id are purged. Every confirmation
+# waits until every live replica runs it, and every stored scope holds `scope_versions`,
+# which an older build's parser refuses: such a build would run the saga with those
+# versions left and its census blind to them. tests/unit/test_speaker_prepare_refusals.py
+# ties it to the file. Not a setting.
+SCOPE_VERSIONS_MIGRATION = 375
 
 # The most namespaces one speaker preview searches, and one speaker erasure names, as a
 # `namespace_list` erasure's (`NAMESPACE_LIST_MAX`).
@@ -427,6 +436,10 @@ IGNORED_REQUEST_KEYS = frozenset({"preview_turns"})
 # by every stored version (MIRROR_VERSIONS_MIGRATION), and a build before it refuses the
 # scope whole, as its parser refuses any key it does not know.
 _MIRROR_VERSIONS = "mirror_versions"
+# Stored in every scope, always `true`: the saga reads the scope's namespaces past the
+# preview's documents by every stored version (SCOPE_VERSIONS_MIGRATION), and a build
+# before it refuses the scope whole.
+_SCOPE_VERSIONS = "scope_versions"
 _STORED_KEYS = _REQUEST_KEYS | {
     "v",
     "title_tokens",
@@ -435,11 +448,11 @@ _STORED_KEYS = _REQUEST_KEYS | {
     "preview_sha256",
     "report",
     _MIRROR_VERSIONS,
+    _SCOPE_VERSIONS,
 }
 _IDENTIFIER_KINDS = ("emails", "slack_user_ids", "speaker_names")
 # The person's upstream ids, `<kind>:<id>` as the source writes the id (a code-host
-# login): beside the other identifiers, and stored only when there are any, so a scope
-# without them reads on a build before PERSON_SOURCES_MIGRATION.
+# login): beside the other identifiers, and stored only when there are any.
 _UPSTREAM_IDS = "upstream_ids"
 # What a confirmation does with the copies a mirror line names.
 MirrorChoice = Literal["include", "leave"]
@@ -489,12 +502,6 @@ class SpeakerScope:
     def included_mirrors(self) -> tuple[str, ...]:
         """The mirrors whose copies of the person's items the erasure rewrites, by name."""
         return tuple(sorted(m for m, choice in self.mirrors.items() if choice == "include"))
-
-    @property
-    def needs_person_sources(self) -> bool:
-        """Whether its stored form holds the person's upstream ids or a mirror line, which
-        only a build at PERSON_SOURCES_MIGRATION reads."""
-        return bool(self.upstream_ids or self.mirrors)
 
 
 def _strings(value: object, what: str) -> tuple[str, ...]:
@@ -738,8 +745,9 @@ def parse_speaker_scope(scope_value: str) -> SpeakerScope:
     preview = parsed.get("preview_sha256", "")
     if preview and not (isinstance(preview, str) and _HASH.match(preview)):
         raise ValueError("speaker scope_value: preview_sha256 is a 64-hex hash")
-    if parsed.get(_MIRROR_VERSIONS, True) is not True:
-        raise ValueError(f"speaker scope_value: {_MIRROR_VERSIONS} is true when stored")
+    for key in (_MIRROR_VERSIONS, _SCOPE_VERSIONS):
+        if parsed.get(key, True) is not True:
+            raise ValueError(f"speaker scope_value: {key} is true when stored")
     return SpeakerScope(
         namespaces=namespaces,
         emails=emails,
@@ -784,8 +792,8 @@ def hash_speaker_scope(
     """The stored form of a request's scope: every identifier and selected label as its
     `person_hash`, the title token hashes added; `narrowed` holds name hashes already.
     Sorted keys, compact: the text the ledger and every fence reader hold. The upstream
-    ids and the mirror choices are stored only when there are any, and `mirror_versions`
-    only when a mirror is included."""
+    ids and the mirror choices are stored only when there are any, `mirror_versions` only
+    when a mirror is included, and `scope_versions` always."""
     identifiers = hashed_identifiers(org, scope)
     if not identifiers[_UPSTREAM_IDS]:
         del identifiers[_UPSTREAM_IDS]
@@ -810,6 +818,7 @@ def hash_speaker_scope(
         "decisions_reach": decisions_reach,
         "preview_sha256": preview_sha256,
         "report": {"namespace": report[0], "report_id": report[1]},
+        _SCOPE_VERSIONS: True,
     }
     if scope.mirrors:
         stored["mirrors"] = dict(scope.mirrors)

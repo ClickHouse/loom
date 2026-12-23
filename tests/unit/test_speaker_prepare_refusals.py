@@ -1,18 +1,17 @@
 """A speaker erasure's confirmation refuses in a fixed order and erases nothing when it
 does: a namespace at its keep-out cap, a hash that is not the record's, a mirror the
 preview did not list, a passage of the person changed or moved since the preview, and a
-fleet in which a replica cannot yet read an upstream id or a mirror line in a stored scope,
-purge the copies of a passage its source removed, or read an included mirror by every
-stored version. A passage the source removed refuses nothing once the fleet can, whether a
-copy still holds it or none does, and an entry holds the person's upstream ids only once
-every replica reads them.
+fleet in which a replica cannot yet read the scope's namespaces past the listed documents
+by every stored version, which every request waits for. A passage the source removed
+refuses nothing once the fleet can, whether a copy still holds it or none does, and an
+entry holds the person's upstream ids only once every replica reads them.
 
 A defect these fail on: a refusal answered after a write, a closed fleet gate that lets a
-request through or writes an upstream id hash, a scope stored with a mirror line or a
-removed passage accepted while a replica behind cannot read or purge it, an included mirror
-accepted while a replica behind would read it by its heads alone, a scope that includes a
-mirror stored without the key such a replica refuses, a moved passage erased without a new
-preview, a removed one refused, and a gate number that no longer names its migration.
+request through or writes an upstream id hash, a request accepted while a replica behind
+would read a scope namespace or an included mirror by its heads alone, a scope stored
+without the key such a replica refuses, or with the mirror key and no mirror included, a
+moved passage erased without a new preview, a removed one refused, and a gate number that
+no longer names its migration.
 """
 
 from __future__ import annotations
@@ -34,7 +33,11 @@ from server.erasure.app import speaker_entries, speaker_saga
 from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.keep_out import KEEP_OUT_UIDS_MIGRATION
 from server.erasure.domain.person_hash import person_hash
-from server.erasure.domain.scopes import MIRROR_VERSIONS_MIGRATION, PERSON_SOURCES_MIGRATION
+from server.erasure.domain.scopes import (
+    MIRROR_VERSIONS_MIGRATION,
+    PERSON_SOURCES_MIGRATION,
+    SCOPE_VERSIONS_MIGRATION,
+)
 from server.erasure.store import speaker_items
 from server.knowledge.app import speaker_documents
 from server.knowledge.app.speaker_documents import LoadedDoc
@@ -128,7 +131,7 @@ async def test_the_refusals_answer_in_order_and_each_erases_nothing(world: World
         elif fix == "passage":
             world.add(sw.timed(PLANNING, [("Ana Ruiz", SHIP, 1_000), ("Ben Ode", DEMO, 9_000)]))
         elif fix == "fleet":
-            world.fleet_runs = MIRROR_VERSIONS_MIGRATION
+            world.fleet_runs = SCOPE_VERSIONS_MIGRATION
     assert answers == [
         "suppressions_full",
         "preview_mismatch",
@@ -144,14 +147,14 @@ def _removed(world: World) -> None:
     world.add(sw.timed(PLANNING, [("Ben Ode", DEMO, 9_000)], revision=3))
 
 
-@pytest.mark.parametrize("case", ["upstream_id", "include", "leave", "removed_passage"])
-async def test_the_fleet_gate_closed_answers_503_for_what_a_replica_behind_cannot_run(
-    world: World, case: str
-) -> None:
-    """A fleet at the release before reads no upstream id or mirror line in a stored scope,
-    a left one included, and neither accepts a removed passage nor purges its copies."""
+@pytest.mark.parametrize("case", ["email", "upstream_id", "include", "leave", "removed_passage"])
+async def test_the_fleet_gate_closed_answers_503_for_every_request(world: World, case: str) -> None:
+    """A fleet at the release before reads a scope namespace past the listed documents by
+    its heads alone and parses no scope stored with `scope_versions`, so a request by email
+    alone with every passage in place waits as one naming an upstream id, a mirror line or
+    a removed passage does."""
     _previewed(world)
-    world.fleet_runs = PERSON_SOURCES_MIGRATION - 1
+    world.fleet_runs = SCOPE_VERSIONS_MIGRATION - 1
     if case == "removed_passage":
         _removed(world)
     body = _body(
@@ -168,36 +171,27 @@ async def test_the_fleet_gate_closed_answers_503_for_what_a_replica_behind_canno
     assert world.calls == [] and world.entries == {}
 
 
-@pytest.mark.parametrize("choice", ["include", "leave"])
-async def test_an_included_mirror_waits_for_every_replica_to_read_it_by_every_version(
-    world: World, choice: str
+@pytest.mark.parametrize("choice", ["include", "leave", None])
+async def test_a_stored_scope_holds_the_keys_a_replica_behind_refuses(
+    world: World, choice: str | None
 ) -> None:
-    """A fleet that reads mirror lines but reads a mirror by its heads alone refuses an
-    included mirror and stores a left one as before; once every replica reads it by every
-    stored version, the scope that includes it holds the key a replica behind refuses."""
+    """A fleet that reads a mirror by every version but a scope namespace by its heads
+    alone refuses every request; once every replica reads the scope by every stored
+    version, every scope holds `scope_versions`, and one that includes a mirror
+    `mirror_versions` too, keys a replica behind refuses."""
     _previewed(world)
-    world.fleet_runs = MIRROR_VERSIONS_MIGRATION - 1
-    body = _body(world, mirrors={MIRROR: choice})
-    if choice == "include":
-        with pytest.raises(OverloadedError) as e:
-            await speaker_saga.prepare(body, decisions_reach="scope")
-        assert e.value.extra.get("reason") == "rollout_incomplete"
-        assert world.calls == [] and world.entries == {}
-        world.fleet_runs = MIRROR_VERSIONS_MIGRATION
+    world.fleet_runs = MIRROR_VERSIONS_MIGRATION
+    body = _body(world, mirrors={MIRROR: choice} if choice else None)
+    with pytest.raises(OverloadedError) as e:
+        await speaker_saga.prepare(body, decisions_reach="scope")
+    assert e.value.extra.get("reason") == "rollout_incomplete"
+    assert world.calls == [] and world.entries == {}
+    world.fleet_runs = SCOPE_VERSIONS_MIGRATION
     stored = json.loads((await speaker_saga.prepare(body, decisions_reach="scope")).scope_value)
-    assert stored["mirrors"] == {MIRROR: choice}
+    assert stored["scope_versions"] is True
+    assert stored.get("mirrors") == ({MIRROR: choice} if choice else None)
     assert stored.get("mirror_versions") is (True if choice == "include" else None)
-
-
-async def test_a_request_by_email_alone_with_every_passage_in_place_needs_no_new_build(
-    world: World,
-) -> None:
-    _previewed(world)
-    world.fleet_runs = PERSON_SOURCES_MIGRATION - 1
-    accepted = await speaker_saga.prepare(_body(world), decisions_reach="scope")
-    # Stored with neither key, as a replica behind reads it.
-    stored = json.loads(accepted.scope_value)
-    assert "mirrors" not in stored and "upstream_ids" not in stored["identifiers"]
+    assert "upstream_ids" not in stored["identifiers"]
 
 
 async def test_an_entry_holds_upstream_ids_only_once_every_replica_reads_them(
@@ -222,15 +216,18 @@ async def test_an_entry_holds_upstream_ids_only_once_every_replica_reads_them(
 
 
 def test_the_gates_name_their_migrations_in_order() -> None:
-    """A renumbered gate file fails here, not silently in the confirmation's gate, the
-    confirmation's gate implies the one an entry's upstream ids wait for, and the gate of
-    an included mirror implies the confirmation's."""
+    """A renumbered gate file fails here, not silently in the confirmation's gate, and the
+    confirmation's gate implies the mirror's, the person sources' and the one an entry's
+    upstream ids wait for."""
     gate = MIGRATIONS_DIR / f"{PERSON_SOURCES_MIGRATION:03d}_person_erasure_sources_gate.sql"
     assert "PERSON_SOURCES_MIGRATION" in gate.read_text()
     assert PERSON_SOURCES_MIGRATION > KEEP_OUT_UIDS_MIGRATION
     versions = MIGRATIONS_DIR / f"{MIRROR_VERSIONS_MIGRATION:03d}_speaker_mirror_versions_gate.sql"
     assert "MIRROR_VERSIONS_MIGRATION" in versions.read_text()
     assert MIRROR_VERSIONS_MIGRATION > PERSON_SOURCES_MIGRATION
+    scope = MIGRATIONS_DIR / f"{SCOPE_VERSIONS_MIGRATION:03d}_speaker_scope_versions_gate.sql"
+    assert "SCOPE_VERSIONS_MIGRATION" in scope.read_text()
+    assert SCOPE_VERSIONS_MIGRATION > MIRROR_VERSIONS_MIGRATION
 
 
 async def test_a_passage_moved_into_another_authors_turn_is_stale(world: World) -> None:
