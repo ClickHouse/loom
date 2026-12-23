@@ -317,7 +317,7 @@ async def org_revoked(ch: Any, named: Collection[tuple[str, str]]) -> dict[tuple
     (`revocation.scim_org`, under the Postgres authority alone), each with its reason, the
     least of two: from Postgres under the Postgres authority, `PG_PAGE` pairs a statement;
     else `_REVOKED_IN_ORG`, in parts one form field carries."""
-    from server.auth.revocation import in_org_key, in_org_of
+    from server.auth.revocation import in_org_key, in_org_parts
     from server.core.ch_params import chunks
 
     wanted = set(named)
@@ -329,18 +329,14 @@ async def org_revoked(ch: Any, named: Collection[tuple[str, str]]) -> dict[tuple
             for r in await pg_revocation.org_outright_among(pairs[start : start + PG_PAGE])
         ]
     else:
-        # The statement lowers the stored key whole, so a row may be of another org spelt
-        # with other capitals: each row names its own org, as stored.
         keys = sorted({in_org_key(org, k).lower() for org, k in pairs})
-        rows = [
-            {
-                "org": in_org_of(r["key"]),
-                "subject": str(r["key"]).partition("/")[2].lower(),
-                "reason": r["reason"],
-            }
-            for part in chunks(keys)
-            for r in await ch.query_all(_REVOKED_IN_ORG, params={"keys": part})
-        ]
+        rows = []
+        for part in chunks(keys):
+            for r in await ch.query_all(_REVOKED_IN_ORG, params={"keys": part}):
+                org, subject = in_org_parts(str(r["key"]))
+                rows.append({"org": org, "subject": subject.lower(), "reason": r["reason"]})
+    # Both stores match the key lower-cased whole, so a row may be of another org spelt with
+    # other capitals: each row names its org as stored, and only an asked pair is kept.
     found: dict[tuple[str, str], str] = {}
     for r in rows:
         pair, why = (str(r["org"]), str(r["subject"])), str(r["reason"])

@@ -227,7 +227,7 @@ class _Snapshot:
             self.lapsing[row.key] = row.expires
             heapq.heappush(self.heap, (row.expires, row.key))
         if (key := row.key.removeprefix(CUTOFF_PREFIX)).startswith(IN_ORG_PREFIX):
-            self.in_orgs.setdefault(key.partition("/")[2].lower(), set()).add(key)
+            self.in_orgs.setdefault(in_org_parts(key)[1].lower(), set()).add(key)
 
     def _drop(self, key: str) -> None:
         self.versions.pop(key, None)
@@ -343,12 +343,19 @@ def in_org_key(org: str, subject: str) -> str:
     return f"{IN_ORG_PREFIX}{org.replace('%', '%25').replace('/', '%2F')}/{subject}"
 
 
+def in_org_parts(key: str) -> tuple[str, str]:
+    """The org and the subject of an `in_org_key` key, with or without its prefix (Postgres
+    stores the key past it)."""
+    org, _, subject = key.removeprefix(IN_ORG_PREFIX).partition("/")
+    return unquote(org), subject
+
+
 def _fold(key: str) -> str:
     """`key` with its subject lower-cased, as `revoked_outright_any_case` matches it: a
     revocation in one org keeps its org as spelt, since org names are case-sensitive."""
     if key.startswith(IN_ORG_PREFIX):
-        org, _, subject = key.partition("/")
-        return f"{org}/{subject.lower()}"
+        org, subject = in_org_parts(key)
+        return in_org_key(org, subject.lower())
     return key.lower()
 
 
@@ -368,9 +375,7 @@ def subject_key(org: str, subject: str) -> str:
 def in_org_of(key: str) -> str:
     """The org a revocation key (or its cutoff's) holds in alone; '' for every org."""
     key = key.removeprefix(CUTOFF_PREFIX)
-    if not key.startswith(IN_ORG_PREFIX):
-        return ""
-    return unquote(key.removeprefix(IN_ORG_PREFIX).partition("/")[0])
+    return in_org_parts(key)[0] if key.startswith(IN_ORG_PREFIX) else ""
 
 
 def token_scope(org: str) -> str:
@@ -395,7 +400,7 @@ def _anywhere(subject: str, org: str) -> list[str]:
     (`_in_orgs`); none for any other org, whose key `_own_keys` names."""
     if org != "*":
         return []
-    return [k for k in _in_orgs.get(subject.lower(), ()) if k.partition("/")[2] == subject]
+    return [k for k in _in_orgs.get(subject.lower(), ()) if in_org_parts(k)[1] == subject]
 
 
 def revoked_outright_any_case(subject: str, org: str) -> bool:
@@ -640,7 +645,7 @@ def _with_in_orgs(index: Mapping[str, Set[str]], keys: Iterable[str]) -> dict[st
     out = dict(index)
     for key in keys:
         if key.startswith(IN_ORG_PREFIX):
-            subject = key.partition("/")[2].lower()
+            subject = in_org_parts(key)[1].lower()
             out[subject] = frozenset({*out.get(subject, ()), key})
     return out
 
@@ -1025,8 +1030,10 @@ def _subject_of(key: str) -> str:
     """The subject a stored key revokes: past its prefixes, and past the org of a key that
     names one."""
     key = key.removeprefix(CUTOFF_PREFIX).removeprefix(SCIM_PREFIX)
-    if key.startswith((IN_ORG_PREFIX, ORG_SCIM_PREFIX)):
-        return key.partition("/")[2]  # no org in these keys holds a `/`
+    if key.startswith(IN_ORG_PREFIX):
+        return in_org_parts(key)[1]
+    if key.startswith(ORG_SCIM_PREFIX):
+        return key.partition("/")[2]  # an org SCIM token's org is a DNS label
     return key
 
 
@@ -1121,9 +1128,9 @@ def _org_key(key: str) -> tuple[str, str, str] | None:
     revocation in one org is read back as `in_org_key` encoded it."""
     for prefix, kind in _ORG_KINDS:
         if key.startswith(prefix):
-            org, _, subject = key.removeprefix(prefix).partition("/")
             if prefix.endswith(IN_ORG_PREFIX):
-                org = unquote(org)
+                return kind, *in_org_parts(key.removeprefix(prefix))
+            org, _, subject = key.removeprefix(prefix).partition("/")
             return kind, org, subject
     return None
 

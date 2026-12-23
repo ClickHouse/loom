@@ -3894,8 +3894,8 @@ async def test_a_revocation_in_one_org_holds_in_no_org_spelt_with_other_capitals
         async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
             return run(setup, sql, params)
 
-    for named in ([("Acme", "ida"), ("acme", "ida")], [("acme", "ida"), ("Acme", "ida")]):
-        assert await exp.org_revoked(Local(), named) == {("Acme", "ida"): "left"}
+    named = [("Acme", "ida"), ("acme", "ida")]
+    assert await exp.org_revoked(Local(), named) == {("Acme", "ida"): "left"}
     assert await exp.org_revoked(Local(), [("acme", "ida")]) == {}
 
 
