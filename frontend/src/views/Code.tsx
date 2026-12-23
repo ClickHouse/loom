@@ -21,6 +21,7 @@ import {
   useDeferredValue,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useReducer,
   useRef,
@@ -1382,12 +1383,12 @@ const INDEX_NAME_RULE = `Lowercase letters, digits and single hyphens between th
  *  (`REMOTE_REFUSED`) — or when the person says up front that the repository is private.
  *  An answer belongs to the value it was asked for. A branch lookup's list or refusal that
  *  arrives while the Repository field holds another value is dropped; one for a value typed
- *  away and back is kept. An add's refusal for another value is said in a toast that names
- *  the value, and an add that went through is applied whatever the field holds. The token
- *  step is on screen only while the field holds the value that was refused.
- *  A typed token is kept through every edit of the Repository field, off screen while the
- *  value is a path. One that went to a remote goes to another only at a press: the field
- *  starts no lookup of its own that would take it there.
+ *  away and back is kept. An add that fails once the field holds another value is said in a
+ *  toast that names the value, and an add that went through is applied whatever the field
+ *  holds. The token step is on screen only while the field holds the value that was refused.
+ *  A token is sent only by a press: Find branches, Enter, the branch search or Add. With
+ *  one on screen the Repository field starts no lookup of its own, so leaving the field
+ *  lists no branches until a press.
  *  The one user of a single-user server may name a checkout on the server's disk
  *  instead (`isPath`): it takes no token, and a refusal is shown in the server's words.
  *  Under Advanced, a name stands in each index's namespace in place of the repository's
@@ -1410,30 +1411,37 @@ export function AddRepositoryDialog({
   const [repo, setRepo] = useState("");
   const [branch, setBranch] = useState("");
   const [rule, setRule] = useState<"open" | "restricted">("open");
-  // Two things put the token field on screen, and an edit of the Repository field ends
-  // neither. The person wants it: they pressed the offer, or typed in the field. It is then
-  // on screen for every remote. Or a remote would not show a value without a token: kept
-  // as that value, and the step is on screen while the field holds it. A path has the field
-  // off screen in both cases, until the value is a remote again.
+  // The two things that put the token field on screen, neither ended by an edit of the
+  // Repository field. The person wants it: they pressed the offer, or typed in the field.
+  // Or a remote would not show a value without a token, kept as that value.
   const [tokenWanted, setTokenWanted] = useState(false);
   const [refusedRepo, setRefusedRepo] = useState<string | null>(null);
   const [token, setToken] = useState("");
-  // The remote the token last went to; none once its text changes.
-  const tokenRemote = useRef<string | null>(null);
   // The token field takes the focus from the events that take it from where it was, counted
   // here: the press of the offer and a lookup's refusal while the offer holds the focus,
   // which both remove the offer, and an add refused for a token, which holds the Add button
   // that was pressed. It takes none from its mount, so a field that returns when a path
-  // becomes a remote leaves the focus in the Repository field.
+  // becomes a remote leaves the focus in the Repository field. The focus moves with the
+  // commit that removes the control, before it can fall to the dialog.
   const offer = useRef<HTMLButtonElement>(null);
   const tokenField = useRef<HTMLInputElement>(null);
   const [tokenFocus, setTokenFocus] = useState(0);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (tokenFocus) tokenField.current?.focus();
   }, [tokenFocus]);
+  // In the same way the search field takes the focus from "Search the remote", which its own
+  // answer removes.
+  const searchRemote = useRef<HTMLButtonElement>(null);
+  const searchField = useRef<HTMLInputElement>(null);
+  const [searchFocus, setSearchFocus] = useState(0);
+  useLayoutEffect(() => {
+    if (searchFocus && !searchRemote.current) searchField.current?.focus();
+  }, [searchFocus]);
   // Branches are chosen from what the remote shows, not typed.
   const [remote, setRemote] = useState<CodeRepoRemoteBranches | null>(null);
-  const [looking, setLooking] = useState(false);
+  // The branch lookups in flight, each with the value it asks. The end of one takes only
+  // itself off the list, and Cancel forgets them all.
+  const [looking, setLooking] = useState<readonly { repo: string }[]>([]);
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [search, setSearch] = useState("");
   const [advanced, setAdvanced] = useState(false);
@@ -1456,7 +1464,7 @@ export function AddRepositoryDialog({
     setRefusedRepo(null);
     setToken("");
     setRemote(null);
-    setLooking(false);
+    setLooking([]);
     setPicked(new Set());
     setSearch("");
     setAdvanced(false);
@@ -1472,6 +1480,8 @@ export function AddRepositoryDialog({
   // The value the field holds now, for an answer that arrives later.
   const held = useRef(cleanRepo);
   held.current = cleanRepo;
+  // The buttons that ask for branches are busy for the value on screen alone.
+  const lookingHere = looking.some((call) => call.repo === cleanRepo);
   // A checkout on the server's disk, written as an absolute path or a file:/// URL and
   // sent as typed. The server takes one from the one user of a single-user server alone,
   // so the form offers it to nobody else.
@@ -1484,10 +1494,10 @@ export function AddRepositoryDialog({
   // The remote would not show this value without a token: the words that say so are on
   // screen and the add waits for a token. It is never a path, which no remote refuses.
   const refused = refusedRepo === cleanRepo;
-  // A path takes no token, and the server refuses one sent with it: the token field is off
-  // screen while the value is a path, and is back with its text for a remote. For a remote
-  // that was not refused it is a plain field, sent if filled. A token is sent only while
-  // its field is on screen.
+  // Wanted, the token field is on screen for every remote, and for one that was not refused
+  // it is a plain field, sent if filled. A path takes no token, and the server refuses one
+  // sent with it: the field is off screen while the value is a path, and is back with its
+  // text for a remote. A token is sent only while its field is on screen.
   const showToken = !isPath && (tokenWanted || refused);
   const sentToken = showToken ? token.trim() : "";
   /** Whether a refusal is the remote asking for a token, which opens the token step. A
@@ -1518,16 +1528,19 @@ export function AddRepositoryDialog({
   /** Ask the remote which branches exist (the first 60 matching `q`; default and
    *  indexed always ride); a refusal becomes the token step. A search the shown page
    *  cannot answer asks the server again with the query. The answer is of the value the
-   *  call was made with: the list and the refusal are dropped once the field holds another. */
+   *  call was made with: the list and the refusal are dropped once the field holds another.
+   *  A value that is being asked is not asked again, and another value does not wait for it. */
   const lookup = async (q = "") => {
-    if (!repoValid || looking) return;
+    if (!repoValid || lookingHere) return;
     const asked = cleanRepo;
-    if (sentToken) tokenRemote.current = asked;
-    setLooking(true);
+    const call = { repo: asked };
+    setLooking((calls) => [...calls, call]);
     setError(null);
     try {
       const r = await remoteBranches(org, asked, sentToken, q);
       if (held.current !== asked) return;
+      // The list can remove "Search the remote": where it holds the focus, the search field takes it.
+      if (searchRemote.current && searchRemote.current === document.activeElement) setSearchFocus((n) => n + 1);
       setRemote(r);
       if (!q) {
         const taken = new Set(r.indexed.map((x) => x.branch));
@@ -1543,7 +1556,7 @@ export function AddRepositoryDialog({
         setRefusedRepo(asked);
       } else setError(humanizeError(err, { read: true }));
     } finally {
-      setLooking(false);
+      setLooking((calls) => calls.filter((c) => c !== call));
     }
   };
   // The chips shown: what the server returned (bounded), filtered by the
@@ -1580,7 +1593,6 @@ export function AddRepositoryDialog({
     e.preventDefault();
     if (!valid) return;
     const asked = cleanRepo;
-    if (sentToken) tokenRemote.current = asked;
     setBusy(true);
     setError(null);
     try {
@@ -1684,10 +1696,9 @@ export function AddRepositoryDialog({
                     setError(null);
                   }}
                   onBlur={() => {
-                    // Nobody pressed for this lookup: it is not made where it would take the
-                    // token to a remote other than the one the token last went to.
-                    const tokenStays = !sentToken || tokenRemote.current === null || tokenRemote.current === cleanRepo;
-                    if (repoValid && !remote && tokenStays) void lookup();
+                    // Nobody pressed for this lookup, and only a press sends a token: with
+                    // one on screen it is not made.
+                    if (repoValid && !remote && !sentToken) void lookup();
                   }}
                   onKeyDown={(e) => {
                     if (e.key === "Enter") {
@@ -1704,7 +1715,7 @@ export function AddRepositoryDialog({
                 type="secondary"
                 htmlType="button"
                 iconLeft="git-merge"
-                busy={looking}
+                busy={lookingHere}
                 disabled={!repoValid}
                 onClick={() => void lookup()}
               >
@@ -1748,6 +1759,7 @@ export function AddRepositoryDialog({
                   <div className="flex flex-wrap items-center gap-2 mb-2">
                     <div className="basis-full sm:basis-auto sm:flex-1">
                       <SearchField
+                        ref={searchField}
                         aria-label="Search branches"
                         value={search}
                         onChange={(v) => setSearch(v)}
@@ -1765,9 +1777,10 @@ export function AddRepositoryDialog({
                     </span>
                     {askRemote && (
                       <BusyButton
+                        ref={searchRemote}
                         type="secondary"
                         htmlType="button"
-                        busy={looking}
+                        busy={lookingHere}
                         onClick={() => void lookup(search.trim())}
                       >
                         {isPath ? "Search all branches" : "Search the remote"}
@@ -1862,7 +1875,6 @@ export function AddRepositoryDialog({
                   value={token}
                   onChange={(v) => {
                     setToken(v);
-                    tokenRemote.current = null;
                     // Typed in, the field is the person's: it stays for every remote.
                     setTokenWanted(true);
                   }}
@@ -1965,8 +1977,11 @@ export function AddRepositoryDialog({
                   value={prefixes}
                   onChange={(v) => setPrefixes(v)}
                   placeholder="src/, include/"
+                  aria-describedby="add-prefixes-hint"
                 />
-                <div className="text-xs text-text-muted mt-1">Comma-separated prefixes. Empty = the whole tree.</div>
+                <div id="add-prefixes-hint" className="text-xs text-text-muted mt-1">
+                  Comma-separated prefixes. Empty = the whole tree.
+                </div>
               </div>
               <div>
                 <TextField
@@ -1975,8 +1990,9 @@ export function AddRepositoryDialog({
                   value={exclude}
                   onChange={(v) => setExclude(v)}
                   placeholder="**/generated/**, third_party/**"
+                  aria-describedby="add-exclude-hint"
                 />
-                <div className="text-xs text-text-muted mt-1">
+                <div id="add-exclude-hint" className="text-xs text-text-muted mt-1">
                   Globs, comma-separated. Vendored and generated code usually.
                 </div>
               </div>
@@ -1986,8 +2002,9 @@ export function AddRepositoryDialog({
                   label="Skip generated files"
                   checked={skipGenerated}
                   onCheckedChange={(x) => setSkipGenerated(x === true)}
+                  aria-describedby="add-skip-generated-hint"
                 />
-                <div className="mt-1 text-xs text-text-muted">
+                <div id="add-skip-generated-hint" className="mt-1 text-xs text-text-muted">
                   Files that say so in their header (<span className="font-mono">Code generated … DO NOT EDIT</span>,{" "}
                   <span className="font-mono">@generated</span>) and the repository's own{" "}
                   <span className="font-mono">.gitattributes</span> rules. Their sources stay indexed.
@@ -2005,6 +2022,7 @@ export function AddRepositoryDialog({
                     );
                     if (v !== null) setProducer(v);
                   }}
+                  triggerProps={{ "aria-describedby": "add-producer-hint" }}
                 >
                   {PRODUCERS.map((o) => (
                     <Select.Item key={o.value || DETECT} value={o.value || DETECT}>
@@ -2012,7 +2030,7 @@ export function AddRepositoryDialog({
                     </Select.Item>
                   ))}
                 </Select>
-                <div className="text-xs text-text-muted mt-1">
+                <div id="add-producer-hint" className="text-xs text-text-muted mt-1">
                   A parser indexes the repository's files; a compiler tier adds exact cross-file calls on top. Left to
                   the tree, the tier is detected from go.mod, tsconfig, CMakeLists, pyproject, pom.xml, a Gradle build
                   file or build.sbt.
