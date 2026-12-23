@@ -87,7 +87,7 @@ def _http_summary(op: str, status: int) -> str:
     return f"{op}: HTTP {status}"
 
 
-def _explain_http(op: str, status: int, body: dict[str, Any], base_url: str) -> str:
+def explain_http(op: str, status: int, body: dict[str, Any], base_url: str) -> str:
     detail = body.get("detail") or body.get("error") or body.get("message") or ""
     if isinstance(detail, dict):
         detail = detail.get("message") or json.dumps(detail)
@@ -150,7 +150,7 @@ def ingest_file(
         f"{base_url}/v1/knowledge.upload?{urlencode(params)}", path.read_bytes(), token
     )
     if status != 201:
-        return source_uri, up, _explain_http("knowledge.upload", status, up, base_url)
+        return source_uri, up, explain_http("knowledge.upload", status, up, base_url)
     body = {
         "org": org,
         "namespace": namespace,
@@ -162,7 +162,7 @@ def ingest_file(
     }
     status, job = _post_json(base_url, "knowledge.ingest", body, token)
     if status != 200:
-        return source_uri, job, _explain_http("knowledge.ingest", status, job, base_url)
+        return source_uri, job, explain_http("knowledge.ingest", status, job, base_url)
     ask = {"org": org, "namespace": namespace, "ingestion_id": job.get("ingestion_id", "")}
     deadline = _monotonic() + INGEST_WAIT_S
     while True:
@@ -171,7 +171,7 @@ def ingest_file(
             return (
                 source_uri,
                 state,
-                _explain_http("knowledge.ingest_status", status, state, base_url),
+                explain_http("knowledge.ingest_status", status, state, base_url),
             )
         done = not state.get("found") or state.get("state") in _INGEST_DONE
         if done or _monotonic() >= deadline:
@@ -216,7 +216,7 @@ def search_evidence(
     }
     status, out = _post_json(base_url, "knowledge.search", body, token)
     if status != 200:
-        return [], _explain_http("knowledge.search", status, out, base_url)
+        return [], explain_http("knowledge.search", status, out, base_url)
     results = out.get("results")
     return (results if isinstance(results, list) else []), ""
 
@@ -227,7 +227,7 @@ def synthesize(
     body = {"org": org, "namespace": namespace, "source_uris": [source_uri], "task": question}
     status, out = _post_json(base_url, "knowledge.synthesize", body, token, timeout=180.0)
     if status != 200:
-        return {}, _explain_http("knowledge.synthesize", status, out, base_url)
+        return {}, explain_http("knowledge.synthesize", status, out, base_url)
     return out, ""
 
 
@@ -334,7 +334,7 @@ def _cmd_demo(args: argparse.Namespace) -> int:
 
     status, health = _get_json(f"{base_url}/v1/health", token)
     if status != 200 or not health:
-        print(f"✗ {_explain_http('GET /v1/health', status, health, base_url)}", file=sys.stderr)
+        print(f"✗ {explain_http('GET /v1/health', status, health, base_url)}", file=sys.stderr)
         return 1
     org, namespace, why = resolve_identity(args, token, base_url)
     if not namespace:

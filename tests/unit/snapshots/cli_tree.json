@@ -69605,6 +69605,8 @@
         "help",
         "restored",
         "point",
+        "report",
+        "journal_read_only",
         "allow_live",
         "json",
         "dry_run",
@@ -69654,7 +69656,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": "the store restored from a backup; the other store's records are run again in it. both is refused: later erasures and redactions are in neither backup",
+       "help": "the store restored from a backup; the other store's records and the governance journal are run again in it. both is refused: reconcile each store in turn",
        "metavar": null
       },
       {
@@ -69662,14 +69664,44 @@
         "--point"
        ],
        "dest": "point",
-       "action": "_StoreAction",
+       "action": "_AppendAction",
        "default": null,
        "const": null,
        "choices": null,
        "nargs": null,
        "type": null,
        "required": true,
-       "help": "the restored backup's time (ISO 8601, UTC when no offset), from the backup's own metadata",
+       "help": "the restored backup's time (ISO 8601, UTC when no offset): one bare time, or GROUP=TIME for each table group (governance, memory, content) as loom backup restore prints them; a group not named takes the earliest named time",
+       "metavar": "[GROUP=]TIME"
+      },
+      {
+       "option_strings": [
+        "--report"
+       ],
+       "dest": "report",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "write the restore report to FILE as JSON and to FILE.txt as text, owner-only; refused when either exists. Without it the text prints at the end",
+       "metavar": "FILE"
+      },
+      {
+       "option_strings": [
+        "--journal-read-only"
+       ],
+       "dest": "journal_read_only",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "read the governance journal and append nothing to it, as a restore drill does: the outbox rows it lacks are made again from the rows alone",
        "metavar": null
       },
       {
@@ -69684,7 +69716,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "run although a worker reported a pass within two workers-lease terms (LOOM_SUPERVISOR_LEASE_TTL_S, a minute by default); refused with --restored clickhouse, whose bulk republication no erasure waits on, and on a cell (LOOM_CELL), where the org stop wait does not cover this command's publishes. With --restored postgres the emptied lease rows let a second process run the workers beside the holder until its next renewal",
+       "help": "run although a worker reported a pass within two workers-lease terms (LOOM_SUPERVISOR_LEASE_TTL_S, a minute by default); refused with --restored clickhouse, whose bulk republication no erasure waits on, and on a cell (LOOM_CELL), where the org stop wait does not cover this command's publishes, and with a bucket governance journal store, whose live drainer appends while the replay reads. With --restored postgres the emptied lease rows let a second process run the workers beside the holder until its next renewal",
        "metavar": null
       },
       {
@@ -69714,7 +69746,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "run the erasures and redactions again, ask every document vector index to be built again and publish (default: dry run)",
+       "help": "make again the journal's restrictive changes and the other store's erasures and redactions, ask every document vector index to be built again, and publish (default: dry run)",
        "metavar": null
       },
       {
@@ -75761,6 +75793,235 @@
       }
      ]
     },
+    "evaluate": {
+     "prog": "loom evaluate",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": true,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": [
+        "subcommand"
+       ]
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": [
+        "help"
+       ]
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": [
+      {
+       "option_strings": [
+        "-h",
+        "--help"
+       ],
+       "dest": "help",
+       "action": "_HelpAction",
+       "default": "==SUPPRESS==",
+       "const": null,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "show this help message and exit",
+       "metavar": null
+      },
+      {
+       "option_strings": [],
+       "dest": "subcommand",
+       "action": "_SubParsersAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": "A...",
+       "type": null,
+       "required": true,
+       "help": null,
+       "metavar": "WHAT",
+       "subcommands": {
+        "memory": {
+         "prog": "loom evaluate memory",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "func": "server.cli.evaluate:_cmd_evaluate_memory",
+          "namespace": null
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "server_url",
+            "token",
+            "profile",
+            "org",
+            "part_two",
+            "keep",
+            "json"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--server-url",
+            "--server"
+           ],
+           "dest": "server_url",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "Server URL (default: $LOOM_BASE_URL, the server `loom login` signed in to, ~/.loom/config.json url, http://localhost:7777)",
+           "metavar": "URL"
+          },
+          {
+           "option_strings": [
+            "--token"
+           ],
+           "dest": "token",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "JWT (default: $LOOM_API_KEY, the file $LOOM_API_KEY_FILE names, the `loom login` session, ~/.loom/config.json token, ~/.loom/token; an agent, LOOM_CLIENT_ID with a workload token, takes only this flag or $LOOM_API_KEY)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--profile"
+           ],
+           "dest": "profile",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "The `loom login` profile whose session signs the call, on the server it signed in to (default: $LOOM_PROFILE, else default)",
+           "metavar": "NAME"
+          },
+          {
+           "option_strings": [
+            "--org"
+           ],
+           "dest": "org",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "Org (default: the token's, else dev)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--part-two"
+           ],
+           "dest": "part_two",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "Then change code a memory names and wait until the memory says so, usually 5 to 8 minutes. Runs in the server's container",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--keep"
+           ],
+           "dest": "keep",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "Leave the namespaces, and print their names",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--json"
+           ],
+           "dest": "json",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "One JSON object on standard output",
+           "metavar": null
+          }
+         ]
+        }
+       },
+       "aliases_of": {
+        "memory": "loom evaluate memory"
+       },
+       "choices_help": [
+        {
+         "dest": "memory",
+         "help": "Team memory: two agents share, change and protect one decision, in a throwaway namespace removed at the end. Needs no model key. Exit 1 when a step failed, 2 when the run could not start.",
+         "metavar": "memory"
+        }
+       ]
+      }
+     ]
+    },
     "init": {
      "prog": "loom init",
      "usage": null,
@@ -76955,6 +77216,7 @@
     "version": "loom version",
     "install": "loom install",
     "demo": "loom demo",
+    "evaluate": "loom evaluate",
     "init": "loom init",
     "ingest-transcript": "loom ingest-transcript",
     "memory-search": "loom memory-search",
@@ -77428,7 +77690,7 @@
     },
     {
      "dest": "reconcile",
-     "help": "After a restore of ClickHouse or Postgres, run again in the restored store the erasures and redactions the other records past the restore point, and (after a ClickHouse restore) republish in bulk every memory revision ClickHouse may lack. Every document vector index is then built again, and searches scan until each is ready. Stop every server and worker first. Dry run by default.",
+     "help": "After a restore, make again in the restored store the restrictive changes the governance journal holds past each table group's point, listing those it cannot, and the erasures and redactions the other store records, and (after a ClickHouse restore under the Postgres authority) republish in bulk every memory revision ClickHouse may lack. Every document vector index is then built again, and searches scan until each is ready. Stop every server and worker first. Dry run by default.",
      "metavar": "reconcile"
     },
     {
@@ -77545,6 +77807,11 @@
      "dest": "demo",
      "help": "The first five minutes: ingest this repo's AGENTS.md (or --file) into the knowledge plane the way `make ingest` does, ask it a question, and print the answer with its evidence rows. On the stock fake-LLM stack it prints the top knowledge.search hits and says what a real answer needs.",
      "metavar": "demo"
+    },
+    {
+     "dest": "evaluate",
+     "help": "Run a walkthrough against a Loom server and check each step's claim.",
+     "metavar": "evaluate"
     },
     {
      "dest": "init",

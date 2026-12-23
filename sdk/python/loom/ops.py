@@ -11153,6 +11153,9 @@ class CodeLesson(TypedDict, total=False):
     path: NotRequired[str]
     changed_since: NotRequired[str]
     code_moved: NotRequired[list[dict[str, Any]]]
+    dependencies_changed: NotRequired[list["DependencyChange"]]
+    dependencies_changed_more: NotRequired[int]
+    dependencies_note: NotRequired[str]
     rev: NotRequired[str]
     first_written: NotRequired[str]
     supersedes_key: NotRequired[str]
@@ -11160,6 +11163,14 @@ class CodeLesson(TypedDict, total=False):
     owner_symbol: NotRequired[str]
     linked_symbols: NotRequired[list[str]]
     use_guidance: NotRequired["UseGuidance"]
+
+
+class DependencyChange(TypedDict, total=False):
+    "Code that a memory's linked code calls or reads, changed since the memory was written."
+
+    path: Required[str]
+    symbol: Required[str]
+    changed_since: Required[str]
 
 
 class UseGuidance(TypedDict, total=False):
@@ -11283,6 +11294,7 @@ class CodeEdgeWire(TypedDict, total=False):
     confidence: Required[float]
     via_override: NotRequired[str]
     via: NotRequired[str]
+    resolved: NotRequired[bool]
 
 
 class CodeCandidateSitesWire(TypedDict, total=False):
@@ -31264,6 +31276,9 @@ class MemoryGetOutput(TypedDict, total=False):
     origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
     confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
+    dependencies_changed: NotRequired[list["DependencyChange"]]
+    dependencies_changed_more: NotRequired[int]
+    dependencies_note: NotRequired[str]
     code_state: NotRequired[
         Union[Literal["fresh", "moved", "changed", "unresolved", "missing"], Literal[""]]
     ]

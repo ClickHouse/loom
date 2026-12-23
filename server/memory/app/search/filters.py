@@ -29,6 +29,7 @@ def read_filters(input: MemorySearchFields) -> dict[str, Any]:
         "tags_soft": bool(input.tags_soft),
         "tags_every": bool(input.tags_every),
         "exclude_tags": list(input.exclude_tags or []),
+        "repo_tags": input._repo_tags,
         "category": input.category or "",
         "category_soft": bool(input.category_soft),
     }

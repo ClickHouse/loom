@@ -3,8 +3,8 @@ extractor reads the description with a scripted model, writes an undecided decis
 the repository's trunk citing `pr:github.com/acme/shop#7`, and later runs over an edited
 description delete it, flag it, or leave it deleted when a person deleted it; the
 decision cascade leaves the row and a person's delete of it; a team decision a linked
-run recorded is not copied; memory.get, memory.search and memory.for_file serve the row
-with origin `document`.
+run recorded is not copied; memory.get, memory.search and, once a person pinned it,
+memory.for_file serve the row with origin `document`.
 
 Handlers run in-process, as the CLI runs them; skips without LOOM_CH_HOST (house rule).
 """
@@ -385,11 +385,11 @@ async def test_forgejo_collaborator_is_external(env) -> None:
 async def test_a_read_back_row_serves_origin_document(env) -> None:
     from server.auth.context import set_current_auth
     from server.auth.jwt import AuthInfo
-    from server.memory.api.models_crud import MemoryGetInput, MemoryGetOutput
+    from server.memory.api.models_crud import MemoryGetInput, MemoryGetOutput, MemorySetInput
     from server.memory.api.models_for_file import MemoryForFileInput, MemoryForFileOutput
     from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
     from server.memory.app.for_file import handle_memory_for_file
-    from server.memory.app.handlers import handle_memory_get
+    from server.memory.app.handlers import handle_memory_get, handle_memory_pin
     from server.memory.app.search.handler import handle_memory_search
     from server.operations.base import Role
 
@@ -411,6 +411,18 @@ async def test_a_read_back_row_serves_origin_document(env) -> None:
     (hit,) = [h for h in found.results if h.memory_key == key]
     assert hit.origin == "document"
     MemorySearchOutput.model_validate(found.model_dump(mode="json"))
+    # A file read serves a decision only once it is decided.
+    await handle_memory_pin(
+        MemorySetInput(
+            org=ORG,
+            namespace=trunk,
+            agent="loom-decisions",
+            memory_key=key,
+            value=got.value,
+            memory_type="decision",
+            tags=got.tags,
+        )
+    )
     set_current_auth(
         AuthInfo(
             subject="reader@example.com",

@@ -19505,3 +19505,53 @@ async def test_a_link_filter_counts_no_link_of_a_copy_its_list_leaves_the_caller
     write_links(ch_client, org, Link(copy.mirror, copy.uri, copy.public_uri, "issues/1.md"))
     assert search(outsider) == before
     assert _hits(search(owner)) == set()
+
+
+def test_request_alerts_only_reach_the_signed_in_organization(
+    control_plane_url, mint_test_token, ch_client
+) -> None:
+    """Two owners have the same subject and namespace names. Only one org is failing."""
+    failed, healthy = unique_org("alerts-fail"), unique_org("alerts-ok")
+    at = datetime.now(UTC) - timedelta(minutes=1)
+    ch_client.insert(
+        "loom.agent_events",
+        [
+            (org, ns, "test", "-", "-", at, "request", "memory.search", "read", status, 5, 10)
+            for org, status in ((failed, "server"), (healthy, "ok"))
+            for ns in ("shared", "another")
+            for _ in range(10)
+        ],
+        column_names=[
+            "org",
+            "namespace",
+            "agent",
+            "user_id",
+            "session_id",
+            "ts",
+            "kind",
+            "operation",
+            "slo_class",
+            "status_class",
+            "latency_ms",
+            "budget_ms",
+        ],
+    )
+
+    def poll(signed: str, requested: str, role: str = "org_admin") -> httpx.Response:
+        token = mint_test_token(org=signed, subject="owner", roles=[role], is_service_account=False)
+        return httpx.post(
+            f"{control_plane_url}/v1/admin/requests.alerts",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"org": requested},
+            timeout=20,
+        )
+
+    own = poll(failed, failed)
+    assert own.status_code == 200, own.text
+    (alert,) = own.json()["alerts"]
+    assert alert["alert_namespace"] is None
+    assert alert["requests"] == alert["faults"] == 20
+    assert poll(healthy, healthy).json() == {"org": healthy, "alerts": [], "truncated": False}
+    for role in ("org_admin", "platform_admin"):
+        assert poll(healthy, failed, role).status_code == 403
+    assert poll(failed, failed, "viewer").status_code == 403

@@ -380,6 +380,9 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.live_symbols_for_path(ORG, NS, "src/a.py", "treesitter")
     await repo.live_call_misses_for_path(ORG, NS, "src/a.py")
     await repo.call_misses_for_names(ORG, NS, ["f"])
+    # The part of that count in a pull request's files, and the ids still defined outside them
+    await repo.call_misses_in_paths(ORG, NS, ["f"], {"src/a.py"})
+    await repo.ids_defined_outside(ORG, NS, [("pkg.a::f", "s1")], {"src/a.py"})
     await repo.live_call_misses_for_names(ORG, NS, ["f"])
     await repo.live_files_for_path(ORG, NS, "src/a.py")
     # A backfill round's reads: a refused path's file rows, the reuse namespace's vectors

@@ -272,6 +272,22 @@ describe("upstream words", () => {
     expect(U.stillTrueDone(1, { moved: ["u2"] })).toBe(
       "Now rests on u2; marked still true; the note from its changed upstream is settled.",
     );
+    // With other marks on the row, the same press clears them.
+    expect(U.stillTrueLine(1, "This signs the memory.")).toBe(
+      "This signs the memory. It also settles the note from its changed upstream.",
+    );
+    // Each ticked re-point is named, with the other writers' rows it settles too.
+    const moved = { ...change(), successor };
+    expect(U.stillTrueLine(1, "", [moved])).toBe(
+      "This signs the text as verified by you and settles the note from its changed upstream. This memory will then rest on assumption/pg2 instead of assumption/pg.",
+    );
+    const cache = { ...moved, key: "u", successor: { ...successor, key: "u2" }, also_settles_other_writers: 2 };
+    expect(U.stillTrueLine(2, "This signs the memory.", [moved, cache])).toBe(
+      "This signs the memory. It also settles the notes from all 2 changed upstreams. This memory will then rest on assumption/pg2 instead of assumption/pg and rest on u2 instead of u (also settles 2 rows of other writers at this key).",
+    );
+    expect(U.stillTrueDone(1, { cleared: "the code mark is cleared" })).toBe(
+      "Marked still true; the code mark is cleared, and the note from its changed upstream is settled.",
+    );
     expect(U.editLine([change()])).toBe(
       "This memory rests on assumption/pg (revised 12 Dec). Saving a change settles that note too.",
     );
@@ -340,6 +356,10 @@ describe("the settle memory", () => {
     // A note whose reference time is after the settle came from a later change.
     expect(U.settledHere("r-2", change({ since: "2026-12-13 10:00:05" }), 2_000)).toBe(false);
     expect(U.settledHit(row, { key: "anything", changed_at: "2026-12-14 00:00:00" }, 2_000)).toBe(true);
+    // A revoked attestation brings the notes back at once.
+    U.forgetRow("r-2", row);
+    expect(U.settledHere("r-2", change({ since: "2026-12-03 09:00:00" }), 2_000)).toBe(false);
+    expect(U.settledHit(row, { key: "anything", changed_at: "2026-12-14 00:00:00" }, 2_000)).toBe(false);
   });
 });
 

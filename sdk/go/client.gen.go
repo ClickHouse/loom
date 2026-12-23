@@ -1751,6 +1751,9 @@ type DelegationRow = wire.DelegationRow
 // DemonstrationRow is a model used by Loom operations.
 type DemonstrationRow = wire.DemonstrationRow
 
+// DependencyChange is a model used by Loom operations.
+type DependencyChange = wire.DependencyChange
+
 // DependencyHoldOut is a model used by Loom operations.
 type DependencyHoldOut = wire.DependencyHoldOut
 

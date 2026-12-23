@@ -593,6 +593,39 @@ async def _register(
     )
 
 
+async def register_local_checkout(
+    org: str,
+    namespace: str,
+    *,
+    repo: str,
+    path: str,
+    branch: str,
+    head: str,
+    scip_producer: str = "",
+) -> CodeRepoAddOutput:
+    """Register the checkout at `path` on this machine, its `branch` at the commit `head`, for
+    a command that runs beside the server. It asks for no repository-job sandbox, so no op
+    calls it: over the wire a path goes through `code.repo.add` (`_named_remote`)."""
+    return await _register(
+        org=org,
+        namespace=namespace,
+        repo=repo,
+        git_remote=path,
+        provider="local",
+        branch=branch,
+        remote_head=head,
+        entry=EntryKeywords(
+            classification="standard",
+            join_policy="open",
+            github_token="",
+            path_prefixes=[""],
+            exclude=[],
+            scip_producer=scip_producer,
+            exclude_generated=False,
+        ),
+    )
+
+
 async def _store_entry(
     *,
     org: str,
