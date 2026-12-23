@@ -12,7 +12,7 @@
 - `JournalPg`: `loom.governance_journal`, its head row and its key table, answering the
   statements `PostgresStore` sends, with the head row's lock and a rolled-back
   transaction leaving nothing.
-- `journal_env`: a deployment id, the signing root for sealing, and the ring installed."""
+- `journal_env`: a deployment id, a sealing root, and the ring installed."""
 
 from __future__ import annotations
 
@@ -37,7 +37,7 @@ from server.core.governance_journal_store import BucketStore, JournalUnavailable
 from server.settings import settings
 
 DEPLOYMENT = "acme-deployment"
-SIGNING = "j" * 40
+SEALING = "s" * 40
 
 
 class AuditKeyRing:
@@ -348,12 +348,11 @@ class JournalPg:
 
 
 def journal_env(monkeypatch: pytest.MonkeyPatch) -> AuditKeyRing:
-    """A deployment id, the signing root alone for sealing, and a ring with one active key
+    """A deployment id, a sealing root with no previous one, and a ring with one active key
     `ak-1`, installed."""
     monkeypatch.setattr(cell, "_deployment_id", DEPLOYMENT)
-    monkeypatch.setattr(settings, "jwt_secret", SIGNING)
-    monkeypatch.setattr(settings, "jwt_secret_previous", "")
-    for name in ("sealing_secret", "sealing_secret_previous", "sealing_kms_key"):
+    monkeypatch.setattr(settings, "sealing_secret", SEALING)
+    for name in ("sealing_secret_previous", "sealing_kms_key", "sealing_kms_command"):
         monkeypatch.setattr(settings, name, "")
     secrets_at_rest._reset_for_tests()
     journal_store._reset_for_tests()

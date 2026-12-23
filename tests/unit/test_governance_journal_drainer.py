@@ -142,6 +142,22 @@ class Env:
 
 
 @pytest.fixture
+def patched_fleet_at(monkeypatch: pytest.MonkeyPatch) -> Callable[[dict[int, bool]], None]:
+    """`machines.fleet_at` answering per migration, with no heartbeat read: call it with
+    `{MIGRATION: True}` to have every live replica run it. A migration not named answers
+    False, as an older fleet does."""
+    from server.auth import machines
+
+    answers: dict[int, bool] = {}
+
+    async def fleet_at(_ch: object, migration: int) -> bool:
+        return answers.get(migration, False)
+
+    monkeypatch.setattr(machines, "fleet_at", fleet_at)
+    return answers.update
+
+
+@pytest.fixture
 def env(monkeypatch: pytest.MonkeyPatch, patched_fleet_at: Callable[..., Any]) -> Iterator[Env]:
     ring = journal_env(monkeypatch)
     st, box = MemoryJournalStore(), FakeOutbox()

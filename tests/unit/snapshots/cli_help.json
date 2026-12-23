@@ -4166,7 +4166,7 @@
  ],
  "loom governance-journal": [
   "usage: loom governance-journal [-h] COMMAND ...",
-  "positional arguments: COMMAND export Verify the journal from record 1, then write each record's signed note to DIR/seq/<n> and each audit key of its key history to DIR/keys/<kid>.vkey, for an offline check with a standard signed-note verifier.",
+  "positional arguments: COMMAND export Verify the journal from record 1, then write each record's signed note to `DIR/seq/<n>` and each audit key of its key history to `DIR/keys/<kid>.vkey`, for an offline check with a standard signed-note verifier.",
   "options: -h, --help show this help message and exit"
  ],
  "loom governance-journal export": [

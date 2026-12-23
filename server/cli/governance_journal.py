@@ -24,8 +24,8 @@ def _add_governance_journal_parser(sub: Any) -> None:
     export = jsub.add_parser(
         "export",
         help="Verify the journal from record 1, then write each record's signed note to "
-        "DIR/seq/<n> and each audit key of its key history to DIR/keys/<kid>.vkey, for an "
-        "offline check with a standard signed-note verifier.",
+        "`DIR/seq/<n>` and each audit key of its key history to `DIR/keys/<kid>.vkey`, for "
+        "an offline check with a standard signed-note verifier.",
     )
     export.add_argument("--out", required=True, help="an empty or new directory")
     export.set_defaults(func=_cmd_export)

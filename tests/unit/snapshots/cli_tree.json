@@ -69662,7 +69662,7 @@
        "choices_help": [
         {
          "dest": "export",
-         "help": "Verify the journal from record 1, then write each record's signed note to DIR/seq/<n> and each audit key of its key history to DIR/keys/<kid>.vkey, for an offline check with a standard signed-note verifier.",
+         "help": "Verify the journal from record 1, then write each record's signed note to `DIR/seq/<n>` and each audit key of its key history to `DIR/keys/<kid>.vkey`, for an offline check with a standard signed-note verifier.",
          "metavar": "export"
         }
        ]

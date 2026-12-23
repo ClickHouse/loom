@@ -1177,7 +1177,7 @@ def split_notes(text: str) -> list[str]:
     return notes
 
 
-# The Postgres store's statements (schemas/pg_migrations/145_governance_journal.sql).
+# The Postgres store's statements (schemas/pg_migrations/152_governance_journal.sql).
 # The latest committed_at the journal holds, through the index governance_journal_committed.
 _PG_COMMITTED: Final = "(SELECT max(committed_at) FROM loom.governance_journal)"
 # The journal's last record, through its primary key. The chain ends there, never where the
