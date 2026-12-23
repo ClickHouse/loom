@@ -1291,9 +1291,9 @@ async def handle_namespace_list(input: NamespaceListInput) -> NamespaceListOutpu
         degradations.partial("identity", "restricted_unread")
         return NamespaceListOutput(rows=[])
     # A collection shows only to whom its grants reach, org admins included;
-    # a platform admin sees every one. A read they need that failed without an outage
-    # leaves only the caller's own: the rest is listed, counted as the server's failure,
-    # and the note tells the answer from a whole list, as `restricted_unverified` does.
+    # a platform admin sees every one. A failed read leaves only the caller's own
+    # collection: the rest is listed, noted `collections_unread` and counted as the
+    # server's failure, as `restricted_unread` is.
     readable, cut = await fail_closed.noting_failures(readable_collections(input.org))
     if cut:
         fail_closed.note_answered_unverified()

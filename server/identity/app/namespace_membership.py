@@ -15,6 +15,7 @@ from typing import Any, cast
 from server.auth import namespace_labels
 from server.auth.aliases import lowered
 from server.auth.authz import CachedGate
+from server.auth.fail_closed import noting_failures
 from server.auth.grant_claims import admins_change, grant_change
 from server.auth.jwt import AuthInfo
 from server.auth.sharing import collection_kind, is_collection, owns_personal
@@ -1082,7 +1083,6 @@ async def handle_namespace_list_accessible(
     leaves out namespaces the token reads: 503, retryable, never a shorter list.
     """
     from server.auth.context import current_auth
-    from server.auth.fail_closed import noting_failures
     from server.core.errors import AuthInsufficientError, BackendUnavailableError
 
     auth = current_auth()
@@ -1204,15 +1204,21 @@ async def _held_roles(
     """For each of `namespaces` the gate admits the token at, the highest of admin, writer
     and viewer it admits; a namespace it admits at none (a restricted one, a collection no
     grant reaches) is left out. None when the gate could not answer, noted: the list answers
-    without."""
+    without. So too when a read the gate needed failed without an outage, which it refuses
+    as if no role were held (`fail_closed.noting_failures`): a role left out there may be
+    one the token holds."""
     try:
-        return await _resolve_held_roles(CachedGate(auth, org), namespaces)
+        held, cut = await noting_failures(_resolve_held_roles(CachedGate(auth, org), namespaces))
     except Exception as e:  # noqa: BLE001 — the list answers without the token roles
         logging.getLogger(__name__).warning(
             "namespace.list_mine: token roles unread (%s); none served", e
         )
         degradations.partial("namespace.list_mine", "token_roles_unread", e)
         return None
+    if cut:
+        degradations.partial("namespace.list_mine", "token_roles_unread")
+        return None
+    return held
 
 
 async def _say_review_counts(org: str, rows: list[_MineEntry]) -> None:

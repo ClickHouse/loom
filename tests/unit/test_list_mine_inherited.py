@@ -403,6 +403,62 @@ async def test_a_scoped_tokens_rows_name_the_role_its_map_gives_there(wired, mon
 
 @pytest.mark.asyncio
 @pytest.mark.claim_cap
+@pytest.mark.parametrize("tree_read", ["answers", "fails"])
+async def test_a_scoped_tokens_collection_role_a_failed_read_refused_is_not_said_none(
+    wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tree_read: str
+) -> None:
+    """A token scoped per namespace on a collection: when the collection tree cannot be
+    read, the gate refuses it there at every role and notes why. The answer then says the
+    roles were not read (`token_roles_read` false, `token_roles_unread` in `degraded`), so
+    no client reads the null on that row as no role. Fails when it answers
+    `token_roles_read` true, which an MCP client renders as `none`."""
+    from contextvars import ContextVar
+
+    from server.auth import fail_closed, sharing
+    from server.core import grant_cache
+    from server.identity.api.models import NamespaceListMineInput
+    from server.observability import degradations
+
+    async def _grants(org: str, subject: str) -> grant_cache.GrantMap:
+        return grant_cache.GrantMap(ranks={"team": 3, "col-q3": 2} if subject == "ben" else {})
+
+    async def _tree(org: str) -> sharing.Tree:
+        if tree_read == "fails":
+            raise RuntimeError("collection tree unreadable")
+        return sharing.Tree(parent={"col-q3": ""})
+
+    monkeypatch.setattr(fail_closed, "_unreadable", ContextVar("unreadable", default=False))
+    monkeypatch.setattr(grant_cache, "_read", _grants)
+    monkeypatch.setattr(sharing, "tree", _tree)
+    monkeypatch.setattr(ns_mod, "resolve_subject", lambda s: "ben")
+    auth = AuthInfo(
+        subject="ben",
+        org=ORG,
+        namespaces=("col-q3", "team"),
+        roles=(),
+        ns_roles=(("col-q3", "writer"), ("team", "viewer")),
+        is_service_account=False,
+    )
+    grants = [_grant("team", "ben", "admin"), _grant("col-q3", "ben", "writer", "collection")]
+    _install(monkeypatch, _FakeCH(grants, None), auth)
+    with degradations.scoped():
+        mine = await membership.handle_namespace_list_mine(
+            NamespaceListMineInput(org=ORG, subject="ben")
+        )
+        degraded = degradations.current()
+    roles = sorted((r.namespace, r.token_role) for r in mine.rows)
+    if tree_read == "answers":
+        assert roles == [("col-q3", "writer"), ("team", "viewer")]
+        assert (mine.token_roles_read, degraded) == (True, [])
+    else:
+        assert roles == [("col-q3", None), ("team", None)]
+        assert mine.token_roles_read is False
+        assert degraded == ["namespace.list_mine: token_roles_unread"]
+        assert _mcp_token_roles(mine) == {"col-q3": None, "team": None}
+
+
+@pytest.mark.asyncio
+@pytest.mark.claim_cap
 async def test_a_delegated_tokens_rows_name_the_role_its_creators_grant_allows(
     wired, monkeypatch
 ) -> None:

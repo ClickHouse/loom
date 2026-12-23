@@ -239,6 +239,42 @@ def test_list_accessible_answers_503_when_a_failed_sharing_read_cut_it(
     assert refused.value.to_detail()["retryable"] is True
 
 
+_STAR_WRITER_OF_VAULT = AuthInfo(
+    subject="ann@acme.io",
+    org=ORG,
+    namespaces=("*",),
+    roles=(Role.VIEWER,),
+    write_namespaces=("vault",),
+    is_service_account=False,
+)
+
+
+@pytest.mark.parametrize(
+    ("auth", "unread"),
+    [(_ann("team"), "col-q3"), (_STAR_WRITER_OF_VAULT, "vault")],
+    ids=["role-pass", "ns-write-past-star"],
+)
+@pytest.mark.usefixtures("accessible", "shares")
+def test_list_accessible_answers_503_when_a_gate_check_could_not_read(
+    monkeypatch: pytest.MonkeyPatch, auth: AuthInfo, unread: str
+) -> None:
+    """A gate check that refuses because a read it needed failed cuts the list as the
+    sharing read does: in the role pass over the namespaces the token reads, and over the
+    `ns_write` names past a `*` claim. Fails when the refused namespace drops out of a
+    200."""
+
+    async def admits(self: CachedGate, namespace: str, role: Role) -> bool:
+        if namespace == unread:
+            fail_closed.note_unreadable()
+            return False
+        return True
+
+    monkeypatch.setattr(CachedGate, "admits", admits)
+    with pytest.raises(BackendUnavailableError) as refused:
+        asyncio.run(_as(auth, _list_accessible))
+    assert refused.value.to_detail()["retryable"] is True
+
+
 @pytest.mark.usefixtures("accessible")
 def test_list_accessible_lists_every_collection_after_a_read_that_answered(
     shares: dict[str, bool],
