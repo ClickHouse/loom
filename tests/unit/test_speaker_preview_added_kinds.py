@@ -157,7 +157,12 @@ def _keyed_world(world: World, kind: str) -> None:
     )
 
 
-ITEM_IDS = {"github": "github:id:4242", "linear": "linear:u-ana-1", "notion": "notion:u-ana-1"}
+ANA_UID, BEN_UID = "a0000001-aaaa-4aaa-8aaa-000000000001", "b0000002-bbbb-4bbb-8bbb-000000000002"
+ITEM_IDS = {
+    "github": "github:id:4242",
+    "linear": f"linear:{ANA_UID}",
+    "notion": f"notion:{ANA_UID}",
+}
 
 
 @pytest.mark.parametrize("kind", sorted(ITEM_IDS))
@@ -228,7 +233,7 @@ async def test_an_id_given_finds_the_items_its_kind_keys_and_is_listed_as_suppli
     _keyed_world(world, kind)
     _, _, ident = ITEM_IDS[kind].partition(":")
     ana = Participant("Ana Ruiz", "", ident, store_kind=kind)
-    ben = Participant("Ben", "", "u-ben-2", store_kind=kind)
+    ben = Participant("Ben", "", BEN_UID, store_kind=kind)
     world.docs = [
         _issue("item://1", (ana, ben), [("Ana Ruiz", 0, "export drops rows")]),
         _issue("item://2", (ben,), [("Ben", 0, "ship it")]),
@@ -243,12 +248,12 @@ async def test_an_id_given_finds_the_items_its_kind_keys_and_is_listed_as_suppli
 async def test_an_id_keys_a_namespace_that_holds_no_source_of_its_kind(world: World) -> None:
     """A copy keyed by the id in a namespace with no source of its kind is found too, and
     the block that lists it answers the id; a namespace with neither lists no id."""
-    ana = Participant("Ana Ruiz", "", "u-ana-1", store_kind="linear")
+    ana = Participant("Ana Ruiz", "", ANA_UID, store_kind="linear")
     world.docs = [_issue("item://1", (ana,), [("Ana Ruiz", 0, "export drops rows")])]
     out = await _preview(world, identifiers=_ids(upstream_ids=[ITEM_IDS["linear"]]))
     [block] = out.namespaces
     assert [d.source_uri for d in block.documents] == ["item://1"]
-    assert [(m.kind, m.id) for m in block.matched_ids] == [("linear", "u-ana-1")]
+    assert [(m.kind, m.id) for m in block.matched_ids] == [("linear", ANA_UID)]
     world.docs = []
     out = await _preview(world, identifiers=_ids(upstream_ids=[ITEM_IDS["linear"]]))
     assert out.namespaces[0].matched_ids == []

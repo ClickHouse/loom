@@ -36,6 +36,7 @@ CHAT = KnowledgeSource(
     kind="slack",
     source_id="11111111-2222-4333-8444-000000000002",
 )
+ANA_UID = "a0000001-aaaa-4aaa-8aaa-000000000001"  # a tracker or wiki user id
 
 
 @pytest.fixture
@@ -290,7 +291,7 @@ async def test_the_search_forms_hold_each_form_once_emails_then_ids_then_names(
     world.directory = {"general": MemberNames(names={"U07": "Ana Ruiz"})}
     world.docs = [_thread()]
     # A user id keys items alone: no text names the person by it.
-    upstream = ["github:octo-ana", "github:id:4242", "linear:u-ana-1"]
+    upstream = ["github:octo-ana", "github:id:4242", f"linear:{ANA_UID}"]
     ids = _ids(emails=["ana@acme.com"], speaker_names=["Ana Ruiz"], upstream_ids=upstream)
     out = await _preview(world, identifiers=ids)
     assert out.search_forms == [
@@ -336,8 +337,26 @@ def test_an_upstream_id_of_no_searched_kind_is_refused_naming_the_kinds(
         _input(identifiers=_ids(upstream_ids=[value]))
 
 
+@pytest.mark.parametrize(
+    "value",
+    [
+        "github:id:octo",
+        "github:id:0",
+        "github:id:04242",
+        "linear:u-ana-1",
+        f"notion:{ANA_UID.upper()}",
+        f"notion:{ANA_UID.replace('-', '')}",
+    ],
+)
+def test_a_user_id_its_kind_s_maps_never_store_is_refused(value: str) -> None:
+    """Such an id matches no one: answered as supplied, it would clear the source's
+    unchecked line while nothing of the person was found."""
+    with pytest.raises(PydanticValidationError, match="a user id is github:id:<number>"):
+        _input(identifiers=_ids(upstream_ids=[value]))
+
+
 def test_an_upstream_id_alone_names_the_person_and_twenty_is_the_most() -> None:
-    for value in ("github:octo", "github:id:4242", "linear:u-ana-1", "notion:u-ana-1"):
+    for value in ("github:octo", "github:id:4242", f"linear:{ANA_UID}", f"notion:{ANA_UID}"):
         assert _input(identifiers=_ids(upstream_ids=[value])).identifiers.upstream_ids
     with pytest.raises(PydanticValidationError, match="at most 20 items"):
         _input(identifiers=_ids(upstream_ids=[f"github:u{i}" for i in range(21)]))

@@ -24,7 +24,7 @@ from server.erasure.domain.person_hash import (
     title_token_hash,
     title_token_sequences,
 )
-from server.erasure.domain.speaker_match import SuppressionEntry
+from server.erasure.domain.speaker_match import CODE_HOST_KIND, SuppressionEntry
 
 # The migration whose build first reads an entry's upstream ids, added addresses, forms
 # and unit addresses, and a namespace's keep-out bound from `erasure_keep_out_max_entries`.
@@ -47,9 +47,9 @@ class Identifiers:
     """A person's identifiers as stored texts write them."""
 
     emails: Sequence[str] = ()
-    # Upstream ids, each `<kind>:<id>`: a login, a numeric id that a text writes only as
-    # an account mention, or an id that holds a `:` (GitHub's `id:<n>`), which no text
-    # writes.
+    # Upstream ids, each `<kind>:<id>`. Only a code-host login is a form, one of digits
+    # written only as an account mention; a user id (GitHub's `id:<n>`, a tracker or wiki
+    # id) names no one in a text.
     upstream_ids: Sequence[str] = ()
     # A chat member id -> the display names its mentions render as.
     member_ids: Mapping[str, Sequence[str]] = field(default_factory=dict)
@@ -59,9 +59,10 @@ def _split(identifiers: Identifiers, names: Sequence[str]) -> tuple[list[str], l
     """(identifier forms, names), each in the order given, a repeat or a blank dropped."""
     forms = [e.strip() for e in identifiers.emails]
     for uid in identifiers.upstream_ids:
-        ident = uid.partition(":")[2].strip()
-        if ":" in ident:
-            continue  # no login holds a `:`, and no text names an account by such an id
+        kind, _, ident = uid.partition(":")
+        ident = ident.strip()
+        if kind != CODE_HOST_KIND or ":" in ident:
+            continue  # a user id, which no text names an account by; no login holds a `:`
         forms += [f"<@{ident}>"] if ident.isdigit() else [ident, f"@{ident}"]
     for member, display in identifiers.member_ids.items():
         forms += [f"@{d}" for d in display] + [f"@{member}", f"<@{member}>"]
@@ -78,9 +79,9 @@ def _distinct(values: Iterable[str]) -> list[str]:
 
 def forms_of(identifiers: Identifiers, names: Sequence[str]) -> tuple[str, ...]:
     """Every form a search for the person reads, each once, emails then ids then names: an
-    email or login as written; a chat member id as `@` and each display name, `@` and the
-    id, and its raw mention; a numeric upstream id only as its raw mention, since the bare
-    number names no account in a text, and one whose id holds a `:` not at all; each name
+    email or code-host login as written; a chat member id as `@` and each display name,
+    `@` and the id, and its raw mention; a login of digits only as its raw mention, since
+    the bare number names no account in a text, and a user id not at all; each name
     given."""
     forms, given = _split(identifiers, names)
     return (*forms, *given)

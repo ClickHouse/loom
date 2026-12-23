@@ -15035,8 +15035,9 @@ in ClickHouse as before.
      need no gate: `kind_tags` on `source_sync.write_document` and
      `discussion_writes.write_item` adds tags only for a `github` write. The turn maps of
      its documents carry `store_kind: github`, which N-1 reads but does not key by
-     (`discussion.UID_KINDS`); no person preview matches those keys yet, so either build
-     finds a GitHub commenter by the login given as a name. The answer fields
+     (`discussion.UID_KINDS`); the person preview of neither build matches those keys,
+     so either finds a GitHub commenter by the login given as a name (rule 705 names the
+     build whose preview matches them). The answer fields
      `repositories` (on the probe, on check and in the sync block) are additive; an older
      dashboard ignores them. `tests/unit/test_knowledge_source_github.py` checks the
      gate; the mixed-version gate does not check this rule.
@@ -18279,13 +18280,22 @@ in ClickHouse as before.
      answers them in `matched_ids`, so a request built from its answer carries them in
      `upstream_ids`. N-1 refuses a `linear` or `notion` upstream id with 422 and takes
      `github:id:<n>` for a login, which no change-history row writes, so it finds none of
-     those items: a preview by user id is run again once every replica runs N. Both
-     builds' requests accept any `KIND:ID` upstream id, and both builds' sagas and
-     keep-out entries key by it (`uid:<kind>:<id>`), so a request N's answer built erases
-     and keeps out the same on either build. The answer adds no field N-1's clients do not
-     read, and an `unchecked` line's hint, which names the id to give, is text either
-     build's clients show as sent. `tests/unit/test_speaker_preview_added_kinds.py` checks
-     the preview; the mixed-version gate does not check this rule.
+     those items: a preview by user id is run again once every replica runs N. N refuses
+     with 422 a user id its kind's maps never store (`speaker_match.item_id_stored`: a
+     `github:id:` value that is not a plain positive number, a `linear` or `notion` id that
+     is not a lower-case UUID), which N-1 refuses or takes for a login. Both builds'
+     requests accept any `KIND:ID` upstream id, and both builds' sagas and keep-out
+     entries key by it (`uid:<kind>:<id>`). N lists and selects the person's turns that
+     carry no label, a Notion page's blocks, under `(unnamed)` (`speaker_match.UNNAMED`);
+     N-1 selects no such turn, so N-1's saga leaves those blocks in a page that a request
+     from N's answer names, and N-1's writes keep them where N-1's confirmation narrowed
+     the page's keep-out to that label: such an erasure is requested again once every
+     replica runs N. The answer adds no field N-1's clients do not read, and an
+     `unchecked` line's hint, which names the id to give, is text either build's clients
+     show as sent. `tests/unit/test_speaker_preview_added_kinds.py` and
+     `tests/unit/test_speaker_preview_ids.py` check the preview, and
+     `tests/unit/test_native_speaker_keys.py` the unnamed label; the mixed-version gate
+     does not check this rule.
 
 ## What checks them
 

@@ -10,12 +10,14 @@ one name are never merged by name.
 from __future__ import annotations
 
 import difflib
+import re
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from itertools import chain
 from typing import Any, Literal, Protocol
 
+from server.core.github_values import positive_id
 from server.core.hashing import sha256_text, sha256_value
 from server.core.principals import UNMAPPED, USER
 from server.erasure.domain.person_hash import (
@@ -60,6 +62,13 @@ CODE_HOST_KIND = "github"
 # authors by one (`discussion.UID_KINDS`) but the chat, whose member ids are given as chat
 # member ids.
 UPSTREAM_KINDS = tuple(k for k in UID_KINDS if k != CHAT_KIND)
+# A tracker or wiki user id as the kind's maps store it: the lower-case UUID its API
+# answers.
+_USER_UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+# The name a document lists the person's turns that carry no label under (a wiki block's
+# turn names no speaker), and a participant entry of theirs with no name and no turn: a
+# selection keeps or leaves them as it does a name, so a listed document always has one.
+UNNAMED = "(unnamed)"
 # How one of the person's upstream ids was found: beside the person's email on a stored
 # item, by a chat workspace's member lookup of the email, or given in the request.
 Step = Literal["email", "slack_id", "supplied"]
@@ -82,6 +91,19 @@ def keys_items(kind: str, ident: str) -> bool:
     items (`uid:<kind>:<ident>`): every id of an upstream kind but a code-host login, which
     keys change-history rows alone."""
     return kind in UPSTREAM_KINDS and (kind != CODE_HOST_KIND or ident.startswith(USER_ID_PREFIX))
+
+
+def item_id_stored(kind: str, ident: str) -> bool:
+    """Whether an id that keys items (`keys_items`) is written as its kind's maps store an
+    author's id, the one form that can match any: a code-host `id:<n>` with `n` a positive
+    number written plainly, a tracker or wiki id a lower-case UUID."""
+    if kind != CODE_HOST_KIND:
+        return _USER_UUID.fullmatch(ident) is not None
+    number = ident.removeprefix(USER_ID_PREFIX)
+    try:
+        return str(positive_id(int(number))) == number
+    except ValueError:  # not a number, or not a user id (`FeedInputError`)
+        return False
 
 
 def resolve(
@@ -126,8 +148,13 @@ class PersonKeys(Protocol):
         ...
 
     def selection_key(self, label: str) -> str:
-        """The key a selection names `label` by; '' for a blank label."""
+        """The key a selection names `label` by, a blank label as UNNAMED."""
         ...
+
+
+def _selectable(label: str) -> str:
+    """The label a selection names a turn or participant by: UNNAMED for a blank one."""
+    return label if label.strip() else UNNAMED
 
 
 def _normalized(kind: str, values: Iterable[str]) -> frozenset[str]:
@@ -162,8 +189,9 @@ class ClearPerson:
         )
 
     def with_uids(self, uids: Iterable[str]) -> ClearPerson:
-        """The person with more upstream ids, each `<kind>:<id>` (a code-host login the
-        request gives, as the change histories searched write it)."""
+        """The person with more upstream ids, each `<kind>:<id>` the request gives: a
+        code-host login as the change histories searched write it, or a code-host, tracker
+        or wiki user id as given."""
         return ClearPerson(
             self.emails, self.slack_ids, self.names, self.uids | _normalized("uid", uids)
         )
@@ -181,7 +209,7 @@ class ClearPerson:
         return normalize_identifier("uid", f"{kind}:{ident}") in self.uids
 
     def selection_key(self, label: str) -> str:
-        return normalize_name(label)
+        return normalize_name(_selectable(label))
 
     def speaker_keys(self) -> list[str]:
         """The speaker keys a turn map holds for this person, sorted: what S1 binds."""
@@ -261,7 +289,7 @@ class HashedPerson:
         return _hashed(self.org, "uid", f"{kind}:{ident}") in self.uids
 
     def selection_key(self, label: str) -> str:
-        return label_hash(self.org, label)
+        return label_hash(self.org, _selectable(label))
 
 
 def _hash_set(value: object) -> frozenset[str]:
@@ -391,17 +419,22 @@ def match_turn_map(
 ) -> DocMatch:
     """The person's turns and participants in one document. `selected`: the selection
     keys of the labels to erase, None when the selection does not name the document (every
-    matched turn and participant); an empty set removes nothing."""
+    matched turn and participant); an empty set removes nothing. A turn with no label is
+    listed and selected as UNNAMED, and so is a participant with no name and no turn: a
+    participant's turns select it."""
     ties = _ties(turn_map)
     found: set[str] = set()
     labels: dict[str, str] = {}
     kept: list[Turn] = []
+    spoke: set[int] = set()
     for turn in turn_map.turns:
         basis = _turn_basis(person, turn_map, turn, ties)
         if not basis:
             continue
         found.add(basis)
-        labels.setdefault(normalize_name(turn.speaker), turn.speaker)
+        spoke.add(turn.speaker_ref)
+        label = _selectable(turn.speaker)
+        labels.setdefault(normalize_name(label), label)
         if selected is None or person.selection_key(turn.speaker) in selected:
             kept.append(turn)
     kept_refs = {t.speaker_ref for t in kept}
@@ -411,14 +444,15 @@ def match_turn_map(
             continue
         q = turn_map.participants[i]
         found.add(basis)
-        if (key := normalize_name(q.name)) and key not in labels:
-            labels[key] = q.name
+        if q.name.strip() or i not in spoke:
+            label = _selectable(q.name)
+            labels.setdefault(normalize_name(label), label)
         if selected is None or person.selection_key(q.name) in selected or i in kept_refs:
             removed.append(i)
     hashes = {turn_sha256(t.speaker, turn_body(text, t)) for t in kept}
     return DocMatch(
         turn_ids=tuple(t.turn_id for t in kept),
-        labels=tuple(v for v in labels.values() if v.strip()),
+        labels=tuple(labels.values()),
         basis=_basis(found),
         participants=tuple(removed),
         turn_hashes=tuple(sorted(hashes)),
@@ -954,6 +988,7 @@ __all__ = [
     "SIMILAR_RATIO",
     "STALE",
     "STRONG_BASES",
+    "UNNAMED",
     "UPSTREAM_KINDS",
     "ChangeDoc",
     "ClearPerson",
@@ -973,6 +1008,7 @@ __all__ = [
     "edits_unattributed",
     "given_tokens",
     "gone",
+    "item_id_stored",
     "item_now",
     "key_basis",
     "keys_items",

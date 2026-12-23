@@ -116,7 +116,10 @@ export's markers. Such a map has no participants, so only a name finds the perso
 kind is refused 422 with the kinds named. A code-host login (`github:octo`) finds the
 person's change-history rows; a user id (`github:id:<n>`, `linear:<id>`, `notion:<id>`)
 keys the person's turns in that kind's items (`speaker_match.keys_items`), and the request
-built from the answer carries it, so the erasure and its keep-out entries key by it too.
+built from the answer carries it, so the erasure and its keep-out entries key by it too. A
+user id is written as the kind's maps store it, else it is refused 422, since it would
+match no one (`speaker_match.item_id_stored`): a GitHub id as a plain positive number, a
+Linear or Notion id as the lower-case UUID their APIs answer.
 
 Before any block, the preview resolves the person's ids (`speaker_match.resolve`), each
 with its `step`:
@@ -382,7 +385,10 @@ hashes, whatever their order. The confirmation computes the same parts from the 
 record, one namespace at a time. A
 `selection` from an earlier answer narrows each document it names to the matched labels
 it names (`[]` leaves the document out); a document it does not name erases every label
-matched in it. The CLI and the dashboard send only the documents the admin narrowed, each
+matched in it. The person's turns that carry no label, such as a Notion page's blocks, and
+a participant entry of theirs with no name and no turn are matched under the label
+`(unnamed)` (`speaker_match.UNNAMED`), so every listed document has a label to select.
+The CLI and the dashboard send only the documents the admin narrowed, each
 with the names added since, so a name added from a suggestion is selected wherever it
 matches. `earlier` with `earlier_revisions` make the answer's `changes` say what moved in
 the sources since: turns of the person that changed, new turns by them, threads or

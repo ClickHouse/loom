@@ -1245,10 +1245,9 @@ def _names_lines(ctx: _Ctx, ns: str, matched: Sequence[sm.MatchedId]) -> list[Sp
 
 
 def _no_author_lines(ctx: _Ctx, ns: str, person: sm.ClearPerson) -> list[SpeakerUnchecked]:
-    """A source whose items name their authors by an upstream account (`KindSpec.
-    author_id_form`) or by a display name alone, where an email or the ids given find
-    none of the person's items: one that keys them by an id of a kind the request gives
-    none of, or one whose items, some or all, name them by a display name alone."""
+    """A source the emails and ids given cannot search: its items key authors by an id of
+    a kind the request gives none of (`KindSpec.author_id_form`), or some or all of them
+    name authors by display name alone."""
     if not (person.emails or ctx.input.identifiers.upstream_ids):
         return []
     given = {m.kind for m in ctx.ids.items}

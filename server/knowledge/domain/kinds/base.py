@@ -111,9 +111,9 @@ class KindSpec:
     admission_meta: Callable[[Mapping[str, Any]], ItemMeta] | None = None
     # The upstream id its items key their authors by (`uid:<kind>:<id>`), as a person
     # preview takes it (`github:id:<number>`): no email finds the person's items of the
-    # kind, only that id, and a source the request gives none for is answered
-    # `no_author_ids`. '' for a kind whose items the preview matches by email, chat member
-    # id or name.
+    # kind, and a name finds them only by their turns' labels, so a source the request
+    # gives no such id for is answered `no_author_ids`. '' for a kind whose items the
+    # preview matches by email, chat member id or name.
     author_id_form: str = ""
     # Given a source's items, how many of the items it syncs key their authors by that id;
     # read only for a kind with an `author_id_form`.

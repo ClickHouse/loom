@@ -3,7 +3,9 @@ of a code-host issue, a tracker issue and a page store's page keys every partici
 an upstream id `uid:<kind>:<id>`, a person keyed by that id as a request gives it
 (`KindSpec.author_id_form`) matches that participant's turns and no one else's, and a
 page store's last editor of a block another created is marked as an edit the source
-credits to its creator. Pure: each kind's builders over invented items."""
+credits to its creator. A page's turns name no speaker, so the person's are listed and
+selected under `speaker_match.UNNAMED`, alike in the clear and the hashed form. Pure:
+each kind's builders over invented items."""
 
 from __future__ import annotations
 
@@ -12,6 +14,7 @@ from typing import Any
 import pytest
 
 from server.erasure.domain import speaker_match as sm
+from server.erasure.domain.person_hash import label_hashes, person_hash
 from server.knowledge.app.source_sync_notion import page_item
 from server.knowledge.domain import convert, discussion
 from server.knowledge.domain import kinds as source_kinds
@@ -123,6 +126,8 @@ def test_every_participant_is_keyed_by_the_id_a_request_gives(kind: str) -> None
     assert all(p.store_kind == kind for p in turn_map.participants if p.store_id)
     keys = set(turn_map.speaker_keys())
     for ident in (author, other):
+        # A preview takes the id as the map stores it, and keys the person by it.
+        assert sm.item_id_stored(kind, ident)
         assert set(_given(kind, ident).speaker_keys()) <= keys
 
 
@@ -166,3 +171,36 @@ def test_a_page_s_last_editor_of_another_s_block_is_an_edit_credited_to_its_crea
     assert not sm.edits_unattributed(_given("notion", ana), turn_map)
     # Bo created no block: his id finds no turn of the page.
     assert sm.match_turn_map(_given("notion", bo), turn_map, doc.text, selected=None).turn_ids == ()
+
+
+def test_a_page_s_turns_naming_no_speaker_are_selected_under_the_unnamed_label() -> None:
+    """The preview records the labels it matched as name hashes and the erasure selects
+    turns by them, so a document whose turns name no speaker must still have one: else
+    the confirmation reads it as left out and the erasure keeps the person's blocks."""
+    doc, ana, _bo = _notion()
+    turn_map = doc.turn_map
+    assert turn_map is not None and {t.speaker for t in turn_map.turns} == {""}
+    clear = _given("notion", ana)
+    hashed = sm.HashedPerson(
+        "acme",
+        frozenset(),
+        frozenset(),
+        frozenset(),
+        uids=frozenset({person_hash("acme", "uid", f"notion:{ana}")}),
+    )
+    listed = sm.match_turn_map(clear, turn_map, doc.text, selected=None)
+    assert listed.labels == (sm.UNNAMED,) and len(listed.turn_ids) == 2
+    # The record's hashes select every turn listed; leaving the document out selects none.
+    recorded = frozenset(label_hashes("acme", listed.labels))
+    for person, keys in ((clear, frozenset({clear.selection_key(sm.UNNAMED)})), (hashed, recorded)):
+        chosen = sm.match_turn_map(person, turn_map, doc.text, selected=keys)
+        assert (chosen.turn_ids, chosen.participants) == (listed.turn_ids, listed.participants)
+        assert sm.match_turn_map(person, turn_map, doc.text, selected=frozenset()).turn_ids == ()
+
+
+def test_a_page_creator_with_no_block_of_their_own_is_listed_as_unnamed() -> None:
+    doc, ana, _bo = _notion([_block(1, "Bo thinks the cache is stale.", BO_PAGE, BO_PAGE)])
+    turn_map = doc.turn_map
+    assert turn_map is not None
+    m = sm.match_turn_map(_given("notion", ana), turn_map, doc.text, selected=None)
+    assert (m.turn_ids, m.participants, m.labels) == ((), (0,), (sm.UNNAMED,))

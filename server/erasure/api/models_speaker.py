@@ -16,7 +16,13 @@ from server.core.input_bounds import ClosedModel
 from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.erasure.domain.person_hash import name_tokens, strong_tokens
 from server.erasure.domain.scopes import MAX_PREVIEW_DOCUMENTS, MAX_SPEAKER_NAMESPACES
-from server.erasure.domain.speaker_match import UPSTREAM_KINDS, DocRole, Step
+from server.erasure.domain.speaker_match import (
+    UPSTREAM_KINDS,
+    DocRole,
+    Step,
+    item_id_stored,
+    keys_items,
+)
 from server.operations.arguments import PerItemInput
 from server.operations.reply_shape import ReplyChars
 
@@ -127,13 +133,20 @@ class SpeakerIdentifiersInput(ClosedModel):
 
 
 def _check_upstream_ids(values: list[str]) -> None:
-    """Each value is `<kind>:<id>` of a kind a preview searches."""
+    """Each value is `<kind>:<id>` of a kind a preview searches, a user id written as its
+    kind's maps store it (`speaker_match.item_id_stored`): one written otherwise matches
+    no one."""
     for value in values:
         kind, sep, ident = value.partition(":")
         if not sep or kind not in UPSTREAM_KINDS or not ident.strip() or not valid_unicode(value):
             raise ValueError(
                 "identifiers.upstream_ids: each is KIND:ID, KIND one of "
                 f"{', '.join(UPSTREAM_KINDS)}; give a chat member id as slack_user_ids"
+            )
+        if keys_items(kind, ident.strip()) and not item_id_stored(kind, ident.strip()):
+            raise ValueError(
+                "identifiers.upstream_ids: a user id is github:id:<number>, or linear: or "
+                "notion: and the lower-case UUID the source's API answers"
             )
 
 

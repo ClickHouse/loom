@@ -97,30 +97,33 @@ def test_a_code_host_full_re_sync_leaves_out_the_kept_out_commenter(
     assert "Cy says it is not." in content and "Ben says" not in content
 
 
-@pytest.mark.parametrize("path", ["read_again", "full"])
-def test_a_code_host_version_writing_the_person_s_form_at_an_erased_address_is_held(
-    world: _World, hub: FakeGitHub, monkeypatch: pytest.MonkeyPatch, path: str
+def test_a_code_host_version_read_again_after_a_wait_writing_the_person_s_form_is_held(
+    world: _World, hub: FakeGitHub, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    if path == "read_again":
-        hub.issue(REPO, 1, updated=10, body=FORM)
-        _keep_out(monkeypatch, _entry(added=(URI,), forms=_forms()))
-        # Its comments cannot be read: it waits, and the next turn reads it again.
-        hub.queue("/graphql", httpx.Response(502))
-        _sync()
-        assert world.upserts == []
-        _sync()
-        assert world.upserts == [] and URI not in world.docs
-    else:
-        hub.issue(REPO, 1, updated=10, body="Nothing about anyone yet.")
-        hub.issue(REPO, 2, updated=11, body="Nothing about anyone.")
-        _sync()
-        world.docs.pop(URI)
-        world.upserts.clear()
-        hub.issue(REPO, 1, updated=12, body=FORM)
-        _keep_out(monkeypatch, _entry(added=(URI,), forms=_forms()))
-        _ask_full(world)
-        _sync()
-        assert world.upserts == [] and URI not in world.docs
+    hub.issue(REPO, 1, updated=10, body=FORM)
+    _keep_out(monkeypatch, _entry(added=(URI,), forms=_forms()))
+    # Its comments cannot be read: it waits, and the next turn reads it again.
+    hub.queue("/graphql", httpx.Response(502))
+    _sync()
+    assert world.upserts == []
+    _sync()
+    assert world.upserts == [] and URI not in world.docs
+
+
+def test_a_code_host_version_a_full_re_sync_lists_writing_the_person_s_form_is_held(
+    world: _World, hub: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hub.issue(REPO, 1, updated=10, body="Nothing about anyone yet.")
+    hub.issue(REPO, 2, updated=11, body="Nothing about anyone.")
+    _sync()
+    # The copy is lost: the full listing finds the issue without one.
+    world.docs.pop(URI)
+    world.upserts.clear()
+    hub.issue(REPO, 1, updated=12, body=FORM)
+    _keep_out(monkeypatch, _entry(added=(URI,), forms=_forms()))
+    _ask_full(world)
+    _sync()
+    assert world.upserts == [] and URI not in world.docs
 
 
 # --- A tracker issue ---------------------------------------------------------------------
@@ -174,27 +177,39 @@ def test_a_tracker_version_writing_the_person_s_form_at_an_erased_address_is_hel
 # --- A page store's page -----------------------------------------------------------------
 
 
-@pytest.mark.parametrize("path", ["unsettled", "full"])
-def test_a_page_version_writing_the_person_s_form_at_an_erased_address_is_held(
-    pages: _Store, monkeypatch: pytest.MonkeyPatch, path: str
-) -> None:
-    _blocks(pages)
-    if path == "unsettled":
-        # Read 30 s after its revision: the next turn reads it again.
-        pages.now = datetime(2026, 1, 1, 0, 0, 30, tzinfo=UTC)
+def _form_added(pages: _Store, monkeypatch: pytest.MonkeyPatch) -> str:
+    """The page as one turn wrote it, then an entry that erased it whole and a block of
+    Bo's writing one of the person's forms; its address."""
     _run()
     uri = _uri(pages, PAGE)
-    assert pages.upserts == 1
+    assert pages.upserts == 1 and uri in pages.docs
     _keep_out(monkeypatch, _entry(added=(uri,), forms=_forms()))
     pages.blocks[PAGE] = [*pages.blocks[PAGE], _by(FORM, BO)]
-    if path == "unsettled":
-        pages.now = datetime(2026, 1, 1, 0, 1, tzinfo=UTC)
-        _run()
-    else:
-        pages.docs.pop(uri)
-        _run(full=True)
-    assert pages.upserts == 1
-    assert FORM not in str(pages.docs.get(uri, {}).get("input", ""))
+    return uri
+
+
+def test_a_page_version_read_again_within_its_minute_writing_the_person_s_form_is_held(
+    pages: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _blocks(pages)
+    # Read 30 s after its revision: the next turn reads it again.
+    pages.now = datetime(2026, 1, 1, 0, 0, 30, tzinfo=UTC)
+    uri = _form_added(pages, monkeypatch)
+    pages.now = datetime(2026, 1, 1, 0, 1, tzinfo=UTC)
+    _run()
+    # Held, and the earlier copy retired, so no earlier version reads as current.
+    assert pages.upserts == 1 and uri not in pages.docs
+
+
+def test_a_page_version_a_full_re_sync_reads_writing_the_person_s_form_is_held(
+    pages: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _blocks(pages)
+    uri = _form_added(pages, monkeypatch)
+    # The copy is lost: the full re-sync reads the page without one.
+    pages.docs.pop(uri)
+    _run(full=True)
+    assert pages.upserts == 1 and uri not in pages.docs
 
 
 def test_a_page_edited_again_leaves_out_the_kept_out_creator_s_new_block(

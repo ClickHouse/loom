@@ -1526,7 +1526,8 @@ a transcript, a Slack thread or an issue's comments other people also wrote in.
 the person by email (the most precise), Slack member id, an account in another source
 (`upstream_ids`, `KIND:ID`: a code-host login such as `github:octo`, or the user id of a
 GitHub, Linear or Notion account as `github:id:<number>`, `linear:<user id>` or
-`notion:<user id>`) or the name transcripts show, and Loom answers, per namespace:
+`notion:<user id>`, a Linear or Notion id being the lower-case UUID their APIs answer) or
+the name transcripts show, and Loom answers, per namespace:
 
 - each account it matched, with the step that found it: a Slack member id stored beside
   the person's email (`email`) or found by the Slack lookup by email in each workspace
@@ -1548,8 +1549,9 @@ GitHub, Linear or Notion account as `github:id:<number>`, `linear:<user id>` or
   and comments and Notion blocks their user id keys among them, each with its match
   basis (`email`, `uid`, `slack_id`, or `name_only`, which can be another person of the
   same name), the person's role (`spoke`, `authored`, `commented`, or `participant`
-  where no turn is theirs, such as a mail thread they only received), the names matched,
-  the turns, and whether it is deleted (still restorable) or on legal hold (`H-7`);
+  where no turn is theirs, such as a mail thread they only received), the names matched
+  (`(unnamed)` for their passages that name no speaker, such as Notion blocks), the
+  turns, and whether it is deleted (still restorable) or on legal hold (`H-7`);
 - what could not be checked, per source, and why: transcripts without attendee emails or
   participant lists, Meet exports that carry names only, a Slack workspace whose app may
   not read emails or did not answer, a Slack workspace whose member names could not be
