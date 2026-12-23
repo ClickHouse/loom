@@ -28705,7 +28705,7 @@ type VectorSearchSetOutput struct {
 	Classes           *[]ClassStatus      `json:"classes,omitempty"`
 	CanChangeDefaults *bool               `json:"can_change_defaults,omitempty"`
 	OrgBudget         Optional[OrgBudget] `json:"org_budget,omitempty"`
-	DryRun            Optional[DryRun]    `json:"dry_run,omitempty"`
+	DryRun            DryRun              `json:"dry_run"`
 	Changed           *bool               `json:"changed,omitempty"`
 	Applied           *[]Applied          `json:"applied,omitempty"`
 }

@@ -264,7 +264,7 @@ class VectorSearchSetOutput(VectorSearchStatusOutput):
     # run answers its own class alone.
     classes: list[ClassStatus] = Field(default_factory=list, max_length=7)
     # What the change costs, answered by every call: a dry run and an apply alike.
-    dry_run: DryRun | None = None
+    dry_run: DryRun
     # Whether the call wrote a state row; always false on a dry run.
     changed: bool = False
     # How brute_force or default was served: the method it resolved to.

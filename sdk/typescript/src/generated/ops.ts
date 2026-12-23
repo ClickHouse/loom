@@ -15466,7 +15466,7 @@ export interface KnowledgeVectorSearchSetOutput {
   classes?: ClassStatus[];
   can_change_defaults?: boolean;
   org_budget?: OrgBudget | null;
-  dry_run?: DryRun | null;
+  dry_run: DryRun;
   changed?: boolean;
   applied?: Applied[];
 }

@@ -363,6 +363,19 @@ async def test_clusters_over_a_graph_in_place_are_not_eligible(
     assert _scope(await _status()).refused == {"ivf": rules.GRAPH_IN_PLACE}
 
 
+async def test_the_status_refuses_clusters_while_the_state_is_unread(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A state that cannot be read may hide a graph in place: the status's refusal of
+    `ivf` says the state was not read, never that a graph is in place."""
+
+    async def unread(*args: Any, **kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(index_state, "slot_values", unread)
+    assert _scope(await _status()).refused == {"ivf": rules.INDEX_STATE_UNREAD}
+
+
 @pytest.mark.parametrize(
     ("method", "build"),
     [("", ""), ("codes_first", vi.OFF), (vi.BRUTE_FORCE, vi.OFF), (vi.IVF, vi.FAILED)],
@@ -552,7 +565,8 @@ async def test_a_set_reads_the_budget_and_the_deployment_once(
 ) -> None:
     """The answer of a set reuses the budget and the deployment states the set read, which
     no write changes, and a dry run, which answers its own class alone, reads no other
-    class's presence."""
+    class's presence. The deployment states are read only for a graph or clusters, or an
+    answer that holds the documents class's refusals."""
     calls: list[str] = []
     weigh, present, retention = (
         budget.weigh,
@@ -577,6 +591,12 @@ async def test_a_set_reads_the_budget_and_the_deployment_once(
     calls.clear()
     await _set()
     assert calls == ["weigh", "retention", "present"]
+    calls.clear()
+    await _set("exact", vector_class="memory", dry_run=True)
+    assert calls == ["weigh"]
+    calls.clear()
+    await _set("exact", vector_class="memory")
+    assert calls == ["weigh", "present", "retention"]
 
 
 async def test_a_write_that_fails_part_way_drops_the_cached_state(
@@ -727,8 +747,9 @@ async def test_a_graph_that_follows_the_class_default_says_no_build_begins_it(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The documents default is `hnsw`, which no build reads: the status of a namespace
-    that follows it says a set begins its graph, never that one is coming, with no
-    progress from a build row an earlier graph left."""
+    that follows it says a set begins its graph, never that one is coming or ready, with
+    no phase, progress, build time, verification or recall from a build row an earlier
+    graph left."""
     scope = _scope(await _status())
     assert (scope.configured, scope.serving, scope.source, scope.phase) == (
         "hnsw",
@@ -741,18 +762,24 @@ async def test_a_graph_that_follows_the_class_default_says_no_build_begins_it(
         "No build begins for a scope that follows the class default, HNSW; compressed scan "
         "serves until HNSW is set for it."
     )
-    world.indexed(vi.BUILDING, phase=vi.PHASE_FILL)
-    world.row["method"] = rules.DEFAULT
     world.parts = {**world.parts, "n": 123_456}
-    scope = _scope(await _status())
-    assert (scope.reason, scope.serving, scope.progress) == (
-        rules.REASON_DEFAULT_NOT_BUILT,
-        "codes_first",
-        None,
-    )
+    for build in (vi.BUILDING, vi.READY):
+        world.indexed(
+            build, phase=vi.PHASE_FILL, checked_recall=0.99, ready_at="2031-03-04 05:06:07.089"
+        )
+        world.row.update(method=rules.DEFAULT, build_written_at=datetime(2031, 3, 4, 6, 0, 0))
+        scope = _scope(await _status())
+        assert (scope.reason, scope.serving, scope.phase, scope.progress) == (
+            rules.REASON_DEFAULT_NOT_BUILT,
+            "codes_first",
+            "queued",
+            None,
+        ), build
+        assert (scope.recall, scope.built_at, scope.verified_at) == (None, None, None), build
     # With every index switched off, that is what the status says.
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 0)
-    assert _scope(await _status()).reason == rules.REASON_DISABLED
+    scope = _scope(await _status())
+    assert (scope.reason, scope.phase) == (rules.REASON_DISABLED, "queued")
 
 
 def _default_search() -> search.HybridSearchQuery:
@@ -1048,6 +1075,7 @@ _TEMPLATES = [
     rules.RETENTION,
     rules.BUDGET_UNREAD,
     rules.GRAPH_IN_PLACE,
+    rules.INDEX_STATE_UNREAD,
     reference.BELOW_MIN_SIZE,
     reference.BUDGET_SHARE,
     reference.BUDGET_MOST,

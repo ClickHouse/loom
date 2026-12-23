@@ -103,13 +103,14 @@ RETENTION: Final = (
     "vector would outlive its chunk."
 )
 BUDGET_UNREAD: Final = "The vector index memory budget could not be read."
-# The namespace's state that refuses clusters (`not_eligible`): the in-place graph's
-# partitions, which nothing drops once the method row names `ivf`.
+# The namespace's state that refuses clusters (`not_eligible`): partitions that may hold
+# a graph's rows, which nothing drops once the method row names `ivf`, and a state that
+# could not be read.
 GRAPH_IN_PLACE: Final = (
-    "This namespace's HNSW graph is still in place, and IVF would not drop it. Set a scan "
-    "method first: IVF can be set once the index worker has dropped the graph, a few "
-    "minutes later."
+    "This namespace may still hold an HNSW graph, which IVF would not drop. IVF can be set "
+    "a few minutes after a scan method is set, once the index worker has dropped the graph."
 )
+INDEX_STATE_UNREAD: Final = "This namespace's vector index state could not be read."
 
 # The reasons a scope's status can carry besides the read path's skip words.
 REASON_ERASURE: Final = "erasure"
@@ -318,13 +319,13 @@ class Facts(NamedTuple):
     budget_read: bool
 
 
-def refusal(facts: Facts, method: Method, *, graph_in_place: bool = False) -> str:
+def refusal(facts: Facts, method: Method, *, graph_in_place: bool | None) -> str:
     """Why `method` may not be set for a documents namespace whatever its size, as one
     sentence; '' when it may. A scan is never refused. `hnsw`: the ClickHouse release,
     a reserved name, a retention, an unread budget, in that order. `ivf`: a reserved
-    name, an unread budget, then a graph still in place (`graph_in_place`). A budget or
-    share the change would pass depends on the change, so it is no refusal here: the
-    set answers it."""
+    name, an unread budget, then a graph that may still be in place (`graph_in_place`,
+    None while the namespace's state could not be read). A budget or share the change
+    would pass depends on the change, so it is no refusal here: the set answers it."""
     if method == vi.HNSW:
         if facts.clickhouse_version is None:
             return VERSION_UNREAD
@@ -337,8 +338,11 @@ def refusal(facts: Facts, method: Method, *, graph_in_place: bool = False) -> st
             return RETENTION
         if not facts.budget_read:
             return BUDGET_UNREAD
-    if method == vi.IVF and graph_in_place:
-        return GRAPH_IN_PLACE
+    if method == vi.IVF:
+        if graph_in_place is None:
+            return INDEX_STATE_UNREAD
+        if graph_in_place:
+            return GRAPH_IN_PLACE
     return ""
 
 

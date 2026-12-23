@@ -86,7 +86,7 @@ chunks and does not serve below the floor.
 
 | `reason`              | A search that sets only its query is ranked by a scan because                                                                                                                                                                                    |
 | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `default_not_built`   | the method is the class default, which no build reads: a set of `hnsw` begins the build                                                                                                                                                          |
+| `default_not_built`   | the method is the class default, which no build reads: the phase is `queued`, and a set of `hnsw` begins the build                                                                                                                               |
 | `not_built`           | no build has begun: the build has not started                                                                                                                                                                                                    |
 | `building`            | the index is being built, or built again after a change of the embedding model or a worn index                                                                                                                                                   |
 | `merging`             | the index is in too many parts, or holds rows outside a graph; ClickHouse's merges fix both                                                                                                                                                      |
@@ -155,7 +155,7 @@ A set is refused, and writes nothing, with one sentence:
 | 409 `not_eligible`: the namespace is an access mirror or a code store                                                                  | `hnsw`, `ivf`   | never: Loom keeps those for its own rows                                                      |
 | 409 `not_eligible`: chunks expire by a retention on the deployment or the namespace                                                    | `hnsw`          | the retention is removed                                                                      |
 | 409 `not_eligible`: the budget cannot be read: ClickHouse reports no vector index cache size                                           | `hnsw`, `ivf`   | it does                                                                                       |
-| 409 `not_eligible`: the namespace's graph is still in place, and nothing would drop it once the method is `ivf`                        | `ivf`           | a scan is set and the index build has dropped the graph, a few minutes later                  |
+| 409 `not_eligible`: the namespace may still hold a graph, which nothing drops once the method is `ivf`                                 | `ivf`           | a scan is set and the index build has dropped the graph, a few minutes later                  |
 | 422 `budget_exceeded` or `org_share_exceeded`: the graph or router would pass the vector index memory budget, or the org's share of it | `hnsw`, `ivf`   | another namespace is set to a scan, or a platform admin raises the setting the sentence names |
 | 422 `budget_exceeded`: every index is switched off for the deployment                                                                  | `hnsw`, `ivf`   | a platform admin unsets `LOOM_VECTOR_INDEX_MEMORY_BUDGET_BYTES` or raises it                  |
 | 503 `rollout_incomplete`: a server below this release is live                                                                          | any, on a write | the rolling upgrade is over and no such server is live                                        |
@@ -172,7 +172,7 @@ index's storage about 90 seconds later; the documents are untouched. A set to `d
 is read the same way while the documents default is `hnsw`: no graph is built yet for a
 namespace that follows the class default, and its dry run and its status say so
 (`default_not_built`). A namespace moves from `hnsw` to `ivf` through a scan: `ivf` is
-refused while the graph is in place, since nothing drops it once the method is `ivf`.
+refused while a graph may be in place, since nothing drops it once the method is `ivf`.
 [The index build](../architecture/clickhouse.md#the-index-row-is-written-first) has the
 statements.
 

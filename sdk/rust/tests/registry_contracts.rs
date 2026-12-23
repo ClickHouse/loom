@@ -23984,7 +23984,7 @@ fn knowledge_vector_search_set() {
             .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
-    let value: clickhouse_loom::VectorSearchSetOutput = serde_json::from_str("{}").unwrap();
+    let value: clickhouse_loom::VectorSearchSetOutput = serde_json::from_str("{\"dry_run\":{\"method\":\"exact\",\"partitions\":1,\"parts\":1,\"table_parts\":1,\"part_budget\":1,\"memory_bytes\":1,\"storage_bytes\":1,\"build_seconds\":1,\"rebuild_seconds\":1,\"cold_load_seconds\":1}}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
@@ -24001,11 +24001,6 @@ fn knowledge_vector_search_set() {
         encoded["org_budget"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.vector_search_set:org_budget"
-    );
-    assert_eq!(
-        encoded["dry_run"],
-        serde_json::from_str::<serde_json::Value>("null").unwrap(),
-        "knowledge.vector_search_set:dry_run"
     );
     assert_eq!(
         encoded["changed"],

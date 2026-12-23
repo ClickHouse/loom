@@ -189,7 +189,7 @@ const fetchMock = vi.fn(async (path: string, init: { body: string }) => {
   const after: VectorScopeStatus =
     method === "hnsw" ? { ...BUILDING, progress: 0 } : { ...SCAN, configured: method, serving: method };
   status = answer(after);
-  return respond({ ...status, dry_run: null, changed: true });
+  return respond({ ...status, dry_run: dryRun(method), changed: true });
 });
 
 // What each call of `op` sent, without the name the dashboard signs every call with.

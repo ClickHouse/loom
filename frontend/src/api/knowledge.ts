@@ -1766,7 +1766,8 @@ export interface VectorDryRun {
 /** What `knowledge.vector_search_set` answers: the status after the call (of the class
  *  set alone on a dry run), the dry run's figures, and whether anything changed. */
 export interface VectorSearchSetAnswer extends VectorSearchStatus {
-  dry_run?: VectorDryRun | null;
+  /** Answered by every call; absent only from an older server, which states no costs. */
+  dry_run?: VectorDryRun;
   changed: boolean;
   applied?: { field: string; requested: string; served: string }[];
   /** The fields of the call the server did not apply. */

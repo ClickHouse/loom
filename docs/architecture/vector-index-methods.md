@@ -110,7 +110,8 @@ with `memory_counted_by`, `storage_bytes`, `budget_limit`, `built_at`, `verified
 for clusters `clusters`, `generation`, `fresh_rows`, `recentre_due` and the `ivf` block
 (the cap on the clusters, probes, codes multiplier, strict recall, and the band of the
 coded copy). `refused` holds, for an admin, the sentence each method would be refused
-with now, and `warnings` the facts worth reading in one sentence each.
+with now (`ivf` also while the namespace's state cannot be read), and `warnings` the
+facts worth reading in one sentence each.
 
 A viewer's status keeps, on every scope, the method, phase, source, reason, detail,
 progress, recall and warnings, and on documents' whole-namespace scope also its rows,
@@ -170,8 +171,10 @@ included, and the answer is the status after the call, read with sequential
 consistency. A cleared override is never refused and weighs nothing: no build reads the
 word `default` as a graph or clusters yet. Where the class default is `hnsw` or `ivf`,
 such a scope is read by a scan of its vectors and a graph it held is dropped, while its
-status names the class default as `configured`; its dry run states the scan's costs with
-the warning `default_not_built`, and a graph default's status the reason of that name.
+status names the class default as `configured` with phase `queued`; its dry run states
+the scan's costs with the warning `default_not_built`, and a graph default's status the
+reason of that name, with no `built_at`, `verified_at` or `recall` from a graph the build
+rows describe, which no search reads.
 
 The graph of the documents whole-namespace scope lives in that scope's partitions of
 `chunk_vectors`, which the index build drops when the method row turns to a scan or

@@ -80429,8 +80429,7 @@ pub struct VectorSearchSetOutput {
     pub can_change_defaults: bool,
     #[serde(default = "default_vector_search_set_output_org_budget")]
     pub org_budget: Option<OrgBudget>,
-    #[serde(default = "default_vector_search_set_output_dry_run")]
-    pub dry_run: Option<DryRun>,
+    pub dry_run: DryRun,
     #[serde(default = "default_vector_search_set_output_changed")]
     pub changed: bool,
     #[serde(default = "default_vector_search_set_output_applied")]
@@ -157600,9 +157599,6 @@ fn default_dry_run_warning_setting() -> Option<String> {
 }
 fn default_dry_run_warnings() -> Vec<DryRunWarning> {
     serde_json::from_str("[]").expect("schema default")
-}
-fn default_vector_search_set_output_dry_run() -> Option<DryRun> {
-    serde_json::from_str("null").expect("schema default")
 }
 fn default_vector_search_set_output_changed() -> bool {
     serde_json::from_str("false").expect("schema default")

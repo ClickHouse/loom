@@ -29559,7 +29559,7 @@ class KnowledgeVectorSearchSetOutput(TypedDict, total=False):
     classes: NotRequired[list["ClassStatus"]]
     can_change_defaults: NotRequired[bool]
     org_budget: NotRequired[Optional["OrgBudget"]]
-    dry_run: NotRequired[Optional["DryRun"]]
+    dry_run: Required["DryRun"]
     changed: NotRequired[bool]
     applied: NotRequired[list["Applied"]]
 

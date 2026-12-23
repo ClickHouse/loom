@@ -392,7 +392,7 @@ class Switch:
     value: str
     # The scope's partitions of its graph table may still hold a graph's rows
     # (`graph_in_place`): `ivf` is refused until the build has dropped them.
-    graph_in_place: bool = False
+    graph_in_place: bool
 
     @property
     def builds(self) -> bool:
@@ -450,11 +450,11 @@ def _graph_in_place(
 
 async def graph_in_place(
     org: str, ns: str, cls: VectorClass, scope: str = "", *, spec: vi.IndexSpec
-) -> bool:
-    """`Switch.graph_in_place` from the state `method_for` reads; True while it cannot be
-    read, which refuses `ivf`."""
+) -> bool | None:
+    """`Switch.graph_in_place` from the state `method_for` reads; None while it cannot
+    be read."""
     values = await state.slot_values(spec, org)
-    return True if values is None else _graph_in_place(values, ns, cls, scope)
+    return None if values is None else _graph_in_place(values, ns, cls, scope)
 
 
 async def switch(org: str, ns: str, change: Switch, *, spec: vi.IndexSpec, actor: str) -> bool:
