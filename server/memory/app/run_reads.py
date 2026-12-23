@@ -108,16 +108,16 @@ _seen: TtlCache[_SeenKey, bool] = TtlCache(300, name="run_reads_seen", maxsize=2
 _families: TtlCache[tuple[str, str], BeginRow | None] = TtlCache(
     300, name="run_reads_families", maxsize=50_000
 )
-# not a setting: how long another replica's begin row goes unseen here, at one read a run
-# this often
+# not a setting: how long this process misses a begin row another replica wrote
 _NO_BEGIN_TTL_S: Final = 5.0
-# The last line logged per cause, a refusal or an unmarked write, in monotonic seconds: one
-# line a minute each.
+# When each key's line was last logged, in monotonic seconds, so it repeats once a minute at
+# most: a refusal's cause, or `unmarked:<cause>` for a call that wrote served unmarked.
 _logged: dict[str, float] = {}
 _LOG_EVERY_S: Final = 60.0  # not a setting: how often a log line repeats, not what Loom does
-# How the table is stored, for Health: read at most once an hour.
-# not a setting: a health hint; an hour-old shape only delays the warning, and `loom doctor`
-# reads it fresh
+# How the table is stored, for Health: read at most once an hour, and a read that failed is
+# kept as None as long.
+# not a setting: a health hint; an hour-old shape only shows or clears the warning up to an
+# hour late, and `loom doctor` reads it fresh
 _SHAPE_TTL_S: Final = 3600.0
 _shape: tuple[float, str | None] | None = None
 
@@ -517,12 +517,12 @@ def _gated(op: Operation, namespace: str | None) -> set[str]:
     return set() if namespace in (None, "", "-") or op.row_scoped else {str(namespace)}
 
 
-# The most values `answer_namespaces` reads of one answer; a larger answer is not recorded
-# (`ANSWER_TOO_LARGE`).
-# not a setting: bounds the walk's time on the event loop; reply budgets keep an answer far
-# below it
+# The most containers (models, mappings, lists and tuples) `answer_namespaces` visits in one
+# answer; an answer that holds more is not recorded (`ANSWER_TOO_LARGE`).
+# not a setting: bounds how many containers the walk visits on the event loop; reply budgets
+# keep an answer far below it
 ANSWER_NODES_MAX: Final = 200_000
-# The cause of a reply whose answer holds more values than that: the same request always
+# The cause of a reply whose answer holds more containers than that: the same request always
 # answers alike, so a bot that can write is told to narrow it rather than to retry.
 ANSWER_TOO_LARGE: Final = "answer_too_large"
 ANSWER_TOO_LARGE_TEXT: Final = (
@@ -532,7 +532,7 @@ ANSWER_TOO_LARGE_TEXT: Final = (
 
 
 class AnswerTooLarge(Exception):
-    """An answer holds more values than `answer_namespaces` reads."""
+    """An answer holds more containers than `answer_namespaces` visits."""
 
 
 def answer_namespaces(answer: Any) -> set[str]:
@@ -658,7 +658,8 @@ async def _failed(
 ) -> None:
     """A reply whose record was not stored: a bot's read is refused; any other reply is
     served once each run key is marked incomplete. A read whose marker does not land
-    either is refused, a person's too; a call that wrote is served unmarked."""
+    either is refused, a person's too; a call that wrote is served unmarked. Each served
+    reply is counted by cause and by whether its runs were marked."""
     p = rec.principal
     wrote = op.name in WRITES
     if not wrote and p.rule == "bot":
@@ -668,6 +669,7 @@ async def _failed(
     except RunReadsUnavailable as e:
         if not wrote:  # no write at all lands: the read is refused like a bot's
             refuse(p, "store", e)
+        metrics.count_run_reads_incomplete(reason=cause, marked=False)
         _log_once(
             f"unmarked:{cause}",
             "run record not stored (%s), nor its marker, after a %s's call that wrote, "
@@ -677,7 +679,7 @@ async def _failed(
             type(e).__name__,
         )
         return
-    metrics.count_run_reads_incomplete()
+    metrics.count_run_reads_incomplete(reason=cause, marked=True)
 
 
 async def _mark_incomplete(rec: Recording) -> None:

@@ -1243,7 +1243,11 @@ run's writes can be labelled with what the run read; no write is labelled from i
   runs, so a call that writes and returns content (`memory.set`, `task.create`) is
   refused only before it writes. Once it has written, its record not stored marks the
   run incomplete, a bot's too, and the reply is served: a client never resends a write
-  that landed. Every other content call is a read here, an audited one
+  that landed. When no marker lands either, the write is still served, and the run's
+  record lacks its reads with nothing saying so. Each call served while its record was not
+  stored is counted by cause and by whether its run was marked
+  ([`loom.run.reads_incomplete`](../operations/monitoring.md#watch), `outcome` `marked` or
+  `unmarked`). Every other content call is a read here, an audited one
   (`knowledge.synthesize`) and one above the viewer role (`erasure.export`) included.
 - **Parent runs.** `run.begin` takes `parent_run`, the run this run continues: the reads
   its record holds count as this run's too. The parent must belong to the caller's run

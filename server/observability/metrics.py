@@ -988,11 +988,17 @@ def _init_run_instruments(meter: Any) -> None:
         description="Content and run.begin calls refused: the run's record was not stored",
         unit="1",
     )
-    # Content calls served while their record could not be stored, a person's call or one
-    # that wrote: each marks its runs incomplete.
+    # Content calls served while their record could not be stored, a person's read or a
+    # call that wrote, by cause (`reason`: store_unavailable, label_state, served_unknown,
+    # answer_too_large) and `outcome`: `marked` once each run key is marked incomplete,
+    # `unmarked` for a call that wrote whose marker failed too, served with its runs'
+    # records short of its reads and nothing saying so. No org or namespace attribute.
     _run_reads_incomplete = meter.create_counter(
         name="loom.run.reads_incomplete",
-        description="Content calls served with their runs marked incomplete",
+        description=(
+            "Content calls served while their run's record was not stored, by cause and "
+            "whether their runs were marked incomplete"
+        ),
         unit="1",
     )
     # Rows of runs' records written, read rows and begin rows alike.
@@ -3373,12 +3379,15 @@ def count_run_label_refusal(*, reason: str) -> None:
 
 
 @public_only
-def count_run_reads_incomplete() -> None:
-    """Count one content call served with its runs marked incomplete."""
+def count_run_reads_incomplete(*, reason: str, marked: bool) -> None:
+    """Count one content call served while its run's record was not stored, by cause and
+    by whether its runs were marked incomplete (`outcome`: `marked`, `unmarked`)."""
     if _run_reads_incomplete is None:
         return
     try:
-        _run_reads_incomplete.add(1)
+        _run_reads_incomplete.add(
+            1, attributes={"reason": reason, "outcome": "marked" if marked else "unmarked"}
+        )
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

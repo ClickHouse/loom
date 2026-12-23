@@ -303,7 +303,9 @@ async def test_a_person_whose_marker_fails_too_is_refused(
 ) -> None:
     monkeypatch.setattr(run_context, "current_session_run", lambda: "s-1")
     served: list[int] = []
-    monkeypatch.setattr(run_reads.metrics, "count_run_reads_incomplete", lambda: served.append(1))
+    monkeypatch.setattr(
+        run_reads.metrics, "count_run_reads_incomplete", lambda **_: served.append(1)
+    )
     store.fail_records = store.fail_markers = True
     with pytest.raises(RunLabelUnavailableError) as refused:
         await _record(_person(), _served("a"))
@@ -1110,6 +1112,36 @@ async def test_a_write_whose_record_fails_is_served_once_and_its_run_marked(
     body.key = "k2"
     assert await _handled(op, _bot(), body) == answer
     assert written == ["k1", "k2"] and said == [] and len(store.inserts) == 1
+
+
+@pytest.mark.usefixtures("transport")
+async def test_each_call_served_without_its_record_is_counted_by_cause_and_marker(
+    store: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A write whose marker fails too is served with its run's record short of its reads
+    and nothing saying so: only the count shows it, apart from a call whose run was
+    marked. A read refused for want of a marker is a refusal, not counted here."""
+    counted: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        run_reads.metrics, "count_run_reads_incomplete", lambda **kw: counted.append(kw)
+    )
+    monkeypatch.setattr(run_context, "current_session_run", lambda: "s-1")
+    op = _writer([])
+    body = SimpleNamespace(org=ORG, namespace="team", key="k")
+    await _record(_person(), _served("a", unknown=True))
+    store.fail_records = True
+    await _handled(op, _bot(), body)
+    store.fail_markers = True
+    await _handled(op, _bot(), body)
+    await _handled(op, _person(), body)
+    with pytest.raises(RunLabelUnavailableError):
+        await _record(_person(), _served("a"))
+    assert counted == [
+        {"reason": "served_unknown", "marked": True},
+        {"reason": "store_unavailable", "marked": True},
+        {"reason": "store_unavailable", "marked": False},
+        {"reason": "store_unavailable", "marked": False},
+    ]
 
 
 @pytest.mark.usefixtures("transport")
