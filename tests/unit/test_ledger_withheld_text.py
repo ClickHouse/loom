@@ -662,7 +662,7 @@ _NOT_A_TEXT: dict[str, dict[str, str]] = {
         "if_version": _A_KEY,
         "memory_id": _A_KEY,
     },
-    "memory.change_requests": {"cursor": _A_KEY},
+    "memory.change_requests": {"audience": _A_SCOPE, "cursor": _A_KEY},
     "memory.clear": {"confirm_subject": _A_SCOPE},
     "memory.consolidate": {"audience": _A_SCOPE},
     "memory.copy_rule.run": {"rule_id": _A_KEY},
