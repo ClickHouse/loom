@@ -43,7 +43,7 @@ from server.memory.domain.promotion_source import promotion_keys
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.search_types import SHARED_AGENT, is_shared_row
 from server.memory.domain.temporal_sql import served_statuses
-from server.memory.domain.use_guidance import guidance_for_row
+from server.memory.domain.use_guidance import UseGuidance, guidance_for_row
 from server.memory.store.reads import guidance_heads
 from server.memory.store.rows import IdentityKey
 from server.memory.store.shared import guidance_heads as shared_guidance_heads
@@ -221,7 +221,7 @@ def _shared_evidence(
 
 
 async def _undecided_copies(
-    org: str,
+    input: MemorySearchInput,
     copies: dict[int, tuple[str, str]],
     heads: dict[tuple[str, str], dict[str, Any]] | None,
     timeout_s: float,
@@ -231,11 +231,13 @@ async def _undecided_copies(
     the copied text. `loom.shared` holds no tags, so a copy by itself never reads undecided:
     one whose row or source could not be read, or whose entry names no source
     `promotion_keys` can list, counts as undecided. An entry whose fields hold a `/` can name
-    several rows, and each is read."""
+    several rows, and each is read. Only a pack's search, which drops them, reads any."""
+    if input._serve_line is None:
+        return set()
     if heads is None:
         return set(copies)
     sources = {
-        i: promotion_keys(entries[:1], org, copy[0])
+        i: promotion_keys(entries[:1], input.org, copy[0])
         for i, copy in copies.items()
         if (entries := heads[copy]["promoted_from"])
     }
@@ -358,6 +360,17 @@ async def _hit_trust(
     return by_hit
 
 
+def _relink_parked(hit: _MemorySearchHit, use: UseGuidance) -> None:
+    """Set a parked hit's link state from the guidance just read: it can change while the
+    served memory revision stays the same."""
+    hit.code_state = worst([use.freshness.code])
+    # the commit the first page cached may not be the one that state rests on now
+    hit.code_changed_since = ""
+    hit.code_moved = []
+    if unlinked(hit):  # no link state, which the rewrite left blank
+        hit.code_state = UNLINKED
+
+
 async def attach_search_guidance(
     input: MemorySearchInput,
     hits: list[_MemorySearchHit],
@@ -417,10 +430,8 @@ async def attach_search_guidance(
     authorized = evidence.keys()
     if snapshot_only:
         return [hit for i, hit in enumerate(hits) if i not in denied]
-    undecided_copies: set[int] = set()
-    if input._serve_line is not None:  # a pack's search, which drops them
-        copies = {i: key for i, key in shared_keys.items() if i not in denied}
-        undecided_copies = await _undecided_copies(input.org, copies, shared, timeout_s)
+    copies = {i: key for i, key in shared_keys.items() if i not in denied}
+    undecided_copies = await _undecided_copies(input, copies, shared, timeout_s)
     usable = {
         i: row
         for i, row in evidence.items()
@@ -486,13 +497,7 @@ async def attach_search_guidance(
                 discussion=facts_of(hit_trust),
             )
             if parked:
-                # Link state can change while the served memory revision stays the same.
-                hit.code_state = worst([hit.use_guidance.freshness.code])
-                # the commit the first page cached may not be the one that state rests on now
-                hit.code_changed_since = ""
-                hit.code_moved = []
-                if unlinked(hit):  # no link state, which the rewrite left blank
-                    hit.code_state = UNLINKED
+                _relink_parked(hit, hit.use_guidance)
         kept.append(hit)
     apply_marks(hits, marks)
     apply_user_contradicted(kept, await contradicted, input.namespace)
