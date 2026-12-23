@@ -3,7 +3,9 @@ scheduled private → public copy runs it, with a viewer token on the source and
 token on the target (a second import of the same bundle writes no version and no audit row,
 a `high` row stays home, and `--prune` removes a copy whose source was deleted while rows
 other writers put in the target, under another agent or under the import's own agent name,
-stay; a link removed at the source leaves the target with the import's own row of it,
+stay; a row rejected at the source, which leaves the bundle and the copy as a deleted one
+does and keeps no later export from being complete; a link removed at the source leaves
+the target with the import's own row of it,
 while another author's row of that link, a link made by hand and a link between rows of
 another agent stay); every namespace into one folder and back under each row's writer; a bundle
 coming home to the namespace it was exported from; a pinned row with files and an older
@@ -33,6 +35,7 @@ from typing import Any
 import httpx
 import pytest
 
+from server.memory.domain import okf_lint
 from server.memory.domain.procedural_contract import RETYPE_TAG
 from server.memory.domain.record_kinds import is_reserved
 from tests.integration._resources import unique_org
@@ -250,6 +253,75 @@ def test_reimport_writes_nothing_and_prune_removes_deleted_copies(
     assert (restored["restored"], restored["from_status"]) == (True, "tombstoned")
     back = get("okf-sync", keys[2])
     assert back["found"] and back["value"].startswith(f"{keys[2]}: the test fails")
+
+
+def test_an_export_of_a_source_that_holds_a_rejected_row_is_complete_and_drives_the_prune(
+    control_plane_url: str, mint_test_token: Any, tmp_path: Path
+) -> None:
+    """A row is rejected at the source after it was copied. The next export is marked
+    complete and removes that row's file, and `--prune` deletes its copy; with the rejected
+    row still in the source, the export after a delete removes the deleted row's file and
+    `--prune` deletes that copy too."""
+    url = control_plane_url
+    ns = f"okf-rej-{uuid.uuid4().hex[:6]}"
+    seed = mint_test_token(org=SRC_ORG, namespaces=[ns], subject="seeder")
+    reader = mint_test_token(org=SRC_ORG, namespaces=[ns], roles=["viewer"], subject="reader")
+    writer = mint_test_token(org=DST_ORG, namespaces=[ns], subject="okf-sync-writer")
+    values = {
+        "rejected": "The staging cluster of the billing service is rebuilt every Sunday night.",
+        "deleted": "The runbook for a full disk on the queue hosts is kept in the wiki.",
+        "stays": "The release branch of the mobile client is cut on the first Tuesday.",
+    }
+    source = {"namespace": ns, "agent": "writer-a"}
+    for key, value in values.items():
+        body = {**source, "memory_key": key, "value": value}
+        _op(url, seed, SRC_ORG, "memory.set", {**body, "memory_type": "semantic"})
+    # One directory for every run, as a git checkout exported into again: a complete export
+    # removes the files of the rows that left.
+    bundle = tmp_path / "bundle"
+
+    def sync() -> tuple[str, str]:
+        exp = ["export", "--org", SRC_ORG, "--namespace", ns, "--no-evidence"]
+        exported = _loom(url, reader, *exp, "--out", str(bundle))
+        imp = ["import", str(bundle), "--org", DST_ORG, "--namespace", ns]
+        return exported, _loom(url, writer, *imp, "--agent", "okf-sync", "--prune")
+
+    def marked_complete() -> bool:
+        return okf_lint.generation_pointer(okf_lint.read_bundle(bundle)).get("complete") is True
+
+    def concept_files() -> list[str]:
+        return sorted(p.stem for p in (bundle / "semantic").glob("*.md") if p.stem != "index")
+
+    def copy(key: str) -> dict[str, Any]:
+        who = {"namespace": ns, "agent": "okf-sync", "memory_key": key}
+        return _op(url, writer, DST_ORG, "memory.get", who)
+
+    exported, imported = sync()
+    assert marked_complete() and "0 removed)" in exported
+    assert "3 written, 0 unchanged, 0 failed (" in imported
+
+    wrong = {**source, "memory_key": "rejected", "rejection_reason": "wrong"}
+    _op(url, seed, SRC_ORG, "memory.reject", wrong)
+    at_source = _op(url, seed, SRC_ORG, "memory.get", {**source, "memory_key": "rejected"})
+    assert at_source["status"] == "rejected"
+    exported, imported = sync()
+    assert "not marked complete" not in exported, exported
+    assert marked_complete() and "1 removed)" in exported
+    assert concept_files() == ["deleted", "stays"]
+    assert "0 written, 2 unchanged, 0 failed (" in imported
+    assert ", 1 pruned, " in imported and "prune skipped" not in imported
+    assert not copy("rejected")["found"]
+
+    gone = _op(url, seed, SRC_ORG, "memory.delete", {**source, "memory_key": "deleted"})
+    assert gone["tombstoned"]
+    exported, imported = sync()
+    assert "not marked complete" not in exported, exported
+    assert marked_complete() and "1 removed)" in exported
+    assert concept_files() == ["stays"]
+    assert "0 written, 1 unchanged, 0 failed (" in imported
+    assert ", 1 pruned, " in imported and "prune skipped" not in imported
+    assert not copy("deleted")["found"]
+    assert copy("stays")["value"] == values["stays"]
 
 
 def _links(url: str, token: str, ns: str, **asked: Any) -> list[tuple[str, str, str]]:

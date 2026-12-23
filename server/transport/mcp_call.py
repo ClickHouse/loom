@@ -57,7 +57,7 @@ from server.identity.app.caller_home import first_home, home_namespace, search_h
 from server.identity.app.namespace_autoregister import NewNameRefused
 from server.knowledge.api.models_knowledge import KnowledgeGetInput
 from server.memory.api.models_loom_search import SearchInput
-from server.memory.app import read_receipts
+from server.memory.app import private_notes, read_receipts
 from server.memory.app.receipt_commit import ReceiptsUnavailable
 from server.observability import capture_consent, genai, invocation, otel
 from server.observability.assistant_call import answer_run, assistant_call, set_assistant_call
@@ -459,24 +459,25 @@ async def _call_tool(
     schema_profile: str | None = None,
 ) -> dict[str, Any]:
     """One MCP `tools/call`, in phases (each below this function, in order):
-    resolve the tool → session-content admission → bind the caller's identity, and the
-    repository a code read that names none reads (one no index holds ends the call) → stamp
-    the session run's id, or the claimed run's into a report that names none → argument
-    refusal + validation → the audience, and where it narrows the call an unaddressed
-    search's namespace → authorization → the org's slot for a call whose token names no
-    org → admission (traffic class, namespace rate tier, audit row and registration, read
-    scope, policy) → the run the call is filed under: the claimed run for a decision or an
-    SDK connection's call whose claim holds, else the session run, which begins here →
-    stamp admitted trace identity → idempotency replay (as `gates.idempotency_check`
-    admits) → capture consent (so a replay skips its lookup) → the handler → success
-    telemetry → the response. The early rate charge and an org token's in-flight slot come
-    before all of these (`mcp._charged_call`). Every phase that can end the call returns
-    its response and this function returns it at once, so no gate runs after a refusal.
-    Around the handler, `gates.handled` records a content reply's namespaces as its run's
-    reads: what refuses a call whatever its answer is decided before the handler, and
-    after it only a read by a bot that can write whose record was not stored is refused.
-    It then writes the restricted-access audit row of the namespace the handler's own
-    check admitted the caller on."""
+    resolve the tool → session-content admission → bind the caller's identity → address a
+    private save to the person's own namespace → bind the repository a code read that names
+    none reads (one no index holds ends the call) → stamp the session run's id, or the
+    claimed run's into a report that names none → argument refusal + validation → the
+    audience, and where it narrows the call an unaddressed search's namespace →
+    authorization → the org's slot for a call whose token names no org → admission (traffic
+    class, namespace rate tier, audit row and registration, read scope, policy) → the run
+    the call is filed under: the claimed run for a decision or an SDK connection's call
+    whose claim holds, else the session run, which begins here → stamp admitted trace
+    identity → idempotency replay (as `gates.idempotency_check` admits) → capture consent
+    (so a replay skips its lookup) → the handler → success telemetry → the response. The
+    early rate charge and an org token's in-flight slot come before all of these
+    (`mcp._charged_call`). Every phase that can end the call returns its response and this
+    function returns it at once, so no gate runs after a refusal. Around the handler,
+    `gates.handled` records a content reply's namespaces as its run's reads: what refuses a
+    call whatever its answer is decided before the handler, and after it only a read by a
+    bot that can write whose record was not stored is refused. It then writes the
+    restricted-access audit row of the namespace the handler's own check admitted the
+    caller on."""
     name, arguments = params.get("name"), params.get("arguments") or {}
 
     if not name or not isinstance(name, str):
@@ -517,9 +518,12 @@ async def _call_tool(
             else refusal_result(e),
         )
 
-    source = await _bind_code_source(req_id, op, arguments, auth, request_id, named=named_ns)
+    source = await _address_private(req_id, op, arguments, auth, request_id) or (
+        await _bind_code_source(req_id, op, arguments, auth, request_id, named=named_ns)
+    )
     if isinstance(source, dict):
-        return source  # no index holds the checkout's repository
+        # A private save not kept here, or a checkout whose repository no index holds.
+        return source
 
     run_caller, stamped_run = _stamp_session_run(op, arguments, defaults, mcp_session_id)
     _stamp_claimed_run(op, arguments, defaults)
@@ -733,19 +737,36 @@ def _handler_starts(op: Operation, input_obj: Any) -> Iterator[None]:
     yield
 
 
-def gate_unavailable(req_id: Any, op_name: str, error: BackendUnavailableError) -> dict[str, Any]:
+def gate_unavailable(req_id: Any, op_name: str, error: LoomServerError) -> dict[str, Any]:
     """A gate's 503 before the handler ran (an unread proof, a failed rate limiter, an
-    unread bot spend): the named JSON-RPC error a 5xx gets. No handler ran, so it stays
-    retryable on an op that is not idempotent."""
+    unread bot spend, a private save during an update): the named JSON-RPC error a 5xx
+    gets. No handler ran, so it stays retryable on an op that is not idempotent."""
     failure = server_failure(error)
-    assert failure is not None  # a 503 that carries its code
+    assert failure is not None  # a 5xx that carries its code
+    wait = failure.get("retry_after_s")
     return _err(
         req_id,
         TOOL_EXEC_FAILED,
-        f"{op_name} did not run. {refusal_text(failure)} "
-        f"(retry after {failure['retry_after_s']} s)",
+        f"{op_name} did not run. {refusal_text(failure)}"
+        + (f" (retry after {wait} s)" if wait else ""),
         data={**failure, "op": op_name},
     )
+
+
+async def _address_private(
+    req_id: Any, op: Operation, arguments: dict[str, Any], auth: Any, request_id: str
+) -> dict[str, Any] | None:
+    """A private save addressed to the person's own namespace, in `arguments`
+    (`private_notes.address`), or its refusal: a tool result, and for a server's failure
+    the error a gate's 503 gets."""
+    try:
+        await private_notes.address(op.name, arguments, auth)
+    except LoomServerError as e:
+        _emit_refused(op.name, arguments, error_code=e.code, request_id=request_id, error=e)
+        if e.status_code < 500:
+            return _ok(req_id, refusal_result(e))
+        return gate_unavailable(req_id, op.name, e)
+    return None
 
 
 async def _session_content_refusal(

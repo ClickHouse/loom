@@ -14,9 +14,9 @@ from __future__ import annotations
 import json
 import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from datetime import datetime, timedelta
-from typing import Any, NamedTuple, Protocol
+from typing import Any, Final, NamedTuple, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -279,11 +279,13 @@ class MemoryRow(BaseModel):
         return cls(**data)
 
 
-def served_now(row: MemoryRow | Mapping[str, Any]) -> bool:
+def served_now(
+    row: MemoryRow | Mapping[str, Any], statuses: Collection[str] = SERVED_STATUSES
+) -> bool:
     """Whether reads serve `row` now, a stored row or a version about to be written: not
-    deleted, a served status, not ended."""
+    deleted, a served status (one of `statuses`), not ended."""
     deleted = row_field(row, "tombstoned_at") is not None
-    if deleted or row_field(row, "status") not in SERVED_STATUSES:
+    if deleted or row_field(row, "status") not in statuses:
         return False
     now = naive_utc_now()
     # A stored time is naive UTC; a version not yet written may carry its zone.
@@ -641,7 +643,7 @@ REVISION_RESETS: dict[str, Any] = {
 # when stay visible, namespace.validate reports it, memory.verify re-binds
 # it). Readers bind trust to the content hash through verification_state,
 # never to verified_by alone.
-_ATTESTATION_RESETS: dict[str, Any] = {
+ATTESTATION_RESETS: Final[dict[str, Any]] = {
     "verified_by": "",
     "verified_at": None,
     "verified_sha256": "",
@@ -687,7 +689,7 @@ def capture_columns(origin: str, content_sha256: str) -> dict[str, str]:
 # write that omits one is refused by `check_memory_rows`.
 FIRST_VERSION_DEFAULTS: dict[str, Any] = {
     **REVISION_RESETS,
-    **_ATTESTATION_RESETS,
+    **ATTESTATION_RESETS,
     "cross_promoted_from_memory_id": None,
     "cross_promoted_from_namespace": "",
     "evidence_count": 1,
