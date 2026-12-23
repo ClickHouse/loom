@@ -1950,7 +1950,7 @@ jobs:
           tests/integration/test_required_suite_shared_rows.py
           tests/integration/test_review_policy.py
           tests/integration/test_memory_by_id.py
-          tests/integration/test_label_lapse_reads.py::test_a_lapsed_removal_hides_the_authoritys_head_from_its_keyed_and_id_reads
+          tests/integration/test_label_lapse_reads.py
           tests/integration/test_memory_bulk.py
           tests/integration/test_memory_set_scope.py
           tests/integration/test_memory_pin.py
