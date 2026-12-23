@@ -19082,6 +19082,8 @@ pub struct CodeEdgeWire {
     pub via_override: String,
     #[serde(default = "default_code_edge_wire_via")]
     pub via: String,
+    #[serde(default = "default_code_edge_wire_resolved")]
+    pub resolved: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -145456,6 +145458,9 @@ fn default_code_edge_wire_via_override() -> String {
 }
 fn default_code_edge_wire_via() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_edge_wire_resolved() -> bool {
+    serde_json::from_str("true").expect("schema default")
 }
 fn default_code_callers_output_overlay() -> bool {
     serde_json::from_str("false").expect("schema default")

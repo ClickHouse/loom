@@ -1,0 +1,523 @@
+"""One changed file's index rows merged with its sent text (`overlay_merge`), on real parses."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from server.code.app.index import pr_overlay as po
+from server.code.app.index.ingest_parse import parse_for_ingest
+from server.code.domain.extract.overlay_sites import lists_calls
+from server.code.domain.index.overlay_merge import (
+    CallSite,
+    Definition,
+    FileMerge,
+    lost_definitions,
+    merge_file,
+    norm,
+    one_target,
+    pair_lines,
+)
+from server.code.store.index import prefer_scip_edges
+
+# (caller, callee, line) or (caller, callee, line, kind) of an index edge
+_Row = tuple[Any, ...]
+
+
+def _row(row: _Row, *, tier: str = "treesitter", confidence: float = 1.0) -> dict[str, Any]:
+    caller, callee, line, *kind = row
+    return {
+        "tier": tier,
+        "edge_kind": kind[0] if kind else "calls",
+        "from_symbol_id": f"id:{norm(caller)}",
+        "to_symbol_id": f"id:{norm(callee)}",
+        "from_qualified_name": caller,
+        "to_qualified_name": callee,
+        "path": "",
+        "line": line,
+        "confidence": confidence,
+    }
+
+
+def _definitions(path: str, text: str, *, indexed: bool) -> list[Definition]:
+    pf, err = parse_for_ingest(path, text.encode())
+    assert pf is not None and not err
+    defs = [po._sent_definition(s) for s in pf.symbols]
+    if indexed:  # the ids `_row` gives the index
+        defs = [Definition(d.name, f"id:{d.name}", d.kind, d.start, d.end) for d in defs]
+    return defs
+
+
+def _merge(
+    path: str,
+    was: str,
+    now: str,
+    parser: list[_Row] = (),  # type: ignore[assignment]
+    compiler: list[_Row] = (),  # type: ignore[assignment]
+    *,
+    table: dict[str, list[tuple[str, str, str]]] | None = None,
+    declined: tuple[CallSite, ...] = (),
+) -> FileMerge:
+    """The merge of `now` with the rows the index holds of `was`. `table` is the index's
+    definitions outside the file."""
+    got = po._parsed_facts(path, now.encode())
+    assert got is not None
+    pf, facts = got
+    assert facts.sites is not None and not facts.calls_failed
+    own = po.classify_symbols(list(facts.symbols), set(), [])
+    edges = po._file_edges(pf, po.merge_name_table(table or {}, own))
+    assert not edges.failed
+    twins = [_row(r) for r in parser]
+    return merge_file(
+        path,
+        rows=prefer_scip_edges([*(_row(r, tier="scip") for r in compiler), *twins]),
+        twins=twins,
+        parsed=edges.found,
+        sites=facts.sites,
+        missed=edges.misses,
+        declined=declined,
+        was=_definitions(path, was, indexed=True),
+        now=[po._sent_definition(s) for s in facts.symbols],
+        lines=now.split("\n"),
+    )
+
+
+def _edges(m: FileMerge) -> list[tuple[str, str, int]]:
+    return sorted((e.from_qualified_name, e.to_qualified_name, e.line) for e in m.edges)
+
+
+def _changes(m: FileMerge) -> list[tuple[str, str, int, int]]:
+    return [(c.change, c.callee, c.was_line, c.line) for c in m.changes]
+
+
+def test_pair_lines_pairs_the_whole_shorter_side_with_the_nearest() -> None:
+    assert pair_lines([88, 120], [131], 0) == [(120, 131)]
+    assert pair_lines([131], [88, 120], 0) == [(131, 120)]
+    assert pair_lines([10, 20], [30, 40], 0) == [(10, 30), (20, 40)]  # as many: in order
+    assert pair_lines([10, 20, 30], [15, 25], 5) == [(10, 15), (20, 25)]
+    assert pair_lines([], [3], 0) == []
+    many = list(range(1, 101))  # past the bound of the exact pairing: in order
+    assert pair_lines(many, [500], 0) == [(1, 500)]
+
+
+def test_names_are_compared_as_the_source_writes_them() -> None:
+    assert norm("DB::f(int, std::pair<A(), B>)") == "DB::f"
+    assert norm("app.(admin).page::Foo") == "app.(admin).page::Foo"
+    assert norm("DB::Call::operator()") == "DB::Call::operator()"
+    assert one_target("a.b.util::Recv.Name", "example.com/a/b::Recv::Name")
+    assert one_target("src/foo.c::helper", "helper")
+    assert one_target("m::Widget::constructor", "Widget")
+    assert not one_target("DB::Lock::flush", "DB::Buffer::flush")
+
+
+def test_a_deleted_call_leaves_and_its_neighbour_moves() -> None:
+    def text(calls: set[int]) -> str:
+        body = [f"    {'helper()' if n in calls else 'x = ' + str(n)}" for n in range(6, 141)]
+        return "\n".join(["def helper():", "    return 1", "", "", "def run():", *body, ""])
+
+    m = _merge(
+        "pkg/m.py",
+        text({88, 120}),
+        text({131}),
+        [("pkg.m::run", "pkg.m::helper", 88), ("pkg.m::run", "pkg.m::helper", 120)],
+    )
+    assert _edges(m) == [("pkg.m::run", "pkg.m::helper", 131)]
+    assert _changes(m) == [
+        ("removed", "pkg.m::helper", 88, 88),
+        ("moved", "pkg.m::helper", 120, 131),
+    ]
+
+
+TSX = """\
+import { Button } from "./button";
+import { load as fetchAll } from "./api";
+
+export function Page() {
+  fetchAll();
+  return <Button kind="a" />;
+}
+"""
+CPP = """\
+#include "widget.h"
+
+void build()
+{
+    Widget w(1);
+    auto p = std::make_shared<Gadget>(2);
+    run(onDone);
+}
+"""
+PY = """\
+from pkg.util import load as fetch
+from pkg.base import Base
+
+
+class Job(Base):
+    registry = make_registry()
+
+    def run(self):
+        fetch()
+        return map(convert, [1])
+
+
+fetch()
+"""
+C = """\
+static int helper(int x) { return x; }
+
+int run(void)
+{
+    return helper(1);
+}
+"""
+PHP = """\
+<?php
+class Job {
+    function run() {
+        $this->store->save(1);
+        load_all();
+    }
+}
+"""
+RUBY = """\
+class Job
+  def run
+    store.save(1)
+    load_all
+  end
+end
+"""
+
+
+@pytest.mark.parametrize(
+    ("path", "text", "after", "note", "parser", "compiler"),
+    [
+        pytest.param(
+            "web/page.tsx",
+            TSX,
+            3,
+            "// a note",
+            [],
+            [("web.page::Page", "web.button::Button", 6)],
+            id="jsx element",
+        ),
+        pytest.param(
+            "web/page.tsx",
+            TSX,
+            3,
+            "// a note",
+            [],
+            [("web.page::Page", "web.api::load", 5)],
+            id="typescript import alias",
+        ),
+        pytest.param(
+            "src/a.cpp",
+            CPP,
+            3,
+            "/* a note on Widget */",
+            [],
+            [("DB::build()", "DB::Widget::Widget(int)", 5)],
+            id="constructor declaration",
+        ),
+        pytest.param(
+            "src/a.cpp",
+            CPP,
+            4,
+            "    // Gadget",
+            [],
+            [("build", "Gadget::Gadget", 6)],
+            id="make_shared",
+        ),
+        pytest.param(
+            "src/a.cpp",
+            CPP,
+            4,
+            "    // onDone",
+            [],
+            [("build", "onDone", 7)],
+            id="function passed as a value",
+        ),
+        pytest.param(
+            "pkg/job.py",
+            PY,
+            3,
+            "# a note",
+            [("pkg.job::Job::run", "pkg.util::load", 9)],
+            [],
+            id="python import alias",
+        ),
+        pytest.param(
+            "pkg/job.py",
+            PY,
+            3,
+            "# a note",
+            [("pkg.job", "pkg.util::load", 13)],
+            [],
+            id="module level",
+        ),
+        pytest.param(
+            "pkg/job.py",
+            PY,
+            5,
+            "    # make_registry",
+            [("pkg.job::Job", "pkg.reg::make_registry", 6)],
+            [],
+            id="class level",
+        ),
+        pytest.param(
+            "src/foo.c",
+            C,
+            2,
+            "/* helper */",
+            [("run", "helper", 5)],
+            [("src/foo.c::run", "src/foo.c::helper", 5)],
+            id="c static in both tiers",
+        ),
+        pytest.param(
+            "src/foo.c",
+            C,
+            2,
+            "/* helper */",
+            [],
+            [("src/foo.c::run", "src/foo.c::helper", 5)],
+            id="c static in the compiler tier",
+        ),
+        pytest.param(
+            "src/Job.php",
+            PHP,
+            3,
+            "        // load_all",
+            [("src.Job::Job::run", "src.util::load_all", 5)],
+            [],
+            id="php",
+        ),
+        pytest.param(
+            "lib/job.rb",
+            RUBY,
+            2,
+            "    # load_all",
+            [("lib.job::Job#run", "lib.util::load_all", 4)],
+            [],
+            id="ruby",
+        ),
+    ],
+)
+def test_a_comment_line_above_a_call_the_parse_cannot_bind_only_moves_it(
+    path: str,
+    text: str,
+    after: int,
+    note: str,
+    parser: list[_Row],
+    compiler: list[_Row],
+) -> None:
+    lines = text.split("\n")
+    now = "\n".join([*lines[:after], note, *lines[after:]])
+    m = _merge(path, text, now, parser, compiler)
+    caller, callee, line = (compiler or parser)[0]
+    assert _edges(m) == [(caller, callee, line + 1)]
+    assert _changes(m) == [("moved", callee, line, line + 1)]
+    assert m.edges[0].to_symbol_id == f"id:{norm(callee)}"  # the index's target
+
+
+@pytest.mark.parametrize(
+    ("kind", "caller", "callee", "line"),
+    [
+        ("inherits", "pkg.job::Job", "pkg.base::Base", 5),
+        ("fixture_use", "pkg.job::Job::run", "pkg.conv::convert", 10),
+    ],
+)
+def test_another_kind_of_edge_moves_with_its_line_and_is_no_changed_call(
+    kind: str, caller: str, callee: str, line: int
+) -> None:
+    lines = PY.split("\n")
+    now = "\n".join([*lines[:3], "# a note on Base and convert", *lines[3:]])
+    m = _merge("pkg/job.py", PY, now, [(caller, callee, line, kind)])
+    assert [(e.edge_kind, e.to_qualified_name, e.line) for e in m.edges] == [
+        (kind, callee, line + 1)
+    ]
+    assert m.changes == ()
+
+
+def test_a_name_in_a_string_is_no_call_and_an_sql_statement_holds_its_table() -> None:
+    was = 'def run(ch):\n    log(load)\n    ch.query("SELECT 1 FROM events")\n'
+    now = (
+        "def run(ch):\n"
+        '    """Runs `load` once\n'
+        "    and then load again.\n"
+        '    """\n'
+        '    log("load failed")\n'
+        '    ch.query("SELECT 1 FROM events")\n'
+    )
+    rows = [("m::run", "pkg.api::load", 2), ("m::run", "db.events", 3, "reads")]
+    m = _merge("m.py", was, now, rows)
+    assert [(e.edge_kind, e.to_qualified_name, e.line) for e in m.edges] == [
+        ("reads", "db.events", 6)
+    ]
+    assert _changes(m) == [("removed", "pkg.api::load", 2, 2)]
+
+
+CLASS = """\
+class Lock:
+    def flush(self):
+        pass
+
+    def close(self, b):
+        b.flush()
+"""
+
+
+def test_a_call_that_changes_its_receiver_is_one_removed_and_one_added() -> None:
+    m = _merge(
+        "pkg/lock.py",
+        CLASS,
+        CLASS.replace("b.flush()", "self.flush()"),
+        [("pkg.lock::Lock::close", "pkg.buf::Buffer::flush", 6)],
+    )
+    assert _edges(m) == [("pkg.lock::Lock::close", "pkg.lock::Lock::flush", 6)]
+    assert sorted(_changes(m)) == [
+        ("added", "pkg.lock::Lock::flush", 0, 6),
+        ("removed", "pkg.buf::Buffer::flush", 6, 6),
+    ]
+    assert m.edges[0].to_symbol_id == "id:pkg.lock::Lock::flush"  # the index holds it
+
+
+CALLERS = """\
+def first():
+    return 1
+
+
+def second(b):
+    b.save()
+
+
+def third():
+    return 3
+"""
+
+
+@pytest.mark.parametrize(
+    ("now", "caller", "line"),
+    [
+        pytest.param(CALLERS.replace("second", "renamed"), "pkg.c::renamed", 6, id="renamed"),
+        pytest.param(
+            CALLERS.replace(
+                "def second(b):\n    b.save()",
+                "class Box:\n    def second(self, b):\n        b.save()",
+            ),
+            "pkg.c::Box::second",
+            7,
+            id="moved into a class",
+        ),
+        pytest.param(
+            "def second(b):\n    b.save()\n\n\n"
+            + CALLERS.replace("def second(b):\n    b.save()", ""),
+            "pkg.c::second",
+            2,
+            id="moved up",
+        ),
+    ],
+)
+def test_a_caller_that_moves_or_is_renamed_keeps_its_calls(
+    now: str, caller: str, line: int
+) -> None:
+    m = _merge("pkg/c.py", CALLERS, now, [("pkg.c::second", "pkg.store::Store::save", 6)])
+    assert _edges(m) == [(caller, "pkg.store::Store::save", line)]
+    [edge] = m.edges
+    sent = {d.name: d.symbol_id for d in _definitions("pkg/c.py", now, indexed=False)}
+    kept_name = caller == "pkg.c::second"
+    # a walk from the caller starts at the id the overlay or the index gives it
+    assert edge.from_symbol_id == ("id:pkg.c::second" if kept_name else sent[caller])
+    assert [c.change for c in m.changes] == ([] if line == 6 else ["moved"])
+
+
+def test_a_caller_the_index_files_under_its_header_keeps_its_calls() -> None:
+    """A name that a header and a source share is one index row, under one of the two paths."""
+    m = merge_file(
+        "src/foo.c",
+        rows=[_row(("src/foo.c::run", "src/bar.c::outside", 5), tier="scip")],
+        twins=[],
+        parsed=(),
+        sites=[CallSite("run", "outside", 6)],
+        missed=(),
+        declined=(),
+        was=[],
+        now=_definitions("src/foo.c", "\n" + C, indexed=False),
+        lines=("\n" + C.replace("helper(1)", "outside(1)")).split("\n"),
+    )
+    assert _edges(m) == [("src/foo.c::run", "src/bar.c::outside", 6)]
+
+
+def test_a_deleted_caller_takes_its_calls_with_it() -> None:
+    now = CALLERS.replace("def second(b):\n    b.save()\n\n\n", "")
+    m = _merge("pkg/c.py", CALLERS, now, [("pkg.c::second", "pkg.store::Store::save", 6)])
+    assert m.edges == () and _changes(m) == [("removed", "pkg.store::Store::save", 6, 6)]
+
+
+def test_a_deleted_file_has_no_edge_left() -> None:
+    m = merge_file(
+        "pkg/c.py",
+        rows=[_row(("pkg.c::second", "pkg.store::Store::save", 6))],
+        twins=[],
+        parsed=(),
+        sites=(),
+        missed=(),
+        declined=(),
+        was=_definitions("pkg/c.py", CALLERS, indexed=True),
+        now=(),
+        lines=(),
+    )
+    assert m.edges == () and _changes(m) == [("removed", "pkg.store::Store::save", 6, 6)]
+
+
+SAVE = {"save": [("id:pkg.store::Store::save", "pkg.store::Store::save", "function")]}
+
+
+def test_a_call_the_index_declined_is_a_miss_and_not_an_added_call() -> None:
+    """The parse alone guesses `save` by its name; the index had more to go on."""
+    was = CALLERS.replace("b.save()", "return b.save()")
+    guess = _merge("pkg/c.py", was, CALLERS, table=SAVE)
+    assert [(e.to_qualified_name, e.confidence < 0.8) for e in guess.edges] == [
+        ("pkg.store::Store::save", True)
+    ]
+    assert _changes(guess) == [("added", "pkg.store::Store::save", 0, 6)]
+    declined = CallSite("pkg.c::second", "save", 6, "b.save", "ambiguous", 3)
+    m = _merge("pkg/c.py", was, CALLERS, table=SAVE, declined=(declined,))
+    assert m.edges == () and m.changes == () and m.misses == (declined,)
+
+
+def test_a_call_added_to_a_function_whose_signature_changed_is_found_from_both_ends() -> None:
+    was = "def helper():\n    return 1\n\n\ndef run():\n    return 2\n"
+    now = was.replace("def run():\n    return 2", "def run(flag):\n    return helper()")
+    m = _merge("pkg/m.py", was, now)
+    assert _changes(m) == [("added", "pkg.m::helper", 0, 6)]
+    [edge] = m.edges
+    assert (edge.from_symbol_id, edge.to_symbol_id) == ("id:pkg.m::run", "id:pkg.m::helper")
+
+
+def _symbol(name: str, start: int, end: int) -> dict[str, Any]:
+    return {
+        "qualified_name": name,
+        "symbol_id": f"id:{name}",
+        "kind": "function",
+        "start_line": start,
+        "end_line": end,
+    }
+
+
+def test_a_definition_is_lost_when_no_sent_file_defines_its_name() -> None:
+    """The compiler tier writes a C `static` under its file, so its own name never says it
+    is gone; the parser's definition around its line does."""
+    parser = [_symbol("helper", 1, 3), _symbol("run", 5, 9)]
+    compiler = [_symbol("src/foo.c::helper", 1, 1), _symbol("src/foo.c::OTHER", 4, 4)]
+    assert lost_definitions(parser, compiler, {"helper", "run"}) == []
+    assert lost_definitions(parser, compiler, {"run"}) == [
+        ("helper", "id:helper"),
+        ("src/foo.c::helper", "id:src/foo.c::helper"),
+    ]
+    assert lost_definitions(parser, compiler, set())[1] == ("run", "id:run")
+
+
+def test_the_languages_whose_calls_can_be_listed() -> None:
+    assert all(map(lists_calls, ("python", "cpp", "typescript", "go", "php", "ruby", "csharp")))
+    assert not any(map(lists_calls, ("sql", "terraform", "markdown", "config", "")))

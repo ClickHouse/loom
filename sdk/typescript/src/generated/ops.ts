@@ -1268,6 +1268,7 @@ export interface CodeEdgeWire {
   confidence: number;
   via_override?: string;
   via?: string;
+  resolved?: boolean;
 }
 
 export interface CodeCandidateSitesWire {

@@ -2734,6 +2734,7 @@ type CodeEdgeWire struct {
 	Confidence   float64 `json:"confidence"`
 	ViaOverride  *string `json:"via_override,omitempty"`
 	Via          *string `json:"via,omitempty"`
+	Resolved     *bool   `json:"resolved,omitempty"`
 }
 
 // CodeEditContextInput is the request to code.edit_context.

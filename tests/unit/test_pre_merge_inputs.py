@@ -148,16 +148,6 @@ def test_merge_name_table_keeps_the_indexs_id_for_a_known_name() -> None:
     assert master == {"old": [("id-old", "DB::A::old", "function")]}  # the input is not mutated
 
 
-def test_merge_edge_rows_counts_a_site_once_index_tier_first() -> None:
-    master = [{"from_qualified_name": "f", "to_qualified_name": "g", "path": "p", "tier": "scip"}]
-    overlay = [
-        {"from_qualified_name": "f", "to_qualified_name": "g", "path": "p", "tier": "overlay"},
-        {"from_qualified_name": "h", "to_qualified_name": "g", "path": "p", "tier": "overlay"},
-    ]
-    out = po.merge_edge_rows(master, overlay)
-    assert [r["tier"] for r in out] == ["scip", "overlay"] and out[1]["from_qualified_name"] == "h"
-
-
 def _overlay(**kw: Any) -> po.PrOverlay:
     ov = po.PrOverlay(pr_number=77, head_sha=HEAD, base_sha=BASE, **kw)
     return ov
@@ -178,9 +168,9 @@ def test_overlay_lookup_and_disclosure() -> None:
     assert ov.ok and ov.added == [fresh]
     assert ov.symbols_named("fresh") == [fresh] and ov.symbols_named("A::fresh") == [fresh]
     assert ov.symbols_named("DB::A::fresh") == [fresh] and ov.symbols_named("nope") == []
-    rows = ov.edge_rows(["sid-f"], direction="callers")
-    assert len(rows) == 1 and rows[0]["tier"] == "overlay" and rows[0]["from_symbol_id"] == "sid-c"
-    assert ov.edge_rows(["sid-f"], direction="callees") == []
+    [row] = po.apply_overlay([], ov, ["sid-f"], direction="callers").rows
+    assert row["tier"] == "overlay" and row["from_symbol_id"] == "sid-c"
+    assert po.apply_overlay([], ov, ["sid-f"], direction="callees").rows == []
     assert ov.disclosure() == {
         "overlay": True,
         "overlay_head_sha": HEAD,

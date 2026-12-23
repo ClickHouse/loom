@@ -73,6 +73,7 @@ async def handle_code_callers(
     return await _graph_hop(input, direction="callers", check_unsearched=check_unsearched)
 
 
+@reads_post_image
 async def handle_code_callees(input: CodeCallersInput) -> CodeCallersOutput:
     return await _graph_hop(input, direction="callees")
 
@@ -171,6 +172,7 @@ async def _hop(
             direction=direction,
             max_nodes=input.max_nodes,
             virtual=bool(walk.via_for),
+            overlay=overlay,
             min_confidence=min_conf,
         )
         if widen
@@ -309,7 +311,7 @@ async def graph_walk(
             note=note,
         )
 
-    edges_out, truncated, hops, by_hop_counts, expanded = await _walk_edges(
+    edges_out, truncated, hops, by_hop_counts, expanded, _ = await _walk_edges(
         repo,
         org,
         ns,
@@ -455,6 +457,7 @@ async def _spanned_candidates(
     direction: str,
     max_nodes: int,
     virtual: bool,
+    overlay: Any,
     min_confidence: float,
 ) -> Any:
     """The candidate-sites block of a widened walk, under its own span."""
@@ -468,6 +471,7 @@ async def _spanned_candidates(
             direction=direction,
             max_nodes=max_nodes,
             virtual=virtual,
+            overlay=overlay,
             min_confidence=min_confidence,
         )
         span_attrs(sp, results=block.returned)
@@ -571,6 +575,7 @@ async def _candidate_block(
     direction: str,
     max_nodes: int,
     virtual: bool,
+    overlay: Any,
     min_confidence: float,
 ) -> Any:
     if direction == "callers":
@@ -582,10 +587,17 @@ async def _candidate_block(
             edges,
             max_nodes=max_nodes,
             virtual=virtual,
+            overlay=overlay,
             min_confidence=min_confidence,
         )
     return await callee_candidates(
-        repo, org, ns, seeds, max_nodes=max_nodes, min_confidence=min_confidence
+        repo,
+        org,
+        ns,
+        seeds,
+        max_nodes=max_nodes,
+        overlay=overlay,
+        min_confidence=min_confidence,
     )
 
 

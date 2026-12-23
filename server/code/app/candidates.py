@@ -14,7 +14,8 @@ line span). Filters are applied in Python over the bounded rows: the site's
 language must be the seed's (a Python `.find(` cannot call a C++ method; on
 the ClickHouse index every one of the 125 sites named `find` was Python), a
 site written `Scope::name` must name the seed's scope, and a site `edges`
-already holds at the same path:line is not a candidate.
+already holds at the same path:line is not a candidate. In a file whose sent text replaces
+its index rows (`PrOverlay.replaced`) the sites are the ones declined in that text.
 """
 
 from __future__ import annotations
@@ -28,9 +29,12 @@ from server.code.api.models_symbol import (
     CodeCandidateSiteWire,
 )
 from server.code.domain.extract.treesitter import lang_for_path
+from server.code.domain.index.overlay_merge import one_target
 from server.observability import degradations
 
 if TYPE_CHECKING:
+    from server.code.app.index.pr_overlay import PrOverlay
+    from server.code.domain.index.overlay_merge import CallSite
     from server.code.store.index import CodeRepo
 
 logger = logging.getLogger(__name__)
@@ -100,6 +104,19 @@ def _site(row: dict[str, Any], *, reason: str, caller: str, callee_text: str) ->
         "confidence": confidence_of(disposition, int(row.get("candidates") or 0)),
         "disposition": disposition,
         "candidates": int(row.get("candidates") or 0),
+    }
+
+
+def _sent_row(path: str, site: CallSite) -> dict[str, Any]:
+    """A call declined in a sent file, in the shape of the index's row of one."""
+    return {
+        "path": path,
+        "line": site.line,
+        "callee_name": site.name,
+        "call_text": site.text,
+        "from_qualified_name": site.caller,
+        "disposition": site.disposition,
+        "candidates": site.candidates,
     }
 
 
@@ -178,6 +195,7 @@ async def caller_candidates(
     *,
     max_nodes: int,
     virtual: bool,
+    overlay: PrOverlay | None,
     min_confidence: float = 0.0,
 ) -> CodeCandidateSitesWire:
     """Declined sites named like a seed that MAY call it. One keyed read on
@@ -196,6 +214,10 @@ async def caller_candidates(
             key_of=_caller_key,
             note="candidate read failed; none listed",
         )
+    read_capped = len(rows) >= CANDIDATE_READ_CAP
+    if overlay is not None:
+        rows = [r for r in rows if str(r.get("path") or "") not in overlay.replaced]
+        rows += [_sent_row(p, m) for p, ms in overlay.misses.items() for m in ms if m.name in names]
     langs = _seed_langs(seeds)
     qualified = _seed_qualified(seeds)
     edge_sites = {(str(e.path), int(e.line)) for e in edges}
@@ -228,7 +250,7 @@ async def caller_candidates(
     return _block(
         sites,
         max_nodes=max_nodes,
-        read_capped=len(rows) >= CANDIDATE_READ_CAP,
+        read_capped=read_capped,
         key_of=_caller_key,
         note=note,
         min_confidence=min_confidence,
@@ -253,26 +275,34 @@ async def callee_candidates(
     seeds: list[dict[str, Any]],
     *,
     max_nodes: int,
+    overlay: PrOverlay | None,
     min_confidence: float = 0.0,
 ) -> CodeCandidateSitesWire:
     """The seed's own declined call sites: what it MAY call. Read per seed
     path through the by_path projection, kept to the seed's line span (or
-    its symbol id where the span is unknown)."""
+    its symbol id where the span is unknown). The seed's span is the index's, so in a file
+    `overlay` replaces the site's caller is matched by name."""
     sites: list[dict[str, Any]] = []
     seen: set[tuple[str, int, str]] = set()
     paths = list(dict.fromkeys(str(s.get("path") or "") for s in seeds if s.get("path")))[:3]
     failed = False
     for path in paths:
         try:
-            rows = await repo.live_call_misses_for_path(org, ns, path)
+            rows = (
+                _sent_sites_of(overlay, seeds, path)
+                if overlay is not None and path in overlay.replaced
+                else [
+                    r
+                    for r in await repo.live_call_misses_for_path(org, ns, path)
+                    if _inside_seed(r, seeds, path)
+                ]
+            )
         except Exception as e:  # noqa: BLE001 — a disclosure never fails the answer
             degradations.partial("code_index", "candidate_sites_unread", e)
             logger.debug("candidate-site read skipped: %s", e)
             failed = True
             continue
         for r in rows:
-            if not _inside_seed(r, seeds, path):
-                continue
             key = (path, int(r.get("line") or 0), str(r.get("callee_name") or ""))
             if key in seen:
                 continue
@@ -297,6 +327,17 @@ async def callee_candidates(
         note=note,
         min_confidence=min_confidence,
     )
+
+
+def _sent_sites_of(
+    overlay: PrOverlay, seeds: list[dict[str, Any]], path: str
+) -> list[dict[str, Any]]:
+    names = [str(s.get("qualified_name") or "") for s in seeds if str(s.get("path") or "") == path]
+    return [
+        _sent_row(path, m)
+        for m in overlay.misses.get(path, ())
+        if any(one_target(m.caller, q) for q in names)
+    ]
 
 
 def _inside_seed(row: dict[str, Any], seeds: list[dict[str, Any]], path: str) -> bool:

@@ -16,7 +16,10 @@ from server.core.errors import ValidationError
 from server.observability import degradations
 
 if TYPE_CHECKING:
-    from server.code.app.index.pr_overlay import PrOverlay
+    from collections.abc import Collection
+
+    from server.code.app.index.pr_overlay import Merged, PrOverlay
+    from server.code.domain.index.overlay_merge import OverlayChange
 
 logger = logging.getLogger(__name__)
 
@@ -53,9 +56,10 @@ async def _walk_edges(
     via_for: dict[str, str],
     overlay: PrOverlay | None,
     via_member: dict[str, str],  # member id -> owner qualified name
-) -> tuple[list[CodeEdgeWire], bool, int, dict[int, int], list[str]]:
+) -> tuple[list[CodeEdgeWire], bool, int, dict[int, int], list[str], tuple[OverlayChange, ...]]:
     """The bounded hop walk of code.callers / code.callees: (edges, truncated, hops,
-    distinct next-frontier size per hop, the symbols past the seeds whose edges it read).
+    distinct next-frontier size per hop, the symbols past the seeds whose edges it read,
+    what `overlay` changed among the edges of the hops, each once).
     An edge whose near end is a dispatch seed carries that seed's qualified name as
     `via_override`; `max_nodes` bounds the union."""
     from server.code.domain.extract.registration import is_registration_caller
@@ -68,6 +72,7 @@ async def _walk_edges(
     hops = 0
     by_hop_counts: dict[int, int] = {}
     expanded: list[str] = []
+    changes: dict[OverlayChange, None] = {}
     kinds = _walk_kinds(input)
     read_limit = input.max_nodes * 2
     for _hop in range(max(1, min(input.depth, 3))):
@@ -91,8 +96,16 @@ async def _walk_edges(
             )
             if len(rows) >= read_limit:
                 truncated = True  # the hop's read was cut at its limit
-            rows = _prefer_scip_edges(rows)
-            rows = _with_overlay_rows(rows, overlay, frontier, direction=direction)
+            merged = _with_overlay_rows(
+                _prefer_scip_edges(rows),
+                overlay,
+                frontier,
+                direction=direction,
+                kinds=kinds,
+                min_confidence=input.min_confidence,
+            )
+            rows = merged.rows
+            changes.update(dict.fromkeys(merged.changes))
             span_attrs(sp, edges=len(rows))
         next_frontier: list[str] = []
         for r in rows:
@@ -124,6 +137,7 @@ async def _walk_edges(
                     line=int(r["line"]),
                     tier=str(r["tier"]),
                     confidence=float(r["confidence"]),
+                    resolved=bool(r.get("resolved", True)),
                     via_override=via_for.get(near, ""),
                     # the caller is a registration function: the class is reached
                     # through a registry, not a call site
@@ -138,7 +152,7 @@ async def _walk_edges(
                 next_frontier.append(nxt)
         by_hop_counts[_hop + 1] = len(next_frontier)
         frontier = next_frontier
-    return edges_out, truncated, hops, by_hop_counts, expanded
+    return edges_out, truncated, hops, by_hop_counts, expanded, tuple(changes)
 
 
 def _hop_counts(impacted: dict[str, dict[str, Any]]) -> dict[int, int]:
@@ -161,26 +175,28 @@ async def _expand_impact(
     *,
     read_limit: int,
     overlay: PrOverlay | None,
-) -> tuple[dict[str, dict[str, Any]], bool]:
+) -> tuple[dict[str, dict[str, Any]], bool, tuple[OverlayChange, ...]]:
     """Reverse edges (callers/inherits/overrides), depth <= 2, scip preferred.
-    Returns (impacted, capped): capped is True when a hop's edge read hit `read_limit`,
-    so the per-hop counts are themselves floors. `overlay` is a PR's post-image, whose
-    edges are merged over each hop's rows: a call site the PR adds counts once, as tier
-    `overlay`."""
+    Returns (impacted, capped, changes): capped is True when a hop's edge read hit
+    `read_limit`, so the per-hop counts are themselves floors. `overlay` is a PR's
+    post-image: each hop's rows are as it leaves them (`apply_overlay`), and `changes` is
+    what it changed among them, each once."""
     from server.code.domain.extract.registration import is_registration_caller
 
     impacted: dict[str, dict[str, Any]] = {}
     frontier = seed_ids
     capped = False
+    changes: dict[OverlayChange, None] = {}
     for _hop in range(max(1, min(depth, 2))):
         if not frontier:
             break
-        rows, hop_capped = await _caller_rows(
+        merged, hop_capped = await _caller_rows(
             repo, org, ns, frontier, read_limit=read_limit, overlay=overlay
         )
         capped = capped or hop_capped
+        changes.update(dict.fromkeys(merged.changes))
         frontier = []
-        for r in rows:
+        for r in merged.rows:
             sid = str(r["from_symbol_id"])
             if sid not in impacted and sid not in seed_ids:
                 impacted[sid] = {
@@ -194,7 +210,7 @@ async def _expand_impact(
                 if is_registration_caller(str(r["from_qualified_name"])):
                     impacted[sid]["via"] = "registration"
                 frontier.append(sid)
-    return impacted, capped
+    return impacted, capped, tuple(changes)
 
 
 async def _caller_rows(
@@ -205,10 +221,9 @@ async def _caller_rows(
     *,
     read_limit: int,
     overlay: PrOverlay | None,
-) -> tuple[list[dict[str, Any]], bool]:
+) -> tuple[Merged, bool]:
     """One hop of reverse edges (callers/inherits/overrides) into `frontier`, scip
-    preferred, with `overlay`'s edges merged over them, and whether the read hit
-    `read_limit`."""
+    preferred, as `overlay` leaves them, and whether the read hit `read_limit`."""
     rows = await repo.edges_for_symbols(
         org,
         ns,
@@ -232,9 +247,11 @@ async def callers_depth1(
     out."""
     if not seed_ids:
         return [], False
-    rows, capped = await _caller_rows(repo, org, ns, seed_ids, read_limit=read_limit, overlay=None)
+    merged, capped = await _caller_rows(
+        repo, org, ns, seed_ids, read_limit=read_limit, overlay=None
+    )
     seeds = set(seed_ids)
-    kept = [r for r in rows if str(r["from_symbol_id"]) not in seeds]
+    kept = [r for r in merged.rows if str(r["from_symbol_id"]) not in seeds]
     return kept, capped or len(seed_ids) > EDGE_READ_IDS_MAX
 
 
@@ -244,14 +261,14 @@ def _with_overlay_rows(
     frontier: list[str],
     *,
     direction: str,
-) -> list[dict[str, Any]]:
-    """The index's rows plus the PR post-image's edges at this frontier, deduplicated on
-    (from, to, path); the index's tier wins."""
-    if overlay is None or not overlay.ok:
-        return rows
-    from server.code.app.index.pr_overlay import merge_edge_rows
+    kinds: Collection[str] = (),
+    min_confidence: float = 0.0,
+) -> Merged:
+    from server.code.app.index.pr_overlay import apply_overlay
 
-    return merge_edge_rows(rows, overlay.edge_rows(list(frontier), direction=direction))
+    return apply_overlay(
+        rows, overlay, frontier, direction=direction, kinds=kinds, min_confidence=min_confidence
+    )
 
 
 def _overlay_added_rows(overlay: PrOverlay | None) -> list[dict[str, Any]]:

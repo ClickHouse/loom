@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections import Counter
 from typing import Any
 
 import pytest
@@ -18,7 +19,7 @@ from server.code.app.index import review_brief as rb
 from server.code.app.index.mirrors import NO_GIT_HISTORY
 from server.observability import degradations
 from server.settings import settings
-from tests.unit.code_fixtures import repo_config
+from tests.unit.code_fixtures import UnindexedFiles, repo_config
 
 PATH = "src/Storages/MergeTreeData.cpp"
 POST = """\
@@ -54,7 +55,7 @@ deleted file mode 100644
 """
 
 
-class _Repo:
+class _Repo(UnindexedFiles):
     """The master index's name table: `loadDataParts` and `countParts` exist,
     `checkPartsLimit` does not."""
 
@@ -1690,3 +1691,439 @@ def test_a_posted_overlay_of_the_same_files_labels_the_head_it_was_sent_with() -
     first = asyncio.run(po.load_posted_overlay(_Repo(), "acme", "code-ch", _img(head_sha="aa")))
     second = asyncio.run(po.load_posted_overlay(_Repo(), "acme", "code-ch", _img(head_sha="bb")))
     assert (first.head_sha, second.head_sha) == ("aa", "bb")
+
+
+# ---- the index rows of the files a pull request changes ---------------------------
+
+UTIL = "pkg/util.py"
+APP = "pkg/app.py"
+OTHER = "pkg/other.py"
+UTIL_WAS = "def load():\n    return 1\n\n\ndef store():\n    return 2\n"
+APP_WAS = """\
+from pkg.util import load, store
+
+
+def run():
+    load()
+    return store()
+"""
+OTHER_WAS = "from pkg.util import store\n\n\ndef other():\n    return store()\n"
+
+
+class _Index:
+    """An index of `files` by the parser: the reads of the graph ops and of the overlay give
+    its rows, and `reads` names each one made. `edges` are (caller, callee, path, line)."""
+
+    def __init__(self, files: dict[str, str], edges: list[tuple[str, str, str, int]]) -> None:
+        self.reads: list[str] = []
+        self.misses: list[dict[str, Any]] = []
+        self.symbols: list[dict[str, Any]] = []
+        for path, text in files.items():
+            got = po._parsed_facts(path, text.encode())
+            assert got is not None
+            for s in got[1].symbols:
+                d = po._sent_definition(s)
+                self.symbols.append(
+                    {
+                        "symbol_id": d.symbol_id,
+                        "qualified_name": d.name,
+                        "name": s.name,
+                        "kind": d.kind,
+                        "signature": s.signature,
+                        "path": path,
+                        "start_line": d.start,
+                        "end_line": d.end,
+                        "tier": "treesitter",
+                    }
+                )
+        ids = {r["qualified_name"]: r["symbol_id"] for r in self.symbols}
+        self.edges = [
+            {
+                "tier": "treesitter",
+                "edge_kind": "calls",
+                "from_symbol_id": ids[caller],
+                "to_symbol_id": ids[callee],
+                "from_qualified_name": caller,
+                "to_qualified_name": callee,
+                "path": path,
+                "line": line,
+                "confidence": 1.0,
+            }
+            for caller, callee, path, line in edges
+        ]
+
+    def _in(self, rows: list[dict[str, Any]], paths: list[str], tier: str) -> Any:
+        return {p: [r for r in rows if r["path"] == p and r["tier"] == tier] for p in paths}
+
+    async def live_edges_for_paths(self, org: str, ns: str, paths: list[str], tier: str) -> Any:
+        self.reads.append("live_edges_for_paths")
+        return self._in(self.edges, paths, tier)
+
+    async def live_symbols_for_paths(self, org: str, ns: str, paths: list[str], tier: str) -> Any:
+        self.reads.append("live_symbols_for_paths")
+        return self._in(self.symbols, paths, tier)
+
+    async def ids_defined_outside(self, org: str, ns: str, keys: list[Any], paths: Any) -> Any:
+        self.reads.append("ids_defined_outside")
+        ids = {symbol_id for _, symbol_id in keys}
+        return {r["symbol_id"] for r in self.symbols if r["path"] not in paths} & ids
+
+    async def live_call_misses_for_names(
+        self, org: str, ns: str, names: list[str], *, limit: int = 0, paths: Any = None
+    ) -> Any:
+        self.reads.append("live_call_misses_for_names")
+        return [
+            m for m in self.misses if m["callee_name"] in names and m["path"] in (paths or [APP])
+        ]
+
+    async def live_call_misses_for_path(self, org: str, ns: str, path: str) -> Any:
+        self.reads.append("live_call_misses_for_path")
+        return [m for m in self.misses if m["path"] == path]
+
+    async def name_candidates(self, org: str, ns: str, names: list[str]) -> Any:
+        self.reads.append("name_candidates")
+        out: dict[str, list[tuple[str, str, str]]] = {}
+        for r in self.symbols:
+            if r["name"] in names:
+                out.setdefault(r["name"], []).append(
+                    (r["symbol_id"], r["qualified_name"], r["kind"])
+                )
+        return out
+
+    async def symbols_by_name(self, org: str, ns: str, name: str, **kw: Any) -> Any:
+        self.reads.append("symbols_by_name")
+        return [r for r in self.symbols if name in (r["qualified_name"], r["name"])]
+
+    async def edges_for_symbols(
+        self, org: str, ns: str, ids: list[str], *, direction: str, **kw: Any
+    ) -> Any:
+        self.reads.append("edges_for_symbols")
+        near = "to_symbol_id" if direction == "callers" else "from_symbol_id"
+        return [r for r in self.edges if r[near] in ids]
+
+    async def get_state(self, org: str, ns: str, key: str) -> str:
+        return ""
+
+    async def state_generation(self, org: str, ns: str) -> int:
+        return 1
+
+    def __getattr__(self, name: str) -> Any:
+        """Any other read: it fails, which the graph ops answer without."""
+        if name.startswith("_"):
+            raise AttributeError(name)
+
+        async def unread(*a: Any, **kw: Any) -> Any:
+            self.reads.append(name)
+            raise ConnectionError(name)
+
+        return unread
+
+
+def _index() -> _Index:
+    return _Index(
+        {UTIL: UTIL_WAS, APP: APP_WAS, OTHER: OTHER_WAS},
+        [
+            ("pkg.app::run", "pkg.util::load", APP, 5),
+            ("pkg.app::run", "pkg.util::store", APP, 6),
+            ("pkg.other::other", "pkg.util::store", OTHER, 5),
+        ],
+    )
+
+
+def _overlay_of(index: Any, files: dict[str, str], diff: str = "") -> po.PrOverlay:
+    img = po.PostImage(pr_number=7, files=files, diff=diff)
+    return asyncio.run(po.load_posted_overlay(index, "acme", "code-ch", img))
+
+
+def _hop(
+    monkeypatch: pytest.MonkeyPatch, index: _Index, direction: str, name: str, **kw: Any
+) -> dict[str, Any]:
+    """The answer of code.callers or code.callees over `index`."""
+    from server.code.app.symbol import graph
+
+    monkeypatch.setattr(settings, "code_intel_enabled", True)
+    monkeypatch.setattr(graph, "CodeRepo", lambda: index)
+    monkeypatch.setattr(graph, "schedule_code_trace", lambda **kw: None)
+    monkeypatch.setattr(graph, "resolve_code_identity", lambda org, ns: ("acme", "code-ch"))
+    handler = graph.handle_code_callers if direction == "callers" else graph.handle_code_callees
+    out = asyncio.run(handler(CodeCallersInput(name=name, **kw)))
+    return out.model_dump(mode="json")
+
+
+def _ends(answer: dict[str, Any]) -> list[tuple[str, str, int, str]]:
+    return [(e["from_symbol"], e["to_symbol"], e["line"], e["tier"]) for e in answer["edges"]]
+
+
+def test_callees_read_the_sent_files(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The call of `load` is deleted, that of `store` moves: neither old line is left."""
+    now = APP_WAS.replace("    load()\n", "    x = 1\n    y = 2\n")
+    sent = _hop(monkeypatch, _index(), "callees", "pkg.app::run", pr_number=7, pr_files={APP: now})
+    assert sent["overlay"] is True
+    assert _ends(sent) == [("pkg.app::run", "pkg.util::store", 7, "overlay")]
+    assert "resolved" not in sent["edges"][0]
+    callers = _hop(
+        monkeypatch, _index(), "callers", "pkg.util::load", pr_number=7, pr_files={APP: now}
+    )
+    assert callers["edges"] == []
+
+
+def test_the_overlay_adds_its_own_reads_once_and_none_without_a_pull_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    index = _index()
+    answer = _hop(monkeypatch, index, "callees", "pkg.app::run")
+    assert [e[1] for e in _ends(answer)] == ["pkg.util::load", "pkg.util::store"]
+    hop = ["symbols_by_name", "edges_for_symbols", "scip_covered_paths", "scip_stale_paths"]
+    hop.append("live_call_misses_for_paths")
+    assert Counter(index.reads) == Counter([*hop, "live_call_misses_for_path"])
+
+    with_pr = _index()
+    now = APP_WAS.replace("load()", "load(1)")
+    _hop(monkeypatch, with_pr, "callees", "pkg.app::run", pr_number=7, pr_files={APP: now})
+    own = 2 * ["live_edges_for_paths", "live_symbols_for_paths"]  # once a tier
+    own += ["name_candidates", "live_call_misses_for_names", "ids_defined_outside"]
+    # the declined calls of the changed file are those of its sent text
+    assert Counter(with_pr.reads) == Counter([*hop, *own])
+
+
+def test_a_renamed_callee_leaves_its_callers_unresolved(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = UTIL_WAS.replace("def store", "def save")
+    answer = _hop(
+        monkeypatch, _index(), "callers", "pkg.util::store", pr_number=7, pr_files={UTIL: now}
+    )
+    assert _ends(answer) == [
+        ("pkg.app::run", "pkg.util::store", 6, "treesitter"),
+        ("pkg.other::other", "pkg.util::store", 5, "treesitter"),
+    ]
+    assert [e["resolved"] for e in answer["edges"]] == [False, False]
+    ov = _overlay_of(_index(), {UTIL: now})
+    merged = po.apply_overlay(_index().edges, ov, ov.gone, direction="callers")
+    assert [(c.change, c.path, c.line) for c in merged.changes] == [
+        ("unresolved", APP, 6),
+        ("unresolved", OTHER, 5),
+    ]
+
+
+def test_a_changed_file_that_still_calls_a_removed_definition_is_unresolved_too() -> None:
+    files = {UTIL: UTIL_WAS.replace("def store", "def save"), APP: "\n" + APP_WAS}
+    ov = _overlay_of(_index(), files)
+    merged = po.apply_overlay(_index().edges, ov, ov.gone, direction="callers")
+    assert [(r["path"], r["line"], r["tier"], r["resolved"]) for r in merged.rows] == [
+        (APP, 7, "overlay", False),
+        (OTHER, 5, "treesitter", False),
+    ]
+
+
+def test_a_removed_definition_another_file_still_has_is_not_gone() -> None:
+    index = _index()
+    now = UTIL_WAS.replace("def store", "def save")
+    twin = next(r for r in index.symbols if r["qualified_name"] == "pkg.util::store")
+    index.symbols.append({**twin, "path": "pkg/compat.py"})
+    assert _overlay_of(index, {UTIL: now}).gone == frozenset()
+
+
+def test_the_hops_filters_cut_the_overlays_edges() -> None:
+    def edge(kind: str, confidence: float) -> po.OverlayEdge:
+        return po.OverlayEdge(kind, "a", "b", f"{kind}{confidence}", "m::b", APP, 5, confidence)
+
+    ov = po.PrOverlay(
+        pr_number=7,
+        head_sha="h",
+        edges=[edge("calls", 1.0), edge("calls", 0.6), edge("inherits", 1.0)],
+        replaced=frozenset({APP}),
+    )
+    kept = po.apply_overlay(
+        [{"path": APP}], ov, ["b"], direction="callers", kinds=["calls"], min_confidence=0.8
+    )
+    assert [r["from_qualified_name"] for r in kept.rows] == ["calls1.0"]
+
+
+@pytest.mark.parametrize(
+    ("why", "reason"),
+    [
+        ("parse raised", po.NOT_PARSED),
+        ("calls raised", po.NOT_PARSED),
+        ("edges raised", po.NOT_PARSED),
+        ("edges late", po.BUSY),
+        ("no text", po.NOT_PARSED),
+        ("too large", po.TOO_LARGE),
+        ("language", po.LANGUAGE),
+    ],
+)
+def test_a_file_whose_calls_are_not_all_listed_hides_nothing(
+    monkeypatch: pytest.MonkeyPatch, why: str, reason: str
+) -> None:
+    from server.code.app.index import ingest_parse
+    from server.code.domain.extract import edges_treesitter, overlay_sites
+
+    def boom(*a: Any, **kw: Any) -> Any:
+        raise RuntimeError("extractor bug")
+
+    async def late(*a: Any, **kw: Any) -> None:
+        return None
+
+    index = _index()
+    path, now = APP, APP_WAS.replace("    load()\n", "")
+    if why == "parse raised":
+        failed = (None, "parse: ValueError", True)
+        monkeypatch.setattr(ingest_parse, "parse_with_outcome", lambda p, src: failed)
+    elif why == "calls raised":
+        monkeypatch.setattr(overlay_sites, "sites_of", boom)
+    elif why == "edges raised":
+        monkeypatch.setattr(edges_treesitter, "extract_edges_and_misses", boom)
+    elif why == "edges late":
+        _overlay_of(_index(), {APP: now})  # its facts are cached, its edges need a parse
+        po._CACHE.clear()
+        po._FILE_EDGES.clear()
+        monkeypatch.setattr(po, "_in_turn", late)
+    elif why == "too large":
+        monkeypatch.setattr(settings, "code_ingest_max_file_bytes", 20)
+    elif why == "language":
+        path, now = "deploy/main.tf", 'resource "a" "b" {}\n'
+        index.edges = [{**e, "path": path} for e in index.edges]
+    diff = f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -5 +4,0 @@\n-x\n"
+    ov = _overlay_of(index, {} if why == "no text" else {path: now}, diff)
+    assert ov.ok and ov.unused == {path: reason} and ov.replaced == frozenset()
+    assert ov.gone == frozenset() and not ov.changes and not ov.changes_known
+    rows = [e for e in index.edges if e["path"] == path]
+    merged = po.apply_overlay(rows, ov, [rows[0]["from_symbol_id"]], direction="callees")
+    # each call once, at the index's row
+    assert merged.rows == rows and merged.changes == ()
+
+
+def test_the_changed_files_past_the_most_an_overlay_parses_keep_their_rows() -> None:
+    files = {f"pkg/m{i:02}.py": "def f():\n    return 1\n" for i in range(po.MAX_FILES + 2)}
+    ov = _overlay_of(_index(), files)
+    assert ov.unused == {"pkg/m50.py": po.OVER_CAP, "pkg/m51.py": po.OVER_CAP}
+    assert len(ov.replaced) == po.MAX_FILES
+
+
+def test_a_changed_file_without_a_definition_or_a_call_hides_its_rows() -> None:
+    ov = _overlay_of(_index(), {APP: "X = 1\n"})
+    assert ov.replaced == {APP} and ov.edges == [] and ov.unused == {}
+    assert [(c.change, c.callee, c.line) for c in ov.changes] == [
+        ("removed", "pkg.util::load", 5),
+        ("removed", "pkg.util::store", 6),
+    ]
+
+
+GONE_DIFF = f"""\
+diff --git a/{UTIL} b/{UTIL}
+deleted file mode 100644
+--- a/{UTIL}
++++ /dev/null
+@@ -1,6 +0,0 @@
+-def load():
+"""
+
+
+def test_a_change_that_only_deletes_a_file_hides_its_rows() -> None:
+    index = _index()
+    ov = _overlay_of(index, {}, GONE_DIFF)
+    assert ov.replaced == {UTIL} and ov.symbols == []
+    names = {r["symbol_id"]: r["qualified_name"] for r in index.symbols}
+    assert {names[i] for i in ov.gone} == {"pkg.util::load", "pkg.util::store"}
+
+
+def test_the_deleted_files_past_the_checked_ones_are_hidden_and_counted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(po, "DELETED_MAX", 1)
+    monkeypatch.setattr(po, "LOST_MAX", 1)
+    ov = _overlay_of(_index(), {}, GONE_DIFF + GONE_DIFF.replace(UTIL, APP))
+    assert ov.replaced == {UTIL, APP} and len(ov.gone) == 1
+    assert ov.note == (
+        "callers of 1 deleted file(s) not checked; callers of 1 removed definition(s) not checked"
+    )
+
+
+def test_deleted_paths_names_deleted_and_renamed_files_not_a_mode_change() -> None:
+    diff = """\
+diff --git a/bin/run it b/bin/run it
+deleted file mode 100755
+index 1..0
+--- a/bin/run it
++++ /dev/null
+@@ -1 +0,0 @@
+-x
+diff --git a/empty.py b/empty.py
+deleted file mode 100644
+diff --git a/old/a.py b/new/a.py
+similarity index 90%
+rename from old/a.py
+rename to new/a.py
+--- a/old/a.py
++++ b/new/a.py
+@@ -1 +1 @@
+-x
++y
+diff --git a/tool.sh b/tool.sh
+old mode 100644
+new mode 100755
+diff --git "a/caf\\303\\251.py" "b/caf\\303\\251.py"
+deleted file mode 100644
+diff --git a/kept.py b/kept.py
+--- a/kept.py
++++ b/kept.py
+@@ -1 +0,0 @@
+-x
+"""
+    assert po.deleted_paths(diff) == ["bin/run it", "empty.py", "old/a.py"]
+
+
+def test_index_rows_that_do_not_read_leave_the_parsed_edges_and_say_so() -> None:
+    class _Unread(_Index):
+        async def live_edges_for_paths(self, *a: Any, **kw: Any) -> Any:
+            raise ConnectionError("down")
+
+    index = _Unread({UTIL: UTIL_WAS, APP: APP_WAS}, [])
+    files = {APP: APP_WAS.replace("    load()\n", "")}
+
+    async def load() -> tuple[po.PrOverlay, list[str]]:
+        img = po.PostImage(pr_number=7, files=files, diff="")
+        with degradations.unit():
+            return await po.load_posted_overlay(
+                index, "acme", "code-ch", img
+            ), degradations.current()
+
+    ov, notes = asyncio.run(load())
+    assert ov.replaced == {APP} and not ov.changes_known
+    assert [(e.to_qualified_name, e.line) for e in ov.edges] == [("pkg.util::store", 5)]
+    assert ov.note == po.INDEX_ROWS_UNREAD and po.note_may_change(ov.note)
+    assert notes == ["code_index: overlay_index_rows_unread (ConnectionError)"]
+    assert len(po._CACHE) == 0  # a later read may read them
+
+
+def test_the_candidate_sites_of_a_changed_file_are_those_of_its_sent_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    index = _index()
+    two = "class A:\n    def save(self): pass\n\n\nclass B:\n    def save(self): pass\n"
+    index.symbols += _Index({"pkg/two.py": two}, []).symbols
+    index.misses = [
+        {
+            "callee_name": "save",
+            "call_text": "old.save",
+            "path": APP,
+            "line": 5,
+            "from_symbol_id": "",
+            "from_qualified_name": "pkg.app::run",
+            "disposition": "ambiguous",
+            "candidates": 2,
+        }
+    ]
+    now = APP_WAS.replace("    load()\n", "    x = 1\n    y = 2\n    thing.save()\n")
+    for direction, name in (("callees", "pkg.app::run"), ("callers", "pkg.two::A::save")):
+        answer = _hop(
+            monkeypatch,
+            index,
+            direction,
+            name,
+            pr_number=7,
+            pr_files={APP: now},
+            candidate_min_confidence=0,
+        )
+        sites = [s for g in answer["candidate_sites"]["groups"] for s in g["sites"]]
+        assert [(s["path"], s["line"], s["caller"], s["candidates"]) for s in sites] == [
+            (APP, 7, "pkg.app::run", 2)
+        ]

@@ -606,6 +606,44 @@ reconciliation's), sibling texts included, and fails until
 that step has run, so a file it changes again never keeps an older record that misses a
 name added and removed in between.
 
+### An open pull request's files
+
+`pr_number` lays the post-image of an open pull request over the index for one read of
+`code.callers`, `code.callees`, `code.impact` or `code.diagram`
+(`server/code/app/index/pr_overlay.py`). Nothing is stored.
+
+The overlay **replaces** a deleted file and a changed file whose calls were all listed: every
+index row of that path is hidden, then the edges of its new text are added, with tier
+`overlay`. A deleted call is gone, and a call that moved has its new line.
+
+The parse of one text binds fewer calls than the ingest did with headers, receiver types,
+import chains and the compiler tier. So each index row of a replaced file is first looked for
+in the new text (`server/code/domain/index/overlay_merge.py`):
+
+1. by a parsed edge to the same target;
+2. by a parsed edge below 0.8, whose target the index knows better;
+3. by a call site of that name in the same function (`overlay_sites.py` lists every call);
+4. by the name as a word on a code line of the function: a JSX element, a constructor
+   declaration, a function passed as a value.
+
+A row found keeps the target the index gave it, at its new line; one not found is removed. A
+function that moved or was renamed keeps its calls. A parsed edge that answers to no row is
+new, unless it is below 0.8 and the index declined that call: it stays a candidate site.
+
+Any other changed file keeps its index rows and hides nothing: its language has no call list,
+its parse, its calls or their binding failed, it was not reached in time, it is over the
+size cap, or it is past the first 50 or the cut of the diff. `PrOverlay.unused` holds the reason.
+
+A call that still names a definition the pull request removes or renames stays, with
+`resolved: false`. A compiler-tier definition counts as removed only with the parser-tier
+definition around its line, since the two tiers can spell one name differently, and none does
+while a file outside the change still defines its id.
+
+The merge makes one read of the edges and one of the definitions of the changed files for
+each tier, one of their declined calls and one by the ids of the removed definitions, all in
+the load of the overlay: a hop adds none. If one fails, the parsed edges answer alone,
+`degraded` lists `code_index: overlay_index_rows_unread`, and the overlay is not cached.
+
 ### Contract facets
 
 `loom.code_contract_facets` holds the contract facts of a namespace's files: the keys

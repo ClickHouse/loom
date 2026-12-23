@@ -138,7 +138,7 @@ whether or not the index holds its merge.
 | a window: `code.blame_range`, the scan of `code.bisect_candidates`, `code.backport_gaps`                                                                                                                                                                                                                  | the indexed head, for the window's ends and for the changes inside it                                                                        |
 | `code.index_status` with `commit`, `code.coverage.watch`                                                                                                                                                                                                                                                  | `ready` turns true when the index reaches the commit; until then the commit reads as one the mirror does not hold                            |
 | `code.pr_check`                                                                                                                                                                                                                                                                                           | none: a later duplicate is a duplicate                                                                                                       |
-| an unmerged change in the mirror: `open: true` on `code.review_brief`, the post-image of `pr_number` on `code.symbol`, `code.callers`, `code.callees` and `code.impact`, `head_sha` on `code.conventions`                                                                                                 | read against the indexed head while the change is unmerged or merged inside it; one merged after it reads as a head the mirror lacks (below) |
+| an unmerged change in the mirror: `open: true` on `code.review_brief`, the post-image of `pr_number` on `code.callers`, `code.callees` and `code.impact`, `head_sha` on `code.conventions`                                                                                                                | read against the indexed head while the change is unmerged or merged inside it; one merged after it reads as a head the mirror lacks (below) |
 | a change the caller sends: `pr_files` and `pr_diff` on those reads, `files` and `diff` on `code.conventions` and `code.test_gate`                                                                                                                                                                         | none: it is the caller's own, read as sent against the indexed head                                                                          |
 
 The mirror keeps a PR's `refs/pull/N/head` after the merge, so a read of an unmerged
@@ -147,7 +147,8 @@ was when its head is on the namespace's branch outside the indexed head, or when
 ledger or the issue and PR mirror records its merge after `history_until` (a squash or a
 rebase leaves the head off the branch). Such a PR answers as one whose head the mirror
 lacks (`head_not_in_mirror`), on `code.review_brief` with `open: true` and on the
-post-image of `code.symbol`, `code.callers`, `code.callees` and `code.impact`.
+post-image of `code.callers`, `code.callees` and `code.impact`. On `code.symbol` a
+`pr_number` only ranks the definitions of a name.
 `code.conventions` places a `head_sha` the same way, with the `pr_number` sent beside
 it: a commit on the branch outside the indexed head, or the head of a PR recorded as
 merged after it, is read as a commit the mirror lacks. A post-image the caller sends

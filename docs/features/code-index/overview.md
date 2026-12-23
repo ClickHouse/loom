@@ -668,9 +668,12 @@ generated from the same schemas.
 - The index does not check code as you edit: your editor's diagnostics do.
 - The fast-tier graph binds by name and declines ambiguous sites. Languages without a
   compiler tier never answer `exact`.
-- Open pull requests are not indexed. `pr_number` on `code.callers` / `code.impact`
-  overlays one open PR's post-image when the mirror holds its head
-  (`git_fetch_pr_heads`); those edges carry tier `overlay`.
+- Open pull requests are not indexed. `pr_number` on `code.callers`, `code.callees` and
+  `code.impact` overlays one open PR's post-image when the mirror holds its head
+  (`git_fetch_pr_heads`) or the request sends it (`pr_files`). The calls of a file the PR
+  changes are then those of its text at the head, with tier `overlay`, and a call to a
+  definition the PR removes or renames carries `resolved: false`
+  ([how](../../architecture/code-index-architecture.md#an-open-pull-requests-files)).
 - Renames are planned, never applied on the server: `code.rename_plan` answers a diff
   that you apply to your checkout ([rename a symbol](../../guides/rename-a-symbol.md)).
   Moving a definition or changing its signature is out of its scope.

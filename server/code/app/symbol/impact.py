@@ -728,7 +728,7 @@ async def _impact(
         # coverage of the seed files) and the test links are independent of the walk:
         # gathered with it, they add no round trip. Both shapes size their floor.
         (
-            (impacted, capped),
+            (impacted, capped, _),
             (unresolved_n, ambiguous_n),
             (scip_paths, marked, stale),
             unindexed,
