@@ -17205,7 +17205,7 @@ in ClickHouse as before.
      the earlier build skips, and a lap under way resumes at its cursor once N serves
      again ([links](links.md#re-deriving-after-a-profile-change)).
 
-739. **A call's ledger row and the audit rows named here keep no hash of a text a secret's
+741. **A call's ledger row and the audit rows named here keep no hash of a text a secret's
      screen or the `high` tier withholds** (no migration, no statement; the stored forms
      are the `args` map of a `loom.agent_events` row, its `_sha256`, and the `subject` of
      the `loom.audit_log` rows named below): N builds the map and its digest without each
