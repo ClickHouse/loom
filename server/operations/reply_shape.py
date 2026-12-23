@@ -111,7 +111,8 @@ class ReplyShape:
     live_paths: tuple[str, ...] = ()
     # items: what an item carries beside its own fields (a search hit's linked items),
     # which a reply over its budget leaves out a step at a time, each step from the last
-    # item first, before it drops or clips any item; a reply that then fits is not cut.
+    # item first, before it drops or clips any item; a reply that then fits is not cut,
+    # unless its parker names the rest of the answer, as for any reply that fits.
     shed: ShedHook | None = None
 
     def lead_of(self, payload: Mapping[str, Any]) -> str | None:

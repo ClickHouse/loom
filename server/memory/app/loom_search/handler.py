@@ -119,13 +119,7 @@ async def handle_search(input: SearchInput) -> SearchOutput:
         memory_page = found
     listed_at = datetime.now(UTC)
     plan = await build_plan(input, parked=memory_page, served=served)
-    # Checked once the plan refused what it refuses, as knowledge.search checks it, and
-    # only when the knowledge section runs: no other section's hit carries linked items.
-    expanding = (
-        await links_expand.prepare(input.org, input.namespace, input.expand)
-        if plan.knowledge is not None
-        else None
-    )
+    expanding = await _expanding(input, plan)
     payload, cov = await search_sections(plan, BudgetDeadline())
     recent = await _listing(input, plan, payload, listed_at) if plan.order == "recent" else None
     with private_work() if mirror_marked() else nullcontext():
@@ -254,6 +248,21 @@ async def _listing(
     if cursor is not None:
         await parked.continue_listing(input, knowledge, note)
     return note
+
+
+async def _expanding(input: SearchInput, plan: SearchPlan) -> links_expand.Expanding | None:
+    """`expand` as the knowledge section serves it (`links_expand.prepare`), checked once
+    the plan refused what it refuses, as knowledge.search checks it, over the namespaces
+    that section reads, the repository's among them. None when the section reads
+    nothing: no other section's hit carries linked items."""
+    if input.expand is None or plan.knowledge is None:
+        return None
+    request, _access = plan.knowledge
+    if isinstance(request, Exception):
+        return None
+    return await links_expand.prepare(
+        input.org, input.namespace, input.expand, op="search.query", reads=request.namespaces
+    )
 
 
 def shed_hit_links(

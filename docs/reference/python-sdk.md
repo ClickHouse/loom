@@ -394,11 +394,12 @@ process.
 - **Links.** `knowledge.get` takes `links={...}` (`relations`, `direction`, `limit`,
   `cursor`): the answer's `graph` holds the document's links
   ([reading an item's links](../features/knowledge.md#reading-an-items-links)). An answer
-  that names `links` in `ignored_args` raises `NotAppliedError`. A search's
-  `expand={"links": {...}}` rides `knowledge.search_page`'s `**extra`, whose `raw` holds
-  each hit's `linked` and `linked_cut`, and `agent.client.search.query(body)`
-  ([expanding hits with links](../features/knowledge.md#expanding-hits-with-links));
-  the hits `knowledge.search` returns carry neither.
+  that names `links` in `ignored_args` raises `NotAppliedError`.
+  `knowledge.search_page(..., expand={"links": {...}})` sends `expand` through
+  `**extra`, and its `raw` holds each hit's `linked` and `linked_cut`;
+  `agent.client.search.query(body)` returns them in its dict
+  ([expanding hits with links](../features/knowledge.md#expanding-hits-with-links)).
+  The hits `knowledge.search` returns carry neither.
 
 ### Answering for an audience
 

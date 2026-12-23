@@ -936,7 +936,13 @@ async def _knowledge_search(input: KnowledgeSearchInput) -> KnowledgeSearchOutpu
     rechecks, recheck_applied = permission_recheck.clamp(input.recheck_permissions)
     if recheck_applied is not None:
         input = input.model_copy(update={"recheck_permissions": rechecks})
-    expanding = await links_expand.prepare(input.org, input.namespace, input.expand)
+    expanding = await links_expand.prepare(
+        input.org,
+        input.namespace,
+        input.expand,
+        op="knowledge.search",
+        reads=functools.partial(_expansion_reads, input),
+    )
     # Every read below counts the copies it leaves out for their state into the answer's
     # coverage, and the rechecks of every render of the page count their asks together.
     with coverage_tally.collect() as tally, permission_recheck.one_page():
@@ -1227,6 +1233,13 @@ def _scoped_for_caller(input: KnowledgeSearchInput) -> KnowledgeSearchInput:
     if is_end_user(current_auth()) and "namespace_scope" not in input.model_fields_set:
         return input.model_copy(update={"namespace_scope": "this"})
     return input
+
+
+async def _expansion_reads(input: KnowledgeSearchInput) -> list[str]:
+    """The namespaces a search of `input` reads before a source filter narrows them
+    (`_search_scope`): those whose hits its expansion may decorate."""
+    (read, _skipped), _cut = await _search_scope(_scoped_for_caller(input))
+    return read
 
 
 async def _search_scope(input: KnowledgeSearchInput) -> tuple[Split, AudienceCut]:

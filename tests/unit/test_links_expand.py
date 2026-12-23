@@ -6,7 +6,9 @@ expansion moves, adds and drops no hit."""
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import functools
+from collections.abc import Sequence
 from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -15,6 +17,8 @@ import pytest
 from pydantic import ValidationError as ModelError
 from pydantic import create_model
 
+from server.auth import fanout as auth_fanout
+from server.auth.fanout import Fanout, Split
 from server.core import diagnostics
 from server.core.errors import PastTimeUnsupportedError, ValidationError
 from server.core.label_scope import LabelScope
@@ -37,6 +41,7 @@ from server.knowledge.app.item_links_read import _disjoint
 from server.memory.api.models_loom_search import SearchInput
 from server.memory.app.loom_search import handler
 from server.operations.registry import OPERATIONS_BY_NAME
+from server.operations.reply_shape import ReplyShape
 from server.settings import settings
 from server.transport import reply_budget
 from server.transport.arg_check import ignored_block
@@ -56,8 +61,20 @@ def world(monkeypatch: pytest.MonkeyPatch) -> LinkWorld:
     async def every_replica(_migration: int) -> bool:
         return True
 
+    async def fanned(org: str, namespace_scope: str | None, **_: Any) -> Fanout | None:
+        """The caller's fan-out a knowledge search reads: the namespaces the reader reads."""
+        if namespace_scope != "all_mine":
+            return None
+        return Fanout(org=org, namespaces=tuple(sorted(w.reach)), cap=len(w.reach))
+
+    async def named(org: str, namespace: str, names: list[str]) -> list[str]:
+        return [namespace, *(ns for ns in names if ns != namespace)]
+
     monkeypatch.setattr(links_expand, "fleet_at_cached", every_replica)
     monkeypatch.setattr(links_expand, "load_relations", w.load_relations)
+    monkeypatch.setattr(links_expand, "load_relations_of", w.load_relations_of)
+    monkeypatch.setattr(auth_fanout, "fanout_to_search", fanned)
+    monkeypatch.setattr(knowledge_search, "readable_namespaces", named)
     return w
 
 
@@ -91,11 +108,23 @@ async def _knowledge(
     return out.model_dump(mode="json")
 
 
+# The namespaces a search.query plan's knowledge section reads, the error resolving its
+# scope raised, or None for a plan whose knowledge section does not run.
+KnowledgeReads = Sequence[str] | Exception | None
+
+
 async def _plan(
-    _input: SearchInput, *, parked: Any = None, served: Any = None, knowledge: Any = ()
+    _input: SearchInput,
+    *,
+    parked: Any = None,
+    served: Any = None,
+    knowledge: KnowledgeReads = ("pub",),
 ) -> Any:
     """A search.query plan of what is held now, by relevance, with no named set of
-    namespaces, whose knowledge section runs unless `knowledge` is None."""
+    namespaces, whose knowledge section reads `knowledge`."""
+    scope: Any = knowledge
+    if knowledge is not None and not isinstance(knowledge, Exception):
+        scope = SimpleNamespace(namespaces=list(knowledge))
     return SimpleNamespace(
         view="full",
         order="relevance",
@@ -106,7 +135,7 @@ async def _plan(
         order_applied=None,
         live_applied=None,
         recheck_applied=None,
-        knowledge=knowledge,
+        knowledge=None if scope is None else (scope, None),
     )
 
 
@@ -114,15 +143,16 @@ async def _query(
     monkeypatch: pytest.MonkeyPatch,
     hits: list[dict[str, Any]],
     *,
-    knowledge: Any = (),
+    knowledge: KnowledgeReads = ("pub",),
     **fields: Any,
 ) -> dict[str, Any]:
-    """The search.query answer whose knowledge section serves `hits`, dumped as on the
-    wire; with `knowledge` None the plan runs no knowledge section and serves none."""
+    """The search.query answer whose knowledge section reads `knowledge` and serves
+    `hits`, dumped as on the wire; a section that does not run or whose scope failed
+    serves none."""
 
     async def sections(_plan: Any, _deadline: Any) -> tuple[dict[str, Any], Coverage]:
         cov = Coverage(complete=True, summary="")
-        if knowledge is None:
+        if knowledge is None or isinstance(knowledge, Exception):
             return {}, cov
         coverage_add_leg(cov, LegCoverage(leg="knowledge", state="searched", hits=len(hits)))
         return {"knowledge": {"results": [dict(h) for h in hits]}}, cov
@@ -152,15 +182,23 @@ def _size(payload: dict[str, Any]) -> int:
 
 
 async def _fit(
-    answer: dict[str, Any], chars: int, *, op: str = "knowledge.search", args: Any = None
+    answer: dict[str, Any],
+    chars: int,
+    *,
+    op: str = "knowledge.search",
+    args: Any = None,
+    shape: ReplyShape | None = None,
 ) -> dict[str, Any]:
-    """`answer` as the HTTP transport sends it under a budget of `chars`."""
+    """`answer` as the HTTP transport sends it under a budget of `chars`, by `op`'s reply
+    shape unless `shape` is given."""
+    shape = shape or OPERATIONS_BY_NAME[op].reply_shape
+    assert shape is not None
     fitted = await reply_budget.fit_reply(
         answer,
         ReplyBudget(chars, "call"),
         op=op,
         args=args or {},
-        shape=OPERATIONS_BY_NAME[op].reply_shape,
+        shape=shape,
         measure=reply_budget.HTTP_MEASURE,
     )
     return fitted.payload
@@ -774,26 +812,26 @@ async def test_failed_expansion_leaves_hits_and_marks_leg_unavailable(
 async def test_a_failed_relation_check_runs_the_search_and_expands_no_hit(
     world: LinkWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The relation check reads the fan-out's registries before the search for a name
-    the addressed namespace lacks: one that fails refuses nothing, and the leg is
-    unavailable with the hits as ranked."""
+    """The relation check reads the registries of the namespaces the search reads before
+    the search, for a name the addressed namespace lacks: one that fails refuses
+    nothing, and the leg is unavailable with the hits as ranked."""
     world.doc(Q)
     world.link(P, P, Q, relation="fixes")
     world.reach.add("team")
     hits = [{"namespace": "pub", "source_uri": P, "score": 0.6}]
     plain = await _knowledge(monkeypatch, [_hit(P)])
     plain_query = await _query(monkeypatch, hits)
-    load = world.load_relations
+    load = world.load_relations_of
 
-    async def failing(org: str, namespace: str) -> relations.RelationIndex:
-        if namespace == "team":
+    async def failing(org: str, namespaces: Any) -> dict[str, relations.RelationIndex]:
+        if "team" in namespaces:
             raise ConnectionError("the registry read failed")
-        return await load(org, namespace)
+        return await load(org, namespaces)
 
-    monkeypatch.setattr(links_expand, "load_relations", failing)
+    monkeypatch.setattr(links_expand, "load_relations_of", failing)
     expand = {"links": {"relations": ["tracks"]}}  # a name `pub` does not register
     answer = await _knowledge(monkeypatch, [_hit(P)], expand=expand)
-    query = await _query(monkeypatch, hits, expand=expand)
+    query = await _query(monkeypatch, hits, knowledge=["pub", "team"], expand=expand)
 
     assert answer["results"] == plain["results"]
     assert query["knowledge"]["results"] == plain_query["knowledge"]["results"]
@@ -874,55 +912,156 @@ async def test_a_relation_the_addressed_namespace_registers_reads_no_other_regis
     world: LinkWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Every registry holds the seed relations, so a name the addressed namespace
-    registers is checked against its registry alone, however wide the fan-out."""
+    registers is checked against its registry alone, however wide the fan-out, and the
+    namespaces the search reads are not resolved for the check."""
     world.doc(Q)
     world.link(P, P, Q, relation="fixes")
     world.reach.update(f"team-{i}" for i in range(30))
     read: list[str] = []
-    load = world.load_relations
+    load, load_of = world.load_relations, world.load_relations_of
 
     async def recorded(org: str, namespace: str) -> relations.RelationIndex:
         read.append(namespace)
         return await load(org, namespace)
 
+    async def recorded_of(org: str, namespaces: Any) -> dict[str, relations.RelationIndex]:
+        read.extend(namespaces)
+        return await load_of(org, namespaces)
+
+    async def unresolved(_input: KnowledgeSearchInput) -> Any:
+        raise AssertionError("the search scope was resolved")
+
     monkeypatch.setattr(links_expand, "load_relations", recorded)
+    monkeypatch.setattr(links_expand, "load_relations_of", recorded_of)
+    monkeypatch.setattr(knowledge_search, "_search_scope", unresolved)
     answer = await _knowledge(monkeypatch, [_hit(P)], expand={"links": {"relations": ["fixes"]}})
 
     assert set(read) == {"pub"}
     assert _others(answer["results"][0]) == [Q]
 
 
-async def test_the_fan_out_registries_are_read_a_bounded_few_at_once(
+async def test_the_registries_of_the_searched_namespaces_are_read_in_one_statement(
     world: LinkWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A name the addressed namespace lacks is looked up in the fan-out's registries, at
-    most `_REGISTRY_READS_AT_ONCE` of them read at once."""
+    """A name the addressed namespace lacks is looked up in the registries of the
+    namespaces the search reads, all of them read together, whatever their number."""
     world.reach.update(f"team-{i}" for i in range(30))
     world.registries["team-29"] = relations.index((relations.RelationDef("tracks"),))
-    load = world.load_relations
-    reading, most = 0, 0
+    batches: list[set[str]] = []
+    load_of = world.load_relations_of
 
-    async def slow(org: str, namespace: str) -> relations.RelationIndex:
-        nonlocal reading, most
-        reading += 1
-        most = max(most, reading)
-        await asyncio.sleep(0.001)
-        reading -= 1
-        return await load(org, namespace)
+    async def recorded_of(org: str, namespaces: Any) -> dict[str, relations.RelationIndex]:
+        batches.append(set(namespaces))
+        return await load_of(org, namespaces)
 
-    monkeypatch.setattr(links_expand, "load_relations", slow)
+    monkeypatch.setattr(links_expand, "load_relations_of", recorded_of)
     expand = ExpandRequest.model_validate({"links": {"relations": ["tracks"]}})
-    expanding = await links_expand.prepare(ORG, "pub", expand)
+    expanding = await links_expand.prepare(
+        ORG, "pub", expand, op="knowledge.search", reads=sorted(world.reach)
+    )
 
     assert expanding is not None and expanding.failed is None
-    assert 1 < most <= links_expand._REGISTRY_READS_AT_ONCE
+    assert batches == [{f"team-{i}" for i in range(30)}]
 
 
-async def test_a_search_without_a_knowledge_section_checks_and_names_nothing(
+def _registered_only_in(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, ns: str
+) -> tuple[str, str]:
+    """A world where `ns`, which the reader reads, alone registers `tracks`, and its item
+    `docs/a.md` tracks Q, while the links read's own fan-out is the addressed namespace
+    alone, as an end user's is or a fan-out whose kinds leave `ns` out. The relation
+    `tracks` and that item's address."""
+    a = "docs/a.md"
+    world.reach.add(ns)
+    world.registries[ns] = relations.index((relations.RelationDef("tracks"),))
+    world.doc(a, ns=ns)
+    world.doc(Q, ns=ns)
+    world.link(a, a, Q, ns=ns, relation="tracks")
+
+    async def addressed_alone(org: str, namespace: str, scope: str, **_: Any) -> Split:
+        return Split([namespace], [])
+
+    monkeypatch.setattr(item_links_read, "namespaces_to_search", addressed_alone)
+    return "tracks", a
+
+
+async def test_an_end_user_naming_namespaces_is_checked_against_them(
     world: LinkWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """An end user's links read reads the addressed namespace alone, but a search that
+    names `namespaces` reads them: a relation only a named one registers is served
+    there, as `knowledge.get` on the hit serves it."""
+    relation, a = _registered_only_in(world, monkeypatch, "coll")
+    monkeypatch.setattr(item_links_read, "is_end_user", lambda _auth: True)
+    monkeypatch.setattr("server.auth.gateway.is_end_user", lambda _auth: True)
+
+    expand = {"links": {"relations": [relation]}}
+    answer = await _knowledge(monkeypatch, [_hit(a, ns="coll")], namespaces=["coll"], expand=expand)
+
+    assert _others(answer["results"][0]) == [Q]
+
+
+async def test_a_named_namespace_outside_the_fan_out_is_checked_against_its_registry(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A named namespace the caller's fan-out leaves out, by its kind or past the cap,
+    is read by the search, so a relation only it registers is served there."""
+    relation, a = _registered_only_in(world, monkeypatch, "svc")
+
+    expand = {"links": {"relations": [relation]}}
+    answer = await _knowledge(monkeypatch, [_hit(a, ns="svc")], namespaces=["svc"], expand=expand)
+
+    assert _others(answer["results"][0]) == [Q]
+
+
+async def test_search_query_is_checked_against_what_its_knowledge_section_reads(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The plan's knowledge section reads the repository a code scope adds: a relation
+    only the repository registers is served on its hits, and one it does not read is
+    refused."""
+    relation, a = _registered_only_in(world, monkeypatch, "repo")
+    hits = [{"namespace": "repo", "source_uri": a, "score": 0.6}]
+    expand = {"links": {"relations": [relation]}}
+
+    answer = await _query(monkeypatch, hits, knowledge=["pub", "repo"], expand=expand)
+    with pytest.raises(ValidationError) as refused:
+        await _query(monkeypatch, hits, knowledge=["pub"], expand=expand)
+
+    assert _others(answer["knowledge"]["results"][0]) == [Q]
+    assert refused.value.extra["reason"] == "relation_unknown"
+
+
+async def test_a_relation_check_past_the_op_budget_cuts_the_expansion_off(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The check runs within the op's budget: past it, nothing is refused, the search
+    runs, and the leg is cut off with no hit expanded and no end read."""
+    world.reach.add("team")
+    world.doc(Q)
+    world.link(P, P, Q, relation="fixes")
+
+    async def slow(org: str, namespaces: Any) -> dict[str, relations.RelationIndex]:
+        await asyncio.sleep(5)
+        raise AssertionError("the check outlived the budget")
+
+    monkeypatch.setattr(links_expand, "load_relations_of", slow)
+    monkeypatch.setattr(links_expand, "request_time_left_s", lambda _op: 0.01)
+    answer = await _knowledge(monkeypatch, [_hit(P)], expand={"links": {"relations": ["tracks"]}})
+
+    assert "linked" not in answer["results"][0]
+    leg = _leg(answer)
+    assert leg is not None and (leg["state"], leg["reason"]) == ("cut_off", "deadline")
+    assert world.pages == []
+
+
+@pytest.mark.parametrize("knowledge", [None, ConnectionError("the scope read failed")])
+async def test_a_search_without_a_knowledge_section_checks_and_names_nothing(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, knowledge: KnowledgeReads
+) -> None:
     """No other section's hit carries linked items: a plan whose knowledge section does
-    not run reads no registry, refuses no name, names no clamp and adds no leg."""
+    not run, or reads nothing as its scope failed, reads no registry, refuses no name,
+    names no clamp and adds no leg."""
     read: list[str] = []
 
     async def recorded(org: str, namespace: str) -> relations.RelationIndex:
@@ -931,7 +1070,7 @@ async def test_a_search_without_a_knowledge_section_checks_and_names_nothing(
 
     monkeypatch.setattr(links_expand, "load_relations", recorded)
     expand = {"links": {"relations": ["shuts"], "limit": 50}}
-    answer = await _query(monkeypatch, [], knowledge=None, expand=expand)
+    answer = await _query(monkeypatch, [], knowledge=knowledge, expand=expand)
 
     assert read == []
     assert not any(a["field"].startswith("expand") for a in answer.get("applied", ()))
@@ -980,22 +1119,21 @@ async def test_the_reads_after_a_scope_that_marks_the_request_run_as_private_wor
     assert not diagnostics.codes_only()
 
 
-async def test_a_reply_without_linked_items_is_cut_without_a_shed_pass(
+async def test_a_reply_without_linked_items_is_cut_as_without_a_shed_hook(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """A reply whose hits carry nothing to shed is cut as a shape without the hook cuts
+    it."""
     hits = [_hit(f"docs/h{i}.md", score=0.9 - i / 10) for i in range(5)]
     plain = await _knowledge(monkeypatch, hits)
-    passes: list[int | None] = []
-    shed = reply_budget._shed
+    shape = OPERATIONS_BY_NAME["knowledge.search"].reply_shape
+    assert shape is not None and shape.shed is not None
+    chars = _size(plain) - 300
 
-    def counted(fit: Any, over: int | None) -> Any:
-        passes.append(over)
-        return shed(fit, over)
+    cut = await _fit(plain, chars)
+    unshed = await _fit(plain, chars, shape=dataclasses.replace(shape, shed=None))
 
-    monkeypatch.setattr(reply_budget, "_shed", counted)
-    cut = await _fit(plain, _size(plain) - 300)
-
-    assert len(passes) == 1 and passes[0] is not None
+    assert cut == unshed
     assert cut["cut"]["dropped"] > 0
 
 

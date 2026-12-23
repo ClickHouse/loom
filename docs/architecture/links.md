@@ -852,14 +852,19 @@ coverage leg `links_expand`; `item_links_read.expand` reads the links.
   namespace it is shown in: that namespace's relation registry resolves `relations` and
   renders each edge (`following`). A hit whose namespace lacks one of the names carries
   nothing, as the fetch there refuses it. A name that neither the addressed namespace
-  nor any namespace of the caller's fan-out registers is refused before the search
-  runs (`prepare`), so the refusal does not turn on which hits ranked. Every registry
-  holds the seed relations, so the fan-out's registries are read, a few at once, only
-  for a name the addressed namespace lacks. `search.query` checks once its plan has
-  refused what it refuses, a past time among them, as `knowledge.search` does, and
-  only when its knowledge section runs. When a registry read fails, `prepare` refuses
-  nothing and keeps the error, the search runs, and the leg is `unavailable` with no
-  hit expanded. A node's state is read over every link the read gathered to it, as the
+  nor any namespace the search reads registers is refused before the search runs
+  (`prepare`), so the refusal does not turn on which hits ranked. `knowledge.search`
+  hands it the scope its search resolves (`_search_scope`: the fan-out, a named set,
+  or a collection and what is inside it), and `search.query` the namespaces its
+  plan's knowledge section reads, the repository's among them. Every registry holds
+  the seed relations, so that scope is resolved, and its registries read in one
+  statement of their relation verbs (`load_relations_of`), only for a name the
+  addressed namespace lacks. `search.query` checks once its plan has refused what it
+  refuses, a past time among them, as `knowledge.search` does, and only when its
+  knowledge section reads. The check runs within the op's latency budget. When a
+  registry read fails, `prepare` refuses nothing and keeps the error, the search runs,
+  and the leg is `unavailable` with no hit expanded; past the budget the leg is
+  `cut_off` (`deadline`). A node's state is read over every link the read gathered to it, as the
   fetch's page holds them.
 - **One read for the page.** The scope is the one `knowledge.get` reads, with each hit's
   namespace added. `seed_keys` reads the owned aliases of every hit in one statement,

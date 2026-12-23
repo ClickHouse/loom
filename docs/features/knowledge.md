@@ -6187,10 +6187,11 @@ unset `limit` and caps a larger one, which `applied` names; the setting at 0 tur
 expansion off. Each hit reads as `knowledge.get` on it does, in the namespace the hit
 is shown in: that namespace's relations resolve `relations`, and a hit whose namespace
 does not register one of them carries no linked item. A name that neither the
-addressed namespace nor any namespace of your fan-out registers is refused before the
-search runs (422, `relation_unknown`), whichever hits rank; when those registries
-cannot be read, nothing is refused, the search runs and the leg below is
-`unavailable`. A `search.query` whose knowledge section does not run (`sections`
+addressed namespace nor any namespace the search reads registers is refused before the
+search runs (422, `relation_unknown`), whichever hits rank. Those are the `namespaces`
+you name, a collection and the collections inside it, or your fan-out, and the
+repository a `search.query` code scope adds. When those registries cannot be read,
+nothing is refused, the search runs and the leg below is `unavailable`. A `search.query` whose knowledge section does not run (`sections`
 without `knowledge`, `reviewed_only`, or a `namespaces` list you read none of) checks
 no name, names no clamp and has no such leg. Each entry of `linked` holds an `edge`
 and a `node`, in the order `knowledge.get` with the same `relations` and `authority`
@@ -6199,9 +6200,9 @@ serves them: strong first, then newest first. For a document with at most
 
 A hit with more links than `limit` carries `linked_cut`: reason `limit`, the links not
 yet served in `remaining`, and in `next` the `knowledge.get` that reads every link of
-the document. A document with more links than one read page
-(`knowledge_links_hub_degree`) is cut without `remaining`. A hit with no link you may
-read carries neither field.
+the document. A document with more links than `limit` or `knowledge_links_hub_degree`,
+whichever is larger, is cut without `remaining`. A hit with no link you may read
+carries neither field.
 
 The expansion changes no hit: it moves, adds and drops none, and leaves every score,
 cut and count as the search ranked them. A link you cannot read is left out before

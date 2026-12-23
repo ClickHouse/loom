@@ -25,7 +25,8 @@ the handler (`read_envelope.bind_budget`) and fits the reply after its post-hand
   item list (`ReplyShape.paired`) keeps one entry per item: it is cut to the kept prefix,
   and a continuation skips past its entries with the items they ride beside. Before it
   cuts, it leaves out what its items carry beside their own fields (`ReplyShape.shed`),
-  a step at a time from the last item, and sends a reply that then fits uncut.
+  a step at a time from the last item, and sends a reply that then fits uncut unless its
+  parker names the rest.
 - `rows` drops trailing rows into `cut.dropped`, with no continuation.
 - `ranges` cuts its text field, at the top level or nested (`document.text`), and leaves
   out the fields that describe the span it held (`ReplyShape.derived`).
@@ -719,7 +720,7 @@ async def fit_reply(
     if shape.kind == "whole":
         raise fit.refuse(size)
     if shape.shed is not None:
-        shed = _shed_fit(fit, size)
+        shed = await _shed_fit(fit, size)
         if isinstance(shed, Fitted):
             return shed
         fit = shed
@@ -738,20 +739,24 @@ async def fit_reply(
             raise refused from None
 
 
-def _shed_fit(fit: _Fit, size: int) -> _Fit | Fitted:
+async def _shed_fit(fit: _Fit, size: int) -> _Fit | Fitted:
     """`fit`'s reply, `size` characters as measured whole, with what its items carry beside
     their own fields left out (`ReplyShape.shed`): as much as its items measure it over by,
     then, when the whole reply still measures over, all of it. A reply that then fits is
-    served uncut; else the fit of the reply as shed, under the arguments already dumped.
-    A reply whose items carry nothing to shed is left to the cut after one pass."""
+    served uncut as `fit_reply` serves one, when no parker names the rest of the answer;
+    else the fit of the reply as shed, under the arguments already dumped, which the cut
+    then names the rest of. A reply whose items carry nothing to shed is left to the cut
+    after one pass."""
     shed = fit.payload
     for over in (size - fit.chars, None):
         lean = _shed(fit, over)
         if lean is None:
             return fit
-        if fit.measure.whole(lean) <= fit.chars:
-            return _served(lean, fit.shape, fit.offset)
         shed = lean
+        if fit.measure.whole(lean) <= fit.chars:
+            if fit.park is None or await fit.park([], 0) is None:
+                return _served(lean, fit.shape, fit.offset)
+            break
     return dataclasses.replace(fit, payload=shed, arguments=fit.args)
 
 

@@ -280,6 +280,11 @@ class LinkWorld:
     async def load_relations(self, org: str, namespace: str) -> relations.RelationIndex:
         return self.registries.get(namespace) or relations.index(())
 
+    async def load_relations_of(
+        self, org: str, namespaces: Iterable[str]
+    ) -> dict[str, relations.RelationIndex]:
+        return {ns: await self.load_relations(org, ns) for ns in namespaces}
+
     async def namespaces_to_search(self, org: str, namespace: str, scope: str, **_: Any) -> Split:
         return Split(sorted(self.reach), list(self.skipped))
 

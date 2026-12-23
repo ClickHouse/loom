@@ -32,7 +32,7 @@ from itertools import batched
 from typing import Any, Final, Literal
 
 from server.auth.context import current_auth
-from server.auth.fanout import Split, namespaces_to_search
+from server.auth.fanout import namespaces_to_search
 from server.auth.gateway import is_end_user
 from server.auth.machines import fleet_at_cached
 from server.core import ch_params, cursor_envelope, cursors, label_scope, naming
@@ -174,23 +174,17 @@ class LinkScope:
         return sorted(sid for m, sid in self.plan.sources if m == mirror)
 
 
-async def read_namespaces(org: str, namespace: str) -> Split:
-    """The ordinary namespaces a links read addressed to `namespace` reads: it and the
-    caller's fan-out, as a knowledge search reads them (an end user reads the namespace
-    it names alone), memoised for the request."""
-    return await namespaces_to_search(
+async def scope_for(org: str, namespace: str, *, also: Iterable[str] = ()) -> LinkScope:
+    """The scope of a links read addressed to `namespace`: it and the caller's fan-out,
+    as a knowledge search reads them (an end user reads the namespace it names alone),
+    with `also`, the namespaces of the items a search served the caller."""
+    split = await namespaces_to_search(
         org,
         namespace,
         "this" if is_end_user(current_auth()) else "all_mine",
         cap=settings.knowledge_search_max_namespaces,
         kinds=settings.knowledge_search_fanout_kinds,
     )
-
-
-async def scope_for(org: str, namespace: str, *, also: Iterable[str] = ()) -> LinkScope:
-    """The scope of a links read addressed to `namespace` (`read_namespaces`), with
-    `also`, the namespaces of the items a search served the caller."""
-    split = await read_namespaces(org, namespace)
     read = sorted({namespace, *split.read, *also})
     plan = await source_access.prepare(org, read)
     labels = await label_scope.scope(org, read)
@@ -1323,18 +1317,16 @@ async def expand(
     for at, hit in zip(placed, hits, strict=True):
         if at is not None and hit.namespace in follows:
             shown.setdefault(at, hit)
-    owned = (
-        (
-            at,
-            hit.source_uri,
-            _keys(scope.org, (hit.source_uri, *document_addresses(hit.source_uri))),
-        )
-        for at, hit in shown.items()
-    )
-    items = [item for item in owned if item[2]]
+    # (where an item is stored, the address it shows, the keys of that address's forms)
+    items: list[tuple[Address, str, dict[int, str]]] = []
+    for at, hit in shown.items():
+        own = _keys(scope.org, (hit.source_uri, *document_addresses(hit.source_uri)))
+        if own:
+            items.append((at, hit.source_uri, own))
+    linked_by = await seed_keys(scope.org, items)
     seeds = {
         at: SeedRef(at[0], at[1], address, shown[at].namespace, keys)
-        for (at, address, _), keys in zip(items, await seed_keys(scope.org, items), strict=True)
+        for (at, address, _own), keys in zip(items, linked_by, strict=True)
     }
     if not seeds:
         return [_UNEXPANDED] * len(hits)

@@ -17,7 +17,7 @@ import asyncio
 import logging
 import math
 import time
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from typing import Any, Final
@@ -31,7 +31,7 @@ from server.core.diagnostics import private_work
 from server.core.errors import LoomServerError, ValidationError, error_code
 from server.core.read_envelope import Applied, LegCoverage, NextCall, audience_marked
 from server.core.request_work import ms_since
-from server.identity.app.namespace_ontology import load_relations
+from server.identity.app.namespace_ontology import load_relations, load_relations_of
 from server.identity.domain import relations
 from server.identity.domain.relations import RelationIndex
 from server.knowledge.api.models_knowledge import _SearchHit
@@ -47,6 +47,8 @@ log = logging.getLogger(__name__)
 
 # The coverage leg of an expansion.
 LEG: Final = "links_expand"
+# What `system.query_log` names an expansion's reads by.
+QUERY_TAG: Final = "knowledge.links.expand"
 # The request field that names the relations an expansion follows.
 RELATIONS_FIELD: Final = "expand.links.relations"
 # not a setting: one request's relation registry reads in flight, each cached a process
@@ -57,31 +59,43 @@ _REGISTRY_READS_AT_ONCE: Final = 8
 class Expanding:
     """A request's `expand.links` as this server serves it: the linked items per hit
     after the setting, the clamp `applied` names, and the error of a relation check that
-    could not read its registries, which leaves every hit unexpanded."""
+    could not read its registries, or ran out of the op's budget (`expired`), which
+    leaves every hit unexpanded."""
 
     req: ExpandLinks
     limit: int
     applied: tuple[Applied, ...]
     failed: Exception | None = None
+    expired: bool = False
 
 
-async def prepare(org: str, namespace: str, expand: ExpandRequest | None) -> Expanding | None:
+# The namespaces a search reads, or the function that resolves them when a check needs them.
+Reads = Collection[str] | Callable[[], Awaitable[Collection[str]]]
+
+
+async def prepare(
+    org: str, namespace: str, expand: ExpandRequest | None, *, op: str, reads: Reads
+) -> Expanding | None:
     """`expand` as this server serves it, None when it asks nothing: a `limit` past
     `knowledge_links_expand_max` is served at the setting and named in `applied`. Before
-    the search runs, a relation that no namespace the expansion reads registers is
-    refused, with the names the addressed namespace offers instead (`_unregistered`). A
-    failed read of those registries refuses nothing: the search runs, and `decorate`
-    answers the leg `unavailable` with the hits as ranked."""
+    the search runs, a relation that neither the addressed `namespace` nor any of `reads`,
+    the namespaces whose hits `op` may serve, registers is refused, with the names the
+    addressed namespace offers instead (`_unregistered`). The check runs within `op`'s
+    latency budget. One that fails or runs out of it refuses nothing: the search runs,
+    and `decorate` answers the leg with the hits as ranked."""
     if expand is None or expand.links is None:
         return None
     req = expand.links
     cap = settings.knowledge_links_expand_max
-    failed = None
+    failed, expired = None, False
     if cap and req.relations is not None:
+        budget = _budget(op)
         try:
-            home, unknown = await _unregistered(org, namespace, req.relations)
-        except Exception as e:  # noqa: BLE001 — a failed registry read fails the expansion, not the search
-            failed = e
+            async with budget:
+                with query_tag(QUERY_TAG):
+                    home, unknown = await _unregistered(org, namespace, req.relations, reads)
+        except Exception as e:  # noqa: BLE001 — a relation check that cannot finish fails the expansion, not the search
+            failed, expired = e, _expired(e, budget)
         else:
             if unknown:
                 raise ValidationError(
@@ -90,14 +104,26 @@ async def prepare(org: str, namespace: str, expand: ExpandRequest | None) -> Exp
                     field=RELATIONS_FIELD,
                 )
     if req.limit is None or req.limit <= cap:
-        return Expanding(req, cap if req.limit is None else req.limit, (), failed)
+        return Expanding(req, cap if req.limit is None else req.limit, (), failed, expired)
     clamp = Applied(
         field="expand.links.limit",
         requested=req.limit,
         served=cap,
         setting="knowledge_links_expand_max",
     )
-    return Expanding(req, cap, (clamp,), failed)
+    return Expanding(req, cap, (clamp,), failed, expired)
+
+
+def _budget(op: str) -> asyncio.Timeout:
+    """A bound of what is left of `op`'s latency budget, none without one."""
+    left = request_time_left_s(op)
+    return asyncio.timeout(None if math.isinf(left) else left)
+
+
+def _expired(e: Exception, budget: asyncio.Timeout) -> bool:
+    """Whether `e` is `budget` running out: only that is a deadline, a read that times
+    out on its own fails."""
+    return isinstance(e, TimeoutError) and budget.expired()
 
 
 async def _registries(org: str, namespaces: Collection[str]) -> dict[str, RelationIndex]:
@@ -109,18 +135,18 @@ async def _registries(org: str, namespaces: Collection[str]) -> dict[str, Relati
 
 
 async def _unregistered(
-    org: str, namespace: str, names: Sequence[str]
+    org: str, namespace: str, names: Sequence[str], reads: Reads
 ) -> tuple[RelationIndex, list[str]]:
     """The addressed `namespace`'s relation registry, and those of `names` that neither it
-    nor a namespace of the caller's fan-out registers (`item_links_read.read_namespaces`,
-    which the expansion reads too), so whichever hits rank, a name one of them registers
-    is served. Every registry holds the seed relations, so the fan-out's registries are
-    read only for a name the addressed one lacks."""
+    nor any of `reads` registers, so whichever hits rank, a name one of them registers is
+    served. Every registry holds the seed relations, so `reads` is resolved, and the
+    registries of its namespaces read in one statement (`load_relations_of`), only for a
+    name the addressed one lacks."""
     home = await load_relations(org, namespace)
     missing = [name for name in names if relations.fold(name) not in home.spellings]
     if missing:
-        split = await item_links_read.read_namespaces(org, namespace)
-        others = (await _registries(org, set(split.read) - {namespace})).values()
+        read = await reads() if callable(reads) else reads
+        others = (await load_relations_of(org, set(read) - {namespace})).values()
         missing = [
             name
             for name in missing
@@ -175,26 +201,26 @@ async def decorate(
     and answer the expansion's coverage leg; None when the request asks none or the
     answer holds no hit. `hits` are the answer's final knowledge hits, search models or
     their dumps: nothing else of them is read or changed. The reads run within what is
-    left of `op`'s latency budget; past it the leg is cut off and no hit is expanded, so
-    the outcome names no hit. When they fail, or `prepare` could not check the relations,
-    the leg is `unavailable` and no hit is expanded. Run it outside the answer's coverage
-    tally, so the copies its reads leave out count nowhere."""
+    left of `op`'s latency budget; past it, or past it in `prepare`'s relation check, the
+    leg is cut off and no hit is expanded, so the outcome names no hit. When they fail, or
+    `prepare` could not check the relations, the leg is `unavailable` and no hit is
+    expanded. Run it outside the answer's coverage tally, so the copies its reads leave
+    out count nowhere."""
     if expanding is None or not hits:
         return None
     if expanding.limit == 0:
         return LegCoverage(leg=LEG, state="skipped", reason="not_configured")
     if expanding.failed is not None:
-        return _unavailable(expanding.failed, None)
+        return _failed(expanding.failed, expanding.expired, None)
     if not await fleet_at_cached(LINK_STORE_MIGRATION):
         return LegCoverage(leg=LEG, state="searched", hits=0)  # no link row can exist yet
     started = time.perf_counter()
     at = [_hit_at(hit, namespace) for hit in hits]
     shown = {a.namespace for a in at}
-    left = request_time_left_s(op)
-    budget = asyncio.timeout(None if math.isinf(left) else left)
+    budget = _budget(op)
     try:
         async with budget:
-            with query_tag("knowledge.links.expand"), plain_reads():
+            with query_tag(QUERY_TAG), plain_reads():
                 follows = following(await _registries(org, shown), expanding.req.relations)
                 scope = await item_links_read.scope_for(org, namespace, also=shown)
                 with _privately():
@@ -202,10 +228,7 @@ async def decorate(
                         scope, at, expanding.req, expanding.limit, follows
                     )
     except Exception as e:  # noqa: BLE001 — a failed expansion leaves the hits as ranked, unexpanded
-        # Only the op's budget running out is a deadline: a read's own timeout failed it.
-        if isinstance(e, TimeoutError) and budget.expired():
-            return LegCoverage(leg=LEG, state="cut_off", reason="deadline", ms=ms_since(started))
-        return _unavailable(e, ms_since(started))
+        return _failed(e, _expired(e, budget), ms_since(started))
     for hit, expansion in zip(hits, found, strict=True):
         if expansion.linked:
             _set(hit, "linked", expansion.linked)
@@ -220,9 +243,12 @@ async def decorate(
     return audience_marked(leg, reach.audience_cut())
 
 
-def _unavailable(e: Exception, ms: int | None) -> LegCoverage:
-    """The leg of an expansion that failed with `e`, its hits left as ranked, and the
-    failure noted (`_privately`)."""
+def _failed(e: Exception, expired: bool, ms: int | None) -> LegCoverage:
+    """The leg of an expansion that failed with `e`, its hits left as ranked: cut off
+    when the op's budget ran out (`expired`), else unavailable with the failure noted
+    (`_privately`)."""
+    if expired:
+        return LegCoverage(leg=LEG, state="cut_off", reason="deadline", ms=ms)
     with _privately():
         degradations.partial("search", "links_expand_dropped", e)
         if not isinstance(e, LoomServerError):
