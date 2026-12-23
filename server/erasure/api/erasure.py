@@ -396,6 +396,14 @@ class ErasureStatusOutput(BaseModel):
     # completed. Backups taken before it may still hold them. `None` until then, when
     # withheld, and always where `purge` is false.
     storage_clear_at: datetime | None = None
+    # Under the Postgres authority, once the saga completed: whether every content key and
+    # answer key it deleted is out of Postgres's files (its org's wrap retired and the
+    # tables of keys rewritten since), so the ciphertext its deletes left cannot be opened.
+    # Backups and WAL archived before then may still hold the keys. `None` under ClickHouse
+    # alone, while the saga runs, when withheld or unread, once its Postgres ledger row is
+    # swept (`LOOM_ERASURE_LEDGER_DAYS` after its request), and once its org's deletion
+    # deleted the wraps of the content keys it deleted.
+    keys_retired: bool | None = None
     # Whether the saga deleted its scope's rows: true for every saga this build runs; false
     # for one an older build may have tombstoned (`loom erasure-re-verify --purge`).
     purge: bool = False

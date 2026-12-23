@@ -223,9 +223,6 @@ class HealthState:
     # outbound host check or, with outbound_hosts_implicit false, one that still lists the
     # endpoint settings' hosts (`server.observability.egress.egress_state`).
     egress_pending: bool = False
-    # Why this process's erasures and purges cannot rewrite a table of keys under the
-    # Postgres authority, as its boot found (`key_rewrite.check_pg_repack`); '' when they can.
-    pg_repack_unusable: str = ""
     # Why the stored outbound_hosts_mode override is not in force in this process
     # (`settings_overrides.ignored`); None = it is in force, or none is stored.
     egress_mode_ignored: str | None = None
@@ -1969,29 +1966,6 @@ def _egress_problems(settings: Any, st: HealthState) -> list[Problem]:
     return problems
 
 
-def _pg_repack_problems(st: HealthState) -> list[Problem]:
-    """An `error` while this process cannot rewrite a table of keys under the Postgres
-    authority: an org's content key partition, which its erasures and its decision and
-    document purges rewrite, and `loom.answer_keys`, which a user, namespace or org erasure
-    rewrites. Each of them fails at that step while the table holds deleted keys, which stay
-    readable in its dead rows."""
-    if not st.pg_repack_unusable:
-        return []
-    return [
-        Problem(
-            "pg_repack_unusable",
-            "error",
-            "Erasures and decision and document purges fail at the rewrite of a table of "
-            "content keys or answer keys that holds deleted keys until pg_repack can run: "
-            f"{st.pg_repack_unusable}.",
-            "Put the pg_repack client of the version of the database's extension on this "
-            "process's PATH (Loom's image carries 1.5.3), let the role LOOM_PG_DSN names use "
-            "the extension (docs/operations/postgres.md), and restart the process.",
-            source="runtime",
-        )
-    ]
-
-
 def _canary_failed_text(c: CanaryHealth) -> str:
     """The failed and the not-run checks in two sentences, each only when its list is not
     empty: a check that did not run fails the round, but is never called failed. The
@@ -2118,7 +2092,6 @@ def collect_problems(settings: Any, state: HealthState | None = None) -> list[Pr
         + _model_endpoint_problems(settings, st)
         + _rerank_problems(settings)
         + _egress_problems(settings, st)
-        + _pg_repack_problems(st)
         + _security_canary_problems(st)
     )
     # A failed ping leads, since what needs ClickHouse fails behind it; within a severity,

@@ -19504,6 +19504,7 @@ class ErasureStatusOutput(TypedDict, total=False):
     census: NotRequired[Optional[dict[str, int]]]
     copies_reached: NotRequired[Optional[list["CopyReachedOut"]]]
     storage_clear_at: NotRequired[Optional[str]]
+    keys_retired: NotRequired[Optional[bool]]
     purge: NotRequired[bool]
     sources_without_reader: NotRequired[Optional[list["SourceWithoutReader"]]]
     sources_without_reader_truncated: NotRequired[bool]

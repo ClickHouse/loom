@@ -18,7 +18,14 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 from uuid import UUID
 
-from server.core.seal import SEALED, KeyRef, SealedTable, open_fields, seal_fields
+from server.core.seal import (
+    SEALED,
+    KeyRef,
+    SealedTable,
+    open_fields,
+    seal_fields,
+    unwrapped_key_sql,
+)
 from server.memory.domain.redaction_lineage import REDACTED_VALUE
 
 # The fields a redaction clears, each with the value it leaves, as the ClickHouse scrub
@@ -39,9 +46,9 @@ VALUE_LEN = "value_len"
 def key_sql(alias: str) -> str:
     """The content key of the stored row aliased `alias` (its org, namespace and memory_id),
     selected beside the row as `content_key`; NULL when it has none."""
-    return (
-        "(SELECT ck.key FROM loom.content_keys ck WHERE ck.org = "
-        f"{alias}.org AND ck.namespace = {alias}.namespace AND ck.key_id = {alias}.memory_id)"
+    return unwrapped_key_sql(
+        f"ck.org = {alias}.org AND ck.namespace = {alias}.namespace "
+        f"AND ck.key_id = {alias}.memory_id"
     )
 
 
