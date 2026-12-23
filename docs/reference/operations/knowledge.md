@@ -2857,6 +2857,7 @@ The fields of knowledge.add, and what the write declares it came from beside wha
 | --- | --- | --- |
 | `label_checked` | `bool \| None` | True when the server computed this write's label; false when it stored the write without one (see label_unchecked_reason); null from a server that does not label writes. |
 | `label_unchecked_reason` | `str` | Why label_checked is false: the refusal a later release applies. |
+| `input_namespaces` | `list[str]` | Namespaces the stored label names; empty when the write is stored in the namespace itself. |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `outcome` | `Literal['published', 'unchanged', 'conflict', 'deleted', 'updated', 'draft'] \| None` | What the call did: `published` (a new revision is live), `unchanged` (the live document already held what was sent; nothing was stored), `conflict` (the document changed since the read the call names, such as its `expected_revision`, or… |
 | `revision` | `int \| None` | The live revision after the call; 0 when no document is live. |

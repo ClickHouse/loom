@@ -7,24 +7,28 @@ embeddings), carries the label set id and the removals. Every content table the 
 knows is one of the two or is listed in `UNLABELLED_TABLES` with the reason it needs neither
 (`tests/unit/test_label_table_census.py`).
 
-No build writes a value other than the defaults below yet; every version write carries the
-columns from the row it replaces, so a row a later build labels keeps its label through this
-build's rewrites.
+`memory.set`, `memory.pin` and `knowledge.upsert` store a labelled write in its target's
+shadow with the label columns (`server/memory/app/labels.py`); every other version write
+carries the columns from the row it replaces, so a row keeps its label through rewrites.
 
 A read of a labelled or dependent table takes its whole namespace condition from here
 (`where`, `namespaces_sql`, `admits`): the namespaces the request reads, and the rows whose
-removals lapsed for a reader that does not hold them left out. The request's `LabelScope`
-comes from the loader the platform installs at boot (`namespace_labels.request_scope`);
-without one, as in the CLI and unit tests, a scope is the plain namespace filter.
+removals lapsed for a reader that does not hold them left out, and each target's shadow rows
+whose label set the request may read let in. The request's `LabelScope` comes from the
+loader the platform installs at boot (`namespace_labels.request_scope`); without one, as in
+the CLI and unit tests, a scope is the plain namespace filter. A reply names a served shadow
+row's target, never the shadow (`present`, `present_answer`).
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Awaitable, Callable, Iterable, Mapping
-from dataclasses import dataclass, field
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
+from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Any, Final, Literal
+
+from pydantic import BaseModel
 
 from server.core import naming, readiness
 
@@ -91,6 +95,15 @@ PERSON_ENTRY_PREFIX: Final = "user:"
 def is_person_entry(entry: str) -> bool:
     """Whether a label entry names a person ('user:<subject>') rather than a namespace."""
     return entry.startswith(PERSON_ENTRY_PREFIX)
+
+
+def entry_namespace(entry: str) -> str:
+    """The namespace of a label entry (`<namespace>` of `<namespace>#<incarnation>`); a
+    person entry whole."""
+    if is_person_entry(entry):
+        return entry
+    head, sep, _ = entry.rpartition("#")
+    return head if sep else entry
 
 
 # The label columns of a group's newest version, each under its column's name: a read that
@@ -203,19 +216,51 @@ def lapsed(entries: Iterable[Removal], facts: GrantFacts) -> frozenset[str]:
 
 
 @dataclass(frozen=True, slots=True)
+class AdmitContext:
+    """What a request holds to read a label: the entries `<namespace>#<incarnation>` of the
+    namespaces its effective reach reads now (its caller's, under its delegation and its
+    audience)."""
+
+    allowed: frozenset[str] = frozenset()
+
+
+def entry_admitted(entry: str, ctx: AdmitContext) -> bool:
+    """Whether `ctx` holds one label entry. A person entry is held by no request yet."""
+    return not is_person_entry(entry) and entry in ctx.allowed
+
+
+def set_admitted(entries: Iterable[str], ctx: AdmitContext) -> bool:
+    """Whether `ctx` holds every entry of a label set."""
+    return all(entry_admitted(e, ctx) for e in entries)
+
+
+# The label set ids one shadow's term binds; past it the term reads `loom.label_sets` in a
+# subquery that applies `entry_admitted`, so a statement never binds an unbounded array.
+# not a setting: a statement shape, the same on every deployment
+SHADOW_IDS_BOUND_MAX: Final = 1_000
+
+
+@dataclass(frozen=True, slots=True)
 class LabelScope:
     """What one request may read of one set of targets. `targets` are the namespaces the
     gate authorized, sorted, or None for an org-wide read. `unheld` maps a target to the
     lapsed entries its rows may carry that the request does not hold; `summary_unread`
     says the removals could not be read, so a row carrying any entry the request does not
     hold (`allowed`) is left out. `shadows` maps a target's shadow to the label sets the
-    request may read there."""
+    request may read there, and `withhold` to those its caller reads and its audience does
+    not, which a coverage count reports and no read serves. `org`, `admit` and
+    `caller_admit` (the caller's without the audience, set only under one) let a shadow
+    term past `SHADOW_IDS_BOUND_MAX` ids apply the same rule in SQL."""
 
     targets: tuple[str, ...] | None
     unheld: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     summary_unread: bool = False
     shadows: Mapping[str, tuple[int, ...]] = field(default_factory=dict)
     allowed: frozenset[str] = frozenset()
+    withhold: Mapping[str, tuple[int, ...]] = field(default_factory=dict)
+    org: str = ""
+    admit: AdmitContext | None = None
+    caller_admit: AdmitContext | None = None
 
     @property
     def narrows(self) -> bool:
@@ -237,6 +282,13 @@ def _groups(scope: LabelScope) -> dict[tuple[str, ...], list[str]]:
     for target in scope.targets or ():
         groups.setdefault(tuple(scope.unheld.get(target, ())), []).append(target)
     return groups or {(): []}
+
+
+def without_shadows(scope: LabelScope) -> LabelScope:
+    """`scope` over its targets' own rows: no shadow row is read or withheld."""
+    if not scope.shadows and not scope.withhold:
+        return scope
+    return replace(scope, shadows={}, withhold={})
 
 
 def _readable_shadows(scope: LabelScope, targets: Iterable[str]) -> list[tuple[str, list[int]]]:
@@ -288,11 +340,8 @@ def namespaces_sql(
                 params[f"{prefix}_g{i}"] = members
                 names = [f"{col} IN {{{prefix}_g{i}:Array(String)}}"]
             for shadow, ids in _readable_shadows(scope, members):
-                params[f"{prefix}_s{s}"], params[f"{prefix}_l{s}"] = shadow, ids
-                names.append(
-                    f"({col} = {{{prefix}_s{s}:String}}"
-                    f" AND {a}label_set_id IN {{{prefix}_l{s}:Array(UInt64)}})"
-                )
+                term = (f"{prefix}_s{s}", f"{prefix}_l{s}")
+                names.append(_shadow_term(scope, params, col, a, term, shadow, ids))
                 s += 1
             part = " OR ".join(names)
             if entries:
@@ -312,6 +361,72 @@ def namespaces_sql(
             )
         condition = f"({condition}) AND {unread}"
     return f"({condition})"
+
+
+def _shadow_term(
+    scope: LabelScope,
+    params: dict[str, Any],
+    col: str,
+    a: str,
+    names: tuple[str, str],
+    shadow: str,
+    ids: list[int],
+    *,
+    withheld: bool = False,
+) -> str:
+    """One shadow's rows whose label set is among `ids`, its name and ids bound under
+    `names`: the ids as one array, or past `SHADOW_IDS_BOUND_MAX` the shadow's sets read in
+    a subquery that keeps those every entry of which the request holds (`admit`); for a
+    `withheld` term, those its caller holds (`caller_admit`) and the request does not."""
+    shadow_name, ids_name = names
+    params[shadow_name] = shadow
+    held = scope.caller_admit if withheld else scope.admit
+    if len(ids) <= SHADOW_IDS_BOUND_MAX or held is None or (withheld and scope.admit is None):
+        params[ids_name] = ids
+        ids_sql = f"{{{ids_name}:Array(UInt64)}}"
+        return f"({col} = {{{shadow_name}:String}} AND {a}label_set_id IN {ids_sql})"
+    params[f"{ids_name}_org"], params[f"{ids_name}_a"] = scope.org, sorted(held.allowed)
+    rule = f"arrayAll(e -> has({{{ids_name}_a:Array(String)}}, e), input_namespaces)"
+    if withheld:
+        assert scope.admit is not None  # checked above
+        params[f"{ids_name}_r"] = sorted(scope.admit.allowed)
+        rule += f" AND NOT arrayAll(e -> has({{{ids_name}_r:Array(String)}}, e), input_namespaces)"
+    return (
+        f"({col} = {{{shadow_name}:String}} AND {a}label_set_id IN (SELECT label_set_id"
+        f" FROM loom.label_sets FINAL WHERE org = {{{ids_name}_org:String}}"
+        f" AND namespace = {{{shadow_name}:String}} AND removed = 0 AND {rule}))"
+    )
+
+
+def withheld_sql(
+    scope: LabelScope,
+    params: dict[str, Any],
+    *,
+    column: str = "namespace",
+    alias: str = "",
+    prefix: str = "lw",
+) -> str:
+    """The shadow rows the request's caller reads and its audience does not
+    (`LabelScope.withhold`), as one parenthesized term, each value bound in `params`;
+    `'0'` when there are none. A coverage-reporting read counts them (`countIf`) beside
+    what it serves, and never selects them."""
+    if not scope.withhold:
+        return "0"
+    col, a = _column(column, alias)
+    terms = [
+        _shadow_term(
+            scope,
+            params,
+            col,
+            a,
+            (f"{prefix}_s{i}", f"{prefix}_i{i}"),
+            shadow,
+            list(ids),
+            withheld=True,
+        )
+        for i, (shadow, ids) in enumerate(sorted(scope.withhold.items()))
+    ]
+    return f"({' OR '.join(terms)})"
 
 
 def key_sql(
@@ -457,6 +572,71 @@ def present(namespace: str) -> str:
     """The namespace a reply names for a row served from `namespace`: its target, never
     its shadow."""
     return naming.target_of(namespace)
+
+
+# A character a namespace name may hold, which a shadow named inside text does not follow;
+# and one that would carry a name on past the shadow's suffix.
+_NAME_CHAR: Final = r"[A-Za-z0-9_.~-]"
+_NAME_GOES_ON: Final = r"[A-Za-z0-9_-]"
+
+
+def present_answer(answer: Any, shadows: Collection[str]) -> Any:
+    """`answer` (a model, mapping, list or value) as a reply sends it once the request served
+    rows of `shadows`: every value or mapping key that names one of them names its target
+    instead, and so does every mention inside a text (a `memory:` or `knowledge:`
+    reference, a rendered line). Two counts a mapping keyed by namespace held under a
+    target and its shadow are added up. Only the containers that change are copied; the
+    stored rows the server keeps are not touched, so the read's record and its receipts
+    keep the shadow."""
+    named = sorted(s for s in shadows if naming.is_shadow(s))
+    if not named:
+        return answer
+    alternatives = "|".join(re.escape(naming.target_of(s)) for s in named)
+    mention = re.compile(
+        f"(?<!{_NAME_CHAR})({alternatives}){re.escape(naming.SHADOW_SUFFIX)}(?!{_NAME_GOES_ON})"
+    )
+
+    def text(value: str) -> str:
+        return mention.sub(r"\1", value) if naming.SHADOW_SUFFIX in value else value
+
+    def keyed(value: Mapping[Any, Any]) -> Any:
+        out: dict[Any, Any] = {}
+        changed = False
+        for k, v in value.items():
+            key = text(k) if isinstance(k, str) else k
+            new = walk(v)
+            changed = changed or key is not k or new is not v
+            if key in out:
+                held = out[key]
+                both_counts = isinstance(held, int) and isinstance(new, int)
+                out[key] = held + new if both_counts else held
+            else:
+                out[key] = new
+        return out if changed else value
+
+    def walk(value: Any) -> Any:
+        if isinstance(value, str):
+            return text(value)
+        if isinstance(value, BaseModel):
+            changed = {}
+            for name in type(value).model_fields:
+                old = getattr(value, name)
+                new = walk(old)
+                if new is not old:
+                    changed[name] = new
+            return value.model_copy(update=changed) if changed else value
+        if isinstance(value, Mapping):
+            return keyed(value)
+        if isinstance(value, (list, tuple)):
+            parts = [walk(v) for v in value]
+            if all(n is o for n, o in zip(parts, value, strict=True)):
+                return value
+            if hasattr(value, "_fields"):  # a named tuple
+                return type(value)(*parts)
+            return tuple(parts) if isinstance(value, tuple) else parts
+        return value
+
+    return walk(answer)
 
 
 # The request binding: the platform installs the loader at boot.

@@ -32,7 +32,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal
 from pydantic import BaseModel
 
 from server.auth import bot_flags, machines, namespace_labels, own_namespace, reach
-from server.core import instances, naming, pg
+from server.core import instances, label_scope, naming, pg
 from server.core.datetimes import naive_utc_now, naive_utc_now_ms, to_naive_utc
 from server.core.errors import (
     RUN_LABEL_UNAVAILABLE_TEXT,
@@ -190,14 +190,20 @@ async def record_reply(
             names = answer_namespaces(answer)
         except AnswerTooLarge:
             served.unknown = True
+        else:  # items of the answer, whose label columns the record has not seen
+            for n in names:
+                note = served.fallback_shadows if naming.is_shadow(n) else served.fallback_targets
+                note.add(n)
     if served.unknown:
         await _failed(org, p, keys, ident, "served_unknown")
         return
-    names = {naming.target_of(n) if naming.is_shadow(n) else n for n in names if n and n != "-"}
+    names = {naming.target_of(n) for n in names if n and n != "-"}
     if not names:
         return
     try:
         entries = await entries_of(org, names)
+        if label_held := await label_entries(org, served):
+            entries = sorted({*entries, *label_held}, key=lambda e: (e.namespace, e.incarnation))
     except namespace_labels.LabelStateUnavailable as e:
         await _failed(org, p, keys, ident, "label_state", e)
         return
@@ -332,6 +338,69 @@ async def entries_of(org: str, names: Iterable[str]) -> list[ServedEntry]:
     for name, f in facts.items():
         out[(name, int(f.incarnation))] = ServedEntry(name, int(f.incarnation))
     return sorted(out.values(), key=lambda e: (e.namespace, e.incarnation))
+
+
+async def label_entries(org: str, served: Served) -> set[ServedEntry]:
+    """What the label columns of the served rows add to the record: each entry of each
+    shadow row's label set, read again for a set this process has not seen, a person
+    entry at incarnation 0; the namespace part of each removal a row carries. A shadow
+    noted without set ids records every set the request may read there, and a target or
+    shadow noted without removals every removal of its target's summary, each counted
+    (`loom.run.reads_label_fallback`). LabelStateUnavailable when a set or the summary
+    cannot be read, or a shadow row's set is not found: the record fails closed."""
+    out = {_served_entry(e) for e in served.removals}
+    wanted: dict[str, set[int]] = {}
+    for shadow, set_id in served.label_sets:
+        wanted.setdefault(shadow, set()).add(set_id)
+    for shadow in served.fallback_shadows:
+        wanted.setdefault(shadow, set()).update(served.admitted.get(shadow, ()))
+        metrics.count_run_reads_label_fallback("shadow")
+    if wanted:
+        out |= {_served_entry(e) for e in await _set_entries(org, wanted)}
+    for _ in served.fallback_targets:
+        metrics.count_run_reads_label_fallback("target")
+    # A shadow row's removals are its target's too.
+    summary = served.fallback_targets | {naming.target_of(s) for s in served.fallback_shadows}
+    if summary:
+        held = await namespace_labels.removal_holders(org, summary)
+        out |= {ServedEntry(ns, inc) for ns, inc in held}
+    return out
+
+
+async def _set_entries(org: str, wanted: Mapping[str, set[int]]) -> set[str]:
+    """The entries of each `(shadow, label set ids)` of `wanted`: from what this process
+    holds, then once more from the store for a shadow that lacks one of its ids."""
+    out: set[str] = set()
+    for attempt in (0, 1):
+        try:
+            sets = await namespace_labels.shadow_sets(org, wanted)
+        except Exception as e:
+            raise namespace_labels.LabelStateUnavailable() from e
+        missing: dict[str, set[int]] = {}
+        for shadow, ids in wanted.items():
+            held = dict(sets.get(shadow, ()))
+            for set_id in ids:
+                if set_id in held:
+                    out.update(held[set_id])
+                else:
+                    missing.setdefault(shadow, set()).add(set_id)
+        if not missing:
+            return out
+        if attempt:
+            break
+        for shadow in missing:
+            namespace_labels.drop_shadow_sets(org, shadow)
+        wanted = missing
+    raise namespace_labels.LabelStateUnavailable()
+
+
+def _served_entry(entry: str) -> ServedEntry:
+    """A label or removal entry (`<ns>#<inc>`) as a recorded read; a person entry whole, at
+    incarnation 0."""
+    if label_scope.is_person_entry(entry):
+        return ServedEntry(entry, 0)
+    namespace, _, incarnation = entry.rpartition("#")
+    return ServedEntry(namespace, int(incarnation))
 
 
 def identity(input_obj: Any, p: Principal) -> Ident:

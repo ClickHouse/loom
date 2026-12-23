@@ -205,8 +205,7 @@ class LabelTooWideError(ValidationError):
     """422 VALIDATION_FAILED, reason `label_too_wide`: the write's label cannot be stored.
     `cause` says why: `width`, more namespaces after the removals than `limit`
     (`write_label_max_namespaces`); `reads`, a run's record holds more namespaces than a
-    label is computed from; `unstored`, a label this build does not store (`limit` 0).
-    Not retryable."""
+    label is computed from. Not retryable."""
 
     def __init__(self, message: str, *, namespaces: Sequence[str], limit: int, cause: str) -> None:
         super().__init__(
@@ -1563,7 +1562,11 @@ class OverloadedError(LoomServerError):
     `machines.ROLLOUT_INCOMPLETE`; nothing was written); a `bots.create` that sets
     `companion_writer` or `declares_derivation`, and a content read by a bot whose reads
     are recorded once an older build serves again after every replica ran this one (the
-    same reason, retry and text; nothing was stored or served); a `knowledge.source.held` release
+    same reason, retry and text; nothing was stored or served); a `memory.set`,
+    `memory.pin` or `knowledge.upsert` whose label names a namespace while a live replica
+    runs a build that does not store labelled rows, or whose label drops a namespace for
+    every reader of its target while one does not apply removals (the same reason, retry
+    and text; nothing was written); a `knowledge.source.held` release
     or purge while a live replica runs a build whose purge of a document's older versions
     deletes the decision (the same reason, retry and text; nothing was written); a
     `knowledge.source.held` call on a mirrored source whose readers could not be checked

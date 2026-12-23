@@ -21,7 +21,7 @@ from datetime import UTC, datetime
 from itertools import islice
 from typing import TYPE_CHECKING, Any, Final, Literal
 
-from server.core import governance_journal, org_quota, pg
+from server.core import governance_journal, label_scope, naming, org_quota, pg
 from server.core.ch import own_write_reads
 from server.core.datetimes import naive_utc_now_ms
 from server.core.error_summary import error_summary
@@ -124,6 +124,7 @@ from server.knowledge.store import held_items
 from server.knowledge.store.pg_documents import DocumentErased, HeadMoved
 from server.memory.app import labels as write_labels
 from server.memory.app.provenance import acting_actor, writer_actor
+from server.memory.domain.labels import LabelSet
 from server.memory.domain.lineage import source_name_of
 from server.observability import audit, metrics
 from server.observability.otel import traced
@@ -560,7 +561,8 @@ async def _storable_and_admitted(
     )
     return await document_gate.require(
         input.org,
-        input.namespace,
+        # A write stored in a shadow is held by its target's suites.
+        naming.target_of(input.namespace),
         input.source_uri,
         _content_sha256(f"{input.title}\n{input.content}"),
     )
@@ -830,7 +832,9 @@ def _version_rows(
     text's hidden passages (`marks`); the row keeps the write's change note and the
     person who published it from a draft. `sticky`: the sticky columns the row stores
     in place of `prior`'s (`_moved_settings`). `tag_runs`: the tag-character runs the
-    screen removed, which each chunk counts among its document's hidden spans."""
+    screen removed, which each chunk counts among its document's hidden spans.
+    A labelled write's label (`KnowledgeUpsertInput._label_columns`) is the row's in
+    place of `prior`'s, and the chunks take it from the row."""
     metadata = json.dumps(body.metadata, sort_keys=True)
     blob_path, blob_size, blob_content_type, original_filename = original
     # The builder sets every loom.documents column, content_sha256 included so
@@ -860,6 +864,7 @@ def _version_rows(
         change_note=body.change_note,
         published_by=published_by,
         **(sticky or {}),
+        **getattr(body, "_label_columns", {}),
     )
     chunk_rows = knowledge_repo.build_chunk_rows(
         org=org,
@@ -1089,15 +1094,18 @@ async def _verdict(
     """The review's decision on `stamp`'s text write of `body` over `head` through
     `review_route`: its own document, then the documents its `replaces` and its text's
     frontmatter name (`document_rules.judge` raises the refusals): `publish` or `draft`. A
-    write judged a draft that sends an original, or a `replaces` no draft holds
-    (`drafts.holds_replaces`), is refused 403 `review_required`. A person's publish of a
+    write judged a draft that sends an original, a `replaces` no draft holds
+    (`drafts.holds_replaces`), or that is stored in a shadow, which is judged by its
+    target's rules, is refused 403 `review_required`. A person's publish of a
     draft (`publish`) is not judged."""
     if publish is not None:
         return "publish"
+    # A write stored in a shadow is judged by its target's rules.
+    target = naming.target_of(body.namespace)
     verdict = await document_rules.judge(
         review_route,
         org=body.org,
-        namespace=body.namespace,
+        namespace=target,
         uri=body.source_uri,
         actor=stamp["actor"],
         prior=head,
@@ -1107,9 +1115,11 @@ async def _verdict(
     )
     if verdict.decision == "draft" and (
         body.original_bytes_b64
+        # No reviewer of the target reads a draft stored apart from it.
+        or target != body.namespace
         or not (await drafts.holds_replaces(body.org, [(body.replaces, head)]))[0]
     ):
-        raise document_rules.review_required(review_route, body.namespace)
+        raise document_rules.review_required(review_route, target)
     return verdict.decision
 
 
@@ -1724,17 +1734,54 @@ def _upsert_stamp(
     return input, stamp
 
 
+def _apart(input: KnowledgeUpsertInput, label: LabelSet) -> KnowledgeUpsertInput:
+    """`input` addressed to the derived shadow of its namespace, where a write labelled
+    `label` is stored: each `derived_from` entry that names no namespace keeps naming the
+    target. A write that sends `replaces` is refused (422): a document stored apart from
+    the target retires and marks none of the target's."""
+    if input.replaces:
+        raise ValidationError(_REPLACES_APART)
+    sources = input.derived_from
+    if sources is not None:
+        sources = [
+            s.model_copy(update={"namespace": s.namespace or input.namespace}) for s in sources
+        ]
+    return input.model_copy(
+        update={
+            "namespace": write_labels.store_namespace(input.namespace, label),
+            "derived_from": sources,
+        }
+    )
+
+
+_REPLACES_APART: Final = (
+    "replaces is not accepted on a write whose label names another namespace: the "
+    "document is served only to readers of that namespace, so it replaces no document of "
+    "this one; write it without replaces"
+)
+
+
 async def handle_knowledge_upsert_op(input: KnowledgeUpsertInput) -> KnowledgeUpsertOutput:
     """knowledge.upsert over the wire: the write's label is computed once, from the
-    caller's reads and declarations, before any claim or retry; a stored write leaves one
-    audit row with the label's fields and the documents it cites."""
+    caller's reads and declarations, before any claim or retry, and stored with the
+    document (`labels.record_write`, then its columns on the rows: `_label_columns`). A
+    label that names a namespace stores the document in the target's derived shadow
+    (`_apart`): its head,
+    claim, rows and effects are the shadow's, its review and required suites the
+    target's (`_verdict`, `_storable_and_admitted`), and its reply names the target. A
+    stored write leaves one audit row with the label's fields and the documents it cites."""
     refs = [
         write_labels.EvidenceRef("knowledge", d.namespace or input.namespace, d.source_uri)
         for d in input.derived_from or ()
     ]
     ctx = write_labels.WriteContext.current(input.org, input.namespace, KNOWLEDGE_UPSERT)
     label = await write_labels.label_for_write(ctx, write_labels.Declared.of(input, refs))
-    out = await handle_knowledge_upsert(input)
+    await write_labels.record_write(input.org, input.namespace, label, actor=writer_actor() or "")
+    store_in = write_labels.store_namespace(input.namespace, label)
+    body = _apart(input, label) if store_in != input.namespace else input.model_copy()
+    body._label_columns = write_labels.label_columns(label)
+    # A write stored apart answers no hint about the shadow's other documents.
+    out = await handle_knowledge_upsert(body, duplicate_hints=store_in == input.namespace)
     if out.written or out.outcome == "draft":
         await audit.emit(
             event_type=KNOWLEDGE_UPSERT,
@@ -1747,7 +1794,9 @@ async def handle_knowledge_upsert_op(input: KnowledgeUpsertInput) -> KnowledgeUp
                 **write_labels.audit_fields(label, [r.text for r in refs]),
             },
         )
-    return out.model_copy(update=write_labels.reply_fields(label))
+    # A write stored in a shadow answers under its target's name.
+    shown: KnowledgeUpsertOutput = label_scope.present_answer(out, [store_in])
+    return shown.model_copy(update=write_labels.reply_fields(label))
 
 
 async def handle_knowledge_upsert(

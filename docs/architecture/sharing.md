@@ -275,6 +275,15 @@ before. A build before it serves the field unread and names it in `ignored_args`
 answer without the echo was not narrowed. `loom.read.audience` counts each narrowed
 request by outcome.
 
+### Rows derived from other namespaces
+
+A write built from reads of namespaces its target's readers may not hold is stored in the
+target's derived shadow, `<namespace>~derived`, with a label naming those namespaces. A
+read that names the target serves such a row only when the request, and under an audience
+the audience too, reads every namespace the label names, and answers it under the
+target's name; an org-wide read never serves one. Under an audience the caller alone could
+read it through, the row is withheld, never served ([labels](labels.md#storing-a-labelled-write)).
+
 ## Invitations
 
 `grants.invite` gives a person a role by what an admin knows of them. An email verified

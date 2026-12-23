@@ -293,6 +293,15 @@ class _SetWrite:
     # The primary row was acknowledged, before cancellable follow-ups.
     inserted: bool = False
 
+    @property
+    def stored_apart(self) -> bool:
+        """The row lands in the target's derived shadow (a labelled write): what would
+        derive from it in the target's own tables (entity edges, stated relations, the
+        retirement or flag of the target's rows it would supersede, refine, contradict or
+        restate) is not written, so no reader of the target meets it."""
+        stored: str = self.memory_row.get("namespace", self.input.namespace)
+        return stored != self.input.namespace
+
 
 async def settled[T](w: _SetWrite, step: Awaitable[T]) -> T:
     """`step`'s result, or the committed write's pending error once it ran: a write whose
@@ -401,7 +410,7 @@ async def _lift_before_insert(w: _SetWrite, ch: Any) -> None:
     removed, so it is refused."""
     await lift_before_insert(
         w.input.org,
-        w.input.namespace,
+        w.memory_row["namespace"],
         [w.memory_row],
         [],
         conditional=bool(w.input.if_match_sha256),
@@ -420,7 +429,7 @@ async def _lift_after_insert(
     a copy does not."""
     await lift_after_insert(
         w.input.org,
-        w.input.namespace,
+        w.memory_row["namespace"],
         [w.memory_row],
         embedding_rows or [],
         read=_read(w),
@@ -495,6 +504,8 @@ async def _revision_graph_beside(w: _SetWrite, ch: Any) -> None:
 
     input = w.input
     moves = not _only_reinforces(w)
+    if w.stored_apart:
+        return
 
     async def graph() -> None:
         if moves:
@@ -523,14 +534,15 @@ async def _relations_and_follow(w: _SetWrite, ch: Any) -> None:
     dropped), then the follow of the rows it retired, which sees the successor they
     state. A plain insert retires none."""
     input = w.input
-    await project_stated_relations(
-        w.memory_row,
-        input.value,
-        input.relations,
-        revised=w.had_existing_row,
-        op="memory.set",
-        ch=ch,
-    )
+    if not w.stored_apart:
+        await project_stated_relations(
+            w.memory_row,
+            input.value,
+            input.relations,
+            revised=w.had_existing_row,
+            op="memory.set",
+            ch=ch,
+        )
     follow_beside_response(
         org=input.org,
         namespace=input.namespace,
@@ -741,7 +753,7 @@ async def _plain_graph_followups(w: _SetWrite, ch: Any) -> None:
     if _graph_beside_answer(w):
         await _revision_graph_beside(w, ch)
         return
-    if not high or declared:
+    if (not high or declared) and not w.stored_apart:
         await asyncio.gather(
             *_entity_projection_tail(
                 input,
@@ -1209,6 +1221,10 @@ async def _set_dual_write(w: _SetWrite, ch: Any, _cfg: Any, conflict_result: Any
     if not pg.enabled():
         after_write.index_late_rows([embedding_row], ch=ch)
 
+    if w.stored_apart and conflict_result.verdict in ("conflict", "refines"):
+        # A row in the shadow neither flags nor retires a row of the target: a reader of
+        # the target alone would meet the change.
+        return replace(conflict_result, verdict="clear", peers=[], refined_peers=[])
     # Post-insert (so the new row's UUID exists for the cross-link): flag
     # both the new row and every close-but-different peer as conflicted.
     if conflict_result.verdict == "conflict":
@@ -1289,7 +1305,12 @@ async def _set_after_write(
         # none: its canonical answers for it.
         if duplicate_of_id:
             return 0
-        return await _set_chunks.write_set_chunks_fail_open(input, ch=ch, embedder=embedder)
+        stored = input
+        if w.stored_apart:  # the chunks of a row in a shadow are the shadow's
+            stored = input.model_copy(update={"namespace": w.memory_row["namespace"]})
+        return await _set_chunks.write_set_chunks_fail_open(
+            stored, ch=ch, embedder=embedder, head=w.memory_row
+        )
 
     # The restate probe reads beside them: it reads rows of other keys only, and flags
     # them after the response.
@@ -1394,8 +1415,10 @@ async def _set_post_insert(
         )
 
     _note_revised_value(w)
-    tail: list[Awaitable[Any]] = [_supersession(), _receipt_for_set(w, ch, verdict)]
-    if project:
+    tail: list[Awaitable[Any]] = [_receipt_for_set(w, ch, verdict)]
+    if not w.stored_apart:
+        tail.append(_supersession())
+    if project and not w.stored_apart:
         tail += _entity_projection_tail(
             input,
             memory_id=memory_id,

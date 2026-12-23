@@ -12,7 +12,7 @@ import pytest
 from server.auth import authz, context, namespace_labels
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo, AuthorizationClaims
-from server.core import grant_cache
+from server.core import grant_cache, label_scope
 from server.core.errors import BackendUnavailableError
 from server.memory.app import copy_rule_standing
 from server.operations.base import Role
@@ -174,8 +174,21 @@ async def test_an_incarnation_is_its_rows_version(monkeypatch: pytest.MonkeyPatc
     assert [r["kind"] for r in ch.inserted("acl_versions")] == [namespace_labels.KIND]
 
 
-async def test_this_build_labels_no_write() -> None:
-    assert await namespace_labels.capability() == "pending"
+@pytest.mark.parametrize(("fleet", "said"), [(False, "pending"), (True, "enforced")])
+async def test_writes_are_labelled_once_every_build_stores_labels(
+    monkeypatch: pytest.MonkeyPatch, fleet: bool, said: str
+) -> None:
+    from server.auth import machines
+
+    asked: list[int] = []
+
+    async def fleet_at(migration: int) -> bool:
+        asked.append(migration)
+        return fleet
+
+    monkeypatch.setattr(machines, "fleet_at_cached", fleet_at)
+    assert await namespace_labels.capability() == said
+    assert asked == [label_scope.LABEL_MIGRATION]
 
 
 # --- the gate --------------------------------------------------------------------------

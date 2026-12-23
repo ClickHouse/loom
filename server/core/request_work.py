@@ -36,6 +36,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
+from server.core import naming
 from server.core.diagnostics import codes_only
 
 _MAX_SKIPPED = 16
@@ -361,12 +362,24 @@ def note_row_namespace(org: str, namespace: str) -> None:
 
 @dataclass
 class Served:
-    """The namespaces a content read's reply serves an item from, which the run's record
-    of its reads takes (`server.memory.app.run_reads`). `unknown`: a served item's
-    namespace could not be read, so the record fails closed."""
+    """The namespaces a content read's reply serves an item from, a shadow row's under its
+    target, which the run's record of its reads takes (`server.memory.app.run_reads`),
+    with what the rows' label columns add. `label_sets`: the `(shadow, label_set_id)` of
+    each shadow row served; `removals`: the `<ns>#<inc>` of each removal a served row
+    carries. A row noted without its label columns falls back on what any row of its
+    namespace could carry: a shadow row's on every set the request may read there
+    (`fallback_shadows`), a target row's on its target's removals (`fallback_targets`).
+    `unknown`: a served item's namespace could not be read, so the record fails closed.
+    `admitted`: each shadow the request's label scopes let in, with the sets they admit
+    there; the reply names their targets."""
 
     namespaces: set[str] = field(default_factory=set)
     unknown: bool = False
+    label_sets: set[tuple[str, int]] = field(default_factory=set)
+    removals: set[str] = field(default_factory=set)
+    fallback_shadows: set[str] = field(default_factory=set)
+    fallback_targets: set[str] = field(default_factory=set)
+    admitted: dict[str, set[int]] = field(default_factory=dict)
 
 
 # The running content read's served namespaces; None outside one. A note mutates the set and
@@ -389,11 +402,42 @@ def collect_served() -> Iterator[Served]:
 
 
 def note_served(namespace: str) -> None:
-    """Note a namespace the running content read serves an item from; nothing outside
-    `collect_served` or for an empty name."""
+    """Note a namespace the running content read serves an item from, without the label
+    columns of its row (`note_served_row`); nothing outside `collect_served` or for an
+    empty name."""
+    note_served_row(namespace, label_set_id=None, reach_removed=None)
+
+
+def note_served_row(
+    namespace: str, *, label_set_id: int | None, reach_removed: Iterable[str] | None
+) -> None:
+    """Note one served row with the label columns its statement selected, None for one it
+    did not: a shadow row adds its label set, or without one its shadow's fallback, and a
+    row adds the `<ns>#<inc>` of each of its removals, or without them a target row its
+    target's fallback."""
     served = _served.get()
-    if served is not None and namespace:
-        served.namespaces.add(namespace)
+    if served is None or not namespace:
+        return
+    shadow = naming.is_shadow(namespace)
+    served.namespaces.add(naming.target_of(namespace))
+    if shadow:
+        if label_set_id:
+            served.label_sets.add((namespace, int(label_set_id)))
+        else:
+            served.fallback_shadows.add(namespace)
+    if reach_removed is not None:
+        served.removals.update(str(e).rpartition(":")[0] for e in reach_removed)
+    elif not shadow:
+        served.fallback_targets.add(namespace)
+
+
+def note_admitted(shadows: Mapping[str, Iterable[int]]) -> None:
+    """Note the shadows a label scope of the running content read lets in, with the label
+    sets it admits in each."""
+    served = _served.get()
+    if served is not None:
+        for shadow, ids in shadows.items():
+            served.admitted.setdefault(shadow, set()).update(ids)
 
 
 def note_served_unknown() -> None:

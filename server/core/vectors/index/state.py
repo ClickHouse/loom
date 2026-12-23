@@ -59,7 +59,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, NamedTuple
 
-from server.core import instances, pg
+from server.core import instances, naming, pg
 from server.core.ch import own_write_reads
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.error_summary import error_summary
@@ -489,7 +489,8 @@ async def write_build(
 ) -> None:
     """The namespace's `build` row, newer than the one it holds: `detail`, over the
     times of the held row named in `keep`, with ClickHouse's clock under each key of
-    `stamp`."""
+    `stamp`. A derived shadow keeps no index state (`_refuse_shadow`)."""
+    _refuse_shadow(namespace)
     if in_postgres(spec):
         await pg_state.write_build(
             org, namespace, value, detail=detail, keep=keep, stamp=stamp, actor=actor
@@ -519,7 +520,9 @@ async def write_method(
     actor: str,
     ch: _CHClient | None = None,
 ) -> None:
-    """The namespace's `method` row, newer than the one it holds."""
+    """The namespace's `method` row, newer than the one it holds; none for a derived
+    shadow (`_refuse_shadow`)."""
+    _refuse_shadow(namespace)
     if in_postgres(spec):
         await pg_state.write_method(org, namespace, value, actor=actor)
         return
@@ -528,6 +531,13 @@ async def write_method(
         params={"org": org, "ns": namespace, "value": value, "actor": actor},
         settings=STATE_WRITE_SETTINGS,
     )
+
+
+def _refuse_shadow(namespace: str) -> None:
+    """A derived shadow is searched by scan and never indexed: with no state, no index
+    copy holds one of its rows, so none mixes into its target's index."""
+    if naming.is_shadow(namespace):
+        raise ValueError(f"no index state for a derived shadow: {namespace}")
 
 
 # --- The cached state of an org ---

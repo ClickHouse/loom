@@ -15,7 +15,7 @@ from server.auth import machines
 from server.auth.bot_flags import BotFlags
 from server.auth.jwt import AuthInfo
 from server.auth.namespace_labels import LabelStateUnavailable, NamespaceLabelFacts
-from server.core import ch
+from server.core import ch, request_work
 from server.core.errors import OverloadedError, RunLabelUnavailableError
 from server.core.request_work import Served
 from server.identity.app import account_admin
@@ -83,14 +83,34 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[_CH]:
     async def facts(org: str, names: Any) -> dict[str, NamespaceLabelFacts]:
         return {n: FACTS.get(n, NamespaceLabelFacts()) for n in names}
 
+    async def removal_holders(org: str, targets: Any) -> set[tuple[str, int]]:
+        return {h for t in targets for h in SUMMARY.get(t, ())}
+
+    async def shadow_sets(org: str, shadows: Any) -> dict[str, Any]:
+        return {s: SETS.get(s, ()) for s in shadows}
+
     monkeypatch.setattr(run_reads.namespace_labels, "facts", facts)
+    monkeypatch.setattr(run_reads.namespace_labels, "removal_holders", removal_holders)
+    monkeypatch.setattr(run_reads.namespace_labels, "shadow_sets", shadow_sets)
+    monkeypatch.setattr(
+        run_reads.metrics, "count_run_reads_label_fallback", lambda kind: FALLBACKS.append(kind)
+    )
     FACTS.clear()
+    SUMMARY.clear()
+    SETS.clear()
+    FALLBACKS.clear()
     yield client
     run_reads._seen.clear()
     run_reads._families.clear()
 
 
 FACTS: dict[str, NamespaceLabelFacts] = {}
+# Each target's removal summary, `(namespace, incarnation)` of each entry.
+SUMMARY: dict[str, set[tuple[str, int]]] = {}
+# Each shadow's label sets, `(label_set_id, entries)`.
+SETS: dict[str, tuple[tuple[int, tuple[str, ...]], ...]] = {}
+# The fallbacks a record counted, by kind.
+FALLBACKS: list[str] = []
 
 
 def _bot(*, read_only: bool = False, companion: str = "", roles: tuple[Role, ...] = ()) -> AuthInfo:
@@ -423,3 +443,68 @@ def test_an_answer_too_large_to_read_counts_as_unknown(monkeypatch: pytest.Monke
     monkeypatch.setattr(run_reads, "ANSWER_NODES_MAX", 3)
     with pytest.raises(run_reads.AnswerTooLarge):
         run_reads.answer_namespaces([[{"namespace": "a"}], [{"namespace": "b"}]])
+
+
+# --- the label columns of the rows served ------------------------------------------------
+
+
+def _noted(*rows: tuple[str, int | None, list[str] | None], admitted: Any = None) -> Served:
+    with request_work.collect_served() as served:
+        request_work.note_admitted(admitted or {})
+        for namespace, set_id, removed in rows:
+            request_work.note_served_row(namespace, label_set_id=set_id, reach_removed=removed)
+    return served
+
+
+def _recorded(store: _CH) -> list[tuple[str, int]]:
+    return sorted((r["namespace"], r["incarnation"]) for r in store.rows())
+
+
+async def test_a_shadow_row_records_every_entry_of_its_set_a_person_entry_included(
+    store: _CH,
+) -> None:
+    person = "user:ana@example.com/notes"
+    SETS["team~derived"] = ((41, ("r1#2", person)),)
+    await _record(_bot(), _noted(("team~derived", 41, [])))
+    assert _recorded(store) == [("r1", 2), ("team", 0), (person, 0)]
+    assert FALLBACKS == []
+
+
+async def test_a_row_records_the_namespace_of_each_removal_it_carries(store: _CH) -> None:
+    await _record(_bot(), _noted(("team", 0, ["e1#4:everyone", "k#0:default_label"])))
+    assert _recorded(store) == [("e1", 4), ("k", 0), ("team", 0)]
+
+
+async def test_a_set_this_process_has_not_seen_is_read_again_and_a_missing_one_refuses(
+    store: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dropped: list[str] = []
+    monkeypatch.setattr(
+        run_reads.namespace_labels, "drop_shadow_sets", lambda org, s: dropped.append(s)
+    )
+    with pytest.raises(RunLabelUnavailableError) as refused:
+        await _record(_bot(), _noted(("team~derived", 41, [])))
+    assert refused.value.extra["cause"] == "label_state"
+    assert dropped == ["team~derived"]
+
+
+async def test_a_shadow_row_without_its_set_records_every_set_the_request_reads_there(
+    store: _CH,
+) -> None:
+    SETS["team~derived"] = ((41, ("r1#0",)), (42, ("r2#0",)), (43, ("r3#0",)))
+    served = _noted(("team~derived", None, None), admitted={"team~derived": (41, 42)})
+    await _record(_bot(), served)
+    assert _recorded(store) == [("r1", 0), ("r2", 0), ("team", 0)]
+    assert FALLBACKS == ["shadow"]
+
+
+async def test_a_target_row_without_its_removals_records_its_summary(store: _CH) -> None:
+    SUMMARY["team"] = {("e1", 0), ("k", 3)}
+    await _record(_bot(), _noted(("team", None, None)))
+    assert _recorded(store) == [("e1", 0), ("k", 3), ("team", 0)]
+    assert FALLBACKS == ["target"]
+    store.inserts.clear()
+    run_reads._seen.clear()
+    FALLBACKS.clear()
+    await _record(_bot(), _noted(("team", 0, [])))  # its columns read: no fallback
+    assert _recorded(store) == [("team", 0)] and FALLBACKS == []

@@ -2058,6 +2058,7 @@ WHAT: Save a standing fact and protect it.
 | --- | --- | --- |
 | `label_checked` | `bool \| None` | True when the server computed this write's label; false when it stored the write without one (see label_unchecked_reason); null from a server that does not label writes. |
 | `label_unchecked_reason` | `str` | Why label_checked is false: the refusal a later release applies. |
+| `input_namespaces` | `list[str]` | Namespaces the stored label names; empty when the write is stored in the namespace itself. |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `version` | `int` | nanosecond version assigned by the server |
 | `pinned` | `bool` | True when the stored row is pinned: a write with `pinned=true`, or a restatement of a pinned row. |
@@ -2812,6 +2813,7 @@ Save a durable fact to Loom, which teammates and the user's other tools share.
 | --- | --- | --- |
 | `label_checked` | `bool \| None` | True when the server computed this write's label; false when it stored the write without one (see label_unchecked_reason); null from a server that does not label writes. |
 | `label_unchecked_reason` | `str` | Why label_checked is false: the refusal a later release applies. |
+| `input_namespaces` | `list[str]` | Namespaces the stored label names; empty when the write is stored in the namespace itself. |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `version` | `int` | nanosecond version assigned by the server |
 | `pinned` | `bool` | True when the stored row is pinned: a write with `pinned=true`, or a restatement of a pinned row. |

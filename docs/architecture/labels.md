@@ -4,9 +4,9 @@ A row written from reads of other namespaces is a row a reader of its own namesp
 not be entitled to. A label says what a reader must hold to read such a row: the
 namespaces it was derived from, each under the incarnation it was read in, and the people
 whose own reads it holds. This page describes the storage, the names, the read-side
-guards and how a write's label is computed. No op stores a label yet: a write whose label
-names a namespace is refused ([computing a write's label](#computing-a-writes-label)), so
-every stored row carries the unlabelled defaults, and a namespace whose settings name a
+guards, how a write's label is computed and how a labelled write is stored and served:
+in its target's derived shadow, only to a reader who holds every namespace it came from
+([storing a labelled write](#storing-a-labelled-write)). A namespace whose settings name a
 default label reads as one that does not exist (`server/core/label_scope.py`,
 `server/auth/namespace_labels.py`).
 
@@ -312,13 +312,79 @@ without a label instead: it answers `label_checked: false` with `label_unchecked
 label state that cannot be read refuses the write 503 `BACKEND_UNAVAILABLE` with reason
 `derivation_pending`, retryable after 5 seconds.
 
-No labelled row is stored yet: a write whose label still names a namespace is refused 422
-`label_too_wide` with `cause: unstored` and `limit: 0`, not retryable, after every other
-refusal. A write whose label is empty is stored as before and answers `label_checked:
-true`. The audit row of a stored write (`memory.set`'s receipt, and one `knowledge.upsert`
+A write whose label is empty is stored in its target, with the label's removals in
+`reach_removed`. The audit row of a stored write (`memory.set`'s receipt, and one `knowledge.upsert`
 row per stored upsert) carries the writer rule and kind, `label_checked`, the declaration
 (`external` for content from outside Loom) and the cited run, with the `derived_from`
 references the write sent, never content.
+
+## Storing a labelled write
+
+A write whose label names a namespace is stored in its target's shadow
+(`labels.store_namespace`), with the label in its row: `input_namespaces` (the entries),
+`label_set_id`, `reach_removed` and `derived_from_run` (`labels.label_columns`). The row's
+search document and chunks carry `label_set_id` and `reach_removed`. Before the row,
+`labels.record_write` stores what a reader needs to decide on it: the label set under the
+shadow in `label_sets`, and each removal entry the target's summary lacks, or holds
+cleared, in `label_removals`. Both are waited inserts (quorum, never buffered), or
+Postgres rows under its memory authority; an entry already held is not written again and
+its estimate is never lowered. A new removal entry moves the org's `label_removals`
+watermark, so every process reads the summary again. When either insert fails the write is
+refused 503 `derivation_pending` and nothing of it is stored; an entry whose row was not
+stored only adds a predicate.
+
+Everything else the write decides runs on the target: its key lock, blacklist, conflict
+check, dedupe, policies and checks; a `knowledge.upsert` is judged by the target's review
+rules and required suites. What would derive from the row in the target's own tables is
+not written: a row in a shadow flags, retires and refines no row of the target, projects no
+entity edge or stated relation, and runs no restate probe. A memory write reads the head
+it continues in the shadow alone. A document stored in a shadow keeps its claim, head and
+effects there; a `derived_from` entry that names no namespace still names the target; a
+write that sends `replaces` is refused 422, and a write the review would hold as a draft is
+refused 403 `review_required`, since no reviewer of the target reads a draft stored apart.
+No index state is kept for a shadow (`state.write_build` and `write_method` refuse one), so
+no index copy holds its rows: a shadow is searched by scan. A shadow counts as restricted
+(`authz.may_be_restricted`).
+
+The reply names the target: `namespace` is the target, and `input_namespaces` lists the
+namespaces the stored label names (empty for a write stored in its target).
+
+### Reading a shadow
+
+`namespace_labels.request_scope` adds each target's shadow to a read that names its
+targets (`_with_shadows`): the shadow's label sets (`shadow_sets`, cached per shadow as
+grants are, and dropped by the write that adds a set) whose every entry the request holds
+now, at the namespace's current incarnation (`label_scope.set_admitted`). The request holds
+a namespace when the gate admits its caller to it (`authz.claims_reach`; an answer it could
+not verify holds nothing) and, under a narrowed audience, the audience reads it too
+(`reach.audience_allows`). The condition then reads `OR (namespace = '<shadow>' AND
+label_set_id IN [...])` inside the target's group, and `key_sql` names the shadow beside
+the target. Past `SHADOW_IDS_BOUND_MAX` (1,000) readable sets, the term reads the shadow's
+sets in a subquery of `label_sets` that applies the same rule, so no statement binds an
+unbounded array; Postgres binds the whole array. Under an audience, `withhold` holds the
+sets the caller reads and the audience does not, which `withheld_sql` renders for a count.
+A read of the sets that fails serves no shadow row and keeps the removal part of the
+scope. An org-wide read never serves a shadow row, an org admin's included: a labelled row
+is read through a read that names its target. A keyed memory read over a key the target and
+its shadow both hold answers the newest version.
+
+A reply names the target wherever it would name the shadow
+(`label_scope.present_answer`, applied by the transport once the read is recorded): a
+`namespace`, a reference such as `memory:<target>/<key>`, a name in text, a key of a count
+by namespace. The stored rows keep the shadow, so the read's record and receipts tell a
+shadow row from a target row, and a follow-up call that names the target reads the same
+row.
+
+### Recording the labelled rows a run read
+
+A served row adds its label to its run's record (`request_work.note_served_row`): a shadow
+row each entry of its label set (a person entry at incarnation 0), and every row the
+namespace of each removal entry it carries. A read whose statement did not select the
+label columns records what any row of its namespace could carry: on a shadow, every set
+the request may read there; on a target or shadow, every removal of the target's summary.
+Each such fallback is counted (`loom.run.reads_label_fallback{kind}`, `shadow` or
+`target`), so a read path that does not select the columns shows there. A set or summary
+that cannot be read refuses the record, which fails closed as any record does.
 
 MCP lists `labels` on the memory writes and hides `derived_from`, `derived_from_run` and
 `derived_from_complete`; the coding listing, at its ceiling, leaves out `labels` too, and a
@@ -341,18 +407,25 @@ that hold the user's person entry, in both stores.
 ## Rolling upgrades
 
 During an upgrade a build that does not know the columns writes version rows without
-them. No build writes a label yet, so those rows lose nothing. Before any build writes a
-label or a default label, every live build carries the columns and reads the settings
-(`label_scope.LABEL_READER_MIGRATION`), so an older build answers a namespace with a
-default label as missing instead of serving it.
+them. Before any build writes a removal entry or a default label, every live build carries
+the columns and reads the settings (`label_scope.LABEL_READER_MIGRATION`), so an older
+build answers a namespace with a default label as missing instead of serving it. A write
+whose label names a namespace waits until every live build stores labels and reads shadows
+through the label condition (`label_scope.LABEL_MIGRATION`); until then it is refused 503
+`OVERLOADED` with reason `rollout_incomplete` and `retry_after_s` 30, and nothing is
+stored. A write whose label only removes namespaces waits for the reader migration the
+same way. A build before this one leaves every shadow out of each read, so it never serves
+a labelled row.
 
 A build that does not compute write labels names the label fields in `ignored_args`
 (`labels`, `derived_from_run`, `derived_from_complete`, and `derived_from` on the memory
 writes) and stores the write unlabelled. Its answer has no `label_checked`, so the SDKs report the fields as not applied
 (`server/operations/applied_fields.py`).
 
-`ops.capabilities` and `GET /v1/auth/whoami` answer `write_labels: "pending"`: this
-deployment labels no write yet.
+`ops.capabilities` and `GET /v1/auth/whoami` answer `write_labels: "enforced"` once every
+live build stores labelled writes, and `"pending"` before: a client that must not store a
+derived write unlabelled holds its writes until it reads `enforced`
+([upgrades](../operations/upgrades.md)).
 
 An op that is not read-only refuses an unknown `dry_run` or `preview_sha256` argument with
 422 `UNKNOWN_ARGUMENT`, naming the keys in `ignored_args`, and changes nothing

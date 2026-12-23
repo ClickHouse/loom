@@ -70,7 +70,11 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
 1. **Resolve the type** (`_set_resolve_type`). The namespace's type configuration may
    retype the row; the response names `retyped_from`.
 2. **Fetch the live row** (`_set_fetch_existing`) and the namespace's write
-   configuration.
+   configuration. A write whose label names a namespace (`write_label`, which first stores
+   its label set and removal entries) continues its key in the target's derived shadow:
+   its version row, search document and chunks land there with the label's columns, while
+   the lock, the conflict check and every policy run on the target, and nothing it does
+   flags, retires or projects into the target's rows ([labels](labels.md#storing-a-labelled-write)).
 3. **Guard the existing row** (`_guard_existing_row`). A byte-identical value is a
    restatement: the new version carries `reinforcement_count + 1`. A changed value meets
    the lock (423), then the pin (409 `PINNED_CONFLICT` unless the write pins too).

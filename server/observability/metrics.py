@@ -120,6 +120,7 @@ _question_events: Any = None
 _run_label_refusals: Any = None
 _run_reads_incomplete: Any = None
 _run_reads_recorded: Any = None
+_run_reads_label_fallback: Any = None
 _write_derivation_missing: Any = None
 _write_label_declared_empty: Any = None
 _op_cost: Any = None
@@ -757,7 +758,7 @@ def _init_run_instruments(meter: Any) -> None:
     global _run_progress_parts, _run_active_rows, _run_intent_overlaps, _run_links_resolved
     global _code_why_verdicts, _question_events
     global _run_label_refusals, _run_reads_incomplete, _run_reads_recorded
-    global _write_derivation_missing, _write_label_declared_empty
+    global _run_reads_label_fallback, _write_derivation_missing, _write_label_declared_empty
     # The parts of each run.progress call (its live state, its checks, its commits and pull
     # request), by whether they were applied: a rising share not applied means clients
     # report on runs that are closed, not theirs or without a repository, or past a run's
@@ -824,6 +825,14 @@ def _init_run_instruments(meter: Any) -> None:
     _run_reads_recorded = meter.create_counter(
         name="loom.run.reads_recorded",
         description="Rows written to runs' records of the namespaces they read",
+        unit="1",
+    )
+    # Served rows a reply's record took without their label columns, which it records
+    # from what any row of their namespace could carry, by kind (`shadow`, `target`): a
+    # read path that does not select the columns shows here.
+    _run_reads_label_fallback = meter.create_counter(
+        name="loom.run.reads_label_fallback",
+        description="Served rows recorded from their namespace's labels for want of their own",
         unit="1",
     )
     # Bots' writes on a stable op stored without a label because they declared no
@@ -2596,6 +2605,18 @@ def count_run_reads_recorded(rows: int) -> None:
         return
     try:
         _run_reads_recorded.add(rows)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def count_run_reads_label_fallback(kind: str) -> None:
+    """Count one namespace a reply's record took without its rows' label columns, by kind
+    (`shadow`, `target`)."""
+    if _run_reads_label_fallback is None:
+        return
+    try:
+        _run_reads_label_fallback.add(1, attributes={"kind": kind})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

@@ -1093,7 +1093,12 @@ async def _fetched(
     if row is not None or not plan.marked:
         if row is not None:
             note_document(
-                input.namespace, input.source_uri, revision=row.revision, doc_version=row.version
+                row.namespace,
+                input.source_uri,
+                revision=row.revision,
+                doc_version=row.version,
+                label_set_id=row.label_set_id,
+                reach_removed=row.reach_removed,
             )
         output = _get_output(row, input.source_uri, include_hidden=input.include_hidden, paged=True)
         return row, output, False

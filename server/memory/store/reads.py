@@ -139,13 +139,16 @@ async def get_by_key(
     fresh: bool = False,
     strong: bool = False,
     include_expired: bool = True,
+    stored_only: bool = False,
 ) -> MemoryRow | None:
     """Return the active memory at this identity + key, or None.
 
     Under the wildcard agent several agents may hold the key: a live served row
     (`active`, `conflicted`) answers before a retired, proposed, duplicate or deleted
     one, the newest first within each, so an op that names a key and no agent acts on
-    the row a read serves, not on a namesake a resolve retired after it.
+    the row a read serves, not on a namesake a resolve retired after it. The key is read
+    over the namespace and the shadow rows the request may read, the newest first;
+    `stored_only=True` reads the namespace alone, the head a write stored there continues.
 
     `include_expired=False` hides a row whose `expires_at` has passed, the
     way search does; the default keeps expired rows visible because most
@@ -176,6 +179,7 @@ async def get_by_key(
             scope=scope,
             include_tombstoned=include_tombstoned,
             include_expired=include_expired,
+            stored_only=stored_only,
         )
         if head is None:
             return None
@@ -192,6 +196,8 @@ async def get_by_key(
         "key": memory_key,
     }
     label = await label_scope.scope(identity.org, [identity.namespace])
+    if stored_only:
+        label = label_scope.without_shadows(label)
     # Wildcard agent ⇒ the key under any agent: a served row first, then the most
     # recently written (`WILDCARD_KEY_ORDER`). A named user or session still filters,
     # as `get_many_by_keys` reads them; '-' and '*' open the axis.
@@ -209,7 +215,8 @@ async def get_by_key(
         identity_clause = (
             "AND agent = {agent:String} AND user_id = {uid:String} AND session_id = {sid:String}"
         )
-        order_clause = ""
+        # A key may hold a head under the namespace and one under a shadow it reads.
+        order_clause = "ORDER BY version DESC" if label.shadows else ""
     identity_clause += scope_and(scope, params)
     # The sort key goes in PREWHERE, applied per
     # part before the FINAL merge, so only the granules that hold the key

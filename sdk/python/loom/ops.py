@@ -25519,6 +25519,7 @@ class KnowledgeUpsertBody(TypedDict, total=False):
 class KnowledgeUpsertOutput(TypedDict, total=False):
     label_checked: NotRequired[Optional[bool]]
     label_unchecked_reason: NotRequired[str]
+    input_namespaces: NotRequired[list[str]]
     audience: NotRequired[Optional[str]]
     outcome: NotRequired[
         Optional[Literal["published", "unchanged", "conflict", "deleted", "updated", "draft"]]
@@ -30477,6 +30478,7 @@ class MemorySetBody(TypedDict, total=False):
 class MemorySetOutput(TypedDict, total=False):
     label_checked: NotRequired[Optional[bool]]
     label_unchecked_reason: NotRequired[str]
+    input_namespaces: NotRequired[list[str]]
     audience: NotRequired[Optional[str]]
     version: Required[int]
     pinned: NotRequired[bool]

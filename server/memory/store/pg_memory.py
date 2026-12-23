@@ -3103,11 +3103,13 @@ async def head_by_key(
     scope: Any,
     include_tombstoned: bool = False,
     include_expired: bool = True,
+    stored_only: bool = False,
 ) -> dict[str, Any] | None:
     """The head of one key, or None. An agent of '*' reads the key under any agent, of a
     named user and session, a served head first and then the newest
     (`WILDCARD_KEY_ORDER`), as `memory_repo.get_by_key` does. A head the request's label
-    scope leaves out is not read (`label_scope.where_pg`)."""
+    scope leaves out is not read (`label_scope.pg_namespaces`); `stored_only` leaves out
+    its shadow rows too."""
     if pg.unstorable(key):
         return None  # Postgres holds no such text, so no such key
     org, ns, agent, uid, sid, memory_key = key
@@ -3121,7 +3123,10 @@ async def head_by_key(
             if named(value, wildcard=True):
                 args.append(value)
                 where += f" AND {column} = ${len(args)}"
-    where += " AND " + await label_scope.where_pg(args, org=org, targets=[ns])
+    label = await label_scope.scope(org, [ns])
+    if stored_only:
+        label = label_scope.without_shadows(label)
+    where += " AND " + label_scope.pg_namespaces(label, args)
     where += pg_scope_and(scope, args) + _live_sql(include_tombstoned, include_expired)
     row = await pg.fetchrow(
         _counted_pick(

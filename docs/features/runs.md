@@ -1205,9 +1205,10 @@ writer's run and what the write declares ([labels](../architecture/labels.md#com
   `labels: []` declares content from outside Loom.
 
 What every reader of the target reaches anyway is dropped. A write whose label is then
-empty is stored and answers `label_checked: true`. No labelled write is stored yet: a
-write whose label names a namespace is refused 422 `label_too_wide` with `cause:
-unstored`, naming them. A bot's write that declares nothing after a run that read nothing
+empty is stored and answers `label_checked: true`. A write whose label names a namespace
+is stored in the target's derived shadow, served only to a reader of every namespace it
+names, under the target's name; its answer lists them in `input_namespaces`
+([labels](../architecture/labels.md#storing-a-labelled-write)). A bot's write that declares nothing after a run that read nothing
 is stored unchecked on `memory.set` (`label_checked: false`) and refused 422
 `derivation_required` on `memory.pin` and `knowledge.upsert`. A record that cannot be read refuses the
 write 503 `derivation_pending`; retry after `Retry-After`.

@@ -53,6 +53,11 @@ fn memory_set() {
         "memory.set:label_unchecked_reason"
     );
     assert_eq!(
+        encoded["input_namespaces"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.set:input_namespaces"
+    );
+    assert_eq!(
         encoded["audience"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.set:audience"
@@ -160,6 +165,11 @@ fn memory_pin() {
         encoded["label_unchecked_reason"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "memory.pin:label_unchecked_reason"
+    );
+    assert_eq!(
+        encoded["input_namespaces"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.pin:input_namespaces"
     );
     assert_eq!(
         encoded["audience"],
@@ -4592,6 +4602,11 @@ fn knowledge_upsert() {
         encoded["label_unchecked_reason"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.upsert:label_unchecked_reason"
+    );
+    assert_eq!(
+        encoded["input_namespaces"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.upsert:input_namespaces"
     );
     assert_eq!(
         encoded["audience"],

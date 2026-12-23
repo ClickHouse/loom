@@ -43,7 +43,7 @@ MIRROR = "acl-0123456789abcdef01234567"
             [MIRROR],
         ),
         (
-            LabelTooWideError("m", namespaces=("r1", "r2"), limit=0, cause="unstored"),
+            LabelTooWideError("m", namespaces=("r1", "r2"), limit=16, cause="width"),
             422,
             "VALIDATION_FAILED",
             "label_too_wide",
@@ -68,9 +68,9 @@ def test_only_an_unread_record_is_retryable() -> None:
         "run_label_unavailable",
         "label_state",
     )
-    unstored = LabelTooWideError("m", namespaces=("r1",), limit=0, cause="unstored")
-    assert unstored.headers() is None
-    assert (unstored.extra["limit"], unstored.extra["cause"]) == (0, "unstored")
+    wide = LabelTooWideError("m", namespaces=("r1",), limit=16, cause="width")
+    assert wide.headers() is None
+    assert (wide.extra["limit"], wide.extra["cause"]) == (16, "width")
 
 
 def test_the_mcp_refusal_names_only_the_fields_mcp_lists() -> None:

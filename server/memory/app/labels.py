@@ -11,8 +11,11 @@ what every reader of the target reaches anyway, and refuse a label that names an
 mirror or more namespaces than `write_label_max_namespaces`, and a bot's write that
 declares no derivation.
 
-No labelled write is stored: a write whose label names a namespace is refused, 422
-`label_too_wide` with cause `unstored`, after every other refusal.
+A write whose label names a namespace is stored in its target's derived shadow
+(`store_namespace`) with the label columns (`label_columns`), once every live build stores
+and serves labelled rows; until then it is refused with the fleet gate's one refusal. Its
+label set and removal entries are written first (`record_write`), so no row is stored
+without them.
 """
 
 from __future__ import annotations
@@ -25,7 +28,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal
 
 from server.auth import namespace_labels, own_namespace, reach
 from server.auth.namespace_labels import LabelStateUnavailable
-from server.core import naming
+from server.core import grant_cache, naming, pg
 from server.core.errors import (
     DerivationPendingError,
     DerivationRequiredError,
@@ -34,11 +37,14 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.label_scope import RemovalRule
+from server.core.ttl_cache import TtlCache
 from server.memory.api.models_labels import DERIVED_FROM_REFS_MAX
 from server.memory.app import run_reads
 from server.memory.domain import labels as rules
 from server.memory.domain.labels import Evidence, LabelSet, Principal, Refusal, TargetFacts, ns_of
 from server.memory.domain.run_reads import READS_MAX, RunReads, entry_text
+from server.memory.store import label_sets, label_sets_pg
+from server.memory.store.label_sets import RemovalKey
 from server.observability import metrics, run_context
 from server.operations.base import Role
 from server.settings import settings
@@ -81,10 +87,6 @@ TOO_MANY_READS_TEXT: Final = (
 DERIVATION_PENDING_TEXT: Final = (
     "The record of this run's reads could not be read, so this write's label is unknown; "
     "nothing was stored. Retry."
-)
-LABEL_UNSTORED_TEXT: Final = (
-    "This write's label would name {names}, and this build stores no labelled write; "
-    "nothing was stored. Write from content every reader of the target may read."
 )
 LABEL_SHADOW_TEXT: Final = (
     "labels and derived_from name namespaces, not derived shadows: name the namespace "
@@ -185,8 +187,10 @@ async def label_for_write(ctx: WriteContext, declared: Declared) -> LabelSet:
     derived shadow, `derivation_unknown` for a run it may not cite, `derived_from_mirror`,
     `label_too_wide` and, on an op that is not stable, `derivation_required`; 503
     `derivation_pending` when a record or label state it needs could not be read. A stable
-    op stores a bot's undeclared write without a label (`checked` false). A label that
-    names a namespace is refused last (`unstored`)."""
+    op stores a bot's undeclared write without a label (`checked` false). Last, a label
+    that names a namespace waits for every live build to store labelled rows, and one that
+    drops a namespace for every reader of the target for every build to apply removals:
+    503 `rollout_incomplete` until then."""
     p = ctx.principal
     if p is None:
         # Auth off: the one user reads every namespace, so no write is labelled.
@@ -243,14 +247,10 @@ async def label_for_write(ctx: WriteContext, declared: Declared) -> LabelSet:
         raise _refused(out, limit)
     if out.declaration:
         metrics.count_write_label_declared_empty(ctx.op.name, out.declaration)
-    if out.entries:
-        listed = ", ".join(out.names)
-        raise LabelTooWideError(
-            LABEL_UNSTORED_TEXT.format(names=listed),
-            namespaces=out.names,
-            limit=0,
-            cause="unstored",
-        )
+    if (out.entries and not await namespace_labels.label_writes_ready()) or (
+        out.reach_removed and not await namespace_labels.removals_ready()
+    ):
+        raise run_reads.rollout_incomplete()
     return dataclasses.replace(out, derived_from_run=declared.derived_from_run)
 
 
@@ -407,9 +407,102 @@ async def _personal_collection(ctx: WriteContext, names: Collection[str]) -> str
     return ""
 
 
+# The label sets and removal entries this process stored, so a later write of the same
+# label writes neither again. Put only once both inserts were acknowledged.
+_known_sets: TtlCache[tuple[str, str, int], bool] = TtlCache(
+    3600, name="memory.label_sets_written", maxsize=100_000
+)
+_known_removals: TtlCache[tuple[str, str, RemovalKey], bool] = TtlCache(
+    3600, name="memory.label_removals_written", maxsize=100_000
+)
+
+
+def store_namespace(target: str, label: LabelSet) -> str:
+    """Where a write of `label` into `target` is stored: the target's derived shadow when
+    the label names a namespace, the target itself otherwise."""
+    return naming.shadow_of(target) if label.entries else target
+
+
+def label_columns(label: LabelSet) -> dict[str, Any]:
+    """The label columns of a head row the write stores. A dependent row (chunks,
+    embeddings) takes `label_set_id` and `reach_removed` from its head."""
+    return {
+        "input_namespaces": list(label.entries),
+        "label_set_id": label.label_set_id,
+        "reach_removed": list(label.reach_removed),
+        "derived_from_run": label.derived_from_run,
+    }
+
+
+def _removal_key(entry: str) -> RemovalKey:
+    """`<namespace>#<incarnation>:<rule>` as its parts."""
+    holder, _, rule = entry.rpartition(":")
+    namespace, _, incarnation = holder.rpartition("#")
+    return namespace, int(incarnation), rule
+
+
+async def record_write(org: str, target: str, label: LabelSet, *, actor: str) -> None:
+    """Store what a row of `label` written into `target` needs before the row: its label
+    set under the target's shadow and each removal entry in the target's summary, by
+    waited inserts (Postgres under its authority). A row is never stored without its
+    entries; an entry whose row is not stored only adds a predicate. A removal entry the
+    summary holds and no count cleared is not written again, and an estimate is never
+    lowered. A new removal entry moves the org's removal watermark, so every process reads
+    the summary again. Raises `DerivationPendingError` when a write fails: nothing of the
+    write is stored, and the caller retries."""
+    shadow = naming.shadow_of(target)
+    set_key = (org, shadow, label.label_set_id)
+    new_set = bool(label.entries) and _known_sets.get(set_key) is None
+    keys = [_removal_key(e) for e in label.reach_removed]
+    new_keys = [k for k in keys if _known_removals.get((org, target, k)) is None]
+    if not new_set and not new_keys:
+        return
+    try:
+        _, moved = await asyncio.gather(
+            _write_set(org, shadow, label, actor) if new_set else _nothing(),
+            _write_removals(org, target, new_keys, actor),
+        )
+        if moved:
+            await grant_cache.changed(org, kind=namespace_labels.REMOVALS)
+    except Exception as e:  # any failure: an entry not stored stores no row, the caller retries
+        raise DerivationPendingError(DERIVATION_PENDING_TEXT) from e
+    if new_set:
+        _known_sets.put(set_key, True)
+        namespace_labels.drop_shadow_sets(org, shadow)
+    for k in new_keys:
+        _known_removals.put((org, target, k), True)
+
+
+async def _nothing() -> None:
+    return None
+
+
+async def _write_set(org: str, shadow: str, label: LabelSet, actor: str) -> None:
+    store = label_sets_pg if pg.enabled() else label_sets
+    await store.insert_set(org, shadow, label.label_set_id, label.entries, actor=actor)
+
+
+async def _write_removals(org: str, target: str, keys: list[RemovalKey], actor: str) -> bool:
+    """Store the entries of `keys` the summary lacks or holds cleared; whether one was."""
+    if not keys:
+        return False
+    if pg.enabled():
+        await label_sets_pg.insert_removals(org, target, keys, actor=actor)
+        return True
+    held = await label_sets.removal_entries(org, target, keys)
+    stale = [(k, held.get(k, (0, True))[0]) for k in keys if held.get(k, (0, True))[1]]
+    await label_sets.insert_removals(org, target, stale, actor=actor)
+    return bool(stale)
+
+
 def reply_fields(label: LabelSet) -> dict[str, Any]:
-    """The answer fields that say whether the write's label was computed."""
-    return {"label_checked": label.checked, "label_unchecked_reason": label.unchecked_reason}
+    """The answer fields that say whether the write's label was computed, and the
+    namespaces the stored label names."""
+    return {
+        "label_checked": label.checked,
+        "label_unchecked_reason": label.unchecked_reason,
+        "input_namespaces": list(label.names),
+    }
 
 
 def audit_fields(label: LabelSet | None, refs: Sequence[str]) -> dict[str, Any]:

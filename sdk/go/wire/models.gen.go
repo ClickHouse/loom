@@ -12691,6 +12691,7 @@ type KnowledgeUpsertOutput struct {
 	Degraded             *[]string                 `json:"degraded,omitempty"`
 	LabelChecked         Optional[bool]            `json:"label_checked,omitempty"`
 	LabelUncheckedReason *string                   `json:"label_unchecked_reason,omitempty"`
+	InputNamespaces      *[]string                 `json:"input_namespaces,omitempty"`
 	Audience             Optional[string]          `json:"audience,omitempty"`
 	Outcome              Optional[string]          `json:"outcome,omitempty"`
 	Revision             Optional[int64]           `json:"revision,omitempty"`
@@ -16738,6 +16739,7 @@ type MemorySetOutput struct {
 	Degraded             *[]string          `json:"degraded,omitempty"`
 	LabelChecked         Optional[bool]     `json:"label_checked,omitempty"`
 	LabelUncheckedReason *string            `json:"label_unchecked_reason,omitempty"`
+	InputNamespaces      *[]string          `json:"input_namespaces,omitempty"`
 	Audience             Optional[string]   `json:"audience,omitempty"`
 	Version              int64              `json:"version"`
 	Pinned               *bool              `json:"pinned,omitempty"`

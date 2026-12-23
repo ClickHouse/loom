@@ -321,6 +321,10 @@ class KnowledgeUpsertInput(KnowledgeAddInput, LabelFields):
     loom.chunk_supersessions, so searches return the latest content while the rows stay
     for audit and time-travel."""
 
+    # The label columns the wire handler computed for the write (`labels.label_columns`),
+    # which the document and its chunks store; empty keeps the head's. Never on the wire.
+    _label_columns: dict[str, Any] = PrivateAttr(default_factory=dict)
+
 
 class KnowledgeUpsertOutput(_TextWriteAnswer, AudienceEcho, LabelReply):
     # Id of the document version this call wrote (a fresh UUID per write); with

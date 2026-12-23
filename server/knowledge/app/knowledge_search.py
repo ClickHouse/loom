@@ -1400,8 +1400,11 @@ def _as_search_hits(
     all_hits: list[_SearchHit] = []
     for ns, hits in results_per_ns:
         for h in hits:
-            # The revision this search read, for a receipt of a hit the answer keeps.
-            note_document(ns, h.source_uri, revision=h.revision, doc_version=h.doc_version)
+            # The revision this search read, for a receipt of a hit the answer keeps, under
+            # the namespace that stores it (a shadow row records its shadow's sets).
+            note_document(
+                h.namespace or ns, h.source_uri, revision=h.revision, doc_version=h.doc_version
+            )
             hit = _SearchHit(
                 ref=hit_ref(ns, h.source_uri, h.chunk_idx, h.doc_version),
                 matched_by=ordered_matches((*h.matched, *also)),

@@ -112,7 +112,7 @@ from server.code.app.common import (
     plane_namespace_for,
     plane_org_for,
 )
-from server.core import fail_open, request_work
+from server.core import fail_open, label_scope, request_work
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
@@ -704,7 +704,9 @@ async def handled(
 
     A content read's reply leaves only once the namespaces it serves from are recorded
     as its run's reads (`run_reads.record_reply`): a bot that can write whose record was
-    not stored is refused, and the handler's answer is dropped."""
+    not stored is refused, and the handler's answer is dropped. A reply of a request whose
+    label scopes let in a derived shadow names each such shadow as its target
+    (`label_scope.present_answer`), after the record took the stored names."""
     from server.memory.app import run_reads
     from server.operations.content import returns_content
 
@@ -726,6 +728,8 @@ async def handled(
             await run_reads.record_reply(op, auth, org, namespace, served, input_obj, result)
     finally:
         await _row_admitted(op, auth, target, transport=transport)
+    if served.admitted:
+        result = label_scope.present_answer(result, served.admitted)
     return _echoed(op, result)
 
 

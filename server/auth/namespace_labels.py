@@ -17,8 +17,14 @@ writes one (`label_scope.LABEL_READER_MIGRATION`).
 The read condition of a labelled table comes from `request_scope`, the loader boot installs
 behind `label_scope.scope` (`install`): per request and per set of targets, the removal
 entries whose rule lapsed and which the caller does not hold, from one cached read per org of
-`loom.label_removals`. A read of the removals that fails, or that meets
-`label_removals_max`, hides every row that carries a removal.
+`loom.label_removals`, and the label sets of each target's shadow every entry of which the
+request's reach holds now (`shadow_sets`). A read of the removals that fails, or that meets
+`label_removals_max`, hides every row that carries a removal; a read of the label sets that
+fails serves no shadow row.
+
+A labelled write waits for every live build to run the label-write migration
+(`label_writes_ready`), and a write whose label drops a namespace for every reader of its
+target waits for every build to apply removals (`removals_ready`).
 """
 
 from __future__ import annotations
@@ -31,12 +37,13 @@ from dataclasses import dataclass, fields, replace
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
-from server.core import ch, grant_cache, label_scope, pg
+from server.core import ch, grant_cache, label_scope, naming, pg, request_work, set_ids
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError
-from server.core.label_scope import GrantFacts, LabelScope, Removal, RemovalRule
+from server.core.label_scope import AdmitContext, GrantFacts, LabelScope, Removal, RemovalRule
 from server.core.logging_config import log_value
 from server.core.principals import EVERYONE
+from server.core.ttl_cache import TtlCache
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -126,9 +133,26 @@ async def filter_reach(
     raise PermissionError(authz._missing_words(auth, required_role, org, namespace))
 
 
+async def label_writes_ready() -> bool:
+    """Whether every live build stores a labelled write and serves it only through the
+    label predicate: each runs the label-write migration (`label_scope.LABEL_MIGRATION`)."""
+    from server.auth import machines
+
+    return await machines.fleet_at_cached(label_scope.LABEL_MIGRATION)
+
+
+async def removals_ready() -> bool:
+    """Whether every live build applies a row's removals: each runs the migration that adds
+    the label columns (`label_scope.LABEL_READER_MIGRATION`)."""
+    from server.auth import machines
+
+    return await machines.fleet_at_cached(label_scope.LABEL_READER_MIGRATION)
+
+
 async def capability() -> Literal["pending", "enforced"]:
-    """Whether this deployment labels a write from what its caller read: not yet."""
-    return "pending"
+    """Whether this deployment labels a write from what its caller read: `enforced` once
+    every live build stores labelled writes (`label_writes_ready`)."""
+    return "enforced" if await label_writes_ready() else "pending"
 
 
 async def bump_incarnation(org: str, namespace: str | Sequence[str], incarnation: int) -> None:
@@ -277,9 +301,12 @@ def install() -> None:
 async def request_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope:
     """The current request's scope over `targets` (sorted; None for every namespace of
     `org`): the entries of each target whose removal lapsed and which the caller does not
-    hold. A request with no caller (a worker, auth off) has no reader to hide a row from
-    and reads the plain filter. A read of the removals that fails hides every row that
-    carries one; a grant that cannot be read raises, and the request fails."""
+    hold, and the label sets of each target's shadow the request may read
+    (`_with_shadows`). A request with no caller (a worker, auth off) has no reader to hide
+    a row from and reads the plain filter. A read of the removals that fails hides every
+    row that carries one; a grant that cannot be read raises, and the request fails. The
+    shadows the scope lets in are noted on the running read (`request_work.note_admitted`),
+    whose reply names their targets."""
     from server.auth import context
 
     if context.current_auth() is None:
@@ -290,6 +317,7 @@ async def request_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope
         scope_memo.set(memo)
     found = memo.get((org, targets))
     if found is not None:
+        request_work.note_admitted(found.shadows)
         return found
     try:
         removals = await grant_cache.org_value(REMOVALS, org, _load_removals)
@@ -298,12 +326,17 @@ async def request_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope
         found = LabelScope(targets=targets, summary_unread=True)
     else:
         found = await _scope(org, targets, removals)
+    if targets is not None:
+        found = await _with_shadows(org, found)
     memo[(org, targets)] = found
+    request_work.note_admitted(found.shadows)
     log.debug(
-        "label scope: org %s, %s targets, %d with unheld entries, summary unread %s",
+        "label scope: org %s, %s targets, %d with unheld entries, %d readable shadows, "
+        "summary unread %s",
         log_value(org),
         "all" if targets is None else len(targets),
         len(found.unheld),
+        len(found.shadows),
         found.summary_unread,
     )
     return found
@@ -347,6 +380,185 @@ async def _scope(
         if left_out:
             unheld[target] = tuple(sorted(left_out))
     return LabelScope(targets=targets, unheld=unheld)
+
+
+async def removal_holders(org: str, targets: Iterable[str]) -> set[tuple[str, int]]:
+    """`(namespace, incarnation)` of every removal entry of `targets` in the org's summary,
+    cleared ones included: what a row of them could carry. LabelStateUnavailable when the
+    summary cannot be read or is past `label_removals_max`."""
+    try:
+        removals = await grant_cache.org_value(REMOVALS, org, _load_removals)
+    except Exception as e:
+        raise LabelStateUnavailable() from e
+    if removals is None:
+        raise LabelStateUnavailable()
+    wanted = set(targets)
+    return {(r.namespace, r.incarnation) for r in removals if r.target in wanted}
+
+
+# --- The label sets a shadow holds ------------------------------------------------------
+
+# Each shadow's label sets, `(label_set_id, entries)` in id order, as `shadow_sets` read
+# them: kept as grants are, and dropped in this process by the write that adds a set.
+ShadowSets = tuple[tuple[int, tuple[str, ...]], ...]
+_shadow_sets: TtlCache[tuple[str, str], ShadowSets] = TtlCache(
+    lambda: settings.grant_cache_ttl_seconds, name="auth.label_sets", maxsize=20_000
+)
+# not a setting: the label sets one read loads; past it the rest are read again each time
+SETS_READ_MAX: Final = 50_000
+_SETS_LOG_EVERY_S: Final = 60.0
+_sets_logged = 0.0
+_SETS_SQL: Final = """
+SELECT namespace, label_set_id, input_namespaces
+FROM loom.label_sets FINAL
+WHERE org = {org:String} AND namespace IN {shadows:Array(String)} AND removed = 0
+ORDER BY namespace, label_set_id
+LIMIT {cap:UInt64}
+"""
+_SETS_PG: Final = """
+SELECT namespace, label_set_id, input_namespaces
+FROM loom.label_sets
+WHERE org = $1 AND namespace = ANY($2::text[]) AND NOT removed
+ORDER BY namespace, label_set_id
+LIMIT $3
+"""
+
+
+def drop_shadow_sets(org: str, shadow: str) -> None:
+    """Forget what this process read of `shadow`'s label sets: a write just added one."""
+    _shadow_sets.pop((org, shadow))
+
+
+async def shadow_sets(org: str, shadows: Iterable[str]) -> dict[str, ShadowSets]:
+    """Each of `shadows` with its live label sets, from this process's copy or one read of
+    the shadows it lacks (sequentially consistent, or from Postgres under its authority).
+    Past `SETS_READ_MAX` rows the first are answered and none is kept. Raises what the
+    read raises."""
+    out: dict[str, ShadowSets] = {}
+    missing = []
+    for shadow in dict.fromkeys(shadows):
+        held = _shadow_sets.get((org, shadow))
+        if held is None:
+            missing.append(shadow)
+        else:
+            out[shadow] = held
+    if not missing:
+        return out
+    generation = _shadow_sets.generation
+    rows = await _read_sets(org, missing)
+    loaded: dict[str, list[tuple[int, tuple[str, ...]]]] = {s: [] for s in missing}
+    for r in rows[:SETS_READ_MAX]:
+        entries = tuple(str(e) for e in r["input_namespaces"] or ())
+        loaded[str(r["namespace"])].append((set_ids.u64(int(r["label_set_id"])), entries))
+    whole = len(rows) <= SETS_READ_MAX
+    if not whole:
+        _log_sets_cut(org)
+    for shadow, sets in loaded.items():
+        out[shadow] = tuple(sets)
+        if whole:
+            _shadow_sets.put((org, shadow), out[shadow], generation=generation)
+    return out
+
+
+async def _read_sets(org: str, shadows: list[str]) -> list[Any]:
+    if pg.enabled():
+        return list(await pg.fetch_rows(_SETS_PG, org, shadows, SETS_READ_MAX + 1))
+    with ch.query_tag("labels.sets"), ch.sequential_reads():
+        return await ch.get_client().query_all(
+            _SETS_SQL,
+            {"org": org, "shadows": shadows, "cap": SETS_READ_MAX + 1},
+            settings=ch.decision_settings(),
+        )
+
+
+def _log_sets_cut(org: str) -> None:
+    global _sets_logged
+    now = time.monotonic()
+    if now - _sets_logged >= _SETS_LOG_EVERY_S:
+        _sets_logged = now
+        log.info(
+            "label sets: org %s holds more than %d in one read; the rest are read each time",
+            log_value(org),
+            SETS_READ_MAX,
+        )
+
+
+async def _with_shadows(org: str, scope: LabelScope) -> LabelScope:
+    """`scope` with each target's shadow label sets the request may read (`shadows`), and
+    under a narrowed audience those its caller reads and the audience does not
+    (`withhold`). A set is readable when the request's reach holds every entry of it at the
+    namespace's current incarnation (`label_scope.set_admitted`). Label state that cannot
+    be read serves no shadow row; the removal part of `scope` is kept."""
+    targets = [t for t in scope.targets or () if not naming.is_reserved_name(t)]
+    if not targets:
+        return scope
+    try:
+        sets = await shadow_sets(org, [naming.shadow_of(t) for t in targets])
+        named = {
+            label_scope.entry_namespace(e)
+            for held in sets.values()
+            for _, entries in held
+            for e in entries
+            if not label_scope.is_person_entry(e)
+        }
+        if not named:
+            return scope
+        admit, caller = await _admission(org, named)
+    except Exception as e:  # noqa: BLE001 — unreadable label state serves no shadow row
+        log.warning("label sets of org %s unread: %s", log_value(org), error_summary(e))
+        return scope
+    shadows: dict[str, tuple[int, ...]] = {}
+    withhold: dict[str, tuple[int, ...]] = {}
+    for shadow, held in sets.items():
+        readable = tuple(i for i, entries in held if label_scope.set_admitted(entries, admit))
+        if readable:
+            shadows[shadow] = readable
+        if caller is not None:
+            if hidden := tuple(
+                i
+                for i, entries in held
+                if i not in readable and label_scope.set_admitted(entries, caller)
+            ):
+                withhold[shadow] = hidden
+    return replace(
+        scope,
+        shadows=shadows,
+        withhold=withhold,
+        allowed=scope.allowed | admit.allowed,
+        org=org,
+        admit=admit,
+        caller_admit=caller,
+    )
+
+
+async def _admission(org: str, names: set[str]) -> tuple[AdmitContext, AdmitContext | None]:
+    """What the request holds of `names` (the namespaces label sets name), each at its
+    current incarnation: those its caller reads now and, under a narrowed audience, the
+    audience reads too; and the caller's alone, under one. A namespace the gate answers as
+    missing, a reach it could not verify (counted as such) and an erased namespace's old
+    incarnation are held by no request."""
+    from server.auth import authz, reach
+    from server.auth.context import current_auth
+    from server.auth.fail_closed import note_answered_unverified
+
+    auth = current_auth()
+    hidden = (await _state(org)).hidden
+    caller: set[str] = set()
+    for name in sorted(names - hidden):
+        verdict = None if auth is None else await authz.claims_reach(auth, org, name)
+        if verdict is None:
+            note_answered_unverified()
+        elif verdict:
+            caller.add(name)
+    known = await facts(org, caller)
+
+    def held(names: Iterable[str]) -> AdmitContext:
+        return AdmitContext(frozenset(f"{n}#{known[n].incarnation}" for n in names))
+
+    bound = reach.current()
+    if bound is None or not bound.narrowed:
+        return held(caller), None
+    return held(await reach.audience_allows(org, caller, bound.audience)), held(caller)
 
 
 async def grant_facts(org: str, target: str, names: Iterable[str]) -> GrantFacts:

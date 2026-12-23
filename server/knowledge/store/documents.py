@@ -116,7 +116,7 @@ class DocumentRow(BaseModel):
     change_note: str = ""
     published_by: str = ""
     # The row's label (docs/architecture/labels.md, `label_scope.HEAD_COLUMNS`), sticky:
-    # every write takes it from the row it replaces; this build writes no other value.
+    # the one knowledge.upsert computed, else taken from the row a write replaces.
     input_namespaces: list[str] = Field(default_factory=list)
     label_set_id: int = 0
     reach_removed: list[str] = Field(default_factory=list)

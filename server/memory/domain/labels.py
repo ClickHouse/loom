@@ -228,7 +228,7 @@ class LabelSet:
 
     @property
     def names(self) -> tuple[str, ...]:
-        """The entries' namespaces, as a row's `input_namespaces` names them."""
+        """The entries' namespaces, as a reply names them (`input_namespaces`)."""
         return tuple(sorted({ns_of(e) for e in self.entries}))
 
 

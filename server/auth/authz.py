@@ -38,7 +38,7 @@ from server.auth.fail_closed import (
     reset,
     unreadable,
 )
-from server.core import request_work
+from server.core import naming, request_work
 from server.core.cell import ORG_FREE
 from server.core.grant_sql import GRANT_RANK_SQL, LIVE_GRANT
 from server.core.listed_names import quoted_name, quoted_scope
@@ -1197,7 +1197,10 @@ async def _creator_grant(org: str, namespace: str, creator: str) -> Role | None:
 async def may_be_restricted(org: str, namespace: str) -> bool:
     """A directory that cannot be read denies: the caller
     treats True as "run the restricted check", and the restricted check
-    itself re-raises the outage as a refusal."""
+    itself re-raises the outage as a refusal. A derived shadow is restricted: its rows
+    came from reads its target's readers need not hold."""
+    if naming.is_shadow(namespace):
+        return True
     try:
         return await directory().is_restricted(org, namespace)
     except ClassificationUnavailable:

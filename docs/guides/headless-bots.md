@@ -517,9 +517,14 @@ from elsewhere, the write says so:
 - `derived_from: ["memory:<namespace>/<key>", ...]` for the memories a write was built
   from.
 
-A write whose label names a namespace that not every reader of the target reads is
-refused 422 `label_too_wide` with `cause: unstored` and the namespaces it names: write
-from content every reader of the target may read. [Run reads](../features/runs.md#labelling-a-write-from-its-run) has the full rules.
+A write whose label names a namespace is stored apart from the target's other rows and
+served only to a reader of every namespace it names; its answer lists them in
+`input_namespaces`. While a replica of an older build serves, such a write answers 503
+`OVERLOADED` with reason `rollout_incomplete` and stores nothing: retry after
+`retry_after_s`. A bot that must never store a derived write unlabelled reads
+`write_labels` from `ops.capabilities` and holds its writes until it reads `enforced`.
+[Run reads](../features/runs.md#labelling-a-write-from-its-run) has the full rules, and
+[labels](../architecture/labels.md#storing-a-labelled-write) how the row is stored.
 
 ## 5. When the bot is quiet
 

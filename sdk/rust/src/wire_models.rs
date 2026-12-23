@@ -11289,6 +11289,8 @@ pub struct MemorySetOutput {
     pub label_checked: Option<bool>,
     #[serde(default = "default_memory_set_output_label_unchecked_reason")]
     pub label_unchecked_reason: String,
+    #[serde(default = "default_memory_set_output_input_namespaces")]
+    pub input_namespaces: Vec<String>,
     #[serde(default = "default_memory_set_output_audience")]
     pub audience: Option<String>,
     pub version: u64,
@@ -63764,6 +63766,8 @@ pub struct KnowledgeUpsertOutput {
     pub label_checked: Option<bool>,
     #[serde(default = "default_knowledge_upsert_output_label_unchecked_reason")]
     pub label_unchecked_reason: String,
+    #[serde(default = "default_knowledge_upsert_output_input_namespaces")]
+    pub input_namespaces: Vec<String>,
     #[serde(default = "default_knowledge_upsert_output_audience")]
     pub audience: Option<String>,
     #[serde(default = "default_knowledge_upsert_output_outcome")]
@@ -120133,6 +120137,9 @@ fn default_memory_set_output_label_checked() -> Option<bool> {
 fn default_memory_set_output_label_unchecked_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_memory_set_output_input_namespaces() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_memory_set_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -129566,6 +129573,9 @@ fn default_knowledge_upsert_output_label_checked() -> Option<bool> {
 }
 fn default_knowledge_upsert_output_label_unchecked_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_upsert_output_input_namespaces() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_upsert_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")

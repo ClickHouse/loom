@@ -27,6 +27,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
 
@@ -400,10 +401,12 @@ async def write_set_chunks(
     limit: int | None = None,
     ch: Any = None,
     embedder: Any = None,
+    head: Mapping[str, Any] | None = None,
 ) -> int:
     """Write the verbatim chunks of a long memory.set value; the number of
     chunk rows written (0 when the value is short, the type is not
-    searchable, or the setting is off).
+    searchable, or the setting is off). `head`: the memory row the chunks are
+    of, whose label set and removals each chunk carries (none without one).
 
     Called AFTER the fact row and its embedding are committed (on ClickHouse, inserted;
     under Postgres a write answering at its commit may not be published yet): the chunks
@@ -479,6 +482,7 @@ async def write_set_chunks(
                 "source_url": session_id,
                 "created_at": now,
                 "tombstoned_at": None,
+                **label_scope.carried(head or {}, label_scope.DEPENDENT_COLUMNS),
             }
         )
     # The previous value's chunks that this value does not re-assert go
@@ -559,13 +563,14 @@ async def write_set_chunks_fail_open(
     limit: int | None = None,
     ch: Any = None,
     embedder: Any = None,
+    head: Mapping[str, Any] | None = None,
 ) -> int:
     """`write_set_chunks` for the memory.set write path: the fact row is
     already in, so a chunk failure is logged and the write answers with
     `chunks_written=0`, never an error."""
     try:
         return await write_set_chunks(
-            input, memory_type=memory_type, limit=limit, ch=ch, embedder=embedder
+            input, memory_type=memory_type, limit=limit, ch=ch, embedder=embedder, head=head
         )
     except Exception as e:  # noqa: BLE001 — the fact row is written
         log.warning(

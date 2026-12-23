@@ -12972,6 +12972,8 @@ export interface KnowledgeUpsertOutput {
   label_checked?: boolean | null;
   /** Why label_checked is false: the refusal a later release applies. */
   label_unchecked_reason?: string;
+  /** Namespaces the stored label names; empty when the write is stored in the namespace itself. */
+  input_namespaces?: string[];
   audience?: string | null;
   outcome?: "published" | "unchanged" | "conflict" | "deleted" | "updated" | "draft" | null;
   revision?: number | null;
@@ -16511,6 +16513,8 @@ export interface MemorySetOutput {
   label_checked?: boolean | null;
   /** Why label_checked is false: the refusal a later release applies. */
   label_unchecked_reason?: string;
+  /** Namespaces the stored label names; empty when the write is stored in the namespace itself. */
+  input_namespaces?: string[];
   audience?: string | null;
   version: number;
   pinned?: boolean;

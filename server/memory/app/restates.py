@@ -484,8 +484,9 @@ async def after_revision(
 async def after_set(
     w: _SetWrite, conflict_result: ConflictResult, cfg: WriteConfig
 ) -> asyncio.Task[list[str]] | None:
-    """`after_revision` for a memory.set over its key's live value."""
-    if w.existing is None:
+    """`after_revision` for a memory.set over its key's live value; none for a row stored
+    in a shadow (`_SetWrite.stored_apart`)."""
+    if w.existing is None or w.stored_apart:
         return None
     probe = revision_probe(w.existing, w.memory_row, w.retired_embedding, op="memory.set", cfg=cfg)
     return await after_revision(probe, conflict_result)

@@ -172,18 +172,26 @@ def _pinned_dry_run_output(
 
 async def handle_memory_set_op(input: MemorySetInput) -> MemorySetOutput:
     """memory.set over the wire: the write's label is computed once, from the caller's
-    reads and declarations, before any lock or retry, and rides the input to the audit
-    receipt as the citations do."""
+    reads and declarations, before any lock or retry, and rides the input to the row it
+    stores (in the target's derived shadow when it names a namespace) and to the audit
+    receipt, as the citations do."""
     input._label = await write_label(input, MEMORY_SET)
     out = await handle_memory_set(input)
     return out.model_copy(update=labels.reply_fields(input._label))
 
 
 async def write_label(input: MemorySetInput, op: str) -> LabelSet:
-    """The label of a memory.set or memory.pin write (`labels.label_for_write`)."""
+    """The label of a memory.set or memory.pin write (`labels.label_for_write`), its label
+    set and removal entries stored first unless the write is a dry run
+    (`labels.record_write`)."""
     ctx = labels.WriteContext.current(input.org, input.namespace, op)
     refs = [labels.parse_ref(r) for r in input.derived_from or ()]
-    return await labels.label_for_write(ctx, labels.Declared.of(input, refs))
+    label = await labels.label_for_write(ctx, labels.Declared.of(input, refs))
+    if not input.dry_run:
+        await labels.record_write(
+            input.org, input.namespace, label, actor=app_provenance.writer_actor() or ""
+        )
+    return label
 
 
 async def handle_memory_set(
@@ -345,7 +353,8 @@ async def _set_fetch_existing(input: MemorySetInput) -> tuple[Any, Any]:
         head = await _mr.get_by_key(
             _mr.Identity(
                 org=input.org,
-                namespace=input.namespace,
+                # Where the row lands: a labelled write continues its key in the shadow.
+                namespace=_stored_in(input),
                 agent=input.agent,
                 user_id=input.user_id,
                 session_id=input.session_id,
@@ -356,6 +365,7 @@ async def _set_fetch_existing(input: MemorySetInput) -> tuple[Any, Any]:
             scope=request_scope(),
             # Under Postgres a deleted head comes in the same read: the write goes above it.
             include_tombstoned=pg.enabled(),
+            stored_only=True,
         )
     return _cfg_task, head
 
@@ -570,11 +580,23 @@ def _head_entities(w: _SetWrite) -> list[str]:
     return [e for e in existing.entities if e != PARSE_FAILED_SENTINEL]
 
 
+def _stored_in(input: MemorySetInput) -> str:
+    """The namespace the write's row is stored in: the target, or its derived shadow for a
+    write whose label names a namespace."""
+    return (
+        input.namespace
+        if input._label is None
+        else labels.store_namespace(input.namespace, input._label)
+    )
+
+
 def _set_build_memory_row(w: _SetWrite) -> None:
     """Phase 6 of memory.set: the loom.memory version row, every column filled.
 
     Sets memory_id, had_existing_row, the server-stamped writer_actor and
-    source_class, and memory_row itself. Nothing is written here.
+    source_class, and memory_row itself: under the target's derived shadow with the
+    write's label columns when its wire handler computed a label (`labels`). Nothing is
+    written here.
     """
     import uuid as _uuid
 
@@ -697,6 +719,9 @@ def _set_build_memory_row(w: _SetWrite) -> None:
         memory_row = memory_repo.build_first_version_row(
             memory_row, now=now_naive, capture_origin=app_provenance.capture_origin()
         )
+    if input._label is not None:
+        # The write's own label, in place of the one carried from the row it replaces.
+        memory_row.update(namespace=_stored_in(input), **labels.label_columns(input._label))
     w.memory_id = memory_id
     w.had_existing_row = had_existing_row
     w.writer_actor = writer_actor
