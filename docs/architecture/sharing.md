@@ -27,7 +27,10 @@ flowchart LR
   document count, excluding child collections. Counts read the same current document
   metadata as `knowledge.list`, which can lag a commit awaiting publication. Without
   that option, `document_count` is null. Only namespaces authorized for the returned
-  page are counted, in one grouped query.
+  page are counted, in one grouped query. When a read that decides which collections
+  the caller reads (a grant, a group's members) fails without an outage,
+  `collection.list` answers 503 `BACKEND_UNAVAILABLE`, retryable, rather than list only
+  the caller's own collection as if it were all of them.
   `collection.delete` takes one out of the directory and the tree (its children become
   top-level) once an erasure of it has taken what it holds off disk
   (`namespace.delete` refuses a collection). A
@@ -38,7 +41,12 @@ flowchart LR
 - **Collections in the namespace lists.** `namespace.list_mine` gives a collection
   `kind = 'collection'` from its directory row; a `col-` name with no row takes
   `collection`, or `personal` for `col-me-…`, from its reserved prefix, so it still reads
-  as a collection. Each `list_mine` row also carries the directory's `title`. A refusal
+  as a collection. Each `list_mine` row also carries the directory's `title`.
+  `namespace.list` leaves out the collections the caller cannot read. When the read
+  that decides them fails without an outage, it lists the other namespaces, `degraded`
+  names `identity: collections_unread`, and the answer counts as the server's failure.
+  `namespace.list_accessible` answers 503 `BACKEND_UNAVAILABLE`, retryable, when a read
+  its list needs fails that way. A refusal
   on a collection says "cannot access the collection 'org/name'", chosen by the prefix
   alone, so it reads the same whether or not the collection exists. The dashboard never
   shows a collection as a namespace: the Documents page lists them, the token form and Flow give

@@ -1077,19 +1077,40 @@ async def handle_namespace_list_accessible(
     A wildcard token may reach namespaces the list does not enumerate.
 
     A failed role lookup fails the request: the token's roles are
-    required to answer it.
+    required to answer it. So does a read the list needs that failed without an outage
+    (`fail_closed.noting_failures`), such as the caller's shared collections, which then
+    leaves out namespaces the token reads: 503, retryable, never a shorter list.
     """
-    from server.auth.context import current_auth, resolve_my_namespaces
-    from server.core.errors import AuthInsufficientError
-    from server.core.naming import present
+    from server.auth.context import current_auth
+    from server.auth.fail_closed import noting_failures
+    from server.core.errors import AuthInsufficientError, BackendUnavailableError
 
     auth = current_auth()
     if auth is None:
         raise AuthInsufficientError("namespace.list_accessible requires authentication")
 
-    namespaces = await resolve_my_namespaces(input.org)
     wildcard_role = _wildcard_role(auth, input.org)
-    gate = CachedGate(auth, input.org)
+    roles, cut = await noting_failures(_accessible_roles(auth, input.org, wildcard_role))
+    if cut:
+        raise BackendUnavailableError(
+            "which namespaces this token can read cannot be told yet", retryable=True
+        )
+    return NamespaceListAccessibleOutput(
+        rows=[NamespaceAccessibleEntry(namespace=ns, role=role) for ns, role in roles.items()],
+        wildcard_role=wildcard_role,
+    )
+
+
+async def _accessible_roles(
+    auth: AuthInfo, org: str, wildcard_role: GrantRoleStr | None
+) -> dict[str, GrantRoleStr]:
+    """The namespaces the token reads, with `ns_write` names past a wildcard claim the gate
+    admits, and its highest role in each."""
+    from server.auth.context import resolve_my_namespaces
+    from server.core.naming import present
+
+    namespaces = await resolve_my_namespaces(org)
+    gate = CachedGate(auth, org)
 
     if wildcard_role is not None and auth.write_namespaces:
         seen = set(namespaces)
@@ -1102,12 +1123,7 @@ async def handle_namespace_list_accessible(
                 namespaces.append(ns)
                 seen.add(ns)
 
-    roles = await _resolve_held_roles(gate, namespaces)
-
-    return NamespaceListAccessibleOutput(
-        rows=[NamespaceAccessibleEntry(namespace=ns, role=role) for ns, role in roles.items()],
-        wildcard_role=wildcard_role,
-    )
+    return await _resolve_held_roles(gate, namespaces)
 
 
 def asks_token_role(auth: Any, role: str, status: str) -> bool:
