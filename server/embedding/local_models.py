@@ -327,10 +327,10 @@ FAMILIES = (EMBEDDERS, RERANKERS)
 
 
 _DOWNLOAD_TIMEOUT_S = 120  # not a setting: bounds one read of a stalled download
-# not a setting: the requests for one file a busy host may answer 429 or 503, or its gateway
-# 502 or 504 (image builds share addresses)
+# not a setting: the requests for one file answered a status in `_RETRIED_STATUSES` (image
+# builds share addresses)
 _FETCH_ATTEMPTS = 3
-# The statuses asked again: a busy host's, and its gateway's that found it busy or slow.
+# A busy host answers 429 or 503; its gateway answers 502 or 504 when the host is busy or slow.
 _RETRIED_STATUSES = frozenset({429, 502, 503, 504})
 _RETRY_PAUSE_MAX_S = 10.0  # not a setting: the longest pause between those requests
 
@@ -446,8 +446,8 @@ def check_listing() -> None:
 def _fetch(repo: str, model: PinnedModel, name: str, dest: Path, staging: Path | None) -> None:
     """Download one file at the pinned revision; it lands only once its hash matches. A
     name may hold a directory (`onnx/model.onnx`), made as needed. Its URL and each
-    redirect's pass the outbound host check first (`_EgressChecked`); a busy host's 429 or
-    503 is asked again (`_open`)."""
+    redirect's pass the outbound host check first (`_EgressChecked`); a status in
+    `_RETRIED_STATUSES` is asked again (`_open`)."""
     url = f"https://huggingface.co/{repo}/resolve/{model.revision}/{name}"
     digest = hashlib.sha256()
     dest.parent.mkdir(parents=True, exist_ok=True)

@@ -253,10 +253,11 @@ def test_a_host_busy_every_time_is_asked_a_bounded_number_of_times(
     assert not (tmp_path / "toy" / "r1" / "model.onnx").exists()
 
 
-def test_any_other_status_is_raised_at_once(toy: list[str], answers: _Answers) -> None:
+@pytest.mark.parametrize("code", [404, 500])
+def test_any_other_status_is_raised_at_once(toy: list[str], answers: _Answers, code: int) -> None:
     queued, clock = answers
-    queued["model.onnx"] = [_status(404), _status(404)]
-    with pytest.raises(urllib.error.HTTPError, match="404"):
+    queued["model.onnx"] = [_status(code), _status(code)]
+    with pytest.raises(urllib.error.HTTPError, match=str(code)):
         local_models.model_dir("toy")
     assert sum(u.endswith("/model.onnx") for u in toy) == 1 and clock.sleeps == []
 
