@@ -527,6 +527,15 @@ def run():
             [("pkg.app::run", "pkg.store::Store::load", 3)],
             id="method below the import of a module of its name",
         ),
+        pytest.param(
+            "pkg/app.py",
+            "def run(store):\n    from vendor import load\n    load(store.load())\n",
+            0,
+            "# a note",
+            [],
+            [("pkg.app::run", "pkg.store::Store::load", 3)],
+            id="method below the import of a library's function of its name",
+        ),
     ],
 )
 def test_a_comment_line_above_a_call_the_parse_cannot_bind_only_moves_it(
@@ -600,6 +609,50 @@ def test_the_compiler_row_of_an_import_in_a_function_stays_while_it_imports_the_
         ("removed", load, 3, 3),
         ("added", other, 0, 3),
     ]
+
+
+def test_the_row_of_one_of_two_imports_of_a_name_leaves_with_its_import() -> None:
+    run, fast, slow = "pkg.app::run", "pkg.fast::load", "pkg.slow::load"
+    table = {"load": [(f"id:{name}", name, "function") for name in (fast, slow)]}
+    was = (
+        "def run():\n    try:\n        from pkg.fast import load\n    except ImportError:\n"
+        "        from pkg.slow import load\n    return load()\n"
+    )
+
+    def changes(now: str) -> list[tuple[str, str, int, int]]:
+        compiler = [(run, fast, 3), (run, slow, 5), (run, slow, 6)]
+        return _changes(_merge("pkg/app.py", was, now, [(run, slow, 6)], compiler, table=table))
+
+    assert changes(f"# a note\n{was}") == [
+        ("moved", fast, 3, 4),
+        ("moved", slow, 5, 6),
+        ("moved", slow, 6, 7),
+    ]
+    assert changes("def run():\n    from pkg.slow import load\n    return load()\n") == [
+        ("moved", slow, 5, 2),
+        ("removed", fast, 3, 3),
+        ("moved", slow, 6, 3),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("path", "head", "call"),
+    [
+        ("web/app.ts", 'const mod = await import("@acme/api/load");', "mod.load()"),
+        ("web/app.ts", 'const load = await import("@acme/api/load");', "load.load()"),
+        ("web/app.py", "from vendor.load import parse", "parse(load())"),
+        ("web/app.py", "import vendor.load", "vendor.load.load()"),
+    ],
+)
+def test_a_module_named_like_a_function_is_no_import_of_it(path: str, head: str, call: str) -> None:
+    """The parser binds none of these calls, so each goes by its own line."""
+    opening = "def run():" if path.endswith(".py") else "async function run() {"
+    was = f"{opening}\n    {head}\n    return {call}\n" + "}\n" * path.endswith(".ts")
+    load = "web.api::load"
+    rows = [("web.app::run", load, 3)]
+    assert _changes(_merge(path, was, f"\n{was}", compiler=rows)) == [("moved", load, 3, 4)]
+    left = _merge(path, was, was.replace(call, "0"), compiler=rows)
+    assert _edges(left) == [] and _changes(left) == [("removed", load, 3, 3)]
 
 
 def test_what_a_script_gives_an_import_as_its_module_is_code() -> None:

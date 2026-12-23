@@ -634,6 +634,8 @@ in the new text (`server/code/domain/index/overlay_merge.py`):
 In Python, TypeScript and JavaScript the compiler tier also has a row where a function imports
 what it calls (`const { load } = await import("./api")`). Before these steps that row is placed
 at the import, unless the parser binds the name to another definition there: the import changed.
+When a function imports one name from two modules and the pull request removes one of the
+imports, the row of the parser's target stays.
 
 Steps 3 and 4 also look for the names that the file's imports give the callee. A row found
 keeps the target the index gave it, at its new line; one not found is removed. A function that

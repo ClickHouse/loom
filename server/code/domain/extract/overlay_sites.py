@@ -65,6 +65,9 @@ _IN_CODE, _IN_STRING, _IN_PROSE, _IN_IMPORT = range(4)
 _PARTS = re.compile(rb"\x00+|\x01+|\x02+|\x03+")
 # The languages whose compiler-tier indexer writes a `calls` row where a function imports one
 _IMPORT_ROWS = ("python", *_SCRIPTS)
+# The nodes of an import that name a whole module: Python's `import a.b`, and the variable and
+# the path of a script's `const x = await import("./y")`
+_OF_MODULE = frozenset({"import_statement", "identifier", "string"})
 
 
 def lists_calls(lang: str) -> bool:
@@ -177,6 +180,11 @@ def sent_text(pf: ParsedFile) -> SentText:
     parts = bytearray(len(source))
     aliases: dict[str, tuple[str, ...]] = {}
     imports: set[int] = set()  # the ids of the nodes that import without a statement
+
+    def mark(node: Any, part: int) -> None:
+        size = node.end_byte - node.start_byte
+        parts[node.start_byte : node.end_byte] = bytes([part]) * size
+
     stack = [(pf.tree.root_node, False)]
     while stack:
         node, in_string = stack.pop()
@@ -186,10 +194,13 @@ def sent_text(pf: ParsedFile) -> SentText:
             imports.update(n.id for n in nodes)
         part = _IN_IMPORT if node.id in imports or _exports_from(node) else _part_of(node.type)
         if part or in_string:  # what a string interpolates is code
-            size = node.end_byte - node.start_byte
-            parts[node.start_byte : node.end_byte] = bytes([part]) * size
+            mark(node, part)
         if part == _IN_IMPORT:
             renamed = _ALIAS.findall(node_text(node, source))
+            # `from a.load import parse` imports no `load`
+            module = node if node.type in _OF_MODULE else node.child_by_field_name("module_name")
+            if module is not None:
+                mark(module, _IN_PROSE)
         elif part != _IN_PROSE:
             stack.extend((child, part == _IN_STRING) for child in node.named_children)
         for name, alias in renamed:
