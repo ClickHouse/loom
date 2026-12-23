@@ -1566,6 +1566,8 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `date` | `Literal['modified', 'created'] \| None` | `None` | The date `since` and `until` compare: unset, each document's own (a recording copy's meeting start, every other document's last change); modified, the source's last change, else the write time; created, when the document was created at its… |
 | `sources` | `list[str]` | *(computed)* | Keep only documents from these sources, by name, their mirrored copies included; a name the caller cannot read is refused (`unknown_source`). |
 | `kinds` | `list[str]` | *(computed)* | Keep only documents from sources of these kinds (a source's `kind`); with `sources`, both must hold. |
+| `linked_to` | `LinkedTo \| None` | `None` | Keep only documents with a visible link to the item at `address`, of `relations` (unset: any), `direction` read from the address's side (default both). |
+| `not_linked` | `NotLinked \| None` | `None` | Keep only documents with no visible link of `relations`, `direction` read from the document's side. |
 | `top_k` | `int` | `5` | At most this many hits are returned (1 to `search_top_k_max`, 100 by default). |
 | `namespace_scope` | `Literal['this', 'all_mine']` | `'all_mine'` | "this" → input.namespace only, and for a collection the collections inside it the caller reads, up to `knowledge_search_max_namespaces` (with `known_as_of`, the collection alone); "all_mine" → also the caller's own namespaces, up to the… |
 | `namespaces` | `list[str]` | *(computed)* | Search `namespace` and exactly these (an agent's collection, `@me`) instead of a fan-out; each must be one the caller may read, else the call is refused (403). |

@@ -207,6 +207,7 @@ NOT_READS: dict[str, frozenset[str]] = {
             "new_source",
             "not_replaced_sql",
             "path_after_sql",
+            "prefix_term",
             "prefixes_sql",
             "property_equals_sql",
             "protected_term",  # a term over the protection columns, no statement
@@ -308,9 +309,10 @@ APPLIES = frozenset(
         "knowledge.app.inspect._Inspect.one",
         "knowledge.app.inspect._Inspect.withheld",
         "knowledge.app.item_links_read._placed",
-        "knowledge.app.item_links_read._seeds",
+        "knowledge.app.item_links_read.seed_refs",
         "knowledge.app.item_links_read.resolve",
         "knowledge.app.item_links_read.visible",
+        "knowledge.app.link_filters._not_linked",
         "knowledge.app.link_targets._not_withheld",
         "knowledge.app.link_targets._usable_targets",
         "knowledge.app.link_targets.newly_replaced",
@@ -447,10 +449,10 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # the heads a links read finds the items it starts from at, or resolves an end or an
     # owner to, and those a search's expansion places each hit's item by, each then
     # checked by `visible`
-    "knowledge.app.item_links_read._heads": (
+    "knowledge.app.item_links_read.head_rows": (
         "inner",
         "knowledge.app.item_links_read._placed",
-        "knowledge.app.item_links_read._seeds",
+        "knowledge.app.item_links_read.seed_refs",
         "knowledge.app.item_links_read.resolve",
     ),
     # a leak probe checks the canary copy its turn put, read only in the source's mirror
@@ -658,6 +660,7 @@ TABLE_MODULES: dict[str, str] = {
     "through: knowledge.app.inspect._Inspect.named",
     "server/knowledge/store/documents.py": "store",
     "server/knowledge/store/inspect.py": "store",
+    "server/knowledge/store/item_links.py": "through: knowledge.app.link_filters._not_linked",
     "server/knowledge/store/near_duplicates.py": "count, "
     "through: knowledge.app.inspect._Inspect.named",
     "server/knowledge/store/legal_holds.py": "hold",

@@ -81,6 +81,8 @@ PASSTHROUGH: Final = (
     "brute_force",
     "rerank",
     "snippet_chars",
+    "linked_to",
+    "not_linked",
 )
 
 
@@ -128,9 +130,12 @@ def instants_asked(input: SearchInput, order: Order) -> Instants | None:
             "match": input.match == "all",
             "uri_prefix": bool(input.uri_prefix),
             "sections": input.sections is not None and not answering & set(input.sections),
-            # The source filters read today's registry, and a listing by date today's rows.
+            # The source filters read today's registry, the link filters today's links,
+            # and a listing by date today's rows.
             "sources": bool(input.sources),
             "kinds": bool(input.kinds),
+            "linked_to": input.linked_to is not None,
+            "not_linked": input.not_linked is not None,
             "date": input.date == "created",
             "order": order == "recent",
             # A recheck asks the source whether the caller reads the item now.
@@ -236,9 +241,10 @@ async def build_plan(
     knowledge scope and source access are prepared after the consent is narrowed,
     unless the knowledge section does not run; at a record time the knowledge section
     reads the addressed namespace's passages then, and what that read cannot honour is
-    refused here."""
+    refused here. The link filters are compiled before the knowledge scope is prepared
+    (`compile_links`), so a filter they refuse refuses the request."""
     from server.knowledge.app import past_time as knowledge_past
-    from server.knowledge.app.knowledge_search import resolve_scope
+    from server.knowledge.app.knowledge_search import compile_links, resolve_scope
 
     if served is None:
         # A page continues its first call's order: the order rule refuses none.
@@ -332,6 +338,11 @@ async def build_plan(
     knowledge = None
     if reads and "knowledge" in sections and not input.reviewed_only and instants is None:
         with named_scope(input.org, names):
+            if input.linked_to is not None or input.not_linked is not None:
+                # Refused here, outside the scope's preparation, whose error only the
+                # knowledge section would report; the search reads the scope resolved here.
+                scope = scope or await resolve_scope(know_input)
+                await compile_links(know_input, scope=scope)
             knowledge = await _prepare_knowledge(know_input, repo_namespace, scope)
     live_deadline_s, live_applied = _live_deadline(
         input.live_deadline_ms if "live" in sections else None

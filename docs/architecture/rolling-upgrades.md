@@ -16663,6 +16663,23 @@ in ClickHouse as before.
      `tests/integration/test_legal_hold_heads_pg.py` check N's side; the mixed-version gate
      does not check this rule.
 
+722. **Search filters by links** (no migration; wire change; `search_pages.store_page`).
+     N's `search.query` and `knowledge.search` take `linked_to` and `not_linked`. N-1
+     names both in `ignored_args` and searches unfiltered, and the SDKs raise their
+     not-applied error on such an answer (`APPLIED_FIELDS`). A cursor's digest gains the
+     two fields only when they are set, so a cursor either build issued without them
+     reads on the other. N-1 refuses a cursor N issued for a filtered search with 422
+     `CURSOR_INVALID`, as N refuses one N-1 issued for a request that sent a filter, and
+     the caller starts the search again. A page N parks holds the filters among the
+     call's arguments: N reads its refs again under them, compiled for the documents
+     those refs name, and N-1 drops them as unknown arguments and serves the refs, which
+     the first answer filtered, with no link term. N-1 parks no filter, so N serves the
+     pages N-1 parked unfiltered, as N-1 served their first answer. Until every live
+     replica runs the link tables' migration (`LINK_STORE_MIGRATION`), `linked_to` keeps
+     no document and `not_linked` leaves none out. Nothing is stored, so a rollback
+     leaves nothing behind. `tests/unit/test_search_link_terms.py` checks the cursor
+     digest and N's pages; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

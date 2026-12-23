@@ -1584,17 +1584,36 @@ def hidden_sql(params: dict[str, Any], hidden: Collection[HiddenFilter]) -> str:
     return where
 
 
-def prefixes_sql(params: dict[str, Any], prefixes: Sequence[str]) -> str:
-    """' AND (startsWith(source_uri, …) OR …)' over the non-empty `prefixes`, a range of
-    the sort key each; '' when none."""
+def prefix_term(params: dict[str, Any], prefixes: Sequence[str]) -> str:
+    """'(startsWith(source_uri, …) OR …)' over the non-empty `prefixes`, a range of the
+    sort key each, bound as `pfx<i>`; '' when none."""
     live = [p for p in prefixes if p]
-    if not live:
+    params |= {f"pfx{i}": p for i, p in enumerate(live)}
+    arms = " OR ".join(f"startsWith(source_uri, {{pfx{i}:String}})" for i in range(len(live)))
+    return f"({arms})" if live else ""
+
+
+def source_homes_term(params: dict[str, Any], homes: Sequence[tuple[str, str]]) -> str:
+    """The term that keeps the documents of a source filter's `homes`, each `(namespace,
+    tag)` where a selected source's documents live; '' when none. It names the tags alone
+    first, which the tags bloom index skips granules by, then binds each to its
+    namespace: a source name is unique only there. Each list binds in as many parameters
+    as one form field each carries (`ch_params.has_one_of`)."""
+    if not homes:
         return ""
-    clauses = []
-    for i, p in enumerate(live):
-        clauses.append(f"startsWith(source_uri, {{pfx{i}:String}})")
-        params[f"pfx{i}"] = p
-    return " AND (" + " OR ".join(clauses) + ")"
+    tags = sorted({tag for _, tag in homes})
+    any_tag, by_tag = ch_params.has_one_of("tags", tags, "src_tags")
+    any_home, by_home = ch_params.has_one_of(
+        "arrayMap(t -> (namespace, t), tags)", list(homes), "src_homes", of="Tuple(String, String)"
+    )
+    params |= by_tag | by_home
+    return f"{any_tag} AND {any_home}"
+
+
+def prefixes_sql(params: dict[str, Any], prefixes: Sequence[str]) -> str:
+    """`prefix_term` as ' AND …'; '' when none."""
+    term = prefix_term(params, prefixes)
+    return f" AND {term}" if term else ""
 
 
 def path_after_sql(params: dict[str, Any], after: PathBound | None) -> str:

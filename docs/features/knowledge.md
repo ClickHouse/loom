@@ -5192,6 +5192,70 @@ refused beside it. A server a release behind names `sources`, `kinds` and `date`
 `ignored_args` and searches every source
 ([rolling upgrades](../architecture/rolling-upgrades.md)).
 
+### Link filters
+
+`linked_to` and `not_linked` on `knowledge.search` and `search.query` keep or leave out
+documents by their [links](#reading-an-items-links), before any leg ranks, so a filtered
+page fills from the documents the filter keeps.
+
+```bash
+loom call knowledge.search query="login timeout" sources:='["issues"]' tags:='["state:closed"]' \
+  not_linked:='{"relations": ["fixes"], "direction": "in"}'
+loom call knowledge.search query="rollback" \
+  linked_to:='{"address": "<address>", "relations": ["fixes"], "direction": "in"}'
+```
+
+- `linked_to` keeps the documents a link reaches from the item at `address`, as a search
+  hit or a graph node names it. `namespace` names the namespace that holds the item
+  (`@me`: your personal collection), the one the search addresses when unset; an item
+  you cannot read reaches nothing, as one with no links. `direction` is read from the
+  item's side: `out` the links from it, `in` the links to it, `both` the default.
+  `relations` takes 1 to 16 names, as `links` on `knowledge.get` does; unset follows
+  every relation. The item's `namespace` widens the links `linked_to` reads, never those
+  `not_linked` counts.
+- `not_linked` leaves out each document that holds a link of `relations` in
+  `direction`, both required, `direction` read from the document's side. The first
+  example keeps the closed issues no change fixes: a fix is a `fixes` link to the issue.
+  The inverse name read the other way leaves out the same documents:
+  `{"relations": ["fixed_by"], "direction": "out"}`.
+- `authority`: `strong`, the default, counts the links a trusted rule states; `all`
+  counts the leads too.
+
+A link counts only when you read the item that asserts it and both its ends, as a
+[links read](#reading-an-items-links) serves it: a fix asserted in a namespace you
+cannot read is no fix, and a document it fixes stays in a `not_linked` search. A link at
+an alias of a document's address counts for the document, and one at the address of a
+[mirrored copy](#who-reads-a-sources-copies) counts for each copy of that address you
+read. `linked_to` keeps live documents, each as the copy its link resolves to; an entity
+end, a deleted item and an address that names no stored document keep nothing.
+
+Each filter reads within bounds and refuses rather than filter part of what it names:
+
+- **Links of the item.** `linked_to` reads at most `knowledge_links_traverse_max_nodes`
+  (2,500) links of its item; an item with more answers 422 `VALIDATION_FAILED`,
+  `reason` `limit_exceeded`, with `field` `linked_to`, the `setting` and its `limit`.
+  Name relations or a direction, or ask a platform admin to raise the setting.
+- **Documents holding a link.** `not_linked` reads its candidates, the documents of the
+  namespaces searched and the mirrored copies of the sources registered there that pass
+  the search's sources, kinds, tags, `uri_prefix` and dates, and leaves out at most
+  `knowledge_links_traverse_max_nodes` of them. More answers `limit_exceeded` with
+  `field` `not_linked`: narrow the search by kinds, sources, tags, `uri_prefix` or
+  dates.
+- **Candidates.** `not_linked` reads at most 20,000 candidates; a search with more
+  answers `reason` `link_filter_candidates`, narrowed the same way, before any link is
+  read.
+
+A relation the addressed namespace does not register answers 422 `relation_unknown`
+with `field` `linked_to.relations` or `not_linked.relations`, and an address no link can
+name `link_filter_address`; both before any link is read. Neither filter applies beside
+`live_sources`, or at another time (`known_as_of`, `as_of`); the repository documents a
+[code scope](#how-do-agents-search-documents-beside-their-code) adds are left out, and a
+filtered search records no [knowledge gap](#knowledge-gaps). A cursor holds to the
+filters it was cut for. Until every live replica reads the link tables, `linked_to`
+keeps no document and `not_linked` leaves none out. A server a release behind names the
+fields in `ignored_args` and searches unfiltered, and the SDKs raise their not-applied
+error ([how the filters read](../architecture/links.md#filters)).
+
 ### Copies, seen hits and one hit per document
 
 One passage can sit at several addresses: a page two sources synced, a mirrored copy

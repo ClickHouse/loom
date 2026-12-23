@@ -464,6 +464,8 @@ _FILTERS: dict[str, Any] = {
     "every_token": ["policy"],
     "docset": DocSetFilter(contains="policy excerpt"),
     "record_ns": record_bound_ns(datetime(2020, 1, 1, tzinfo=UTC)),
+    "linked_docs": (("docs", "doc://a"),),
+    "unlinked_docs": (("docs", "doc://b"),),
 }
 
 
