@@ -171,10 +171,10 @@ without `--namespace` writes, and `loom lint DIR` checks each folder of it (with
 Before writing, the import reads the live rows and pending proposals it may write (the
 `--agent` identity's, or every writer's without it) and skips every concept whose row
 already holds what the write would send: the value (`content_sha256`), type, tags,
-confidence, `valid_at`, `valid_to`, `source_trace` and `source_class` (the declared class,
-else `imported`), and, when the bundle carries them, the entities, the pin, the files
-(in any order and case) and the source resource (`sources:`, compared with the row's
-`source_resource_id`). The
+confidence, `valid_at`, `valid_to`, the source resource (`sources:`, the row's
+`source_resource_id`), `source_trace` and `source_class` (the declared class, else
+`imported`), and, when the bundle carries them, the entities, the pin and the files
+(in any order and case). The
 [tags the server owns](../../concepts/memory.md#how-the-state-is-stored) are compared on
 neither side, because the target drops them from a write and keeps its own: a copy carries
 no record status or set-aside from the source, and no `decision:owner:` or

@@ -534,7 +534,9 @@ def test_a_second_import_leaves_a_copy_that_names_a_source_as_it_is(
     copied to another tenant beside a row that names none. The copy holds the source, and
     the second and third imports write nothing: each copy keeps its version, its one stored
     version and its `reinforcement_count`. Once the source row names another resource, the
-    next import writes that copy alone, and the import after it writes nothing."""
+    next import writes that copy alone, and the import after it writes nothing. Once the
+    source row names none, the next import writes that copy alone, which then holds no
+    source, and the import after it writes nothing."""
     url = control_plane_url
     ns = f"okf-source-{uuid.uuid4().hex[:6]}"
     seed = mint_test_token(org=SRC_ORG, namespaces=[ns], subject="seeder")
@@ -588,6 +590,14 @@ def test_a_second_import_leaves_a_copy_that_names_a_source_as_it_is(
     assert moved["sourced"][2:] == ("runbook/deploy.md", 2)
     assert "0 written, 2 unchanged, 0 failed (" in sync(5)
     assert copies() == moved
+
+    at_source("sourced")
+    assert "1 written, 1 unchanged, 0 failed (" in sync(6)
+    cleared = copies()
+    assert cleared["plain"] == first["plain"]
+    assert cleared["sourced"][2:] == ("", 3)
+    assert "0 written, 2 unchanged, 0 failed (" in sync(7)
+    assert copies() == cleared
 
 
 def test_a_pin_reaches_the_copy_beside_its_duplicates(

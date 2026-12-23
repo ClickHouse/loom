@@ -18,10 +18,10 @@ LOOM_API_KEY="$PUBLIC_WRITER" loom import /tmp/bundle --server-url "$PUBLIC_URL"
 
 - **Nothing, when nothing changed.** The import reads the live rows and pending proposals
   under its identity first and skips a concept whose row already holds the same value,
-  type, tags, confidence, `valid_at`, `valid_to`, `source_trace` and `source_class` (the
-  declared class, else `imported`), and the entities, the pin, the files and the source
-  resource (`sources:`) when the bundle carries them. Tags `memory.set` adds itself
-  (`sensitivity:`, `attribute:`) are not a difference, nor are the
+  type, tags, confidence, `valid_at`, `valid_to`, source resource (`sources:`),
+  `source_trace` and `source_class` (the declared class, else `imported`), and the
+  entities, the pin and the files when the bundle carries them. Tags `memory.set` adds
+  itself (`sensitivity:`, `attribute:`) are not a difference, nor are the
   [tags the server owns](../concepts/memory.md#how-the-state-is-stored) (`kind-status:`,
   `set-aside:`, `decision:owner:`, `decision:maker:` and their companions), which the
   public Loom drops from a write, nor the `semantic` type it stores
@@ -160,11 +160,11 @@ names no org with no `--org`, or an agent's run without a token.
   deletes anything: a run with a copy to prune in that window exits 1 with its writes
   sent, and the first run after the upgrade prunes the copies. The job needs no pause.
   `--dry-run` sends no delete, so it shows neither answer.
-- Upgrade the public Loom before the job's CLI. When a bundle carries `loom.files` and the
-  target's listing returns one of its rows (a live row or a pending proposal, not a
-  rejected copy), the import reads `files` of those rows with `memory.bulk_get`. When a
-  concept of the bundle has `sources:`, the same read asks for `source_resource_id`. A
-  replica too old to serve a field it is asked for answers 422, and the run exits 1 before
+- Upgrade the public Loom before the job's CLI. When the target's listing returns a row
+  of the bundle (a live row or a pending proposal, not a rejected copy), the import reads
+  `valid_to`, `source_class`, `content_sha256`, `entities` and `source_resource_id` of
+  those rows with `memory.bulk_get`, and `files` when the bundle carries `loom.files`. A
+  replica too old to serve one of those fields answers 422, and the run exits 1 before
   any write; a later run against an upgraded replica writes the changes. Of a concept the
   listing did not return, the import reads by key only `status`, `content_sha256`,
   `source_trace` and `updated_at`, and a replica that does not serve one of them by key
@@ -214,8 +214,7 @@ Loom embeds a searchable text before it refuses one for a previous deletion. The
 reads by key every concept of the bundle: one `memory.bulk_get` per 500 rows of each
 (agent, user, session) that the listing returned, and one per 500 concepts of each that
 it did not return (a new concept, or a copy rejected at the public Loom, which no listing
-returns), on every run. A bundle that carries `loom.files` or `sources:` adds a field to
-the first read and no request. The second read asks only for the four fields that tell a
+returns), on every run. The second read asks only for the four fields that tell a
 rejected copy. With `LOOM_CH_READ_YOUR_WRITES` on (the default), a public Loom that keeps
 live memory in ClickHouse runs the locate of such a call twice when a key it names has no
 row there (a new concept, one merged into another key, or a text deleted there). For a
