@@ -34,7 +34,7 @@ def _entry(namespace: str, repo: str, **fields: object) -> repos.RepoConfig:
 
 
 ENTRIES = (
-    _entry(APP, "acme/app"),
+    _entry(APP, "acme/app", git_branch="main"),
     _entry("code-app-next", "acme/app", git_branch="next"),
     _entry(MAIN, "acme/main"),
     _entry(SECRET, "acme/secret", classification="restricted"),
@@ -127,7 +127,7 @@ def test_the_one_repository_its_caller_reads_answers_a_client_that_names_none() 
 
 def test_the_branches_of_one_repository_are_one_named_by_the_trunk() -> None:
     assert _resolve(auth=_reads("code-app-next", APP)) == ONLY_APP
-    branch = CodeSource("code-app-next", "only_readable", "acme/app")
+    branch = CodeSource("code-app-next", "only_readable", "acme/app", branch="next")
     assert _resolve(auth=_reads("code-app-next")) == branch
 
 

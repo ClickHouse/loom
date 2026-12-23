@@ -23,6 +23,7 @@ from server.code.app.repos import known_readable_namespaces, repo_slug
 from server.code.domain.index.repos import (
     default_code_namespace,
     derived_once,
+    is_trunk,
     repo_for_namespace,
 )
 from server.code.domain.scope import current_code_scope
@@ -51,6 +52,7 @@ class CodeSource:
     other: bool = False  # the checkout is known to be another repository
     # The checkout is known and is no repository the caller is told of; never beside a scope.
     unindexed: bool = False
+    branch: str = ""  # of a default only: the branch it indexes, "" for a trunk
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,6 +62,7 @@ class ReadableRepo:
     repo: str  # owner/name
     namespace: str  # its trunk's, or the first branch's the caller reads
     tag: str  # `repo:<id>`, "" where its entry has no id
+    branch: str  # the one `namespace` indexes, "" for a trunk
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,13 +115,18 @@ async def resolve_code_source(
         unindexed = bool(scoped or (checkout and scope is None))
         if default := _default(org):
             return CodeSource(
-                default, "deployment_default", _repo_name(org, default), bool(checkout), unindexed
+                default,
+                "deployment_default",
+                _repo_name(org, default),
+                bool(checkout),
+                unindexed,
+                _branch(org, default),
             )
         if auth is not None and not for_audience and unbound_connection():
             readable = await readable_code(auth, org)
             if readable is not None and len(readable.repositories) == 1:
                 [only] = readable.repositories
-                return CodeSource(only.namespace, "only_readable", only.repo)
+                return CodeSource(only.namespace, "only_readable", only.repo, branch=only.branch)
         return CodeSource("", "none", unindexed=unindexed)
 
 
@@ -171,7 +179,7 @@ def _repositories(org: str, namespaces: Sequence[str]) -> tuple[ReadableRepo, ..
             trunk = trunk or trunk_namespace_of(org, ns)
             named[trunk] = trunk if trunk in readable else named.get(trunk, ns)
         found = [
-            ReadableRepo(_repo_name(org, ns), ns, namespace_repo_tag(org, ns))
+            ReadableRepo(_repo_name(org, ns), ns, namespace_repo_tag(org, ns), _branch(org, ns))
             for ns in named.values()
         ]
     return tuple(sorted(found, key=lambda r: (r.repo, r.namespace)))
@@ -233,6 +241,12 @@ async def _is_another(auth: AuthInfo | None, org: str, checkout: str, scoped: st
 def _repo_name(org: str, namespace: str) -> str:
     cfg = repo_for_namespace(org, namespace)
     return (repo_slug(cfg.repo) or cfg.repo) if cfg is not None else ""
+
+
+def _branch(org: str, namespace: str) -> str:
+    """The branch `namespace` indexes, "" for a trunk and for no repository."""
+    cfg = repo_for_namespace(org, namespace)
+    return cfg.git_branch if cfg is not None and not is_trunk(cfg) else ""
 
 
 def _default(org: str) -> str:

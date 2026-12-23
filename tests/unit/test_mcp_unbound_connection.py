@@ -47,7 +47,7 @@ BIND = (
     "`X-Loom-Code-Scope: acme/code-app` in the project's own MCP config, not in a user-wide "
     "one."
 )
-
+NEXT = dataclasses.replace(answers._entry(APP), namespace="code-app-next", git_branch="next")
 
 # The callers whose answers reach an audience: a token bound to one, and a bot that has to
 # name one on each call.
@@ -142,10 +142,9 @@ def test_a_caller_of_several_is_told_that_nothing_is_bound_and_three_of_them(
     """The branches of one are one, an entry with no id has no tag, and the rest of the
     repositories are neither named nor counted."""
     api = answers._entry("code-api")
-    nightly = repo_config(org=ORG, namespace="code-app-next", repo="acme/app", git_branch="next")
     notes = repo_config(org=ORG, namespace="code-about", repo="about")
-    configure_repositories(monkeypatch, *answers.ENTRIES, api, nightly, notes)
-    told = _initialize(MAIN, APP, "code-app-next", "code-about", "code-api")
+    configure_repositories(monkeypatch, *answers.ENTRIES, api, NEXT, notes)
+    told = _initialize(MAIN, APP, NEXT.namespace, "code-about", "code-api")
     api_tag, app_tag = namespace_repo_tag(ORG, "code-api"), namespace_repo_tag(ORG, APP)
     assert (
         "\n\nThis connection is not bound to a repository, so Loom cannot tell which one you "
@@ -299,6 +298,26 @@ def test_an_answer_from_the_deployments_default_starts_by_naming_it(
     body = answers._body(answers._mcp("code.search", SEARCH, client=client))
     assert next(iter(body)) == "source_note"
     assert body["source_note"] == FROM_MAIN and body["source_basis"] == "deployment_default"
+
+
+def test_a_branch_that_answers_in_place_of_the_trunk_is_named(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Else an agent in a checkout of the trunk takes its paths and lines for its own."""
+    configure_repositories(monkeypatch, *answers.ENTRIES, NEXT)
+    place, other = "branch `next` of `acme/app`", "If your checkout is another repository or branch"
+    only = f"{place}, the only repository you can read here. {other}"
+    not_yours = "these paths and lines are not in your files: use grep and Read."
+    assert f"Code tools answer from {only}, use grep and Read." in _initialize(NEXT.namespace)
+    assert f"You can read {place} (namespace `code-app-next`, " in _initialize(NEXT.namespace, MAIN)
+
+    def note(*reads: str) -> str:
+        return str(answers._body(answers._mcp("code.search", SEARCH, reads=reads))["source_note"])
+
+    assert note(NEXT.namespace) == f"From {only}, {not_yours}"
+    monkeypatch.setattr(settings, "code_namespace", NEXT.namespace)
+    default = f"From {place}, this server's default repository. {other}, {not_yours}"
+    assert note(NEXT.namespace, MAIN) == default
 
 
 def test_a_namespace_no_index_has_is_answered_with_no_read_of_what_the_caller_reads(

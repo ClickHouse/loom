@@ -55,8 +55,8 @@ OTHER_REPOSITORY: Final = (
 )
 READ_THE_CHECKOUT: Final = "Use grep and Read for this checkout."
 DEFAULTED: Final = (
-    "From `{repo}`, {which}. If your checkout is another one, these paths and lines are not "
-    "in your files: use grep and Read."
+    "From {place}, {which}. If your checkout is {another}, these paths and lines are not in "
+    "your files: use grep and Read."
 )
 # By the basis of a repository that no header and no argument named.
 WHICH: Final = {
@@ -64,8 +64,8 @@ WHICH: Final = {
     "deployment_default": "this server's default repository",
 }
 ONE_REPO: Final = (
-    "Code tools answer from `{repo}`, the only repository you can read here. If your checkout "
-    "is another one, use grep and Read."
+    "Code tools answer from {place}, the only repository you can read here. If your checkout "
+    "is {another}, use grep and Read."
 )
 ONE_REPO_TAG: Final = "Put the tag `{tag}` on memories about its code."
 UNBOUND: Final = (
@@ -154,13 +154,25 @@ def _about_the_source(source: CodeSource) -> str:
     repo = source.repo or source.namespace
     if not (source.other or source.unindexed):
         which = WHICH.get(source.basis)
-        return DEFAULTED.format(repo=repo, which=which) if which else ""
+        return DEFAULTED.format(which=which, **_place(repo, source.branch)) if which else ""
     sentences = [OTHER_REPOSITORY.format(repo=repo)]
     if source.unindexed:
         sentences.insert(0, CHECKOUT_NOT_INDEXED)
     if source.basis != "scope":  # a person who scoped the connection wants that repository
         sentences.append(READ_THE_CHECKOUT)
     return " ".join(sentences)
+
+
+def _place(repo: str, branch: str) -> dict[str, str]:
+    """The words for what a namespace indexes, and for a checkout of anything else. A
+    `branch` that is no trunk is named: an agent in a checkout of the trunk would else take
+    its paths and lines for its own."""
+    if branch:
+        return {
+            "place": f"branch `{branch}` of `{repo}`",
+            "another": "another repository or branch",
+        }
+    return {"place": f"`{repo}`", "another": "another one"}
 
 
 async def connection_binding(auth: AuthInfo, *, for_audience: bool) -> tuple[str, str]:
@@ -189,7 +201,7 @@ async def connection_binding(auth: AuthInfo, *, for_audience: bool) -> tuple[str
     if source.basis == "scope":
         return "bound", ""
     if source.basis == "only_readable":
-        said = [ONE_REPO.format(repo=source.repo)]
+        said = [ONE_REPO.format(**_place(source.repo, source.branch))]
         if tag := namespace_repo_tag(org, source.namespace):
             said.append(ONE_REPO_TAG.format(tag=tag))
         return "defaulted", " ".join(said)
@@ -203,7 +215,8 @@ async def connection_binding(auth: AuthInfo, *, for_audience: bool) -> tuple[str
     if not readable.repositories:
         return "refused", ""
     repos = [
-        f"`{r.repo}` (namespace `{r.namespace}`{f', tag `{r.tag}`' if r.tag else ''})"
+        f"{_place(r.repo, r.branch)['place']} (namespace `{r.namespace}`"
+        f"{f', tag `{r.tag}`' if r.tag else ''})"
         for r in readable.repositories[:REPOS_NAMED]
     ]
     return "refused", UNBOUND.format(repos=listed(repos))
