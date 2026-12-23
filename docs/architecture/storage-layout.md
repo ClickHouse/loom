@@ -2923,9 +2923,9 @@ across two databases, each needing a protocol of its own.
   `CANONICAL_OWNER_TABLES`, `NO_MEMORY_CONTENT`)
   and `server/erasure/store/steps_pg.py` (`PG_CENSUS`, `PG_NAMESPACE_ONLY`, `PG_SESSION`,
   `PG_NO_MEMORY_CONTENT`): the census each Erasure cell names.
-- `server/erasure/app/saga_steps.py` (`PG_ONLY_STEPS`) and
-  `server/erasure/app/replay.py` (`PG_STEPS`, `replay`): the saga steps classified by
-  store.
+- `server/erasure/app/saga_steps.py` (`PG_ONLY_STEPS`), `server/erasure/app/saga.py`
+  (`PG_STEPS`) and `server/erasure/app/replay.py` (`replay`): the saga steps classified
+  by store.
 - `server/core/leases.py` (`take`, `cluster_lease`) and `server/core/pg_lease.py`
   (`check_lease`, `leased`): today's leases and the delivery fencing.
 - `server/memory/store/pg_memory.py` (`capture`, `redact`, `redacted_since`) and

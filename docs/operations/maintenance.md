@@ -215,6 +215,9 @@ table the last census found rows in runs again even if the checkpoint lists it a
 and so do a user erasure's rewrite of the user's name on other writers' documents
 (`document_people.scrub`) and the record of the documents the steps skipped under a
 legal hold (`erasure_hold_waits.record`).
+Under the Postgres authority a run again of an abandoned saga also runs each Postgres
+step the erasure's ledger row does not record, and `idempotency.delete` and a user
+erasure's `namespaces.forget_optout_adder`, which mark nothing.
 `--skip-external` (with `--resume`, failed `namespace_list` sagas only; refused with
 `--completed-since` and `--purge`) finishes the Loom tables when an external backend
 keeps failing. `--completed-since <ISO timestamp>` takes the completed sagas whose

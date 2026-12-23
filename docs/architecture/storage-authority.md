@@ -2453,7 +2453,7 @@ abandoned saga it runs again. Before that checkpoint the run writes the erasure'
 takes off the checkpoint each Postgres step `erasure_ledger.pg_steps` does not record, with
 the two that mark nothing (`idempotency.delete`, `namespaces.forget_optout_adder`), so each
 of those runs in that run; a record that cannot be written or a ledger row that cannot be
-read ends the run before any write.
+read ends the run before any other write.
 The recovery pass abandons a saga whose attempts are spent once
 its row has had no checkpoint for 300 seconds, so a run whose step takes longer reads as
 abandoned in either mode until its next checkpoint, as it does after a pass that read
