@@ -1380,10 +1380,10 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   delete, redaction or erasure writes under its op's governed path, and with a governance
   journal store configured hands the outbox its record first, which a backup from before
   the removal lacks: a refused record fails the entry before it writes. An erasure
-  is run again when it completed from three times the write limit
+  is run again when it completed from four times the write limit
   (`LOOM_CH_TIMEOUT_WRITE_S`) and 5 seconds, the bound on two clocks' skew, before
   `--point` on, to the second: its completion is stamped on the clock of the process that
-  ran it, before its receipt and its completed row are written. `--point` is the time the
+  ran it, before its governance and audit receipts and its completed row are written. `--point` is the time the
   backup started, in UTC when it carries no offset; an earlier time runs again an erasure
   that completed in between, which deletes what its user wrote after it, and a later one
   is refused when the copy holds no completed row of an erasure it would skip. Take it
@@ -1639,7 +1639,7 @@ event id, which a receiver drops as a repeat. A version an earlier entry's redac
 the same run scrubbed, a copy on its key or a profile version built from its memory, gets
 its own `memory.redact` row too; one marked otherwise, by a failed call or on one stored
 row beside an unmarked one, is scrubbed by its own entry. It prints one line per entry
-from three times the write limit and the clocks' skew before the point, and one for each
+from four times the write limit and the clocks' skew before the point, and one for each
 earlier entry it issues, does not carry or that fails, with a count of the rest; a pattern is
 named by its id, never its text. It exits 1 when one failed, after running the rest; run
 again, it issues only what the copy still lacks. The erasure's receipt, from `erasure.status` of the same id, is then a census

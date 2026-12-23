@@ -443,3 +443,57 @@ def test_the_live_heads_of_a_key_are_read_whether_or_not_search_serves_them(
     live, served = asyncio.run(run())
     assert live == [f'"the value of {s}"' for s in ("s1", "s2", "s3", "s4")]
     assert served == ['"the value of s1"']
+
+
+@pytest.mark.parametrize("own_type", [True, False])
+async def test_a_carried_tombstone_a_clear_alone_wrote_leaves_its_own_type_s_records(
+    monkeypatch: pytest.MonkeyPatch, own_type: bool
+) -> None:
+    """`loom restore-carry` carries a tombstone of a copy's head, a decision, for deletes of
+    the key that removed a note: the search rows go below the delete, and the note's type
+    bounds what else goes. When a delete of a type removed the head too, its own records
+    close and the summaries built from it are downgraded, as that delete did; when a clear
+    alone removed it, both stay, as the store keeps them."""
+    from types import SimpleNamespace
+
+    asked: list[Any] = []
+
+    async def vectors(*key: Any, version: int, **_: Any) -> None:
+        asked.append(("vectors", version))
+
+    async def chunks(row: Any, **_: Any) -> None:
+        asked.append("chunks")
+
+    async def records(org: str, ns: str, key: str, writer: Any, *, schema: str, **_: Any) -> int:
+        asked.append(("records", schema))
+        return 0
+
+    async def summaries(*_: Any, **__: Any) -> tuple[int, int]:
+        asked.append("summaries")
+        return 0, 0
+
+    monkeypatch.setattr(handlers, "get_client", lambda: None)
+    monkeypatch.setattr(memory_repo, "tombstone_embeddings_for_key", vectors)
+    monkeypatch.setattr(set_chunks, "tombstone_row_chunks", chunks)
+    monkeypatch.setattr(memory_repo, "close_writer_records", records)
+    monkeypatch.setattr(memory_repo, "downgrade_consolidated_dependents", summaries)
+    head = SimpleNamespace(
+        org="acme",
+        namespace="shop",
+        agent="a",
+        user_id="u",
+        session_id="-",
+        memory_key="k",
+        memory_type="decision",
+    )
+    await handlers._retire_derived(
+        head,
+        version=8,
+        op="memory.delete",
+        strict=True,
+        carried=(8, BEFORE),
+        types={"semantic": Removed(6, BEFORE)},
+        own_type=own_type,
+    )
+    own = [("records", "decision"), "summaries"] if own_type else []
+    assert asked == [("vectors", 8), "chunks", *own]

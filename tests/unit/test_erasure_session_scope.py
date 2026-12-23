@@ -17,7 +17,7 @@ from pydantic import ValidationError
 
 from server.cli import hygiene, instance_export
 from server.core.ch import driver_params
-from server.core.errors import BackendUnavailableError
+from server.core.errors import BackendUnavailableError, GovernanceOutboxUnavailable
 from server.core.errors import ValidationError as LoomValidationError
 from server.erasure.api.erasure import ErasureExportInput, ErasureRequestInput
 from server.erasure.app import handlers, ledger_reads, replay, saga
@@ -674,8 +674,16 @@ async def test_a_carried_session_saga_completes_with_no_step_after_its_receipt(
         written.append((event_type, kw["subject"]))
         return ""
 
+    async def journalled(change: Any, **_: Any) -> list[str]:
+        if refused[0]:
+            raise GovernanceOutboxUnavailable()
+        written.append((change.kind, change.body))
+        return [change.record_id]
+
+    refused = [False]
     monkeypatch.setattr(erasure_ledger, "insert_request_checkpoint", checkpoint_row)
     monkeypatch.setattr(saga.audit, "emit_strict", strict)
+    monkeypatch.setattr(saga.governance_journal, "record", journalled)
     input = _request(_scope(), purge=True)
     asked = datetime(2026, 1, 9, 12, 0, 0)
     row = saga.request_row_template(
@@ -688,21 +696,37 @@ async def test_a_carried_session_saga_completes_with_no_step_after_its_receipt(
         detail="",
     )
     verified = datetime(2026, 1, 2, 3, 4, 5, 678000)
+    # The governance receipt goes first: one refused stops the rest.
+    refused[0] = True
+    with pytest.raises(GovernanceOutboxUnavailable):
+        await saga.complete_session_carried(input, row, "e-carried", verified)
+    assert [kind for kind, _ in written] == ["in_progress"]
+    refused[0] = False
+    written.clear()
     with pytest.raises(BackendUnavailableError):
         await saga.complete_session_carried(input, row, "e-carried", verified)
-    ((kind, running),) = written
+    (kind, running), (journal, _) = written
     assert kind == "in_progress" and running["verified_at"] == verified
+    assert journal == "erasure.receipt"
     down[0] = False
     written.clear()
     await saga.complete_session_carried(input, row, "e-carried", verified)
-    assert "restore_carry" not in written[1][1]
+    assert "restore_carry" not in written[2][1]
     written.clear()
     with saga.restore_carry_apply():
         await saga.complete_session_carried(input, row, "e-carried", verified)
-    assert written[1][1]["restore_carry"] is True
+    assert written[2][1]["restore_carry"] is True
     kinds = [kind for kind, _ in written]
-    assert ran == [] and kinds == ["in_progress", "erasure.completed", "completed"]
-    (_, running), (_, receipt), (_, done) = written
+    assert ran == [] and kinds == [
+        "in_progress",
+        "erasure.receipt",
+        "erasure.completed",
+        "completed",
+    ]
+    (_, running), (_, record), (_, receipt), (_, done) = written
+    assert record["erasure_id"] == "e-carried" and record["residue"] is None
+    assert record["steps_completed"] == done["steps_completed"]
+    assert record["completed_at"].startswith(done["completed_at"].isoformat()[:19])
     assert running["steps_completed"] == sorted(STEP_NAMES) and running["verified_at"] == verified
     assert running["actor"] == f"{erasure_ledger.APPLY_ACTOR_PREFIX}x"
     assert receipt["verified_at"] == "2026-01-02T03:04:05.678000+00:00"

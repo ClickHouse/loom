@@ -2397,7 +2397,15 @@ async def _apply_run(path: Path, run: _Apply, checkpoints_after_point: bool) -> 
             file=sys.stderr,
         )
         return 2
-    if failed := await _steps(path, run):
+    failed = await _steps(path, run)
+    if run.unkept:  # before a failed run's end: a run again may find no rows left to say it
+        print(
+            f"loom restore-carry: {len(run.unkept)} deletes are carried without their "
+            "tombstone in the copy's history, which an export of the copy then lacks: keep "
+            "this record for another restore of the backup",
+            file=sys.stderr,
+        )
+    if failed:
         print(f"loom restore-carry: {failed} entries failed; run again", file=sys.stderr)
         return 1
     uncarried += len(run.not_carried)
@@ -2412,13 +2420,6 @@ async def _apply_run(path: Path, run: _Apply, checkpoints_after_point: bool) -> 
             f"loom restore-carry: {len(run.deletes_left)} keys are left that the record does "
             "not prove a delete of: carry each one named whose writer deleted it, as its "
             "line says",
-            file=sys.stderr,
-        )
-    if run.unkept:
-        print(
-            f"loom restore-carry: {len(run.unkept)} deletes are carried without their "
-            "tombstone in the copy's history, which an export of the copy then lacks: keep "
-            "this record for another restore of the backup",
             file=sys.stderr,
         )
     if sessions_left:
@@ -2619,12 +2620,12 @@ def _runs_again(point: datetime, e: dict[str, Any]) -> bool:
 
 def margin() -> timedelta:
     """How long before the point an erasure's completion may be stamped while its ledger
-    row lands after it: its receipt's insert, then the row's wait and insert, each bounded
-    by the write limit (`saga._record_completed`). Every step of the erasure landed before
-    the stamp."""
+    row lands after it: its governance receipt's insert, its audit receipt's, then the
+    row's wait and insert, each bounded by the write limit (`saga._record_completed`).
+    Every step of the erasure landed before the stamp."""
     from server.core.ch import write_limit_s
 
-    return timedelta(seconds=3 * write_limit_s())
+    return timedelta(seconds=4 * write_limit_s())
 
 
 async def _unfinished_erasures(path: Path, run: _Apply, named: set[tuple[str, str, str]]) -> int:
@@ -2851,22 +2852,32 @@ async def _audit(
 
 
 def _removing(run: _Apply, e: dict[str, Any], path: str) -> AbstractAsyncContextManager[Any]:
-    """The governed removal path `path` an entry's carry writes under, as its op wrote: its
-    record, filed under the entry's identity by the writing principal and naming the
-    entry's memory id (and the version a memory.delete_version checked or a redaction
-    ended), is written before the block's first write, a refused one failing the entry
-    (`governance_journal.removal`). A backup from before the removal holds none of it. The
+    """The governed removal path an entry's carry writes under, as its op wrote: its
+    record, filed under the entry's identity by the writing principal, is written before
+    the block's first write, a refused one failing the entry (`governance_journal.removal`).
+    A backup from before the removal holds none of it. A redaction's (`path`
+    memory.redact) names the entry's memory id and version. A delete's names what the
+    carry removes, the record's newest proven delete of the key, whose tombstone it writes
+    (`_newest_deletes`): its memory id, under memory.clear when only clears removed the key
+    (`_cleared_only`), memory.delete_version with the version it checked, else
+    memory.delete; an unproven entry's own, for a key the record proves no delete of. The
     dry run writes nothing, and no record."""
     from server.core import governance_journal
     from server.memory.app.provenance import writer_actor
+    from server.memory.store.rows import identity_key
 
     if not run.apply:
         return nullcontext()
-    body: dict[str, Any] = {"ids": [str(e["memory_id"])]}
+    memory_id, version, checked = str(e["memory_id"]), int(e["version"]), e.get("checked")
+    key = identity_key(e)
+    if path != "memory.redact" and key in run.newest:
+        memory_id, (version, checked) = run.newest_rows[key][0], run.newest[key]
+        path = "memory.clear" if _cleared_only(run, key) else path
+    body: dict[str, Any] = {"ids": [memory_id]}
     if path == "memory.redact":
-        body["version"] = int(e["version"])
-    elif e.get("checked") is not None:
-        path, body["version"] = "memory.delete_version", int(e["checked"])
+        body["version"] = version
+    elif path == "memory.delete" and checked is not None:
+        path, body["version"] = "memory.delete_version", int(checked)
     return governance_journal.removal(
         path,
         org=str(e["org"]),
@@ -2986,8 +2997,6 @@ def _covers(run: _Apply, key: tuple[str, ...], own: _Bound) -> bool:
     type leaves a procedure's runs, or a kind's records, that only the earlier one
     removed, which the entry counts (`_floor`)."""
     before, proven = run.deleted[key]
-    if own.cleared:
-        return True
     if _cleared_only(run, key) or before < own.before:
         return False
     if run.newest[key][1] is not None and not own.checked:
@@ -3011,26 +3020,32 @@ def _as_entry(newest: tuple[int, int | None]) -> dict[str, Any]:
 
 
 def _floor(run: _Apply, e: dict[str, Any], derived: _Bound) -> _Bound | None:
-    """What an entry the record does not prove counts is above the bound of the record's
-    proven deletes of its key, which their carry retires: `derived` at their version,
-    chunk rule and time, of its types each at their last delete of it, and of none they
-    did not remove, else None. Counted at both bounds, the rows only its own delete
-    removed are the difference, in the dry run as in the apply."""
+    """What of the rows an entry the record does not prove counts (`derived`) the carry of
+    the record's proven deletes of its key also retires: each part of the bound at the
+    narrower of the two, its version and time, its chunk rule, a memory.delete_version's
+    when either is one, and each of its types at the earlier of its two last deletes, of
+    none they did not remove, and a clear's when either is one; else None. Counted at both
+    bounds, the rows only its own delete removed are the difference, in the dry run as in
+    the apply."""
+    from server.memory.domain.delete_marks import Removed
     from server.memory.store.rows import identity_key
 
     key = identity_key(e)
     if key not in run.newest:
         return None
     before, proven = run.deleted[key]
-    types = {t: proven[t] for t in derived.types if t in proven}  # of what `derived` counts
     version, checked = run.newest[key]
-    # By the proven carry's own chunk rule, a memory.delete_version's when its newest is.
-    return derived._replace(
-        version=version,
-        checked=checked is not None,
-        before=before,
-        types=types,
-        cleared=_cleared_only(run, key),
+    types = {
+        t: Removed(min(d.version, proven[t].version), min(d.at, proven[t].at))
+        for t, d in derived.types.items()
+        if t in proven
+    }
+    return _Bound(
+        min(derived.version, version),
+        derived.checked or checked is not None,
+        min(derived.before, before),
+        types,
+        derived.cleared or _cleared_only(run, key),
     )
 
 
@@ -3421,7 +3436,9 @@ async def _headless(
     return f"{ISSUED if run.apply else WOULD}, {_DELETED_ROWS if deleted else _DERIVED_ROWS}"
 
 
-async def _keep_delete(run: _Apply, e: dict[str, Any], *, below: int | None = None) -> bool:
+async def _keep_delete(
+    run: _Apply, e: dict[str, Any], *, below: int | None = None, write: bool = True
+) -> bool:
     """The tombstone of the record's newest delete of a key whose deleted value the copy
     holds no live row of, with a sweep's marker for a sweep's, written into its history
     alone before the rows derived from that value are retired, with the trace the apply's
@@ -3432,7 +3449,8 @@ async def _keep_delete(run: _Apply, e: dict[str, Any], *, below: int | None = No
     tombstone stays `below`, above the newest version the delete removed
     (`keep_history_tombstone`). A run again after a failed retire finds the rows and the
     tombstone, which it leaves. The tombstone holds no value. Returns whether the copy
-    holds it, or in the dry run would: no version below the head may be free."""
+    holds it, or in the dry run or without `write` would: no version below the head may
+    be free."""
     import server.memory.store as memory_repo
     from server.memory.store.rows import identity_key
 
@@ -3448,7 +3466,7 @@ async def _keep_delete(run: _Apply, e: dict[str, Any], *, below: int | None = No
         trace=_trace(run, e, 0),
         below=below,
         removed=_removed(_as_entry(run.newest[key])),
-        apply=run.apply,
+        apply=run.apply and write,
         ch=run.ch,
     )
 
@@ -3523,35 +3541,43 @@ async def _later_head(
     the delete and loom.memory after holds of the value it removed is retired within the
     delete's own bound (`retire_headless`, which keeps the head's chunks), when the
     batch's read found any may be held (`derived`), after the delete's tombstone is kept
-    in the copy's history below the head (`_keep_delete`)."""
+    in the copy's history below the head (`_keep_delete`). With none held only whether it
+    could be is read: a run that retired them may have kept none, which an export of the
+    copy then lacks. A proven delete of the key that removes the head needs none: its
+    tombstone over the head names it (`_carried`)."""
     from server.memory.app import handlers
     from server.memory.store.rows import identity_key
 
     later = "skipped: the copy holds a later version"
-    if derived is None:
-        return later
     if e.get("unproven"):
+        if derived is None:
+            return later
         return await _unproven_rows(run, e, derived, summarized, left=later, head=head)
-    async with _removing(run, e, "memory.delete"):
-        # Below the later head; the dry run reads whether a version is free there.
-        kept = await _keep_delete(run, e, below=int(head.version))
-        found = await handlers.retire_headless(
-            identity_key(e),
-            derived.types,
-            version=derived.version,
-            before=derived.before,
-            checked=derived.checked,
-            apply=run.apply,
-            head=head,
-            summaries=summarized,
-            cleared=derived.cleared,
-        )
-    if not found:
-        return later
+    key = identity_key(e)
+    removes_head = _removed(_as_entry(run.newest[key])) >= int(head.version)
+    found = 0
+    if derived is None:
+        kept = removes_head or await _keep_delete(run, e, below=int(head.version), write=False)
+    else:
+        async with _removing(run, e, "memory.delete"):
+            # Below the later head; the dry run reads whether a version is free there.
+            kept = removes_head or await _keep_delete(run, e, below=int(head.version))
+            found = await handlers.retire_headless(
+                key,
+                derived.types,
+                version=derived.version,
+                before=derived.before,
+                checked=derived.checked,
+                apply=run.apply,
+                head=head,
+                summaries=summarized,
+                cleared=derived.cleared,
+            )
+    status = f"{ISSUED if run.apply else WOULD}, {_REMOVED_ROWS}" if found else later
     if kept:
-        return f"{ISSUED if run.apply else WOULD}, {_REMOVED_ROWS}"
-    run.unkept.add(identity_key(e))
-    return f"{ISSUED if run.apply else WOULD}, {_REMOVED_ROWS}; {_UNKEPT}"
+        return status
+    run.unkept.add(key)
+    return f"{status}; {_UNKEPT}"
 
 
 async def _carried(run: _Apply, e: dict[str, Any], head: Any, *, finish: bool) -> str:
@@ -3562,6 +3588,7 @@ async def _carried(run: _Apply, e: dict[str, Any], head: Any, *, finish: bool) -
     import server.memory.store as memory_repo
     from server.memory.api.models_crud import MemoryDeleteInput
     from server.memory.app import handlers
+    from server.memory.domain.delete_marks import restore_carry_copied
     from server.memory.store.rows import Identity, identity_key
 
     if not run.apply:
@@ -3572,9 +3599,15 @@ async def _carried(run: _Apply, e: dict[str, Any], head: Any, *, finish: bool) -
     # them may be of another type.
     before, types = run.deleted[identity_key(e)]
     cleared = _cleared_only(run, identity_key(e))
+    # A delete of a type after the copy's head, which an earlier apply's tombstone names,
+    # removed it; else a clear did, which left its own type's records and the summaries
+    # built from it.
+    copied = restore_carry_copied(head.source_trace) if finish else int(head.version)
+    own_type = copied is None or any(d.version > copied for d in types.values())
+    own = {"cleared": cleared, "own_type": own_type}
     async with _removing(run, e, "memory.delete"):
         if finish:
-            await handlers.retire_tombstoned(head, before=before, types=types, cleared=cleared)
+            await handlers.retire_tombstoned(head, before=before, types=types, **own)
         else:
             # The head's history row first, which a backup may lack (`keep_history_row`): a
             # redaction of its version the record carries reaches it there, and the
@@ -3584,7 +3617,7 @@ async def _carried(run: _Apply, e: dict[str, Any], head: Any, *, finish: bool) -
             trace = _trace(run, e, int(head.version))
             swept = str(e["swept"])
             await handlers.carry_tombstone(
-                head, expire_reason=swept, trace=trace, before=before, types=types, cleared=cleared
+                head, expire_reason=swept, trace=trace, before=before, types=types, **own
             )
     run.tombstoned.add(identity_key(e))
     if (sweep := _sweep(e)) is not None:
@@ -3814,12 +3847,13 @@ async def _scrub_beside(
     head holds it once cleared (`_keep_history`). The dry run counts the caches, and
     lists what it would issue as the apply decides it."""
     import server.memory.store as memory_repo
-    from server.memory.app.curation import record_schemas
+    from server.memory.app.curation import record_schemas, redaction_removal
 
     org, memory_id, version = str(e["org"]), str(e["memory_id"]), int(e["version"])
     key = _target_key(org, target)
     run.taken.update(("record", *key, r) for r in records)  # a later entry's are gone
-    async with _removing(run, e, "memory.redact"):
+    removal = redaction_removal(org, target, memory_id, version) if run.apply else nullcontext()
+    async with removal:
         removed = await _key_caches(run, org, target.memory_key)
         if held["applied"] and not (quotes or terms or records) and not removed:
             await _keep_history(run, e, held, target)  # an earlier run stopped before it

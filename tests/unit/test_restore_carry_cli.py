@@ -934,7 +934,7 @@ def test_an_erasure_within_the_write_bound_before_the_point_runs_again(
     completed.on("AND (last_checkpoint_at < {before:DateTime}", trusted)
     copy = _Copy(monkeypatch, _copy(completed))
     bound = restore_carry.margin()
-    assert bound == timedelta(seconds=3 * 60)  # the default write limit
+    assert bound == timedelta(seconds=4 * 60)  # the default write limit
     late = POINT - bound - timedelta(seconds=CLOCK_MARGIN_S - 1)
     early = POINT - bound - timedelta(seconds=CLOCK_MARGIN_S + 1)
     path = _record(tmp_path, _erasure(late, first), _erasure(early, second))
@@ -1075,7 +1075,8 @@ def test_a_carry_under_a_later_head_keeps_its_tombstone_below_it_or_says_it_cann
         return 1
 
     key = {"namespace": "n", "agent": "a", "user_id": "u1", "session_id": "-", "memory_key": "k1"}
-    ch = _copy(RecordingCH().on("AS lowest FROM loom.memory_embeddings", [key | {"lowest": 3}]))
+    lowest = [key | {"lowest": 3}]
+    ch = _copy(RecordingCH().on("AS lowest FROM loom.memory_embeddings", lowest))
     copy = _Copy(monkeypatch, ch)
     copy.heads = {"k1": _head(15)}
     monkeypatch.setattr(handlers, "retire_headless", retire)
@@ -1094,6 +1095,25 @@ def test_a_carry_under_a_later_head_keeps_its_tombstone_below_it_or_says_it_cann
             assert [(v, trace.rpartition("@")[2]) for *_, v, _, trace in copy.tombstones] == (
                 [(20, "20:10/0/semantic:20:" + str(int(AFTER.timestamp())))] if kept else []
             )
+    # A run again after the rows went still says so, and writes no tombstone.
+    lowest.clear()
+    assert _run(path, apply=True, ch=copy.ch) == 3
+    out, err = capsys.readouterr()
+    assert f"skipped: the copy holds a later version; {restore_carry._UNKEPT}" in out
+    assert "deletes are carried without their tombstone" in err and copy.tombstones == []
+    # A later delete the record proves removes the head, whose tombstone names it: nothing
+    # is left unkept.
+    later = _delete(AFTER + timedelta(seconds=5), "k1", version=30)
+    assert (
+        _run(
+            _record(tmp_path, _delete(AFTER, "k1", version=20) | {"checked": 10}, later),
+            apply=True,
+            ch=copy.ch,
+        )
+        == 0
+    )
+    out, err = capsys.readouterr()
+    assert restore_carry._UNKEPT not in out and "without their tombstone" not in err
 
 
 def test_a_kept_head_whose_redaction_holds_nothing_beside_it_keeps_no_record() -> None:
@@ -1368,7 +1388,38 @@ def test_a_proven_later_delete_of_another_type_leaves_an_unproven_procedure_s_ru
     assert rc == restore_carry.UNCARRIED_EXIT, out
     first = next(x for x in out.splitlines() if " v8 at " in x)
     assert "not carried: " in first and "line 2 of the record" in first, first
-    assert (8, ("procedural",)) in asked and (10, ()) in asked
+    # The floor at the narrower bound: v8, of no type the proven delete removed.
+    assert (8, ("procedural",)) in asked and (8, ()) in asked
+
+
+def test_the_floor_counts_only_what_both_bounds_reach_under_a_later_head(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """k1 was a procedure with a run, deleted at v8, which the record does not prove, then a
+    note deleted at v12, which it proves. The copy's live head is the note at v9, whose
+    own search row the proven bound reaches and the unproven one, capped at the head, does
+    not: the rows both reach are counted at the narrower bound, so the run only the
+    unproven delete removed stays counted, named, and the apply exits 3."""
+    from server.memory.app import handlers
+
+    ran_at = AFTER - timedelta(hours=1)
+
+    async def retire(key: Any, kinds: Any, *, version: int, before: Any, **_: Any) -> int:
+        search = 9 < version  # the copy's later head's own search row
+        run = "procedural" in kinds and ran_at.replace(tzinfo=None) <= kinds["procedural"].at
+        return int(search) + int(run)
+
+    ran = {"namespace": "n", "memory_key": "k1", "first": _iso(ran_at)}
+    copy = _Copy(monkeypatch, _copy(RecordingCH().on("FROM loom.procedure_runs", [ran])))
+    copy.heads = {"k1": _head(9)}
+    monkeypatch.setattr(handlers, "retire_headless", retire)
+    unproven = _delete(AFTER, "k1", version=8) | {"memory_type": "procedural", "unproven": True}
+    proven = _delete(AFTER + timedelta(seconds=5), "k1", version=12)
+    rc = _run(_record(tmp_path, unproven, proven), apply=False, ch=copy.ch)
+    out = capsys.readouterr().out
+    assert rc == restore_carry.UNCARRIED_EXIT, out
+    first = next(x for x in out.splitlines() if " v8 at " in x)
+    assert "not carried: " in first and "beside the copy's later head" in first, first
 
 
 def test_held_rows_are_skipped_and_a_partly_held_refusal_writes_the_rest(
@@ -2066,7 +2117,7 @@ def test_a_carried_sweep_tombstone_keeps_the_sweeps_marker(
     marked = {"expire_reason": "blacklist.sweep:p-1", "trace": TRACE}
     semantic = {"semantic": Removed(10, AFTER.replace(tzinfo=None))}
     bound = {"before": AFTER.replace(tzinfo=None), "types": semantic, "cleared": False}
-    assert calls == [marked | bound] * 2
+    assert calls == [marked | bound | {"own_type": True}] * 2
     # The audit row of the op the tombstones came from, once: the sweep, naming its pattern.
     ((op, audit),) = copy.audits
     assert op == "blacklist.sweep" and audit["subject"]["pattern_id"] == "p-1"
@@ -2372,6 +2423,32 @@ def test_a_delete_of_a_version_leaves_a_later_write_through_export_and_export_ag
     assert _run(path, apply=True, ch=other.ch) == 0
     assert "skipped: the copy holds a later version" in capsys.readouterr().out
     assert traces == [f"restore-carry:{_iso(NOW)}@30:20/{head.version}/semantic:30:{DELETED_AT}"]
+
+
+@pytest.mark.parametrize(("head", "own_type"), [(7, False), (5, True)])
+def test_a_head_only_a_clear_removed_keeps_its_own_type_s_records_beside_an_earlier_delete(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, head: int, own_type: bool
+) -> None:
+    """The store deleted k1's note at v6, wrote a decision at v7 and cleared it at v8. A
+    copy whose head is the decision lost it to the clear alone, which closed no record and
+    downgraded no summary: the carry retires by the note's delete and leaves the head's own
+    type. A copy whose head is older than v6 lost it to the note's delete, which did."""
+    from server.memory.app import handlers
+
+    asked: list[dict[str, Any]] = []
+
+    async def carry_tombstone(row: Any, **kwargs: Any) -> None:
+        asked.append(kwargs)
+
+    copy = _Copy(monkeypatch, _copy())
+    monkeypatch.setattr(handlers, "carry_tombstone", carry_tombstone)
+    copy.heads = {"k1": _head(head)}
+    note = _delete(AFTER, "k1", version=6)
+    cleared = _delete(AFTER + timedelta(seconds=2), "k1", version=8) | {"removed_types": []}
+    assert _run(_record(tmp_path, note, cleared), apply=True, ch=copy.ch) == 0
+    ((kwargs),) = asked
+    assert (kwargs["own_type"], kwargs["cleared"]) == (own_type, False)
+    assert kwargs["types"] == {"semantic": Removed(6, AFTER.replace(tzinfo=None))}
 
 
 def test_a_key_deleted_twice_is_tombstoned_for_its_newest_delete(
@@ -5493,7 +5570,7 @@ def test_a_session_run_that_overlaps_the_backup_is_not_carried_whatever_its_cens
 def test_an_erasure_within_the_skew_runs_again_whatever_the_write_limit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An erasure completed before `since`, the point less three times the write limit and
+    """An erasure completed before `since`, the point less four times the write limit and
     the clocks' skew, to the second, is not run again. One within the skew of the point is,
     whatever its scope, even under a write limit that short: its completion is stamped
     on its process's clock, which may lag the backup's, and a session's census is read
@@ -5503,10 +5580,10 @@ def test_an_erasure_within_the_skew_runs_again_whatever_the_write_limit(
     monkeypatch.setattr(ch, "write_limit_s", lambda: 2)
     point = POINT + timedelta(milliseconds=400)
     at = POINT - timedelta(seconds=CLOCK_MARGIN_S - 0.5)
-    assert restore_carry._since(point) == POINT - timedelta(seconds=6 + CLOCK_MARGIN_S)
+    assert restore_carry._since(point) == POINT - timedelta(seconds=8 + CLOCK_MARGIN_S)
     assert restore_carry._runs_again(point, _erasure(at) | _SESSION)
     assert restore_carry._runs_again(point, _erasure(at))
-    early = POINT - timedelta(seconds=6 + CLOCK_MARGIN_S + 1)
+    early = POINT - timedelta(seconds=8 + CLOCK_MARGIN_S + 1)
     assert not restore_carry._runs_again(point, _erasure(early) | _SESSION)
     assert not restore_carry._runs_again(point, _erasure(early))
 

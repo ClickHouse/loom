@@ -383,22 +383,46 @@ def _receipt_change(
     erasure's, so the journal keeps the body of the first run that wrote it: a run that
     stops before its completed row leaves a receipt whose times, steps and counts are its
     own, not those of the run that completes the ledger row."""
-    input, row = run.input, run.row
+    return _completion_change(
+        run.input,
+        run.row,
+        run.erasure_id,
+        requested_at=run.requested_at,
+        completed_at=completed_at,
+        steps_completed=sorted(run.completed),
+        census=census,
+        reach=reach,
+    )
+
+
+def _completion_change(
+    input: ErasureRequestInput,
+    row: RequestRow,
+    erasure_id: str,
+    *,
+    requested_at: datetime,
+    completed_at: datetime,
+    steps_completed: list[str],
+    census: dict[str, int] | None,
+    reach: Sequence[receipts.CopyReached] | None,
+) -> governance_journal.Change:
+    """`_receipt_change` of the erasure's fields, for a completion no run of its steps
+    wrote too (`_complete_carried`)."""
     namespace, filed_on = _filed(input)
     reached = None if reach is None else [[r.store, r.rows, r.residue] for r in reach]
     return governance_journal.evidence_change(
         "erasure.receipt",
-        run.erasure_id,
+        erasure_id,
         org=input.org,
         namespace=namespace,
         filed_on=filed_on,
         body={
-            "erasure_id": run.erasure_id,
+            "erasure_id": erasure_id,
             "scope_type": input.scope_type,
             "urgency": input.urgency,
-            "requested_at": iso_utc_ms(run.requested_at),
+            "requested_at": iso_utc_ms(requested_at),
             "completed_at": iso_utc_ms(completed_at),
-            "steps_completed": sorted(run.completed),
+            "steps_completed": steps_completed,
             "residue": None if census is None else sum(census.values()),
             "mirror_marked": bool(row.get("mirror_marked")),
             "copies_reached": reached,
@@ -981,8 +1005,9 @@ async def _record_completed(run: _Run) -> ErasureRequestOutput:
     )
     census = _census(run.verify)
     # The bucket's rules are read before the completion is stamped, and the stores the
-    # run reached are judged at that stamp, which the receipt carries: the completed row
-    # lands within the receipt's insert and its own (`restore_carry.margin`).
+    # run reached are judged at that stamp, which the receipts carry: the completed row
+    # lands within the governance and audit receipts' inserts and its own
+    # (`restore_carry.margin`).
     bucket = await _bucket_reach(run, census)
     completed_at = datetime.now(UTC).replace(tzinfo=None)
     reach = _reach(run, census, completed_at, bucket)
@@ -1213,10 +1238,25 @@ async def complete_session_carried(
 async def _complete_carried(
     input: ErasureRequestInput, row: RequestRow, erasure_id: str, verified_at: datetime
 ) -> datetime:
-    """The receipt, then the completed row, of a saga `complete_session_carried`
-    checkpointed, which ran no step in this store: the row names every step and the census
-    time; returns its `completed_at`."""
+    """The governance receipt, the audit receipt, then the completed row, of a saga
+    `complete_session_carried` checkpointed, which ran no step in this store, each written
+    before the next, as `_record_completed` writes them: the row names every step and the
+    census time; returns its `completed_at`. A refused governance receipt raises
+    GovernanceOutboxUnavailable, and nothing after it is written."""
     requested = row["requested_at"]
+    completed_at = datetime.now(UTC).replace(tzinfo=None)
+    await governance_journal.record(
+        _completion_change(
+            input,
+            row,
+            erasure_id,
+            requested_at=requested,
+            completed_at=completed_at,
+            steps_completed=_carried_steps(),
+            census=None,
+            reach=None,
+        )
+    )
     await _audit_completed(
         input,
         row,
@@ -1228,7 +1268,6 @@ async def _complete_carried(
         verified_at=verified_at,
         run_id="",
     )
-    completed_at = datetime.now(UTC).replace(tzinfo=None)
     await checkpoint(
         row=row,
         status="completed",
