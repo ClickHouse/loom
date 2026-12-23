@@ -228,8 +228,14 @@ class OpsCapabilitiesOutput(BaseModel):
     # An audience-bound token and a grant to `public` wait for `enforced`.
     audience: Literal["pending", "enforced"] = "pending"
     # Whether the assistant answers under an audience; until enforced, assistant.ask and
-    # the chat route refuse one 403 assistant_audience_unsupported.
+    # the chat route answer 403 assistant_audience_unsupported for an audience that
+    # narrows, an audience-bound token and a require_audience bot. The chat route refuses
+    # any X-Loom-Audience header the same way, and assistant.ask answers such a bot that
+    # names no audience 400 audience_required first.
     assistant_audience: Literal["unsupported", "enforced"] = "unsupported"
+    # Additive: `enforced` once every live process labels a write with the namespaces its
+    # caller read and serves labelled rows only to readers of them; `pending` before.
+    write_labels: Literal["pending", "enforced"] = "pending"
 
 
 # ============================================================

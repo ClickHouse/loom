@@ -24,6 +24,7 @@ from datetime import datetime
 from hashlib import sha256
 from typing import Any, Literal
 
+from server.core import label_scope
 from server.core.ch import own_write_reads
 from server.core.ch_writes import (
     batched_insert_settings,
@@ -86,6 +87,7 @@ COLUMNS: tuple[str, ...] = (
     "created_at",
     "updated_at",
     "tombstoned_at",
+    *label_scope.HEAD_COLUMNS,
 )
 
 _DEFAULTS: dict[str, Any] = {
@@ -115,6 +117,7 @@ _DEFAULTS: dict[str, Any] = {
     "actor": "",
     "source_class": "derived",
     "tombstoned_at": None,
+    **label_scope.head_defaults(),
 }
 
 _SELECT = ", ".join(COLUMNS) + ", version"

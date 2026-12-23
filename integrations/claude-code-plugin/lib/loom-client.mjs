@@ -38,7 +38,7 @@ import { withoutTrailingSlashes } from "./end-strip.mjs";
 import { hookClient } from "./hook-client.mjs";
 import { readStdinText } from "./hook-stdin.mjs";
 import { escaped, hostAnswer } from "./host-text.mjs";
-import { claudeEndpoint, claudeEndpointOrNull, EndpointError, parseEndpoint } from "./mcp-endpoint.mjs";
+import { claudeEndpoint, claudeEndpointOrNull, EndpointError, parseEndpoint, parseToolset } from "./mcp-endpoint.mjs";
 import { clientOf, entrypointHeaders, hookNameHeaders, promptHeaders } from "./prompt-context.mjs";
 import { normalizeToolName } from "./shell-command.mjs";
 import { readJsonFile, tmpStatePath, writeJsonFile } from "./tmp-state.mjs";
@@ -125,7 +125,9 @@ export function envNumber(name, fallback, { min = -Infinity, max = Infinity, env
 // code index: the shunt, prompt pointers, the blast radius, the test gate and
 // their outcome reports. `ledger` is the session's own record, the run and
 // its usage counters. The install's mode picks the planes: `both` runs all
-// three, `memory` and `code` run that plane and the ledger.
+// three, `memory` and `code` run that plane and the ledger. The server's
+// listing follows `mode` in every part but `context`: on a toolset with a
+// `context` part the context tools stay in every mode.
 export const MODES = ["both", "memory", "code"];
 export const PLANES = ["memory", "code", "ledger"];
 
@@ -595,6 +597,14 @@ export function resolveCodeRepo(env = process.env) {
 /** A base URL as the hooks compare and send it: trimmed, no trailing slash. */
 export function normalizeUrl(url) {
   return withoutTrailingSlashes(String(url || "").trim());
+}
+
+/** The listing this install's MCP entry mounts, as its requests name it
+ *  (`x-loom-toolset`): the owned Claude Code endpoint's toolset, else LOOM_TOOLSET
+ *  read as the server reads a toolset; none when unknown. A ledger label, never a grant. */
+export function toolsetHeaders(env = process.env) {
+  const toolset = claudeEntryInUse(env) ? claudeEndpointOrNull(env)?.toolset : parseToolset(env.LOOM_TOOLSET);
+  return toolset ? { "x-loom-toolset": toolset } : {};
 }
 
 /** Whether this process belongs to Claude Code's configured plugin entry. */
@@ -1322,6 +1332,7 @@ export async function requestJson(
         ...(body === undefined ? {} : { "content-type": "application/json" }),
         ...(token ? { authorization: `Bearer ${token}` } : {}),
         ...hookCall().headers,
+        ...toolsetHeaders(),
         ...hookNameHeaders(_hookScript.getStore()),
         ...line,
         ...headers,

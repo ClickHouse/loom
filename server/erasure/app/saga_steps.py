@@ -15,7 +15,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from server.auth import alias_rows, namespace_rows
+from server.auth import alias_rows, namespace_labels, namespace_rows
 from server.auth.grant_claims import account_change, collections_change, group_change
 from server.code.app.index import erasing
 from server.code.app.index.retire import code_tables_keyed_by_namespace, refresh_code_views
@@ -25,7 +25,7 @@ from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import caller_text
 from server.core.listed_names import quoted_scope
-from server.core.naming import is_mirror_name
+from server.core.naming import is_mirror_name, is_reserved_name, shadow_of
 from server.core.principals import personal_name
 from server.core.repo_base import _CHClient, _default_client
 from server.core.vectors.index import pg_state
@@ -51,6 +51,7 @@ from server.erasure.store import steps_graph as graph_steps
 from server.erasure.store import steps_held as held_steps
 from server.erasure.store import steps_index_vectors as index_vector_steps
 from server.erasure.store import steps_item_links as item_link_steps
+from server.erasure.store import steps_labels as label_steps
 from server.erasure.store import steps_ledgers as ledger_steps
 from server.erasure.store import steps_lineage as lineage_steps
 from server.erasure.store import steps_living_documents as living_steps
@@ -762,15 +763,44 @@ async def mirrors_of(
 async def erased_scope(
     org: str, scope_type: str, scope_value: _NS, *, ch: _CHClient | None = None
 ) -> AsyncIterator[_NS]:
-    """The scope a namespace step erases and a census counts: when it holds a mirror,
-    every named namespace and every mirror they have had."""
+    """The scope a namespace step erases and a census counts: every named namespace, the
+    derived shadow of each that is not a reserved name (`naming.shadow_of`), and every
+    mirror they have had."""
     names = namespaces_of(scope_value) if scope_type == "namespace" else []
     mirrors = list(await mirrors_of(org, names, ch=ch))
-    if not mirrors and not any(is_mirror_name(ns) for ns in names):
+    shadows = [shadow_of(ns) for ns in names if ns and not is_reserved_name(ns)]
+    if not mirrors and not shadows and not any(is_mirror_name(ns) for ns in names):
         yield scope_value
         return
-    # A scope that names one of its own mirrors lists it once.
-    yield list(dict.fromkeys([*names, *mirrors]))
+    # A scope that names one of its own mirrors or shadows lists it once.
+    yield list(dict.fromkeys([*names, *shadows, *mirrors]))
+
+
+async def _step_delete_label_state_by_ns(org: str, namespace: _NS) -> int:
+    """The namespaces' label state and the label settings of each named one, so a later
+    owner of the name inherits none (`steps_labels`); then every process drops the org's
+    cached label state. The rows deleted."""
+    n = await label_steps.delete_label_state_by_namespace(org, namespace)
+    named = [ns for ns in namespaces_of(namespace) if ns and not is_reserved_name(ns)]
+    settings_rows = await label_steps.delete_label_settings_by_namespace(org, named)
+    if named:
+        # On every run, whatever the delete counted: a rerun after a delete that landed
+        # before a crash finds no row, and must still move the watermark.
+        await grant_cache.changed(org, kind=namespace_labels.KIND)
+    return n + settings_rows
+
+
+async def _step_bump_incarnations_by_ns(org: str, namespace: _NS) -> int:
+    """Each named namespace's new incarnation (`namespace_labels.bump_incarnation`): the
+    second the erasure was recorded times 10^9, so a resumed or replayed run writes the
+    same one. A label entry of an earlier incarnation is then held by no reader. The ledger
+    records whole seconds, so two erasures of a name recorded in one second share an
+    incarnation. A mirror or a shadow has none of its own. The namespaces written."""
+    named = [ns for ns in namespaces_of(namespace) if ns and not is_reserved_name(ns)]
+    if named:
+        incarnation = int(recorded().timestamp()) * 1_000_000_000
+        await namespace_labels.bump_incarnation(org, named, incarnation)
+    return len(named)
 
 
 async def _step_forget_mirrors_by_ns(org: str, namespace: _NS) -> int:
@@ -1725,6 +1755,7 @@ PG_ONLY_STEPS = frozenset(
         "pg_person_aliases.delete",
         "content_keys.rewrite",
         "pg_verified_by.scrub",
+        "pg_label_state.delete",
     }
 )
 
@@ -1932,6 +1963,8 @@ USER_STEPS: tuple[UserStep, ...] = (
     # row back, and the user's later calls write a new one.
     ("subject_last_seen.delete", memory_steps.delete_last_seen_by_user),
     *_LATE_STEPS_USER,
+    ("label_state.delete", label_steps.delete_label_sets_by_user),
+    ("pg_label_state.delete", pg_steps.delete_pg_label_sets_by_user),
     # After every step that deletes content keys: the copy of the key partition it
     # starts holds none of them.
     ("content_keys.rewrite", pg_steps.rewrite_keys_by_user),
@@ -1950,6 +1983,9 @@ USER_STEPS: tuple[UserStep, ...] = (
 # The loom-side steps of a namespace erasure over (org, namespace or list), in
 # saga order. Names as for USER_STEPS.
 NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
+    # First: a label entry written under the namespace's earlier incarnation is held by no
+    # reader from here on, whatever the steps below leave.
+    ("namespace_incarnations.bump", _step_bump_incarnations_by_ns),
     ("memory.refusals", refusal_steps.capture_namespace),
     # The Postgres registry's sources retired, then the rows the first boot left in
     # ClickHouse; the push setup likewise.
@@ -2038,6 +2074,8 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("item_links.delete", item_link_steps.delete_links_by_namespace),
     ("document_facets.delete", item_link_steps.delete_facets_by_namespace),
     ("link_audits.delete", item_link_steps.delete_audits_by_namespace),
+    ("label_state.delete", _step_delete_label_state_by_ns),
+    ("pg_label_state.delete", pg_steps.delete_pg_label_state_by_namespace),
     *_LATE_STEPS_NS,
     # The schema-check definitions Postgres holds. `schema_checks.delete` above deleted the
     # namespace's ClickHouse rows: its results, and the definitions the first
