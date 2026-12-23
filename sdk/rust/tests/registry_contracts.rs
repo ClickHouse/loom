@@ -16762,6 +16762,16 @@ fn code_symbol() {
         "code.symbol:hierarchy"
     );
     assert_eq!(
+        encoded["registrations"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.symbol:registrations"
+    );
+    assert_eq!(
+        encoded["registrations_more"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "code.symbol:registrations_more"
+    );
+    assert_eq!(
         encoded["candidates"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "code.symbol:candidates"
@@ -16925,6 +16935,16 @@ fn code_edit_context() {
         encoded["hierarchy"],
         serde_json::from_str::<serde_json::Value>("{}").unwrap(),
         "code.edit_context:hierarchy"
+    );
+    assert_eq!(
+        encoded["registrations"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.edit_context:registrations"
+    );
+    assert_eq!(
+        encoded["registrations_more"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "code.edit_context:registrations_more"
     );
     assert_eq!(
         encoded["candidates"],
@@ -17167,6 +17187,16 @@ fn code_callers() {
         "code.callers:candidate_sites"
     );
     assert_eq!(
+        encoded["registrations"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.callers:registrations"
+    );
+    assert_eq!(
+        encoded["registrations_more"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "code.callers:registrations_more"
+    );
+    assert_eq!(
         encoded["cross_repo"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "code.callers:cross_repo"
@@ -17305,6 +17335,16 @@ fn code_callees() {
         encoded["candidate_sites"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "code.callees:candidate_sites"
+    );
+    assert_eq!(
+        encoded["registrations"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.callees:registrations"
+    );
+    assert_eq!(
+        encoded["registrations_more"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "code.callees:registrations_more"
     );
     assert_eq!(
         encoded["cross_repo"],

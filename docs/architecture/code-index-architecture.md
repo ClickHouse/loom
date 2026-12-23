@@ -884,7 +884,8 @@ Python an event emitter, a signal, an observer's method, a list of callbacks. A 
 reached only that way has no caller in `code_edges`. The rows are kept apart from the edges
 because an edge counts in callers, impact, test selection and risk, and which function such
 a call reaches is not in the text: two rows that share a key say only that it can be that
-one. Nothing reads the rows yet.
+one. `code.symbol` and `code.callers` read them
+([registrations in an answer](#registrations-in-an-answer)).
 
 C and C++:
 
@@ -910,10 +911,13 @@ JavaScript, TypeScript and Python:
 In every language a `file` row, whose key is empty, says that the file was read.
 
 `symbol` is the function (for a call, the one that makes it), by its qualified name when the
-file has a symbol for it and by its bare name otherwise. `container` is the table's
-variable, the struct of a member, or the emitter as written. On a `file` row `symbol` is the
-blob the facts were read from and `facts_version` the rules they were read under; its empty
-key puts the markers of a namespace in one key range.
+file has a symbol for it and by its bare name otherwise. The qualified name of a C or C++
+function does not say which file defines it, so a `table` row writes the file's path before
+it: `src/a.c::init` is the `init` of that file, and `init` one that another file defines.
+That name has no template arguments: `src/a.hpp::Box::init` for `Box<T>::init`.
+`container` is the table's variable, the struct of a member, or the emitter as written. On a
+`file` row `symbol` is the blob the facts were read from and `facts_version` the rules they
+were read under; its empty key puts the markers of a namespace in one key range.
 
 In C and C++ a struct has its `field` rows under its own name and under each typedef of it
 in the file, since another file writes the type by any of them; one without a tag is named
@@ -1007,6 +1011,79 @@ builds that serve side by side do not rewrite each other's rows
 An entry another Loom instance indexes has no registration facts: a shipped index does not
 carry them, and this deployment has no mirror to read them from.
 `LOOM_CODE_REGISTRATION_FACTS=false` stops the writes, the reads and the fill step.
+
+#### Registrations in an answer
+
+`code.symbol`, for the first definition it serves, and `code.callers`, for the first five
+functions of its name, list the `table`, `on` and `list_add` rows that name the function as
+`registrations`, each with a sentence and its place. In an answer about several functions
+the sentence starts with the one that is registered. The certain registrations come first,
+and before the others those in the function's own file. Registrations are in no count, so
+fan-in, impact, test selection and risk are what they are without them
+(`tests/unit/test_registrations_count_nowhere.py`).
+
+A row names a function that its file defines in full, and any other by its bare name. So
+does a row for a method that a class of the file inherits, also from a class of the same
+file. A bare name can be each function of the row's language family that has it, those of the
+row's own file included. When there are several, the sentence says how many (`several` for
+more than 20 definitions of the name) and the row is used for nothing else. `.vue`,
+`.svelte` and `.astro` files count as JavaScript, and a file without an extension as Python.
+C and C++ functions of several files that share a qualified name and parameters are one row
+of `code_symbols`, so they count as one. Only the functions of the repository are counted: a
+name that a file imports from a library, or that a C file takes from one, is given to the
+repository's function of that name when there is exactly one. A function that only the
+compiler tier has, such as one that a macro defines, is counted only in an answer about it.
+In C and C++ the parser does not see a namespace that a macro opens, so there a function of
+its file whose name is its own without some of the scopes counts as the same one: a free
+`init` for `A::init`, and `A::init` for `A::v1::init`, but not `B::init`. Where the two
+tiers spell a function's name differently, the rows of its own file have the parser's name.
+A lookup by the bare name joins the rows of both tiers and finds them; one by the compiler
+tier's qualified name or `symbol_id` reads that tier's row alone and leaves them out.
+
+`server/code/app/registrations.py` also has the rules that lead from a registration to the
+calls that can reach the function through it, and, for an event, back from the call that
+sends it for `code.callees`:
+
+| The function's row    | The calls                                                                                        | `reason`     |
+| --------------------- | ------------------------------------------------------------------------------------------------ | ------------ |
+| `table` at `T.member` | `field_call` at `T.member`, and at `*.member` when one struct of the namespace has such a member | `same_field` |
+| `table` at `T#i`      | the same, for the member that the `field` row of `T#i` names                                     | `same_field` |
+| `table` at `name[]`   | `list_call` at `name[]` with the same `receiver`                                                 | `same_list`  |
+| `on` at an event      | `emit` at the event with a shared token of `receiver`                                            | `same_event` |
+| `on` at `m()`         | `list_call` at the list that `m` adds to, by a `list_add` row with a shared token                | `same_list`  |
+| `list_add` at a list  | `list_call` at the list with the same `receiver`                                                 | `same_list`  |
+
+The rows of another language family are left out: `bus` of `app/bus.js` and `bus` of
+`app/bus.py` have the same token and are two objects. `MACRO()` leads to no call, nor does a
+key with more than 20 calls. An event with more than 20 handlers or calls in the function's
+language family leads to none either, and the `note` says `common event, not linked`. So does
+one with 200 of either over all languages, the most that one read returns.
+Two places that are both in tests are not linked, since what one test registers is gone
+before the next.
+
+A call found this way is a guess, so it is a row of `candidate_sites` with the confidence
+0.5 and the disposition `registration`, never an edge, and only for the pairs of a language
+family and a reason in `LINKED`. A pair is there when a labelled sample has at least 30 rows
+of it and at least 80% of them are right. `bench/registration_links.py` draws the sample
+from checkouts and scores it, and `tests/fixtures/registrations/gate.json` holds the labels,
+which an agent gave from the source without the reason:
+
+| Family                 | `reason`     | Labelled | Right      | Served |
+| ---------------------- | ------------ | -------- | ---------- | ------ |
+| C, C++                 | `same_field` | 88       | 70 (79.5%) | no     |
+| C, C++                 | `same_list`  | 12       | 5 (42%)    | no     |
+| JavaScript, TypeScript | `same_event` | 51       | 48 (94%)   | yes    |
+| Python                 | `same_event` | 100      | 87 (87%)   | yes    |
+
+A function of a pair that is not served has its registrations alone. A change of one of
+these rules needs a new sample.
+
+A function without a registration costs one statement, by the bloom filter on `symbol`; one
+with registrations at most four: the rows at its keys, and the definitions of its name when
+a row has the bare name. `code.callers` sends them beside its walk. All of them have
+0.25 s together, and a read that fails or takes longer leaves the block out of the answer
+(`registrations_unread`). In a file whose text the request sends, the facts are those of
+that text, unless they cannot be read from it: then the rows of the index stay.
 
 ### Embeddings and vector tables
 
@@ -3095,6 +3172,7 @@ are in `lib/code-contract.mjs`. The server keeps the same reasons
 | `server/code/domain/extract/chunker.py`, `edges_treesitter.py`, `call_guards.py`; `server/code/app/index/dependents.py`                      | Chunks and edges.                                                                             |
 | `server/code/domain/extract/extractor_stamp.py`                                                                                              | The stamp.                                                                                    |
 | `server/code/domain/extract/registrations.py`, `registrations_c.py`, `registrations_events.py`; `server/code/app/index/registration_fill.py` | Registration facts and their fill step.                                                       |
+| `server/code/app/registrations.py`                                                                                                           | A function's registrations in an answer, and the calls that can reach it through them.        |
 | `server/code/domain/index/path_snapshot.py`; `server/code/app/paths_ingest.py`, `index/paths_apply.py`; `server/code/workers/paths_apply.py` | An index shipped by another instance: the format, the two operations, the apply.              |
 | `server/code/app/index/reconcile.py`, `commit_coverage.py`, `scip_delta.py`; `server/code/domain/index/compiler_tiers.py`                    | Drift, coverage, tiers.                                                                       |
 | `server/code/workers/scip_*.py`, `scripts/scip_harness/`                                                                                     | Compiler tier.                                                                                |
