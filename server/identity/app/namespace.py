@@ -1034,8 +1034,8 @@ async def _with_owner(
         return input
     # The account first: an old row owned under its email would list the person twice.
     held = await verified_owner(input.org, owner) if "@" in owner else None
-    # A person whose tokens carry their email (a gateway's, an issuer's or a minted one) has
-    # no account to verify it, and owns rows and holds grants under it.
+    # A handle, or an email no account verifies (a person whose tokens carry it): as an
+    # active row or a live grant stores it.
     held = held or await listed_subject(input.org, owner)
     if held is None:
         raise ValidationError(

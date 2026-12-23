@@ -76,8 +76,8 @@ from server.identity.api.models_grants import (
 )
 from server.identity.app import mail
 from server.identity.app.grants import (
-    account_subject,
     enforce_principal_target,
+    listed_subject,
     public_reserved,
     store_grant,
 )
@@ -155,10 +155,25 @@ def _person(to: str) -> str:
     return person
 
 
+async def _held(org: str, person: str) -> str | None:
+    """The subject an account signs in as for `person`, as stored; None when there is
+    none. An email counts only through the account it is verified for: a row's
+    `owner_email` and a grant's subject are whatever their writer typed. A handle counts
+    when an active row is owned under it or a live grant in the org is stored under it
+    (a person whose tokens Loom did not mint at sign-in has no account row): sign-up
+    refuses such a name (`self_signup.refuse_empowered`), so no later account takes
+    a grant meant for it."""
+    from server.auth.aliases import verified_owner
+
+    if "@" in person:
+        return await verified_owner(org, person)
+    return await listed_subject(org, person)
+
+
 async def handle_grants_invite(input: GrantsInviteInput) -> GrantsInviteOutput:
     person = _person(input.to)
     enforce_principal_target(input.namespace, person)
-    subject = await account_subject(input.org, person)
+    subject = await _held(input.org, person)
     if subject is not None:
         # An email verified for an account is someone in the org, told where the role is.
         return await _granted(input, subject, notify=person if "@" in person else "")

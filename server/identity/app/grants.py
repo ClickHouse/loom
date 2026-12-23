@@ -204,19 +204,6 @@ def enforce_principal_target(namespace: str, subject: str, *, public_grant: bool
         raise ValidationError("groups, agents and everyone hold grants on collections only")
 
 
-async def account_subject(org: str, person: str) -> str | None:
-    """The subject an account signs in as for `person`, as stored; None when there is
-    none. An email counts only through the account it is verified for: a row's
-    `owner_email` and a grant's subject are whatever their writer typed. A handle counts
-    when an active row is owned under it or a live grant in the org is stored under it
-    (a person whose tokens Loom did not mint at sign-in has no account row): sign-up
-    refuses such a name (`self_signup.refuse_empowered`), so no later account takes
-    what was meant for it."""
-    if "@" in person:
-        return await aliases.verified_owner(org, person)
-    return await listed_subject(org, person)
-
-
 async def listed_subject(org: str, person: str) -> str | None:
     """The owner of an active row of `org`, or the subject of a live grant there, that is
     `person` in any case, as stored and as `admin.users` lists it; None when neither is."""
