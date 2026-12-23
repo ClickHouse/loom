@@ -1146,7 +1146,8 @@ def _used_columns(existing: RunLedgerRow, credit: _UsageCredit) -> RunLedgerRow:
 async def _reported_metadata(meta: dict[str, Any], counts: run_feedback.ReportCounts) -> str:
     """The run's metadata `meta` as its row stores it, with the keys the report added
     (`record_report`). Only its label says that a key the limit cut was reported, so the
-    row then waits for the labels: a report sent again counts none of those keys twice."""
+    row then waits for the labels, and a report sent again counts none of those keys twice.
+    Best effort: labels that do not land in time do not stop the close."""
     for name, keys in ((MISLED, counts.misled_keys), (LIKELY_USED, counts.likely_keys)):
         if keys:
             meta[name] = _key_list(meta, name) + keys
