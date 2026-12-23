@@ -177,6 +177,18 @@ export interface SpeakerDerivedRow {
   summary: string;
 }
 
+/** A decision, document, memory or shadow row an earlier erasure of the person left
+ *  outside its reach; this preview's confirmation judges it where its reach holds it. */
+export interface SpeakerOutsideRow {
+  kind: "decision" | "document" | "memory" | "shadow";
+  /** Where it is served from: a shadow row's target namespace. */
+  namespace: string;
+  /** A decision's or memory's key, or a document's address. */
+  key: string;
+  /** `quotes`: it quoted the person's words when it was left; `names`: it named them. */
+  basis: "quotes" | "names";
+}
+
 export interface SpeakerPreviewNamespace {
   namespace: string;
   documents: SpeakerPreviewDocument[];
@@ -229,6 +241,14 @@ export interface SpeakerPreview {
   /** How an erasure judges derived rows: the same words on every preview and receipt;
    *  absent from an older server's answer. */
   derived_line?: string;
+  /** The rows earlier erasures of the person left outside their reach, where the caller
+   *  administers, at most 500; the rest counted in `outside_rows_more`. Absent from an
+   *  older server's answer. */
+  outside_rows?: SpeakerOutsideRow[];
+  outside_rows_more?: number;
+  /** Who erases a copy an erasure leaves outside its reach: the same words on every
+   *  preview and receipt. */
+  outside_line?: string;
 }
 
 /** The op's `client_timeout_s` of 60 s plus a margin for the network. */

@@ -6183,6 +6183,13 @@ export interface SpeakerDerivedRow {
   summary: string;
 }
 
+export interface SpeakerOutsideRow {
+  kind: "decision" | "document" | "memory" | "shadow";
+  namespace: string;
+  key: string;
+  basis: "quotes" | "names";
+}
+
 export interface ErasureSpeakerPreviewOutput {
   audience?: string | null;
   namespaces: SpeakerPreviewNamespace[];
@@ -6194,6 +6201,9 @@ export interface ErasureSpeakerPreviewOutput {
   unchecked_namespaces?: string[];
   search_forms?: string[];
   derived_line?: string;
+  outside_rows?: SpeakerOutsideRow[];
+  outside_rows_more?: number;
+  outside_line?: string;
 }
 
 export interface ErasureStatusInput {
@@ -6253,6 +6263,9 @@ export interface ErasureStatusOutput {
   held_derived?: HeldDerived[] | null;
   held_sentence?: string | null;
   derived_line?: string | null;
+  reached_namespaces?: string[] | null;
+  outside_left?: number | null;
+  outside_line?: string | null;
 }
 
 export interface ErasureSuppressionsListInput {

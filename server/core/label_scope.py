@@ -861,6 +861,7 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
                 "loom.memory_belief_sources",
                 "loom.memory_chunk_sources",
                 "loom.operator_edges",
+                "loom.speaker_outside_rows",
             ),
             _KEYS_OF_ROWS,
         ),

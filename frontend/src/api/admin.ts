@@ -898,6 +898,13 @@ export interface ErasureStatus extends ErasureHoldFields, MemoriesWrittenLeftFie
   /** The same words on every person receipt. */
   held_sentence?: string | null;
   derived_line?: string | null;
+  /** The namespaces its scope names, and each other one in your view where it erased or
+   *  scrubbed a decision or derived row. */
+  reached_namespaces?: string[] | null;
+  /** The decisions and derived rows it left outside its reach, each recorded so a later
+   *  preview lists it, and who erases them: the same words on every person receipt. */
+  outside_left?: number | null;
+  outside_line?: string | null;
 }
 
 /** Mirrors `server/erasure/api/erasure.py::SourceWithoutReader`. */

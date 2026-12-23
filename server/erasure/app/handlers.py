@@ -12,7 +12,7 @@ import json
 import logging
 import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, cast
 
@@ -21,6 +21,7 @@ from server.auth import context as auth_context
 from server.auth.directory import ClassificationUnavailable, repositories_read_once
 from server.auth.fail_closed import note_answered_unverified
 from server.auth.jwt import AuthInfo
+from server.auth.org_view import admits_org_wide, org_wide_view
 from server.code.app.groups import listed_members
 from server.core import ch, mode_steps, pg
 from server.core.ch_params import has_one_of, one_of
@@ -67,7 +68,8 @@ from server.erasure.app.saga_steps import folded_spellings
 from server.erasure.app.speaker_authz import saga_visible
 from server.erasure.domain.failure_reason import caller_audit_subject, shown_reason
 from server.erasure.domain.person_hash import person_hash
-from server.erasure.domain.receipts import codes_only
+from server.erasure.domain.receipts import codes_only, outside_left, reached_namespaces
+from server.erasure.domain.scope_sentences import OUTSIDE_LINE
 from server.erasure.domain.scopes import (
     PERSON_DERIVED_MIGRATION,
     SESSION_ERASURE_MIGRATION,
@@ -87,6 +89,7 @@ from server.erasure.domain.speaker_match import DERIVED_KINDS
 from server.erasure.store import exports as erasure_exports
 from server.erasure.store import ledger as erasure_ledger
 from server.erasure.store import writes_left
+from server.erasure.store.ledger import REACHED_NAMESPACES
 from server.erasure.store.rows import RequestStatusRow
 from server.erasure.store.stamped import may_have_tombstoned
 from server.identity.app.policy_gate import gate_row
@@ -828,7 +831,9 @@ async def _authorize_status_read(row: RequestStatusRow) -> bool:
         except ValueError:
             namespaces = None
         try:
-            return await saga_visible(auth, row_org, namespaces)
+            return await saga_visible(
+                auth, row_org, namespaces, _detail_reached(str(row.get("detail") or ""))
+            )
         except (ClassificationUnavailable, *BACKEND_NOT_NOW):  # a grant map, as below
             # Refused as the server's, never a 503 or 504 that would tell the id exists.
             note_answered_unverified()
@@ -900,9 +905,11 @@ async def _erasure_status(input: ErasureStatusInput) -> ErasureStatusOutput:
         reference=str(row.get("reference") or ""),
     )
     if str(row["scope_type"]) == "speaker":
-        counts = _detail_counts(str(row.get("detail") or ""))
+        detail = str(row.get("detail") or "")
+        counts = _detail_counts(detail)
         _set_speaker_counts(out, counts)
         await _set_derived_fields(out, str(row["org"]), counts)
+        await _set_outside_fields(out, auth, row, _detail_reached(detail), counts)
     if str(row["scope_type"]) == "user_id":
         out.sources_without_reader, out.sources_without_reader_truncated = await _sources_left(
             str(row["org"])
@@ -1025,6 +1032,44 @@ def _detail_counts(detail: str) -> dict[str, int]:
     except (ValueError, AttributeError):
         return {}
     return {str(k): int(v) for k, v in counts.items()} if isinstance(counts, dict) else {}
+
+
+def _detail_reached(detail: str) -> list[str]:
+    """The namespaces past its scope where a speaker saga erased or scrubbed a decision or
+    derived row, as its `detail` holds them; [] for none."""
+    try:
+        reached = json.loads(detail).get("reached") if detail else None
+    except (ValueError, AttributeError):
+        return []
+    return [str(ns) for ns in reached] if isinstance(reached, list) else []
+
+
+async def _set_outside_fields(
+    out: ErasureStatusOutput,
+    auth: AuthInfo | None,
+    row: Mapping[str, Any],
+    reached: Sequence[str],
+    counts: Mapping[str, int],
+) -> None:
+    """A person receipt's namespaces reached, the ones past its scope only as the caller's
+    view shows them (none, noted in `degraded`, when the view cannot be read), and the
+    copies it left outside its reach with who erases them."""
+    try:
+        scope = parse_speaker_scope(str(row["scope_value"])).namespaces
+    except ValueError:
+        scope = ()
+    view = None
+    if auth is not None and reached:
+        try:
+            view = await org_wide_view(auth, str(row["org"]))
+        except Exception as e:  # noqa: BLE001 — a receipt never fails on its reached namespaces
+            log.warning("erasure.status: reached namespaces unread: %s", type(e).__name__)
+            degradations.partial("erasure.status", "reached_namespaces_unread", e)
+    out.reached_namespaces = reached_namespaces(
+        scope, reached, lambda ns: auth is None or (view is not None and admits_org_wide(ns, view))
+    )
+    out.outside_left = outside_left(counts)
+    out.outside_line = OUTSIDE_LINE
 
 
 def _set_speaker_counts(
@@ -1178,7 +1223,8 @@ async def _list_scope(org: str) -> tuple[str, dict[str, Any]] | None:
         if repositories != ["*"]:
             hidden = sorted({*hidden, *repositories})
             speaker = (
-                f" OR (scope_type = 'speaker' AND hasAny({_SCOPE_NS}, {{admin_ns:Array(String)}}))"
+                f" OR (scope_type = 'speaker' AND hasAny(arrayConcat({_SCOPE_NS},"
+                f" {REACHED_NAMESPACES}), {{admin_ns:Array(String)}}))"
             )
     where = (
         " AND ((scope_type = 'namespace' AND scope_value IN {nslist:Array(String)})"

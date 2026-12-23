@@ -40,8 +40,8 @@ from server.core.vectors.index.domain import (
 )
 from server.erasure.domain.step_claims import StepClaimBusy
 from server.erasure.store import census as erasure_census
+from server.erasure.store import outside_rows, speaker_suppressions
 from server.erasure.store import refusals as refusal_steps
-from server.erasure.store import speaker_suppressions
 from server.erasure.store import steps_archive_imports as archive_steps
 from server.erasure.store import steps_discussion_turns as discussion_turn_steps
 from server.erasure.store import steps_graph as graph_steps
@@ -1408,6 +1408,7 @@ _LATE_STEPS_NS: tuple[NamespaceStep, ...] = (
     ("knowledge_gaps.delete", ledger_steps.delete_knowledge_gaps_by_namespace),
     ("knowledge_reports.delete", ledger_steps.delete_knowledge_reports_by_namespace),
     ("speaker_suppressions.delete", speaker_suppressions.delete_entries_by_namespace),
+    ("speaker_outside_rows.delete", outside_rows.delete_namespace),
     ("corrections.delete", ledger_steps.delete_corrections_by_namespace),
     # Under the Postgres authority, the reports' and the corrections' heads.
     ("pg_reports.delete", pg_steps.delete_pg_reports_by_namespace),

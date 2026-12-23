@@ -331,6 +331,23 @@ class SpeakerDerivedRow(BaseModel):
     summary: Annotated[str, CONTENT]  # a document's title or a memory's value, cut to 200
 
 
+class SpeakerOutsideRow(BaseModel):
+    """A row an earlier erasure of this person left outside its reach.
+
+    A decision, document, memory or shadow row it found quoting or naming the person in a
+    namespace it did not reach. This preview's confirmation judges it against the
+    person's words its sources held when it was left, and erases it while it quotes them
+    (or names them, when names are included)."""
+
+    kind: Literal["decision", "document", "memory", "shadow"]
+    # The namespace it is served from: a shadow row's target namespace.
+    namespace: str
+    # A decision's or memory's key, or a document's address.
+    key: str
+    # `quotes`: it quoted the person's words when it was left; `names`: it named them.
+    basis: Literal["quotes", "names"]
+
+
 class SpeakerPreviewNamespace(BaseModel):
     namespace: str
     documents: list[SpeakerPreviewDocument]
@@ -389,6 +406,16 @@ class ErasureSpeakerPreviewOutput(AudienceEcho):
     search_forms: list[str] = Field(default_factory=list)
     # How the erasure judges derived rows, the same words on every preview and receipt.
     derived_line: str = ""
+    # The rows earlier erasures of this person left outside their reach, in the namespaces
+    # you administer, at most 500; a confirmation of this preview erases those its reach
+    # holds.
+    outside_rows: list[SpeakerOutsideRow] = Field(default_factory=list)
+    # Those rows not listed: past the 500, and, for an org-wide admin, those in
+    # namespaces it does not administer.
+    outside_rows_more: int = 0
+    # Who erases a copy an erasure leaves outside its reach: the same words on every
+    # preview and receipt.
+    outside_line: str = ""
 
 
 class ErasureSuppressionsListInput(BaseModel):
@@ -490,6 +517,7 @@ __all__ = [
     "SpeakerMirrorLine",
     "SpeakerNameSuggestion",
     "SpeakerNamingDecision",
+    "SpeakerOutsideRow",
     "SpeakerPreviewDocument",
     "SpeakerPreviewNamespace",
     "SpeakerQuotingDecision",

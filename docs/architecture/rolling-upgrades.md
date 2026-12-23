@@ -13001,6 +13001,18 @@ in ClickHouse as before.
      has no runner for the held derived documents' wait rows (scope types
      `speaker_derived` and `speaker_derived_scrub`) and leaves them waiting.
      `tests/unit/test_speaker_derived_step.py` checks the gate.
+596. **A person erasure records the copies it leaves outside its reach, with no gate**
+     (`364_speaker_outside_rows.sql`). N's `speaker.decisions` and `speaker.derived`
+     record each decision and derived row they leave outside the erasure's reach in
+     `loom.speaker_outside_rows`, judge and mark the rows earlier erasures left that their
+     reach holds, and N's preview lists them; the receipt's `detail` gains `reached`, the
+     namespaces past its scope where it erased or scrubbed a row, which N's status and
+     list read to show the receipt to their admins. N-1 knows no such table and no such
+     key: it records nothing, lists nothing, and shows a receipt by its scope alone, which
+     fails closed. A saga N started and N-1 resumes leaves the rows N recorded unjudged,
+     and a later preview on N lists them again; one N-1 started records none, as before.
+     The new answer and status fields are additions an N-1 client ignores. A rollback
+     leaves the table in place for N to read again.
 
 ## What checks them
 

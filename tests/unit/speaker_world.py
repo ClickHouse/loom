@@ -1,6 +1,7 @@
 """A speaker erasure's world in memory, for the unit tests of its saga and its release
 runner: live and deleted discussion documents, legal holds, the decisions that quote the
-person, the write-ahead items and preview records, and every write a step makes.
+person, the write-ahead items and preview records, the copies earlier erasures left
+outside their reach, and every write a step makes.
 `World.install` puts it in place of the stores `speaker_saga` reads and writes; a rewrite
 stores the renderer's output as the next head, so a later read sees what the saga left.
 """
@@ -21,7 +22,14 @@ from server.core.datetimes import naive_utc_now
 from server.erasure.app import hold_waits, saga_steps, speaker_entries, speaker_saga
 from server.erasure.domain import scopes
 from server.erasure.domain import speaker_match as sm
-from server.erasure.store import speaker_items, speaker_suppressions, steps_ledgers, steps_memory
+from server.erasure.store import (
+    outside_rows,
+    speaker_items,
+    speaker_suppressions,
+    steps_ledgers,
+    steps_memory,
+)
+from server.erasure.store.outside_rows import Left, OutsideRow
 from server.erasure.store.speaker_items import After, Item
 from server.knowledge.app import document_removals, legal_holds, source_rules, speaker_documents
 from server.knowledge.app.removal_audit import address_sha256
@@ -269,6 +277,10 @@ class World:
     principals: set[str] = field(default_factory=set)
     receipt_rows: dict[str, int] = field(default_factory=dict)
     receipt_scopes: list[tuple[list[str], list[str]]] = field(default_factory=list)
+    # loom.speaker_outside_rows: (namespace, row key, erasure that left it) -> the row
+    outside: dict[tuple[str, str, str], OutsideRow] = field(default_factory=dict)
+    # key -> the texts of a served decision, as `texts_of` answers them
+    decision_texts: dict[MemoryKey, list[str]] = field(default_factory=dict)
 
     def add(self, *docs: LoadedDoc, deleted: bool = False) -> None:
         for d in docs:
@@ -547,6 +559,48 @@ class World:
             w.stored_keys -= set(keys) - w.unconfirmed
             return sorted(set(keys) & w.unconfirmed)
 
+        async def texts_of(org: str, keys: Sequence[MemoryKey]) -> dict[MemoryKey, list[str]]:
+            return {k: list(w.decision_texts[k]) for k in keys if k in w.decision_texts}
+
+        async def record_outside(
+            org: str, erasure_id: str, rows: Sequence[Left], person: Sequence[str], **kw: Any
+        ) -> None:
+            w.calls.append("record_outside")
+            for r in rows:
+                w.outside[(r.namespace, r.row_key, erasure_id)] = OutsideRow(
+                    r.namespace,
+                    r.row_key,
+                    erasure_id,
+                    r.kind,
+                    r.basis,
+                    tuple(sorted(person)),
+                    tuple(sorted(r.runs_sha256)),
+                )
+
+        async def for_person(
+            org: str, namespaces: Any, person: Any, *, kinds: Any, limit: int, **kw: Any
+        ) -> list[OutsideRow]:
+            after = kw.get("after")
+            found = [
+                r
+                for r in w.outside.values()
+                if not r.removed_by
+                and r.kind in kinds
+                and set(r.person_sha256) & set(person)
+                and (namespaces is None or r.namespace in namespaces)
+                and (after is None or r.key > after)
+            ]
+            return sorted(found, key=lambda r: r.key)[:limit]
+
+        async def mark_removed(org: str, keys: Any, erasure_id: str, **kw: Any) -> int:
+            marked = 0
+            for k in set(keys):
+                r = w.outside.get(k)
+                if r is not None and not r.removed_by:
+                    w.outside[k] = dataclasses.replace(r, removed_by=erasure_id)
+                    marked += 1
+            return marked
+
         async def late_edges(org: str, ns: str, revisions: Any, since: Any) -> list[MemoryKey]:
             w.late_since.append(since)
             return list(w.late.get(ns, []))
@@ -657,6 +711,10 @@ class World:
         monkeypatch.setattr(speaker_decisions, "late_edges", late_edges)
         monkeypatch.setattr(speaker_decisions, "edge_clock", edge_clock)
         monkeypatch.setattr(speaker_decisions, "residue", residue)
+        monkeypatch.setattr(speaker_decisions, "texts_of", texts_of)
+        monkeypatch.setattr(outside_rows, "record", record_outside)
+        monkeypatch.setattr(outside_rows, "for_person", for_person)
+        monkeypatch.setattr(outside_rows, "mark_removed", mark_removed)
         monkeypatch.setattr(hold_waits, "record_waits", record_waits)
         monkeypatch.setattr(hold_waits.store, "write", write_waits)
         monkeypatch.setattr(hold_waits.store, "stored_rows", stored_rows)

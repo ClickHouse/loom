@@ -5495,6 +5495,9 @@ type SpeakerNameSuggestion = wire.SpeakerNameSuggestion
 // SpeakerNamingDecision is a model used by Loom operations.
 type SpeakerNamingDecision = wire.SpeakerNamingDecision
 
+// SpeakerOutsideRow is a model used by Loom operations.
+type SpeakerOutsideRow = wire.SpeakerOutsideRow
+
 // SpeakerPreviewDocument is a model used by Loom operations.
 type SpeakerPreviewDocument = wire.SpeakerPreviewDocument
 

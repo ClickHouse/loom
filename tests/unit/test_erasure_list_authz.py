@@ -203,7 +203,7 @@ async def _listed(monkeypatch, auth, *, hidden=(), member=(), sagas=None) -> lis
     where, params = await h._list_scope("dev")
     rows = await LocalCH().query_all(
         "SELECT scope_value FROM (SELECT tupleElement(s, 1) AS scope_type,"
-        " tupleElement(s, 2) AS scope_value, tupleElement(s, 3) AS requester"
+        " tupleElement(s, 2) AS scope_value, tupleElement(s, 3) AS requester, '' AS detail"
         " FROM (SELECT arrayJoin({sagas:Array(Tuple(String, String, String))}) AS s))"
         f" WHERE 1 {where}",
         {**params, "sagas": sagas or _SAGAS},
@@ -477,7 +477,7 @@ async def test_a_namespace_list_saga_is_listed_exactly_when_its_status_is_served
         where, params = scope
         rows = await LocalCH().query_all(
             "SELECT scope_value FROM (SELECT tupleElement(s, 1) AS scope_type,"
-            " tupleElement(s, 2) AS scope_value, tupleElement(s, 3) AS requester"
+            " tupleElement(s, 2) AS scope_value, tupleElement(s, 3) AS requester, '' AS detail"
             " FROM (SELECT arrayJoin({sagas:Array(Tuple(String, String, String))}) AS s))"
             f" WHERE 1 {where}",
             {**params, "sagas": sagas},
@@ -780,10 +780,15 @@ def _speaker_world(monkeypatch, who: str) -> None:
     monkeypatch.setattr(delegation, "creator_account_active", AsyncMock(return_value=True))
 
 
-async def _served(namespaces: list[str] | None) -> bool:
+async def _served(namespaces: list[str] | None, reached: list[str] | None = None) -> bool:
     from server.erasure.app import handlers as h
 
-    row = {"org": "dev", "scope_type": "speaker", "scope_value": _speaker_value(namespaces)}
+    row = {
+        "org": "dev",
+        "scope_type": "speaker",
+        "scope_value": _speaker_value(namespaces),
+        "detail": json.dumps({"reached": reached}) if reached else "",
+    }
     return await h._authorize_status_read(row)
 
 
@@ -831,13 +836,45 @@ async def test_a_speaker_saga_is_listed_exactly_when_its_status_is_served(
         where, params = scope
         rows = await LocalCH().query_all(
             "SELECT scope_value FROM (SELECT tupleElement(s, 1) AS scope_type,"
-            " tupleElement(s, 2) AS scope_value, tupleElement(s, 3) AS requester"
+            " tupleElement(s, 2) AS scope_value, tupleElement(s, 3) AS requester, '' AS detail"
             " FROM (SELECT arrayJoin({sagas:Array(Tuple(String, String, String))}) AS s))"
             f" WHERE 1 {where}",
             {**params, "sagas": sagas},
         )
         listed = {r["scope_value"] for r in rows}
     assert [v in listed for _, v, _ in sagas] == _SERVED[who]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("who", sorted(_SPEAKER_CALLERS))
+async def test_a_speaker_saga_that_erased_a_row_elsewhere_is_served_to_that_namespaces_admin(
+    monkeypatch, classified, who
+) -> None:
+    """A saga of B that erased a decision or derived row in A (its receipt's reached
+    namespaces) is served, and listed, to an admin of A whose view reaches B too."""
+    from server.erasure.app import handlers as h
+    from tests.unit.clickhouse_local import LocalCH
+
+    _speaker_world(monkeypatch, who)
+    served = await _served(["B"], reached=["A"])
+    assert served == (_SERVED[who][1] or who in ("admin_of_a", "delegated_star"))
+    # Reaching A shows nothing more of a saga whose scope the caller's view does not reach.
+    assert await _served(["A", "R"], reached=["A"]) == _SERVED[who][2]
+    sagas = [("speaker", _speaker_value(["B"]), "human:ops", json.dumps({"reached": ["A"]}))]
+    scope = await h._list_scope("dev")
+    rows = []
+    if scope is not None:
+        where, params = scope
+        rows = await LocalCH().query_all(
+            "SELECT scope_value FROM (SELECT tupleElement(s, 1) AS scope_type,"
+            " tupleElement(s, 2) AS scope_value, tupleElement(s, 3) AS requester,"
+            " tupleElement(s, 4) AS detail"
+            " FROM (SELECT arrayJoin({sagas:Array(Tuple(String, String, String, String))}) AS s))"
+            f" WHERE 1 {where}",
+            {**params, "sagas": sagas},
+        )
+    assert bool(rows) == served
 
 
 @pytest.mark.asyncio

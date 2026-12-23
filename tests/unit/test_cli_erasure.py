@@ -243,7 +243,7 @@ def test_the_lines_put_what_could_not_be_checked_first_and_documents_after_the_s
     )
     assert lines[7] == (
         "2 decisions that quote or name this person are in namespaces you don't administer: "
-        "only an org admin's erasure can change them."
+        "this erasure leaves them and records them for a later preview."
     )
     assert "--skip-document NS/ADDRESS" in lines[8]
     # A document line ends with its NS/ADDRESS; a title line starts with it.
@@ -1063,8 +1063,8 @@ def test_status_prints_the_speaker_counts_and_names_the_requester_through_actor_
         "decisions deleted 9",
         "Found after the preview: 1 · not erased (name only, preview again to include): 2",
         "Deleted documents purged for good: 2",
-        "Decisions in namespaces this erasure could not reach: 2 (an org admin's erasure "
-        "deletes them)",
+        "Decisions in namespaces this erasure could not reach: 2 (left, and recorded for a "
+        "later preview)",
         "Left behind: nothing outside legal holds · 1 document waits on H-7 (14 turns)",
     ]
 
@@ -1087,8 +1087,8 @@ def test_status_prints_the_derived_counts_the_held_ones_and_the_fixed_lines() ->
     assert cli_erasure_saga._derived_lines(status) == [
         "Derived records erased with every version: 2 documents · 1 memory",
         "Derived records kept, earlier versions scrubbed: none",
-        "Derived records in namespaces this erasure could not reach: 1 (an org admin's "
-        "erasure reaches them)",
+        "Derived records in namespaces this erasure could not reach: 1 (left, and recorded "
+        "for a later preview)",
         "Derived documents waiting on legal holds: wiki/wiki://acme/notes",
         "Held derived documents are cleared when the hold is released.",
         "A derived record is judged against the person's words in its sources.",
@@ -1139,9 +1139,66 @@ def test_preview_lines_list_the_derived_rows_and_the_fixed_line() -> None:
     )
     assert lines[start + 4] == (
         "1 derived record that quotes or names this person is in namespaces you don't "
-        "administer: only an org admin's erasure can change it."
+        "administer: this erasure leaves it and records it for a later preview."
     )
     assert lines[start + 5] == line
+
+
+_OUTSIDE_LINE = "An org-wide admin's confirmation erases these."
+
+
+def test_preview_lines_list_the_rows_earlier_erasures_left_and_who_erases_them() -> None:
+    """Fails when a row an earlier erasure left loses its kind, place or basis, the rows
+    not listed go uncounted, or the answer's line on who erases them is missing or shown
+    when nothing is left outside."""
+    rows = [
+        {"kind": "decision", "namespace": "ops", "key": "ship-friday", "basis": "quotes"},
+        {"kind": "memory", "namespace": "wiki", "key": "notes/owner", "basis": "names"},
+    ]
+    answer = _answer(
+        _block(documents=[DOCS[0]]),
+        outside_rows=rows,
+        outside_rows_more=3,
+        outside_line=_OUTSIDE_LINE,
+    )
+    lines = cli_erasure.render(answer, limit=20)
+    start = lines.index("Left outside the reach of earlier erasures (this erasure judges them):")
+    assert lines[start + 1 : start + 5] == [
+        "  decision · ops/ship-friday · quoted them",
+        "  memory · wiki/notes/owner · named them",
+        "3 more records left outside the reach of earlier erasures, in namespaces you don't "
+        "administer or past the 500 listed.",
+        _OUTSIDE_LINE,
+    ]
+    quiet = cli_erasure.render(
+        _answer(_block(documents=[DOCS[0]]), outside_line=_OUTSIDE_LINE), limit=20
+    )
+    assert _OUTSIDE_LINE not in quiet
+    # A copy this preview's confirmation would leave shows the line too.
+    left = cli_erasure.render(
+        _answer(_block(documents=[DOCS[0]], derived_outside_scope=1), outside_line=_OUTSIDE_LINE),
+        limit=20,
+    )
+    assert left[-1] == _OUTSIDE_LINE
+
+
+def test_status_prints_the_namespaces_reached_and_who_erases_what_was_left() -> None:
+    """Fails when a person receipt drops its namespaces reached or its line on the copies
+    left outside, or prints the line when nothing was left."""
+    from loom import cli_erasure_saga
+
+    status = {
+        "scope_type": "speaker",
+        "decisions_outside_scope": 1,
+        "reached_namespaces": ["eng", "ops"],
+        "outside_left": 1,
+        "outside_line": _OUTSIDE_LINE,
+    }
+    lines = cli_erasure_saga._speaker_lines(status)
+    assert "Namespaces reached: eng, ops" in lines
+    assert lines[-1] == _OUTSIDE_LINE
+    status |= {"decisions_outside_scope": 0, "outside_left": 0}
+    assert _OUTSIDE_LINE not in cli_erasure_saga._speaker_lines(status)
 
 
 def test_status_of_a_hashed_requester_reads_the_person(

@@ -932,19 +932,20 @@ def _since(run: SpeakerRun) -> datetime:
     return _parse_iso(run.detail.get("decisions_started_at")) or run.requested_at
 
 
-async def _record_decisions(run: SpeakerRun, ns: str) -> set[MemoryKey]:
+async def _record_decisions(run: SpeakerRun, ns: str) -> list[speaker_decisions.FoundDecision]:
     """Each in-reach decision of `ns`'s documents that quotes the person (names them too,
     when asked) recorded, a page at a time, and those mined late from a recorded document;
-    answers the found keys outside the reach, which stay."""
+    answers the decisions found outside the reach, which stay."""
     sel = await run.selection(ns)
-    outside: set[MemoryKey] = set()
+    outside: list[speaker_decisions.FoundDecision] = []
     for deleted in (False, True):
         load = speaker_documents.load_deleted if deleted else speaker_documents.load_current
         async for page in candidate_pages(run, ns, deleted=deleted):
             found = await _found_for_page(run, ns, sel, await load(run.org, ns, page))
-            keys = {f.key for f in found if _wanted(f, run.scope.include_naming_decisions)}
-            outside |= {k for k in keys if not in_reach(run.scope, k)}
-            await run.record([decision_item(k) for k in sorted(keys - outside)])
+            wanted = [f for f in found if _wanted(f, run.scope.include_naming_decisions)]
+            outside += [f for f in wanted if not in_reach(run.scope, f.key)]
+            keys = {f.key for f in wanted if in_reach(run.scope, f.key)}
+            await run.record([decision_item(k) for k in sorted(keys)])
     async for rows in run.recorded("document", ns):
         late = await speaker_decisions.late_edges(
             run.org, ns, _revisions(_by_key(rows)), _since(run)
@@ -956,18 +957,26 @@ async def _record_decisions(run: SpeakerRun, ns: str) -> set[MemoryKey]:
 async def step_decisions(run: SpeakerRun) -> int:
     """Every in-reach decision that quotes the person (names them too, when asked),
     recorded, then purged with every version and copy, DECISION_BATCH recorded keys at a
-    time; the cached answers that may quote them dropped. Under replay only the recorded
-    keys go: a recompute cannot see purged rows."""
+    time; the cached answers that may quote them dropped. Those found through the
+    person's current words, those of the preview record that quote the recorded words of
+    their erased sources, and those earlier erasures left that this reach holds; the ones
+    outside the reach recorded for a later confirmation (`speaker_outside`), the judged
+    ones of earlier erasures marked once purged. Under replay only the recorded keys go:
+    a recompute cannot see purged rows."""
+    from server.erasure.app import speaker_outside  # it imports this module
+
     if "decisions_started_at" not in run.detail:
         # On the clock that stamps an edge's `changed_at`, to its millisecond: an edge
         # written before the step never reads as a late extraction, whose key goes.
         started = await speaker_decisions.edge_clock()
         run.detail["decisions_started_at"] = started.isoformat(timespec="milliseconds")
         await run.save()
-    outside: set[MemoryKey] = set()
+    outside = 0
     if not run.replay:
+        found: list[tuple[str, speaker_decisions.FoundDecision]] = []
         for ns in run.scope.namespaces:
-            outside |= await _record_decisions(run, ns)
+            found += [(ns, f) for f in await _record_decisions(run, ns)]
+        outside = await speaker_outside.judge_decisions(run, found)
     purged = left = 0
     namespaces = set(run.scope.namespaces)
     async for rows in run.recorded("decision", None, limit=DECISION_BATCH):
@@ -981,9 +990,11 @@ async def step_decisions(run: SpeakerRun) -> int:
         # flight, a mutation backlog): the step is not done while a recorded key holds
         # rows, and its next run purges the recorded keys again by key.
         raise SpeakerPurgeIncomplete(f"{left} decisions wait for a purge to finish")
+    await speaker_outside.mark(run, (speaker_outside.DECISION,))
     if not run.replay:
         run.counts["decisions_purged"] = purged
-        run.counts["decisions_outside_scope"] = len(outside)
+        run.counts["decisions_outside_scope"] = outside
+    speaker_outside.note_reached(run, namespaces)
     await run.save()
     await _mark_pg_step(run, "speaker.decisions")
     return purged

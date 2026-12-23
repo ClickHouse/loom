@@ -130,6 +130,9 @@ Preview one person's words and items across the sources of one or more namespace
 | `unchecked_namespaces` | `list[str]` | Left unsearched: past the deadline, past the 500 namespaces of ["*"], holding more chat member ids stored beside the person's emails than one read answers a namespace, holding more documents waiting for delivery to ClickHouse than one read… |
 | `search_forms` | `list[str]` | Every form a text may name the person by, each once: what an identifier search reads. |
 | `derived_line` | `str` | How the erasure judges derived rows, the same words on every preview and receipt. |
+| `outside_rows` | `list[SpeakerOutsideRow]` | The rows earlier erasures of this person left outside their reach, in the namespaces you administer, at most 500; a confirmation of this preview erases those its reach holds. |
+| `outside_rows_more` | `int` | Those rows not listed: past the 500, and, for an org-wide admin, those in namespaces it does not administer. |
+| `outside_line` | `str` | Who erases a copy an erasure leaves outside its reach: the same words on every preview and receipt. |
 
 ## `erasure.status`
 
@@ -184,6 +187,9 @@ Check the status of an in-flight erasure request (queued, running, completed, fa
 | `held_derived` | `list[HeldDerived] \| None` | The derived documents a legal hold keeps from this erasure, in namespaces you administer, until the hold is released. |
 | `held_sentence` | `str \| None` | How held derived documents are erased and what the census covers of them, and how derived rows are judged: the same words on every person receipt. |
 | `derived_line` | `str \| None` |  |
+| `reached_namespaces` | `list[str] \| None` | A `speaker` erasure's namespaces reached (None for other scopes): those its scope names, and each other one in your view where it erased or scrubbed a decision or derived row; an admin of any of them may read this receipt. |
+| `outside_left` | `int \| None` | The decisions and derived rows it found quoting or naming the person outside its reach and left in place, each recorded so a later preview lists it. |
+| `outside_line` | `str \| None` | Who erases those rows: the same words on every person receipt. |
 
 ## `erasure.suppressions_list`
 

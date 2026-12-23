@@ -68,7 +68,7 @@ from server.erasure.api.models_speaker import (
     SpeakerTitle,
     SpeakerUnchecked,
 )
-from server.erasure.app import speaker_derived
+from server.erasure.app import speaker_derived, speaker_outside
 from server.erasure.app.speaker_authz import across_namespaces
 from server.erasure.domain import keep_out
 from server.erasure.domain import speaker_match as sm
@@ -79,7 +79,7 @@ from server.erasure.domain.person_hash import (
     text_names_person,
     title_token_sequences,
 )
-from server.erasure.domain.scope_sentences import DERIVED_LINE
+from server.erasure.domain.scope_sentences import DERIVED_LINE, OUTSIDE_LINE
 from server.erasure.domain.scopes import (
     MAX_IDENTIFIERS,
     MAX_PREVIEW_DOCUMENTS,
@@ -618,7 +618,25 @@ async def speaker_preview(
         unchecked_namespaces=unchecked_ns,
         search_forms=_search_forms(input, ids.logins, answered),
         derived_line=DERIVED_LINE,
+        **await _left_outside(
+            org, caller, person.with_slack(m.id for m in ids.chat), namespaces, ctx.may_admin
+        ),
     )
+
+
+async def _left_outside(
+    org: str,
+    caller: AuthInfo | None,
+    person: sm.ClearPerson,
+    namespaces: Sequence[str],
+    may_admin: Callable[[str], Awaitable[bool]],
+) -> dict[str, Any]:
+    """The answer's fields of the rows earlier erasures of the person left outside their
+    reach: an org-wide caller's confirmation erases them in every namespace, so its
+    preview reads every one; another's reads the namespaces it searches."""
+    org_wide = caller is None or authz.org_wide_admin(caller, org)
+    left = await speaker_outside.preview(org, person, None if org_wide else namespaces, may_admin)
+    return {"outside_rows": left.rows, "outside_rows_more": left.more, "outside_line": OUTSIDE_LINE}
 
 
 def _search_forms(

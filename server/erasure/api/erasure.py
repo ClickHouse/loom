@@ -405,6 +405,15 @@ class ErasureStatusOutput(BaseModel):
     # derived rows are judged: the same words on every person receipt.
     held_sentence: str | None = None
     derived_line: str | None = None
+    # A `speaker` erasure's namespaces reached (None for other scopes): those its scope
+    # names, and each other one in your view where it erased or scrubbed a decision or
+    # derived row; an admin of any of them may read this receipt.
+    reached_namespaces: list[str] | None = None
+    # The decisions and derived rows it found quoting or naming the person outside its
+    # reach and left in place, each recorded so a later preview lists it.
+    outside_left: int | None = None
+    # Who erases those rows: the same words on every person receipt.
+    outside_line: str | None = None
 
     @model_serializer(mode="wrap")
     def _omit_hold_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:

@@ -465,6 +465,7 @@ LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
         "loom.instance_transfer_parts",  # rows of up to 4 MiB of a bundle's tar
         "loom.instance_transfers",  # a deleted transfer's older versions
         "loom.speaker_suppressions",  # a namespace's entries, a few KB each
+        "loom.speaker_outside_rows",  # keys and hashes, a namespace's few
         # A code hook's events: one user's rows sit in every monthly part, and the
         # table has no projection.
         "loom.code_hook_events",

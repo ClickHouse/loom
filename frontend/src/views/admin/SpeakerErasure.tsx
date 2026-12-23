@@ -18,6 +18,7 @@ import {
   type SpeakerDerivedRow,
   type SpeakerMatchedId,
   type SpeakerMirrorLine,
+  type SpeakerOutsideRow,
   type SpeakerPreview,
   type SpeakerPreviewBody,
   type SpeakerPreviewDocument,
@@ -264,7 +265,7 @@ export function confirmSummary(answer: SpeakerPreview, choices: Choices): string
   const outside = answer.namespaces.reduce((n, b) => n + b.decisions_outside_scope, 0);
   if (outside > 0) {
     lines.push(
-      `${plural(outside, "decision that quotes", "decisions that quote")} this person ${outside === 1 ? "is" : "are"} in namespaces you don't administer and ${outside === 1 ? "stays" : "stay"}; an org admin's erasure deletes ${outside === 1 ? "it" : "them"}.`,
+      `${plural(outside, "decision that quotes", "decisions that quote")} this person ${outside === 1 ? "is" : "are"} in namespaces you don't administer and ${outside === 1 ? "stays" : "stay"}, recorded for a later preview.`,
     );
   }
   const derived = derivedOf(answer).filter((r) => r.basis === "quotes" || choices.includeNamingDecisions).length;
@@ -276,10 +277,17 @@ export function confirmSummary(answer: SpeakerPreview, choices: Choices): string
   const derivedOutside = answer.namespaces.reduce((n, b) => n + (b.derived_outside_scope ?? 0), 0);
   if (derivedOutside > 0) {
     lines.push(
-      `${plural(derivedOutside, "derived record that quotes or names", "derived records that quote or name")} this person ${derivedOutside === 1 ? "is" : "are"} in namespaces you don't administer and ${derivedOutside === 1 ? "stays" : "stay"}; an org admin's erasure reaches ${derivedOutside === 1 ? "it" : "them"}.`,
+      `${plural(derivedOutside, "derived record that quotes or names", "derived records that quote or name")} this person ${derivedOutside === 1 ? "is" : "are"} in namespaces you don't administer and ${derivedOutside === 1 ? "stays" : "stay"}, recorded for a later preview.`,
     );
   }
   if (answer.derived_line) lines.push(answer.derived_line);
+  const earlier = answer.outside_rows?.length ?? 0;
+  if (earlier > 0) {
+    lines.push(
+      `${plural(earlier, "record an earlier erasure left", "records earlier erasures left")} outside ${earlier === 1 ? "its" : "their"} reach ${earlier === 1 ? "is" : "are"} judged again, and erased while ${earlier === 1 ? "it quotes" : "they quote"} this person.`,
+    );
+  }
+  if ((outside > 0 || derivedOutside > 0 || earlier > 0) && answer.outside_line) lines.push(answer.outside_line);
   return lines;
 }
 
@@ -934,6 +942,7 @@ function PreviewStep({
       <Titles blocks={blocks} />
       <Decisions blocks={blocks} />
       <Derived blocks={blocks} line={answer.derived_line ?? ""} />
+      <LeftOutside answer={answer} />
       {blocks.flatMap((b) => b.changes).length > 0 && (
         <ul className="list-disc pl-5 text-sm">
           {blocks.flatMap((b) =>
@@ -1284,6 +1293,49 @@ function CodeRows({ block }: { block: SpeakerPreviewNamespace }) {
   );
 }
 
+const OUTSIDE_NOUNS: Record<SpeakerOutsideRow["kind"], string> = {
+  decision: "decision",
+  document: "derived document",
+  memory: "derived memory",
+  shadow: "shadow row",
+};
+
+/** The rows earlier erasures of the person left outside their reach: listed where the
+ *  caller administers, counted elsewhere, with the line on who erases such a copy, which
+ *  also shows when this preview's confirmation would leave one. */
+function LeftOutside({ answer }: { answer: SpeakerPreview }) {
+  const rows = answer.outside_rows ?? [];
+  const more = answer.outside_rows_more ?? 0;
+  const leaves = answer.namespaces.some((b) => b.decisions_outside_scope > 0 || (b.derived_outside_scope ?? 0) > 0);
+  if (!rows.length && !more && !leaves) return null;
+  return (
+    <section className="space-y-1 text-sm">
+      {rows.length > 0 && (
+        <>
+          <p>
+            {plural(rows.length, "record an earlier erasure left", "records earlier erasures left")} outside{" "}
+            {rows.length === 1 ? "its" : "their"} reach; this erasure judges {rows.length === 1 ? "it" : "them"} again:
+          </p>
+          <ul className="list-disc pl-5">
+            {rows.map((r) => (
+              <li key={`${r.kind}/${r.namespace}/${r.key}`}>
+                {OUTSIDE_NOUNS[r.kind]} · {r.namespace}/{r.key} · {r.basis === "quotes" ? "quoted them" : "named them"}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      {more > 0 && (
+        <p>
+          {plural(more, "more record", "more records")} left outside the reach of earlier erasures, in namespaces you
+          don't administer or past the 500 listed.
+        </p>
+      )}
+      {answer.outside_line && <p className="text-xs text-text-muted">{answer.outside_line}</p>}
+    </section>
+  );
+}
+
 const DERIVED_KINDS: { kind: SpeakerDerivedRow["kind"]; one: string; many: string }[] = [
   { kind: "document", one: "derived document", many: "derived documents" },
   { kind: "memory", one: "derived memory", many: "derived memories" },
@@ -1312,8 +1364,8 @@ function Derived({ blocks, line }: { blocks: SpeakerPreviewNamespace[]; line: st
       {outside > 0 && (
         <p>
           {plural(outside, "derived record that quotes or names", "derived records that quote or name")} this person{" "}
-          {outside === 1 ? "is" : "are"} in namespaces you don't administer: only an org admin's erasure can change{" "}
-          {outside === 1 ? "it" : "them"}.
+          {outside === 1 ? "is" : "are"} in namespaces you don't administer: this erasure leaves{" "}
+          {outside === 1 ? "it" : "them"} and records {outside === 1 ? "it" : "them"} for a later preview.
         </p>
       )}
       {line && <p className="text-xs text-text-muted">{line}</p>}
@@ -1410,8 +1462,8 @@ function Decisions({ blocks }: { blocks: SpeakerPreviewNamespace[] }) {
       {outside > 0 && (
         <p>
           {plural(outside, "decision that quotes or names", "decisions that quote or name")} this person{" "}
-          {outside === 1 ? "is" : "are"} in namespaces you don't administer: only an org admin's erasure can change{" "}
-          {outside === 1 ? "it" : "them"}.
+          {outside === 1 ? "is" : "are"} in namespaces you don't administer: this erasure leaves{" "}
+          {outside === 1 ? "it" : "them"} and records {outside === 1 ? "it" : "them"} for a later preview.
         </p>
       )}
       {naming.length > 0 && (

@@ -831,7 +831,7 @@ describe("SpeakerErasure", () => {
     ).toBeInTheDocument();
     expect(
       screen.getByText(
-        "2 decisions that quote or name this person are in namespaces you don't administer: only an org admin's erasure can change them.",
+        "2 decisions that quote or name this person are in namespaces you don't administer: this erasure leaves them and records them for a later preview.",
       ),
     ).toBeInTheDocument();
   });
@@ -949,7 +949,7 @@ describe("SpeakerErasure", () => {
       );
       expect(lines).toContain("1 deleted document is removed for good: it can no longer be restored.");
       expect(lines).toContain(
-        "2 decisions that quote this person are in namespaces you don't administer and stay; an org admin's erasure deletes them.",
+        "2 decisions that quote this person are in namespaces you don't administer and stay, recorded for a later preview.",
       );
       const kept = confirmSummary(titled(), {
         keepTitles: ["eng/zoom://a"],
@@ -1177,7 +1177,7 @@ describe("derived rows", () => {
     expect(screen.getByText("Owner: Ana Ruiz · wiki/notes/owner · Names · derived_from zoom://a")).toBeInTheDocument();
     expect(
       screen.getByText(
-        "2 derived records that quote or name this person are in namespaces you don't administer: only an org admin's erasure can change them.",
+        "2 derived records that quote or name this person are in namespaces you don't administer: this erasure leaves them and records them for a later preview.",
       ),
     ).toBeInTheDocument();
     expect(screen.getByText(LINE)).toBeInTheDocument();
@@ -1187,11 +1187,55 @@ describe("derived rows", () => {
     const quoting = confirmSummary(derived(), { keepTitles: [], includeNamingDecisions: false, retitleLater: false });
     expect(quoting).toContain("1 derived record built from this person's items is erased with every version.");
     expect(quoting).toContain(
-      "2 derived records that quote or name this person are in namespaces you don't administer and stay; an org admin's erasure reaches them.",
+      "2 derived records that quote or name this person are in namespaces you don't administer and stay, recorded for a later preview.",
     );
     expect(quoting.at(-1)).toBe(LINE);
     const naming = confirmSummary(derived(), { keepTitles: [], includeNamingDecisions: true, retitleLater: false });
     expect(naming).toContain("2 derived records built from this person's items are erased with every version.");
+  });
+
+  const OUTSIDE = "An org-wide admin's confirmation erases these.";
+
+  function leftOutside(): SpeakerPreview {
+    return {
+      ...answer(block({ documents: [doc("zoom://a")] })),
+      outside_rows: [
+        { kind: "decision", namespace: "ops", key: "ship-friday", basis: "quotes" },
+        { kind: "memory", namespace: "wiki", key: "notes/owner", basis: "names" },
+      ],
+      outside_rows_more: 3,
+      outside_line: OUTSIDE,
+    };
+  }
+
+  it("lists the records earlier erasures left outside their reach and who erases them", async () => {
+    vi.mocked(speakerPreview).mockResolvedValueOnce(leftOutside());
+    render(<SpeakerErasure onBack={() => undefined} />);
+    await preview();
+    expect(
+      await screen.findByText("2 records earlier erasures left outside their reach; this erasure judges them again:"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("decision · ops/ship-friday · quoted them")).toBeInTheDocument();
+    expect(screen.getByText("derived memory · wiki/notes/owner · named them")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "3 more records left outside the reach of earlier erasures, in namespaces you don't administer or past the 500 listed.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText(OUTSIDE)).toBeInTheDocument();
+  });
+
+  it("says in the confirmation that the records left outside are judged again, with who erases them", () => {
+    const lines = confirmSummary(leftOutside(), { keepTitles: [], includeNamingDecisions: false, retitleLater: false });
+    expect(lines).toContain(
+      "2 records earlier erasures left outside their reach are judged again, and erased while they quote this person.",
+    );
+    expect(lines.at(-1)).toBe(OUTSIDE);
+    const none = confirmSummary(
+      { ...answer(block({ documents: [doc("zoom://a")] })), outside_line: OUTSIDE },
+      { keepTitles: [], includeNamingDecisions: false, retitleLater: false },
+    );
+    expect(none).not.toContain(OUTSIDE);
   });
 
   it("offers the naming option for derived records as for decisions", () => {

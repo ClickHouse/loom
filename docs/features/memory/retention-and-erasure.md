@@ -1332,8 +1332,10 @@ are not held: those that quote the person go at once, even from a held document.
 --confirm erase`. The file, which holds the identifiers in clear, is deleted once the
    erasure started.
 5. Follow it with `loom erasure status ID`. Its record is the receipt: the counts, the
-   documents a hold keeps and the decisions outside the namespaces this erasure could
-   reach, which an org admin's erasure deletes. Find it later by email: `loom erasure list
+   documents a hold keeps, the namespaces it reached and the decisions and derived
+   records outside the namespaces this erasure could reach, which it records: an org-wide
+   admin's confirmation erases them, or a later preview of the person by an admin of their
+   namespace, which lists them. Find it later by email: `loom erasure list
 --email ana@acme.com`.
 6. To also remove the memories, documents and agent conversations filed under the
    person's user id, an org admin erases the user id (`scope_type` `user_id`); what the

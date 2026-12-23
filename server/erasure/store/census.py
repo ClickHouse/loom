@@ -914,6 +914,17 @@ _CENSUS: tuple[Substrate, ...] = (
         ns_step="speaker_suppressions.delete",
         user_step=None,
     ),
+    # The rows a person erasure left outside its reach, as keys, bases and org-salted
+    # person and run hashes, with no agent, user or session column: no principal acts on
+    # a row, and it outlives its subject until a later confirmation erases the rows it
+    # names, then marks it. A namespace erasure deletes them; a speaker census does not
+    # count them (a record, not content).
+    Substrate(
+        "loom.speaker_outside_rows",
+        user_pred=None,
+        ns_step="speaker_outside_rows.delete",
+        user_step=None,
+    ),
     # The marks of sections that may be stale: their parts hold declarations (document
     # text) and commit authors. A user's open keys and episodes go whole; the events hold
     # no text and go by the user's rows.

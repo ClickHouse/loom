@@ -10032,6 +10032,21 @@ fn erasure_status() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "erasure.status:derived_line"
     );
+    assert_eq!(
+        encoded["reached_namespaces"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.status:reached_namespaces"
+    );
+    assert_eq!(
+        encoded["outside_left"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.status:outside_left"
+    );
+    assert_eq!(
+        encoded["outside_line"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.status:outside_line"
+    );
 }
 #[test]
 fn erasure_export() {
@@ -10100,6 +10115,21 @@ fn erasure_speaker_preview() {
         encoded["derived_line"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "erasure.speaker_preview:derived_line"
+    );
+    assert_eq!(
+        encoded["outside_rows"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "erasure.speaker_preview:outside_rows"
+    );
+    assert_eq!(
+        encoded["outside_rows_more"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "erasure.speaker_preview:outside_rows_more"
+    );
+    assert_eq!(
+        encoded["outside_line"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "erasure.speaker_preview:outside_line"
     );
 }
 #[test]

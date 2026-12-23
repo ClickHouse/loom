@@ -68,10 +68,12 @@ async def _requesters(org: str, erasure_ids: Collection[str]) -> dict[str, str]:
     sagas = await ledger.speaker_requesters(org, sorted(erasure_ids))
     auth = auth_context.current_auth()
     if auth is None:
-        return {e: requester for e, (requester, _) in sagas.items()}
-    scopes = {e: tuple(sorted(namespaces)) for e, (_, namespaces) in sagas.items()}
+        return {e: requester for e, (requester, _, _) in sagas.items()}
+    scopes = {
+        e: (tuple(sorted(ns)), tuple(sorted(reached))) for e, (_, ns, reached) in sagas.items()
+    }
     visible = await visible_scopes(auth, org, set(scopes.values()))
-    return {e: requester for e, (requester, _) in sagas.items() if scopes[e] in visible}
+    return {e: requester for e, (requester, _, _) in sagas.items() if scopes[e] in visible}
 
 
 def _entry_out(

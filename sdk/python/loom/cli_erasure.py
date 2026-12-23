@@ -396,8 +396,9 @@ def _summary(block: Mapping[str, Any]) -> list[str]:
         lines.append(
             f"{_plural(outside, 'decision that quotes', 'decisions that quote')} or "
             f"{'names' if outside == 1 else 'name'} this person {'is' if outside == 1 else 'are'} "
-            "in namespaces you don't administer: only an org admin's erasure can change "
-            f"{'it' if outside == 1 else 'them'}."
+            "in namespaces you don't administer: this erasure leaves "
+            f"{'it' if outside == 1 else 'them'} and records "
+            f"{'it' if outside == 1 else 'them'} for a later preview."
         )
     return lines
 
@@ -512,6 +513,7 @@ def render(answer: Mapping[str, Any], *, limit: int) -> list[str]:
         lines += _derived_lines(b, limit)
     if derived_line := answer.get("derived_line"):
         lines.append(str(derived_line))
+    lines += _outside_lines(answer, limit)
     changes = [c for b in blocks for c in b.get("changes") or []]
     if changes:
         lines.append(f"Changes since the earlier preview: {'; '.join(_line(c) for c in changes)}")
@@ -564,9 +566,52 @@ def _derived_lines(block: Mapping[str, Any], limit: int) -> list[str]:
         lines.append(
             f"{_plural(outside, 'derived record that quotes', 'derived records that quote')} or "
             f"{'names' if outside == 1 else 'name'} this person {'is' if outside == 1 else 'are'} "
-            "in namespaces you don't administer: only an org admin's erasure can change "
-            f"{'it' if outside == 1 else 'them'}."
+            "in namespaces you don't administer: this erasure leaves "
+            f"{'it' if outside == 1 else 'them'} and records "
+            f"{'it' if outside == 1 else 'them'} for a later preview."
         )
+    return lines
+
+
+def _outside_lines(answer: Mapping[str, Any], limit: int) -> list[str]:
+    """The rows earlier erasures of the person left outside their reach, listed where the
+    caller administers and counted elsewhere, then who erases such a copy: the answer's
+    line, shown whenever a row is left outside."""
+    rows = answer.get("outside_rows") or []
+    more = int(answer.get("outside_rows_more") or 0)
+    lines: list[str] = []
+    if rows:
+        lines.append("Left outside the reach of earlier erasures (this erasure judges them):")
+        listed = [
+            "  "
+            + " · ".join(
+                [
+                    "decision"
+                    if r.get("kind") == "decision"
+                    else _DERIVED_NOUNS.get(str(r.get("kind")), (str(r.get("kind")), ""))[0],
+                    f"{_line(r.get('namespace'))}/{_escaped(r.get('key'))}",
+                    "quoted them" if r.get("basis") == "quotes" else "named them",
+                ]
+            )
+            for r in rows
+        ]
+        lines += _capped(listed, limit, "records left outside")
+    if more:
+        lines.append(
+            f"{_plural(more, 'more record', 'more records')} left outside the reach of earlier "
+            "erasures, in namespaces you don't administer or past the 500 listed."
+        )
+    blocks = answer.get("namespaces") or []
+    outside = (
+        rows
+        or more
+        or any(
+            int(b.get("decisions_outside_scope") or 0) or int(b.get("derived_outside_scope") or 0)
+            for b in blocks
+        )
+    )
+    if outside and (line := answer.get("outside_line")):
+        lines.append(str(line))
     return lines
 
 
