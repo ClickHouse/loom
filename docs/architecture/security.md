@@ -4631,9 +4631,13 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   change of a registered source carries the row as read under the claim: a row holds the
   credential of the newest rotation, and a change that began before a removal ended writes
   nothing, whether the name is then free (`NOT_A_SOURCE`) or registered again (503
-  `GRANT_BUSY`). `loom secrets reseal` takes no claim: it writes its copy of a row one
-  version past the one it read, so a change written meanwhile stays the newer row. A
-  mapping change or a rotation whose probe ran before another change replaced the source's
+  `GRANT_BUSY`). A registration is told from the next by its `created_at`, in whole
+  seconds: a name removed and registered again within the second it was first registered
+  reads as the same registration, and a change in flight is refused there only when the
+  namespaces differ or, for a mapping change or a rotation, the endpoint, credential or
+  mapping. `loom secrets reseal` takes no claim: it writes its copy of a row one version
+  past the one it read, so a change written meanwhile stays the newer row. A mapping
+  change or a rotation whose probe ran before another change replaced the source's
   endpoint, credential or mapping answers 503 `GRANT_BUSY` and stores nothing, so no
   credential and mapping are stored together that no probe read through
   ([adding a tracker source](../features/tracker/record-contract.md#adding-a-tracker-source)).

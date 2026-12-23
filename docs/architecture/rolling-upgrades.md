@@ -16168,16 +16168,16 @@ in ClickHouse as before.
      the ones its caller was checked for; the same call sent again checks the row as it
      is. N answers 503 `BACKEND_UNAVAILABLE` with `reason: "sources_registry_unread"` and
      `retryable: true`, and writes nothing, when the registry could not be read under the
-     claim. N-1 answers none of these and takes no claim: it writes the row it read
-     before its checks, or for `tracker.source.set_audience` the row it read again after
-     its check, and holds nothing from that read to its write, so two changes of one
-     source made at once through different builds, or both through N-1, can write one
-     over the other until every replica is N. N writes each row at a version past the
-     newest stored for the name, on ClickHouse's clock (`next_version`); N-1 writes its
-     host's clock in the same unit, and each build reads a row either wrote. Rollback:
-     nothing stored; the claim's key expires by its TTL.
-     `tests/unit/test_tracker_source_add.py` checks N's side; the mixed-version gate
-     does not check this rule.
+     claim. N-1 answers none of these and takes no claim on the source: it writes the
+     row it read before its checks, or for `tracker.source.set_audience` the row it read
+     again after its check, and holds nothing from that read to its write, so two
+     changes of one source made at once through different builds, or both through N-1,
+     can write one over the other until every replica is N. N writes each row at a
+     version past the newest stored for the name, on ClickHouse's clock
+     (`next_version`); N-1 writes its host's clock in the same unit, and each build
+     reads a row either wrote. Rollback: nothing stored; the claim's key expires by its
+     TTL. `tests/unit/test_tracker_source_add.py` checks N's side; the mixed-version
+     gate does not check this rule.
 
 ## What checks them
 
