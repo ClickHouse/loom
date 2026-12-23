@@ -1,4 +1,5 @@
 import { renderHook } from "../test/rtl";
+import type { CompletableEntry, MineRows } from "../api";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readPlace } from "./place";
 import { closeEntryThread } from "../views/conversationsEntry";
@@ -1013,6 +1014,24 @@ describe("losing the platform admin role", () => {
     useStore.getState().setMyNamespaces([own, grant]);
     useStore.getState().setWhoami({ ...who, roles: ["ADMIN"] });
     expect(useStore.getState()).toMatchObject({ myNamespaces: [own, grant], reachedNamespaces: [] });
+    useStore.setState({ whoami: null, myNamespaces: null });
+  });
+
+  it("keeps what list_mine said beside its rows when it drops the reached ones", () => {
+    const own = { namespace: "own", role: "admin", status: "active" } as never;
+    const reached = { namespace: "group-b", role: "jwt", kind: "memory" } as never;
+    const completes: CompletableEntry[] = [
+      { namespace: "invited", kind: "memory", visibility: "private", title: "", description: "" },
+    ];
+    const mine: MineRows = Object.assign([own], { token_roles_read: false, completes_registration: completes });
+    const who = { authenticated: true, subject: "ada", org: "dev", namespaces: ["own"] };
+    useStore.setState({ whoami: { ...who, roles: ["PLATFORM_ADMIN"] }, myNamespaces: mine, reachedNamespaces: [] });
+    useStore.getState().addReachedNamespace(reached);
+    expect(useStore.getState().myNamespaces).toContain(reached);
+    useStore.getState().setWhoami({ ...who, roles: ["ADMIN"] });
+    const after = useStore.getState().myNamespaces as MineRows | null;
+    const names = after?.map((r) => r.namespace);
+    expect([names, after?.token_roles_read, after?.completes_registration]).toEqual([["own"], false, completes]);
     useStore.setState({ whoami: null, myNamespaces: null });
   });
 });
