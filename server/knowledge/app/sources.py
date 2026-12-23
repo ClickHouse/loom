@@ -1787,11 +1787,12 @@ async def _fill_cascades(
 
 async def failing_sources(
     org: str, *, sample: int, scope: str, scope_params: dict[str, Any]
-) -> tuple[int, list[dict[str, str]]]:
+) -> tuple[int, list[dict[str, Any]]]:
     """How many of the org's sources that every reader of their namespace sees ended their
-    last sync turn failing, and `sample` of them ({namespace, name, status}), the latest
-    failure first. A mirrored source is not counted. The caller decides who may read
-    them: they span every namespace of the org."""
+    last sync turn failing, and `sample` of them ({namespace, name, status, no_access}:
+    the items its turns could not read), the latest failure first. A mirrored source is
+    not counted. The caller decides who may read them: they span every namespace of the
+    org."""
     return await store.failing_sources(org, sample=sample, scope=scope, scope_params=scope_params)
 
 
@@ -2342,7 +2343,7 @@ async def _add_shared(
                 source_gates.credential_gate(kind, input.credential),
             )
         )
-        await _require_governance_fleet(controls, rules)
+        await _require_governance_fleet(kind, controls, rules)
     card_sent = catalog_admin.card_fields_sent(input)
     card = (
         await catalog_admin.check_add_card(
@@ -2562,15 +2563,16 @@ def _require_governable_add(
 
 
 async def _require_governance_fleet(
-    controls: tuple[controls_domain.Controls, str] | None, rules: Sequence[Rule]
+    kind: str, controls: tuple[controls_domain.Controls, str] | None, rules: Sequence[Rule]
 ) -> None:
     """An add that sets controls waits for every live replica to read source controls,
-    and one that sets rules for every live replica to read exclusion rules, and their
-    field kinds when it sets one."""
+    and its kind's retention when it sets one, and one that sets rules for every live
+    replica to read exclusion rules, and their field kinds when it sets one."""
     from server.knowledge.app import source_controls, source_rules  # they import this module
 
     if controls is not None:
         await source_controls.require_controls_fleet()
+        await source_controls.require_retention_fleet(kind, controls[0].retention_days)
     if rules:
         await source_rules.require_rules_fleet(rules)
 

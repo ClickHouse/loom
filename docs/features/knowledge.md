@@ -399,7 +399,11 @@ operation.
   private repositories the source holds when it is given, so one added or made private
   later needs it again. Not in the dashboard's Add a source form yet. The Library lists
   the source; each repository's state is in the `repositories` sync block of
-  `knowledge.source.list` and `knowledge.source.inspect`
+  `knowledge.source.list` and `knowledge.source.inspect`, and `ops.incidents` names the
+  repositories of a failing source that could not be read. An issue is retired once its
+  own lookup answers it deleted or moved to another repository, once an ignore list
+  leaves it out, or once its repository leaves the items or the installation; a failing
+  read retires nothing
   ([a GitHub source](../architecture/document-sources.md#a-github-source)).
 - A tracker source of teams:
   `loom knowledge source add --kind linear --item team:<key> --include issues,projects`
@@ -442,6 +446,12 @@ operation.
   the channels waiting for their notice; `loom worklist --kind channel_proposed` lists
   them too
   ([propose channels by name](../guides/slack-channels.md#propose-channels-by-name)).
+- `knowledge.source.set_retention` ([reference](../reference/operations/knowledge.md#knowledgesourceset_retention)):
+  in the dashboard, a source's Privacy and retention… → Retention;
+  `loom sources retention --name <source> --retention-days 365 --retention-scope all`,
+  or `loom call knowledge.source.set_retention`. A GitHub source takes retention once every
+  replica runs the build that applies it, counted from each issue's last change. Not served
+  over MCP: only a person sets how long a source's documents are kept.
 - `knowledge.source.set_rules` ([reference](../reference/operations/knowledge.md#knowledgesourceset_rules)):
   in the dashboard, a document's Exclude from its source… → Delete for good now on the
   Documents page, or a source's Privacy and retention… → Exclusion rules;

@@ -1756,7 +1756,7 @@ export function isRuleChange(change: Pick<PendingChange, "cause">): boolean {
 /** The kinds whose sync checks every listed item against retention before it is fetched,
  *  as the server's `source_controls.RETENTION_KINDS` says (tests/unit/test_source_retention_words.py
  *  keeps the two equal): the server refuses retention on another kind (`kind_not_ready`). */
-export const RETENTION_KINDS: readonly string[] = ["recording", "gdrive", "notion", "linear", "slack"];
+export const RETENTION_KINDS: readonly string[] = ["recording", "gdrive", "notion", "linear", "slack", "github"];
 
 /** Each kind by its product's name, as the server's refusals name it. */
 const PRODUCT_NAMES: Record<string, string> = {
@@ -1791,7 +1791,7 @@ export const PRIVACY_AND_RETENTION = "Privacy and retention…";
 /** How long a source with no retention of its own keeps its documents, after "kept",
  *  by kind; the SDK's `loom sources show` prints the same (`cli_sources.KEPT_WHILE`, tests/unit/test_source_retention_words.py). */
 export const KEPT_WHILE: Record<string, string> = {
-  github: "until someone deletes them in Loom",
+  github: "while GitHub has them",
   recording: "until someone deletes them in Loom",
   gdrive: "while Drive has them",
   slack: "while Slack has them",
@@ -1852,7 +1852,7 @@ export function startedStoreCheck(out: {
  *  recording source, which has a switch, and for a kind that names none. */
 export function storeAlwaysLine(kind: string): string {
   if (kind === "slack") return "Messages deleted in Slack are removed from Loom. Always on.";
-  if (kind === "gdrive" || kind === "notion" || kind === "linear")
+  if (kind === "gdrive" || kind === "notion" || kind === "linear" || kind === "github")
     return "Documents deleted at the store are removed from Loom. Always on.";
   return "";
 }
@@ -1931,7 +1931,7 @@ export type RetentionScope = "" | "discussions" | "all";
 /** Whether a kind's retention scope is fixed to every document: it holds no meeting
  *  transcripts, and the server takes retention there only with `all` named. */
 export function allDocumentsOnly(kind: string): boolean {
-  return kind === "notion" || kind === "linear";
+  return kind === "notion" || kind === "linear" || kind === "github";
 }
 
 /** The days field's words, around the number: "Delete meeting transcripts [30] days after
@@ -1939,6 +1939,7 @@ export function allDocumentsOnly(kind: string): boolean {
 export function retentionSentence(kind: string, scope: RetentionScope): { lead: string; tail: string } {
   if (kind === "recording") return { lead: "Delete meeting transcripts", tail: "days after the meeting" };
   if (kind === "slack") return { lead: "Delete threads", tail: "days after their last message" };
+  if (kind === "github") return { lead: "Delete issues", tail: "days after the issue's last change" };
   return {
     lead: kind === "gdrive" && scope !== "all" ? "Delete meeting transcripts" : "Delete documents",
     tail: "days after the document's last change",
@@ -1968,6 +1969,7 @@ export function retentionClause(days: number, scope: string, kind: string): stri
   const span = plural(days, "day");
   if (kind === "recording") return `${span} after the meeting`;
   if (kind === "slack") return `${span} after the conversation`;
+  if (kind === "github") return `${span} after the issue's last change`;
   if (scope === "discussions") return `${span} after each document's last change, for meeting transcripts`;
   return `${span} after each document's last change`;
 }

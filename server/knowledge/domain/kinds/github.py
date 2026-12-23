@@ -123,6 +123,18 @@ def synced_at(detail: Mapping[str, Any], source_uri: str) -> datetime | None:
     return parse_iso_aware(entry.get("listed_at")) if isinstance(entry, Mapping) else None
 
 
+def repo_id_in(detail: Mapping[str, Any], key: str) -> int | None:
+    """GitHub's id of the repository `key` (`owner/name`) as its source's sync state records
+    it; None when the state holds no positive id for it, so no answer is compared with a
+    guess."""
+    repositories = detail.get("github_repositories")
+    entry = repositories.get(key) if isinstance(repositories, Mapping) else None
+    value = entry.get("repo_id") if isinstance(entry, Mapping) else None
+    if isinstance(value, str) and value.isascii() and value.isdigit():
+        value = int(value)
+    return value if type(value) is int and value > 0 else None
+
+
 def ignore_digest(item: Mapping[str, Any]) -> str:
     """The first 8 hex of the SHA-256 of the repository item's three ignore lists, each
     sorted; '' while every one is empty."""
@@ -383,6 +395,7 @@ __all__ = [
     "parse_attested",
     "parse_credential",
     "record_of",
+    "repo_id_in",
     "revision",
     "synced_at",
     "tags",

@@ -408,6 +408,32 @@ def test_a_full_listing_records_its_size_and_digest_and_a_moved_item_its_lookup(
     ]
 
 
+def test_a_caller_s_own_mechanism_replaces_the_listing_s_for_what_its_lookup_confirmed(
+    inserts: list[list[dict[str, Any]]],
+    sync: dict[str, Any],
+    records: Records,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a caller whose `listed` is no listing gets a record that names one (its
+    count and digest), or when an item at another address loses its lookup."""
+
+    async def gone(file_id: str) -> bool:
+        return True
+
+    deletes = Deletes(set())
+    monkeypatch.setattr(source_sync.writes, "handle_knowledge_delete", deletes)
+    files = ((GONE, "f-gone"), (MOVED, "f-moved"), (KEPT, "f-kept"))
+    turn = source_sync.TurnResult(copies=[{"source_uri": u, "file_id": f} for u, f in files])
+    asyncio.run(
+        source_sync.retire_absent(
+            _source(), LISTED, gone, run(), turn, mechanism_of=lambda file_id: "rule"
+        )
+    )
+    assert sorted(deletes.deleted) == [GONE, MOVED] and turn.removed == 2
+    recorded = {r["source_uri"]: _decided(r) for rows in inserts for r in rows}
+    assert recorded == {GONE: Decided("rule"), MOVED: Decided("lookup")}
+
+
 def test_a_lookup_that_fails_retires_nothing_and_writes_no_record(
     inserts: list[list[dict[str, Any]]],
     sync: dict[str, Any],

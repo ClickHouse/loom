@@ -20712,9 +20712,10 @@ type OpsCapabilitiesOutput struct {
 
 // OpsFailingSource is a model used by Loom operations.
 type OpsFailingSource struct {
-	Namespace string `json:"namespace"`
-	Name      string `json:"name"`
-	Status    string `json:"status"`
+	Namespace string    `json:"namespace"`
+	Name      string    `json:"name"`
+	Status    string    `json:"status"`
+	NoAccess  *[]string `json:"no_access,omitempty"`
 }
 
 // OpsHealthCheck is a model used by Loom operations.

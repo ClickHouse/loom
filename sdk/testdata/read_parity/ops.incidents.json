@@ -14,7 +14,8 @@
         {
           "namespace": "team",
           "name": "drive",
-          "status": "credential_invalid"
+          "status": "credential_invalid",
+          "no_access": []
         }
       ],
       "notice_waiting": 1,

@@ -67641,6 +67641,8 @@ pub enum KnowledgeSourceRepositoryStateStatus {
     NoAccess,
     #[serde(rename = "rate_limited")]
     RateLimited,
+    #[serde(rename = "withdrawn_pending")]
+    WithdrawnPending,
     #[serde(rename = "")]
     Empty,
 }
@@ -116431,6 +116433,8 @@ pub struct OpsFailingSource {
     pub namespace: String,
     pub name: String,
     pub status: String,
+    #[serde(default = "default_ops_failing_source_no_access")]
+    pub no_access: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -158799,6 +158803,9 @@ fn default_ops_incidents_output_incidents() -> Vec<OpsIncident> {
 }
 fn default_ops_incident_sources_failing() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_ops_failing_source_no_access() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_ops_incident_sources_sample() -> Vec<OpsFailingSource> {
     serde_json::from_str("[]").expect("schema default")

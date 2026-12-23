@@ -219,7 +219,7 @@ from server.knowledge.domain.document_gate import SATISFIED, held_record
 from server.knowledge.domain.item_links import LinkTally
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, source_names_of
 from server.knowledge.domain.mcp_worker_source import HINTED_AT, worker_copied
-from server.knowledge.domain.removals import Decided
+from server.knowledge.domain.removals import Decided, Mechanism
 from server.knowledge.domain.source_controls import (
     RULES_UNREADABLE,
     Change,
@@ -2528,6 +2528,7 @@ async def retire_absent(
     turn: TurnResult,
     *,
     copies: Sequence[dict[str, str]] | None = None,
+    mechanism_of: Callable[[str], Mechanism] | None = None,
 ) -> None:
     """Retire the source's documents whose item a complete listing lacks, or that
     sit at an address that is no longer their item's. `listed` maps each listed
@@ -2545,11 +2546,12 @@ async def retire_absent(
     nothing. The turn's read of every copy (`turn.copies`)
     predates its writes, so an address the turn wrote, or retired as an item's old one,
     is left alone. Each retirement and deferral records how it was decided: an item the
-    listing lacks by the listing (its count and digest), one listed at another address by
-    that lookup. The confirmed ones are retired a page at a time once the lookups end,
-    even when the lookups spent the pass's time: each already counted in the pass's
-    document bound, which bounds them as it bounds the lookups. A stop asked for ends
-    them (`PassStopped`)."""
+    listing lacks by the listing (its count and digest), or by `mechanism_of(id)` when
+    given, for a caller whose `listed` is no complete listing and whose `copies` beyond it
+    are its own candidates; one listed at another address by that lookup. The confirmed
+    ones are retired a page at a time once the lookups end, even when the lookups spent
+    the pass's time: each already counted in the pass's document bound, which bounds them
+    as it bounds the lookups. A stop asked for ends them (`PassStopped`)."""
     docs = turn.copies if copies is None else copies
     if docs is None:
         # A full turn reads every copy before it lists; a keyed read cannot say what is absent.
@@ -2579,7 +2581,7 @@ async def retire_absent(
     except HoldsUnreadable as e:
         log.warning("source %s: document heads unread, nothing retired: %s", src.source_id, e)
         return
-    listing: Decided | None = None  # computed once, for the first item the listing decides
+    decisions: dict[Mechanism, Decided] = {}  # one per mechanism, the listing's digest once
     moved = document_removals.decided_for(src, "lookup")
     doomed: dict[Decided, list[str]] = {}
     for doc in absent:
@@ -2598,8 +2600,12 @@ async def retire_absent(
                 break
             if not found_gone:
                 continue
-            listing = listing or document_removals.decided_for(src, "listing", listed=listed.keys())
-            decided = listing
+            mechanism = mechanism_of(doc["file_id"]) if mechanism_of is not None else "listing"
+            if mechanism not in decisions:
+                decisions[mechanism] = document_removals.decided_for(
+                    src, mechanism, listed=listed.keys()
+                )
+            decided = decisions[mechanism]
         if uri in kept:
             turn.deferred += await _defer_retired(src, {uri: kept[uri]}, decided, run.pass_id)
             continue

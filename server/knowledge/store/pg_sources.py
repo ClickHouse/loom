@@ -849,9 +849,19 @@ _FAILING_HEAD = "c.status <> ALL($3::text[])"
 
 def _failing(scope: str) -> str:
     """The served sources whose last turn failed (`sources._failing_sources_sql`): the sync
-    heads' status outside `_served`."""
+    heads' status outside `_served`, and the items the turns could not read. `detail` is
+    JSON text jsonb may refuse whole (`_notice_waiting`), so only the list of names under
+    `no_access` is cast: the writer's `json.dumps` spells it `"no_access": [...]`, and an
+    item's name holds no bracket."""
     return f"""
-SELECT s.namespace, s.name, c.status, count(*) OVER () AS failing{_served(scope)}
+SELECT s.namespace, s.name, c.status,
+       coalesce(
+           ARRAY(SELECT jsonb_array_elements_text(
+               substring(c.detail FROM '"no_access": (\\[[^]]*\\])')::jsonb
+           )),
+           '{{}}'::text[]
+       ) AS no_access,
+       count(*) OVER () AS failing{_served(scope)}
 WHERE {_FAILING_HEAD}
 ORDER BY c.last_synced_at DESC NULLS LAST, s.namespace, s.name
 LIMIT $4
@@ -898,7 +908,7 @@ async def failing_sources(
     readable: Mapping[str, Any] | None,
     passed: Sequence[str],
     limit: int,
-) -> tuple[int, list[dict[str, str]]]:
+) -> tuple[int, list[dict[str, Any]]]:
     """One statement over the registry, the namespace heads and the sync heads; `readable`
     leaves out the collections the caller cannot read ({col_prefix, col_readable},
     `collection_clause`), None for a caller that reads every one."""
@@ -908,7 +918,12 @@ async def failing_sources(
     found = await pg.fetch(_failing(scope), org, consumer, list(passed), limit, *extra)
     failing = int(found[0]["failing"]) if found else 0
     return failing, [
-        {"namespace": str(r["namespace"]), "name": str(r["name"]), "status": str(r["status"])}
+        {
+            "namespace": str(r["namespace"]),
+            "name": str(r["name"]),
+            "status": str(r["status"]),
+            "no_access": [str(n) for n in r["no_access"] or ()],
+        }
         for r in found
     ]
 
