@@ -15,8 +15,8 @@
 
 A write merges into, or is a duplicate of, only a peer served in every repository the
 write would be (`fact_scope.covers_repositories`); a peer that says the same and is not
-disputes nothing either. A decided write is no duplicate of an undecided peer, which
-automatic recall leaves out.
+disputes nothing either, and refuses nothing when it is pinned. A decided write is no
+duplicate of an undecided peer, which automatic recall leaves out.
 
 A key-identified row (KEY_IDENTIFIED_TYPES) skips the merge, duplicate and
 refines steps and the pinned short-circuit: a row under another key is
@@ -796,10 +796,32 @@ async def _verdict_on(
         if p.canonical == new_canonical and covers(p):
             return merge_or_run_duplicate(p, peers, new_run_id=new_run_id)
 
-    # Step 4 (checked before 3 — pinned short-circuit takes priority). A pinned peer of the
-    # same words is another repository's, and is not contradicted.
+    # "Same fact" has to mean the same content words: "works in the field of
+    # politician" and "works in the field of soldier" sit above the duplicate
+    # gate (one token apart in a templated sentence); filing the second as a
+    # duplicate of the first would lose the update. A pair whose content words differ
+    # falls through to the conflict flag.
+    dup_threshold = (
+        float(resolved_duplicate_threshold)
+        if resolved_duplicate_threshold is not None
+        else await _resolve_duplicate_threshold(org, namespace)
+    )
+    same_fact = [
+        p for p in peers if p.similarity >= dup_threshold and same_content_words(new_value, p.value)
+    ]
+
+    # Step 4 (checked before 3 — pinned short-circuit takes priority). A pinned peer that
+    # says the same fact in another repository is not contradicted: past the merge, one of
+    # the same canonical form is always another repository's.
     pinned_blocker = (
-        next((p for p in peers if p.pinned and p.canonical != new_canonical), None)
+        next(
+            (
+                p
+                for p in peers
+                if p.pinned and p.canonical != new_canonical and (covers(p) or p not in same_fact)
+            ),
+            None,
+        )
         or foreign_blocker
     )
     if pinned_blocker is not None:
@@ -826,19 +848,6 @@ async def _verdict_on(
 
     # Step 3a — similarity ≥ duplicate_threshold, canonical differs: same
     # fact, different words. No contradiction, so 'duplicate' not 'conflict'.
-    # "Same fact" has to mean the same content words: "works in the field of
-    # politician" and "works in the field of soldier" sit above the duplicate
-    # gate (one token apart in a templated sentence); filing the second as a
-    # duplicate of the first would lose the update. A pair whose content words differ
-    # falls through to the conflict flag.
-    dup_threshold = (
-        float(resolved_duplicate_threshold)
-        if resolved_duplicate_threshold is not None
-        else await _resolve_duplicate_threshold(org, namespace)
-    )
-    same_fact = [
-        p for p in peers if p.similarity >= dup_threshold and same_content_words(new_value, p.value)
-    ]
     dup_peer = next((p for p in same_fact if covers(p) and (undecided or not p.undecided)), None)
     if dup_peer is not None:
         return ConflictResult(

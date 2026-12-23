@@ -703,6 +703,28 @@ async def test_a_passage_of_a_long_memory_takes_the_stage_of_its_row(
 
 
 @pytest.mark.asyncio
+async def test_a_passage_whose_memory_could_not_be_read_reads_as_a_rule(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a pack serves an assistant's undecided preference, found by a passage, as
+    decided because the read of its row failed: the passage's own type is no rule's."""
+
+    async def failed(keys: list[tuple[str, ...]]) -> dict[tuple[str, ...], dict[str, Any]]:
+        raise TimeoutError
+
+    monkeypatch.setattr(guidance, "guidance_heads", failed)
+    for tags, stage in ((_ASSISTANT, "undecided"), (["source_role:user", *_ASSISTANT], "decided")):
+        hit = _hit()
+        hit.memory_type = "episodic"
+        hit._chunk_typed = True
+        hit._row_tags = tuple(tags)
+        await guidance.attach_search_guidance(_INPUT, [hit])
+        assert hit.stage == stage
+        served, _ = serve_line.pack_hits([hit], [], ServeLine(), repo_tags=(), top_k=5)
+        assert served == ([] if stage == "undecided" else [hit])
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("source", "stage"),
     [

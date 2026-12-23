@@ -16676,7 +16676,6 @@ in ClickHouse as before.
      `tests/unit/test_speaker_saga_steps.py`,
      `tests/unit/test_purge_keeps_held_originals.py` and
      `tests/integration/test_legal_hold_heads_pg.py` check N's side; the mixed-version gate
-     does not check this rule.
 
 722. **The copy back-fill and the whole-copy reads start once every process erases what
      it copies and empties no copy a search still reads**
@@ -16736,6 +16735,7 @@ in ClickHouse as before.
      rotation made during the rollout reaches such a process when N replaces it.
      Rollback: nothing stored. `tests/unit/test_qa_intel_client.py` checks N's side; the
      mixed-version gate does not check this rule.
+
 725. **Automatic recall leaves out undecided memories and other repositories'** (no
      migration). On N, `context.pack`, `memory.stack` and `memory.for_file` leave out an
      undecided memory and one tagged only with repositories the request does not name
@@ -16744,7 +16744,10 @@ in ClickHouse as before.
      memories. While both serve, what a session gets depends on the replica that answers.
      A save on N-1 still folds into another repository's memory of the same words, and one
      under that memory's key replaces its `repo:` tags; saved again on N, it is served in
-     both repositories. No row takes a new form, so a rollback needs no step.
+     both repositories. The exception is a row N-1 stored as a `duplicate` of the other
+     repository's: a capture or `memory.bulk_set` that repeats it under its key leaves it
+     one, and `memory.set` stores it as `active`. No row takes a new form, so a rollback
+     needs no step.
      `tests/integration/test_settled_recall.py` checks N's side; the mixed-version gate
      does not check this rule.
 

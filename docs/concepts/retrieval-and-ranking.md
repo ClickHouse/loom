@@ -84,7 +84,7 @@ difference, the current-state observation and the entity summaries do not run. A
 session's raw turns is judged by its memory's repository alone, so the turns an undecided or
 scoped memory came from can still be printed; a chunk that belongs to no memory stays.
 `memory.search` itself ranks both
-([what the automatic surfaces leave out](../features/memory/search-and-ask.md)).
+([what the automatic surfaces leave out](../features/memory/search-and-ask.md#memories-kept-for-one-session-branch-or-person)).
 
 **Planning and budgets.** `retrieval_budget` (`fast`, `standard`, `deep`) decides which
 expensive legs run. Under `standard`, cheap recall runs first and the LLM legs

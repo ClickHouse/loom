@@ -636,14 +636,16 @@ async def test_another_repositorys_copy_stands_for_no_write(
         got = await _check(PORT, EVERYWHERE_KEY, candidate_rows=list(rows), **kw)
         return got.verdict, got.existing_memory_id or got.duplicate_of_id or ""
 
-    if theirs == PORT or not pinned:
-        assert await verdict(row) == ("clear", "")
+    assert await verdict(row) == ("clear", "")
     # One that is served here is what the write repeats, though the other is nearer.
     ours = _peer("ours", PORT, 0.02, [])
-    if not pinned:
-        assert await verdict(row, ours) == ("merge", "ours")
-    # From its own repository the write repeats it.
-    assert (await verdict({**row, "pinned": 0}, write_tags=[ELSEWHERE]))[1] == "theirs"
+    assert await verdict(row, ours) == ("merge", "ours")
+    # From its own repository the write repeats it, or is refused for its pin.
+    own = "merge" if theirs == PORT else "rejected" if pinned else "duplicate"
+    assert (await verdict(row, write_tags=[ELSEWHERE]))[0] == own
+    # Another text is refused for the pin, whatever repository either names.
+    changed = {**row, "value": "The dev server uses port 9090"}
+    assert (await verdict(changed))[0] == ("rejected" if pinned else "conflict")
 
 
 async def test_another_repositorys_decision_of_the_same_words_is_no_conflict(

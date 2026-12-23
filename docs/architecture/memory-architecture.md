@@ -3553,10 +3553,10 @@ person. Tags match as stored, case-sensitively.
   the same words asks `fact_scope.covers_repositories`: the row has no `repo:` tag, or every
   one the write has. It holds for the merge and duplicate verdicts, identity and hash dedup,
   the extraction's stored neighbours and the memories it is shown as known, and for a row of
-  the same key and text under `newest_wins`. The same words in another repository are no
-  conflict. A restatement under the same key adds its repositories to the row's
-  (`joined_repositories`); a row with no `repo:` tag keeps none. Another text still replaces
-  or disputes a row whatever repository either names.
+  the same key and text under `newest_wins`. The same fact in another repository is no
+  conflict, and refuses no write when it is pinned. A restatement under the same key adds
+  its repositories to the row's (`joined_repositories`); a row with no `repo:` tag keeps
+  none. Another text still replaces or disputes a row whatever repository either names.
 - **Rolling upgrade.** N-1 ignores the headers and serves scoped rows on every line
   ([rule 224](rolling-upgrades.md#the-rules)), N stamps no scope tag until every
   replica has the one-scope rules ([rule 232](rolling-upgrades.md#the-rules)), and a

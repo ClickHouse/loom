@@ -3,9 +3,10 @@
 A row that reads undecided (`memory_stage`) is left out of what a write disputes: a
 decided write's conflict verdict and its conflict resolver mark skip every undecided peer,
 whoever wrote it, while merge, a substitution's refinement and the pinned fence read it
-as before. A decided write is no duplicate of one either. An undecided row owes no judgement for a key another session
-holds, and retires no batch sibling. The peer statements compute the stage with the SQL
-twin, and a Postgres admission reads it from the committed row."""
+as before. A decided write is no duplicate of one either. An undecided row owes no
+judgement for a key another session holds, and retires no batch sibling. The peer
+statements compute the stage with the SQL twin, and a Postgres admission reads it from the
+committed row."""
 
 from __future__ import annotations
 

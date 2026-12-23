@@ -281,18 +281,20 @@ def attach_stage(hit: _MemorySearchHit, row: dict[str, Any]) -> None:
     `fact_branch`, and the tags they were read from, `_scope_tags`) from the head read
     (`row`), or, when no head was read, from the tags the hit's leg read, and the head's
     writer (`_row_actor`). The type is the head's too: a hit made from a chunk of a long
-    value shows the chunk's (`_chunk_typed`). Without a head the pin and the attestation
-    are unknown, so an attested or pinned assistant-only row reads undecided for that
-    read."""
+    value shows the chunk's (`_chunk_typed`). Without a head the pin, the attestation and
+    that hit's type are unknown, so an attested or pinned assistant-only row, or a passage
+    of one of any type, reads undecided for that read."""
     if "actor" in row:
         hit._row_actor = str(row["actor"] or "")
     tags = row["tags"] if "tags" in row else hit._row_tags
     if tags is None:
         return
-    memory_type = row.get("memory_type") or hit.memory_type
+    head_type = row.get("memory_type")
     hit.said_by = memory_stage.said_by_of(tags)
-    hit.stage = memory_stage.row_stage(row | {"tags": tags, "memory_type": memory_type})
-    hit.kind_state = kind_state(memory_type, tags)
+    hit.stage = memory_stage.row_stage(
+        row | {"tags": tags, "memory_type": head_type or memory_stage.unread_type(hit)}
+    )
+    hit.kind_state = kind_state(head_type or hit.memory_type, tags)
     hit._scope_tags = tuple(tags)
     hit.fact_scope, hit.fact_branch = fact_scope.wire_of(tags)
 

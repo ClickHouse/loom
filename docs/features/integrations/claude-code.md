@@ -173,7 +173,7 @@ end of this section are the exceptions. The plugin sends:
   (`X-Loom-Repo-Ids`). The server keeps the first two on the request's ledger row
   ([automatic recalls by trigger](../observability/cost-and-usage.md#automatic-recalls-by-trigger))
   and leaves out of the pack a memory tagged only with other repositories than the ones the
-  third names ([what the automatic surfaces leave out](../memory/search-and-ask.md));
+  third names ([what the automatic surfaces leave out](../memory/search-and-ask.md#memories-kept-for-one-session-branch-or-person));
 - the files the session changes, to `run.intent`, where the server serves it: the
   checkout-relative path of each file an edit changes, once per run, before the file's
   first edit or, where the server's `run_intent_hook` is off, after it, and the files a

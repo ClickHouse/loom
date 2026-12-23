@@ -57,7 +57,11 @@ async def test_the_candidate_search_reads_fact_rows_only(monkeypatch) -> None:
     await hm._fetch_relevant_existing_memories(ident, _msgs(60), limit=50)
     q = seen[0]
     assert q.execution_planes == ["fact"] and q.chunk_max_share == 0.0
-    assert q.top_k == 8
+    assert q.top_k == 8 and q.repo_tags == ()
+    # Another repository's rows leave before the limit, so they take none of the eight places.
+    tags = ["source:claude-code", "repo:0123456789"]
+    await hm._fetch_relevant_existing_memories(ident, _msgs(60), limit=50, write_tags=tags)
+    assert seen[1].repo_tags == ("repo:0123456789",)
 
 
 @pytest.mark.asyncio

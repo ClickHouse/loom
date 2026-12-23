@@ -108,16 +108,21 @@ def row_stage(row: Any, *, unpinned: bool = False) -> MemoryStage:
     )
 
 
+def unread_type(hit: Any) -> str:
+    """The memory type a search hit's stage is judged on while its head is unread. A hit
+    that shows a passage carries the passage's type (`_chunk_typed`), so its row's is taken
+    to read as a rule."""
+    return RULE_TYPES[0] if getattr(hit, "_chunk_typed", False) else str(hit.memory_type)
+
+
 def may_be_undecided(hit: Any) -> bool:
     """Whether a search hit reads undecided on the tags its leg read, before the head read
-    that may show a pin or an attestation. A hit that shows a passage carries the passage's
-    type (`_chunk_typed`), so its row's is taken to read as a rule. A promoted copy holds no
-    tags, so it may be undecided until its source is read."""
+    that may show a pin or an attestation. A promoted copy holds no tags, so it may be
+    undecided until its source is read."""
     if is_shared_row(hit):
         return True
-    memory_type = RULE_TYPES[0] if getattr(hit, "_chunk_typed", False) else hit.memory_type
     tags = getattr(hit, "_row_tags", None) or ()
-    return stage_of(memory_type, tags, person_attested=False) == "undecided"
+    return stage_of(unread_type(hit), tags, person_attested=False) == "undecided"
 
 
 def is_distilled_event(source_trace: Any) -> bool:
