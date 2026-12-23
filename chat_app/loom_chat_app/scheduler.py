@@ -191,8 +191,16 @@ class Scheduler:
 
     async def _sweep(self) -> None:
         if await self._store.claim_daily("retention_sweep", self._holder):
-            turns, feedback = await self._store.sweep(self._cfg.store.retention_days)
-            logs.info("retention_sweep", turns=turns, feedback=feedback)
+            turns, feedback, prompts, verifiers = await self._store.sweep(
+                self._cfg.store.retention_days
+            )
+            logs.info(
+                "retention_sweep",
+                turns=turns,
+                feedback=feedback,
+                prompts=prompts,
+                verifiers=verifiers,
+            )
 
     async def _gauges(self) -> None:
         counts = await self._store.counts()

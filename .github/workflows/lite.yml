@@ -2,9 +2,9 @@ name: lite
 
 # Loom Lite's packages: the server wheel (clickhouse-loom-server, with the dashboard,
 # migrations, docs and reference extractor inside) and clickhouse-loom-lite, which pins
-# it and every package beneath it to uv.lock (lite/hatch_build.py).
+# it and the dependencies beneath it (lite/hatch_build.py).
 #
-# Jobs: engine (the chdb-core release Lite pins is on PyPI, which every install needs;
+# Jobs: engine (the chdb-core and Pillow releases Lite pins are on PyPI;
 # which smoke cells run) and build (the dashboard, both wheels, what the server wheel
 # must carry) -> scan (a critical CVE with a fix in the pinned set fails, as for the
 # images; the SBOM is kept) and smoke (a clean binary-only install on each supported
@@ -16,9 +16,8 @@ name: lite
 # The smoke runs the whole server on chDB, so a change anywhere in what the server
 # wheel ships can break it: a pull request that touches Lite's own files runs every
 # cell, one that touches the rest of the wheel or the Python SDK runs one, and main and
-# a nightly run take every cell. While the engine is not on PyPI, a manual dispatch
-# fails; every other run warns and runs no smoke, and a release publishes no Lite. A
-# release's engine check fails only when PyPI does not answer.
+# a nightly run take every cell. While either release is missing, the smoke tests and
+# Lite publication wait. Manual source integration requires only the engine.
 #
 # Beside them, on a manual dispatch, integration runs tests/integration against a Lite
 # process from source.
@@ -57,7 +56,7 @@ on:
         type: boolean
         default: false
     outputs:
-      # Whether the chdb-core release Lite pins is on PyPI: true, false, or unknown when
+      # Whether both releases are on PyPI. The result is true, false, or unknown when
       # PyPI did not answer. On false a release publishes no Lite and does not hold the
       # Python SDK for it; on unknown a release's engine check fails.
       engine_published:
@@ -92,10 +91,8 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
-      # Until it is published no install of Lite resolves: the smoke does not run, a
-      # release publishes no Lite, and this warns. A manual run, for the integration
-      # suite on Lite, fails on it.
-      - name: Is that chdb-core release on PyPI
+      # The smoke tests need both releases. Source integration only needs chdb-core.
+      - name: Check that PyPI has the chdb-core and Pillow releases
         id: engine
         env:
           MODE: ${{ inputs.release && '--release' || github.event_name != 'workflow_dispatch' && '--report' || '' }}

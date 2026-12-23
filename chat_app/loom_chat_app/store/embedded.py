@@ -17,7 +17,7 @@ import json
 import os
 import socket
 import sqlite3
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
@@ -27,8 +27,10 @@ from typing import Any, Literal, TypeVar, cast
 from loom_chat_app.store import migration_files
 from loom_chat_app.store.base import (
     POSTED_MAX,
+    PROMPT_KEEP,
     REPLAYED,
     TURN_COLUMNS,
+    VERIFIER_KEEP,
     DueTurns,
     NewTurn,
     PersonVerdict,
@@ -246,6 +248,58 @@ DELETE FROM chat_feedback_fallback WHERE (run_id, voter) IN (
     SELECT run_id, voter FROM chat_feedback_fallback WHERE created_at < :cutoff LIMIT :batch)
 """
 
+_SWEEP_PROMPTS = """
+DELETE FROM chat_prompts WHERE (platform, requester, workspace, kind, target) IN (
+    SELECT platform, requester, workspace, kind, target FROM chat_prompts
+    WHERE sent_at < :cutoff LIMIT :batch)
+"""
+
+_SWEEP_VERIFIERS = """
+DELETE FROM chat_delegation WHERE (platform, requester, workspace, key) IN (
+    SELECT platform, requester, workspace, key FROM chat_delegation
+    WHERE key LIKE 'verifier:%' AND updated_at < :cutoff LIMIT :batch)
+"""
+
+# A member's rows: forget --person, with or without --workspace.
+_MEMBER = (
+    "platform = :platform AND requester = :person "
+    "AND (:workspace IS NULL OR workspace = :workspace)"
+)
+
+_GRANT_GET = """
+SELECT key, value FROM chat_delegation
+WHERE platform = :platform AND workspace = :workspace AND requester = :requester
+  AND key IN (SELECT value FROM json_each(:keys))
+"""
+
+_GRANT_PUT = """
+INSERT INTO chat_delegation (platform, workspace, requester, key, value, updated_at)
+VALUES (:platform, :workspace, :requester, :key, :value, :now)
+ON CONFLICT (platform, requester, workspace, key)
+DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+"""
+
+_GRANT_DROP = """
+DELETE FROM chat_delegation
+WHERE platform = :platform AND workspace = :workspace AND requester = :requester
+  AND key IN (SELECT value FROM json_each(:keys))
+"""
+
+# As the Postgres store claims; the transaction holds the file's write lock.
+_CLAIM_PROMPT = """
+INSERT INTO chat_prompts (platform, workspace, requester, kind, target, sent_at)
+VALUES (:platform, :workspace, :requester, :kind, :target, :now)
+ON CONFLICT (platform, requester, workspace, kind, target)
+DO UPDATE SET sent_at = excluded.sent_at WHERE chat_prompts.sent_at <= :cutoff
+RETURNING 1
+"""
+
+_PROMPT_LIVE = """
+SELECT 1 FROM chat_prompts
+WHERE platform = :platform AND workspace = :workspace AND requester = :requester
+  AND kind = :kind AND target = :target AND sent_at > :cutoff
+"""
+
 
 def iso(t: datetime) -> str:
     """A time as the store keeps it."""
@@ -283,6 +337,27 @@ def _restart_followers(conn: sqlite3.Connection, ended: sqlite3.Row, now: str) -
     """The requester's later open turns in the thread waited for the ended turn, not for
     a slot: their wait for a slot starts now."""
     conn.execute(_RESTART_FOLLOWERS, {**dict(ended), "now": now})
+
+
+def _line(
+    platform: str,
+    workspace: str,
+    requester: str,
+    kind: str,
+    target: str,
+    interval: timedelta,
+    now: datetime,
+) -> dict[str, str]:
+    """One private line to one member, at `now`, and the start of its interval."""
+    return {
+        "platform": platform,
+        "workspace": workspace,
+        "requester": requester,
+        "kind": kind,
+        "target": target,
+        "now": iso(now),
+        "cutoff": iso(now - interval),
+    }
 
 
 def _system_clock() -> datetime:
@@ -415,6 +490,10 @@ class EmbeddedStore:
             return db.execute(sql, {**args, **times}).fetchall()
 
         return await self._run(run)
+
+    async def _found(self, sql: str, args: Mapping[str, Any]) -> bool:
+        """Whether one statement, bound to `args` alone, answers a row."""
+        return await self._run(lambda db, _now: db.execute(sql, args).fetchone() is not None)
 
     async def put(self, new: NewTurn) -> bool:
         return bool(await self._rows(_PUT, {**asdict(new), "posted_at": iso(new.posted_at)}))
@@ -638,20 +717,23 @@ class EmbeddedStore:
         )
         return [_turn(row) for row in rows]
 
-    async def forget(self, platform: str, person: str, workspace: str | None) -> tuple[int, int]:
-        def forget(db: sqlite3.Connection, now: datetime) -> tuple[int, int]:
+    async def forget(
+        self, platform: str, person: str, workspace: str | None
+    ) -> tuple[int, int, int, int]:
+        statements = (
+            f"DELETE FROM chat_turns WHERE {_MEMBER}",
+            "DELETE FROM chat_feedback_fallback WHERE platform = :platform "
+            "AND voter = :person AND (:workspace IS NULL OR workspace = :workspace)",
+            f"DELETE FROM chat_delegation WHERE {_MEMBER}",
+            f"DELETE FROM chat_prompts WHERE {_MEMBER}",
+        )
+
+        def forget(db: sqlite3.Connection, now: datetime) -> tuple[int, int, int, int]:
             args = {"platform": platform, "person": person, "workspace": workspace}
-            turns = db.execute(
-                "DELETE FROM chat_turns WHERE platform = :platform AND requester = :person "
-                "AND (:workspace IS NULL OR workspace = :workspace)",
-                args,
-            ).rowcount
-            feedback = db.execute(
-                "DELETE FROM chat_feedback_fallback WHERE platform = :platform "
-                "AND voter = :person AND (:workspace IS NULL OR workspace = :workspace)",
-                args,
-            ).rowcount
-            return turns, feedback
+            turns, feedback, grants, prompts = [
+                db.execute(sql, args).rowcount for sql in statements
+            ]
+            return turns, feedback, grants, prompts
 
         return await self._run(forget)
 
@@ -667,22 +749,80 @@ class EmbeddedStore:
 
         return await self._run(claim)
 
-    async def sweep(self, retention_days: int, batch: int = 1000) -> tuple[int, int]:
-        turns = await self._delete_old(_SWEEP_TURNS, retention_days, batch)
-        feedback = await self._delete_old(_SWEEP_FEEDBACK, retention_days, batch)
-        return turns, feedback
+    async def sweep(self, retention_days: int, batch: int = 1000) -> tuple[int, int, int, int]:
+        retention = timedelta(days=retention_days)
+        turns = await self._delete_old(_SWEEP_TURNS, retention, batch)
+        feedback = await self._delete_old(_SWEEP_FEEDBACK, retention, batch)
+        prompts = await self._delete_old(_SWEEP_PROMPTS, PROMPT_KEEP, batch)
+        verifiers = await self._delete_old(_SWEEP_VERIFIERS, VERIFIER_KEEP, batch)
+        return turns, feedback, prompts, verifiers
 
-    async def _delete_old(self, statement: str, retention_days: int, batch: int) -> int:
+    async def _delete_old(self, statement: str, age: timedelta, batch: int) -> int:
         """Batches, each its own transaction, so the sweep never holds the file long."""
 
         def delete(db: sqlite3.Connection, now: datetime) -> int:
-            cutoff = iso(now - timedelta(days=retention_days))
-            return db.execute(statement, {"cutoff": cutoff, "batch": batch}).rowcount
+            return db.execute(statement, {"cutoff": iso(now - age), "batch": batch}).rowcount
 
         total = 0
         while (deleted := await self._run(delete)) == batch:
             total += deleted
         return total + deleted
+
+    async def grant_get(
+        self, platform: str, workspace: str, requester: str, keys: Sequence[str]
+    ) -> dict[str, str]:
+        args = {
+            "platform": platform,
+            "workspace": workspace,
+            "requester": requester,
+            "keys": json.dumps(list(keys)),
+        }
+        return {row["key"]: row["value"] for row in await self._rows(_GRANT_GET, args)}
+
+    async def grant_put(
+        self,
+        platform: str,
+        workspace: str,
+        requester: str,
+        values: Mapping[str, str],
+        dropped: Collection[str],
+        now: datetime,
+    ) -> None:
+        member = {"platform": platform, "workspace": workspace, "requester": requester}
+
+        def put(db: sqlite3.Connection, _now: datetime) -> None:
+            written = [{**member, "key": k, "value": v, "now": iso(now)} for k, v in values.items()]
+            db.executemany(_GRANT_PUT, written)
+            if dropped:
+                db.execute(_GRANT_DROP, {**member, "keys": json.dumps(list(dropped))})
+
+        await self._run(put)
+
+    async def claim_prompt(
+        self,
+        platform: str,
+        workspace: str,
+        requester: str,
+        kind: str,
+        target: str,
+        interval: timedelta,
+        now: datetime,
+    ) -> bool:
+        line = _line(platform, workspace, requester, kind, target, interval, now)
+        return await self._found(_CLAIM_PROMPT, line)
+
+    async def prompt_live(
+        self,
+        platform: str,
+        workspace: str,
+        requester: str,
+        kind: str,
+        target: str,
+        interval: timedelta,
+        now: datetime,
+    ) -> bool:
+        line = _line(platform, workspace, requester, kind, target, interval, now)
+        return await self._found(_PROMPT_LIVE, line)
 
     async def counts(self) -> StoreCounts:
         def counts(db: sqlite3.Connection, now: datetime) -> StoreCounts:

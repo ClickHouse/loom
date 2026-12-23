@@ -2,7 +2,9 @@
 
 Each example lints under `helm lint --strict` and renders to manifests kubeconform
 accepts: the embedded one as one replica on a claim, replaced by `Recreate`, with no
-disruption budget; the Postgres one as two replicas under a budget of one. Each refused
+disruption budget; the Postgres one as two replicas under a budget of one; the delegation
+one as the Postgres one with the consent callback's port, a Service and an Ingress for it,
+and one NetworkPolicy ingress rule. The other two take no inbound traffic. Each refused
 value is refused with the values schema and, with it skipped, by the templates, which
 name why.
 
@@ -20,6 +22,7 @@ from pathlib import Path
 CHART = Path(__file__).resolve().parents[1] / "chart"
 EMBEDDED = CHART / "examples" / "embedded-values.yaml"
 POSTGRES = CHART / "examples" / "postgres-values.yaml"
+DELEGATION = CHART / "examples" / "delegation-values.yaml"
 KUBERNETES = "1.30.0"
 # (values file, --set arguments, what the templates say)
 REFUSALS = (
@@ -43,6 +46,18 @@ REFUSALS = (
     ),
     (EMBEDDED, ("image=registry.example/loom/chat-app:1.0",), "must be an @sha256: reference"),
     (EMBEDDED, ("network.dns.nameservers=null",), "needs at least one DNS nameserver"),
+    (DELEGATION, ("delegation.ingressFrom=null",), "delegation needs delegation.ingressFrom"),
+    (DELEGATION, ("secrets.stateKey.name=",), "delegation needs secrets.stateKey.name"),
+    (
+        DELEGATION,
+        ("secrets.loomKey.name=", "secrets.loomToken.name=chat-app-token"),
+        "delegation needs secrets.loomKey.name",
+    ),
+    (
+        EMBEDDED,
+        ("config.delegation.enabled=true",),
+        "config.delegation.enabled is set by the chart",
+    ),
 )
 
 
@@ -83,6 +98,15 @@ def rendered_problems(values: Path, expected: dict[str, str | int]) -> list[str]
     claims = kinds(out, "PersistentVolumeClaim")
     if len(claims) != expected["claims"]:
         problems.append(f"{values.name}: {len(claims)} PersistentVolumeClaims")
+    # The consent callback is the one inbound port, and only under delegation.
+    inbound = (
+        len(kinds(out, "Service")),
+        len(kinds(out, "Ingress")),
+        "\n            - name: callback\n" in workload,
+        all("\n  ingress:\n" in policy for policy in kinds(out, "NetworkPolicy")),
+    )
+    if inbound != (expected["inbound"],) * 2 + (bool(expected["inbound"]),) * 2:
+        problems.append(f"{values.name}: Services, Ingresses, port, ingress rule: {inbound}")
     schema = run("kubeconform", "-strict", "-summary", "-kubernetes-version", KUBERNETES, stdin=out)
     if schema.returncode != 0:
         problems.append(f"{values.name}: kubeconform: {schema.stdout}{schema.stderr}")
@@ -105,10 +129,16 @@ def refusal_problems(values: Path, sets: tuple[str, ...], said: str) -> list[str
 
 def main() -> int:
     problems = rendered_problems(
-        EMBEDDED, {"replicas": 1, "strategy": "Recreate", "budgets": 0, "claims": 1}
+        EMBEDDED,
+        {"replicas": 1, "strategy": "Recreate", "budgets": 0, "claims": 1, "inbound": 0},
     )
     problems += rendered_problems(
-        POSTGRES, {"replicas": 2, "strategy": "RollingUpdate", "budgets": 1, "claims": 0}
+        POSTGRES,
+        {"replicas": 2, "strategy": "RollingUpdate", "budgets": 1, "claims": 0, "inbound": 0},
+    )
+    problems += rendered_problems(
+        DELEGATION,
+        {"replicas": 2, "strategy": "RollingUpdate", "budgets": 1, "claims": 0, "inbound": 1},
     )
     for values, sets, said in REFUSALS:
         problems += refusal_problems(values, sets, said)
