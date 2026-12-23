@@ -4128,7 +4128,6 @@ d35e5e34421a	SELECT erasure_id, source_uri, version FROM loom.erasure_hold_waits
 d38d15833b8d	SELECT count() AS n FROM loom.delegation_consents WHERE org = {org:String} AND arrayExists(namespace -> namespace IN {ns:Array(String)}, arrayMap(pair -> pair.?, ns_roles))
 d391ad57ae43	WITH parseDateTime64BestEffortOrNull(JSONExtractString(detail, ?), ?, ?) AS started SELECT max(multiIf(NOT JSONHas(detail, ?), ?, started IS NULL, ?, least(?, greatest(?, ? - dateDiff(?, assumeNotNull
 d3a1a1a7adba	SELECT count() AS c FROM loom.session_summaries FINAL WHERE org = {o:String} AND namespace = {n:String} AND tombstoned_at IS NULL
-d3b168f64f0e	WITH reversals AS ( SELECT erasure_id, count() AS n FROM loom.erasure_reversals FINAL WHERE org = {org:String} GROUP BY erasure_id ) SELECT e.id AS id, e.scope_type AS scope_type, e.fence_value AS sco
 d3b283105ff7	SELECT scope_path AS path, summary, pagerank, cosineDistance(embedding, {q:Array(Float32)}) AS distance FROM loom.code_summaries FINAL WHERE org = {org:String} AND namespace = {ns:String} AND embeddin
 d3d02217087a	SELECT agent, user_id, session_id, memory_key, memory_type, content_excerpt, created_at, valid_at, version, status FROM ( SELECT agent, user_id, session_id, memory_key, memory_type, content_excerpt, t
 d3e20e869a25	SELECT count() OVER () AS total, a.memory_key AS memory_key, toString(a.memory_id) AS memory_id, a.superseded_by AS superseded_by FROM (SELECT memory_key, memory_id, superseded_by FROM loom.memory FIN
@@ -4970,6 +4969,7 @@ fdceada98fca	SELECT count() AS n FROM loom.procedure_runs WHERE org = {org:Strin
 fdcfb549d2f3	SELECT count() AS n FROM loom.document_mark_events WHERE org = {org:String} AND namespace IN {ns:Array(String)} AND NOT ((namespace, source_uri) IN ( SELECT namespace, source_uri FROM loom.documents F
 fddaecfa772b	ALTER TABLE loom.knowledge_held_items DELETE WHERE ((org = {org:String} AND namespace IN {ns:Array(String)}) AND namespace NOT IN {f_ns:Array(String)}) AND ({erasure_mutation_tag:String} = {erasure_mu
 fdfc3fbf7f03	SELECT org, namespace, agent, user_id, session_id, run_id, actor, source_class, client, repo_id, repo_name, branch, head_sha, base_commit, task_id, task_inbox, status, closed_at, presence, turn_open,
+fe24c4df8d6d	WITH reversals AS ( SELECT erasure_id, count() AS n FROM loom.erasure_reversals FINAL WHERE org = {org:String} GROUP BY erasure_id ) SELECT e.id AS id, e.scope_type AS scope_type, e.fence_value AS sco
 fe2fce2c6697	SELECT org, namespace, rule_id, revision, owner, enabled, from_namespace, conditions, created_at, updated_at, tombstoned_at, version, schedule_hours, schedule_revision, schedule_consented_at FROM loom
 fe39645618a3	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
 fe404d0b76ee	SELECT toString(record_id) AS rid, memory_key, toString(memory_id) AS mid, record_json, status, valid_at, valid_to FROM loom.memory_record_versions WHERE org = {org:String} AND namespace = {ns:String}

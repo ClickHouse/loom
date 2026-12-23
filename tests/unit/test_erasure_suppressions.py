@@ -350,27 +350,16 @@ async def test_a_scope_the_parser_refuses_serves_its_requester_to_an_org_admin_a
     """Fails when the requester of an erasure whose stored scope the parser refuses is
     decided by the namespaces it holds: as `saga_visible` serves such an erasure, an
     org-wide admin reads it by its role, a view a failed read cut included, and an admin
-    of a namespace it names does not."""
+    of a namespace it names does not, under a view that reaches every one of them."""
     from contextvars import ContextVar
 
     from server.auth import authz, fail_closed
 
+    refused = [_ledger(ANA, [NS], later_key=True), _ledger(BEN, [NS, "vault"], later_key=True)]
     await kept.execute("TRUNCATE TABLE loom.erasure_requests")
-    await kept.insert(
-        "loom.erasure_requests",
-        [_ledger(ANA, [NS], later_key=True), _ledger(BEN, [NS, "vault"], later_key=True)],
-    )
+    await kept.insert("loom.erasure_requests", refused)
     out = {e.entry_id: e.requester for e in (await _list()).entries}
     assert out == {ANA_ENTRY: "human:dana@acme.com", BEN_ENTRY: "human:dana@acme.com"}
-
-    async def _cut(org: str) -> list[str]:
-        fail_closed.note_unreadable()  # the grant on a restricted namespace was unread
-        return ["vault"]
-
-    monkeypatch.setattr(fail_closed, "_unreadable", ContextVar("unreadable", default=False))
-    monkeypatch.setattr(auth_context, "restricted_namespaces_hidden_from", _cut)
-    out = {e.entry_id: e.requester for e in (await _list()).entries}
-    assert set(out.values()) == {"human:dana@acme.com"}
 
     async def _admin_of_eng(org: str, ns: str, role: Role, **_k: Any) -> bool:
         return ns == NS
@@ -382,15 +371,28 @@ async def test_a_scope_the_parser_refuses_serves_its_requester_to_an_org_admin_a
         roles=(Role.ADMIN,),
         is_service_account=False,
     )
+    # A whole view that hides nothing: only the parser's refusal keeps the requesters back.
     monkeypatch.setattr(auth_context, "current_auth", lambda: eng_admin)
     monkeypatch.setattr(authz, "row_in_scope", _admin_of_eng)
-    out = {e.entry_id: e.requester for e in (await _list()).entries}
-    assert set(out.values()) == {""}
-    await kept.execute("TRUNCATE TABLE loom.erasure_requests")
-    await kept.insert("loom.erasure_requests", [_ledger(ANA, [NS])])
     monkeypatch.setattr(auth_context, "restricted_namespaces_hidden_from", _no_hidden)
     out = {e.entry_id: e.requester for e in (await _list()).entries}
+    assert out == {ANA_ENTRY: "", BEN_ENTRY: ""}
+    await kept.execute("TRUNCATE TABLE loom.erasure_requests")
+    await kept.insert("loom.erasure_requests", [_ledger(ANA, [NS])])
+    out = {e.entry_id: e.requester for e in (await _list()).entries}
     assert out[ANA_ENTRY] == "human:dana@acme.com"
+
+    async def _cut(org: str) -> list[str]:
+        fail_closed.note_unreadable()  # the grant on a restricted namespace was unread
+        return ["vault"]
+
+    await kept.execute("TRUNCATE TABLE loom.erasure_requests")
+    await kept.insert("loom.erasure_requests", refused)
+    monkeypatch.setattr(auth_context, "current_auth", _auth)
+    monkeypatch.setattr(fail_closed, "_unreadable", ContextVar("unreadable", default=False))
+    monkeypatch.setattr(auth_context, "restricted_namespaces_hidden_from", _cut)
+    out = {e.entry_id: e.requester for e in (await _list()).entries}
+    assert out == {ANA_ENTRY: "human:dana@acme.com", BEN_ENTRY: "human:dana@acme.com"}
 
 
 async def _no_hidden(org: str) -> list[str]:

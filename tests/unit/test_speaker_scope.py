@@ -274,3 +274,43 @@ async def test_the_ledgers_namespaces_are_read_only_where_the_parser_reads_the_s
     assert read["a namespace that is no string"] == read["a namespace too many"] == []
     assert read["an unknown identifier kind"] == read["no identifiers"] == []
     assert read["upstream ids"] == ["eng", "support"]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_a_person_list_reads_a_scopes_emails_as_a_path_read_of_the_value_does() -> None:
+    """`SPEAKER_SCOPE_EMAILS`, read from the one parse the list's other terms share, names
+    the emails a path read of the whole value names on every value, and the parser's
+    emails where it accepts the scope."""
+    stored, ids = _stored(), _REQUEST["identifiers"]
+    values = {
+        "stored": stored,
+        "request": _request(),
+        "stored at an unknown version": _with(stored, v="speaker:v2"),
+        "an unknown identifier kind": _request(identifiers={**ids, "phone_numbers": ["1"]}),
+        "no identifiers": json.dumps({k: v for k, v in _REQUEST.items() if k != "identifiers"}),
+        "identifiers that are no object": _request(identifiers=[]),
+        "emails as a string": _request(identifiers={**ids, "emails": "ana@acme.com"}),
+        "an email that is no string": _request(identifiers={**ids, "emails": ["ana@acme.com", 7]}),
+        "no email": _request(identifiers={**ids, "emails": []}),
+        "escaped emails": '{"identifiers": {"emails": ["an\\u00e1@x", "q\\"o@x"]}}',
+        "identifiers twice": '{"identifiers": {"emails": ["a@x"]}, "identifiers": {"emails": ["b@x"]}}',
+        "identifiers below the top level": '{"x": {"identifiers": {"emails": ["a@x"]}}}',
+        "an array": json.dumps([_REQUEST]),
+        "no JSON": '{"identifiers": {"emails": ["a@x"]',
+    }
+    rows = await LocalCH().query_all(
+        f"SELECT name, {scopes.SPEAKER_SCOPE_EMAILS} AS emails,"
+        " JSONExtract(scope_value, 'identifiers', 'emails', 'Array(String)') AS path"
+        " FROM (SELECT tupleElement(p, 1) AS name, tupleElement(p, 2) AS scope_value"
+        " FROM (SELECT arrayJoin({values:Array(Tuple(String, String))}) AS p))",
+        {"values": list(values.items())},
+    )
+    read = {r["name"]: r["emails"] for r in rows}
+
+    assert read == {r["name"]: r["path"] for r in rows}
+    assert read["stored"] == list(scopes.parse_speaker_scope(stored).emails) != []
+    assert read["request"] == ["ana@acme.com"]
+    assert read["escaped emails"] == ["aná@x", 'q"o@x']
+    assert read["identifiers twice"] == ["a@x"]
+    assert read["identifiers below the top level"] == read["no JSON"] == []

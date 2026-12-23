@@ -86,6 +86,7 @@ from server.erasure.domain.scope_sentences import (
 from server.erasure.domain.scopes import (
     SESSION_ERASURE_MIGRATION,
     SPEAKER_ERASURE_MIGRATION,
+    SPEAKER_SCOPE_EMAILS,
     SPEAKER_SCOPE_NAMESPACES,
     SpeakerScope,
     names_ignored_keys,
@@ -1340,8 +1341,7 @@ def _person_where(org: str, email: str, org_admin: bool, params: dict[str, Any])
     params["person_email"] = email.strip().lower()
     params["org_admin"] = org_admin
     return (
-        " AND ((scope_type = 'speaker' AND has(JSONExtract(scope_value, 'identifiers', 'emails',"
-        " 'Array(String)'), {person:String}))"
+        f" AND ((scope_type = 'speaker' AND has({SPEAKER_SCOPE_EMAILS}, {{person:String}}))"
         " OR (scope_type = 'user_id' AND lowerUTF8(scope_value) = {person_email:String}"
         " AND {org_admin:Bool}))"
     )

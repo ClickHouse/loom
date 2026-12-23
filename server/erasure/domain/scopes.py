@@ -564,8 +564,10 @@ def _sql_strings(names: Collection[str]) -> str:
 
 # A speaker scope in `scope_value` parsed once: its top-level keys and each one's JSON
 # text, '' for an absent key and none at all for a value that is not a JSON object. A
-# scope runs to a few MB; the terms below read only these texts, small but `selection`'s,
-# and ClickHouse computes the one call once however often a statement names it.
+# scope runs to a few MB; the terms below read only the small texts of `v`, `namespaces`
+# and `identifiers`; the call still copies every value, `selection`, `narrowed` and
+# `titles` included. ClickHouse computes the one call once however often a statement
+# names it.
 _SPEAKER_PAIRS = "JSONExtractKeysAndValuesRaw(scope_value)"
 _SPEAKER_KEYS = f"arrayMap(p -> p.1, {_SPEAKER_PAIRS})"
 
@@ -576,6 +578,8 @@ def _speaker_raw(key: str) -> str:
 
 # The JSON text of a speaker scope's identifiers, which `erasure.list` counts.
 SPEAKER_SCOPE_IDENTIFIERS = _speaker_raw("identifiers")
+# The emails a speaker scope's identifiers hold, which a `person_email` list matches.
+SPEAKER_SCOPE_EMAILS = f"JSONExtract({SPEAKER_SCOPE_IDENTIFIERS}, 'emails', 'Array(String)')"
 _NAMESPACES_RAW = f"JSONExtractArrayRaw({_speaker_raw('namespaces')})"
 
 # The namespaces a speaker scope in `scope_value` names, as `parse_speaker_scope` reads
