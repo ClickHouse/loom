@@ -5694,7 +5694,7 @@ def test_an_import_through_a_link_reads_the_package_s_path_as_a_file_under_a_suf
     assert out.returncode == 0, out.stderr
 
 
-@pytest.mark.parametrize("deletes", [False, True], ids=["added", "deleted"])
+@pytest.mark.parametrize("window", ["added", "deleted", "relinked", "target-deleted"])
 @pytest.mark.parametrize(
     ("package", "suffixes", "file"),
     [
@@ -5708,7 +5708,7 @@ def test_an_import_through_a_link_reads_the_package_s_path_as_a_file_under_a_suf
     ids=["no-suffix", "suffix", "suffix-directory", "js-name", "js-name-suffix", "other-name"],
 )
 def test_an_import_through_a_scope_link_reads_the_package_s_path_as_a_file_beside_it(
-    tmp_path: Path, package: str, suffixes: list[str] | None, file: str, deletes: bool
+    tmp_path: Path, package: str, suffixes: list[str] | None, file: str, window: str
 ) -> None:
     """`@x/<package>` lies in `packages/<package>` and holds `index.ts`, and
     `node_modules/@x` is a link to `packages`. `app`'s `src/use.ts` imports it under Node10,
@@ -5720,8 +5720,10 @@ def test_an_import_through_a_scope_link_reads_the_package_s_path_as_a_file_besid
     `packages/chart.native.ts` under `.native`, before `packages/chart.js.ts`, and it reads
     the text after another name's last dot as an extension, so for `lib.v2` it tries the
     declaration `packages/lib.d.v2.ts`. The import takes that `file` at one end and
-    `index.ts` at the other, where the window adds it or deletes it (tsc 5.9.3), which moves
-    the import."""
+    `index.ts` at the other, where the window adds it or deletes it, takes `ext/a.ts` and
+    `ext/b.ts` where the window retargets a link of that name from one to the other, and
+    `ext/a.ts` and `index.ts` where it deletes the `ext/a.ts` such a link leads to (tsc
+    5.9.3), which moves the import."""
     (tmp_path / "node_modules").mkdir()
     (tmp_path / "node_modules/@x").symlink_to("../packages")
     _write(tmp_path, ".gitignore", "node_modules/\n")
@@ -5734,20 +5736,31 @@ def test_an_import_through_a_scope_link_reads_the_package_s_path_as_a_file_besid
     _write(tmp_path, "packages/app/tsconfig.json", json.dumps(config))
     use = f'import {{ f }} from "@x/{package}";\nexport {{ f }};\n'
     _write(tmp_path, "packages/app/src/use.ts", use)
-    changed = f"packages/{file}"
-    if deletes:
-        _write(tmp_path, changed, "export const f = 2;\n")
+    changed = tmp_path / "packages" / file
+    if window in ("relinked", "target-deleted"):
+        _write(tmp_path, "ext/a.ts", "export const f = 2;\n")
+        _write(tmp_path, "ext/b.ts", "export const f = 3;\n")
+        changed.symlink_to(os.path.relpath(tmp_path / "ext/a.ts", changed.parent))
+    elif window == "deleted":
+        changed.write_text("export const f = 2;\n")
     base = _commit(tmp_path, "base")
-    if deletes:
-        (tmp_path / changed).unlink()
+    if window == "relinked":
+        changed.unlink()
+        changed.symlink_to(os.path.relpath(tmp_path / "ext/b.ts", changed.parent))
+    elif window == "target-deleted":
+        (tmp_path / "ext/a.ts").unlink()
+    elif window == "deleted":
+        changed.unlink()
     else:
-        _write(tmp_path, changed, "export const f = 2;\n")
+        changed.write_text("export const f = 2;\n")
     _commit(tmp_path, "head")
-    added, deleted = ([], [changed]) if deletes else ([changed], [])
+    deletes = window in ("deleted", "target-deleted")
+    path = "ext/a.ts" if window == "target-deleted" else f"packages/{file}"
+    added, deleted = ([], [path]) if deletes else ([path], [])
     moved = _MOD.sources_moved_for(tmp_path, base, added, deleted, ["packages/app"], paths=False)
     assert moved == (True, frozenset())
     listed_as = "--deleted-file-list" if deletes else "--changed-file-list"
-    out = _run("has-config", tmp_path, changed, "--base", base, "packages/app", listed_as=listed_as)
+    out = _run("has-config", tmp_path, path, "--base", base, "packages/app", listed_as=listed_as)
     assert out.returncode == 0, out.stderr
 
 
