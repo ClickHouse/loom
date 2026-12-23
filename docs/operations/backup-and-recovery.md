@@ -1589,7 +1589,9 @@ again, and a later apply of the file finds the version redacted, or scrubs again
 last stopped before that row. Of a version the copy holds, the apply's `memory.redact`
 row names those shared copies and the key they were promoted from, which a later export
 reads beside the copy's shared tables: a backup that copied them before the promotion
-holds no row of a copy the redaction call scrubbed. The corrections and drafts made from the
+holds no row of a copy the redaction call scrubbed. A shared copy goes up to the earliest
+next version known of its key, the file's or a later one the copy's shared tables hold, a
+promotion of fresh text at the key since among them. The corrections and drafts made from the
 version are not reached: the store's redaction finds them through the version's own row,
 which the copy lacks (its source trace; a definition's drafts by its text's hash too). A
 redaction may have stopped when its call ended after the backup started, by the store's audit row of the version or

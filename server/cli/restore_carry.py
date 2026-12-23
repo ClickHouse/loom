@@ -457,6 +457,16 @@ _APPLY_SHARED = (
     "WHERE org = {org:String} AND event_type = 'memory.redact' "
     "AND JSONExtractString(subject, 'shared_source') != ''"
 )
+# The versions the copy's shared tables hold of each of a list of (namespace, key) of the
+# shared copies a record names: the earliest above a scrubbed one is its successor.
+_SHARED_KEY_VERSIONS = (
+    "SELECT namespace, memory_key, groupUniqArray(version) AS versions FROM ("
+    "SELECT namespace, memory_key, version FROM loom.shared WHERE org = {org:String} "
+    "AND (namespace, memory_key) IN {keys:Array(Tuple(String, String))} UNION ALL "
+    "SELECT namespace, memory_key, version FROM loom.shared_versions WHERE org = {org:String} "
+    "AND (namespace, memory_key) IN {keys:Array(Tuple(String, String))}) "
+    "GROUP BY namespace, memory_key"
+)
 # The history rows an apply wrote of the versions its copy lacked, whose traces name the
 # shared copies the store's redaction scrubbed (`_absent_version`).
 _APPLY_REDACTED = (
@@ -1160,7 +1170,11 @@ async def _scrubbed_shared(ch: Any, org: str) -> dict[tuple[str, str], list[list
     those an apply's history row of a version its copy lacked names (`_APPLY_REDACTED`),
     and its `memory.redact` row of a version its copy held (`_APPLY_SHARED`), which a
     backup that copied the shared tables before the promotion holds no row of, under the
-    store's next version, which the copy may lack."""
+    store's next version, which the copy may lack. Each is bounded by the earliest
+    successor known (`_earliest`): a carried 0, none then, never reaches past a later
+    promotion the copy's shared history holds of the copy's key (`_SHARED_KEY_VERSIONS`),
+    fresh text promoted since among them."""
+    from server.core.repo_base import query_all_sliced
     from server.memory.domain.delete_marks import RESTORE_CARRY_TRACE, restore_carry_redaction
     from server.memory.domain.promotion_source import promotion_source
     from server.memory.store.redaction import REDACTED_VALUE
@@ -1173,26 +1187,40 @@ async def _scrubbed_shared(ch: Any, org: str) -> dict[tuple[str, str], list[list
             by_copy.setdefault((str(r["namespace"]), str(source)), {})[copy] = int(
                 r["next_shared_version"]
             )
+    carried: list[tuple[tuple[str, str], str, int, int]] = []
     marks = {"org": org, "carried": RESTORE_CARRY_TRACE}
     for r in await ch.query_all(_APPLY_REDACTED, params=marks):
-        if (carried := restore_carry_redaction(str(r["source_trace"]))) is None:
+        if (redaction := restore_carry_redaction(str(r["source_trace"]))) is None:
             continue
         key = (str(r[c]) for c in ("agent", "user_id", "session_id", "memory_key"))
         source = (str(r["namespace"]), promotion_source(org, str(r["namespace"]), *key))
-        for k, v, after in carried.shared:
-            by_copy.setdefault(source, {})[(k, v)] = after
+        carried.extend((source, str(k), int(v), int(after)) for k, v, after in redaction.shared)
     # The whole audit log's: the rows are an apply's, one a redaction.
     for r in await ch.query_all(_APPLY_SHARED, params={"org": org}):
         try:
             named = [(str(k), int(v), int(after)) for k, v, after in json.loads(r["shared"])]
         except (TypeError, ValueError):
             continue  # a row this build did not write
-        for k, v, after in named:
-            by_copy.setdefault((str(r["namespace"]), str(r["source"])), {})[(k, v)] = after
+        source = (str(r["namespace"]), str(r["source"]))
+        carried.extend((source, k, v, after) for k, v, after in named)
+    pairs = sorted({(source[0], k) for source, k, _, _ in carried})
+    versions: dict[tuple[str, str], list[int]] = {}
+    for r in await query_all_sliced(ch, _SHARED_KEY_VERSIONS, {"org": org, "keys": pairs}, "keys"):
+        versions[(str(r["namespace"]), str(r["memory_key"]))] = sorted(map(int, r["versions"]))
+    for source, k, v, after in carried:
+        later = next((x for x in versions.get((source[0], k), []) if x > v), 0)
+        copies = by_copy.setdefault(source, {})
+        copies[(k, v)] = _earliest(copies.get((k, v), 0), after, later)
     return {
         source: [[k, v, after] for (k, v), after in sorted(copies.items())]
         for source, copies in by_copy.items()
     }
+
+
+def _earliest(*successors: int) -> int:
+    """The earliest of a shared copy's known next versions, 0 standing for none known: a
+    scrub of the copy reaches up to it, and with none past every later version."""
+    return min((v for v in successors if v), default=0)
 
 
 async def _key_history(

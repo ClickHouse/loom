@@ -2060,7 +2060,8 @@ async def test_a_redaction_of_a_version_a_split_backup_lacks_clears_its_rows(
     left. A record of the applied copy carries the redaction, which the apply keeps in the
     copy's history with the shared copies the record names: an apply of it to another
     restore of the backup scrubs them all again, and a second finds the version
-    redacted."""
+    redacted. Fresh text promoted at the key after that is a successor of the scrubbed
+    copy, which an apply of a later record of the copy leaves."""
     from server.cli import restore_carry
     from server.core import instances
     from server.knowledge.store import connected_accounts
@@ -2190,6 +2191,30 @@ async def test_a_redaction_of_a_version_a_split_backup_lacks_clears_its_rows(
         assert not await traced() and not await traced("shared"), out
     assert statuses[0].startswith(f"issued, {cleared}"), statuses
     assert statuses[1] == "skipped: redacted in the copy", statuses
+    # Fresh text promoted at the key since is a later version of the shared copy's key:
+    # a record of this copy, applied to a backup whose search and shared tables hold both
+    # promotions and whose memory tables neither, scrubs the redacted one alone.
+    fresh = "the fresh promoted text"
+    await o.set("u", key, fresh)
+    await o.call("memory.promote", k)
+    promoted = (
+        "SELECT count() FROM loom.memory_embeddings WHERE org = {o:String} AND scope = 'shared' "
+        "AND memory_key = {k:String} AND position(content_excerpt, {s:String}) > 0"
+    )
+    assert _count(ch_client, promoted, o.org, k=key, s=fresh)
+    third = tmp_path / "third.jsonl"
+    assert await restore_carry.export(store, third, orgs={o.org}) == 0
+    window = backup | {t: _rows(ch_client, o.org, t) for t in (*late, *promotions)}
+    for t, rows in window.items():
+        _put_back(ch_client, o.org, t, rows.result_rows, rows.column_names)
+    with pipeline_actor(cli_actor("restore-carry")):
+        rc = await restore_carry.apply_record(
+            third, point, apply=True, ch=store, backup_end=ended, orgs={o.org}
+        )
+    out = capsys.readouterr().out
+    assert rc == 0, out
+    assert _count(ch_client, promoted, o.org, k=key, s=fresh), out
+    assert not await traced("shared"), out
 
 
 async def test_a_redaction_of_a_held_version_carries_its_shared_copy_to_another_restore(

@@ -244,6 +244,7 @@ def _store(
     ch.on("redacted_at IS NOT NULL", [redacted | r for r in (redactions or [{}])])
     ch.on("AS next_shared_version", shared or [])
     ch.on("JSONExtractString(subject, 'shared_source') AS source", [])
+    ch.on("AS versions FROM (", [])
     ch.on(re.compile(r"AS sha FROM loom\.memory_versions\s+WHERE org"), history or [])
     ch.on("GROUP BY namespace, mid, v", kept or [])
     ch.on("FROM loom.memory_record_versions", records or [])
@@ -3657,8 +3658,53 @@ def test_the_export_reads_the_shared_copies_an_apply_s_redaction_row_names() -> 
     store.on("AND startsWith(source_trace, {carried:String})", [])
     named = {"namespace": "n", "source": "o/n/a/u1/-/k", "shared": '[["s1", 3, 5]]'}
     store.on("JSONExtractString(subject, 'shared_source') AS source", [named])
+    store.on("AS versions FROM (", [])  # the copy's shared tables hold none of s1
     got = asyncio.run(restore_carry._scrubbed_shared(store, "o"))
     assert got == {("n", "o/n/a/u1/-/k"): [["s1", 3, 5]]}
+
+
+def test_a_carried_shared_copy_is_bounded_by_the_earliest_successor_the_copy_knows() -> None:
+    """A record names a shared copy the store's redaction scrubbed with the store's next
+    shared version then, 0 for none: a later promotion of fresh text at the same key, in
+    the copy since, is a successor too. The bound is the earliest one known, of the
+    record's, the copy's shared history beside the scrubbed copy, and a later version of
+    the copy's key where the copy holds no row of the scrubbed one: a carried 0 never
+    reaches past one."""
+    from server.memory.domain.delete_marks import CarriedRedaction, restore_carry_redaction_trace
+
+    def trace(*shared: tuple[str, int, int]) -> str:
+        return restore_carry_redaction_trace(_iso(NOW), CarriedRedaction((), shared))
+
+    def kept(source_key: str, *shared: tuple[str, int, int]) -> dict[str, Any]:
+        who = {"namespace": "n", "agent": "a", "user_id": "u1", "session_id": "-"}
+        return who | {"memory_key": source_key, "source_trace": trace(*shared)}
+
+    store = RecordingCH()
+    # The copy holds s1's scrubbed v3 with a later v8 beside it, and of s2 only a v9.
+    store.on(
+        "AS next_shared_version",
+        [
+            {
+                "namespace": "n",
+                "memory_key": "s1",
+                "version": 3,
+                "next_shared_version": 8,
+                "promoted_from": ["o/n/a/u1/-/k"],
+            }
+        ],
+    )
+    store.on(
+        "AND startsWith(source_trace, {carried:String})",
+        [kept("k", ("s1", 3, 0), ("s2", 4, 0), ("s3", 2, 6)), kept("j", ("s2", 4, 12))],
+    )
+    store.on("JSONExtractString(subject, 'shared_source') AS source", [])
+    held = [{"namespace": "n", "memory_key": "s2", "versions": [9]}]
+    store.on("AS versions FROM (", held + [{"namespace": "n", "memory_key": "s3", "versions": []}])
+    got = asyncio.run(restore_carry._scrubbed_shared(store, "o"))
+    assert got == {
+        ("n", "o/n/a/u1/-/k"): [["s1", 3, 8], ["s2", 4, 9], ["s3", 2, 6]],
+        ("n", "o/n/a/u1/-/j"): [["s2", 4, 9]],
+    }
 
 
 def test_a_redaction_of_a_decision_s_version_the_copy_lacks_deletes_the_records_it_ties(
