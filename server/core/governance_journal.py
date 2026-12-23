@@ -672,6 +672,19 @@ _PATHS: dict[str, PathRule] = {
             "past it again"
         ),
     ),
+    # The upkeep of a clustered document copy (`vector_ivf_maintenance`), and the
+    # generations an erasure's re-centre leaves unserved.
+    "knowledge.vector_upkeep": PathRule(
+        "housekeeping",
+        frozenset({"loom.chunk_ivf", "loom.vector_centroids"}),
+        "worker",
+        reason=(
+            "moves coded-copy rows into another cluster, each deleted row's key held under "
+            "the cluster it moved to; drops a moved row whose source a purge took meanwhile, "
+            "the copies a stopped split made of rows still in place, and the centroid "
+            "generations no read routes by"
+        ),
+    ),
     "knowledge.document_purge": PathRule(
         "housekeeping",
         # A whole purge also takes the rest of `document_purge.WHOLE_ONLY`: the address's

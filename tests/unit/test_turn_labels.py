@@ -33,6 +33,15 @@ def test_silent_counts_keep_at_most_sixteen_reasons() -> None:
     assert counts == dict(list(reasons.items())[:16])
 
 
+def test_silent_counts_keep_the_first_sixteen_valid_reasons_in_the_order_sent() -> None:
+    # sent ahead of the valid ones, so a cut made before the filter keeps fewer than 16
+    left_out: dict[Any, Any] = {"Same": 1, "zero": 0, "over": 100_001, "flag": True, 7: 1}
+    # reverse alphabetical, so a sorted result fails
+    sent = [(f"{letter}_reason", n) for n, letter in enumerate("tsrqponmlkjihgfedcba", 1)]
+    counts = turn_labels.silent_counts({"silent": {**left_out, **dict(sent)}})
+    assert list(counts.items()) == sent[:16]
+
+
 @pytest.mark.parametrize("gate", [None, [], "silent", {}, {"silent": None}, {"silent": [1]}])
 def test_a_gate_with_no_counts_reads_as_none(gate: Any) -> None:
     assert turn_labels.silent_counts(gate) == {}

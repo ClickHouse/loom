@@ -395,8 +395,8 @@ def _change(minutes: float, successor: Successor | None = None) -> Change:
 
 
 def test_the_keep_call_moves_to_the_newest_successor_at_another_key() -> None:
-    there = Successor("assumption/pg-v2", "s2", "a", "-", "-")
-    here = Successor("assumption/pg", "s3", "a", "-", "-")
+    there = Successor("assumption/pg-v2", "s2", "a", "-", "-", "h2")
+    here = Successor("assumption/pg", "s3", "a", "-", "-", "h3")
     note = Note(dep(0), EDGE, at(0), (_change(10, there), _change(20, here)))
     assert keep_args("n", note) == KeepArgs(
         "n", "decisions/db", "assumption/pg", "depends_on", "assumption/pg-v2"

@@ -1,0 +1,6 @@
+-- No statement: this file raises the build's schema version past the first build whose
+-- bulk operations and workers skip and count a protected memory
+-- (`MEMORY_PROTECTION_MIGRATION` in server/memory/domain/protection.py). namespace.register
+-- turns `memory_protection` on only once every live process runs this version
+-- (`machines.fleet_at`): an older build either judges no write by the rule or refuses a
+-- whole bulk call because of one protected row.

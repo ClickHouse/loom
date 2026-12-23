@@ -914,7 +914,7 @@ async def ledger_and_sizes(
             leg, binds = refusal_store.read_sizes_leg(probes, uids)
             if (binds["org"], binds["ns"]) != (org, namespace):
                 raise ValueError("a read's refusal probes are of the namespace it reads")
-            sql, params = sql + leg, ledger | binds
+            sql, params = f"{sql} UNION ALL {leg}", ledger | binds
         with sequential_reads():
             rows = await ch.query_all(sql, params)
         for r in rows:

@@ -234,6 +234,10 @@ class ConflictsBulkAcceptOutput(BaseModel):
     resolved: int
     stale: int
     failed: int
+    # The failed items that name a memory a person pinned or verified, which only a person's
+    # own call retires while the namespace's `memory_protection` is on (`reason`
+    # `memory_protected`).
+    skipped_protected: int = 0
 
 
 class ConflictsProposeRevisionInput(ReplyResume, PerItemInput, AudienceInput):

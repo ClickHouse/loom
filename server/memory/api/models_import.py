@@ -144,3 +144,7 @@ class MemoryImportOutput(BaseModel):
     # Entries written with a `valid_to` (on a dry run, that would be). Null from a server
     # that does not read `valid_to`.
     valid_to_written: int | None = None
+    # The keys of the entries refused with reason `memory_protected`: a person pinned or
+    # verified the memory they would change, and the namespace's `memory_protection` lets
+    # only a person change one.
+    skipped_protected: list[str] = Field(default_factory=list)

@@ -820,7 +820,7 @@ _ASKS_FOR_A_TOKEN = {
 _ASKS_FOR_A_SUBJECT = {
     ("server/auth/oauth.py", "_redirect_with_code"),
     ("server/auth/oauth.py", "_account_for"),
-    ("server/auth/oauth.py", "_refused_sign_in"),
+    ("server/auth/oauth.py", "_sign_in_refusal"),
     ("server/auth/oauth.py", "issue_tokens"),
     ("server/auth/oauth.py", "_refresh_session"),
     ("server/auth/device.py", "device_approve"),

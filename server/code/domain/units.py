@@ -236,7 +236,8 @@ class CodeUnit(BaseModel):
     # Memory-link freshness uses complete normalized declaration fingerprints.
     body_hash: str = ""
     description: Annotated[str, CONTENT] = ""
-    tier: str = ""  # scip | treesitter | '' (chunks carry no tier)
+    # scip | treesitter | overlay (read from the text the request sent) | '' (a chunk)
+    tier: str = ""
     score: float = 0.0
     # enrichment blocks (code.symbol fills these; empty lists otherwise)
     recent_prs: Annotated[list[dict[str, Any]], CONTENT] = Field(default_factory=list)
