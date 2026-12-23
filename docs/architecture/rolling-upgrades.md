@@ -765,7 +765,12 @@ in ClickHouse as before.
     `loom reconcile --restored clickhouse --point <time> --apply` publishes it again. With
     no store restored the point is the current time: no erasure completed after it, so
     the command runs none again, and it publishes every head ClickHouse holds at an
-    older version or not at all. It runs with every process stopped, as
+    older version or not at all. The applied command also ends every connected account
+    and crawl source of the deployment, as it does after a restore: each owner connects
+    again and an administrator registers each crawl source again
+    ([connected-account authority after a restore](../operations/backup-and-recovery.md#connected-account-authority-after-a-restore)).
+    It asks every document vector index to be built again, and searches scan until each
+    is ready. It runs with every process stopped, as
     [restoring one store](../operations/backup-and-recovery.md#restoring-one-store) says.
     N-1's originals sweep and user erasure read `loom.documents` alone, so while N-1
     runs them they may delete an original only an unpublished N commit names (any owed

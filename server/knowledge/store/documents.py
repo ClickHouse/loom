@@ -346,8 +346,9 @@ async def get_many_by_uris(
     commit adopts (`pg_documents.commit`). At one version ClickHouse's copy answers,
     with ERASED for a person's name the head holds so (`_erased_names`). A head that owes
     nothing while ClickHouse holds no row at its version, read with sequential
-    consistency, is not served and stays: `loom reconcile --restored clickhouse` publishes
-    it, and an erasure of its scope deletes it.
+    consistency, is not served and stays: the reconcile after a ClickHouse restore
+    publishes it unless its privacy removal is purged, a user or namespace erasure
+    deletes it, and a speaker erasure waits for it.
 
     With `own_write` the read sees the caller's own acknowledged write on any replica
     (`_first_read`), and under the Postgres authority reads again, with sequential
@@ -602,7 +603,8 @@ async def _newest(
     # behind, or ClickHouse holds no row of that version (one restored to an earlier
     # point, or erased by a build that keeps no heads, which leaves older writers' rows).
     # Confirmed with sequential consistency, then left out of the answer: the head stays
-    # for the reconcile to publish or an erasure to delete.
+    # for the reconcile after a ClickHouse restore to publish, unless its privacy removal
+    # is purged, or a user or namespace erasure to delete; a speaker erasure waits for it.
     unbacked = [
         u
         for u, h in heads.items()
