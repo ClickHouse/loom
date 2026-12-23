@@ -511,6 +511,34 @@ def test_a_pattern_export_of_a_build_directory_expands_over_the_package_s_own_en
     assert [path for path in read.asked if path != lib and lib not in path.parents] == []
 
 
+@pytest.mark.parametrize("dist", ["empty", "dot-file", "built"])
+def test_a_pattern_target_s_roots_hold_the_directory_the_rewrite_expands_it_in(
+    tmp_path: Path, dist: str
+) -> None:
+    """`./*` exports `./dist/*.js`, and `src/a.ts` is the package's source. Where `dist/` is
+    empty, or holds only a dot-file, which no `*` matches, the rewrite expands the pattern
+    over `src/` (`_expand_pattern`), so the directories a module added or deleted below
+    moves the export hold `src` beside `dist`, the target's own, below which the compiler
+    takes any entry; where `dist/` holds a build, the rewrite expands there, and maps
+    `@x/lib/a` to it, and `src` is none. Through a link (`keys`), the target's own
+    directory alone."""
+    rewrite = _load("scip_ts_paths")
+    lib = tmp_path / "lib"
+    (lib / "src").mkdir(parents=True)
+    (lib / "dist").mkdir()
+    data = {"name": "@x/lib", "exports": {"./*": "./dist/*.js"}}
+    (lib / "src" / "a.ts").write_text("export const a = 1;\n")
+    if dist == "dot-file":
+        (lib / "dist" / ".gitkeep").write_text("")
+    elif dist == "built":
+        (lib / "dist" / "a.js").write_text("export const a = 1;\n")
+    _, roots = rewrite.resolution_candidates(lib, data, rewrite._ON_DISK)
+    assert roots == ([lib / "dist"] if dist == "built" else [lib / "dist", lib / "src"])
+    assert rewrite.resolution_candidates(lib, data, rewrite._ON_DISK, {"./*"})[1] == [lib / "dist"]
+    source = lib / ("dist/a.js" if dist == "built" else "src/a.ts")
+    assert rewrite.package_sources("@x/lib", lib, data) == {"@x/lib/a": source}
+
+
 def test_the_owner_of_a_config_is_the_innermost_package_pathlib_holds_it_in(
     tmp_path: Path,
 ) -> None:
