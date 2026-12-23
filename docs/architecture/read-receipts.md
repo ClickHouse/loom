@@ -688,9 +688,9 @@ For a document, filter `kind = 'document'` with the source URI as `item_key`, an
 A session capture that counts [user corrections](../features/memory/user-corrections.md)
 reads the memory keys its run was served, newest first (`keys_served_to_run`): the start
 pack, prompt recall and file context the session's reads were labelled with. The plugin's
-file-context lookups (`memory.for_file`) and its recalls for a prompt and for a subagent's
-task (`context.pack`) send the session's run in `X-Loom-Run-Id`, so the rows they print
-are filed under that run. A recall's body names the run too, which files its receipts and
+file-context lookups (`memory.for_file`) and its packs for a session's start, a prompt and
+a subagent's task (`context.pack`) send the session's run in `X-Loom-Run-Id`, so the rows
+they print are filed under that run. A pack's body names the run too, which files its receipts and
 its ledger row; the search inside the pack is handed no run, so its exposure row takes the
 header's. The statement
 filters on `run_id` alone, which `run_id_bloom_idx` serves; an `OR session_id` would read

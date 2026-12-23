@@ -1,0 +1,17 @@
+WEBVTT - Design review
+
+STYLE
+::cue(v[voice="Ana Ruiz"]) { color: yellow }
+
+NOTE The voice spans name the speakers; the last cue has none.
+
+intro
+00:01.000 --> 00:04.000 align:start position:10% line:0
+<v.loud Ana Ruiz>We keep the <b>cache</b> &amp; the index.</v>
+
+00:03.500 --> 00:05.000 line:90% size:50%
+<v Ben Ode>Both of them?
+
+00:05.200 --> 00:07.000 vertical:rl
+<c.yellow>Agreed</c> <00:05.800>for
+one more quarter.

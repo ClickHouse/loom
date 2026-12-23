@@ -24,9 +24,9 @@ from server.core.secrets_at_rest import seal
 from server.knowledge.app import discussion_hits, source_probes, source_sync, source_sync_recording
 from server.knowledge.domain import source_fields
 from server.knowledge.domain import sources as domain
-from server.knowledge.domain.discussion import CitedSpan, ItemMeta, offset_text
+from server.knowledge.domain.discussion import CitedSpan, ItemMeta, Participant, offset_text
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
-from server.knowledge.domain.transcripts import Entry, parse_vtt, transcript_markdown
+from server.knowledge.domain.transcripts import Entry, parse_vtt, speaker_ref, transcript_markdown
 from server.knowledge.store import sources as source_store
 from server.settings import settings
 from tests.unit.test_knowledge_source_sync import (  # noqa: F401
@@ -292,6 +292,22 @@ def test_a_name_prefix_is_a_speaker_only_when_most_cues_have_one() -> None:
         ("", "We ship on Friday."),
         ("", "Then we rest."),
     ]
+
+
+def test_only_whisperx_diarizer_labels_lose_their_brackets() -> None:
+    # A Zoom participant named `[Ana Ruiz]` keeps the name that ties the turn to them.
+    vtt = (
+        "WEBVTT\n\n00:01.000 --> 00:02.000\n[SPEAKER_00]: We ship.\n\n"
+        "00:03.000 --> 00:04.000\n[Ana] Ruiz: Not enclosed.\n\n"
+        "00:05.000 --> 00:06.000\n[Ana Ruiz]: A display name.\n"
+    )
+    entries = parse_vtt(vtt)
+    assert [(e.speaker, e.text) for e in entries] == [
+        ("SPEAKER_00", "We ship."),
+        ("[Ana] Ruiz", "Not enclosed."),
+        ("[Ana Ruiz]", "A display name."),
+    ]
+    assert speaker_ref(entries[2].speaker, [Participant("[Ana Ruiz]", "ana@example.com", "")]) == 0
 
 
 # the stores' clients
