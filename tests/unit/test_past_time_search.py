@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from server.core import naming
 from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_search import MemorySearchInput
@@ -442,22 +443,34 @@ def test_the_vector_leg_orders_todays_vectors_of_the_set_by_distance() -> None:
         assert live not in where.split(as_of.by_hash())[0], live
 
 
+# The plain filter of namespace `n`, and a scope of `n` that leaves out the rows whose
+# removal `gone` lapsed for the reader and reads label set 7 of the namespace's shadow.
+_PLAIN = LabelScope(targets=("n",))
+_SHADOW = naming.shadow_of("n")
+_LABEL = LabelScope(targets=("n",), unheld={"n": ("gone",)}, shadows={_SHADOW: (7,)})
+
+
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
 def test_the_stored_vectors_read_answers_a_text_asked_for_that_has_its_vector() -> None:
     """On clickhouse-local against `loom.memory_embeddings`: of the versions asked for,
-    the read answers each whose text has the key's stored vector, at its distance. A key
-    whose text changed since (its newest row has another hash), a vector of another
-    model and a key not asked for answer nothing."""
+    the read answers each whose text has the key's stored vector, at its distance, under
+    the request's label scope as the vector leg reads. A key whose text changed since (its
+    newest row has another hash), a vector of another model, a row whose removal lapsed
+    for the reader, a row of another namespace and a key not asked for answer nothing; a
+    row of the namespace's shadow under a label set the reader may read answers."""
 
-    def put(key: str, sha: str, version: int, model: str = "m") -> str:
+    def put(
+        key: str, sha: str, version: int, model: str = "m", ns: str = "n", label: str = ""
+    ) -> str:
         return (
             "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id,"
             " memory_key, memory_type, scope, content_excerpt, embedding, memory_key_embedding,"
             " embedding_model, embedding_dim, version, valid_at, created_at,"
-            " last_reinforced_at, content_sha256)"
-            f" SELECT 'o', 'n', 'a', '-', '-', '{key}', 'semantic', 'private', 'text',"
+            " last_reinforced_at, content_sha256, label_set_id, reach_removed)"
+            f" SELECT 'o', '{ns}', 'a', '-', '-', '{key}', 'semantic', 'private', 'text',"
             " arrayWithConstant(3072, toFloat32(0.1)), arrayWithConstant(3072, toFloat32(0.1)),"
-            f" '{model}', 3072, {version}, toDateTime(0), toDateTime(0), toDateTime(0), '{sha}'"
+            f" '{model}', 3072, {version}, toDateTime(0), toDateTime(0), toDateTime(0), '{sha}',"
+            f" {7 if ns == _SHADOW else 0}, [{label}]"
         )
 
     setup = [
@@ -466,15 +479,19 @@ def test_the_stored_vectors_read_answers_a_text_asked_for_that_has_its_vector() 
         put("changed", "c1", 1),
         put("changed", "c2", 2),
         put("other", "o1", 1, model="m2"),
+        put("removed", "r1", 1, label="'gone'"),
+        put("elsewhere", "e1", 1, ns="n2"),
+        put("shadowed", "h1", 1, ns=_SHADOW),
         put("unasked", "u1", 1),
     ]
-    held = [(("a", "-", "-", key), sha) for key, sha in (("same", "s1"), ("changed", "c1"))]
-    held.append((("a", "-", "-", "other"), "o1"))
-    sql, params = store.stored_vectors("o", "n", "m", [0.1] * 3072, held)
+    asked = ("same", "s1"), ("changed", "c1"), ("other", "o1"), ("removed", "r1")
+    held = [(("a", "-", "-", key), sha) for key, sha in (*asked, ("elsewhere", "e1"))]
+    held.append((("a", "-", "-", "shadowed"), "h1"))
+    sql, params = store.stored_vectors("o", "m", [0.1] * 3072, held, label=_LABEL)
     rows = clickhouse_local.run(setup, sql, params)
-    assert [(r["memory_key"], r["sha"], round(float(r["value_distance"]), 2)) for r in rows] == [
-        ("same", "s1", 0.0)
-    ]
+    assert sorted(
+        (r["memory_key"], r["sha"], round(float(r["value_distance"]), 2)) for r in rows
+    ) == [("same", "s1", 0.0), ("shadowed", "h1", 0.0)]
 
 
 async def test_the_stored_vectors_of_a_full_page_are_read_a_form_field_at_a_time() -> None:
@@ -492,7 +509,7 @@ async def test_the_stored_vectors_of_a_full_page_are_read_a_form_field_at_a_time
     versions = [(*key, sha) for key, sha in held]
     assert len(ch_params.format_bind_value(versions).encode()) > 128 * 1024
     ch = RecordingCH(strict=False)
-    await store.stored_distances("o", "n", "m", [0.1], held, ch=ch)
+    await store.stored_distances("o", "m", [0.1], held, label=_PLAIN, ch=ch)
     bound = [(s.params["keys"], s.params["held"]) for s in ch.calls]
     assert len(bound) > 1
     assert all(ch_params.fits(keys) and ch_params.fits(part) for keys, part in bound)
@@ -502,7 +519,7 @@ async def test_the_stored_vectors_of_a_full_page_are_read_a_form_field_at_a_time
     pairs = [(f"{i:04d}-" + "k" * 300, i) for i in range(500)]
     assert len(ch_params.format_bind_value(pairs).encode()) > 128 * 1024
     ch = RecordingCH(strict=False)
-    await store.shared_stored_distances("o", "n", "m", [0.1], pairs, ch=ch)
+    await store.shared_stored_distances("o", "m", [0.1], pairs, label=_PLAIN, ch=ch)
     shared = [(s.params["keys"], s.params["pairs"]) for s in ch.calls]
     assert len(shared) > 1
     assert all(ch_params.fits(keys) and ch_params.fits(part) for keys, part in shared)
@@ -513,20 +530,31 @@ async def test_the_stored_vectors_of_a_full_page_are_read_a_form_field_at_a_time
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
 def test_the_shared_stored_vectors_read_answers_the_served_copies_unchanged_since() -> None:
     """On clickhouse-local against `loom.memory_embeddings`: of the shared copies asked for
-    at their versions, the read answers each whose search row is still at that version. A
-    copy written again since, a private row under the shared identity, another model and a
-    copy not asked for answer nothing."""
+    at their versions, the read answers each whose search row is still at that version,
+    under the request's label scope as the shared vector leg reads. A copy written again
+    since, a private row under the shared identity, another model, a copy whose removal
+    lapsed for the reader, a copy of another namespace and a copy not asked for answer
+    nothing; a copy in the namespace's shadow under a label set the reader may read
+    answers."""
 
-    def put(key: str, version: int, scope: str = "shared", model: str = "m") -> str:
+    def put(
+        key: str,
+        version: int,
+        scope: str = "shared",
+        model: str = "m",
+        ns: str = "n",
+        label: str = "",
+    ) -> str:
         agent = store.SHARED_IDENTITY[0]
         return (
             "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id,"
             " memory_key, memory_type, scope, content_excerpt, embedding, memory_key_embedding,"
             " embedding_model, embedding_dim, version, valid_at, created_at,"
-            " last_reinforced_at, content_sha256)"
-            f" SELECT 'o', 'n', '{agent}', '-', '-', '{key}', 'semantic', '{scope}', 'text',"
+            " last_reinforced_at, content_sha256, label_set_id, reach_removed)"
+            f" SELECT 'o', '{ns}', '{agent}', '-', '-', '{key}', 'semantic', '{scope}', 'text',"
             " arrayWithConstant(3072, toFloat32(0.1)), arrayWithConstant(3072, toFloat32(0.1)),"
-            f" '{model}', 3072, {version}, toDateTime(0), toDateTime(0), toDateTime(0), 'sha'"
+            f" '{model}', 3072, {version}, toDateTime(0), toDateTime(0), toDateTime(0), 'sha',"
+            f" {7 if ns == _SHADOW else 0}, [{label}]"
         )
 
     setup = [
@@ -536,13 +564,18 @@ def test_the_shared_stored_vectors_read_answers_the_served_copies_unchanged_sinc
         put("again", 400),
         put("private", 300, scope="private"),
         put("other", 300, model="m2"),
+        put("removed", 300, label="'gone'"),
+        put("elsewhere", 300, ns="n2"),
+        put("shadowed", 300, ns=_SHADOW),
         put("unasked", 300),
     ]
-    pairs = [("same", 300), ("again", 300), ("private", 300), ("other", 300)]
-    sql, params = store.shared_stored_vectors("o", "n", "m", [0.1] * 3072, pairs)
+    asked = ("same", "again", "private", "other", "removed", "elsewhere", "shadowed")
+    pairs = [(key, 300) for key in asked]
+    sql, params = store.shared_stored_vectors("o", "m", [0.1] * 3072, pairs, label=_LABEL)
     rows = clickhouse_local.run(setup, sql, params)
-    assert [(r["memory_key"], round(float(r["value_distance"]), 2)) for r in rows] == [
-        ("same", 0.0)
+    assert sorted((r["memory_key"], round(float(r["value_distance"]), 2)) for r in rows) == [
+        ("same", 0.0),
+        ("shadowed", 0.0),
     ]
 
 
@@ -576,10 +609,10 @@ def test_the_stored_vectors_reads_pass_by_the_granules_of_other_users(tmp_path: 
         _embeddings("b", "concat('u', toString(number))", "'k'", "private", 8000),
     )
     pairs = [(f"s{i}", 300) for i in (17, 900, 1900)]
-    sql, params = store.shared_stored_vectors("o", "n", "m", [0.1] * 3072, pairs)
+    sql, params = store.shared_stored_vectors("o", "m", [0.1] * 3072, pairs, label=_PLAIN)
     assert ch.rows_read(sql, params) < 3000
     held = [(("b", f"u{i}", "-", "k"), "sha") for i in (17, 4000, 7900)]
-    sql, params = store.stored_vectors("o", "n", "m", [0.1] * 3072, held)
+    sql, params = store.stored_vectors("o", "m", [0.1] * 3072, held, label=_PLAIN)
     assert ch.rows_read(sql, params) < 3000
 
 

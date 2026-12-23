@@ -737,13 +737,14 @@ async def _stored_vectors(
         if h._row_identity is not None and h._row_identity != store.SHARED_IDENTITY
     ]
     pairs = [(h.memory_key, h.version) for h in shared]
-    org, namespace = input.org, input.namespace
+    org = input.org
+    label = await label_scope.scope(org, [input.namespace])
     found: list[Candidate] = []
     with sequential_reads(), caller_shaped(narrow=NARROW_SEARCH), tenant_slots.vector_scan(org):
         if held:
-            found += await store.stored_distances(org, namespace, model, vector, held)
+            found += await store.stored_distances(org, model, vector, held, label=label)
         if pairs:
-            found += await store.shared_stored_distances(org, namespace, model, vector, pairs)
+            found += await store.shared_stored_distances(org, model, vector, pairs, label=label)
     distances = {c.key: c.measure for c in found}
     for h in words:
         distance = distances.get((*(h._row_identity or ()), h.memory_key))
