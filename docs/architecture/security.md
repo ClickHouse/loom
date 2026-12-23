@@ -411,8 +411,10 @@ VIEWER < WRITER < ADMIN < ORG_ADMIN < PLATFORM_ADMIN
 
 Each op declares `required_role`.
 
-- Grants, a scoped token's `ns_roles` and `loom mint-token --roles` hold only `viewer`,
-  `writer` or `admin`. An `ns_roles` entry naming anything else confers nothing.
+- Grants and a scoped token's `ns_roles` hold only `viewer`, `writer` or `admin`. An
+  `ns_roles` entry naming anything else confers nothing. `loom mint-token --roles` also
+  mints `org_admin`, only for a subject whose `loom.org_admins` row of the token's org is
+  live (`server/cli/access.py`).
 - A flat `roles` claim may name any role, so a gateway can sign `org_admin`, and its token
   then reaches what an org admin's does
   ([what an org admin reaches](#what-an-org-admin-reaches)) though no `loom.org_admins` row

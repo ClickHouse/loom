@@ -218,8 +218,9 @@ Roles are ordered; a higher role satisfies every check for a lower one. Each op 
 | `org_admin`      | Every standard namespace of its own org, never a restricted one, a repository or another org's, with the org's accounts and its org-wide views (for example `cost.summary` without a namespace). Carried from sign-in by the org's org admins ([org admins](#org-admins)).                                                                                                                                         |
 | `platform_admin` | Every namespace of every org but restricted ones and repositories (which it reads), and the cross-org operator views. Conferred at login to the handles in `LOOM_PLATFORM_ADMINS`, to its emails only when an IdP verified them, and to members of the IdP group `LOOM_OIDC_PLATFORM_ADMIN_GROUP` names; to every token of a bot registered `--platform-admin`; minted only for a service account, with an expiry. |
 
-Grants carry only `viewer`, `writer` or `admin`, and so do tokens, except a
-`platform_admin` one: a bot's ([Bots and CI](../operations/sso.md#bots-and-ci)) or
+Grants carry only `viewer`, `writer` or `admin`, and so do tokens, except an
+[org admin's](#org-admins) and a `platform_admin` one. A `platform_admin` token is a bot's
+([Bots and CI](../operations/sso.md#bots-and-ci)) or one minted with
 `loom mint-token --platform-admin --subject sa:<name> --ttl-days <n>`, which refuses a token
 that never expires. The role spans every org, so `/v1/admin/bots.create` registers such a
 bot only for a person every org of the namespace directory, and on a cell every org the
