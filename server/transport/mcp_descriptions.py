@@ -783,6 +783,13 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         'role. Call when the user wants to audit membership: "who can '
         'see X", "list everyone with access to Y".'
     ),
+    "grants.resolve": (
+        "For each login handle, email or service account given, the live grant on a "
+        "namespace that admits that person, named as grants.list names them, or null. Call "
+        "before grants.create when keeping a namespace's grants in step with a list of "
+        "people, so a person granted under another spelling is not granted again. Caller "
+        "must be admin on the namespace."
+    ),
     "grants.revoke": (
         "Remove a subject's grant on a namespace. Call when the user "
         'wants to cut someone\'s access: "remove Bob from X", "revoke '

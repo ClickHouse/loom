@@ -4695,10 +4695,12 @@ versions; the public part is in the clear. The credential upkeep worker makes th
 key, and `loom secrets rotate --audit-key` makes the next, which signs from two keyring
 refresh intervals on, so every process reads it before any note carries it. A compromised
 sealing root needs this rotation too. A retired key keeps its private part for a day, so
-it can co-sign the note that records its rotation, then the worker blanks it; its public
-part stays, so every earlier note still verifies. `credentials.list` lists the key not
-retired (kind `audit_key`, owned by the deployment), the active one or, after a rotation,
-the one waiting to sign, without its private part; a retired key is not listed.
+it can co-sign the note that records its rotation, then the worker blanks it, unless the
+[governance journal](governance-journal.md#the-drainer) still signs under it or could not
+be read; its public part stays, so every earlier note still verifies. `credentials.list`
+lists the key not retired (kind `audit_key`, owned by the deployment), the active one or,
+after a rotation, the one waiting to sign, without its private part; a retired key is not
+listed.
 
 ### Credential inventory
 

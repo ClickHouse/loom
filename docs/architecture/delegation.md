@@ -104,8 +104,8 @@ their subject, in one decision statement. The token's consent is the covering on
 last. An unknown address, a person no consent covers and a member who opted out all get
 the same `invalid_grant` with `reason: delegation_required`, with a consent link when the
 bot sent the fields one needs: the bot cannot probe addresses for membership, and only the
-`loom.auth.delegation` outcomes (`person_unknown`, `not_member`, `opted_out`) tell them
-apart. The person's own consent wins: the SDKs exchange a stored refresh grant first, and
+`loom.auth.delegation` outcomes (`person_unknown`, `not_member` and `opted_out`, and,
+below, `audience_not_permitted` and `inactive`) tell them apart. The person's own consent wins: the SDKs exchange a stored refresh grant first, and
 try a person assertion only with none and when no audience is asked, since a group consent
 binds none.
 
@@ -116,7 +116,8 @@ nothing; it outranks every group consent of the bot, present or later, and lasts
 person's own data is erased, past a disable of the bot too. Its id is a parent of every
 group-consent token issued for the person, so the revocation written before the row ends
 those tokens on every replica within the revocation list's refresh, and the row refuses
-every exchange after it. There is no op that undoes an opt-out: a member who wants the bot
+every exchange after it; a replica that holds the revocation before the row lands refuses
+the exchange too, counted `inactive`. There is no op that undoes an opt-out: a member who wants the bot
 back approves it on the consent page, which gives a person's consent that the bot uses
 first. Only the org admin ends a group consent for everyone
 (`delegation.admin_consent.revoke`); an org admin who sends `delegation.revoke` with its id
@@ -250,14 +251,20 @@ spends the link, the person's opt-out id, which every group-consent token issued
 names among its parents, as an opt-out does: a group token issued before ends on every
 replica within the revocation list's refresh (`jwt_revocation_cache_ttl_seconds`, 30 s by
 default) rather than at its own expiry. The revocation holds for the longest a delegation
-token lives (900 s) plus the JWT leeway at its cap (300 s), which a replica whose leeway
-was raised during a roll verifies within. A group token the exchange issues for the person
-while it holds is issued all the same, and each request with it answers 401 `revoked`:
-when their own consent ends that soon, or when the approval does not land (a spend answered
-503 that is not sent again, a link already spent, or a consent write that fails after the
-spend). The bound audience is read from the token, not the consent row, so a consent the
-person approves again with other audiences binds the next token; one issued before lives
-out its few minutes.
+token lives (900 s), the JWT leeway at its cap (300 s), which a replica whose leeway was
+raised during a roll verifies within, the time the consent's write may take to land after
+it (60 s, its claim's TTL: an exchange that read before the consent landed may still mint)
+and the replicas' clock skew (5 s): 1265 s, about 21 minutes. While a replica's revocation
+list holds it, the exchange answers the person `delegation_required`, as for a person no
+group consent covers, rather than issue a token that every request refuses: when their own
+consent ends that soon or is approved again without audiences, or when the approval does
+not land (a spend answered 503 that is not sent again, a link already spent, or a consent
+write that fails after the spend). It counts that refusal `audience_not_permitted` while
+their consent binds audiences, and after it `inactive` while a group consent still covers
+them. A replica whose list has not refreshed may still issue one, which every request
+refuses once the list holds the revocation. The bound audience is read from the token, not
+the consent row, so a consent the person approves again with other audiences binds the
+next token; one issued before lives out its few minutes.
 
 Before a person consents, a bot registered with `delegation: consented` can still read
 for them with its own token under the person's audience (`user:<person>`), within the
@@ -375,9 +382,9 @@ setting is turned on again ([rolling upgrades](rolling-upgrades.md), rule 683).
 - **Letting a group token outlive an approval that binds audiences.** It would read for the
   person unbound for up to `auth_delegation_token_ttl_s` after they consented to the bot
   for an audience alone. Their opt-out id is a parent of every such token already, so
-  revoking it ends them with no new claim. The cost: while the revocation holds, a group
-  token issued for them answers 401 `revoked` on each request, should their own consent end
-  that soon or the approval not land.
+  revoking it ends them with no new claim. The cost: while the revocation holds, the
+  exchange refuses the person, should their own consent end that soon or the approval not
+  land.
 - **An op that undoes an opt-out.** It would let anyone who reaches the person's session
   turn the bot back on with no page, and a person's own consent already does it with the
   page that names what the bot reads.

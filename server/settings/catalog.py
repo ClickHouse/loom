@@ -8198,7 +8198,8 @@ class StorageSettings(BaseModel):
     # Postgres authority `<prefix>-offloads/<org>/<namespace>/<user_id>/<write id>`. Under
     # the Postgres authority with document_object_store=s3, compiler-tier upload parts sit
     # beside it under `<prefix>-scip/`, which then needs a lifecycle rule expiring them 7
-    # days after they are written.
+    # days after they are written. A governance journal on the bucket sits beside it under
+    # `<prefix>-governance-journal/`.
     document_s3_prefix: str = "loom/originals"
     # Endpoint of an S3-compatible store; empty is AWS S3 for document_s3_region.
     document_s3_endpoint_url: str = ""
@@ -8216,6 +8217,14 @@ class StorageSettings(BaseModel):
     # document_object_store is s3, else Postgres under the Postgres memory authority, else
     # none, and no governance outbox row is written. Read at startup.
     governance_journal_store: Literal["", "bucket", "postgres"] = ""
+    # The failure domain the journal store sits in, as the operator declares it (another
+    # zone or account for a bucket, another cluster for Postgres). Shown by Health and
+    # loom doctor; empty or "clickhouse" reports the recovery target as not met. Read at
+    # startup.
+    governance_journal_failure_domain: str = Field(default="", max_length=200)
+    # Days each bucket journal object is kept under compliance-mode object lock: at least
+    # the longest backup retention. Read at startup.
+    governance_journal_object_lock_days: int = Field(default=400, ge=1, le=36_500)
 
     # Opt-in retention, applied as idempotent ALTER TABLE MODIFY TTL by
     # server/storage/retention_overrides.py: a retention_*_days setting deletes a table's
@@ -9513,9 +9522,18 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "grants.create": 50,
     # A mail server's round trip when an invitation or notice is emailed.
     "grants.invite": 3000,
-    "grants.list": 80,
+    # Two statements, or three when an alias is found: the verified aliases at the addresses
+    # granted on the namespace, their admission, then the folded page. Against a local
+    # server, a namespace of 2,000 grants in an org of 20,000 accounts, 200 calls in process
+    # after 20 warm-up calls measured p50 67 to 84 ms and p99 85 to 106 ms over seven runs.
+    "grants.list": 150,
     "grants.list_invites": 80,
     "grants.pending_for_me": 150,
+    # grants.list's statements, the aliases at up to 500 spellings among them, read past
+    # another replica's write. Measured as grants.list, 500 spellings a call: p50 78 to
+    # 93 ms, p99 98 to 218 ms over seven runs (median 161 ms), the statements' own p99 71 ms
+    # over 1,000 calls; the rest of the tail is building and reading 500 rows in process.
+    "grants.resolve": 250,
     "grants.revoke": 80,
     "grants.share_agent": 80,
     "grants.unshare_agent": 80,

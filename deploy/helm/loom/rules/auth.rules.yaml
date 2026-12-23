@@ -52,7 +52,7 @@ groups:
           job: __JOB__
         annotations:
           summary: Delegation refusals are more than a fifth of delegation tokens issued and refused
-          description: "Bots that read as people are refused: consents revoked or expired (refused), members who opted out of a bot's group consents (opted_out), delegation turned off, a bot disabled, a person deactivated or a person who left the group (inactive), or the consent, bot, account or group reads failing (unavailable)."
+          description: "Bots that read as people are refused: consents revoked or expired (refused), members who opted out of a bot's group consents (opted_out), delegation turned off, a bot disabled, a person deactivated, a person who left the group or a member whose group-consent tokens are revoked (inactive), or the consent, bot, account or group reads failing (unavailable)."
           runbook_url: __RUNBOOK_URL__#loomdelegationrefusals
       # Every serving process reports the newest round it read; they agree within a minute.
       - alert: LoomSecurityCanaryFailed

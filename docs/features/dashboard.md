@@ -3043,7 +3043,11 @@ choice's place, or, with no namespace picked, the section asks for one. Each sec
 about it. On **Is it working**, a healthy part stays short: with every worker healthy the
 workers' toolbar reads **All systems running** and their table opens from **Workers (n)**,
 with no projection failure open that section is one line saying no write is waiting on a
-projection, and **Repairs** stays folded until it is opened. A platform or org admin opens
+projection, and **Repairs** stays folded until it is opened. Above the workers' toolbar a
+platform admin sees the **Governance journal** row: the journal's state, its sentence and
+repair, and its store, failure domain, genesis, coverage start, first covered restore
+point, oldest undrained row and lag ([governance
+journal](../architecture/governance-journal.md#verification)). A platform or org admin opens
 on **Is it working**, anyone else on **Is it good**, and only the open tab's sections read.
 The address carries a tab picked other than the one the page opens on (`?tab=good` or
 `?tab=working`), and a value that names no tab or section leaves the address as the page

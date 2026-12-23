@@ -527,6 +527,7 @@
   "memory.extraction_status::reply_offset": 1,
   "memory.extraction_status::reply_set": 1,
   "memory.get::audience": 1,
+  "memory.get::include_embedding_models": 1,
   "memory.get::include_per_item": 1,
   "memory.get::include_recall_breakdown": 1,
   "memory.get::include_reviews": 1,

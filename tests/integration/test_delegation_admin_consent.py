@@ -418,6 +418,38 @@ async def test_a_members_own_approval_bound_to_an_audience_ends_the_groups_reads
     assert bob.status_code == 200, bob.text[:400]
 
 
+async def test_a_member_who_revokes_a_consent_bound_to_an_audience_gets_no_group_token_yet(
+    world: World,
+) -> None:
+    """ada approves the bot for the group's audience alone, then revokes that consent: no
+    consent of hers binds audiences any more (`consent.binding_consent`), but her opt-out
+    id stays revoked until about 21 minutes after the approval. A person assertion for her
+    answers as one for an address that names nobody, rather than issue a group token that
+    every request would refuse; bob is still read for through the group."""
+    from server.auth import consent, revocation
+    from tests.integration.test_delegation_audience import _approved
+
+    w = world
+    bot, key, group, _ = await _consented(w)
+    await _group(w, [w.ada, w.bob], group=group)
+    await _grant_bob(w)
+    await _approved(w, bot, [f"group:{group}"])
+    own = await consent.binding_consent(w.org, bot, [w.ada])
+    assert own is not None and own.audiences == (f"group:{group}",), own
+    body = {"org": w.org, "consent_id": own.consent_id}
+    revoked = await _op(w, w.session(w.ada), "delegation.revoke", body)
+    assert revoked.status_code == 200 and revoked.json()["revoked"] is True, revoked.text[:400]
+    assert await consent.binding_consent(w.org, bot, [w.ada]) is None
+    await revocation.refresh()
+    assert revocation.is_revoked(consent.opt_out_id(w.org, bot, w.ada))
+    refused = await _member_exchange(w, bot, key, w.ada)
+    unknown = await _member_exchange(w, bot, key, f"nobody-{uuid.uuid4().hex[:6]}@example.com")
+    assert refused.status_code == 400, refused.text[:400]
+    assert refused.json()["reason"] == "delegation_required" and refused.text == unknown.text
+    bob = await _member_exchange(w, bot, key, w.bob)
+    assert bob.status_code == 200, bob.text[:400]
+
+
 async def test_the_audit_rows_of_a_group_consent_hold_ids_and_no_address(world: World) -> None:
     """The set, a member's opt-out and the revoke are each audited, naming the bot, the
     group and the ids, never a person's address."""

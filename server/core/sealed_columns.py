@@ -377,6 +377,16 @@ STORED_PG: Final[tuple[SealedColumn, ...]] = (
         listed=False,
         why_unlisted="a rebuild's progress, no credential",
     ),
+    # A journal on the document bucket keeps its month keys there instead, which `loom
+    # secrets` reseals and checks through the journal store.
+    SealedColumn(
+        "loom.governance_journal_keys",
+        "sealed_key",
+        "governance_journal_data_key",
+        ("period",),
+        listed=False,
+        why_unlisted="a month key that seals personal ids in governance journal records",
+    ),
 )
 
 # The one line every view of the inventory carries about uses, the same bytes for every
