@@ -1178,6 +1178,21 @@ async def test_a_hidden_set_a_failed_read_cut_lists_no_speaker_saga(
     assert marks and set(marks) == {"status"}
 
 
+@pytest.mark.asyncio
+async def test_an_org_admins_list_filter_makes_no_full_parse_of_a_scope(
+    monkeypatch, classified
+) -> None:
+    """Fails when an org admin's list filter, with or without `person_email`, parses a
+    whole speaker scope (`JSONExtractKeysAndValuesRaw`), which copies every value of a
+    scope of a few MB: it reads the held namespaces and the emails by path."""
+    from server.erasure.app import handlers as h
+
+    _speaker_world(monkeypatch, "org_admin")
+    where, params = await h._list_scope("dev")
+    person = h._person_where("dev", "ana@acme.com", True, dict(params))
+    assert "JSONExtractKeysAndValuesRaw" not in where + person and "sp_col_readable" in params
+
+
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 @pytest.mark.asyncio
 async def test_the_ledgers_list_shows_each_caller_the_speaker_sagas_status_serves(

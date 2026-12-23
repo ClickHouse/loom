@@ -338,8 +338,8 @@ async def test_the_namespaces_a_scope_holds_are_read_alike_by_the_ledger_and_by_
 @pytest.mark.asyncio
 async def test_a_person_list_reads_a_scopes_emails_as_a_path_read_of_the_value_does() -> None:
     """`SPEAKER_SCOPE_EMAILS`, read from the one parse the list's other terms share, names
-    the emails a path read of the whole value names on every value, and the parser's
-    emails where it accepts the scope."""
+    the emails its path read (`SPEAKER_SCOPE_EMAILS_BY_PATH`, an org-wide admin's) names
+    on every value, and the parser's emails where it accepts the scope."""
     stored, ids = _stored(), _REQUEST["identifiers"]
     values = {
         "stored": stored,
@@ -359,7 +359,7 @@ async def test_a_person_list_reads_a_scopes_emails_as_a_path_read_of_the_value_d
     }
     rows = await LocalCH().query_all(
         f"SELECT name, {scopes.SPEAKER_SCOPE_EMAILS} AS emails,"
-        " JSONExtract(scope_value, 'identifiers', 'emails', 'Array(String)') AS path"
+        f" {scopes.SPEAKER_SCOPE_EMAILS_BY_PATH} AS path"
         " FROM (SELECT tupleElement(p, 1) AS name, tupleElement(p, 2) AS scope_value"
         " FROM (SELECT arrayJoin({values:Array(Tuple(String, String))}) AS p))",
         {"values": list(values.items())},

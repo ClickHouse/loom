@@ -473,12 +473,13 @@ is `speaker:v1` when present, its top-level keys and identifier kinds are ones t
 parser knows, and it names 1 to 500 namespaces, each a string neither empty nor `*`. A
 later build that changes what a scope holds below those parts bumps `v`
 ([rolling upgrades](rolling-upgrades.md), rule 693); the rest of a scope Loom writes
-through the parser. The list reads the scope once for its checks, namespaces and
-identifier counts, and for the emails a `person_email` list matches. An org-wide admin's
-view, whose filter reads nothing else of a scope, reads the namespaces a scope holds by
-path (`scopes.SPEAKER_SCOPE_HELD_BY_PATH`), so its filter copies none of the scope's
-values. `erasure.list` with `person_email` finds the speaker sagas of one person by the
-email's hash; the ledger holds no email.
+through the parser. The list parses the scope once for its checks, namespaces and
+identifier counts, and for the emails a `person_email` list matches, except in an
+org-wide admin's filter, which makes no full parse of a scope: its view reads the
+namespaces a scope holds by path (`scopes.SPEAKER_SCOPE_HELD_BY_PATH`), and its
+`person_email` term the emails (`scopes.SPEAKER_SCOPE_EMAILS_BY_PATH`), so the filter
+copies none of the scope's values. `erasure.list` with `person_email` finds the speaker
+sagas of one person by the email's hash; the ledger holds no email.
 
 A scope that fails those checks, as a scope a later build wrote with a key or an
 identifier kind this build does not know fails them, is shown to no namespace admin.

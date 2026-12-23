@@ -598,6 +598,8 @@ def _speaker_raw(key: str) -> str:
 SPEAKER_SCOPE_IDENTIFIERS = _speaker_raw("identifiers")
 # The emails a speaker scope's identifiers hold, which a `person_email` list matches.
 SPEAKER_SCOPE_EMAILS = f"JSONExtract({SPEAKER_SCOPE_IDENTIFIERS}, 'emails', 'Array(String)')"
+# The same emails read by path, for a filter that makes no full parse of a scope.
+SPEAKER_SCOPE_EMAILS_BY_PATH = "JSONExtract(scope_value, 'identifiers', 'emails', 'Array(String)')"
 
 
 def _held(raw: str) -> str:
@@ -616,9 +618,10 @@ def _held(raw: str) -> str:
 # A scope the parser accepts holds its namespaces; the view decides one it refuses by
 # these (`speaker_authz.visible_scopes`).
 SPEAKER_SCOPE_HELD = _held(_speaker_raw("namespaces"))
-# The same namespaces read by path, for a WHERE that reads nothing else of a scope (an
-# org-wide admin's list), which then copies none of its values. A statement that parses
-# the scope anyway reads `SPEAKER_SCOPE_HELD`: reading both costs more than either.
+# The same namespaces read by path, for a filter that makes no full parse of a scope (an
+# org-wide admin's list, whose `person_email` term reads `SPEAKER_SCOPE_EMAILS_BY_PATH`),
+# which then copies none of its values. A statement that parses the scope anyway reads
+# `SPEAKER_SCOPE_HELD`: reading both costs more than either.
 SPEAKER_SCOPE_HELD_BY_PATH = _held("JSONExtractRaw(scope_value, 'namespaces')")
 
 # The namespaces a speaker scope in `scope_value` names, as `parse_speaker_scope` reads

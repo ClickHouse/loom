@@ -87,6 +87,7 @@ from server.erasure.domain.scopes import (
     SESSION_ERASURE_MIGRATION,
     SPEAKER_ERASURE_MIGRATION,
     SPEAKER_SCOPE_EMAILS,
+    SPEAKER_SCOPE_EMAILS_BY_PATH,
     SPEAKER_SCOPE_HELD,
     SPEAKER_SCOPE_HELD_BY_PATH,
     SPEAKER_SCOPE_NAMESPACES,
@@ -1163,6 +1164,7 @@ async def _speaker_view(
     cut: bool,
     params: dict[str, object],
     *,
+    held: str,
     shares: list[str] | None = None,
 ) -> str:
     """The set form of `speaker_authz.saga_visible`'s view test: no speaker saga naming a
@@ -1172,10 +1174,8 @@ async def _speaker_view(
     server's, or the read of the collections the caller reads (`_collections_read`).
     `shares` are those collections when the list already read them.
 
-    The terms read the namespaces each scope holds, a refused one's included: by path for
-    an org-wide admin, whose WHERE reads nothing else of a scope
-    (`SPEAKER_SCOPE_HELD_BY_PATH`), and for anyone else from the parse its admin term
-    makes (`SPEAKER_SCOPE_HELD`)."""
+    The terms read `held`, the namespaces each scope holds, a refused one's included, by
+    path or from a parse as the rest of the caller's filter reads a scope (`_list_scope`)."""
     if cut:
         note_answered_unverified()
         return _NO_SPEAKER_SAGA
@@ -1184,21 +1184,20 @@ async def _speaker_view(
         readable = await _collections_read(auth, org) if shares is None else shares
         if readable is None:
             return _NO_SPEAKER_SAGA
-    names = SPEAKER_SCOPE_HELD_BY_PATH if authz.org_wide_admin(auth, org) else SPEAKER_SCOPE_HELD
-    named, bound = has_one_of(names, hidden, "sp_hidden")
+    named, bound = has_one_of(held, hidden, "sp_hidden")
     where = f" AND NOT (scope_type = 'speaker' AND {named})"
     params.update(bound)
     if readable is not None:
         where += (
             f" AND NOT (scope_type = 'speaker' AND arrayExists(n -> startsWith(n, "
             f"{{sp_col_prefix:String}}) AND NOT has({{sp_col_readable:Array(String)}}, n), "
-            f"{names}))"
+            f"{held}))"
         )
         params["sp_col_prefix"] = COLLECTION_PREFIX
         params["sp_col_readable"] = readable
     if hidden or readable is not None:
         # A refused scope whose namespaces cannot be read is checked against no view.
-        where += f" AND NOT (scope_type = 'speaker' AND empty({names}))"
+        where += f" AND NOT (scope_type = 'speaker' AND empty({held}))"
     return where
 
 
@@ -1231,12 +1230,12 @@ async def _list_scope(org: str) -> tuple[str, dict[str, Any]] | None:
     namespaces, whose view reaches all of them. One whose stored scope the parser refuses
     for the parts the list reads (its shape, version, keys, namespaces or identifier kinds:
     `SPEAKER_SCOPE_NAMESPACES`) is listed to an org-wide admin alone, whose view reaches
-    every namespace the scope holds (`SPEAKER_SCOPE_HELD`); when those cannot be read,
-    only through a view that hides nothing. While a read the view needs failed, the hidden
-    namespaces' or the collections' (`_collections_read`), no speaker saga is listed and
-    the answer is the server's; a `*` claim that is no org admin's, whose namespace sagas
-    the collections filter, lists no saga of any type while they cannot be told, and an
-    org-wide reader none while its hidden namespaces cannot be told at all (`["*"]`), as
+    every namespace the scope holds (`SPEAKER_SCOPE_HELD_BY_PATH`); when those cannot be
+    read, only through a view that hides nothing. While a read the view needs failed, the
+    hidden namespaces' or the collections' (`_collections_read`), no speaker saga is listed
+    and the answer is the server's; a `*` claim that is no org admin's, whose namespace
+    sagas the collections filter, lists no saga of any type while they cannot be told, and
+    an org-wide reader none while its hidden namespaces cannot be told at all (`["*"]`), as
     status serves it no speaker saga then. A flat member's namespaces and its speaker view
     take one read of the collections it reads. A scoped or delegated token's namespaces are
     its grants, to which the resolver adds no shared collection, so its list reads the
@@ -1291,7 +1290,11 @@ async def _list_scope(org: str) -> tuple[str, dict[str, Any]] | None:
                 f" OR (scope_type = 'namespace_list' AND {in_list}))"
             )
             params.update(bound)
-        where += await _speaker_view(auth, org, hidden, cut, params, shares=shares)
+        # An org-wide admin's filter makes no full parse of a scope, its `person_email` term
+        # included (`_person_where`), so its view reads the held namespaces by path. A `*`
+        # claim's admin term parses the scope, and its view reads them from that parse.
+        held = SPEAKER_SCOPE_HELD_BY_PATH if admin_view else SPEAKER_SCOPE_HELD
+        where += await _speaker_view(auth, org, hidden, cut, params, held=held, shares=shares)
         return where, params
     # A flat token's namespaces hold the collections it reads: one read of them, for its
     # namespaces and its speaker view alike. A failed one leaves only its own collection:
@@ -1333,7 +1336,9 @@ async def _list_scope(org: str) -> tuple[str, dict[str, Any]] | None:
         f" AND JSONExtractString(scope_value, 'namespace') IN {{nslist:Array(String)}}){speaker})"
     )
     if speaker:
-        where += await _speaker_view(auth, org, hidden, cut or shares_cut, params, shares=shares)
+        where += await _speaker_view(
+            auth, org, hidden, cut or shares_cut, params, held=SPEAKER_SCOPE_HELD, shares=shares
+        )
     elif shares_cut:
         note_answered_unverified()
     return where, params
@@ -1341,15 +1346,18 @@ async def _list_scope(org: str) -> tuple[str, dict[str, Any]] | None:
 
 def _person_where(org: str, email: str, org_admin: bool, params: dict[str, Any]) -> str:
     """The rows of one person's erasures: speaker sagas whose stored scope holds the
-    email's hash, and (for an org-wide admin) user sagas of that user id."""
+    email's hash, and (for an org-wide admin) user sagas of that user id. An org-wide
+    admin's filter reads the emails by path, as its view reads the namespaces; anyone
+    else's reads them from the parse its admin term makes."""
     try:
         params["person"] = person_hash(org, "email", email)
     except ValueError:
         params["person"] = ""
     params["person_email"] = email.strip().lower()
     params["org_admin"] = org_admin
+    emails = SPEAKER_SCOPE_EMAILS_BY_PATH if org_admin else SPEAKER_SCOPE_EMAILS
     return (
-        f" AND ((scope_type = 'speaker' AND has({SPEAKER_SCOPE_EMAILS}, {{person:String}}))"
+        f" AND ((scope_type = 'speaker' AND has({emails}, {{person:String}}))"
         " OR (scope_type = 'user_id' AND lowerUTF8(scope_value) = {person_email:String}"
         " AND {org_admin:Bool}))"
     )
