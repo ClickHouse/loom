@@ -45,7 +45,7 @@ from server.core.errors import (
 )
 from server.core.logging_config import log_value
 from server.core.request_ids import bind_request, request_id_from
-from server.insights.api.models_compliance import PACK_PATH, ComplianceExportInput
+from server.insights.api.models_compliance import PACK_PATH, CompliancePackBody
 from server.insights.app import compliance as pack
 from server.insights.app.admin_routes import admit_org, require_org_admin
 from server.insights.domain.compliance import Manifest, PackFile, manifest_bytes, note_body
@@ -393,7 +393,7 @@ def _disposition(plan: pack.Plan) -> str:
 @router.post(PACK_PATH)
 async def compliance_pack(
     request: Request,
-    input: ComplianceExportInput,
+    input: CompliancePackBody,
     info: Annotated[AuthInfo | None, Depends(require_org_admin)],
 ) -> Response:
     """Stream one org's evidence pack, the zip `compliance.export` plans: an org admin of

@@ -16175,14 +16175,15 @@ type MemoryDeleteOutput struct {
 
 // MemoryDeleteVersionInput is the request to memory.delete_version.
 type MemoryDeleteVersionInput struct {
-	Org       string          `json:"org"`
-	Namespace string          `json:"namespace"`
-	Agent     string          `json:"agent"`
-	UserID    *string         `json:"user_id,omitempty"`
-	SessionID *string         `json:"session_id,omitempty"`
-	RunID     *string         `json:"run_id,omitempty"`
-	MemoryKey string          `json:"memory_key"`
-	Version   json.RawMessage `json:"version"`
+	Org             string          `json:"org"`
+	Namespace       string          `json:"namespace"`
+	Agent           string          `json:"agent"`
+	UserID          *string         `json:"user_id,omitempty"`
+	SessionID       *string         `json:"session_id,omitempty"`
+	RunID           *string         `json:"run_id,omitempty"`
+	MemoryKey       string          `json:"memory_key"`
+	Version         json.RawMessage `json:"version"`
+	WithdrawVersion *bool           `json:"withdraw_version,omitempty"`
 }
 
 // MemoryDeleteVersionOutput is the response from memory.delete_version.
@@ -16742,6 +16743,7 @@ type MemoryGetOutput struct {
 	ResolvedFrom        Optional[string]            `json:"resolved_from,omitempty"`
 	Tags                *[]string                   `json:"tags,omitempty"`
 	Entities            *[]string                   `json:"entities,omitempty"`
+	Files               *[]string                   `json:"files,omitempty"`
 	ContentSHA256       *string                     `json:"content_sha256,omitempty"`
 	CharLimit           Optional[int64]             `json:"char_limit,omitempty"`
 	RecallCount         *int64                      `json:"recall_count,omitempty"`
@@ -19338,6 +19340,7 @@ type ModelMemoryGetOutput struct {
 	ResolvedFrom        Optional[string]            `json:"resolved_from,omitempty"`
 	Tags                *[]string                   `json:"tags,omitempty"`
 	Entities            *[]string                   `json:"entities,omitempty"`
+	Files               *[]string                   `json:"files,omitempty"`
 	ContentSHA256       *string                     `json:"content_sha256,omitempty"`
 	CharLimit           Optional[int64]             `json:"char_limit,omitempty"`
 	RecallCount         *int64                      `json:"recall_count,omitempty"`
