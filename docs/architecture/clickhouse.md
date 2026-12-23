@@ -1902,7 +1902,7 @@ after its copy statement leaves copy rows with no live chunk, as it leaves index
 
 **The gate.** An erasure of a build without the table has no step for it. A write
 therefore takes copy rows only once every live replica of the deployment runs migration
-359 (`instances.every_live_replica_at`,
+361 (`instances.every_live_replica_at`,
 [rolling upgrades rule 694](rolling-upgrades.md#the-rules)). Until then it takes none,
 unless this process has already seen the gate open, or a namespace it writes has a copy
 slot (`copy/documents` in `chunk_vector_state`) or a state that cannot be read: then
