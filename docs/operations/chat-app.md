@@ -102,7 +102,7 @@ the app refuses, telling the asker privately:
 | "I couldn't check this conversation; please try again."                  | the platform did not answer the conversation's lookup           |
 | "Answers in this conversation aren't set up yet."                        | any conversation but a direct one with the app                  |
 
-The sentences a person cannot act on alone end with "For help: <pointer>.".
+The sentences a person cannot act on alone end with "For help: `<pointer>`.".
 
 - `required_grant: true`, the default, answers a person only once Loom confirms they
   hold a grant of their own on a namespace of the app's token, so a person who reaches
