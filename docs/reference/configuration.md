@@ -206,6 +206,7 @@ Authentication, tokens and identity providers.
 | `LOOM_AUTH_DELEGATION_LINK_TTL_S` | `int` | `600` | live | Seconds a consent link can be opened; a stale link records nothing. |
 | `LOOM_AUTH_DELEGATION_TOKEN_TTL_S` | `int` | `300` | live | Seconds a delegation access token lives; the bot exchanges again for the next one. |
 | `LOOM_LABEL_REMOVALS_MAX` | `int` | `10000` | live | Removal entries of one org a read loads to decide which labelled rows to hide. Past it every row that carries a removal is hidden from every reader (fails closed). |
+| `LOOM_RUN_READS_RETENTION_DAYS` | `int` | `30` | live | Days a run's record of the namespaces it read is kept: a run begun within it may be continued (`run.begin` `parent_run`), and an older one reads as unknown. Rows carry their expiry from the write, so a change applies to rows written after it. |
 
 ### Timeouts, budgets and caches
 

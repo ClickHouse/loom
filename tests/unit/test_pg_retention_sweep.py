@@ -25,7 +25,7 @@ from server.auth import pg_attempts, pg_claims, pg_oauth_store, pg_revocation
 from server.core import content_deliveries, election_fence, idempotency, jobs, pg
 from server.identity.store import pg_invites
 from server.knowledge.store import pg_documents, pg_jobs, pg_uploads
-from server.memory.store import pg_context_offloads, pg_delete_checks, pg_memory
+from server.memory.store import pg_context_offloads, pg_delete_checks, pg_memory, run_reads_pg
 from server.observability import pg_pipeline
 from server.settings import Settings, settings
 from server.workers import pass_context, pg_sweep, registry
@@ -585,6 +585,7 @@ def _fake_worker_stores(monkeypatch: pytest.MonkeyPatch, rows: int) -> dict[str,
         (pg_delete_checks, "sweep_finished", "finished_age"),
         (pg_delete_checks, "sweep_expired", "expired_age"),
         (pg_context_offloads, "sweep_expired", "expired_age"),
+        (run_reads_pg, "sweep_expired", "expired_age"),
         (pg_uploads, "expire", "expired_age"),
         (pg_attempts, "expire", "expired_age"),
         (pg_claims, "expire", "expired_age"),
@@ -640,6 +641,7 @@ def _fake_worker_stores(monkeypatch: pytest.MonkeyPatch, rows: int) -> dict[str,
                 "swept_conversation_states_jobs",
                 "swept_shared_jobs",
                 "swept_record_jobs",
+                "expired_run_reads",
             ],
         ),
         (

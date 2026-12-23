@@ -266,6 +266,10 @@ class BotInput(_Input):
     delegation: Literal["", "consented"] = ""
     # Where a person who answers its consent link is sent back; https, matched exactly.
     redirect_uris: list[str] = Field([], max_length=oauth.MAX_REDIRECT_URIS)
+    # The bot that writes what this one reads: a read-only bot's reads are then recorded.
+    companion_writer: str = Field("", max_length=128)
+    # The bot declares what each of its writes derives from.
+    declares_derivation: bool = False
     replace: bool = False
     # Over a saved bot (replace, or a disabled one of the name): drop the flags and
     # attributes it carries that this body leaves out, which a save over it otherwise
@@ -297,7 +301,12 @@ async def bots_create(input: BotInput, info: Admin) -> dict[str, Any]:
     A replace is the one way to change a bot's flags: it ends the bot's earlier tokens,
     and one that leaves out a flag or attribute the bot carries answers 422 naming each
     unless it sends `clear_flags`. The answer carries the bot's `flags` and their
-    wording (`label`), as `bots.list` shows them."""
+    wording (`label`), as `bots.list` shows them.
+
+    A bot with `companion_writer` or `declares_derivation` is registered once every
+    replica records a run's reads, and answers 503 `OVERLOADED`, reason
+    `rollout_incomplete`, before; a `companion_writer` that names no other active bot of
+    the org answers 422."""
     set_query_tag("admin.bots_create")  # this route is not under the transports
     await admit_org(info, input.org, "register a bot in")
     if input.platform_admin:
@@ -329,6 +338,8 @@ async def bots_create(input: BotInput, info: Admin) -> dict[str, Any]:
             acting_for=input.acting_for,
             delegation=input.delegation,
             redirect_uris=input.redirect_uris,
+            companion_writer=input.companion_writer,
+            declares_derivation=input.declares_derivation,
         )
     except ValueError as e:
         raise _invalid(e) from None

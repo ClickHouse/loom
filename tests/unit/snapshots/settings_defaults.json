@@ -1438,6 +1438,7 @@
  "run_idle_close_seconds": 14400,
  "run_intent_hook_enabled": true,
  "run_presence_scope": "maintainers",
+ "run_reads_retention_days": 30,
  "run_stuck_fail_streak": 3,
  "run_stuck_idle_seconds": 1800,
  "runtime_dir": "",

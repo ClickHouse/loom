@@ -2705,11 +2705,11 @@ def test_the_match_and_the_receipt_name_one_subject(monkeypatch: pytest.MonkeyPa
     items = [(MEMORY, "k"), (DOCUMENT, "doc://a")]
     assert asyncio.run(rr.recorded("o", "n", "req-1", items)) == {(MEMORY, "k")}
     assert asked == [("o", "n", "req-1", "Alice@Example.com", items)]
-    assert rr._request_reader(SimpleNamespace(org="o")).actor == "Alice@Example.com"
+    assert rr.request_reader(SimpleNamespace(org="o")).actor == "Alice@Example.com"
     # No token (authentication off) is the empty subject on both sides.
     monkeypatch.setattr(auth_context, "current_auth", lambda: None)
     asyncio.run(rr.recorded("o", "n", "req-1", items))
-    assert asked[1][3] == "" == rr._request_reader(SimpleNamespace(org="o")).actor
+    assert asked[1][3] == "" == rr.request_reader(SimpleNamespace(org="o")).actor
     assert asyncio.run(rr.recorded("o", "n", "req-1", [])) == set()
     monkeypatch.setattr(settings, "read_receipts_enabled", False)
     assert asyncio.run(rr.recorded("o", "n", "req-1", items)) == set()
@@ -2725,7 +2725,7 @@ def test_a_receipt_names_the_bot_and_the_audience_of_the_request() -> None:
 
     def reader_of(bound: reach.Reach | None) -> tuple[str, tuple[str, ...]]:
         with reach.bound(bound) if bound is not None else contextlib.nullcontext():
-            got = rr._request_reader(SimpleNamespace(org="o"))
+            got = rr.request_reader(SimpleNamespace(org="o"))
         return got.bot, got.audience
 
     group = reach.parse_audience("Group:Support")

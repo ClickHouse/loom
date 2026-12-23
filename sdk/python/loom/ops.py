@@ -8611,6 +8611,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "question.ask": {"audience": "audience"},
     "requirement.record": {"audience": "audience"},
     "run.active": {"my_repos": "", "pr_number": "", "audience": "audience"},
+    "run.begin": {"parent_run": "parent_run"},
     "run.get": {"audience": "audience"},
     "run.intent": {"audience": "audience"},
     "run.list": {"audience": "audience"},
@@ -36690,6 +36691,7 @@ class RunBeginInput(TypedDict, total=False):
     base_commit: NotRequired[str]
     task_id: NotRequired[str]
     presence: NotRequired[Optional[Literal["on", "off"]]]
+    parent_run: NotRequired[str]
 
 
 class Requirement(TypedDict, total=False):
@@ -36721,6 +36723,7 @@ class RunBeginBody(TypedDict, total=False):
     base_commit: NotRequired[str]
     task_id: NotRequired[str]
     presence: NotRequired[Optional[Literal["on", "off"]]]
+    parent_run: NotRequired[str]
 
 
 class RunBeginOutput(TypedDict, total=False):
@@ -36728,6 +36731,7 @@ class RunBeginOutput(TypedDict, total=False):
     status: NotRequired[Literal["active", "completed", "failed", "cancelled"]]
     started_at: Required[str]
     next: NotRequired[str]
+    parent_run: NotRequired[str]
 
 
 class RunCompareRevisionsInput(TypedDict, total=False):

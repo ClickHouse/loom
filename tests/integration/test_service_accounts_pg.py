@@ -163,6 +163,8 @@ _NO_FLAGS: dict[str, Any] = {
     "grants_only_max_role": "",
     "acting_for": "",
     "require_audience": False,
+    "companion_writer": "",
+    "declares_derivation": False,
     "delegation": "",
     "public_client": False,
     "client_id_url": "",

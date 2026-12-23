@@ -22,7 +22,7 @@ from server.auth.grant_claims import (
     to_its_end_within_claims,
     trusts_change,
 )
-from server.core import pg, pg_grants, pg_registry
+from server.core import label_scope, pg, pg_grants, pg_registry
 from server.core.errors import AuthInsufficientError, GrantBusyError
 from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
@@ -43,6 +43,7 @@ _BOT_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 # A person's service accounts are `sa:<name>-<6 hex>`: a bot named so would
 # share their subject, and a disable would cut off their tokens.
 _SERVICE_ACCOUNT_SUFFIX = re.compile(r"-[0-9a-f]{6}")
+_NO_COMPANION = "companion_writer names no active bot of this org"
 
 
 # Claims every token of an issuer carries: alone they tell no workload apart.
@@ -535,6 +536,8 @@ def bot_from(
     acting_for: str = "attribution",
     delegation: str = "",
     redirect_uris: list[str] | None = None,
+    companion_writer: str = "",
+    declares_derivation: bool = False,
 ) -> machines.Machine:
     """A bot from what an operator gave; ValueError says what is wrong. With
     `agent_claim`, a trust whose agents each get their own subject and
@@ -546,7 +549,10 @@ def bot_from(
     manages persons' grants up to `grants_only_max_role` and reads nothing, and
     `acting_for` `strict` reads for a person only what that person may read. With
     `delegation` `consented`, the bot asks people for consent to read as them
-    (server/auth/consent.py), and sends each back to one of its `redirect_uris`."""
+    (server/auth/consent.py), and sends each back to one of its `redirect_uris`.
+    `companion_writer` names the bot that writes what this one reads, so a read-only bot's
+    reads are recorded for its writes; `declares_derivation` says the bot declares what
+    each write derives from."""
     from server.auth.authz import GRANT_ROLES
 
     if not _BOT_NAME.fullmatch(name):
@@ -611,6 +617,9 @@ def bot_from(
     uris = _delegation_checked(
         delegation, redirect_uris or [], has_key=bool(public_key_pem), platform_admin=platform_admin
     )
+    companion_writer = companion_writer.strip().lower()
+    if companion_writer == name:
+        raise ValueError(_NO_COMPANION)
     if agent_claim:
         # Every agent's token names these and its own namespace (an agent name
         # is at most 63 characters): they must fit before anything is lent.
@@ -642,6 +651,8 @@ def bot_from(
         "acting_for": "strict" if acting_for == "strict" else "",
         "delegation": delegation,
         "redirect_uris": uris,
+        "companion_writer": companion_writer,
+        "declares_derivation": declares_derivation,
         # The flag and attributes no input of this build sets.
         "require_audience": False,
         "public_client": False,
@@ -729,6 +740,15 @@ def _check_flags(
         raise ValueError("a maximum role is a grants-only bot's (--grants-only writer)")
 
 
+async def _companion_held(bot: machines.Machine) -> bool:
+    """Whether the bot's `companion_writer` is none, or another active bot of its org."""
+    companion = bot["companion_writer"]
+    if not companion:
+        return True
+    held = await machines.get(companion)
+    return held is not None and companion != bot["name"] and held["org"] == bot["org"]
+
+
 def _wanted_claims(claims: list[str]) -> dict[str, str]:
     """A trust's `NAME=VALUE` claims; ValueError for one that is not."""
     wanted: dict[str, str] = {}
@@ -814,6 +834,11 @@ async def create_bot(
     from server.core.ch import get_client
 
     name = bot["name"]
+    if bot["companion_writer"] or bot["declares_derivation"]:
+        # Every replica records a run's reads, and reads both flags of a token, first.
+        await machines.require_fleet(get_client(), label_scope.LABEL_MIGRATION)
+        if not await _companion_held(bot):
+            raise ValueError(_NO_COMPANION)
     if bot_flags.from_row(bot).narrowing() and await bot_flags.state() != "enforced":
         raise ValueError(
             "read-only, grants-only and strict bots wait until every replica in loom.instances "

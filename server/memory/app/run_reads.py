@@ -1,0 +1,548 @@
+"""The record of which namespaces each run read (docs/features/runs.md).
+
+Before a content reply leaves, `record_reply` writes each namespace the reply serves an
+item from, with the namespace's incarnation, under the request's run when that run is in
+the caller's family (`server.memory.domain.labels`), and, for a bot, under its token's run
+key too. The record is one waited insert every replica can read
+(`server.memory.store.run_reads`). A bot that can write is served only a read whose record
+was stored: otherwise its reply is refused, 503 `run_label_unavailable`, and nothing it
+read reaches it. A person's read is served whatever the store says: its run is marked
+incomplete instead, with a plain insert that lands while the quorum is lost. A read-only
+bot without a companion writer records nothing, because nothing it reads can be written.
+
+Nothing is written before every live replica runs the table's migration (`_gate`): an
+older replica's erasure has no step for it. Once that held, a fleet that loses it (an
+older build serves again) refuses the reads of bots that can write with the fleet gate's
+one refusal, and marks a person's run incomplete.
+
+`reads_of` reads a run's record back, following `parent` rows to the runs it continues.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import timedelta
+from typing import TYPE_CHECKING, Any, Final, Literal
+
+from pydantic import BaseModel
+
+from server.auth import bot_flags, machines, namespace_labels, own_namespace, reach
+from server.core import instances, naming, pg
+from server.core.datetimes import naive_utc_now, naive_utc_now_ms
+from server.core.errors import (
+    RUN_LABEL_UNAVAILABLE_TEXT,
+    OverloadedError,
+    RunLabelUnavailableError,
+)
+from server.core.ttl_cache import TtlCache
+from server.memory.domain import labels
+from server.memory.domain.labels import Claims, Principal
+from server.memory.domain.run_reads import (
+    BEGIN,
+    INCOMPLETE,
+    PARENT,
+    PARENT_CHAIN_MAX,
+    READ,
+    READS_MAX,
+    BeginRow,
+    RunReads,
+    ServedEntry,
+    entry_text,
+    subjects_of,
+)
+from server.memory.store import run_reads as store
+from server.memory.store import run_reads_pg
+from server.observability import metrics, run_context
+from server.operations.base import Role, grant_rank
+from server.operations.content import returns_content
+from server.settings import settings
+
+if TYPE_CHECKING:
+    from server.auth.jwt import AuthInfo
+    from server.core.request_work import Served
+    from server.operations.base import Operation
+
+log = logging.getLogger(__name__)
+
+# A failed statement of the record; the run-begin path refuses on it.
+RunReadsUnavailable = store.RunReadsUnavailable
+
+Gate = Literal["open", "closed", "lost"]
+
+# The rows a process stored, so a second reply over the same namespaces writes nothing.
+# Put only once an insert is acknowledged.
+_seen: TtlCache[tuple[str, str, str, str, int, str], bool] = TtlCache(
+    300, name="run_reads_seen", maxsize=200_000
+)
+# Each run's earliest begin row, once read: a run's family never changes.
+_families: TtlCache[tuple[str, str], BeginRow] = TtlCache(
+    300, name="run_reads_families", maxsize=50_000
+)
+_gate_was_open = False
+# The last refusal logged per cause, in monotonic seconds: one line a minute each.
+_logged: dict[str, float] = {}
+_LOG_EVERY_S: Final = 60.0
+# How the table is stored, for Health: read at most once an hour.
+_SHAPE_TTL_S: Final = 3600.0
+_shape: tuple[float, str] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Ident:
+    """The identity columns of a row: the agent, end user and session the request read
+    as, and its token's subject."""
+
+    agent: str = "-"
+    user_id: str = "-"
+    session_id: str = "-"
+    actor: str = ""
+
+
+def request_run() -> str:
+    """The run a request's reads and writes belong to: the run its `X-Loom-Run-Id`
+    header names, else the MCP session's run; '' for none."""
+    return run_context.claimed_run() or run_context.current_session_run()
+
+
+def claims_of(auth: AuthInfo) -> Claims:
+    """What the writer rule reads of a request's token."""
+    return Claims(
+        subject=str(auth.subject or ""),
+        token_id=str(auth.token_id or ""),
+        act=str(auth.act or ""),
+        impersonated_by=str(auth.impersonated_by or ""),
+        is_service_account=bool(auth.is_service_account),
+        creator=str(auth.creator or ""),
+        reads_as_creator=bool(auth.reads_as_creator),
+        bot_flagged=bool(auth.bot_flags.narrowing()),
+        person=own_namespace.person_behind(auth),
+    )
+
+
+def principal(auth: AuthInfo | None) -> Principal | None:
+    """The writer of a request; None with auth off."""
+    return labels.principal_of(None if auth is None else claims_of(auth))
+
+
+def gate() -> Gate:
+    """`open` once every live replica runs the table's migration; then `lost` when that
+    stops holding (an older build serves again), and `closed` before it ever held."""
+    global _gate_was_open
+    if instances.every_live_replica_at(store.MIGRATION):
+        _gate_was_open = True
+        return "open"
+    return "lost" if _gate_was_open else "closed"
+
+
+def rollout_incomplete() -> OverloadedError:
+    return OverloadedError(
+        machines.ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete"
+    )
+
+
+async def record_reply(
+    op: Operation,
+    auth: AuthInfo | None,
+    org: str,
+    namespace: str | None,
+    served: Served,
+    input_obj: Any,
+    answer: Any = None,
+) -> None:
+    """Record the namespaces a content reply serves from before it leaves: `served`, the
+    namespaces its handler noted, else the one namespace the gate addressed (`namespace`)
+    for an op that serves no row of its own choosing, else the namespace of each item of
+    the answer (`answer_namespaces`). Raises `RunLabelUnavailableError` for a bot that can
+    write whose record was not stored, and the fleet gate's refusal while an older build
+    serves again."""
+    if auth is None or not settings.auth_actually_required() or not returns_content(op):
+        return
+    state = gate()
+    if state == "closed":
+        return
+    p = principal(auth)
+    if p is None or not await recorder(org, p, auth):
+        return
+    if state == "lost" and p.rule == "bot":
+        raise rollout_incomplete()
+    bound = reach.current()
+    audience = bound.audience.wire() if bound is not None else ""
+    ident = identity(input_obj, p)
+    try:
+        keys, begin_rows = await _keys(org, p, audience, ident)
+    except RunReadsUnavailable as e:
+        _refuse(p, "store_unavailable" if p.rule == "bot" else "store", e)
+        return
+    if not keys:
+        return
+    if state == "lost":
+        await _failed(org, p, keys, ident, "fleet")
+        return
+    names = served.namespaces or _gate_namespace(op, namespace)
+    if not names and not served.unknown:
+        try:
+            names = answer_namespaces(answer)
+        except AnswerTooLarge:
+            served.unknown = True
+    if served.unknown:
+        await _failed(org, p, keys, ident, "served_unknown")
+        return
+    names = {naming.target_of(n) if naming.is_shadow(n) else n for n in names if n and n != "-"}
+    if not names:
+        return
+    try:
+        entries = await _entries(org, names)
+    except namespace_labels.LabelStateUnavailable as e:
+        await _failed(org, p, keys, ident, "label_state", e)
+        return
+    rows = list(begin_rows)
+    for key in keys:
+        for entry in entries:
+            if (org, key, READ, entry.namespace, entry.incarnation, audience) not in _seen:
+                rows.append(
+                    _row(org, key, READ, entry.namespace, entry.incarnation, audience, p, ident)
+                )
+    if not rows:
+        return
+    try:
+        await (run_reads_pg.insert if pg.enabled() else store.insert)(rows)
+    except Exception as e:  # noqa: BLE001 — the record decides whether the reply may leave
+        await _failed(org, p, keys, ident, "store_unavailable", e)
+        return
+    for r in rows:
+        if r["kind"] == READ:
+            _seen.put(_seen_key(r), True)
+    metrics.count_run_reads_recorded(len(rows))
+
+
+async def recorder(org: str, p: Principal, auth: AuthInfo) -> bool:
+    """Whether the request's reads are recorded: a person's always; a bot's when it can
+    write, or when a companion writer writes what it reads. A read-only bot without a
+    companion records nothing."""
+    if p.rule == "person":
+        return True
+    flags = auth.bot_flags
+    if flags.companion_writer:
+        return True
+    if flags.read_only:
+        return False
+    if p.act or p.impersonated_by:
+        # A delegated read carries the person's roles: the bot's row says what it is.
+        if not p.bot_name:
+            return True
+        try:
+            row = await bot_flags.for_subject(org, p.bot_name)
+        except Exception as e:  # noqa: BLE001 — an unread bot row records; the record then fails closed on its own write
+            log.warning("bot flags of a delegated read not read: %s", type(e).__name__)
+            return True
+        return not (row.read_only and not row.companion_writer)
+    return _may_write(auth)
+
+
+def _may_write(auth: AuthInfo) -> bool:
+    """Whether a bot's own token can write anywhere."""
+    writer = grant_rank("writer")
+    return (
+        auth.has_role(Role.WRITER)
+        or bool(auth.write_namespaces)
+        or any(grant_rank(role) >= writer for _, role in auth.ns_roles)
+    )
+
+
+def _gate_namespace(op: Operation, namespace: str | None) -> set[str]:
+    """The namespace the gate addressed, for an op whose handler noted nothing: it has
+    told the caller, at the least, what that namespace holds or lacks."""
+    if namespace in (None, "", "-") or op.row_scoped:
+        return set()
+    return {str(namespace)}
+
+
+# The most values `answer_namespaces` reads of one answer; a larger answer counts as one
+# whose namespaces are unknown. Reply budgets keep an answer far below it.
+ANSWER_NODES_MAX: Final = 200_000
+
+
+class AnswerTooLarge(Exception):
+    """An answer holds more values than `answer_namespaces` reads."""
+
+
+def answer_namespaces(answer: Any) -> set[str]:
+    """The `namespace` of each item an answer holds, at any depth: the namespaces a reply
+    of a multi-namespace op whose handler noted none serves from."""
+    found: set[str] = set()
+    stack: list[Any] = [answer]
+    seen = 0
+    while stack:
+        node = stack.pop()
+        seen += 1
+        if seen > ANSWER_NODES_MAX:
+            raise AnswerTooLarge
+        if isinstance(node, BaseModel):
+            node = dict(node.__dict__)
+        if isinstance(node, Mapping):
+            value = node.get("namespace")
+            if isinstance(value, str) and value:
+                found.add(value)
+            stack.extend(
+                v for v in node.values() if isinstance(v, (BaseModel, Mapping, list, tuple))
+            )
+        elif isinstance(node, (list, tuple)):
+            stack.extend(v for v in node if isinstance(v, (BaseModel, Mapping, list, tuple)))
+    return found
+
+
+async def _keys(
+    org: str, p: Principal, audience: str, ident: Ident
+) -> tuple[list[str], list[dict[str, Any]]]:
+    """The run keys a request's reads go under, and the begin row of the caller's own
+    session run when it has none yet. The request's run counts only when its earliest
+    begin row names the caller's family: a header alone never adds reads to another
+    family's run."""
+    keys: list[str] = []
+    begin_rows: list[dict[str, Any]] = []
+    rid = request_run()
+    if rid:
+        b = await family_of_run(org, rid)
+        if b is not None:
+            if b.family == p.family:
+                keys.append(labels.run_key(rid))
+        elif rid == run_context.current_session_run():
+            # The transport derived the session's run from the caller's own subject.
+            begin_rows.append(_row(org, labels.run_key(rid), BEGIN, "", 0, "", p, ident))
+            keys.append(labels.run_key(rid))
+    if p.rule == "bot" and p.token_id:
+        keys.append(labels.token_run_key(p, audience))
+    return keys, begin_rows
+
+
+async def _entries(org: str, names: Iterable[str]) -> list[ServedEntry]:
+    """Each namespace served with its incarnation, and each namespace its default label
+    names with that one's."""
+    facts: dict[str, Any] = dict(await namespace_labels.facts(org, names))
+    labelled = {k for f in facts.values() for k in f.default_label} - set(facts)
+    if labelled:
+        facts.update(await namespace_labels.facts(org, labelled))
+    out: dict[tuple[str, int], ServedEntry] = {}
+    for name, f in facts.items():
+        out[(name, int(f.incarnation))] = ServedEntry(name, int(f.incarnation))
+    return sorted(out.values(), key=lambda e: (e.namespace, e.incarnation))
+
+
+def identity(input_obj: Any, p: Principal) -> Ident:
+    """The identity columns from the request, as its read receipts name them; the token's
+    subject alone when the request names none."""
+    from server.memory.app import read_receipts
+
+    try:
+        reader = read_receipts.request_reader(input_obj)
+    except Exception as e:  # noqa: BLE001 — the subjects and the family still reach the row
+        log.debug("run record identity read from the token alone: %s", type(e).__name__)
+        return Ident(actor=p.subject)
+    return Ident(
+        agent=reader.agent or "-",
+        user_id=reader.user_id or "-",
+        session_id=reader.session_id or "-",
+        actor=reader.actor or p.subject,
+    )
+
+
+def _times() -> tuple[Any, Any]:
+    """A row's `first_read_at` and its whole-second `expires_at`."""
+    days = timedelta(days=int(settings.run_reads_retention_days))
+    return naive_utc_now_ms(), naive_utc_now().replace(microsecond=0) + days
+
+
+def _row(
+    org: str,
+    key: str,
+    kind: str,
+    namespace: str,
+    incarnation: int,
+    audience: str,
+    p: Principal,
+    ident: Ident,
+) -> dict[str, Any]:
+    now, expires = _times()
+    return {
+        "org": org,
+        "run_key": key,
+        "kind": kind,
+        "namespace": namespace,
+        "incarnation": int(incarnation),
+        "audience": audience,
+        "principal_set": p.principal_set,
+        "family": p.family,
+        "agent": ident.agent,
+        "user_id": ident.user_id,
+        "session_id": ident.session_id,
+        "actor": ident.actor,
+        "subjects": subjects_of(
+            user_id=ident.user_id,
+            actor=ident.actor,
+            family=p.family,
+            principal_set=p.principal_set,
+        ),
+        "first_read_at": now,
+        "expires_at": expires,
+    }
+
+
+def _seen_key(row: Mapping[str, Any]) -> tuple[str, str, str, str, int, str]:
+    return (
+        str(row["org"]),
+        str(row["run_key"]),
+        str(row["kind"]),
+        str(row["namespace"]),
+        int(row["incarnation"]),
+        str(row["audience"]),
+    )
+
+
+async def _failed(
+    org: str,
+    p: Principal,
+    keys: Sequence[str],
+    ident: Ident,
+    cause: str,
+    error: BaseException | None = None,
+) -> None:
+    """A read whose record was not stored: a bot's is refused; a person's is served, and
+    each of its run keys marked incomplete first."""
+    if p.rule == "bot":
+        _refuse(p, cause, error)
+    metrics.count_run_reads_incomplete()
+    try:
+        await _mark_incomplete(org, p, keys, ident)
+    except Exception as e:  # noqa: BLE001 — no write at all lands: the read is refused like a bot's
+        _refuse(p, "store", e)
+
+
+async def _mark_incomplete(org: str, p: Principal, keys: Sequence[str], ident: Ident) -> None:
+    """One incomplete marker per run key, a plain insert that needs no quorum."""
+    rows = [_row(org, key, INCOMPLETE, "", 0, "", p, ident) for key in keys]
+    await (run_reads_pg.insert if pg.enabled() else store.insert_marker)(rows)
+
+
+def _refuse(p: Principal, cause: str, error: BaseException | None = None) -> None:
+    """Refuse the read: nothing it served reaches the caller."""
+    metrics.count_run_label_refusal(reason=cause)
+    now = time.monotonic()
+    if now - _logged.get(cause, -_LOG_EVERY_S) >= _LOG_EVERY_S:
+        _logged[cause] = now
+        log.warning(
+            "run record not stored (%s), %s read refused: %s",
+            cause,
+            p.rule,
+            type(error).__name__ if error is not None else "-",
+        )
+    raise RunLabelUnavailableError(RUN_LABEL_UNAVAILABLE_TEXT.format(cause=cause), cause=cause)
+
+
+def _reads() -> Any:
+    return run_reads_pg if pg.enabled() else store
+
+
+async def family_of_run(org: str, run_id: str) -> BeginRow | None:
+    """The run's earliest begin row, which names its family; None for a run with none.
+    Raises `RunReadsUnavailable`."""
+    key = (org, labels.run_key(run_id))
+    held = _families.get(key)
+    if held is not None:
+        return held
+    found: BeginRow | None = await _reads().begin_of(org, labels.run_key(run_id))
+    if found is not None:
+        _families.put(key, found)
+    return found
+
+
+async def begin(
+    org: str, run_id: str, p: Principal, ident: Ident | None = None, *, parent: str = ""
+) -> None:
+    """Write the run's begin row, which names its family, and with `parent` the row that
+    links it to the run it continues, in one waited insert."""
+    ident = ident or Ident(actor=p.subject)
+    key = labels.run_key(run_id)
+    rows = [_row(org, key, BEGIN, "", 0, "", p, ident)]
+    if parent:
+        rows.append(_row(org, key, PARENT, labels.run_key(parent), 0, "", p, ident))
+    await (run_reads_pg.insert if pg.enabled() else store.insert)(rows)
+
+
+async def reads_of(org: str, key: str, *, chain: bool = True) -> RunReads:
+    """A run's record: its begin row, every namespace it and the runs it continues read,
+    and whether any of them lost reads. Follows `parent` rows up to `PARENT_CHAIN_MAX`
+    runs, each once. Raises `RunReadsUnavailable`."""
+    reads = _reads()
+    begin_row, level = await asyncio.gather(
+        reads.begin_of(org, key), reads.read_level(org, [key], READS_MAX + 1)
+    )
+    chain_keys = [key]
+    held = {key}
+    entries: set[str] = set()
+    audiences: set[str] = set()
+    incomplete = truncated = False
+    while True:
+        if len(level) > READS_MAX:
+            truncated, level = True, level[:READS_MAX]
+        parents: list[str] = []
+        for r in level:
+            kind = str(r["kind"])
+            if kind == READ:
+                entries.add(entry_text(ServedEntry(str(r["namespace"]), int(r["incarnation"]))))
+                audiences.add(str(r["audience"]))
+            elif kind == INCOMPLETE:
+                incomplete = True
+            elif kind == PARENT and str(r["namespace"]) not in held:
+                held.add(str(r["namespace"]))
+                parents.append(str(r["namespace"]))
+        room = PARENT_CHAIN_MAX - len(chain_keys)
+        if not chain or not parents or room <= 0:
+            break
+        parents = parents[:room]
+        chain_keys += parents
+        level = await reads.read_level(org, parents, READS_MAX + 1)
+    marked = await reads.incomplete_of(org, chain_keys, PARENT_CHAIN_MAX + 1)
+    return RunReads(
+        run_key=key,
+        begin=begin_row,
+        entries=frozenset(entries),
+        audiences=frozenset(audiences),
+        chain=tuple(chain_keys),
+        recorded=bool(entries),
+        incomplete=incomplete or bool(marked),
+        truncated=truncated,
+    )
+
+
+async def companion_of(org: str, parent_family: str, child_family: str) -> bool:
+    """Whether the parent run's bot names the child's bot as its companion writer, read
+    from the bot's row, never a cache."""
+    p = Principal(parent_family, "", "", "bot", "registered_bot", parent_family, "", "")
+    if not p.bot_name:
+        return False
+    row = await machines.get(p.bot_name)
+    if row is None or row["org"] != org or not row.get("companion_writer"):
+        return False
+    return machines.subject(str(row["companion_writer"])) == child_family
+
+
+async def durability_shape() -> str | None:
+    """How the record is stored (`store.Shape`), read at most once an hour; `postgres`
+    under the Postgres authority, None when it cannot be read."""
+    global _shape
+    if pg.enabled():
+        return "postgres"
+    now = time.monotonic()
+    if _shape is not None and now - _shape[0] < _SHAPE_TTL_S:
+        return _shape[1]
+    try:
+        found = await store.replica_shape()
+    except Exception as e:  # noqa: BLE001 — Health never fails on a probe
+        log.debug("run record shape not read: %s", type(e).__name__)
+        return None
+    _shape = (now, found)
+    return found

@@ -933,6 +933,10 @@ class AuthSettings(BaseModel):
     # Removal entries of one org a read loads to decide which labelled rows to hide. Past
     # it every row that carries a removal is hidden from every reader (fails closed).
     label_removals_max: Annotated[int, LIVE] = Field(default=10_000, ge=100, le=1_000_000)
+    # Days a run's record of the namespaces it read is kept: a run begun within it may be
+    # continued (`run.begin` `parent_run`), and an older one reads as unknown. Rows carry
+    # their expiry from the write, so a change applies to rows written after it.
+    run_reads_retention_days: Annotated[int, LIVE] = Field(default=30, ge=1, le=365)
 
     # ---- timeouts, budgets and caches ----
     # Seconds a machine issuer's discovery document (its JWKS URL) is cached.

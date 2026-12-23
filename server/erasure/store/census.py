@@ -55,6 +55,7 @@ from server.erasure.store.predicates import (
     RECEIPT_READER_UP_TO,
     REPORT_PERSON,
     RUN_INTENT_CALLER_UP_TO,
+    RUN_READ_READER_UP_TO,
     RUN_ROW_CALLER_UP_TO,
     RUN_STATE_CALLER_UP_TO,
     STEWARD_OR_ACTOR,
@@ -573,6 +574,16 @@ _CENSUS: tuple[Substrate, ...] = (
         "read_receipts.delete",
         "read_receipts.delete",
         speaker_step="speaker.receipts",
+    ),
+    # A run's record of the namespaces it read names the reader in `subjects`: a
+    # namespace erasure deletes the reads of the namespace, a user's the reads the user
+    # made or that were made for them, a session's the reads of the session.
+    Substrate(
+        "loom.run_reads",
+        RUN_READ_READER_UP_TO,
+        "run_reads.delete",
+        "run_reads.delete",
+        session_step="run_reads.delete",
     ),
     # The usage ledger names, on an agent's label, the run and the principal that posted
     # it: a namespace erasure deletes the namespace's events, a user's scrubs the labels

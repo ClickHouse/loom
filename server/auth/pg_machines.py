@@ -19,7 +19,13 @@ log = logging.getLogger(__name__)
 # The upgrade's one-time step that fills the table (`machines.copy_step`).
 STEP = "table_copied:machine_identities"
 # The bot's flags and attributes (server/auth/bot_flags.py): booleans, words and lists.
-_FLAG_BOOLS = ("read_only", "grants_only", "require_audience", "public_client")
+_FLAG_BOOLS = (
+    "read_only",
+    "grants_only",
+    "require_audience",
+    "public_client",
+    "declares_derivation",
+)
 _FLAG_LISTS = ("redirect_uris", "reads_as", "audience_groups")
 FLAG_COLUMNS = (
     *_FLAG_BOOLS,
@@ -27,6 +33,7 @@ FLAG_COLUMNS = (
     "acting_for",
     "delegation",
     "client_id_url",
+    "companion_writer",
     *_FLAG_LISTS,
 )
 COLUMNS = (

@@ -155,7 +155,10 @@ class ValidationError(LoomServerError):
     `audience_unresolved` and `field` `audience` for an audience that names no group of
     the org with a member, no person of the org, or whose membership could not be read,
     in the same words for each, and for one that is no audience at all: post nothing
-    under it."""
+    under it.
+    `run.begin` answers it with `reason` `parent_is_self` for a `parent_run` that names
+    the run itself, and `parent_chain_too_long` for a parent whose chain of runs already
+    holds 16."""
 
     code = "VALIDATION_FAILED"
     status_code = 422
@@ -1503,7 +1506,10 @@ class OverloadedError(LoomServerError):
     `knowledge.source.update` with `secret_policy` or `secret_allow_patterns`, or a
     `knowledge.source.held` list, while a live replica runs a build that does not screen
     documents (`reason: "rollout_incomplete"`, `retry_after_s` 30, the text
-    `machines.ROLLOUT_INCOMPLETE`; nothing was written); a `knowledge.source.held` release
+    `machines.ROLLOUT_INCOMPLETE`; nothing was written); a `bots.create` that sets
+    `companion_writer` or `declares_derivation`, and a content read by a bot whose reads
+    are recorded once an older build serves again after every replica ran this one (the
+    same reason, retry and text; nothing was stored or served); a `knowledge.source.held` release
     or purge while a live replica runs a build whose purge of a document's older versions
     deletes the decision (the same reason, retry and text; nothing was written); a
     `knowledge.source.held` call on a mirrored source whose readers could not be checked
@@ -1717,6 +1723,11 @@ class BackendUnavailableError(LoomServerError):
     org's namespace label settings could not be read, or hold more rows than one read takes
     (docs/architecture/labels.md): nothing was decided, so resend the call.
 
+    A content read answers it with `reason: "run_label_unavailable"`, a `cause` and a 5 s
+    wait when the caller is a bot that can write and the run's record of the namespaces
+    the reply serves from could not be stored (`RunLabelUnavailableError`): nothing was
+    served, so resend the call.
+
     A removal (a delete, a clear, a redaction, a source or namespace removal, an erasure)
     answers it with `reason: "governance_outbox_unavailable"` when its governance record
     could not be written first (`GovernanceOutboxUnavailable`): nothing was removed, and the
@@ -1752,6 +1763,26 @@ class BackendUnavailableError(LoomServerError):
             **({"reason": reason} if reason else {}),
             **({"retryable": retryable} if retryable is not None else {}),
         )
+
+
+class RunLabelUnavailableError(BackendUnavailableError):
+    """503 `BACKEND_UNAVAILABLE`, reason `run_label_unavailable`: a read by a bot that can
+    write whose record of the namespaces it read could not be stored durably, so nothing
+    was served. `cause` says why: `store_unavailable` (the waited insert failed),
+    `label_state` (the namespaces' label state could not be read), `served_unknown` (a
+    served item's namespace could not be read), or `store` for a person whose marker
+    could not be stored either. Retryable after `retry_after_s`."""
+
+    def __init__(self, message: str, *, cause: str, retry_after_s: int = 5) -> None:
+        super().__init__(message, retry_after_s=retry_after_s, reason="run_label_unavailable")
+        self.extra["cause"] = cause
+
+
+RUN_LABEL_UNAVAILABLE_TEXT = (
+    "This read was not served: Loom could not record which namespaces this run read ({cause}), "
+    "and a bot that can write is served only reads that are recorded. Retry; if it persists, "
+    "`loom doctor` names the cause."
+)
 
 
 class GovernanceOutboxUnavailable(BackendUnavailableError):

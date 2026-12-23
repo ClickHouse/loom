@@ -290,6 +290,8 @@ def test_the_wire_shape_holds_every_key_and_the_row_alone_its_delegation() -> No
         "grants_only_max_role": "viewer",
         "acting_for": "attribution",
         "require_audience": False,
+        "companion_writer": "",
+        "declares_derivation": False,
         "unknown": [],
     }
     assert bot_flags.flags_out(NO_FLAGS, row=True) == {**token, "delegation": ""}

@@ -1,0 +1,18 @@
+# A run's record of the namespaces it read: a bot that can write is served only reads whose
+# record was stored. Each is a deployment total with no tenant label; `loom doctor` names
+# how the record is stored.
+groups:
+  - name: loom-labels
+    rules:
+      # Each web process counts the reads of bots that can write it refused because their
+      # record could not be stored; the sum is the deployment's.
+      - alert: LoomRunLabelUnavailable
+        expr: sum(rate(loom_run_label_refusals_total{job="__JOB__"}[5m])) > 0
+        for: 10m
+        labels:
+          severity: warning
+          job: __JOB__
+        annotations:
+          summary: "Reads of bots that can write are refused: their run record cannot be stored"
+          description: "For 10 minutes Loom refused writing bots' reads (run_label_unavailable). loom doctor's run_reads_durability line names the store shape; the reason attribute says store_unavailable, label_state, served_unknown or store."
+          runbook_url: __RUNBOOK_URL__#loomrunlabelunavailable

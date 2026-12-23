@@ -1148,6 +1148,51 @@ empty, `ok` from the outcome); an agent that calls `procedure.record_run` itself
 leave that key out of `memories_used` so the run is not counted twice. See
 [procedures and learnings](memory/procedures-and-learnings.md).
 
+## Run reads and parent runs
+
+Before a content read's reply leaves, Loom records each namespace the reply serves an item
+from, with the namespace's incarnation, as one of the run's reads. The record is one waited
+insert that every ClickHouse replica can read (`loom.run_reads`, or its Postgres twin under
+the Postgres authority). A write's labels are computed from it.
+
+- **The run.** A request's reads go under the run its `X-Loom-Run-Id` header names, else
+  under its MCP session's run, when that run belongs to the caller's run family: the
+  subject whose `run.begin` wrote the run's first begin row. A bot that holds a person's
+  delegation, or a trusted caller acting for a person, reads in the bot's family; a person's
+  own token, a personal agent's and a public client's read in the person's. A header that
+  names another family's run adds nothing to it. An MCP session's run writes its begin row
+  when it opens, or with its first read.
+- **Token runs.** A bot's reads also go under its token's run, one per delegator and
+  audience, which labels a write the bot makes outside any run.
+- **Who records.** Every person's reads are recorded, and every bot's that can write. A
+  read-only bot records nothing, unless it was registered with `--companion-writer` naming
+  the bot that writes what it reads.
+- **When the record cannot be stored.** A bot that can write is refused, 503
+  `BACKEND_UNAVAILABLE` with reason `run_label_unavailable` and a `cause`, and nothing the
+  read found reaches it; retry after `Retry-After`. A person's read is served, and the run
+  is marked incomplete with a plain insert that lands while the replicas' quorum is lost:
+  a write labelled from that run then waits for the reads it lost.
+- **Parent runs.** `run.begin` takes `parent_run`, the run this run continues: the reads
+  its record holds count as this run's too. The parent must belong to the caller's run
+  family (or be the run of a bot that names the caller as its companion writer), and it
+  must have begun within `LOOM_RUN_READS_RETENTION_DAYS`; any other parent answers as a
+  run that does not exist. A chain holds at most 16 runs (422 `parent_chain_too_long`),
+  and a run cannot continue itself (422 `parent_is_self`). The answer echoes `parent_run`
+  once it is linked; a server that does not record runs leaves it empty.
+- **Retention.** Each row expires `LOOM_RUN_READS_RETENTION_DAYS` (30 by default) after
+  it is written: a write may cite a run begun within it, and an older run reads as one
+  with no record. Under the Postgres authority the retention sweep deletes expired rows.
+- **Erasure.** A namespace erasure deletes the runs' reads of that namespace, a user
+  erasure the reads the user made or that were made for them, and a session erasure the
+  session's reads. A process remembers the reads it recorded for five minutes, so a run
+  that keeps reading during a user erasure can go that long without the reads it repeats
+  being recorded again.
+
+Nothing is recorded, and nothing refused, until every live replica runs the release that
+added the record. If an older release serves again after that, a bot that can write is
+refused 503 `OVERLOADED` with reason `rollout_incomplete` until the rollout finishes, and a
+person's run is marked incomplete.
+
 ## What a run read
 
 `run.reliance` lists the items one run read, the revisions it was served, and what its

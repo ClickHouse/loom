@@ -53,6 +53,16 @@ async def _otel_unindexed_for_health(ch_ok: bool) -> tuple[str, ...] | None:
         return None
 
 
+async def _run_reads_shape_for_health(ch_ok: bool) -> str | None:
+    """How loom.run_reads is stored, for the `problems` list: read at most once an hour;
+    None while ClickHouse is down or when the read fails."""
+    if not ch_ok:
+        return None
+    from server.memory.app import run_reads
+
+    return await run_reads.durability_shape()
+
+
 async def _egress_for_health(ch_ok: bool) -> tuple[tuple[EgressRefusal, ...], bool]:
     """The last hour's calls to unlisted hosts across replicas, and whether enforce waits
     for a process without the check, each read at most once a minute and neither raising;
@@ -89,6 +99,7 @@ def _health_provider_fields(
     ch_error: str | None = None,
     platform_admin: bool = False,
     egress: tuple[tuple[EgressRefusal, ...], bool] | None = None,
+    run_reads_shape: str | None = None,
 ) -> dict[str, object]:
     """The provider block of `/v1/health` plus the shared problem list and the
     `status` derived from it.
@@ -151,6 +162,7 @@ def _health_provider_fields(
             worker_lease_holder_live=_leader.holder_live(),
             instance_label=_instance.instance_label(),
             otel_metrics_unindexed=otel_metrics_unindexed,
+            run_reads_shape=run_reads_shape,
             revocation_age_s=revocation.snapshot_age_seconds(),
             keyring=keyring.status(),
             config_drift=tuple(deployment_config.drift()),
@@ -468,6 +480,7 @@ async def health(
         ch_error=ch_error,
         platform_admin=platform_admin,
         egress=await _egress_for_health(ch_ok),
+        run_reads_shape=await _run_reads_shape_for_health(ch_ok),
     )
     if platform_admin:
         # the answer names entries a caller without the token may not read

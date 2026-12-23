@@ -95,6 +95,8 @@ class Machine(TypedDict):
     grants_only_max_role: str  # '' reads as viewer
     acting_for: str  # '' reads as attribution
     require_audience: bool
+    companion_writer: str  # the bot that writes what this one reads; '' for none
+    declares_derivation: bool
     delegation: str
     public_client: bool
     client_id_url: str
@@ -225,6 +227,8 @@ def _machine(row: dict[str, Any]) -> Machine:
         "grants_only_max_role": str(row.get("grants_only_max_role") or ""),
         "acting_for": str(row.get("acting_for") or ""),
         "require_audience": bool(row.get("require_audience", 0)),
+        "companion_writer": str(row.get("companion_writer") or ""),
+        "declares_derivation": bool(row.get("declares_derivation", 0)),
         "delegation": str(row.get("delegation") or ""),
         "public_client": bool(row.get("public_client", 0)),
         "client_id_url": str(row.get("client_id_url") or ""),

@@ -64060,6 +64060,8 @@
             "acting_for",
             "delegation",
             "redirect_uri",
+            "companion_writer",
+            "declares_derivation",
             "replace",
             "clear_flags"
            ]
@@ -64383,6 +64385,36 @@
            "required": false,
            "help": "With --delegation: where a person who answers is sent back, an https URL (repeatable, at most 10); a consent link names one of them exactly",
            "metavar": "URL"
+          },
+          {
+           "option_strings": [
+            "--companion-writer"
+           ],
+           "dest": "companion_writer",
+           "action": "_StoreAction",
+           "default": "",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "The bot of the same org that writes what this bot reads: a read-only bot's reads are then recorded, so the companion's writes are labelled from them",
+           "metavar": "NAME"
+          },
+          {
+           "option_strings": [
+            "--declares-derivation"
+           ],
+           "dest": "declares_derivation",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "The bot declares what each of its writes derives from",
+           "metavar": null
           },
           {
            "option_strings": [

@@ -75,6 +75,7 @@ Open a RUN — one execution of a task — BEFORE you start working on it.
 | `base_commit` | `str` | `''` | The commit the run's work started from, hex; "" keeps the stored one. |
 | `task_id` | `str` | `''` | The task the run works on, a Loom task id or the team's own; "" keeps the stored one. |
 | `presence` | `Literal['on', 'off'] \| None` | `None` | Whether people outside the run's namespace may see that it runs; null keeps the stored choice, and a run no begin chose for stores `off`. |
+| `parent_run` | `str` | `''` | The run this run continues, in the caller's run family: the reads its record holds count as this run's too. "" for none. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -82,6 +83,7 @@ Open a RUN — one execution of a task — BEFORE you start working on it.
 | `status` | `Literal['active', 'completed', 'failed', 'cancelled']` | Always `active` for a run just opened. |
 | `started_at` | `str` | When the run started, ISO UTC with a `Z`; a re-sent `run_id` keeps the first start. |
 | `next` | `str` | Protocol nudge: what to do with the run_id. |
+| `parent_run` | `str` | The run this run continues, once linked; '' when none was linked. |
 
 ## `run.compare_revisions`
 

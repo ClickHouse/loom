@@ -540,6 +540,7 @@
  "retention_restamp_statements_per_run",
  "run_intent_hook_enabled",
  "run_presence_scope",
+ "run_reads_retention_days",
  "run_stuck_fail_streak",
  "run_stuck_idle_seconds",
  "schema_status_ttl_s",

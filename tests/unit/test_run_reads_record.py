@@ -1,0 +1,425 @@
+"""A content reply's namespaces are recorded as its run's reads before it leaves
+(`server.memory.app.run_reads`): one waited insert, refused for a bot that can write
+when it fails, a marker for a person's run instead."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from datetime import datetime
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from server.auth import machines
+from server.auth.bot_flags import BotFlags
+from server.auth.jwt import AuthInfo
+from server.auth.namespace_labels import LabelStateUnavailable, NamespaceLabelFacts
+from server.core import ch
+from server.core.errors import OverloadedError, RunLabelUnavailableError
+from server.core.request_work import Served
+from server.identity.app import account_admin
+from server.memory.app import read_receipts, run_reads
+from server.observability import run_context
+from server.operations.base import Role
+from server.settings import settings
+
+ORG = "acme"
+OP = SimpleNamespace(name="memory.search", row_scoped=False)
+
+
+class _CH:
+    """Records each insert with its settings and each read with the settings the client
+    would send; fails what a test asks it to."""
+
+    def __init__(self) -> None:
+        self.inserts: list[tuple[str, list[dict[str, Any]], dict[str, Any]]] = []
+        self.reads: list[tuple[str, dict[str, Any]]] = []
+        self.fail_reads = self.fail_markers = False
+        self.fail_records = False
+        self.begin: list[dict[str, Any]] = []
+        self.levels: dict[str, list[dict[str, Any]]] = {}
+        self.marked: list[dict[str, Any]] = []
+
+    async def insert(
+        self, table: str, rows: list[dict[str, Any]], settings: dict[str, Any] | None = None
+    ) -> None:
+        marker = all(r["kind"] == "incomplete" for r in rows)
+        if self.fail_markers if marker else self.fail_records:
+            raise RuntimeError("replica down")
+        self.inserts.append((table, rows, dict(settings or {})))
+
+    async def query_all(
+        self, sql: str, params: Any = None, settings: dict[str, Any] | None = None, **_: Any
+    ) -> list[dict[str, Any]]:
+        self.reads.append((sql, ch.statement_settings(sql, settings)))
+        if self.fail_reads:
+            raise RuntimeError("replica down")
+        if "kind = 'begin'" in sql:
+            return self.begin
+        if "DISTINCT run_key" in sql:
+            return self.marked
+        keys = params["keys"]
+        return [r for k in keys for r in self.levels.get(k, [])]
+
+    def rows(self) -> list[dict[str, Any]]:
+        return [r for _, rows, _ in self.inserts for r in rows]
+
+
+@pytest.fixture
+def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[_CH]:
+    client = _CH()
+    monkeypatch.setattr(ch, "get_client", lambda: client)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(run_reads, "returns_content", lambda op: True)
+    monkeypatch.setattr(run_reads.instances, "every_live_replica_at", lambda m: True)
+    monkeypatch.setattr(run_context, "claimed_run", lambda: "")
+    monkeypatch.setattr(run_context, "current_session_run", lambda: "")
+    monkeypatch.setattr(run_reads, "identity", lambda input, p: run_reads.Ident(actor=p.subject))
+    monkeypatch.setattr(run_reads, "_gate_was_open", False)
+    run_reads._seen.clear()
+    run_reads._families.clear()
+
+    async def facts(org: str, names: Any) -> dict[str, NamespaceLabelFacts]:
+        return {n: FACTS.get(n, NamespaceLabelFacts()) for n in names}
+
+    monkeypatch.setattr(run_reads.namespace_labels, "facts", facts)
+    FACTS.clear()
+    yield client
+    run_reads._seen.clear()
+    run_reads._families.clear()
+
+
+FACTS: dict[str, NamespaceLabelFacts] = {}
+
+
+def _bot(*, read_only: bool = False, companion: str = "", roles: tuple[Role, ...] = ()) -> AuthInfo:
+    return AuthInfo(
+        subject="sa:helper",
+        org=ORG,
+        namespaces=("team",),
+        roles=roles or (Role.WRITER,),
+        is_service_account=True,
+        token_id="jti-1",
+        bot_flags=BotFlags(read_only=read_only, companion_writer=companion),
+    )
+
+
+def _person() -> AuthInfo:
+    return AuthInfo(
+        subject="ana@example.com",
+        org=ORG,
+        namespaces=("team",),
+        roles=(Role.WRITER,),
+        is_service_account=False,
+        token_id="jti-2",
+    )
+
+
+def _served(*names: str, unknown: bool = False) -> Served:
+    return Served(set(names), unknown=unknown)
+
+
+async def _record(auth: AuthInfo, served: Served, namespace: str | None = "team") -> None:
+    await run_reads.record_reply(OP, auth, ORG, namespace, served, SimpleNamespace(org=ORG))  # type: ignore[arg-type]
+
+
+def _refusals(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    said: list[str] = []
+    monkeypatch.setattr(
+        run_reads.metrics, "count_run_label_refusal", lambda *, reason: said.append(reason)
+    )
+    return said
+
+
+async def test_one_waited_insert_records_a_reply_over_100_namespaces(store: _CH) -> None:
+    await _record(_bot(), _served(*(f"ns{i}" for i in range(100))))
+    assert len(store.inserts) == 1
+    table, rows, sent = store.inserts[0]
+    assert table == "loom.run_reads"
+    assert sent == {"async_insert": 0, "insert_quorum": "auto", "insert_quorum_parallel": 0}
+    assert {r["run_key"] for r in rows} == {"tok:jti-1::"}
+    assert len(rows) == 100 and {r["kind"] for r in rows} == {"read"}
+    assert all("sa:helper" in r["subjects"] and r["family"] == "sa:helper" for r in rows)
+
+
+async def test_a_second_reply_over_the_same_namespaces_writes_nothing_and_a_new_audience_does(
+    store: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _record(_bot(), _served("a", "b"))
+    await _record(_bot(), _served("a", "b"))
+    assert len(store.inserts) == 1
+    bound = SimpleNamespace(audience=SimpleNamespace(wire=lambda: "group:eng"))
+    monkeypatch.setattr(run_reads.reach, "current", lambda: bound)
+    await _record(_bot(), _served("a"))
+    assert len(store.inserts) == 2
+    assert store.inserts[1][1][0]["audience"] == "group:eng"
+    assert store.inserts[1][1][0]["run_key"] == "tok:jti-1::group:eng"
+
+
+async def test_a_read_only_bot_without_a_companion_records_nothing_and_is_served(
+    store: _CH,
+) -> None:
+    store.fail_records = store.fail_markers = True
+    await _record(_bot(read_only=True), _served("a"))
+    assert store.inserts == []
+
+
+async def test_a_read_only_bot_with_a_companion_records(store: _CH) -> None:
+    await _record(_bot(read_only=True, companion="writer"), _served("a"))
+    assert [r["namespace"] for r in store.rows()] == ["a"]
+
+
+async def test_a_writing_bot_whose_record_fails_is_refused(
+    store: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    said = _refusals(monkeypatch)
+    store.fail_records = True
+    with pytest.raises(RunLabelUnavailableError) as refused:
+        await _record(_bot(), _served("a"))
+    assert refused.value.status_code == 503 and refused.value.code == "BACKEND_UNAVAILABLE"
+    assert refused.value.extra["reason"] == "run_label_unavailable"
+    assert refused.value.extra["cause"] == "store_unavailable"
+    assert said == ["store_unavailable"]
+    assert run_reads._seen.get((ORG, "tok:jti-1::", "read", "a", 0, "")) is None
+
+
+async def test_a_person_whose_record_fails_is_served_and_each_run_key_marked(
+    store: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(run_context, "current_session_run", lambda: "s-1")
+    store.fail_records = True
+    await _record(_person(), _served("a"))
+    assert len(store.inserts) == 1
+    _, rows, sent = store.inserts[0]
+    assert sent == {"async_insert": 0}
+    assert [(r["run_key"], r["kind"], r["namespace"]) for r in rows] == [
+        ("run:s-1", "incomplete", "")
+    ]
+    assert rows[0]["subjects"] == ["ana@example.com"]
+
+
+async def test_a_person_whose_marker_fails_too_is_refused(
+    store: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(run_context, "current_session_run", lambda: "s-1")
+    store.fail_records = store.fail_markers = True
+    with pytest.raises(RunLabelUnavailableError) as refused:
+        await _record(_person(), _served("a"))
+    assert refused.value.extra["cause"] == "store"
+
+
+async def test_reads_of_sends_the_markers_read_without_sequential_consistency(
+    store: _CH,
+) -> None:
+    store.begin = [{"family": "ana@example.com", "first_read_at": datetime(2026, 1, 1)}]
+    store.levels["run:r1"] = [
+        {"run_key": "run:r1", "kind": "read", "namespace": "a", "incarnation": 2, "audience": ""}
+    ]
+    store.marked = [{"run_key": "run:r1"}]
+    got = await run_reads.reads_of(ORG, "run:r1")
+    assert got.entries == frozenset({"a#2"}) and got.recorded and got.incomplete
+    sequential = {
+        sql.split("WHERE")[0].split()[-1] + (" marker" if "DISTINCT" in sql else ""): sent.get(
+            "select_sequential_consistency"
+        )
+        for sql, sent in store.reads
+    }
+    assert sequential["loom.run_reads marker"] in (None, 0)
+    assert all(v == 1 for k, v in sequential.items() if not k.endswith("marker"))
+
+
+async def test_a_marker_written_before_a_restart_reads_back_incomplete(
+    store: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(run_context, "current_session_run", lambda: "s-1")
+    store.fail_records = True
+    await _record(_person(), _served("a"))
+    marker = store.inserts[0][1][0]
+    # A fresh process: nothing of the failed record is held in memory.
+    run_reads._seen.clear()
+    run_reads._families.clear()
+    store.marked = [{"run_key": marker["run_key"]}]
+    assert (await run_reads.reads_of(ORG, "run:s-1")).incomplete
+
+
+async def test_with_the_gate_closed_nothing_is_written_or_refused(
+    store: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(run_reads.instances, "every_live_replica_at", lambda m: False)
+    store.fail_records = True
+    await _record(_bot(), _served("a"))
+    assert store.inserts == []
+
+
+async def test_with_the_gate_lost_a_bot_gets_the_fleet_refusal_and_a_person_a_marker(
+    store: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    said = _refusals(monkeypatch)
+    monkeypatch.setattr(run_reads, "_gate_was_open", True)
+    monkeypatch.setattr(run_reads.instances, "every_live_replica_at", lambda m: False)
+    with pytest.raises(OverloadedError) as refused:
+        await _record(_bot(), _served("a"))
+    assert refused.value.extra["reason"] == "rollout_incomplete"
+    assert refused.value.extra["retry_after_s"] == 30
+    assert said == []
+    monkeypatch.setattr(run_context, "current_session_run", lambda: "s-1")
+    await _record(_person(), _served("a"))
+    assert [r["kind"] for r in store.rows()] == ["incomplete"]
+
+
+async def test_bots_create_waits_for_the_fleet_for_either_flag(
+    store: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def behind(client: Any, migration: int) -> bool:
+        return False
+
+    saved: list[Any] = []
+    monkeypatch.setattr(machines, "fleet_at", behind)
+    monkeypatch.setattr(machines, "save", lambda *a, **k: saved.append(a))
+    _, public = machines.generate_key()
+    for flags in ({"declares_derivation": True}, {"companion_writer": "writer"}):
+        bot = account_admin.bot_from(
+            name="reader",
+            org=ORG,
+            namespace_roles=["team=viewer"],
+            public_key_pem=public.decode(),
+            **flags,  # type: ignore[arg-type]
+        )
+        with pytest.raises(OverloadedError) as refused:
+            await account_admin.create_bot(bot, by="test", replace=False)
+        assert refused.value.extra["reason"] == "rollout_incomplete"
+    assert saved == []
+
+
+async def test_an_answer_whose_namespaces_are_unknown_refuses_a_bot(
+    store: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    said = _refusals(monkeypatch)
+    with pytest.raises(RunLabelUnavailableError) as refused:
+        await _record(_bot(), _served("a", unknown=True))
+    assert refused.value.extra["cause"] == "served_unknown" and said == ["served_unknown"]
+
+
+async def test_a_header_run_of_another_family_records_only_the_token_run(
+    store: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(run_context, "claimed_run", lambda: "r-x")
+    store.begin = [{"family": "sa:other", "first_read_at": datetime(2026, 1, 1)}]
+    await _record(_bot(), _served("a"))
+    assert {r["run_key"] for r in store.rows()} == {"tok:jti-1::"}
+
+
+async def test_a_header_run_of_the_callers_family_records_under_it(
+    store: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(run_context, "claimed_run", lambda: "r-x")
+    store.begin = [{"family": "sa:helper", "first_read_at": datetime(2026, 1, 1)}]
+    await _record(_bot(), _served("a"))
+    assert {r["run_key"] for r in store.rows()} == {"run:r-x", "tok:jti-1::"}
+
+
+async def test_an_unknown_header_run_is_no_run(store: _CH, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(run_context, "claimed_run", lambda: "r-unknown")
+    await _record(_person(), _served("a"))
+    assert store.inserts == []
+
+
+async def test_the_callers_own_session_run_without_a_begin_row_writes_one_in_the_same_insert(
+    store: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(run_context, "current_session_run", lambda: "s-1")
+    await _record(_person(), _served("a"))
+    assert len(store.inserts) == 1
+    assert sorted((r["run_key"], r["kind"]) for r in store.rows()) == [
+        ("run:s-1", "begin"),
+        ("run:s-1", "read"),
+    ]
+
+
+async def test_receipts_off_and_private_work_still_record(
+    store: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.core import request_work
+    from server.core.diagnostics import private_work
+
+    monkeypatch.setattr(settings, "read_receipts_enabled", False)
+
+    @read_receipts.records_receipts()
+    async def handler(input: Any) -> dict[str, Any]:
+        with private_work():
+            read_receipts.note_document("docs", "s3://acme/a.md", revision=1)
+        read_receipts.note_memory("team", "k", version=1)
+        return {}
+
+    with request_work.collect_served() as served:
+        await handler(SimpleNamespace(org=ORG))
+    await _record(_bot(), served)
+    assert sorted(r["namespace"] for r in store.rows()) == ["docs", "team"]
+
+
+async def test_a_shadow_name_is_recorded_as_its_target(store: _CH) -> None:
+    from server.core import naming
+
+    await _record(_bot(), _served(naming.shadow_of("team")))
+    assert [r["namespace"] for r in store.rows()] == ["team"]
+
+
+async def test_label_state_unread_refuses_a_bot(
+    store: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def unread(org: str, names: Any) -> dict[str, NamespaceLabelFacts]:
+        raise LabelStateUnavailable()
+
+    monkeypatch.setattr(run_reads.namespace_labels, "facts", unread)
+    with pytest.raises(RunLabelUnavailableError) as refused:
+        await _record(_bot(), _served("a"))
+    assert refused.value.extra["cause"] == "label_state"
+
+
+async def test_default_label_namespaces_are_recorded_with_their_incarnations(store: _CH) -> None:
+    FACTS["a"] = NamespaceLabelFacts(incarnation=3, default_label=("restricted",))
+    FACTS["restricted"] = NamespaceLabelFacts(incarnation=7)
+    await _record(_bot(), _served("a"))
+    assert sorted((r["namespace"], r["incarnation"]) for r in store.rows()) == [
+        ("a", 3),
+        ("restricted", 7),
+    ]
+
+
+async def test_the_gate_namespace_stands_in_when_the_handler_noted_none(store: _CH) -> None:
+    await _record(_bot(), _served(), namespace="team")
+    assert [r["namespace"] for r in store.rows()] == ["team"]
+    store.inserts.clear()
+    run_reads._seen.clear()
+    await run_reads.record_reply(
+        SimpleNamespace(name="memory.get_by_id", row_scoped=True),  # type: ignore[arg-type]
+        _bot(),
+        ORG,
+        "team",
+        _served(),
+        SimpleNamespace(org=ORG),
+    )
+    assert store.inserts == []
+
+
+async def test_an_answer_of_an_op_that_noted_nothing_is_read_for_its_items_namespaces(
+    store: _CH,
+) -> None:
+    answer = {"results": [{"namespace": "a", "rows": [{"namespace": "b"}]}, {"namespace": ""}]}
+    await run_reads.record_reply(
+        SimpleNamespace(name="code.search", row_scoped=False),  # type: ignore[arg-type]
+        _bot(),
+        ORG,
+        None,
+        _served(),
+        SimpleNamespace(org=ORG),
+        answer,
+    )
+    assert sorted(r["namespace"] for r in store.rows()) == ["a", "b"]
+
+
+def test_an_answer_too_large_to_read_counts_as_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(run_reads, "ANSWER_NODES_MAX", 3)
+    with pytest.raises(run_reads.AnswerTooLarge):
+        run_reads.answer_namespaces([[{"namespace": "a"}], [{"namespace": "b"}]])

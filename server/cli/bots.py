@@ -138,6 +138,18 @@ def register_bot_cli(sub: Any) -> None:
         "(repeatable, at most 10); a consent link names one of them exactly",
     )
     p_create.add_argument(
+        "--companion-writer",
+        default="",
+        metavar="NAME",
+        help="The bot of the same org that writes what this bot reads: a read-only bot's "
+        "reads are then recorded, so the companion's writes are labelled from them",
+    )
+    p_create.add_argument(
+        "--declares-derivation",
+        action="store_true",
+        help="The bot declares what each of its writes derives from",
+    )
+    p_create.add_argument(
         "--replace",
         action="store_true",
         help="Replace a bot of the same name; its earlier tokens end",
@@ -164,7 +176,7 @@ def _fail(message: str, code: int = 2) -> int:
 def _cmd_create(args: argparse.Namespace) -> int:
     from server.auth import bot_flags, machines, revocation
     from server.auth.grant_claims import NotClaimed
-    from server.core.errors import GrantBusyError
+    from server.core.errors import GrantBusyError, OverloadedError
     from server.identity.app import account_admin
     from server.settings import settings
 
@@ -194,6 +206,8 @@ def _cmd_create(args: argparse.Namespace) -> int:
             acting_for=args.acting_for,
             delegation=args.delegation,
             redirect_uris=args.redirect_uri,
+            companion_writer=args.companion_writer,
+            declares_derivation=args.declares_derivation,
         )
     except (OSError, ValueError) as e:
         return _fail(str(e))
@@ -224,7 +238,7 @@ def _cmd_create(args: argparse.Namespace) -> int:
             kept = f"; its key stays in {args.generate_key}" if args.generate_key else ""
             return _fail(f"{e}{kept}: run this again with {again}", 3)  # not a refusal's 2
         # Anything else came before the save: the key is worth nothing.
-        except (ValueError, GrantBusyError, NotClaimed) as e:
+        except (ValueError, GrantBusyError, NotClaimed, OverloadedError) as e:
             _drop(args.generate_key)
             return _fail(str(e))
         except Exception:

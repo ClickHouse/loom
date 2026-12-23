@@ -665,6 +665,24 @@ rows without the columns; no build writes a label yet, so nothing is lost.
 unknown `dry_run` or `preview_sha256` argument with 422 `UNKNOWN_ARGUMENT` and changes
 nothing, so a dry run sent to a replica that does not know it is never run for real.
 
+## Run reads
+
+Migration 357 creates `loom.run_reads`, a run's record of the namespaces it read
+([run reads](../features/runs.md#run-reads-and-parent-runs)), and adds the
+`companion_writer` and `declares_derivation` bot columns; Postgres migration 152 adds their
+Postgres twins. Nothing is recorded, and no read is refused, until every live replica runs
+migration 357: an older replica's erasure has no step for the table. From then on, a bot
+that can write is served only reads whose record was stored. Should an older build serve
+again, such a bot's reads answer 503 `OVERLOADED`, reason `rollout_incomplete`, until the
+rollout finishes. `bots.create` refuses `companion_writer` and `declares_derivation` the
+same way until every replica runs the migration. An older build names `run.begin`'s
+`parent_run` in `ignored_args`, and a bot row it saves again loses both flags, which reads
+as no companion and no declared derivation.
+
+On two ClickHouse replicas the record's quorum insert needs both, so one replica down
+refuses the reads of every bot that can write; `loom doctor` and `/v1/health` say so
+(`run_reads_durability`). Configure the Postgres authority, or add a third replica.
+
 ## The speaker erasure request
 
 `erasure.request` with `scope_type` `speaker` (the speaker erasure) changes in a later minor

@@ -55,6 +55,8 @@ from server.erasure.store.predicates import (
     REPORT_REASON_BY,
     REPORT_TAKEN,
     REPORT_WRITER,
+    RUN_READ_READER,
+    RUN_READ_READER_UP_TO,
     SPEAKER_RECEIPT_SQL,
     STEWARD_OR_ACTOR,
     SUPPORTED_LEARNINGS,
@@ -537,6 +539,57 @@ async def delete_read_receipts_by_user(
         for table in RECEIPT_TABLES:
             total += await delete_scoped(table, org=org, scope_where=where, params=params, ch=ch)
     return total
+
+
+# A run's record of the namespaces it read (`server.memory.store.run_reads.TABLE`).
+RUN_READS_TABLE = "loom.run_reads"
+
+
+async def delete_run_reads_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """The runs' reads of the namespace (`ns_bloom` prunes the scan)."""
+    return await delete_scoped(
+        RUN_READS_TABLE, org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
+    )
+
+
+async def delete_run_reads_by_user(
+    org: str,
+    spellings: Sequence[str],
+    *,
+    up_to_recorded: bool = False,
+    ch: _CHClient | None = None,
+) -> int:
+    """The runs' reads that name any of `spellings` in `subjects`: the reads the user
+    made, and those made for the user; with `up_to_recorded`, only those a census counts.
+    The sort key does not order a user's rows (`user_bloom` prunes them), so the step
+    takes the DDL class's deadline."""
+    params: dict[str, Any] = {"spellings": sorted({s.lower() for s in spellings})}
+    where = RUN_READ_READER
+    if up_to_recorded:
+        where = RUN_READ_READER_UP_TO
+        params["recorded_at"] = erasure_mutations.recorded_at()
+    with statement_timeout(class_timeout_s("ddl")):
+        return await delete_scoped(
+            RUN_READS_TABLE, org=org, scope_where=where, params=params, ch=ch
+        )
+
+
+async def delete_run_reads_by_session(
+    org: str, namespace: str, session_id: str, *, ch: _CHClient | None = None
+) -> int:
+    """The runs' reads of one session, of every namespace the session read
+    (`session_bloom` prunes the scan): a superset of the session's rows the census counts
+    in `namespace`."""
+    del namespace  # a session's run read other namespaces than its own
+    return await delete_scoped(
+        RUN_READS_TABLE,
+        org=org,
+        scope_where="session_id = {sid:String}",
+        params={"sid": session_id},
+        ch=ch,
+    )
 
 
 async def count_late_read_receipts(

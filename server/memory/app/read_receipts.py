@@ -147,7 +147,7 @@ class _Answer:
     items_of: ItemsOf | None
     bag: _Bag
     # Made under private work: committed under it too, so its reader names no one from the
-    # transport's identity, as a receipt committed as the answer is made (`_request_reader`).
+    # transport's identity, as a receipt committed as the answer is made (`request_reader`).
     private: bool
 
 
@@ -311,6 +311,7 @@ def note_memory(
     read holds; it is left out for a high-sensitivity row (a short secret's hash names it
     as well as the value does) and a redacted one (its stored hash is the removed
     text's)."""
+    request_work.note_served(namespace)
     notes = _open_notes()
     if notes is not None and namespace and key:
         noted = Noted(
@@ -329,6 +330,7 @@ def note_row(row: Any, *, high: bool = False) -> None:
     `high` says the row's key is `high` in another version: a read at another time
     serves a version labelled lower that can hold the same text, and its hash is left
     out as a `high` row's is."""
+    request_work.note_served(str(row.namespace))
     if _open_notes() is None:
         return
     note_memory(
@@ -347,6 +349,9 @@ def note_selected(namespace: str, rows: Iterable[Mapping[str, Any]]) -> None:
     each row's `memory_key` and `version`, with `content_sha256` when it was selected.
     The hash of a redacted row is left out, and of a high-sensitivity one when the
     statement selected `sensitivity`; a statement that does not must exclude those rows."""
+    rows = list(rows)
+    for row in rows:
+        request_work.note_served(str(row.get("namespace") or namespace))
     notes = _open_notes()
     if notes is None:
         return
@@ -367,6 +372,7 @@ def note_selected(namespace: str, rows: Iterable[Mapping[str, Any]]) -> None:
 @_never_fails
 def note_document(namespace: str, source_uri: str, *, revision: int, doc_version: int = 0) -> None:
     """Note the revision of a document the running op holds."""
+    request_work.note_served(namespace)
     notes = _open_notes()
     if notes is not None and namespace and source_uri:
         noted = Noted(int(revision or 0), "", int(doc_version or 0))
@@ -377,6 +383,7 @@ def note_document(namespace: str, source_uri: str, *, revision: int, doc_version
 def note_skill(namespace: str, name: str, *, revision: int, sha256: str) -> None:
     """Note the revision of a namespace's skill the running op serves, with the hash of
     its files."""
+    request_work.note_served(namespace)
     notes = _open_notes()
     if notes is not None and namespace and name:
         noted = Noted(int(revision or 0), sha256 if is_content_hash(sha256) else "")
@@ -407,14 +414,18 @@ def records_receipts(items_of: ItemsOf | None = None) -> _KeepsSignature:
             # stand in the answer of a registered op and check what the op records.
             if _notes.get() is not None or not settings.read_receipts_enabled:
                 # Inside a receipted op, that op writes what its own answer carries.
-                # While the setting is off, nothing is noted either.
-                return await handle.__wrapped__(input)
+                # While the setting is off, nothing is noted either. The run's record of
+                # the namespaces served is kept either way.
+                out = await handle.__wrapped__(input)
+                _note_items(items_of, input, out)
+                return out
             bag = _Bag()
             token = _notes.set(bag)
             try:
                 out = await handle.__wrapped__(input)
             finally:
                 _notes.reset(token)
+            _note_items(items_of, input, out)
             # No await from here to the scheduled write or the copy of the notes: a note a
             # background task of the request makes later is not this answer's.
             scope = _deferred.get()
@@ -427,9 +438,25 @@ def records_receipts(items_of: ItemsOf | None = None) -> _KeepsSignature:
                 _record(handler.__name__, input, out, items_of, bag)
             return out
 
+        # The census of content ops finds the receipted handlers by this mark.
+        handle.__loom_receipted__ = True  # type: ignore[attr-defined]
         return handle
 
     return wrap
+
+
+def _note_items(items_of: ItemsOf | None, input: Any, out: Any) -> None:
+    """Count each item's namespace as one the reply serves from. An answer whose items
+    cannot be read counts as unknown: the run's record then refuses a bot that can write,
+    rather than recording less than it read."""
+    if items_of is None:
+        return
+    try:
+        for item in items_of(input, out) or ():
+            request_work.note_served(item.namespace)
+    except Exception as e:  # noqa: BLE001 — the receipt path must not fail the read; the run record fails closed instead
+        request_work.note_served_unknown()
+        log.warning("served namespaces of an answer not read: %s", e)
 
 
 def _replicas_can_erase() -> bool:
@@ -501,7 +528,7 @@ def _record(
         if not served or not _replicas_can_erase():
             return
         private = is_private_answer(served, noted_private=bag.private)
-        reader = dataclasses.replace(_request_reader(input), as_of_ns=as_of_ns(out))
+        reader = dataclasses.replace(request_reader(input), as_of_ns=as_of_ns(out))
         rows = store.build_rows(reader, served, private=private)
         (PRIVATE if private else RECEIPTS).enqueue(rows)
     except Exception as e:  # noqa: BLE001 — a receipt must not fail the read
@@ -595,7 +622,7 @@ async def note_catch_up(
     try:
         if not past_kept and await catch_up_watermark(org, namespace, item_key) >= watermark:
             return False, "already_past"
-        reader = dataclasses.replace(_request_reader(input), org=org, run_id="", as_of_ns=0)
+        reader = dataclasses.replace(request_reader(input), org=org, run_id="", as_of_ns=0)
         item = Item(CODE_CATCH_UP, namespace, item_key)
         await store.insert_cursor(store.build_rows(reader, [(item, Noted(version=watermark))]))
     except Exception as e:  # noqa: BLE001 — the list was served; the position stays where it was
@@ -605,7 +632,7 @@ async def note_catch_up(
     return True, ""
 
 
-def _request_reader(input: Any) -> store.Reader:
+def request_reader(input: Any) -> store.Reader:
     """Who read, from the request: the token's subject and id, the agent the read counts
     as, the user and session it read as (`_read_as`), the run, the op the caller invoked,
     the consumer the request named, the unmapped person a trusted caller named, and from

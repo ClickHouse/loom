@@ -14567,6 +14567,11 @@ fn run_begin() {
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "run.begin:next"
     );
+    assert_eq!(
+        encoded["parent_run"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "run.begin:parent_run"
+    );
 }
 #[test]
 fn run_complete() {

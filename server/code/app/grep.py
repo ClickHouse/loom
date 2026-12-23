@@ -63,6 +63,7 @@ from server.code.domain.search_scope import SearchScope
 from server.code.domain.symbol_body import retained_source_lines
 from server.code.domain.units import estimate_json_tokens
 from server.code.store.index import CodeRepo
+from server.core import request_work
 from server.core.caller_regex import compile_caller_regex
 from server.core.ch import caller_shaped, class_timeout_s
 from server.core.errors import ValidationError
@@ -120,6 +121,8 @@ async def _code_grep(
     started = time.monotonic() if started is None else started
     start_stage_wall()
     org, ns = resolve_code_identity(input.org, input.namespace)
+    # Whatever it finds, the answer says what the namespace holds: one of the run's reads.
+    request_work.note_served(ns)
     route = "grep_regex" if input.regex else "grep_literal"
     if isinstance(pattern, list):
         route = "grep_literals"

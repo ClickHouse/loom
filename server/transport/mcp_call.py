@@ -442,8 +442,10 @@ async def _call_tool(
     the response. The early rate charge and an org token's in-flight slot come before
     all of these (`mcp._charged_call`). Every phase that can end the call returns its
     response and this function returns it at once, so no gate runs after a refusal.
-    After the handler nothing refuses: `gates.handled` writes the restricted-access
-    audit row of the namespace the handler's own check admitted the caller on."""
+    After the handler only the run's record refuses: `gates.handled` records a content
+    read's namespaces as its run's reads, refusing a bot that can write whose record was
+    not stored, and writes the restricted-access audit row of the namespace the
+    handler's own check admitted the caller on."""
     name, arguments = params.get("name"), params.get("arguments") or {}
 
     if not name or not isinstance(name, str):

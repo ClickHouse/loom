@@ -163,6 +163,7 @@ TABLE_CLASSES: Mapping[str, str] = {
     "mcp_worker_source_readers": "empty by design",
     "label_sets": "empty by design",
     "label_removals": "empty by design",
+    "run_reads": "empty by design",
     "authority_mover_scopes": "mover state",
     "authority_mover_copy": "mover state",
 }

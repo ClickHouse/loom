@@ -488,6 +488,21 @@ per step; hand a finished run's transcript to `memory.set_from_messages`; and re
 run relied on with `run.complete(memories_used=[...])`.
 [Agent integration](agent-integration.md#3-decide-what-to-write) covers each choice.
 
+### Reads that label writes
+
+Loom records which namespaces each run of a bot that can write reads, and labels the bot's
+writes from them ([run reads](../features/runs.md#run-reads-and-parent-runs)). Three things
+follow for a bot:
+
+- A read-only bot records nothing. A read-only bot whose reads another bot writes up is
+  registered with `loom bot create --read-only --companion-writer <writer>`: its reads are
+  then recorded, and the writer may continue its runs (`run.begin` with `parent_run`).
+- `--declares-derivation` registers a bot that declares what each of its writes derives
+  from.
+- While the record cannot be stored, a bot that can write gets 503 `BACKEND_UNAVAILABLE`
+  with reason `run_label_unavailable` on each read, and nothing the read found. Retry after
+  `Retry-After`; `loom doctor` names the cause.
+
 ## 5. When the bot is quiet
 
 Run `loom doctor --client` on the bot's machine. It reports each of the usual causes on its

@@ -1,0 +1,38 @@
+# promtool tests for rules/labels.rules.yaml, run by `make check-alerts` against the
+# rendered rules (scripts/gates/alerts_promtool.py). Every series carries the job a
+# release named loom in namespace loom exports under, and every attribute its
+# instrument records.
+rule_files:
+  - alerts.rules.yaml
+evaluation_interval: 1m
+tests:
+  - name: refusals for 10 minutes across two web pods
+    interval: 1m
+    input_series:
+      - series: loom_run_label_refusals_total{job="loom/loom.loom",instance="loom-web-1:12",reason="store_unavailable"}
+        values: 0+3x30
+      - series: loom_run_label_refusals_total{job="loom/loom.loom",instance="loom-web-2:12",reason="label_state"}
+        values: 0+1x30
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: LoomRunLabelUnavailable
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: LoomRunLabelUnavailable
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+            exp_annotations:
+              summary: "Reads of bots that can write are refused: their run record cannot be stored"
+              description: "For 10 minutes Loom refused writing bots' reads (run_label_unavailable). loom doctor's run_reads_durability line names the store shape; the reason attribute says store_unavailable, label_state, served_unknown or store."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomrunlabelunavailable
+  - name: no refusals fire nothing
+    interval: 1m
+    input_series:
+      - series: loom_run_label_refusals_total{job="loom/loom.loom",instance="loom-web-1:12",reason="store_unavailable"}
+        values: 5x30
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: LoomRunLabelUnavailable
+        exp_alerts: []

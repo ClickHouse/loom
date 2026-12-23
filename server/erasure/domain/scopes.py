@@ -88,6 +88,7 @@ SESSION_TABLES: dict[str, str] = {
     "loom.run_checks": "session_id",
     "loom.run_intents": "session_id",
     "loom.code_run_links": "session_id",
+    "loom.run_reads": "session_id",
 }
 _SESSION_KEYS = frozenset({"namespace", "session_id"})
 

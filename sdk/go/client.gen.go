@@ -15138,6 +15138,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"question.ask":                           {{"audience", "audience"}},
 	"requirement.record":                     {{"audience", "audience"}},
 	"run.active":                             {{"my_repos", ""}, {"pr_number", ""}, {"audience", "audience"}},
+	"run.begin":                              {{"parent_run", "parent_run"}},
 	"run.get":                                {{"audience", "audience"}},
 	"run.intent":                             {{"audience", "audience"}},
 	"run.list":                               {{"audience", "audience"}},

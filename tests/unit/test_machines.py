@@ -405,6 +405,8 @@ _FLAGGED: machines.Machine = {
     "grants_only_max_role": "writer",
     "acting_for": "strict",
     "require_audience": True,
+    "companion_writer": "writer",
+    "declares_derivation": True,
     "delegation": "consented",
     "public_client": True,
     "client_id_url": "https://bot.example.com/client.json",
@@ -417,7 +419,10 @@ _FLAGGED: machines.Machine = {
 def _ch_row(m: machines.Machine) -> dict[str, Any]:
     """`m` as ClickHouse stores it: UInt8 flags, arrays as tuples, and its bookkeeping."""
     row: dict[str, Any] = {**m, "active": 1, "updated_by": "admin:ops", "version": 1}
-    row |= {c: int(m[c]) for c in ("read_only", "grants_only", "require_audience")}  # type: ignore[literal-required]
+    row |= {
+        c: int(m[c])  # type: ignore[literal-required]
+        for c in ("read_only", "grants_only", "require_audience", "declares_derivation")
+    }
     row |= {"public_client": int(m["public_client"]), "platform_admin": 0}
     return row | {c: tuple(m[c]) for c in ("redirect_uris", "reads_as", "audience_groups")}  # type: ignore[literal-required]
 
@@ -430,6 +435,8 @@ def test_a_row_without_the_flag_columns_reads_as_an_unflagged_bot() -> None:
         "read_only": False,
         "grants_only": False,
         "require_audience": False,
+        "companion_writer": "",
+        "declares_derivation": False,
         "public_client": False,
         "grants_only_max_role": "",
         "acting_for": "",
@@ -461,7 +468,7 @@ def test_both_stores_list_and_write_every_flag_column() -> None:
     from tests.unit.schema_ddl import column_names
 
     flags = set(pg_machines.FLAG_COLUMNS)
-    assert len(flags) == 11 and flags <= set(column_names("machine_identities"))
+    assert len(flags) == 13 and flags <= set(column_names("machine_identities"))
     assert flags <= set(pg_machines.COLUMNS)
     for listing in (machines.listed, pg_machines.listed):
         sql = inspect.getsource(listing)

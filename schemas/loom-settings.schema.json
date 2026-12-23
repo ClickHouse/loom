@@ -8383,6 +8383,13 @@
           "type": "string",
           "description": "Who sees the presence of runs in namespaces they cannot read, which shows at most the person, agent, client, namespace, branch, files and symbols, state, check results, open questions and PR numbers of an active run, and the start, outcome and requirement ids of a run linked to a PR; never goals, summaries, replies or commands. \"maintainers\" (admins of the repository's code namespace; its other readers get anonymous overlaps), \"readers\" (every reader of its code index, who then sees unpushed branch names and paths) or \"off\". No one outside a restricted namespace sees its runs. Advertised in GET /v1/health as run_presence_scope."
         },
+        "run_reads_retention_days": {
+          "default": 30,
+          "maximum": 365,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Days a run's record of the namespaces it read is kept: a run begun within it may be continued (`run.begin` `parent_run`), and an older one reads as unknown. Rows carry their expiry from the write, so a change applies to rows written after it."
+        },
         "run_stuck_fail_streak": {
           "default": 3,
           "maximum": 50,

@@ -53,7 +53,9 @@ detail, an `isError` tool result); the decisions in between are made here, once:
   refuses gets its 403 first.
 - `admitted`: after the namespace rate tier, the restricted-access audit row and the
   first-write registration, so a call the limiter refuses leaves neither.
-- `handled`: the dispatch, then the restricted-access audit row of the namespace the
+- `handled`: the dispatch, then, for a content read, the record of the namespaces its
+  reply serves from as its run's reads (refusing a bot that can write whose record was
+  not stored), then the restricted-access audit row of the namespace the
   handler's own check admitted the caller on, where `admitted` wrote none for it: a call
   addressed by a row's id, and an op whose namespace only its handler checks.
 - `idempotency_check`: the stored answer of a key, read once the call is admitted, on
@@ -698,16 +700,32 @@ async def handled(
     handler has answered or failed, the call leaves what its handler's own admission
     leaves (`_row_admitted`). A call a history rule refuses in its handler, after the
     handler's check (`policy_gate.gate_row`), leaves it too, as a call `policy` refuses
-    has left what `admitted` wrote."""
+    has left what `admitted` wrote.
+
+    A content read's reply leaves only once the namespaces it serves from are recorded
+    as its run's reads (`run_reads.record_reply`): a bot that can write whose record was
+    not stored is refused, and the handler's answer is dropped."""
+    from server.memory.app import run_reads
+    from server.operations.content import returns_content
+
+    content = returns_content(op)
     try:
         # A check that admits the caller on a namespace is kept only while the handler
         # runs: the stored answer of the call records what its handler asked.
-        with request_work.handler_checks_noted():
+        with request_work.handler_checks_noted(), request_work.collect_served() as served:
             result = await op.handler(input_obj)
     except Exception:  # raised again: the row is written for a call that failed too
         await _row_admitted(op, auth, target, transport=transport)
         raise
-    await _row_admitted(op, auth, target, transport=transport)
+    try:
+        if content:
+            org = (target.org if target is not None else "") or str(
+                getattr(input_obj, "org", "") or getattr(auth, "org", "") or ""
+            )
+            namespace = target.namespace if target is not None else None
+            await run_reads.record_reply(op, auth, org, namespace, served, input_obj, result)
+    finally:
+        await _row_admitted(op, auth, target, transport=transport)
     return _echoed(op, result)
 
 

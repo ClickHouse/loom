@@ -7,7 +7,12 @@ new claim. The row-only attributes (`delegation`, `public_client`, `client_id_ur
 not know a claim key refuses the token, so each is read from the bot's row
 (`for_subject`).
 
-This build enforces `read_only`, `grants_only` and `acting_for` (`ENFORCED`). A
+Two flags of the run record travel in the token too: `companion_writer`, the bot that
+writes what a read-only bot reads, which makes the read-only bot's reads recorded, and
+`declares_derivation`, which says the bot declares what each write derives from.
+
+This build enforces `read_only`, `grants_only` and `acting_for` (`ENFORCED`), and reads
+`companion_writer` and `declares_derivation`. A
 read-only bot's token is read with every role at viewer, whichever build minted it
 (`server.auth.jwt.verify_token`). A grants-only bot grants and revokes for persons up
 to its maximum role (`check_grant_change`), its content read is answered as a missing
@@ -39,10 +44,20 @@ CLAIM: Final = "bot_flags"
 # schemas/migrations/319_bot_flags_gate.sql: once every live replica runs it, every
 # replica enforces the flags in ENFORCED, and a bot may be registered with them.
 BOT_FLAGS_MIGRATION: Final = 319
-# The flags a token carries, which narrow what the bot's grants admit.
-NARROWING: Final = ("read_only", "grants_only", "acting_for", "require_audience")
-# The narrowing flags this build enforces; a token with any other is refused.
-ENFORCED: Final[frozenset[str]] = frozenset({"read_only", "grants_only", "acting_for"})
+# The flags a token carries: those that narrow what the bot's grants admit, and the two
+# the run record reads.
+NARROWING: Final = (
+    "read_only",
+    "grants_only",
+    "acting_for",
+    "require_audience",
+    "companion_writer",
+    "declares_derivation",
+)
+# The token flags this build enforces; a token with any other is refused.
+ENFORCED: Final[frozenset[str]] = frozenset(
+    {"read_only", "grants_only", "acting_for", "companion_writer", "declares_derivation"}
+)
 # The `BotFlags` fields `bots.create` and `loom bot create` set in this build. A replace
 # that would drop another names it as a flag a later release sets (`dropped`).
 SETTABLE: Final[frozenset[str]] = frozenset(
@@ -53,6 +68,8 @@ SETTABLE: Final[frozenset[str]] = frozenset(
         "acting_for",
         "delegation",
         "redirect_uris",
+        "companion_writer",
+        "declares_derivation",
     }
 )
 # What a grants-only bot calls: it manages grants, and reads nothing.
@@ -63,7 +80,7 @@ GRANT_OPS: Final = frozenset({"grants.list", "grants.create", "grants.revoke"})
 PERSON_ERASURE_OPS: Final = frozenset(
     {"erasure.speaker_preview", "erasure.request", "erasure.export"}
 )
-_BOOLEANS: Final = ("read_only", "grants_only", "require_audience")
+_BOOLEANS: Final = ("read_only", "grants_only", "require_audience", "declares_derivation")
 # The words of `grants_only_max_role` and `acting_for`, on a row ('' is the default) and
 # in a claim.
 _MAX_ROLES: Final[Mapping[str, Role]] = {
@@ -94,6 +111,10 @@ class BotFlags:
     grants_only_max_role: Role = Role.VIEWER
     acting_for: ActingFor = "attribution"
     require_audience: bool = False
+    # The bot that writes what this bot reads ('' for none), and whether the bot declares
+    # what each write derives from.
+    companion_writer: str = ""
+    declares_derivation: bool = False
     # Row-only attributes, never in a token.
     delegation: Delegation = ""
     public_client: bool = False
@@ -111,6 +132,8 @@ class BotFlags:
             "grants_only": self.grants_only,
             "acting_for": self.acting_for == "strict",
             "require_audience": self.require_audience,
+            "companion_writer": bool(self.companion_writer),
+            "declares_derivation": self.declares_derivation,
         }
         return frozenset(n for n, on in named.items() if on) | frozenset(self.unknown)
 
@@ -146,6 +169,8 @@ def from_row(row: Mapping[str, Any]) -> BotFlags:
         grants_only_max_role=max_role or Role.VIEWER,
         acting_for=acting_for or "attribution",
         require_audience=bool(row.get("require_audience")),
+        companion_writer=str(row.get("companion_writer") or ""),
+        declares_derivation=bool(row.get("declares_derivation")),
         delegation="consented" if row.get("delegation") == "consented" else "",
         public_client=bool(row.get("public_client")),
         client_id_url=str(row.get("client_id_url") or ""),
@@ -165,6 +190,8 @@ def to_claim(flags: BotFlags) -> dict[str, Any] | None:
         claim["grants_only_max_role"] = flags.grants_only_max_role.name.lower()
     if flags.acting_for == "strict":
         claim["acting_for"] = "strict"
+    if flags.companion_writer:
+        claim["companion_writer"] = flags.companion_writer
     claim.update(dict.fromkeys(flags.unknown, True))
     return claim or None
 
@@ -187,6 +214,8 @@ def from_claim(value: object) -> BotFlags:
         elif key == "grants_only_max_role" and v in ("viewer", "writer"):
             known[key] = _MAX_ROLES[v]
         elif key == "acting_for" and v in ("attribution", "strict"):
+            known[key] = v
+        elif key == "companion_writer" and isinstance(v, str):
             known[key] = v
         else:
             unknown.append(str(key))
@@ -306,6 +335,10 @@ def dropped(old: BotFlags, new: BotFlags) -> tuple[str, ...]:
         said.append(("acting_for", "--acting-for strict"))
     if old.require_audience and not new.require_audience:
         said.append(("require_audience", "--require-audience"))
+    if old.companion_writer and not new.companion_writer:
+        said.append(("companion_writer", f"--companion-writer {old.companion_writer}"))
+    if old.declares_derivation and not new.declares_derivation:
+        said.append(("declares_derivation", "--declares-derivation"))
     if old.delegation and not new.delegation:
         said.append(("delegation", f"--delegation {old.delegation}"))
     if not new.redirect_uris:
@@ -335,6 +368,10 @@ def label(flags: BotFlags) -> str:
         said.append("requires an audience")
     if flags.delegation == "consented":
         said.append("reads as consenting people")
+    if flags.companion_writer:
+        said.append(f"writes through {flags.companion_writer}")
+    if flags.declares_derivation:
+        said.append("declares derivation")
     return ", ".join(said)
 
 
@@ -347,6 +384,8 @@ def flags_out(flags: BotFlags, *, row: bool) -> dict[str, Any]:
         "grants_only_max_role": flags.grants_only_max_role.name.lower(),
         "acting_for": flags.acting_for,
         "require_audience": flags.require_audience,
+        "companion_writer": flags.companion_writer,
+        "declares_derivation": flags.declares_derivation,
         "unknown": list(flags.unknown),
     }
     if row:

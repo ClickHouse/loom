@@ -58,7 +58,7 @@ from server.knowledge.store.ingestions import Lane
 from server.knowledge.store.source_retirements import switched_in
 from server.live.store import sources as live_sources
 from server.live.store import specs as live_specs
-from server.memory.app import decision_people_read, decision_versions_read
+from server.memory.app import decision_people_read, decision_versions_read, run_reads
 from server.memory.store import MemoryRow, history
 
 OFF = {"use_query_condition_cache": 0}
@@ -583,6 +583,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         lane=Lane.TRANSCRIBE,
         ch=c,  # type: ignore[arg-type]
     ),
+    # A run's record labels its writes: its begin row, its levels and its markers.
+    "run record": lambda c: run_reads.reads_of("acme", "run:r1"),
 }
 
 

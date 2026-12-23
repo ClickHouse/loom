@@ -77,6 +77,11 @@ read the same on builds with and without them.
 hold no content. All four are `ReplacingMergeTree(version)`; the
 [storage layout](storage-layout.md#the-clickhouse-tables) places them.
 
+`run_reads` holds what a write's labels are computed from: each namespace a run's content
+reads served, with its incarnation, and the people the run read as or for. It is a
+`MergeTree` with a Postgres twin, its rows expire after `run_reads_retention_days`, and it
+holds no content ([run reads](../features/runs.md#run-reads-and-parent-runs)).
+
 `namespace_labels` keeps one value per org that holds every settings row and every
 incarnation row, cached as the grant cache keeps an org's groups (`grant_cache.org_value`
 under the kind `labels`). A settings write or an incarnation change moves that watermark,

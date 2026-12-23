@@ -1180,6 +1180,34 @@ Then, for the source it names:
   document that long after their access was removed: re-send its assignment with the
   longer bound. The bound is how late a revoked reader may still be shown a copy.
 
+## LoomRunLabelUnavailable
+
+For 10 minutes, Loom refused reads of bots that can write with 503 `BACKEND_UNAVAILABLE`,
+reason `run_label_unavailable`: the run's record of the namespaces each read served could
+not be stored, so nothing the read found was sent
+([run reads](../features/runs.md#run-reads-and-parent-runs)). Persons' reads are served
+meanwhile, their runs marked incomplete. `loom.run.label_refusals` counts the refusals by
+`reason`:
+
+- `store_unavailable`: the record's waited insert failed. Its insert waits for a majority
+  of the table's replicas, so on two ClickHouse replicas one replica down is enough.
+- `label_state`: the namespaces' label state could not be read.
+- `served_unknown`: the namespaces an answer served from could not be read.
+- `store`: a person's read whose incomplete marker failed too: the store took no write.
+
+First step: run `loom doctor`. Its `run_reads_durability` line names how the record is
+stored, and `clickhouse_reachable` whether ClickHouse answers.
+
+Then:
+
+- On two ClickHouse replicas, bring the stopped replica back; the refusals end once both
+  take writes. To serve through the next outage, configure the Postgres authority
+  (`LOOM_PG_DSN`) or add a third replica in a third zone, so a majority survives one
+  replica.
+- With `label_state`, read the `label_state_unavailable` refusals of the same window: the
+  label state's read fails for every op, not only this one.
+- With `served_unknown`, the server log names the answer whose items could not be read.
+
 ## Related
 
 - [Billing](billing.md)
