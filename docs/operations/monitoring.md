@@ -1217,6 +1217,9 @@ that passes the endpoint's checks and whose `id` is within
 
 Origin and the supplied IDs are caller-declared. They grant no permissions and
 never change a memory row's session, the tenant identity or capture consent. A
+call that names no session has the declared conversation as the session of its
+ledger row, its spans and its
+[read receipts](../architecture/read-receipts.md#the-session-of-a-read-that-names-none). A
 code call's trace and outcome rows store the declared conversation in their
 `session_id` column and a client derived from the declared one in their
 `client` column, and a trace row stores the declared origin in its `origin`
@@ -1241,8 +1244,12 @@ when it names a listing, in the listing's spelling (`coding context` is
 fields in `params._meta.loom` (`origin` for the origin), which take
 precedence over headers, except `toolset`: an MCP call is named by its
 connection's listing (the URL's `?toolset=`, else `LOOM_MCP_TOOLSET`), whatever
-a header or `_meta.loom` declares. The Claude Code and Codex plugins declare
-`tool` for the agent's MCP calls and `hook` for their hooks.
+a header or `_meta.loom` declares. Two more fields, `X-Loom-Recall-Trigger`
+and `X-Loom-Recall-Cause`, go to the call's ledger row alone and to no span:
+a cause can name a file
+([automatic recalls by trigger](../features/observability/cost-and-usage.md#automatic-recalls-by-trigger)).
+The Claude Code and Codex plugins declare `tool` for the agent's MCP calls
+and `hook` for their hooks.
 
 Each call starts its own trace, because Langfuse erasure deletes whole traces
 and one MCP batch can hold calls for several namespaces. The call span is no

@@ -242,7 +242,10 @@ async def insert_verified_summaries(ch: _CHClient, rows: list[dict[str, Any]]) -
     return written
 
 
-def _policy_row(row: Mapping[str, Any]) -> dict[str, Any]:
+def policy_row(row: Mapping[str, Any]) -> dict[str, Any]:
+    """The policy row a digest `row` is checked by before its insert: its summary text and
+    key facts under its identity. A caller that leaves out the digests a deletion refuses
+    (`refusals.without_forgotten`) asks about the same values."""
     from server.memory.store import refusals
 
     return refusals.content_policy_row(row, [row["summary_text"], *row["key_facts"]])
@@ -257,13 +260,13 @@ async def _send_fenced(
 
     async with lease_writes.fenced_many(
         [],
-        slots=refusals.fence_slots([_policy_row(r) for r in batch]),
+        slots=refusals.fence_slots([policy_row(r) for r in batch]),
         ch=refusals._lease_client(ch),
         wait_s=refusals._admission_wait_s(),
     ) as mark:
         heads = await _source_heads(ch, batch, org=org, namespace=namespace)
         admitted = _verified(batch, heads, org=org, namespace=namespace)
-        await refusals.check_clickhouse(ch, [_policy_row(r) for r in admitted])
+        await refusals.check_clickhouse(ch, [policy_row(r) for r in admitted])
         if not admitted:
             return 0
         mark(True)
@@ -292,7 +295,7 @@ async def _send_delivered(
     # Before the transaction, so the deadline comes before the rows' `lease_until`.
     started = time.monotonic()
     async with pg.transaction() as conn:
-        await refusals.lock_postgres(conn, [_policy_row(r) for r in batch])
+        await refusals.lock_postgres(conn, [policy_row(r) for r in batch])
         try:
             await pg_memory.check_policy(conn, pg_memory.policy_part(generations, org))
         except pg_memory.AdmissionMoved:
@@ -306,7 +309,7 @@ async def _send_delivered(
             if key in durable and pg_memory.unchanged(durable[key], row)
         }
         admitted = _verified(batch, heads, org=org, namespace=namespace)
-        await refusals.check_postgres(conn, [_policy_row(r) for r in admitted])
+        await refusals.check_postgres(conn, [policy_row(r) for r in admitted])
         if not admitted:
             return 0
         await conn.execute(

@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from server.code.app.index.compiler_tier import (
+    capped_heap_mb,
     checkout_fetch_args,
     compiler_target,
     fetch_timeout_s,
@@ -221,7 +222,9 @@ def _harness_env(
         "DELTA_OUT": str(delta_path),
         "SCIP_TYPESCRIPT": str(binary),
         "SCIP_TS_PATHS": "1" if paths else "0",
-        "NODE_HEAP_MB": str(settings.code_scip_ts_node_heap_mb),
+        "NODE_HEAP_MB": str(
+            capped_heap_mb(settings.code_scip_ts_node_heap_mb, "LOOM_CODE_SCIP_TS_NODE_HEAP_MB")
+        ),
         "HOME": str(Path.home()),
     }
     if projects:

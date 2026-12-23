@@ -413,13 +413,14 @@ async def test_an_audience_goes_to_no_route_that_answers_no_content(
 ) -> None:
     """Fails when an Agent built with an audience sends it to a route outside the op
     registry that answers no content, which refuses the header, or leaves it off the
-    download."""
+    download or the assistant's chat."""
     seen = _download_server(monkeypatch, "group:g")
     async with _agent(audience="group:g") as a:
         await a.transport.request("GET", "/v1/me/default-namespace")
         await a.transport.request("POST", "/v1/knowledge.upload", content=b"x")
         await a.knowledge.download("repo://a.md")
-    assert [r.headers.get("X-Loom-Audience") for r in seen] == [None, None, "group:g"]
+        await a.transport.request("POST", "/v1/assistant/chat/completions", json={})
+    assert [r.headers.get("X-Loom-Audience") for r in seen] == [None, None, "group:g", "group:g"]
 
 
 @pytest.mark.parametrize("audience", ["group:a\nb", "group:\u00e9"])

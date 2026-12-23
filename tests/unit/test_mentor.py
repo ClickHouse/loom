@@ -540,13 +540,13 @@ def test_reliance_rules_stay_quiet_below_their_floors(monkeypatch: pytest.Monkey
     assert not ({"relied_on_chunk_ids", "relied_on_missing_keys", "reads_miss"} & codes)
 
 
-def _ledger_call(operation: str, key: str = "", **args: str) -> str:
+def _ledger_call(operation: str, key: str = "", *, session: str = "-", **args: str) -> str:
     """One call of the agent `claude-code`, as an insert into the ledger."""
     # A request id of its own: the table drops a repeat of an identical insert.
     pairs = ", ".join(f"'{k}', '{v}'" for k, v in args.items())
     return (
-        "INSERT INTO loom.agent_events (org, namespace, agent, operation, memory_key, "
-        f"kind, success, args, request_id, ts) VALUES ('o', 'ns', 'claude-code', "
+        "INSERT INTO loom.agent_events (org, namespace, agent, session_id, operation, memory_key, "
+        f"kind, success, args, request_id, ts) VALUES ('o', 'ns', 'claude-code', '{session}', "
         f"'{operation}', '{key}', 'request', 1, map({pairs}), generateUUIDv4(), now())"
     )
 
@@ -619,6 +619,45 @@ def test_a_hooks_reads_of_its_rows_are_not_among_the_agents_exact_key_reads() ->
     usage, facts, codes = profile(hook_keys="no/such/key")
     assert usage["memory.get"] == 55 and facts == {"keys_asked": 60, "keys_missed": 53}
     assert {"recall_by_key_only", "reads_miss"} <= codes
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_a_hooks_reads_of_its_rows_are_not_among_the_calls_of_the_session_it_declares(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A hook's read is filed under the conversation it declares, with the code of the hint
+    its miss was answered with. The agent made one call, a write, in one of the sessions."""
+    from server.insights.store import mentor as store
+
+    cost = "repo:315f533aed/test-cost/pytest"
+    rows = [
+        _ledger_call("memory.set", "team/fact", session="s1"),
+        *(
+            _ledger_call("memory.get", cost, session=s, out_hint_code="get_miss")
+            for s in ("s1", "s1", "s1", "s2")
+        ),
+    ]
+
+    def by_session() -> tuple[dict[str, Any], int, int, set[str], set[str]]:
+        reads = _ledger_reads(rows, sets=mentor_rules.SETS)
+        who = ("o", "ns", "claude-code", 7 * 86400)
+        shown = asyncio.run(store.hints_shown(*who, cap=10, ch=reads.ch))
+        later = asyncio.run(store.last_calls(*who, sessions=["s1", "s2"], ch=reads.ch))
+        return (
+            asyncio.run(reads.hot_keys()),
+            asyncio.run(reads.named_sessions()),
+            asyncio.run(reads.session_openings())["sessions"],
+            {r["session_id"] for r in shown},
+            {r["operation"] for r in later},
+        )
+
+    hot = {"max_sets_one_key": 1, "hot_set_key": "team/fact"}
+    own = {**hot, "max_gets_one_key": 0, "hot_get_key": ""}
+    assert by_session() == (own, 1, 0, set(), {"memory.set"})
+    # Counted, the same rows are the agent's reads of one key and a hint it was shown.
+    monkeypatch.setattr(store, "HOOK_READ_KEYS", "no/such/key")
+    counted = {**hot, "max_gets_one_key": 3, "hot_get_key": cost}
+    assert by_session() == (counted, 2, 1, {"s1", "s2"}, {"memory.set", "memory.get"})
 
 
 def _calls(

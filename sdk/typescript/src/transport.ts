@@ -44,6 +44,7 @@
  */
 
 import { checkBaseUrl } from "./address.js";
+import { ASSISTANT_ROUTE } from "./assistant.js";
 import {
   AuthError,
   BackendUnavailable,
@@ -134,7 +135,8 @@ export interface TransportOptions {
    * `X-Loom-Audience` with every op call and the assistant's chat: a content read serves only what
    * both the caller and the audience may read and echoes it, which the not-applied check requires;
    * any other op ignores it. The routes `get` and `postBytes` reach answer no content and refuse the
-   * header, so they are sent none, nor is MCP (`request`), whose tool calls take it as an argument.
+   * header, so they are sent none, nor is any route `stream` or `request` reaches but the assistant's
+   * chat (`takesAudience`): MCP's tool calls take it as an argument, and the evidence pack refuses it.
    * `LoomClient` and `Agent` default it to `LOOM_AUDIENCE`; blank sends none.
    */
   audience?: string;
@@ -195,8 +197,8 @@ const AUDIENCE_KEY = AUDIENCE_HEADER.toLowerCase();
 /**
  * The headers `request` keeps its own, lower-cased: those it sets (`Accept`, the request id,
  * the body's `Content-Type`), those the transport builds from its options (the SDK's identity
- * and `X-Loom-On-Behalf-Of`), the audience, of which it sends none, and the declaration of
- * session protection, which only the constructor makes.
+ * and `X-Loom-On-Behalf-Of`), the audience, which only the transport's option names, and the
+ * declaration of session protection, which only the constructor makes.
  */
 const REQUEST_OWNED: ReadonlySet<string> = new Set([
   "accept",
@@ -213,6 +215,18 @@ const REQUEST_OWNED: ReadonlySet<string> = new Set([
 /** `headers` without an `X-Loom-Audience` header of any letter case, in place. */
 function dropAudience(headers: Record<string, string>): void {
   for (const name of Object.keys(headers)) if (name.toLowerCase() === AUDIENCE_KEY) delete headers[name];
+}
+
+/**
+ * Whether `path`, its query aside, is a route outside the op endpoint that reads
+ * `X-Loom-Audience`, so `stream` and `request` send the transport's audience to it: the
+ * assistant's chat, which refuses one it cannot keep its answer to
+ * (`assistant_audience_unsupported`). Every other route they reach refuses the header
+ * (`audience_unsupported`): MCP, whose tool calls take an audience as an argument, and the
+ * evidence pack, which answers no content.
+ */
+function takesAudience(path: string): boolean {
+  return path.split("?", 1)[0] === ASSISTANT_ROUTE;
 }
 
 /** The option behind each header the SDK builds from one. */
@@ -564,8 +578,9 @@ export class Transport {
   /**
    * One streamed POST to `{baseUrl}{path}`, a route outside the op registry (the
    * assistant's chat): the response once the server answered 2xx, its body for the
-   * caller to read as it arrives. It is not resent after a 429 or a failure: a streamed
-   * answer runs once. A 401 with a token provider is sent once more with a fresh token,
+   * caller to read as it arrives. The transport's audience goes to the assistant's chat
+   * alone, as `request` sends it (`takesAudience`). It is not resent after a 429 or a
+   * failure: a streamed answer runs once. A 401 with a token provider is sent once more with a fresh token,
    * as an op is: the server refuses it before the answer starts. A 4xx/5xx throws its
    * typed error; a redirect is not followed and throws the transport's error for one; a
    * failed connection throws `BackendUnavailable` with code `NETWORK`; an abort through
@@ -588,7 +603,7 @@ export class Transport {
       accept: "text/event-stream",
       roots,
       automatic: opts.capture !== undefined,
-      audience: true,
+      audience: takesAudience(path),
     });
     if (!roots.length) return res;
     return protectEventStream(res, roots, this.timeoutMs, opts.signal);
@@ -611,8 +626,8 @@ export class Transport {
    * for a 429, which the server answers before doing anything: that is sent again after the
    * server's hint, within `ratelimitMaxWaitS`, as an op is. A 401 with a token provider is
    * sent once more with a fresh token; a 4xx/5xx throws its typed error, as `stream` does.
-   * No `X-Loom-Audience` goes out: MCP takes an audience in a tool call's `audience`
-   * argument and refuses the header.
+   * The transport's `X-Loom-Audience` goes to the assistant's chat alone (`takesAudience`):
+   * MCP takes an audience in a tool call's `audience` argument and refuses the header.
    */
   async request(
     method: "POST" | "DELETE",
@@ -685,7 +700,7 @@ export class Transport {
         query: opts.query,
         roots,
         automatic: false,
-        audience: false,
+        audience: takesAudience(path),
       });
       const type = (res.headers.get("Content-Type") ?? "").toLowerCase();
       if (type.includes("text/event-stream")) {
