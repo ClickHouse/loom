@@ -139,11 +139,12 @@ _ROWS = rows_by_substring(
 # The keyword arguments a step takes beside its scope, as the saga passes them: the legal
 # holds scrub is bounded by the second the erasure was recorded.
 _STEP_KEYWORDS: dict[str, Any] = {"placed_before": datetime(2026, 1, 1)}
+# Steps that run no ClickHouse statement and take no client: the compiler-tier parts are in
+# the document bucket. Any other step without `ch` fails its case.
+_BUCKET_ONLY_STEPS = {"delete_scip_parts_by_namespace"}
 
 
 def _steps(module: str, suffix: str) -> list[Any]:
-    """The module's steps for the scope. A step that takes no ClickHouse client runs no
-    statement of its own (the compiler-tier parts it deletes are in the document bucket)."""
     mod = importlib.import_module(module)
     return [
         f
@@ -152,7 +153,7 @@ def _steps(module: str, suffix: str) -> list[Any]:
         and name.endswith(suffix)
         and name.split("_")[0]
         in ("tombstone", "delete", "supersede", "scrub", "retire", "drop", "prune")
-        and "ch" in inspect.signature(f).parameters
+        and name not in _BUCKET_ONLY_STEPS
     ]
 
 
@@ -176,8 +177,8 @@ async def _run_steps(
             try:
                 await fn(ORG, *scope, *spelled, *claimed, ch=ch, **keywords)
             except Exception as exc:  # noqa: BLE001 — one step's stub mismatch must not hide the rest
-                # A step called with arguments it no longer takes is the case's defect,
-                # raised once the other steps have rendered.
+                # A drive defect (a moved symbol or signature) fails the case once the
+                # other steps have rendered.
                 if is_drive_defect(exc):
                     defect = defect or exc
     if defect is not None:
