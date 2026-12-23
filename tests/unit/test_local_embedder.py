@@ -1192,6 +1192,7 @@ async def _profile_leg(
     monkeypatch: pytest.MonkeyPatch, embedder: local_mod.LocalEmbedder, query: str
 ) -> object:
     """loom_search's profile section: the vector it scores the stored sections by."""
+    from server.core.label_scope import LabelScope
     from server.memory.app import profile_search
 
     class _Vectors:
@@ -1202,7 +1203,8 @@ async def _profile_leg(
             return []
 
     ch = _Vectors()
-    await profile_search._similarities(ch, "o", [], query, embedder=embedder)
+    label = LabelScope(targets=("k",))
+    await profile_search._similarities(ch, "o", [], query, label, embedder=embedder)
     return ch.params["qv"]
 
 
