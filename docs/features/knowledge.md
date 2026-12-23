@@ -6184,8 +6184,11 @@ budget beside the same span of the text; a `next` that asks for the graph alone 
 that held then by their `validity`. Two limits follow from reading the newest version of
 each assertion: a link retracted after `as_of` and asserted again later reads from its
 new assertion, so it is absent at `as_of`; and a link's attributes are served at their
-newest values. A read without `as_of` reads every page at the time its first page
-started, so a link asserted or retracted between pages changes no page.
+newest values. `as_of` selects the links that held then, while each node and each end is
+resolved as it is now: an item deleted since reads `gone` and is not walked through, and
+a moved one shows its current address. A read without `as_of` reads every page at the
+time its first page started, so a link asserted or retracted between pages changes no
+page.
 
 With `items`, one graph walks from every item at once: each item you may read is a node
 at `hop` 0, and a link between two of them is one edge at `hop` 1. A call with `links`
@@ -6202,12 +6205,14 @@ and is absent from the graph alike. A call that asks for the graph alone reads n
 document and answers no `items`.
 
 The graph is kept whatever `fields` names, as are `applied`, `ignored_args` and
-`namespaces_unread_count`. A read with `links` whose `fields` name only fields every
-answer keeps, such as `source_uri`, asks for the graph alone: a read of one live
-document then reads no text either, and answers `found` and the graph. Any other
-address, or a read that asks for a draft or reads its source with `fresh`, is read
-whole, so its answer still says what it is: `found: false`, `replaced_by` for a renamed
-address, `your_draft` for a document held as a draft. The `cut.next` of a page of the
+`namespaces_unread_count`. A read with `links` whose `fields` name `source_uri` alone,
+as a cut graph's `next` does, asks for the graph alone: a read of one live document then
+reads no text either, and answers `found`, its address, namespace and source class and
+the graph, with no field that describes the text and no draft. Any other `fields` read
+the document whole, with every field they name and every answer keeps. So does any
+other address, or a read that asks for a draft or reads its source with `fresh`, so its
+answer still says what it is: `found: false`, `replaced_by` for a renamed address,
+`your_draft` for a document held as a draft. The `cut.next` of a page of the
 text sends no `links`. A read with `known_as_of` or `revision` and a catalogue card read
 no links and name `links` in `ignored_args`; `links.derived` is named there too. A
 server a release behind that reads no links, or that reads links at depth 1 alone and is
@@ -7994,7 +7999,8 @@ command names the `--server`, `--profile` and `--org` the listing was run with. 
 each was retired, so the passages a namespace served at a record time can be read
 again. The retired versions of an imported document are kept for a window
 ([how long](#how-long-a-replaced-version-is-kept)). Documents have one clock, the
-record time: `knowledge.get` and `knowledge.search` take `known_as_of` and no `as_of`.
+record time: `knowledge.get` and `knowledge.search` read a document at `known_as_of`, and
+take no `as_of` for it; `links.as_of` dates the links a read serves, not the document.
 
 ```bash
 curl -s "$LOOM_BASE_URL/v1/knowledge.get" -H "Authorization: Bearer $LOOM_TOKEN" \

@@ -158,7 +158,7 @@ async def handle_items(
     walk = None
     if input.links is not None:
         walk = await _walk(input, readable)
-        if item_links_read.graph_only(keep):
+        if item_links_read.graph_only(input.fields):
             # The graph alone, as a cut graph's `next` asks: no document is read or
             # deferred, and the answer is found when one item is a live item it reads.
             out = KnowledgeGetOutput(found=bool(walk.seeds), source_uri="")

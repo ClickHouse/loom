@@ -251,19 +251,25 @@ async def test_the_items_are_fitted_beside_the_least_graph_and_both_cuts_are_ser
     assert dumped["graph"]["cut"]["reason"] == "reply_budget"
 
 
-async def test_a_read_whose_fields_name_only_what_every_answer_keeps_reads_the_graph_alone(
-    world: LinkWorld,
+@pytest.mark.parametrize(
+    ("fields", "alone"),
+    [(["source_uri"], True), (["found"], False), (["source_uri", "range"], False)],
+)
+async def test_only_fields_naming_the_address_alone_read_the_graph_alone(
+    world: LinkWorld, fields: list[str], alone: bool
 ) -> None:
+    """Fails when `fields` that name another field every answer keeps, such as `range`,
+    read the graph alone, which answers no item and so leaves out the field they name."""
     world.doc("a.md")
     world.doc("b.md")
     world.link("a.md", "a.md", "b.md")
     inp = KnowledgeGetInput(
-        org=ORG, namespace="pub", items=[{"source_uri": "a.md"}], links={}, fields=["found"]
+        org=ORG, namespace="pub", items=[{"source_uri": "a.md"}], links={}, fields=fields
     )
-    keep = frozenset(inp.fields or ()) | FETCH_ALWAYS
+    keep = frozenset(fields) | FETCH_ALWAYS
     read: list[str] = []
 
     out = (await fetch_items.handle_items(inp, reader(read), keep)).model_dump(mode="json")
 
-    assert read == [] and "items" not in out
+    assert read == ([] if alone else ["a.md"]) and ("items" in out) is not alone
     assert {n["address"] for n in out["graph"]["nodes"]} == {"a.md", "b.md"}

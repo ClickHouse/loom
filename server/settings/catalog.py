@@ -10602,13 +10602,25 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # document it served from its source: the reads, then one upstream read of each
     # document served, side by side, each stopped at the default
     # `knowledge_live_search_timeout_s` (5 s). Not measured.
-    # "links": a read with `links`, of any document: the reader's scope (its fan-out, its
-    # mirror plan and its label scope), the relation index and the item's own aliases,
-    # then for each page of its links one end read per 128 address keys, one alias read,
-    # the head reads of their ends and asserters and the access checks of mirrored
-    # copies, and one read of the served nodes' source kinds. Priced at the bound the
-    # slow-tier test holds a 120-link read to at p95; not measured at p99.
-    "knowledge.get": {"discussion": 50, "turns": 60, "items": 1600, "fresh": 5100, "links": 300},
+    # "links": a read of one document with `links` at depth 1: the reader's scope (its
+    # fan-out, its mirror plan and its label scope), the relation index and the item's own
+    # aliases, then for each page of its links one end read per 128 address keys, one
+    # alias read, the head reads of their ends and asserters and the access checks of
+    # mirrored copies, and one read of the served nodes' source kinds. Priced at the bound
+    # the slow-tier test holds a 120-link read to at p95; not measured at p99.
+    # "links_walk": the same read walked over two hops or more: each hop reads the links
+    # of the nodes the hop before reached, which decide its hubs, as a depth-1 read reads
+    # the item's, up to `knowledge_links_traverse_max_nodes` nodes. Priced at the bound
+    # bench/link_reads.py holds a 3-hop walk to at p95; not measured at p99. A read of
+    # several documents with `links` is priced as "items".
+    "knowledge.get": {
+        "discussion": 50,
+        "turns": 60,
+        "items": 1600,
+        "fresh": 5100,
+        "links": 300,
+        "links_walk": 1000,
+    },
     # "directory": a folder (`delimiter`): one aggregation over the keys under the prefix,
     # then up to 500 keyed rows and their chunk counts. Not measured.
     # "deleted": a page of deleted documents (`deleted_only`): the page, its removal

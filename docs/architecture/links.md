@@ -704,8 +704,9 @@ names, hop by hop into `graph`
 `server/knowledge/domain/item_links.py` and the statements in
 `server/knowledge/store/item_links.py`. A read runs only once every live replica runs
 the tables' migration (`LINK_STORE_MIGRATION`); before, it answers an empty graph and
-reads nothing. A `knowledge.get` with `links` is priced as the `links` budget shape
-(`OP_SHAPE_BUDGETS_P99_MS`), not by the op's 30 ms budget.
+reads nothing. A `knowledge.get` of one document with `links` is priced as the `links`
+budget shape at depth 1 and as `links_walk` past it (`OP_SHAPE_BUDGETS_P99_MS`), not by
+the op's 30 ms budget; a read of several documents keeps the `items` shape.
 
 ### The reader's scope
 
@@ -844,6 +845,9 @@ is a hub, listed with a `hub` cut whose `next` reads it alone with the hops left
 left out of the next frontier; an item read is never a hub. A node reached at the last
 hop is not read. An entity node and a `gone` one are not walked through, so a deleted
 item's links, retracted or about to be, are never walked from whichever path reaches it.
+A walk reads one node per address key, as it starts from one item read per key: an item
+reached at the key of a node read before, or reached later in the same hop, is listed
+and not walked through, since the links read at that key are the first node's.
 
 `_Walk.expansion` takes the links each node serves: `limit` at most, a node past it
 carrying a `limit` cut whose `next` reads that node alone at depth 1 from the position it
@@ -869,7 +873,8 @@ or one whose position is in a node's key-order tail, serves that one node's link
 its position at depth 1, as a read of one item at depth 1 always has. With `limit` set,
 every cursor of such a page is a `limit` one, since a replay serves an item's first
 `limit` links alone; a `nodes` or `reply` cursor past those, which a build that reads at
-depth 1 alone names, serves that item's own page the same way (`_Walk.own_page`).
+depth 1 alone names, serves that item's own page the same way (`_Walk.own_page`), from
+the read of the item the walk already made.
 
 The graph is fitted in what the reply budget leaves (`answer_graph`, `Room`), so the
 transport never cuts the answer again, which would drop the page's own `next`. A read
@@ -905,7 +910,10 @@ open. The arm keeps FINAL, so it tests the newest version of each assertion agai
 retracted later and asserted again after that, carries its new `asserted_at` and is
 absent at `at`; and attributes changed after `at` are served at their new values. A read
 of every version up to `at` would lift both, but it would read every version of a key
-past a position, so a page would no longer be bounded. A read without `as_of` pins the
+past a position, so a page would no longer be bounded. `as_of` selects the links that
+held then, while each node and each end is resolved as it is now: an item deleted since
+reads `gone` and is not walked through, and a moved one shows its current address. A
+read without `as_of` pins the
 time its first page starts, to the millisecond, and reads every page at it, the first
 included, with the same assertion terms and without the validity terms. So a link
 asserted after that time, by a writer whose clock runs ahead or between the pin and the

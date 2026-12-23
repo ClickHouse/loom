@@ -1049,10 +1049,16 @@ class WalkLimits:
     hub_degree: int
 
 
-# Where a walk stands: the hop, the address key of the node whose links it serves there
-# and the position of one of them. A walk serves its links in this order, so a point
-# names everything served before it.
-WalkPoint = tuple[int, int, LinkPosition]
+class WalkPoint(NamedTuple):
+    """Where a walk stands: the hop, the address key of the node whose links it serves
+    there and the position of one of them. A walk serves its links in this order, so a
+    point names everything served before it."""
+
+    hop: int
+    node: int
+    position: LinkPosition
+
+
 # A position before every link of a node: no assertion is this new.
 WALK_START: Final = LinkPosition(0, -(1 << 63), "-", 1, 1)
 
@@ -1104,7 +1110,7 @@ def plan_hop(
         for link in node.links:
             other = node.others[link.link]
             step = WalkStep(
-                (hop, node.key, position_of(link, sorted_block=True)),
+                WalkPoint(hop, node.key, position_of(link, sorted_block=True)),
                 node.address,
                 link,
                 other,

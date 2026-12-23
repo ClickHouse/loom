@@ -405,6 +405,32 @@ async def test_items_whose_addresses_name_one_node_seed_it_once(world: LinkWorld
     assert edges(graph) == [(first, "other.md", 1)]
 
 
+async def test_items_reached_at_one_address_key_are_walked_as_one_node(
+    world: LinkWorld,
+) -> None:
+    """Fails when two items one hop reaches, at addresses that differ by a web fragment
+    and the case of the host, are both walked: they share an address key, so the links
+    read there are one node's. The first reached is walked; the other is listed and not
+    walked through, as an item read past the first at one key is not."""
+    plain, spelled = "https://example.com/doc", "https://EXAMPLE.com/doc#a"
+    for uri in ("seed.md", plain, spelled, "far.md"):
+        world.doc(uri)
+    world.link("seed.md", "seed.md", plain, at=AT + timedelta(minutes=1))  # served first
+    world.link("seed.md", "seed.md", "old.md")
+    world.alias("old.md", spelled, reason="lookup_form")  # names the other spelling's item
+    world.link(plain, plain, "far.md")
+
+    graph = await world.get("seed.md", depth=3)
+
+    assert nodes(graph) == {"seed.md": 0, plain: 1, spelled: 1, "far.md": 2}
+    assert sorted(edges(graph)) == [
+        (plain, "far.md", 2),
+        ("seed.md", spelled, 1),
+        ("seed.md", plain, 1),
+    ]
+    assert node(graph, plain)["degree"] == 2 and "degree" not in node(graph, spelled)
+
+
 async def test_one_address_in_two_namespaces_seeds_the_first_item_named(
     world: LinkWorld,
 ) -> None:
@@ -721,6 +747,28 @@ async def test_a_graph_alone_reads_no_document(
     assert nodes(out["graph"]) == nodes(whole) and edges(out["graph"]) == edges(whole)
 
 
+@pytest.mark.parametrize(
+    ("fields", "alone"),
+    [(["source_uri"], True), (["body_total"], False), (["source_uri", "range"], False)],
+)
+async def test_only_fields_naming_the_address_alone_ask_for_the_graph_alone(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, fields: list[str], alone: bool
+) -> None:
+    """Fails when a read with `links` whose `fields` name another field every answer
+    keeps, such as `body_total`, is answered as the graph alone, which leaves that field
+    out: only the address alone, as a cut graph's `next` names it, asks for it."""
+    chain(world)
+    whole_reads(monkeypatch, world, {ISSUE: world.seed_row(ISSUE)})
+    inp = KnowledgeGetInput(
+        org=ORG, namespace="pub", source_uri=ISSUE, links={"depth": 2}, fields=fields
+    )
+
+    out = (await document_reads.handle_knowledge_get(inp)).model_dump(mode="json")
+
+    assert (out.get("body_total") is None) is alone
+    assert nodes(out["graph"]) == nodes(await world.get(ISSUE, depth=2))
+
+
 async def test_a_graph_alone_of_a_renamed_address_keeps_replaced_by(
     world: LinkWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -861,37 +909,53 @@ async def test_an_item_s_own_pages_stopped_by_the_node_cap_serve_each_link_once(
     assert [e["to"] for p in pages for e in p["edges"]] == targets[::-1]
 
 
+@pytest.mark.parametrize("depth", [1, 6])
 @pytest.mark.parametrize("mode", ["nodes", "reply"])
 async def test_a_cursor_of_a_depth_one_build_past_an_item_s_limit_serves_its_rest(
-    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, mode: str
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, mode: str, depth: int
 ) -> None:
     """A build that reads at depth 1 alone cuts a page of an item's own `next` at the node
     cap, or at the reply budget, with a `nodes` or `reply` cursor past the item's first
     `limit` links. Fails when this build replays the walk for it, which serves those
     first links alone: the page would come back empty and the item's `limit` cut would
-    serve the links before the cursor again."""
+    serve the links before the cursor again. The page reads the item's links once, and
+    names the depth 1 it served, not the depth the hops setting clamps the request to."""
     monkeypatch.setattr(settings, "knowledge_links_traverse_max_nodes", 100)
     world.doc("seed.md")
     targets = world.hub("seed.md", 300)
     pages = (await world.follow("seed.md", limit=120))[:3]
-    digest = walk_digest(
-        ["pub\nseed.md"], relations=None, authority="strong", direction="both", depth=1, limit=120
-    )
     scope = ("knowledge.get", ORG, "pub", "ana")
     nxt = pages[-1]["cut"]["next"]["arguments"]
     packed = cursors.decode_bound_key(nxt["links"]["cursor"], scope)
     fields = cursor_envelope.unpack(
-        packed, CHECKS, digest, CURSOR_CHARS_MAX, position="hop, node, after"
+        packed, CHECKS, seed_digest(depth=1), CURSOR_CHARS_MAX, position="hop, node, after"
     )
-    issued = cursor_envelope.pack({**fields, "mode": mode}, digest)
-    sent = {**nxt, "links": {**nxt["links"], "cursor": cursors.encode_bound_key(scope, issued)}}
+    issued = cursor_envelope.pack({**fields, "mode": mode}, seed_digest(depth=depth))
+    cursor = cursors.encode_bound_key(scope, issued)
+    sent = {**nxt, "links": {**nxt["links"], "depth": depth, "cursor": cursor}}
+    read_before = len(world.pages)
 
     pages.append(await world.call(sent))
+    assert len(world.pages) == read_before + 1
     while (more := next_call(pages[-1])) is not None:
         pages.append(await world.call(more["arguments"]))
 
     assert [len(p["edges"]) for p in pages] == [99, 21, 99, 81]
     assert [e["to"] for p in pages for e in p["edges"]] == targets[::-1]
+    served = [{"field": "links.depth", "requested": depth, "served": 1}] if depth > 1 else []
+    assert pages[3]["_applied"] == served
+
+
+def seed_digest(*, depth: int) -> str:
+    """The digest a cursor of a read of `seed.md` with `limit` 120 at `depth` is bound to."""
+    return walk_digest(
+        ["pub\nseed.md"],
+        relations=None,
+        authority="strong",
+        direction="both",
+        depth=depth,
+        limit=120,
+    )
 
 
 # --- cursors of a build that reads at depth 1 alone --------------------------------------

@@ -103,14 +103,15 @@ from server.knowledge.store import sources as sources_store
 from server.knowledge.store.documents import DocumentRow
 from server.memory.domain import prompt_fence
 from server.observability import metrics
-from server.operations.read_projection import FETCH_ALWAYS
 from server.settings import settings
 
 Address = tuple[str, str]  # (namespace, stored source_uri)
 HeadRow = Mapping[str, Any]
 LinkKey = tuple[str, int, int]  # a link at its end: (relation, direction code, other_key)
-# The budget shape of a `knowledge.get` that reads links (OP_SHAPE_BUDGETS_P99_MS).
+# The budget shapes of a `knowledge.get` of one document that reads links
+# (OP_SHAPE_BUDGETS_P99_MS): at depth 1, and walked over more hops (`budget_shape`).
 LINKS_SHAPE: Final = "links"
+WALK_SHAPE: Final = "links_walk"
 # What a head read of a links read selects beside the address, version and deletion: what
 # a node shows, its writer, which decides whether its tags name a source (`_source_tags`),
 # and the label columns `label_scope.admits` reads.
@@ -1046,10 +1047,10 @@ def note_walk(output: KnowledgeGetOutput, walk: LinkWalk, input: KnowledgeGetInp
         output.namespaces_unread_count = walk.skipped
 
 
-def graph_only(keep: frozenset[str] | None) -> bool:
-    """Whether an answer served with the projection `keep` asks for the graph alone: its
-    `fields` name none but what every answer keeps, the graph among them."""
-    return keep is not None and keep <= FETCH_ALWAYS
+def budget_shape(walk: LinkWalk) -> str:
+    """The budget shape of a read of one document that served `walk`: `links` at depth 1,
+    `links_walk` past it."""
+    return WALK_SHAPE if walk.depth > 1 else LINKS_SHAPE
 
 
 # What a continuation of a graph asks for: the address alone beside what every answer
@@ -1064,6 +1065,13 @@ _LINKS_NARROW: Final = ("links.limit", "links.depth", "links.relations")
 _NOT_THIS_READ: Final = (
     "Start again without a cursor. The cursor names a node this read does not continue."
 )
+
+
+def graph_only(fields: Sequence[str] | None) -> bool:
+    """Whether a read with `links` whose `fields` are these asks for the graph alone: they
+    name the address alone, as a cut graph's `next` does (`GRAPH_ONLY`). Any other
+    `fields` are read whole, with every field they name and every answer keeps."""
+    return fields is not None and set(fields) == set(GRAPH_ONLY)
 
 
 def _cursor_scope(org: str, namespace: str) -> tuple[str, ...]:
@@ -1249,6 +1257,24 @@ def _record_unresolved(links: Iterable[tuple[LogicalLink, Resolved]]) -> None:
         metrics.record_links_unresolved(label, sum(unresolved) / len(unresolved))
 
 
+@dataclass(frozen=True, slots=True)
+class _Hop:
+    """The nodes one hop expands (`_Walk.items_read`, `_Walk.look_ahead`): its frontier in
+    the order its read takes them, each node's links read and the links it serves, and
+    the degree and cut each node read shows, by address."""
+
+    frontier: list[SeedRef] = field(default_factory=list)
+    reads: dict[SeedRef, NodeLinks] = field(default_factory=dict)
+    expand: dict[SeedRef, list[LogicalLink]] = field(default_factory=dict)
+    updates: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+    def node(self, ref: SeedRef) -> FrontierNode:
+        """`ref` as the hop expands it: the links it serves and the address each names."""
+        links, read = self.expand[ref], self.reads[ref]
+        others = {link.link: read.resolved[link.link].address for link in links}
+        return FrontierNode(ref.node_key, ref.address, links, others)
+
+
 @dataclass
 class _Walk:
     """One page of a walk over several hops (`_neighbours`): what it reads with and the
@@ -1351,87 +1377,73 @@ class _Walk:
 
     def next_at(self, mode: CursorMode, point: WalkPoint) -> NextCall:
         """The call that replays the walk and serves what follows `point`, the graph alone."""
-        hop, node, after = point
-        cursor = WalkCursor(mode, hop, node_name(node), after, self.as_of)
+        cursor = WalkCursor(mode, point.hop, node_name(point.node), point.position, self.as_of)
         return self.call.next(self.req, cursor, graph_only=True)
 
     def resume(self, point: WalkPoint) -> NextCall:
         return self.next_at("reply", point)
 
     async def look_ahead(
-        self, ends: Mapping[str, Resolved], hop: int
-    ) -> tuple[
-        list[SeedRef],
-        dict[SeedRef, NodeLinks],
-        dict[SeedRef, list[LogicalLink]],
-        dict[str, dict[str, Any]],
-    ]:
-        """Read the nodes `hop` reached: the next hop's frontier (every live item read but
-        a hub), its reads, the links each node of it serves, and each node's degree and cut
-        by address. An entity, a deleted item and an item at an address no link can name
-        are not walked through."""
+        self, ends: Mapping[str, Resolved], hop: int, walked: Container[int]
+    ) -> _Hop:
+        """Read the nodes `hop` reached (`ends`, in the order it reached them) as the next
+        hop's nodes: every live item read but a hub is walked. An entity, a deleted item
+        and an item at an address no link can name are not walked through, nor is an item
+        at the address key of a node read before (`walked`) or earlier in the hop, whose
+        links that node reads: one node per address key, the first reached, as for the
+        items a read starts from (`_seeds`)."""
         reached = [
             SeedRef(e.namespace, e.source_uri, address, e.shown_namespace, ())
             for address, e in ends.items()
             if e.namespace and e.state != "gone"
         ]
-        refs = [ref for ref in await with_keys(self.scope.org, reached) if ref.keys]
-        reads = {
-            ref: replace(nl, copies=ends[ref.address].copies)
-            for ref, nl in (await self.read(refs, self.lim.hub_degree)).items()
-        }
-        frontier: list[SeedRef] = []
-        expand: dict[SeedRef, list[LogicalLink]] = {}
-        updates: dict[str, dict[str, Any]] = {}
-        for ref in refs:
-            links, updates[ref.address] = self.expansion(ref, reads[ref], seed=False, hop=hop)
-            if not updates[ref.address].get("hub"):
-                expand[ref] = links
-                frontier.append(ref)
-        return frontier, reads, expand, updates
+        refs: dict[int, SeedRef] = {}
+        for ref in await with_keys(self.scope.org, reached):
+            if ref.keys and ref.node_key not in walked:
+                refs.setdefault(ref.node_key, ref)
+        ahead = _Hop(
+            reads={
+                ref: replace(nl, copies=ends[ref.address].copies)
+                for ref, nl in (await self.read(list(refs.values()), self.lim.hub_degree)).items()
+            }
+        )
+        for ref in refs.values():
+            links, update = self.expansion(ref, ahead.reads[ref], seed=False, hop=hop)
+            ahead.updates[ref.address] = update
+            if not update.get("hub"):
+                ahead.expand[ref] = links
+                ahead.frontier.append(ref)
+        return ahead
 
-    async def items_read(
-        self, seeds: Sequence[SeedRef]
-    ) -> tuple[
-        list[SeedRef],
-        dict[SeedRef, NodeLinks],
-        list[GraphNode],
-        dict[SeedRef, list[LogicalLink]],
-    ]:
-        """Read the items a walk starts from: the first hop's frontier (each item an
-        address a link can name, by address key), its reads, each item's node with its
-        degree and cut, in the order of `seeds`, and the links each one serves."""
+    async def items_read(self, seeds: Sequence[SeedRef]) -> _Hop:
+        """Read the items a walk starts from as the first hop's nodes: each item an
+        address a link can name, by address key, is walked whatever its degree."""
         frontier = sorted((s for s in seeds if s.keys), key=lambda r: r.node_key)
-        reads = await self.read(frontier, SEED_ORDER_MAX)
-        nodes = [_seed_node(seed) for seed in seeds]
-        expand: dict[SeedRef, list[LogicalLink]] = {}
-        for i, seed in enumerate(seeds):
-            if seed.keys:
-                expand[seed], update = self.expansion(seed, reads[seed], seed=True, hop=0)
-                nodes[i] = nodes[i].model_copy(update=update)
-        return frontier, reads, nodes, expand
+        ahead = _Hop(frontier, await self.read(frontier, SEED_ORDER_MAX))
+        for seed in frontier:
+            ahead.expand[seed], ahead.updates[seed.address] = self.expansion(
+                seed, ahead.reads[seed], seed=True, hop=0
+            )
+        return ahead
 
-    def own_page(
-        self,
-        items: Sequence[SeedRef],
-        reads: Mapping[SeedRef, NodeLinks],
-        expand: Mapping[SeedRef, Sequence[LogicalLink]],
-        after: WalkPoint | None,
-    ) -> tuple[SeedRef, WalkCursor] | None:
+    def own_page(self, items: _Hop, after: WalkPoint | None) -> tuple[SeedRef, WalkCursor] | None:
         """The item read, and the `limit` cursor that serves its own links past `after`,
         when `after` stands past the links a walk serves of it before its `limit` cut: a
         point a build that reads at depth 1 alone names on a page of the item's own
         `next` that the node cap or the reply budget stopped. A walk names none such, and
         a replay would serve that item's first `limit` links alone. None for any other
         point."""
-        if after is None or after[0] != 1:
+        if after is None or after.hop != 1:
             return None
-        ref = next((r for r in items if r.node_key == after[1]), None)
-        if ref is None or not (links := expand[ref]) or len(links) == len(reads[ref].links):
+        ref = next((r for r in items.frontier if r.node_key == after.node), None)
+        if ref is None:
             return None
-        if after[2] <= position_of(links[-1], sorted_block=True):
+        links = items.expand[ref]
+        if not links or len(links) == len(items.reads[ref].links):
             return None
-        return ref, WalkCursor("limit", 1, node_name(ref.node_key), after[2], self.as_of)
+        if after.position <= position_of(links[-1], sorted_block=True):
+            return None
+        return ref, WalkCursor("limit", 1, node_name(ref.node_key), after.position, self.as_of)
 
     async def run(self, seeds: Sequence[SeedRef], after: WalkPoint | None) -> LinkWalk:
         """The page past `after`: every item read at hop 0, then the links of each hop's
@@ -1441,37 +1453,24 @@ class _Walk:
         cap, cut with reason `nodes`. `seeds` hold one item a node (`_seeds`). A point
         past the links an item read serves before its `limit` cut serves that item's own
         page (`own_page`)."""
-        frontier, reads, nodes, expand = await self.items_read(seeds)
-        if (own := self.own_page(frontier, reads, expand, after)) is not None:
-            return await self.node_page(*own)
+        ahead = await self.items_read(seeds)
+        if (own := self.own_page(ahead, after)) is not None:
+            seed, cursor = own
+            return await self.node_page(seed, cursor, ahead.reads[seed])
+        nodes = [_seed_node(s).model_copy(update=ahead.updates.get(s.address)) for s in seeds]
         kinds = [(node, _at(seed), seed.tags) for node, seed in zip(nodes, seeds, strict=True)]
         reached: set[str] = {seed.address for seed in seeds}
+        walked: set[int] = {seed.node_key for seed in ahead.frontier}
         seen: set[tuple[str, str, str]] = set()
         room = max(self.lim.max_nodes - len(reached), 1)
         served: list[_Served] = []
         cut: GraphCut | None = None
-        start = (1, frontier[0].node_key, WALK_START) if frontier else None
+        start = WalkPoint(1, ahead.frontier[0].node_key, WALK_START) if ahead.frontier else None
         unresolved: list[tuple[LogicalLink, Resolved]] = []
         for hop in range(1, self.depth + 1):
-            read_at = {r.node_key: reads[r] for r in frontier}
-            steps = plan_hop(
-                hop,
-                [
-                    FrontierNode(
-                        r.node_key,
-                        r.address,
-                        expand.get(r, ()),
-                        {
-                            link.link: reads[r].resolved[link.link].address
-                            for link in expand.get(r, ())
-                        },
-                    )
-                    for r in frontier
-                ],
-                reached,
-                seen,
-            )
-            end_at = {s.point: read_at[s.point[1]].resolved[s.link.link] for s in steps}
+            read_at = {r.node_key: ahead.reads[r] for r in ahead.frontier}
+            steps = plan_hop(hop, [ahead.node(r) for r in ahead.frontier], reached, seen)
+            end_at = {s.point: read_at[s.point.node].resolved[s.link.link] for s in steps}
             kept, capped = take_steps(steps, after=after, room=room)
             room -= sum(s.reaches for s in kept)
             reaching = kept if capped else steps
@@ -1479,55 +1478,74 @@ class _Walk:
             if not capped:
                 reached |= ends.keys()
                 seen |= {s.edge for s in steps}
-            updates: dict[str, dict[str, Any]] = {}
-            frontier = []
+            ahead = _Hop()
             if hop < self.depth:
-                frontier, reads, expand, updates = await self.look_ahead(ends, hop)
+                ahead = await self.look_ahead(ends, hop, walked)
+                walked |= {ref.node_key for ref in ahead.reads}
             found = _finding(steps, end_at)
             for s in kept:
                 end = end_at[s.point]
                 node = None
                 if s.reaches:
                     node = _node(end, found.get(s.other, ()), hop)
-                    if s.other in updates:
-                        node = node.model_copy(update=updates[s.other])
+                    if s.other in ahead.updates:
+                        node = node.model_copy(update=ahead.updates[s.other])
                     kinds.append((node, (end.namespace, end.source_uri), end.tags))
                 edge = _edge(s.node, s.link, s.other, hop, self.ix)
-                served.append(_Served(s.point, edge, node, _proofs(read_at[s.point[1]], s.link)))
+                served.append(_Served(s.point, edge, node, _proofs(read_at[s.point.node], s.link)))
                 unresolved.append((s.link, end))
             if capped:
                 last = served[-1].point if served else after
                 assert last is not None  # a page reaches one node at least before the cap
                 cut = GraphCut(reason="nodes", next=self.next_at("nodes", last))
                 break
-            if not frontier:
+            if not ahead.frontier:
                 break
         await _with_kinds(self.scope.org, kinds)
         _record_unresolved(unresolved)
+        applied: tuple[Applied, ...] = ()
+        if self.depth < self.req.depth:
+            applied = (
+                Applied(
+                    field="links.depth",
+                    requested=self.req.depth,
+                    served=self.depth,
+                    setting="knowledge_links_traverse_max_hops",
+                ),
+            )
         return LinkWalk(
             nodes,
             served,
             cut,
+            applied,
             depth=self.depth,
             start=after or start,
             resume=self.resume,
             plan=self.scope.plan,
         )
 
-    async def node_page(self, seed: SeedRef, cursor: WalkCursor) -> LinkWalk:
+    async def node_page(
+        self, seed: SeedRef, cursor: WalkCursor, read: NodeLinks | None = None
+    ) -> LinkWalk:
         """The page a node's own `next` serves: its links past the cursor's position at
         depth 1, as a read that stopped at a `limit`, or at the end of an item's sorted
         block, continues on either build. `limit` at most (unset: up to the node cap),
         with a node cut and its `next` when `limit` left links over, else, or when the
         node cap stopped the page, a graph cut. With `limit` every cursor it names is a
         `limit` one, which serves this node's links again: a replay of the walk serves
-        an item's first `limit` links alone."""
+        an item's first `limit` links alone. `read` holds the item's links a walk read
+        already from its first, of which those past a position in its sorted block are
+        the ones a read past it would gather, so they are not read again."""
         if not seed.keys or cursor.hop != 1 or cursor.node != node_name(seed.node_key):
             raise CursorInvalidError(_NOT_THIS_READ)
         after = cursor.after
         block = after.rank < 2
-        want = SEED_ORDER_MAX if block else (self.req.limit or self.lim.max_nodes)
-        nl = (await self.read([seed], want, after))[seed]
+        if read is not None and block:
+            past = [x for x in read.links if position_of(x, sorted_block=True) > after]
+            nl = replace(read, links=past)
+        else:
+            want = SEED_ORDER_MAX if block else (self.req.limit or self.lim.max_nodes)
+            nl = (await self.read([seed], want, after))[seed]
         page, stop = _page(nl.links, nl.resolved, self.req.limit, self.lim.max_nodes)
         last: LinkPosition | None = None
         if stop is not None:  # more in this order
@@ -1563,14 +1581,14 @@ class _Walk:
                 ]
                 other = _node(end, found, 1)
                 kinds.append((other, (end.namespace, end.source_uri), end.tags))
-            point = (1, seed.node_key, position_of(link, sorted_block=block))
+            point = WalkPoint(1, seed.node_key, position_of(link, sorted_block=block))
             edge = _edge(seed.address, link, end.address, 1, self.ix)
             served.append(_Served(point, edge, other, _proofs(nl, link)))
         await _with_kinds(self.scope.org, kinds)
         _record_unresolved((link, nl.resolved[link.link]) for link in page)
 
         def resume(point: WalkPoint) -> NextCall:
-            again = WalkCursor(mode, 1, cursor.node, point[2], self.as_of)
+            again = WalkCursor(mode, 1, cursor.node, point.position, self.as_of)
             return self.call.next(self.req, again, graph_only=True)
 
         applied: tuple[Applied, ...] = ()
@@ -1581,7 +1599,7 @@ class _Walk:
             served,
             cut,
             applied,
-            start=(1, seed.node_key, after),
+            start=WalkPoint(1, seed.node_key, after),
             resume=resume,
             plan=self.scope.plan,
         )
@@ -1602,7 +1620,6 @@ async def _neighbours(
     page reads at one time, the request's `as_of` or the first page's, so a link asserted
     or retracted between pages moves nothing. `proofs` are the admissions of the copies
     the items read rest on, which the answer retains with what it serves."""
-    req = walk.req
     if cursor is not None and (cursor.mode == "limit" or cursor.after.rank == 2):
         if len(seeds) != 1:
             raise CursorInvalidError(_NOT_THIS_READ)
@@ -1614,16 +1631,8 @@ async def _neighbours(
                 raise CursorInvalidError(
                     "Start again without a cursor. The cursor names a hop this read does not walk."
                 )
-            after = (cursor.hop, int(cursor.node, 16), cursor.after)
+            after = WalkPoint(cursor.hop, int(cursor.node, 16), cursor.after)
         page = await walk.run(seeds, after)
-        if walk.depth < req.depth:
-            applied = Applied(
-                field="links.depth",
-                requested=req.depth,
-                served=walk.depth,
-                setting="knowledge_links_traverse_max_hops",
-            )
-            page = dataclasses.replace(page, applied=(applied,))
     return dataclasses.replace(page, proofs=proofs)
 
 

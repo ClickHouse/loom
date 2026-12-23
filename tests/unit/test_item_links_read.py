@@ -1082,15 +1082,28 @@ async def test_a_read_of_an_address_no_link_can_name_is_timed(
 # --- the knowledge.get answer -----------------------------------------------------------
 
 
-async def test_a_links_read_is_priced_as_its_own_shape(fetched: LinkWorld) -> None:
+async def test_a_links_read_is_priced_as_its_own_shape(
+    fetched: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Fails when a read with `links` keeps the op's base budget, which every read of a
-    document with more than a few links passes."""
-    assert item_links_read.LINKS_SHAPE in OP_SHAPE_BUDGETS_P99_MS["knowledge.get"]
+    document with more than a few links passes, or when a walk over several hops is held
+    to the bound of a read at depth 1, which an ordinary walk passes. The shape follows
+    the depth served."""
+    shapes = OP_SHAPE_BUDGETS_P99_MS["knowledge.get"]
+    walk, links = item_links_read.WALK_SHAPE, item_links_read.LINKS_SHAPE
+    assert shapes[walk] > shapes[links]
     note_budget_shape("")
     await handled()
     assert current_budget_shape() == ""
     await handled(links={})
-    assert current_budget_shape() == item_links_read.LINKS_SHAPE
+    assert current_budget_shape() == links
+    await handled(links={"depth": 2})
+    assert current_budget_shape() == walk
+    await handled(links={"depth": 2}, fields=["source_uri"])  # the graph alone
+    assert current_budget_shape() == walk
+    monkeypatch.setattr(settings, "knowledge_links_traverse_max_hops", 1)
+    await handled(links={"depth": 2})
+    assert current_budget_shape() == links
 
 
 async def test_get_names_the_link_options_it_does_not_serve(

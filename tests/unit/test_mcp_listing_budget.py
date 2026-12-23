@@ -801,7 +801,7 @@ CORE_CODE_CEILING = 8_769
 # 1,800, and the listing may reach its parent's ceiling less the parent's own `loom_search`
 # and `loom_op` (1,242 and 223 tokens on core, 877 and 216 on coding), plus the whole
 # context listing and 200 for the union. The texts measure `loom_search` at 1,232 tokens on
-# `context` and 1,544 on `core+context`, `loom_fetch` at 662 (23 of them its `links` option,
+# `context` and 1,544 on `core+context`, `loom_fetch` at 672 (33 of them its `links` option,
 # listed as an object alone with a sentence that names its options, and 4 the items its
 # LIMITS line admits with `links`), `loom_query` at 887 and `loom_op` at 230 and 228.
 CONTEXT_CEILING_END = 3_550
@@ -822,7 +822,7 @@ CORE_CODE_CONTEXT_CEILING = 10_610
 CODING_CONTEXT_CEILING = 12_630
 # The `coding+context` listing of a plugin that loads on demand, with no repository
 # header: the `coding` plugin listing, `loom_fetch`, `loom_query` and the `context` texts
-# in the compact shapes, measured at 8,883 tokens.
+# in the compact shapes, measured at 8,893 tokens.
 CODING_CONTEXT_PLUGIN_CEILING = 8_905
 
 

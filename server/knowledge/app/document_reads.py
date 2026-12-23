@@ -1246,9 +1246,10 @@ async def _links(input: KnowledgeGetInput, row: DocumentRow, output: KnowledgeGe
     How the read served the request is noted first, so the graph is measured beside it:
     a depth served otherwise in `applied`, the options this build does not serve in
     `ignored_args` and the namespaces it leaves unread in `namespaces_unread_count`. The
-    request is priced as the `links` budget shape."""
-    note_budget_shape(item_links_read.LINKS_SHAPE)
+    request is priced as the budget shape of the depth it walked
+    (`item_links_read.budget_shape`)."""
     walk = await item_links_read.read_links(input, row, call=_repeated(input))
+    note_budget_shape(item_links_read.budget_shape(walk))
     item_links_read.note_walk(output, walk, input)
     output.graph = item_links_read.answer_graph(walk, _graph_room(output, input))
 
@@ -1256,22 +1257,23 @@ async def _links(input: KnowledgeGetInput, row: DocumentRow, output: KnowledgeGe
 async def _graph_alone(
     input: KnowledgeGetInput, keep: frozenset[str] | None
 ) -> KnowledgeGetOutput | None:
-    """The answer of a read with `links` that asks for the graph alone
+    """The answer of a read with `links` whose `fields` ask for the graph alone
     (`item_links_read.graph_only`), as a cut graph's `next` does, of the live item at its
-    address the reader may read: its walk and no document read, so no text, mark, rule or
-    discussion is read only to be left out, nor the drafts, which say which answer it is
-    only for an item held as a draft. None where the whole read answers: for any other
-    read, for one that asks for a draft (`draft`, `draft_id`) or reads its source
-    (`fresh`), and where the walk finds no such item (`found: false`, `replaced_by` for a
-    renamed address, the drafts of an item held as a draft). Before every live replica
-    reads the link tables the walk finds none, and the whole read answers a live document
-    with an empty graph."""
-    if input.links is None or not item_links_read.graph_only(keep):
+    address the reader may read: whether it is found, its address, namespace and source
+    class, and its walk, with no document read, so no text, mark, rule or discussion is
+    read only to be left out, nor the drafts, which say which answer it is only for an
+    item held as a draft. None where the whole read answers: for any other read, for one
+    that asks for a draft (`draft`, `draft_id`) or reads its source (`fresh`), and where
+    the walk finds no such item (`found: false`, `replaced_by` for a renamed address, the
+    drafts of an item held as a draft). Before every live replica reads the link tables
+    the walk finds none, and the whole read answers a live document with an empty graph.
+    The request is priced as the budget shape of the depth it walked."""
+    if input.links is None or not item_links_read.graph_only(input.fields):
         return None
     if input.draft is not None or input.draft_id is not None or input.fresh:
         return None
-    note_budget_shape(item_links_read.LINKS_SHAPE)
     walk = await item_links_read.read_links(input, call=_repeated(input))
+    note_budget_shape(item_links_read.budget_shape(walk))
     if not walk.seeds:
         return None
     output = KnowledgeGetOutput(
