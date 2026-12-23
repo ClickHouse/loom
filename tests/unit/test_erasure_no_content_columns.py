@@ -28,6 +28,10 @@ _REVIEWED: dict[str, dict[str, str]] = {
         "scope_value": "the namespace or user id whose deletion consent the hash guards"
     },
     "loom.blacklist": {"reason": "the admin's reason for a refusal pattern"},
+    "loom.backup_points": {
+        "detail": "a native backup attempt's path, table names, size, build, migration head, "
+        "in-flight mutation ids and the first line of its failure (`server/cli/backup.py`)"
+    },
     "loom.org_model_calls": {"reason": "the org admin's note on switching model calls off"},
     "loom.runtime_overrides": {"value": "a rate limit or latency budget as JSON numbers"},
     "loom.frontend_assets": {"body": "the dashboard's own built JS, CSS and fonts"},

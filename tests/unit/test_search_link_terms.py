@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from server.core import ch_params
+from server.core import ch_params, ttl_cache
 from server.core.errors import ValidationError
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.app import knowledge_search, search
@@ -98,7 +98,9 @@ async def test_a_requests_lists_are_rendered_once(monkeypatch: pytest.MonkeyPatc
 
     for name in ("one_of", "none_of"):
         monkeypatch.setattr(ch_params, name, counting(getattr(ch_params, name)))
-    search._document_terms.cache_clear()
+    # A memo of its own, empty: no earlier test's lists answer from it.
+    fresh = ttl_cache.memo(maxsize=4)(search._document_terms.__wrapped__)
+    monkeypatch.setattr(search, "_document_terms", fresh)
     q = _q(linked_docs=(("ns", "issues/1.md"),), unlinked_docs=(("ns", "issues/2.md"),))
     for each in (q, dataclasses.replace(q, top_k=40), q):
         where, params = await _common_where(each)

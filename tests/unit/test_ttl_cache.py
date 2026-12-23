@@ -511,6 +511,10 @@ UNTIMED_MEMOS: dict[str, str] = {
     "server/code/domain/extract/bounded_parse.py::_grammar": "none: a grammar",
     "server/code/domain/extract/lang_python.py::_reexport_facts": "stamped: a Python module's text",
     "server/code/domain/extract/lang_typescript_nodes.py::_parser": "none: a grammar",
+    "server/code/domain/extract/overlay_sites.py::_part_of": "none: a grammar's node type",
+    "server/code/domain/extract/registrations_events.py::_query": (
+        "none: a grammar and a query pattern the code names"
+    ),
     "server/core/ch_names.py::_tokens": "none: the database names the settings give",
     "server/core/credential_fields.py::_fields": "none: a model class",
     "server/core/credential_fields.py::carries_credential": "none: a model class",
@@ -520,9 +524,19 @@ UNTIMED_MEMOS: dict[str, str] = {
     "server/core/pg_mirrors.py::_table_pattern": "none: a table the code names and a database",
     "server/core/secrets_at_rest.py::_fernet": "none: a purpose the code names and a root secret",
     "server/core/vectors/code_tables.py::_parse": "none: a setting's value",
+    "server/core/vectors/index/pg_state.py::_write_slot_sql": "none: a slot `methods.slot` names",
+    "server/core/vectors/index/state.py::_write_slot_sql": (
+        "none: a table and a slot the code names"
+    ),
     "server/core/vectors/index/state.py::sql": "none: an index spec the code declares",
     "server/core/vectors/placeholders.py::_shared_placeholder": "none: a vector dimension",
+    "server/identity/domain/relation_map.py::stored_form": (
+        "none: a relation name or alias an ontology registered"
+    ),
     "server/knowledge/domain/catalog_card.py::_phrase_patterns": "none: a setting's phrases",
+    "server/knowledge/domain/extraction.py::container_of": (
+        "none: a source profile's container rule"
+    ),
     "server/knowledge/domain/near_duplicates.py::projection_matrix": "none: a dimension and a seed",
     "server/knowledge/domain/reference_rules.py::compiled_json": "none: a configured rule",
     "server/knowledge/domain/source_rules.py::occurrence_window": "none: a day and a time zone",
@@ -531,6 +545,7 @@ UNTIMED_MEMOS: dict[str, str] = {
     "server/memory/domain/entity_kinds.py::_key_matcher": "none: an admin's entity kind pattern",
     "server/memory/domain/fact_quality.py::_actor_patterns": "none: a setting's value",
     "server/memory/domain/record_constraints.py::_compiled": "none: an admin's schema pattern",
+    "server/observability/event_args.py::_ledger_hidden": "none: a model class",
     "server/operations/arguments.py::known_fields": "none: a model class",
     "server/operations/content.py::_holds_content": "none: a model class",
     "server/operations/content.py::_verdicts": "none: a model class",
