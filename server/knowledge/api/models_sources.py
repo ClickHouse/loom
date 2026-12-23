@@ -1034,7 +1034,9 @@ class KnowledgeSourceTraversal(BaseModel):
     search_incomplete: int = 0
     # Data-source queries split by creation time because the store answered them incomplete.
     partitioned_queries: int = 0
-    # Pages an exclusion item kept out.
+    # Pages an exclusion item kept out in the generation, each counted once as it is kept
+    # out. A row the search lists in an excluded data source is never read and counts each
+    # time it is listed, so again when an expired search cursor restarts the listing.
     excluded: int = 0
     # Pages found where they sit could not be told, kept unwritten until a later read of
     # their parent tells.

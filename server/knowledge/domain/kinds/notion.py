@@ -234,7 +234,9 @@ class Traversal:
     search_incomplete: int = 0
     partitioned_queries: int = 0
     # Pages kept out, and pages whose place could not be told: a page counts when its mark
-    # becomes one, and a row the search shows in an excluded data source when listed.
+    # becomes one, and a row the search shows in an excluded data source, which gets no
+    # mark, each time it is listed, so again when an expired search cursor restarts the
+    # listing.
     excluded: int = 0
     ancestry_unknown: int = 0
 
@@ -301,8 +303,25 @@ def traversal_shown(state: Mapping[str, Any]) -> dict[str, Any] | None:
 
 
 __all__ = [
+    "CHANGES",
+    "CHECKPOINT",
+    "CHILD_PAGES",
+    "DATA_SOURCES",
+    "EXCLUDED",
+    "GONE",
+    "HANDLED",
+    "KEPT",
+    "LISTED",
+    "MARKS",
     "NOTION_QUEUE_MAX",
+    "QUEUE",
+    "RETRY",
+    "SETTLED",
     "SPEC",
+    "TRAVERSAL",
+    "UNREAD",
+    "WAITING",
+    "WALK_KEYS",
     "WINDOW_FLOOR",
     "Changes",
     "Exclusions",

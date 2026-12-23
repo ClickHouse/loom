@@ -734,7 +734,8 @@ def _requeue(t: _WorkspaceTurn, key: str, value: str) -> None:
 
 async def _search_step(t: _WorkspaceTurn) -> bool:
     """One page of the search's pages or data sources; False when the turn must stop. A
-    row of an excluded data source is kept out by what the search says of it, unread."""
+    row of an excluded data source is kept out by what the search says of it, unread, and
+    counted each time it is listed: a mark would spend the map's bound on rows never read."""
     object_type: Literal["page", "data_source"] = (
         "page" if t.trav.search_step == "pages" else "data_source"
     )

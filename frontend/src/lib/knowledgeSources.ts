@@ -3151,17 +3151,37 @@ export function projectIds(text: string): string[] {
   return pieces(text, ANY_SPACE, (p) => (TRACKER_ID_RE.test(p.toLowerCase()) ? p.toLowerCase() : p));
 }
 
-/** A bare id (dashed or not), a peek link's `p=` (pages field), or the 32 hex digits ending
- *  a link's last path segment; a link in the wrong field, or anything else, is kept as
- *  typed so the form names it. Lower-case without dashes; the server stores it dashed. */
+/** A bare id (dashed or not), a peek link's `p=` (pages field), or the id ending a link's
+ *  last path segment; a link in the wrong field or of another host, or anything else, is
+ *  kept as typed so the form names it. Lower-case without dashes; the server stores it
+ *  dashed. */
 function pageStoreId(piece: string, inPages: boolean): string {
   if (!piece.includes("/")) return bareId(piece) || piece;
-  const page = inPages ? /[?&]p=([^&#]*)/.exec(piece)?.[1] : undefined;
-  if (page !== undefined) return bareId(page) || piece;
-  if (inPages ? isDatabaseLink(piece) : isPageLink(piece)) return piece;
-  // The id is the whole segment, or what follows the title's last `-`.
-  const segment = (piece.split(/[?#]/)[0] ?? "").replace(/\/+$/, "").split("/").pop() ?? "";
-  return /(?:^|-)([0-9a-f]{32})$/.exec(segment.toLowerCase())?.[1] ?? piece;
+  const link = pageStoreLink(piece);
+  if (!link || (inPages ? isDatabaseLink(piece) : isPageLink(piece))) return piece;
+  return (inPages && link.peek !== null ? link.peek : link.segment) || piece;
+}
+
+/** The ids a page store link names, as the server reads one, each 32 lower-case hex digits
+ *  or "": the page its `p=` opens (null with no `p=`) and the id ending its last path
+ *  segment, which is the whole segment or what follows the title's last `-`. Null for
+ *  anything but a web link on the page store's hosts. */
+function pageStoreLink(text: string): { peek: string | null; segment: string } | null {
+  let url: URL;
+  try {
+    url = new URL(text.includes("://") ? text : `https://${text}`);
+  } catch {
+    return null;
+  }
+  const host = url.hostname;
+  const web = url.protocol === "https:" || url.protocol === "http:";
+  if (!web || !(host === "notion.so" || host === "www.notion.so" || host.endsWith(".notion.site"))) return null;
+  const peek = url.searchParams.get("p");
+  const segment = url.pathname.replace(/\/+$/, "").split("/").pop() ?? "";
+  return {
+    peek: peek === null ? null : (/^-?([0-9a-f]{32})$/.exec(peek.toLowerCase())?.[1] ?? ""),
+    segment: /(?:^|-)([0-9a-f]{32})$/.exec(segment.toLowerCase())?.[1] ?? "",
+  };
 }
 
 /** A page store id with or without dashes as its 32 lower-case hex digits, or "". */
@@ -3218,19 +3238,9 @@ export function notionWorkspace(f: SourceForm): boolean {
 export function pageStoreDashedId(value: string): string {
   const text = value.trim();
   let hexes = bareId(text);
-  if (!hexes && text) {
-    try {
-      const url = new URL(text.includes("://") ? text : `https://${text}`);
-      const host = url.hostname.toLowerCase();
-      const web = url.protocol === "https:" || url.protocol === "http:";
-      if (web && (host === "notion.so" || host === "www.notion.so" || host.endsWith(".notion.site"))) {
-        const peeked = /^-?([0-9a-fA-F]{32})$/.exec(url.searchParams.get("p") ?? "")?.[1];
-        const segment = url.pathname.replace(/\/+$/, "").split("/").pop() ?? "";
-        hexes = (peeked ?? /(?:^|-)([0-9a-fA-F]{32})$/.exec(segment)?.[1] ?? "").toLowerCase();
-      }
-    } catch {
-      hexes = "";
-    }
+  if (!hexes) {
+    const link = pageStoreLink(text);
+    hexes = link?.peek || link?.segment || "";
   }
   return hexes ? dashed(hexes) : "";
 }

@@ -3580,7 +3580,10 @@ next one starts once the full interval since the last complete one has passed.
 `phase` (`listing`, `retiring` or `done`), `started_at`, `done_at`, the entries left in
 its `queue` (at most 5,000 pages; pages found past them wait outside it, uncounted),
 `checkpoint_at`, whether it went `incomplete`, and its `search_incomplete`,
-`partitioned_queries`, `excluded` and `ancestry_unknown` counts.
+`partitioned_queries`, `excluded` and `ancestry_unknown` counts. `excluded` counts a page
+once as an exclusion keeps it out; a row the search lists in an excluded data source is
+never read and counts each time the search lists it, so again when an expired search
+cursor restarts the listing.
 
 #### How a retirement is recorded
 
