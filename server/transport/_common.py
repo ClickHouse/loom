@@ -281,11 +281,11 @@ def with_declared_session(out: dict[str, str]) -> dict[str, str]:
     """`out` filed under the conversation the client declared (`X-Loom-Conversation-Id`, or
     `conversation_id` in an MCP call's `_meta.loom`), when the call names no session and
     the row is under an org. A label: it scopes no read and earns no credit."""
-    from server.core.naming import SENTINEL
+    from server.core.naming import SENTINEL, named
     from server.observability import invocation
 
     conversation = invocation.declared("conversation_id")
-    if conversation and out["session_id"] == SENTINEL and out["org"] != SENTINEL:
+    if conversation and named(out["session_id"]) is None and out["org"] != SENTINEL:
         return {**out, "session_id": conversation}
     return out
 

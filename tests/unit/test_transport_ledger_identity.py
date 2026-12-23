@@ -322,6 +322,7 @@ _DECLARED = "conv-7"
 _READS = [
     pytest.param("knowledge.get", DOCUMENT, id="input-has-no-session"),
     pytest.param("memory.get", MEMORY, id="input-has-a-session"),
+    pytest.param("memory.get", {**MEMORY, "session_id": ""}, id="an-empty-session"),
 ]
 
 
@@ -351,8 +352,8 @@ def test_an_argument_and_a_pin_win_over_the_label(
 
 
 def test_a_row_with_no_org_takes_no_session(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Fails when a row under no org holds the declared conversation: no org's erasure of
-    a session would select it."""
+    """Fails when a row under no org holds the declared conversation: such a row holds no
+    agent, user or session of the call."""
     auth = _serve(monkeypatch, "memory.get").tokens["orgless"]
     with invocation.bind({"conversation_id": _DECLARED}), acting_as(auth):
         filed = ledger_identity("memory.get", {"memory_key": "k"}, failed=True)

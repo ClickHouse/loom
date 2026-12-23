@@ -542,23 +542,29 @@ ORDER BY cost_usd DESC
 
 ### Automatic recalls by trigger
 
-A coding-agent hook's request names what started it. Each value is a label the client
+A coding-agent hook's request can name what started it. Each value is a label the client
 declares, over HTTP in a header or over MCP in `_meta.loom` under the key's name, and the
-ledger row keeps it in `args`:
+ledger row keeps it in `args`. The Claude Code and Codex plugins send `hook_event` and
+neither of the other two, so the statement below returns rows only for a client that sends
+`recall_trigger`:
 
-| `args` key       | Header                  | Value                                                                                                                     |
-| ---------------- | ----------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `hook_event`     | `X-Loom-Hook-Event`     | the host event the hook ran on, such as `UserPromptSubmit`                                                                |
-| `recall_trigger` | `X-Loom-Recall-Trigger` | `session_start`, `first_prompt`, `prompt`, `topic`, `error`, `file`, `subagent` or `compaction`; any other word is dropped |
-| `recall_cause`   | `X-Loom-Recall-Cause`   | one line of at most 80 characters: the program and subcommand, or the end of the file path; a longer one is cut           |
+| `args` key       | Header                  | Value                                                                                                                                                     |
+| ---------------- | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `hook_event`     | `X-Loom-Hook-Event`     | the host event the hook ran on, such as `UserPromptSubmit`                                                                                                |
+| `recall_trigger` | `X-Loom-Recall-Trigger` | `session_start`, `first_prompt`, `prompt`, `topic`, `error`, `file`, `subagent` or `compaction`; any other word is dropped                                |
+| `recall_cause`   | `X-Loom-Recall-Cause`   | one line of at most 80 characters: the program and subcommand, or the end of the file path; a longer one is cut, and one over 1,024 characters is dropped |
 
 A row without a key declared none. The cause can name a file, so it goes to no span and no
 metric, and the row of a call in a restricted namespace, under no org or namespace, or to
-an op that retains no payload keeps the trigger without it. A
+an op that retains no payload keeps the trigger without it. The erasure of a user or a
+speaker writes `<erased>` over the cause on the ledger rows it scrubs. A
 [marked](../../architecture/document-sources.md) request's row keeps none of the three.
+`empty_packs` counts the packs that rendered no section; a `memory.for_file` row records no
+such count.
 
 ```sql
-SELECT args['recall_trigger'] AS trigger, count() AS calls, countIf(args['out_abstain'] = 'true') AS empty
+SELECT args['recall_trigger'] AS trigger, count() AS calls,
+       countIf(operation = 'context.pack' AND success AND args['out_pack_sections'] = '') AS empty_packs
 FROM loom.agent_events
 WHERE org = 'acme' AND kind = 'request' AND ts >= now() - INTERVAL 7 DAY
   AND args['recall_trigger'] != ''

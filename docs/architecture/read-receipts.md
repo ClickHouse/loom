@@ -515,7 +515,7 @@ a malformed value off rather than refuse the answer. No token subject and no
 `X-Loom-On-Behalf-Of` may start with `unmapped:`, in any case (`subject_refusal` in
 `server/core/principals.py`), so such a value never names a Loom principal.
 
-#### The session of a read that names none
+### The session of a read that names none
 
 A read that names no session carries the conversation its client declared, in the
 `X-Loom-Conversation-Id` header or as `conversation_id` in an MCP call's `_meta.loom`, as
@@ -526,9 +526,10 @@ narrowed token is pinned to win over it. It is a label the client chooses: it sc
 read, earns no recall credit and widens no access. Over MCP, a read whose client declares
 none (the plugin with `LOOM_SHUNT_REPORT=off`, and Codex) carries the id of its
 connection, which groups one client's reads, and its ledger row has `-`. The exposure row
-of the request has `-` in every one of these cases.
+of a read that names no session, under a token pinned to none, has `-` whether or not the
+client declared a conversation.
 
-#### The run of a read
+### The run of a read
 
 The run is the one every ledger files the request under (`ledger_run_for` in
 `server/observability/run_context.py`): the `run_id` of the op's input when the request

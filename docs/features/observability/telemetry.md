@@ -252,12 +252,13 @@ call's `_meta.loom`), else `-`. `prompt_id` and `tool_call_id` name the turn a r
 as the caller declared it: the `X-Loom-Prompt-Id` and `X-Loom-Tool-Call-Id` headers over
 HTTP, or `prompt_id` and `tool_call_id` in an MCP call's `_meta.loom`. Each is up to 128
 characters of letters, digits, `_`, `.`, `:` and `-`; a malformed id reads `''` and the
-call goes on. The worker row of a pass a request runs or starts carries that request's ids, also when the pass ends
-after the request has returned. `bot` and `audience` name the bot behind a call (the
-name in its `sa:<bot>` account, whether it reads as itself, under a person's delegation or
-as a trusted caller acting for a person) and the principal its answer reached (a person by
-login handle), `''` when unrecorded; the audience is recorded once
-`ops.capabilities.audience` reads `enforced`. The call's read receipts name the same bot.
+call goes on. The worker row of a pass a request runs or starts carries that request's
+ids, also when the pass ends after the request has returned. `bot` and `audience` name the
+bot behind a call (the name in its `sa:<bot>` account, whether it reads as itself, under a
+person's delegation or as a trusted caller acting for a person) and the principal its
+answer reached (a person by login handle), `''` when unrecorded; the audience is recorded
+once `ops.capabilities.audience` reads `enforced`. The call's read receipts name the same
+bot.
 `cost_by_model` books each model's share of `upstream_cost_usd`
 ([cost accounting](../../architecture/llm-architecture.md#cost-accounting)).
 `unpriced_calls`, and each entry's `unpriced`, count the calls whose model has no price

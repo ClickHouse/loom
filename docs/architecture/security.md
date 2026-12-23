@@ -1810,12 +1810,13 @@ and a handler's `gate_row` make for one call binds the `formerly`, `count_within
 call's ledger row is filed under (`ledger_identity` in `server/transport/_common.py`):
 the ones the call sent, an empty one as it is, whether or not the op's input declares the
 field, `-` for one it did not send, and the user a token is pinned to. The session of a
-call that names none is the conversation its client declared (`with_declared_session`). A
-history rule keyed on session counts by the declared session, which the client chooses; a
-limit that must hold against the client is keyed on agent or user. Over MCP a call
-that names no agent, or names its connection's, is filed under the connection's agent,
-whatever the op (`request_work.connection_agent`, noted where the transport binds the
-caller). For a call addressed
+call that names none, or sends an empty one, is the conversation its client declared
+(`with_declared_session`); an empty session is kept as it is only when the client declared
+no conversation. A history rule keyed on session counts by the declared session, which the
+client chooses; a limit that must hold against the client is keyed on agent or user. Over
+MCP a call that names no agent, or names its connection's, is filed under the connection's
+agent, whatever the op (`request_work.connection_agent`, noted where the transport binds
+the caller). For a call addressed
 by a row's id, and for a copy into another namespace, the handler admits the caller on
 the namespace that holds the row, or on the one the copy writes to, and then asks the
 gate for that namespace (`policy_gate.gate_row`), before it writes or serves. The handler
