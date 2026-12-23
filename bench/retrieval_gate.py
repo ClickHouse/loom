@@ -148,16 +148,10 @@ def served_default_reranker(value: str) -> str:
     return value.strip() or "none"
 
 
-def served_fusion_weights(value: str) -> dict[str, float]:
-    """The weights a recorded `FUSION_WEIGHTS_SETTING` serves, by leg, as the server parses
-    them (`parse_fusion_weights`), without the legs it weighs 1, as it weighs a leg it does
-    not name: {} when blank."""
-    return {leg: w for leg, w in parse_fusion_weights(value).items() if w != 1}
-
-
 def recorded_fusion_weights(value: Any) -> dict[str, float]:
-    """The weights a report's recorded `FUSION_WEIGHTS_SETTING` serves
-    (`served_fusion_weights`); SystemExit naming a value that is not the string
+    """The weights a report's recorded `FUSION_WEIGHTS_SETTING` serves, by leg, as the
+    server parses them (`parse_fusion_weights`), without the legs it weighs 1, as it weighs
+    a leg it does not name: {} when blank. SystemExit naming a value that is not the string
     `settings.list` serves, or one the server would refuse, as only a hand-edited report
     holds."""
     if not isinstance(value, str):
@@ -165,12 +159,13 @@ def recorded_fusion_weights(value: Any) -> dict[str, float]:
             f"a recorded {FUSION_WEIGHTS_SETTING} is not the string settings.list serves: {value!r}"
         )
     try:
-        return served_fusion_weights(value)
+        weights = parse_fusion_weights(value)
     except (ValueError, AttributeError) as e:
         # Bad JSON, an unknown leg or a weight out of range, or JSON that is no object.
         raise SystemExit(
             f"a recorded {FUSION_WEIGHTS_SETTING} is not one the server serves: {value!r} ({e})"
         ) from None
+    return {leg: w for leg, w in weights.items() if w != 1}
 
 
 def _as_served(value: Any, arm: str | None = None) -> Any:
@@ -285,9 +280,10 @@ def unmeasurable(
     for the half-life the one-leg condition guards a hand-built report, and otherwise
     names what a rerun that asks for `recent` also needs. Each refusal names every
     condition the recorded params and settings show unmet, so the rerun it asks for is
-    not refused in turn: `values`, the arm's two recorded values when both runs recorded
-    it, let a refusal of fusion weights in a ranking of one leg name the runs that a
-    hybrid ranking would still need (`unfused_weights`)."""
+    not refused in turn. `values`, the arm's two recorded values when both runs recorded
+    it, let it refuse fusion weights that change only legs the runs do not fuse
+    (`unfused_weights`), and in a ranking of one leg name the runs that a hybrid ranking
+    would still need."""
     params = report.get("params", {})
     named = params.get("rerank", report.get("settings", {}).get(QUERY_RERANK_SETTING))
     # A sent rerank is never empty (the harness refuses one), so this reads it as sent.
@@ -335,6 +331,8 @@ def unmeasurable(
         ):
             return f"{why}, and in search_mode hybrid {more}"
         return f"{why}: run each arm in search_mode hybrid, the default"
+    if setting == FUSION_WEIGHTS_SETTING and values and (more := unfused_weights(*values, report)):
+        return more
     prefer = _ran_at(report, "prefer")
     if setting == PRIOR_BOOST_SETTING and not any(p in prefer for p in PRIORS):
         return (
@@ -402,14 +400,18 @@ def check_pair(
     one, other = arm_values(baseline, treatment, arm_field=arm_field, arm_setting=arm_setting)
     if arm_setting is not None:
         recorded = all(arm_setting in r.get("settings", {}) for r in (baseline, treatment))
-        # Two recorded values that serve one setting changed nothing, whatever else the
-        # runs could not measure: said first, so no rerun is asked for in vain.
-        if recorded and _as_served(one, arm_setting) == _as_served(other, arm_setting):
-            raise SystemExit(f"the arms do not differ in {arm_setting}")
         # The params, and the settings outside the arm, are equal, so the baseline speaks
         # for both; asked before a missing record, so no run is repeated only to record a
         # setting it cannot measure.
-        if cannot := unmeasurable(arm_setting, baseline, (one, other) if recorded else None):
+        cannot = unmeasurable(arm_setting, baseline, (one, other) if recorded else None)
+        # Two recorded values the server serves as one changed nothing: said with whatever
+        # else the runs cannot measure, so the rerun it asks for is not refused in turn.
+        if recorded and _as_served(one, arm_setting) == _as_served(other, arm_setting):
+            raise SystemExit(
+                f"the arms do not differ in {arm_setting}"
+                + (f", and the reports cannot measure it: {cannot}" if cannot else "")
+            )
+        if cannot:
             raise SystemExit(f"the reports cannot measure {arm_setting}: {cannot}")
     if arm_field is not None:
         missing = _sides(_unnamed(one), _unnamed(other))
@@ -425,10 +427,8 @@ def check_pair(
         why = f"no recorded {arm_setting}; run again with --setting {arm_setting}"
     if missing:
         raise SystemExit(f"{missing}: {why}")
-    if _as_served(one, arm_setting) == _as_served(other, arm_setting):
-        raise SystemExit(f"the arms do not differ in {arm_field or arm_setting}")
-    if arm_setting == FUSION_WEIGHTS_SETTING and (cannot := unfused_weights(one, other, baseline)):
-        raise SystemExit(f"the reports cannot measure {arm_setting}: {cannot}")
+    if arm_field is not None and _as_served(one) == _as_served(other):
+        raise SystemExit(f"the arms do not differ in {arm_field}")
 
 
 def by_class(report: Mapping[str, Any]) -> dict[str, dict[str, Mapping[str, Any]]]:

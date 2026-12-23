@@ -396,6 +396,13 @@ HALF_LIFE_UNASKED_UNWEIGHED = (
             None,
         ),
         (
+            "search_prior_recent_half_life_days",
+            (30.0, 7.0),
+            {"prefer": ["recent"]},
+            {"search_fusion_weights": '{"lexical": 2}'},
+            None,
+        ),
+        (
             "search_fusion_weights",
             ("", '{"lexical": 1.2}'),
             {"rerank": "none", "search_mode": "lexical"},
@@ -434,6 +441,7 @@ HALF_LIFE_UNASKED_UNWEIGHED = (
         "half-life-prefer-current-recency-weight-0",
         "half-life-no-condition-met",
         "half-life-recency-weighed",
+        "half-life-recency-unnamed",
         "weights-lexical-mode",
         "k-semantic-mode",
         "k-semantic-rewrite",
@@ -636,19 +644,25 @@ def test_a_weight_record_the_server_would_not_serve_is_refused_by_name(
 
 
 @pytest.mark.parametrize(
-    ("setting", "values"), [(WEIGHTS, ("", '{"lexical": 1}')), ("search_fusion_rrf_k", (60, 60))]
+    ("setting", "values", "params", "why"),
+    [
+        (WEIGHTS, ("", '{"lexical": 1}'), {"search_mode": "lexical"}, ONE_LEG),
+        ("search_fusion_rrf_k", (60, 60), {"search_mode": "lexical"}, ONE_LEG),
+        ("memory_search_hyde_timeout_s", (5.0, 5.0), {}, NO_RUN),
+        ("search_fusion_rrf_k", (60, 60), {}, None),
+    ],
+    ids=["weights-one-leg", "k-one-leg", "hyde-timeout", "k-hybrid"],
 )
-def test_one_leg_runs_of_one_recorded_value_are_refused_as_one_arm_first(
-    setting: str, values: tuple[Any, Any]
+def test_runs_of_one_recorded_value_are_refused_with_what_they_cannot_measure(
+    setting: str, values: tuple[Any, Any], params: dict[str, Any], why: str | None
 ) -> None:
-    """Fails when two runs of one leg that recorded one value of a setting are sent to
-    rerun in hybrid mode, a pair the gate would then refuse as one arm: that they changed
-    nothing is said at once."""
-    reports = [
-        _report(_scores(300, 0.5), params={"search_mode": "lexical"}, settings={setting: v})
-        for v in values
-    ]
-    with pytest.raises(SystemExit, match=f"^the arms do not differ in {setting}$"):
+    """Fails when two runs that recorded one value of a setting are refused for one reason
+    alone: that they changed nothing, or what they cannot measure, so the rerun the
+    refusal asks for is refused in turn for the other."""
+    reports = [_report(_scores(300, 0.5), params=params, settings={setting: v}) for v in values]
+    same = f"^the arms do not differ in {setting}"
+    refusal = f"{same}, and the reports cannot measure it: .*{why}" if why else f"{same}$"
+    with pytest.raises(SystemExit, match=refusal):
         gate(*reports, arm_setting=setting)
 
 

@@ -615,13 +615,13 @@ knows the two runs cannot measure:
   `--param prefer` naming `recent` and a recency weight above 0, over passages of
   different ages.
 
-Two runs whose recorded values serve one setting are refused as one arm before any other
-check of it, and a refusal names every condition the recorded params and settings show
-unmet, so the rerun it asks for is not refused in turn: fusion weights in runs of one leg
-whose change a hybrid run would not fuse either are refused with the runs that would fuse
-it, and a half-life arm with the fixes for each of its three conditions. A recorded
-`search_fusion_weights` that is not a string the server serves, as only a hand-edited
-report holds, is refused by name.
+Two runs whose recorded values the server serves as one value are refused as one arm,
+together with anything else the gate knows they cannot measure, and a refusal names every
+condition the recorded params and settings show unmet, so the rerun it asks for is not
+refused in turn: fusion weights in runs of one leg whose change a hybrid run would not
+fuse either are refused with the runs that would fuse it, and a half-life arm with the
+fixes for each of its three conditions. A recorded `search_fusion_weights` that is not a
+string the server serves, as only a hand-edited report holds, is refused by name.
 
 Once both runs recorded `search_fusion_weights`, the gate reads the two values as the
 server does, a leg not named weighing 1, so two spellings of one set of weights are one
