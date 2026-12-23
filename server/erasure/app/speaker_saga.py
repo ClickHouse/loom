@@ -1409,6 +1409,27 @@ async def _copies_holding(
     return holding
 
 
+async def _record_kept(run: SpeakerRun, ns: str, heads: Mapping[str, LoadedDoc]) -> None:
+    """Each head of `heads`, whose plan writes nothing, recorded `document` again with no
+    turn removed (`_rewrite_retrying`'s record when the fresh head has nothing to change)
+    when it is the revision just above its record and holds a turn the record names as
+    removed. A record guards one write, the rewrite of the revision it names, which would
+    store that next revision and holds none of those turns: so a source wrote it, the
+    rewrite stored nothing, and the step stopped before its second try recorded so. The
+    record keeps its revision and `new`."""
+    recorded = await run.values("document", ns, sorted(heads))
+    rows: list[Item] = []
+    for uri, value in recorded.items():
+        item = json.loads(value or "{}")
+        d = heads[uri]
+        if d.row.revision != int(item.get("rev") or 0) + 1:
+            continue
+        if returned_turns(d, item, skip=frozenset()):
+            kept = {**item, "turns": 0, "participants": 0, "retitled": False, "removed": []}
+            rows.append(("document", ns, uri, speaker_items.dumps(kept)))
+    await run.record(rows)
+
+
 async def _rewrite_page(
     run: SpeakerRun,
     ns: str,
@@ -1425,10 +1446,13 @@ async def _rewrite_page(
     wait_turns: dict[str, int] = {}
     plans: list[tuple[LoadedDoc, Plan]] = []
     left: dict[str, LoadedDoc | None] = {}
+    idle: dict[str, LoadedDoc] = {}
     for uri, d in loaded.items():
         p = plan_document(run, ns, d, sel)
         if _left_person(run, ns, sel, uri, p):
             left[uri] = d
+        if p is None or not p.writes():
+            idle[uri] = d
         if p is None:
             continue
         if p.title_kept:
@@ -1440,6 +1464,7 @@ async def _rewrite_page(
             wait_turns[uri] = len(p.m.turn_ids)
             continue
         plans.append((d, p))
+    await _record_kept(run, ns, idle)
     await _record_gone(run, ns, left, deleted=False)
     await run.record(titles)
     await _hold_waits(run, ns, waits, wait_turns, {u: loaded[u].source_name for u in waits})
@@ -1461,7 +1486,9 @@ async def _rewrite_retrying(
     head's revision, so a decision mined late from the fresh head, which stays, is not
     purged (`speaker_decisions.late_edges` reads up to that revision); the versions below
     the fresh head go as below any recorded document, and `_count_documents` counts the
-    document as one whose head moved past the record, with no turn removed."""
+    document as one whose head moved past the record, with no turn removed. A step that
+    stops between the two records leaves the first, which its rerun replaces the same way
+    (`_record_kept`)."""
     r = await speaker_documents.rewrite_document(
         run.org, ns, d, p.m, p.retitle_at, erasure_id=run.erasure_id, actor=run.actor
     )
@@ -1472,8 +1499,8 @@ async def _rewrite_retrying(
         return r
     again = plan_document(run, ns, fresh, sel)
     if again is None or not again.writes():
-        kept = again or Plan(m=_NO_MATCH, retitle_at=None, title_kept=False, new=p.new)
-        await run.record([("document", ns, d.source_uri, kept.value(d))])
+        kept = Plan(m=_NO_MATCH, retitle_at=None, title_kept=False, new=p.new).value(d)
+        await run.record([("document", ns, d.source_uri, kept)])
         return Rewritten(False, False, fresh.row.revision, 0, 0, False)
     await run.record([("document", ns, fresh.source_uri, again.value(fresh))])
     r = await speaker_documents.rewrite_document(
