@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from server.knowledge.api.models_knowledge import KnowledgeGetInput
+from server.knowledge.api.models_knowledge import KnowledgeGetInput, KnowledgeSearchInput
 from server.observability.event_args import project_args, project_result
 
 
@@ -47,14 +47,15 @@ def test_a_knob_sent_with_a_value_the_request_refuses_is_left_out() -> None:
 
 
 def test_a_search_expand_keeps_its_links_knobs() -> None:
-    args = project_args(
-        {"query": "q", "expand": {"links": {"relations": ["fixes"], "authority": "all"}}}
-    )
+    def search(raw: dict[str, Any]) -> dict[str, str]:
+        return project_args(raw, KnowledgeSearchInput)
+
+    args = search({"query": "q", "expand": {"links": {"relations": ["fixes"], "authority": "all"}}})
     assert args["expand"] == "authority=all,relations=1"
     assert "fixes" not in str(args)
-    assert project_args({"expand": {"links": {}}})["expand"] == "default"
-    assert "expand" not in project_args({"expand": {}})
-    assert "expand" not in project_args({"expand": "links"})
+    assert search({"expand": {"links": {}}})["expand"] == "default"
+    assert "expand" not in search({"expand": {}})
+    assert "expand" not in search({"expand": "links"})
 
 
 def test_a_graph_reports_its_depth_and_nodes() -> None:

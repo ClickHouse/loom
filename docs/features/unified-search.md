@@ -138,7 +138,7 @@ that answered, and their matches stay.
 | `snippet_chars`      | 40–4,000: cut each document hit's text to a window around the match ([shaping a reply](#shaping-a-reply)).                                                                                                                                                                                                               |
 | `fields`             | Only these hit fields; each hit keeps what addresses it ([shaping a reply](#shaping-a-reply)).                                                                                                                                                                                                                           |
 | `format`             | `objects` (default) or `table`: each section's hits as `columns`, `rows` and `constants` ([shaping a reply](#shaping-a-reply)).                                                                                                                                                                                          |
-| `expand`           | `{"links": {}}` adds each knowledge hit's readable links under `linked`, `relations` and `limit` choosing which; the ranking is unchanged ([linked items](#linked-items)). |
+| `expand`             | `{"links": {}}` adds each knowledge hit's readable links under `linked`, `relations` and `limit` choosing which; the ranking is unchanged ([linked items](#linked-items)).                                                                                                                                               |
 
 ### Live connected sources
 
@@ -747,8 +747,8 @@ result starts with that block's sentence. `namespaces`, `page`, `live`, `bodies:
 "unit"`, `reviewed_only`, a date window, the literal filters (`contains`, `match:
 "all"`, `uri_prefix`), the source filters, an order by date, `recheck_permissions`,
 `expand` and a `sections` list that names no section answering then are refused beside a
-time field with
-`PAST_TIME_UNSUPPORTED` ([past-time reads](./memory/past-time-reads.md#search-and-ask)),
+time field with `PAST_TIME_UNSUPPORTED`
+([past-time reads](./memory/past-time-reads.md#search-and-ask)),
 and so are the document filters (`session_ids`, `source_classes`, `formats`,
 `block_types`) beside `as_of`, under which no section that answers reads documents.
 

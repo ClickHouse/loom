@@ -744,13 +744,14 @@ def _shed_fit(fit: _Fit, size: int) -> _Fit | Fitted:
     then, when the whole reply still measures over, all of it. A reply that then fits is
     served uncut; else the fit of the reply as shed, under the arguments already dumped.
     A reply whose items carry nothing to shed is left to the cut after one pass."""
-    shed: dict[str, Any] | None = None
+    shed = fit.payload
     for over in (size - fit.chars, None):
-        shed = _shed(fit, over)
-        if shed is None:
+        lean = _shed(fit, over)
+        if lean is None:
             return fit
-        if fit.measure.whole(shed) <= fit.chars:
-            return _served(shed, fit.shape, fit.offset)
+        if fit.measure.whole(lean) <= fit.chars:
+            return _served(lean, fit.shape, fit.offset)
+        shed = lean
     return dataclasses.replace(fit, payload=shed, arguments=fit.args)
 
 

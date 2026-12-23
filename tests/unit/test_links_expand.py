@@ -95,8 +95,19 @@ async def _query(
     """The search.query answer whose knowledge section serves `hits`, dumped as on the
     wire."""
 
-    async def plan(_input: SearchInput, *, parked: Any = None) -> Any:
-        return SimpleNamespace(view="full", live_applied=None)
+    async def plan(_input: SearchInput, *, parked: Any = None, served: Any = None) -> Any:
+        # A plan of what is held now, by relevance, with no named set of namespaces.
+        return SimpleNamespace(
+            view="full",
+            order="relevance",
+            instants=None,
+            named=None,
+            repo_namespace="",
+            unread_count=None,
+            order_applied=None,
+            live_applied=None,
+            recheck_applied=None,
+        )
 
     async def sections(_plan: Any, _deadline: Any) -> tuple[dict[str, Any], Coverage]:
         cov = Coverage(complete=True, summary="")
@@ -797,7 +808,7 @@ async def test_a_relation_no_namespace_of_the_scope_registers_is_refused_before_
         searched.append("knowledge.search")
         return KnowledgeSearchOutput(results=[_hit(P)], embedding_model="m")
 
-    async def plan(_input: SearchInput, *, parked: Any = None) -> Any:
+    async def plan(_input: SearchInput, *, parked: Any = None, served: Any = None) -> Any:
         searched.append("search.query")
         raise AssertionError("the search ran")
 

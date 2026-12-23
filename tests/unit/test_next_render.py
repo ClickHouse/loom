@@ -122,7 +122,7 @@ def test_continuations_sit_where_the_output_models_declare_them() -> None:
             "cut": {"next": {}, "next_live": {}},
         },
         "knowledge": hit,
-        "catalog": hit,
+        "catalog": {"results": {"next": {}}},
     }
     assert continuation_places("task.pull") == continuation_places("memory.set") == {}
 
