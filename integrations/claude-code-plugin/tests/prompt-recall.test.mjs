@@ -972,15 +972,24 @@ test("a marked record given whole is whole, and its part of the legend stays onl
 
 test("a marked record cut to 300 characters keeps the lead and text of the note", () => {
   const key = "memory:ns/env";
-  for (const label of ["", "(contradicted by the user on 2026-12-05; confirm first) "]) {
-    const before = `- [${key} by=dana] ${label}${REPLACED}`;
-    const cut = (text, max = 300) => cutRecord(`${before}${JSON.stringify(text)}`, max, key);
+  const labels = [
+    "",
+    "(contradicted by the user on 2026-12-05; confirm first) ",
+    "(its code changed since it was written: check before relying on it; `f` is now `g` at b.ts) ",
+  ];
+  // Without the lead too: a `;` in a label or in the note on the code ends no sentence of the note.
+  for (const before of labels.flatMap((label) => [REPLACED, ""].map((lead) => `- [${key} by=dana] ${label}${lead}`))) {
+    const cut = (value, max = 300) => cutRecord(`${before}${JSON.stringify(value)}`, max, key);
     const line = cut(`Export REDIS_URL first. ${"Then run the integration tests ".repeat(20)}`);
     assert.equal(line, `${before}"Export REDIS_URL first.${CUT_MARK(key)}`);
     // No sentence of the note ends in the room: it is cut at a word, not behind the lead's sentence.
     const words = cut("Export REDIS_URL before the integration tests ".repeat(20));
     assert.ok(words.length <= 300 && words.startsWith(`${before}"Export REDIS_URL `), words);
-    assert.equal(cut("Export it.", before.length + CUT_MARK(key).length), null, "no room for text of the note");
+    // No room for text of the note: none at all, or only for what opens its JSON.
+    const least = before.length + CUT_MARK(key).length;
+    for (const room of [0, 1]) assert.equal(cut("Export it.", least + room), null);
+    assert.equal(cut({ run: "Export it." }, least + 2), null);
+    assert.equal(cut("Export it.", least + 7), `${before}"Export${CUT_MARK(key)}`);
   }
 });
 

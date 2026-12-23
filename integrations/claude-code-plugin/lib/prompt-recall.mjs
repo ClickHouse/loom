@@ -657,7 +657,8 @@ export function cutRecord(text, max, key) {
   const mark = ` ...[cut here: ${call ? `${call} reads the whole record` : `the whole record is under ${key}`}]`;
   const labels = textAt(line);
   const body = line.slice(labels, Math.max(0, max - mark.length)).trimEnd();
-  if (!labels || !body) return null;
+  // What opens a JSON value is no text yet.
+  if (!labels || /^[[{]*"?$/.test(body)) return null;
   let end = 0;
   for (const found of body.matchAll(SENTENCE_END)) end = found.index + found[0].length;
   const kept = body.slice(0, end || body.lastIndexOf(" ") + 1 || body.length).trimEnd();
