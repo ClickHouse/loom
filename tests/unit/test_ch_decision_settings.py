@@ -1998,6 +1998,25 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         after="",
         ch=c,  # type: ignore[arg-type]
     ),
+    # What an undo counts, and the removals its end counts again.
+    "archive import undo count": lambda c: archive_imports.undo_figures(
+        "acme",
+        "docs",
+        "chat://acme/",
+        "src:chat",
+        _JOB,
+        b"",
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "archive import undo removals": lambda c: archive_imports.removed_since(
+        "acme",
+        "docs",
+        "chat://acme/",
+        "src:chat",
+        _JOB,
+        datetime(2026, 1, 1, tzinfo=UTC),
+        ch=c,  # type: ignore[arg-type]
+    ),
     "source copies": lambda c: source_store.every_copy("acme", "docs", "source:notes", ch=c),  # type: ignore[arg-type]
     "source copies at addresses": lambda c: source_store.revisions_at(
         "acme",

@@ -72769,6 +72769,23 @@ pub struct ArchiveCountsOut {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct ArchiveUndoOut {
+    #[serde(default = "default_archive_undo_out_documents")]
+    pub documents: Integer,
+    #[serde(default = "default_archive_undo_out_removed")]
+    pub removed: Integer,
+    #[serde(default = "default_archive_undo_out_held")]
+    pub held: Integer,
+    #[serde(default = "default_archive_undo_out_rewritten")]
+    pub rewritten: Integer,
+    #[serde(default = "default_archive_undo_out_preview_sha256")]
+    pub preview_sha256: String,
+    #[serde(default = "default_archive_undo_out_expires_at")]
+    pub expires_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct KnowledgeSourceArchiveImport {
     pub job_id: String,
     pub state: String,
@@ -72784,6 +72801,8 @@ pub struct KnowledgeSourceArchiveImport {
     pub confirmed_by: String,
     #[serde(default = "default_knowledge_source_archive_import_cancelled_by")]
     pub cancelled_by: String,
+    #[serde(default = "default_knowledge_source_archive_import_undone_by")]
+    pub undone_by: String,
     #[serde(default = "default_knowledge_source_archive_import_created_at")]
     pub created_at: String,
     #[serde(default = "default_knowledge_source_archive_import_confirmed_at")]
@@ -72802,6 +72821,8 @@ pub struct KnowledgeSourceArchiveImport {
     pub counts: ArchiveCountsOut,
     #[serde(default = "default_knowledge_source_archive_import_changed_channels")]
     pub changed_channels: Vec<String>,
+    #[serde(default = "default_knowledge_source_archive_import_undo")]
+    pub undo: Option<ArchiveUndoOut>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -72877,6 +72898,12 @@ pub struct KnowledgeSourceImportArchiveInput {
         deserialize_with = "present_value"
     )]
     pub cancel_job: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub undo_job: Option<String>,
 }
 impl KnowledgeSourceImportArchiveInput {
     pub fn new(name: impl Into<String>) -> Self {
@@ -72892,6 +72919,7 @@ impl KnowledgeSourceImportArchiveInput {
             confirm: None,
             preview_sha256: None,
             cancel_job: None,
+            undo_job: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -72940,6 +72968,10 @@ impl KnowledgeSourceImportArchiveInput {
     }
     pub fn cancel_job(mut self, cancel_job: impl Into<String>) -> Self {
         self.cancel_job = Some(cancel_job.into());
+        self
+    }
+    pub fn undo_job(mut self, undo_job: impl Into<String>) -> Self {
+        self.undo_job = Some(undo_job.into());
         self
     }
     pub async fn send(
@@ -163587,6 +163619,9 @@ fn default_knowledge_source_archive_import_confirmed_by() -> String {
 fn default_knowledge_source_archive_import_cancelled_by() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_knowledge_source_archive_import_undone_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_knowledge_source_archive_import_created_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -163673,6 +163708,27 @@ fn default_knowledge_source_archive_import_counts() -> ArchiveCountsOut {
 }
 fn default_knowledge_source_archive_import_changed_channels() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_archive_undo_out_documents() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_archive_undo_out_removed() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_archive_undo_out_held() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_archive_undo_out_rewritten() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_archive_undo_out_preview_sha256() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_archive_undo_out_expires_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_archive_import_undo() -> Option<ArchiveUndoOut> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_import_archive_output_starts_after() -> String {
     serde_json::from_str("\"\"").expect("schema default")

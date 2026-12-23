@@ -10,6 +10,11 @@ returns a job's 'index' row, which only the sync worker reads and writes, by its
 (`index_of`, `insert_index`), as it reads whether a job was cancelled (`cancel_requested`).
 The org's failed imports `ops.incidents` lists decide nothing and read as any read does
 (`failing`).
+
+The documents an import wrote are read within the job's address prefix, as decisions: a
+page of the live ones for an undo to remove (`import_copies`), their count and preview
+hash in one aggregate (`undo_figures`), and those removed since an undo started
+(`removed_since`).
 """
 
 from __future__ import annotations
@@ -358,6 +363,28 @@ async def active_in_org(org: str, *, ch: _CHClient | None = None) -> list[JobVie
     )
 
 
+# The copies under a job's address prefix that the sync worker wrote under the source's tag
+# carrying the job in `source_import_job`, each address once at its newest version.
+_JOB_COPIES: Final = (
+    "FROM loom.documents FINAL "
+    "WHERE org = {org:String} AND namespace = {ns:String} "
+    "AND startsWith(source_uri, {prefix:String}) "
+    "AND has(tags, {tag:String}) AND actor = {actor:String} "
+    "AND JSONExtractString(metadata, 'source_import_job') = {job:String}"
+)
+
+
+def _job_copies(org: str, namespace: str, prefix: str, tag: str, job_id: str) -> dict[str, Any]:
+    return {
+        "org": org,
+        "ns": namespace,
+        "prefix": prefix,
+        "tag": tag,
+        "actor": SYNC_WORKER_ACTOR,
+        "job": job_id,
+    }
+
+
 async def import_copies(
     org: str,
     namespace: str,
@@ -377,25 +404,71 @@ async def import_copies(
     client = ch or _default_client()
     with sequential_reads():
         rows = await client.query_all(
-            "SELECT source_uri, revision FROM loom.documents FINAL "
-            "WHERE org = {org:String} AND namespace = {ns:String} "
-            "AND startsWith(source_uri, {prefix:String}) AND source_uri > {after:String} "
-            "AND has(tags, {tag:String}) AND actor = {actor:String} AND superseded_at IS NULL "
-            "AND JSONExtractString(metadata, 'source_import_job') = {job:String} "
-            "ORDER BY source_uri LIMIT {lim:UInt32}",
+            f"SELECT source_uri, revision {_JOB_COPIES} AND superseded_at IS NULL "
+            "AND source_uri > {after:String} ORDER BY source_uri LIMIT {lim:UInt32}",
             params={
-                "org": org,
-                "ns": namespace,
-                "prefix": prefix,
+                **_job_copies(org, namespace, prefix, tag, job_id),
                 "after": after,
-                "tag": tag,
-                "actor": SYNC_WORKER_ACTOR,
-                "job": job_id,
                 "lim": int(limit),
             },
             settings=decision_settings(),
         )
     return [(str(r["source_uri"]), int(r["revision"])) for r in rows]
+
+
+async def undo_figures(
+    org: str,
+    namespace: str,
+    prefix: str,
+    tag: str,
+    job_id: str,
+    head: bytes,
+    *,
+    ch: _CHClient | None = None,
+) -> tuple[int, str]:
+    """How many live copies the job wrote are left under its address `prefix` (as
+    `import_copies` pages them), and the preview hash over their addresses that starts with
+    `head` (`source_controls.digest_head`): `digest_sorted`'s bytes, sorted bytewise as
+    Python sorts the text, in one aggregate with no address read back. A caller that needs
+    only the count sends b"" and leaves the hash. What an undo counts, so it reads as a
+    decision."""
+    client = ch or _default_client()
+    with sequential_reads():
+        rows = await client.query_all(
+            "SELECT count() AS n, lower(hex(SHA256(concat({head:String}, "
+            "arrayStringConcat(arraySort(groupArray(source_uri)), '\\n'), '\\n')))) AS sha "
+            f"{_JOB_COPIES} AND superseded_at IS NULL",
+            params={**_job_copies(org, namespace, prefix, tag, job_id), "head": head.decode()},
+            settings=decision_settings(),
+        )
+    if not rows:  # an aggregate answers one row; a stub client none
+        return 0, ""
+    return int(rows[0]["n"]), str(rows[0]["sha"])
+
+
+async def removed_since(
+    org: str,
+    namespace: str,
+    prefix: str,
+    tag: str,
+    job_id: str,
+    since: datetime,
+    *,
+    ch: _CHClient | None = None,
+) -> int:
+    """How many copies the job wrote under its address `prefix` were removed at or after
+    `since`: their newest version is the tombstone a removal copies from the head, with
+    the head's actor, tags and metadata. A restore replaces the tombstone, so a restored
+    copy is not counted. `superseded_at` holds whole seconds, and `since` is bound floored
+    to one."""
+    client = ch or _default_client()
+    with sequential_reads():
+        rows = await client.query_all(
+            f"SELECT count() AS n {_JOB_COPIES} AND superseded_at >= {{since:DateTime}}",
+            params={**_job_copies(org, namespace, prefix, tag, job_id), "since": since},
+            settings=decision_settings(),
+        )
+    return int(rows[0]["n"]) if rows else 0
 
 
 # The org's sources whose latest job, by its creation, ended `failed` within JOB_STALL with

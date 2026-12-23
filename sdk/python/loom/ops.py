@@ -27844,7 +27844,7 @@ class HeldItemOut(TypedDict, total=False):
 
 
 class KnowledgeSourceImportArchiveInput(TypedDict, total=False):
-    "Preview, confirm or cancel a chat source's import of its platform's workspace export."
+    "Preview, confirm, cancel or undo a chat source's import of its platform's workspace export."
 
     org: Required[str]
     namespace: Required[str]
@@ -27857,10 +27857,11 @@ class KnowledgeSourceImportArchiveInput(TypedDict, total=False):
     confirm: NotRequired[str]
     preview_sha256: NotRequired[str]
     cancel_job: NotRequired[str]
+    undo_job: NotRequired[str]
 
 
 class KnowledgeSourceImportArchiveBody(TypedDict, total=False):
-    "Preview, confirm or cancel a chat source's import of its platform's workspace export."
+    "Preview, confirm, cancel or undo a chat source's import of its platform's workspace export."
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -27873,6 +27874,7 @@ class KnowledgeSourceImportArchiveBody(TypedDict, total=False):
     confirm: NotRequired[str]
     preview_sha256: NotRequired[str]
     cancel_job: NotRequired[str]
+    undo_job: NotRequired[str]
 
 
 class KnowledgeSourceImportArchiveOutput(TypedDict, total=False):
@@ -27892,6 +27894,7 @@ class KnowledgeSourceArchiveImport(TypedDict, total=False):
     requested_by: NotRequired[str]
     confirmed_by: NotRequired[str]
     cancelled_by: NotRequired[str]
+    undone_by: NotRequired[str]
     created_at: NotRequired[str]
     confirmed_at: NotRequired[str]
     started_at: NotRequired[str]
@@ -27901,6 +27904,7 @@ class KnowledgeSourceArchiveImport(TypedDict, total=False):
     preview_expires_at: NotRequired[str]
     counts: NotRequired["ArchiveCountsOut"]
     changed_channels: NotRequired[list[str]]
+    undo: NotRequired[Optional["ArchiveUndoOut"]]
 
 
 class ArchiveCountsOut(TypedDict, total=False):
@@ -27928,6 +27932,15 @@ class ArchiveChannelCountOut(TypedDict, total=False):
     messages: NotRequired[int]
     documents: NotRequired[int]
     days: NotRequired[int]
+
+
+class ArchiveUndoOut(TypedDict, total=False):
+    documents: NotRequired[int]
+    removed: NotRequired[int]
+    held: NotRequired[int]
+    rewritten: NotRequired[int]
+    preview_sha256: NotRequired[str]
+    expires_at: NotRequired[str]
 
 
 class KnowledgeSourceInspectInput(TypedDict, total=False):

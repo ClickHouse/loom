@@ -1966,7 +1966,7 @@ List the values a source's documents hold aside (`hold` secret policy), or relea
 
 ## `knowledge.source.import_archive`
 
-Preview, confirm or cancel a chat source's import of its platform's workspace export.
+Preview, confirm, cancel or undo a chat source's import of its platform's workspace export.
 
 `POST /v1/knowledge.source.import_archive` · not served over MCP · role `admin` · write · experimental
 
@@ -1983,11 +1983,12 @@ Preview, confirm or cancel a chat source's import of its platform's workspace ex
 | `confirm` | `str` | `''` | The source's name, to start the import of its previewed job; sent with preview_sha256 and nothing else. |
 | `preview_sha256` | `str` | `''` | The preview_sha256 of the source's unexpired previewed job, which the confirm starts. |
 | `cancel_job` | `str` | `''` | The id of the source's job to stop; what it wrote stays. |
+| `undo_job` | `str` | `''` | The id of the source's ended job whose documents to remove: with dry_run for their count and its preview_sha256, or with confirm and that preview_sha256 to start the undo. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `name` | `str` | The source name. |
-| `job` | `KnowledgeSourceArchiveImport` | The job the call recorded, confirmed or stopped. |
+| `job` | `KnowledgeSourceArchiveImport` | The job the call recorded, confirmed or stopped, or whose undo it counted or queued. |
 | `starts_after` | `str` | When the source's next turn may start, ISO UTC; '' when none was requested. |
 
 ## `knowledge.source.inspect`

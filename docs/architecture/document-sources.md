@@ -4193,10 +4193,11 @@ op writes a job, and a turn reads one, only once every live process runs the mig
 that brings the job table, the rule that reads a job's state, the hold on a job's upload
 parts and the guard that keeps live sync off an imported copy.
 
-**The op.** `server/knowledge/app/archive_import.py` serves three modes, `dry_run` with
-`upload_ids`, `confirm` with `preview_sha256`, and `cancel_job`; a call sends exactly one
-(`MODE_REQUIRED`, `MODES_CONFLICT`), and a confirm or a cancel nothing else. It refuses
-before it writes anything, in this order:
+**The op.** `server/knowledge/app/archive_import.py` serves four modes, `dry_run` with
+`upload_ids`, `confirm` with `preview_sha256`, `cancel_job`, and `undo_job` with `dry_run`
+or with `confirm` and `preview_sha256` (the undo, below); a call sends exactly one
+(`MODE_REQUIRED`, `MODES_CONFLICT`), and a confirm, a cancel or an undo nothing else. An
+import refuses before it writes anything, in this order:
 
 1. The fleet gate: 503 `rollout_incomplete` until every live process runs the job table's
    migration.
@@ -4220,8 +4221,9 @@ turn and audits `knowledge.source.archive_import.preview`. The job has no expiry
 its preview ends; from its insert it holds its parts. A cancel writes a `cancel` decision
 on a previewing, previewed, queued or running job of the source, asks for a turn when the
 worker must stop it (a previewing or running job), and audits
-`knowledge.source.archive_import.cancel`; a job in any other state is answered as it is.
-A job of another source, an earlier source of the name or another namespace answers as an
+`knowledge.source.archive_import.cancel`; an undo that waits or runs answers 409
+`undo_not_cancellable`, and a job in any other state is answered as it is. A job of
+another source, an earlier source of the name or another namespace answers as an
 unknown id.
 
 A confirm names the source in `confirm`, else 422 `CONFIRM_REQUIRED` with the job, and
@@ -4326,7 +4328,7 @@ and an expiry 24 hours later, while the job holds its parts. Other endings and s
 - a new pause asks for one more turn, so an error that passes costs a request gap.
 
 **The import.** A turn's leg takes the source's oldest job that reads `previewing`,
-`queued` or `running`. A queued job starts first: its row reads `running`, with its counts
+`queued`, `running`, `undo_queued` or `undoing`. A queued job starts first: its row reads `running`, with its counts
 and position reset, so the import's figures are its own beside the preview's. The import
 walks the export as the preview does, in the same order (the channel-days each day file
 plans, then the threads rooted on that day), under the same rules, and writes each
@@ -4352,8 +4354,51 @@ cancelled, while a leg starts it, so the leg reads the decisions again once its 
 `running`, and the import's first day file reads them too: a cancel found then ends the
 job before it writes.
 
-Every end of a job (`done`, `cancelled`, `failed`, `refused`) is audited as
-`knowledge.source.archive_import.ended` with its state, error and counts, and counted in
+**The undo.** An undo removes the documents a job wrote that nothing has written since. `undo_job` with
+`dry_run` names a job that ended `done`, `cancelled`, `failed` or `undone`, and counts its
+documents whose newest version still carries it: the sync worker's copies under the
+source's tag and the address prefix of the export's workspace, with the job's id in
+`source_import_job`. One aggregate over the prefix's key range of the documents table
+answers the count and the preview hash over the job, the source and the sorted addresses,
+the hash `source_controls.preview_sha256` gives for them (`archive_imports.undo_figures`).
+The dry run stores both on the job's `undo_preview` decision with an expiry an hour later,
+replacing the older one, and audits `knowledge.source.archive_import.undo_preview`; a
+count of zero stores no hash, so no confirm matches it. A job still open answers 409
+`IMPORT_IN_PROGRESS`, a stalled one `job_stalled` (the source's next turn ends it), and
+any other that imported nothing `not_imported`. Under the Postgres authority, while a
+document under the prefix still waits on its publication to ClickHouse, the call answers
+503 `publication_pending` and counts nothing, so a count reads each address at its newest
+version.
+
+A confirm names the source in `confirm`, else 422 `CONFIRM_REQUIRED` with the stored
+count, and sends the stored hash before it expires, else 409 `preview_stale`; neither
+counts anything. It then counts once more at the preview's `as_of`: 409 `nothing_to_undo`
+when no document is left, `preview_stale` with the new count when the hash moved. Under
+the org's claim and the sources lease it checks the stored hash, the source's other jobs
+and the org's cap again, writes the `undo` decision with the deciding principal and the
+hash, asks the source for a turn and audits `knowledge.source.archive_import.undo`. The
+job reads `undo_queued` and counts toward the org's cap until the undo ends. Nothing stops
+an undo: importing the archive again brings its documents back.
+
+The leg marks the undo taken up, with the ended state the job came from and when the undo
+started, then pages the job's live copies in address order, 1,000 at a time, and retires
+each at the revision its page read (`knowledge.delete` with `expected_revision`,
+restorable by `knowledge.restore`): a copy live sync wrote again since is kept, and so is
+a copy a legal hold covers, which is counted. The undo writes no removal record: the job
+holds who decided it and its figures. Each removal spends one of the leg's
+`ARCHIVE_DOCUMENTS_PER_TURN`, never the pass's document bound, and the leg saves its
+figures and position after every 100 addresses, so a killed process repeats one batch at
+most. Past the last copy the undo waits until no document under the prefix owes its
+publication, then ends `undone` with its figures counted again from the store: `removed`
+from the job's tombstones since the undo started, `held` from the copies still carrying
+the job, and `rewritten` the rest of the confirmed count. A failing undo is tried again
+next turn; five failing turns in a row, or seven days with no progress, give the job back
+the ended state it came from, and another undo may follow, as one may after an undo that
+a hold kept documents from.
+
+Every end of a job (`done`, `cancelled`, `failed`, `refused`, `undone`) is audited as
+`knowledge.source.archive_import.ended` with its state, error and counts (an undo's with
+its figures), and counted in
 `loom.knowledge.archive_import.jobs` and `loom.knowledge.archive_import.job_seconds`.
 An import counts the messages each save of its job row adds, by outcome and skip reason
 (`loom.knowledge.archive_import.messages`), and the documents it wrote
@@ -5666,8 +5711,9 @@ suppression first:
   `copy_counts.withheld_sources`
   ([copies of a connection nobody verified](#copies-of-a-connection-nobody-verified)).
   `knowledge.source.import_archive` records a chat source's archive import as a dry run
-  job, confirms its preview or cancels one, for a namespace admin over HTTP or an SDK,
-  and `inspect` lists the source's jobs to its admins ([archive import](#archive-import)).
+  job, confirms its preview, cancels one or undoes one, for a namespace admin over HTTP or
+  an SDK, and `inspect` lists the source's jobs to its admins
+  ([archive import](#archive-import)).
   Python and TypeScript SDKs are regenerated.
 - **CLI.** `loom knowledge source add|update|list --namespace <ns> --link <url>...`
   (`--credential-file`, `--connected`), `loom knowledge source assign` (`--dry-run`
