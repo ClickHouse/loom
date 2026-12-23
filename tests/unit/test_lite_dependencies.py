@@ -56,6 +56,26 @@ def test_a_platform_extra_adds_its_pins_under_its_marker(
     ]
 
 
+def test_pillow_source_is_scoped_to_the_local_embedder() -> None:
+    """A project-wide constraint also forces wheel-only Lite and SDK installs to build Pillow."""
+    from packaging.requirements import Requirement
+
+    project = tomllib.loads((paths.REPO_ROOT / "pyproject.toml").read_text())
+    uv = project["tool"]["uv"]
+    constraints = uv.get("constraint-dependencies", [])
+    assert all(Requirement(req).name.lower() != "pillow" for req in constraints)
+    source = uv["sources"]["pillow"]
+    assert source["extra"] == "local-embedder"
+    lock = tomllib.loads((paths.REPO_ROOT / "uv.lock").read_text())
+    (pillow,) = [pkg for pkg in lock["package"] if pkg["name"] == "pillow"]
+    assert pillow["source"]["url"] == source["url"]
+    renderer = paths.REPO_ROOT / "dev/pipecat_demo/renderer-requirements.txt"
+    assert (
+        f"Pillow @ {source['url']} --hash={pillow['sdist']['hash']}"
+        in renderer.read_text().splitlines()
+    )
+
+
 def test_lite_checks_both_pypi_pins_before_publication(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:

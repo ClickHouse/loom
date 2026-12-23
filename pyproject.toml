@@ -194,6 +194,7 @@ scip = [
 # message when missing.
 local-embedder = [
   "fastembed>=0.9.1",   # the first to allow pillow 13, which fixes critical CVEs in 12.x
+  "pillow>13.0.0",
   "tokenizers>=0.23.2", # counts an input in the model's own tokens before inference
 ]
 
@@ -214,11 +215,9 @@ loom = "server.cli:main"
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
-# Fastembed pulls in Pillow. Pin the upstream ImageMath fix until it ships on PyPI.
-[tool.uv]
-constraint-dependencies = [
-  "pillow @ https://github.com/python-pillow/Pillow/archive/f1d7ae17507a9131ee5f7599dd045a6ef4d40e08.tar.gz#sha256=df52016021bf423b62e56a09d5feb303d3ff429c320df4b2dbe7dff6bff25e05",
-]
+# Only the local embedder builds the ImageMath fix. Lite and SDK installs use wheels.
+[tool.uv.sources]
+pillow = { extra = "local-embedder", url = "https://github.com/python-pillow/Pillow/archive/f1d7ae17507a9131ee5f7599dd045a6ef4d40e08.tar.gz" }
 
 [tool.hatch.build.targets.wheel]
 # The server wheel: the image installs it, and Loom Lite (lite/pyproject.toml) is it.
