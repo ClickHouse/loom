@@ -3581,6 +3581,11 @@ person. Tags match as stored, case-sensitively.
   none, and one a person stands behind keeps its own when an agent restates it
   (`protection_gate.holds`). Another text still replaces or disputes a row whatever
   repository either names.
+- **Private notes.** The tag `private-to:<team>` of a
+  [private note](security.md#private-notes) is the last part of its scope key, whatever its
+  line: the note is no peer, duplicate or conflict of a plain memory of the person's
+  namespace, nor of a note about another team. It scopes nothing else, so an
+  `apply_everywhere` keeps it.
 - **Rolling upgrade.** N-1 ignores the headers and serves scoped rows on every line
   ([rule 224](rolling-upgrades.md#the-rules)), N stamps no scope tag until every
   replica has the one-scope rules ([rule 232](rolling-upgrades.md#the-rules)), and a

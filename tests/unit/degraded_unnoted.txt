@@ -130,8 +130,6 @@ server/code/app/search/rerank.py::_rerank_stage::timeout::1                     
 server/code/app/search_cursor.py::get_pool::1                                          cache_fallback
 server/code/app/search_cursor.py::get_pool::2                                          cache_fallback
 server/code/app/search_cursor.py::put_pool._bg::1                                      write
-server/code/app/search_fanout.py::_count_withheld::1                                   answer  # a withheld count that fails is left out of withheld.audience, as code.search's design says: the code leg reads partial for the audience whether counted or not, and the page is whole
-server/code/app/search_fanout.py::_count_withheld::timeout::1                          answer  # a withheld count not read inside the fan-out's deadline is left out of withheld.audience, as code.search's design says: the code leg reads partial for the audience whether counted or not, and the page is whole
 server/code/app/search_memo.py::_ranking_fingerprint::1                                settings
 server/code/app/search_memo.py::enabled::1                                             settings
 server/code/app/search_memo.py::get::1                                                 cache_fallback

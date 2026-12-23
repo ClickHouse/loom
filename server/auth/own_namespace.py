@@ -61,7 +61,7 @@ async def caller_owns(org: str, namespace: str, owner_email: str, auth: AuthInfo
         return False
     person = person_behind(auth)
     if person:
-        return _person_owns(person, namespace, owner)
+        return person_owns(person, namespace, owner)
     # A delegated or on-behalf token is nobody's own, and an agent sign-up's account owns
     # only the namespace named after it: the registry is read for that one namespace.
     if not auth.is_service_account or auth.creator or namespace != owner:
@@ -98,10 +98,10 @@ async def creator_owns(org: str, namespace: str, owner_email: str, auth: AuthInf
             holder = creator.subject
     elif auth.is_service_account:
         holder = auth.subject
-    return bool(holder) and _person_owns(holder, namespace, owner)
+    return bool(holder) and person_owns(holder, namespace, owner)
 
 
-def _person_owns(person: str, namespace: str, owner: str) -> bool:
+def person_owns(person: str, namespace: str, owner: str) -> bool:
     """`person` owns `namespace`: it is the owner, and the namespace is a personal one or is
     named after its owner."""
     return person.casefold() == owner.casefold() and (
