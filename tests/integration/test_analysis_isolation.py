@@ -307,6 +307,21 @@ def test_escape_is_refused_or_reads_nothing_foreign(
     _assert_contained(_query(control_plane_url, seed, sql), seed)
 
 
+def test_a_statement_setting_a_profile_stamp_is_told_it_may_not(
+    control_plane_url: str, seed: _Seed, prefix: str
+) -> None:
+    """ClickHouse's own refusal of a statement that sets a CONST stamp, read as the unit
+    tests' copies of it are: fails when the statement runs, or when the refusal's wording
+    no longer names the setting where `refused_setting` reads it, so the answer gives no
+    cause."""
+    r = _query(control_plane_url, seed, f"SELECT 1 SETTINGS {prefix}loom_analyst_version = '0'")
+    assert r.status_code == 422, r.text
+    assert "Code 452 (SETTING_CONSTRAINT_VIOLATION)" in r.text, r.text
+    assert "a statement must not set Loom's analysis settings" in r.text, r.text
+    assert f"{prefix}loom_" not in r.text, r.text
+    _assert_contained(r, seed)
+
+
 def test_a_scope_read_inside_one_statement_reads_nothing_from_another(
     control_plane_url: str, seed: _Seed, prefix: str
 ) -> None:

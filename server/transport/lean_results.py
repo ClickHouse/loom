@@ -468,8 +468,8 @@ def fit_worklist(answer: dict[str, Any], bound: int) -> dict[str, Any]:
     the rows the reply carries, which the fit narrows and the ledger row counts
     (`request_work.note_reply_carried`)."""
     rows_key = "entries" if answer.get("entries") else "items"
-    held = list(answer.get(rows_key) or [])
-    rows = list(held)
+    rows = list(answer.get(rows_key) or [])
+    held = len(rows)
     out = {**answer, rows_key: rows}
     cut: set[str] = set()
     while rows and len(json.dumps(out, ensure_ascii=False)) > bound:
@@ -478,8 +478,8 @@ def fit_worklist(answer: dict[str, Any], bound: int) -> dict[str, Any]:
             {**k, "truncated": True} if k.get("kind") in cut else k
             for k in answer.get("kinds") or []
         ]
-    if len(rows) < len(held):
-        request_work.note_reply_carried("namespace.worklist", {rows_key: (0, len(rows), len(held))})
+    if len(rows) < held:
+        request_work.note_reply_carried("namespace.worklist", {rows_key: (0, len(rows), held)})
     return out
 
 
