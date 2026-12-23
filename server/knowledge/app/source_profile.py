@@ -20,7 +20,7 @@ from contextvars import ContextVar
 from itertools import batched
 from typing import TYPE_CHECKING, Any, Final
 
-from server.core.ch import query_tag, sequential_reads
+from server.core.ch import query_step_tag, sequential_reads
 from server.core.datetimes import utc_now
 from server.core.errors import PreconditionFailedError, ValidationError
 from server.identity.app.namespace_ontology import load_relations
@@ -144,7 +144,7 @@ async def for_sources(
         return found
     held: dict[tuple[str, str], list[dict[str, Any]]] = {}
     owners = dict(ids or {})
-    with query_tag("knowledge.source.profile"):
+    with query_step_tag("knowledge.source.profile"):
         for ns, names in missing.items():
             by_name = await read_profile_rows(org, ns, names)
             held.update({(ns, name): by_name[name] for name in names})
@@ -300,7 +300,7 @@ async def apply(src: KnowledgeSource, sent: SourceProfile) -> ProfileAnswer:
         # A source removed while this waited for the lease has its profile rows dropped:
         # none is written back for it, or for a later source of its name.
         src = await source_ops.fresh_under_lease(src, "knowledge.source.update")
-        with query_tag("knowledge.source.profile"):
+        with query_step_tag("knowledge.source.profile"):
             rows, before = await _stored(src)
             p = profiles.merge(before.profile, sent)
             await validate_all(src.org, src.namespace, p)
@@ -386,7 +386,7 @@ async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
     # Imported here: the link writer imports this module.
     from server.knowledge.app import item_links_write
 
-    with query_tag("knowledge.source.profile"):
+    with query_step_tag("knowledge.source.profile"):
         _, before = await _stored(src)
         candidate = profiles.merge(before.profile, sent)
         await validate_all(src.org, src.namespace, candidate)

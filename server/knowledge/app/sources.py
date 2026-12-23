@@ -2042,9 +2042,7 @@ async def handle_knowledge_source_inspect(
         await _fill_decisions(src, output)
         await _fill_retirements(src, output, viewer)
         await _fill_rate(src, output, viewer, detail, details=details)
-        if not domain.is_worker_source(src):
-            # A worker source takes no profile (`_set_profile`): none is answered.
-            await _fill_profile(src, output)
+        await _fill_profile(src, output)
         _fill_governance([src], [output], views)
         output.archive_imports = await _archive_imports(src, viewer)
         return output
@@ -2052,8 +2050,11 @@ async def handle_knowledge_source_inspect(
 
 async def _fill_profile(src: KnowledgeSource, output: KnowledgeSourceInspectOutput) -> None:
     """The source's stored link profile and its version, as the profile file of
-    `update --profile-file` holds it. A stored row that does not decode, or a read that
-    fails, leaves both out and is noted: the rest of the answer stands."""
+    `update --profile-file` holds it; none for a worker source, which takes no profile
+    (`_set_profile`). A stored row that does not decode, or a read that fails, leaves both
+    out and is noted: the rest of the answer stands."""
+    if domain.is_worker_source(src):
+        return
     try:
         stored = await source_profile.read(src)
     except Exception as e:  # noqa: BLE001 — the link profile must not fail the source's inspect
@@ -3119,6 +3120,8 @@ async def handle_knowledge_source_update(
     _require_profile_alone(input)
     src = await _source_to_update(input)
     with source_draw.live_scope(src):
+        if input.profile is not None:  # sent alone (`_require_profile_alone`)
+            return await _set_profile(src, input, input.profile)
         return await _update(src, input)
 
 
@@ -3157,9 +3160,8 @@ async def _set_profile(
 async def _update(
     src: KnowledgeSource, input: KnowledgeSourceUpdateInput
 ) -> KnowledgeSourceUpdateOutput:
-    if input.profile is not None:  # sent alone (`_require_profile_alone`)
-        return await _set_profile(src, input, input.profile)
-    # A dry run previews a `reads_as` mapping or a profile: no other change runs as one.
+    # A dry run previews a `reads_as` mapping or a profile (`_set_profile`): no other change
+    # runs as one.
     if input.reads_as is None and (input.dry_run or input.preview_sha256):
         raise BadConfigError(
             "dry_run previews a reads_as mapping or a profile, and preview_sha256 confirms "
@@ -3984,11 +3986,11 @@ async def _set_native_paused(
         from server.knowledge.app.crawl_sources import require_operator as crawl_operator
 
         await crawl_operator(src)
-    await _require_source_admin(input.org, input.namespace, refused=_PAUSE_ADMIN)
+    await require_source_admin(input.org, input.namespace, refused=_PAUSE_ADMIN)
     if paused:
         await source_gates.require_fleet(domain.SOURCE_PAUSE_MIGRATION)
     async with sources_lease(input.org, input.namespace):
-        fresh = await _fresh_under_lease(src, "knowledge.source.update")
+        fresh = await fresh_under_lease(src, "knowledge.source.update")
         if fresh.paused != paused:
             await store.insert_source(dataclasses.replace(fresh, paused=paused))
             if not paused:

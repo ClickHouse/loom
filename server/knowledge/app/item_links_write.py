@@ -1080,12 +1080,12 @@ async def retract_late(src: KnowledgeSource, *, share: float) -> int:
 
 
 async def behind(src: KnowledgeSource, copies: list[dict[str, str]]) -> None:
-    """Mark `links_behind` "1" on each stored copy whose derivation record is missing, at
-    another revision, not at the source profile's digest of a class this build derives,
-    or neither `current` nor set aside after a derive that failed alone (`_set_aside`), so
-    the sync derives it again from its stored text: a profile change reaches every stored
-    item at the next passes, with no fetch. No mark before the gate, or when the records
-    or the profile cannot be read (logged)."""
+    """Mark `links_behind` "1" on each stored copy whose derivation record is missing or at
+    another revision, or, unless it is set aside after a derive that failed alone
+    (`_set_aside`), not `current` or not at the source profile's digest of a class this
+    build derives, so the sync derives it again from its stored text: a profile change
+    reaches every stored item at the next passes, with no fetch. No mark before the gate,
+    or when the records or the profile cannot be read (logged)."""
     if not copies or not await links_open():
         return
     try:

@@ -337,18 +337,27 @@ def _update(**fields: Any) -> KnowledgeSourceUpdateInput:
 
 
 @pytest.mark.parametrize(
-    ("fields", "reason"),
+    "fields",
     [
-        ({"dry_run": True}, "dry_run_profile_only"),
-        ({"profile": {"links": []}, "paused": True}, "profile_alone"),
-        ({"profile": {"links": []}, "add_items": [{"id": "x"}]}, "profile_alone"),
+        {"profile": {"links": []}, "paused": True},
+        {"profile": {"links": []}, "add_items": [{"id": "x"}]},
+        {"profile": {"links": []}, "preview_sha256": "0" * 64},
     ],
 )
-def test_profile_refusals_share_one_code(fields: dict[str, Any], reason: str) -> None:
+def test_profile_refusals_share_one_code(fields: dict[str, Any]) -> None:
     with pytest.raises(ValidationError) as e:
         sources._require_profile_alone(_update(**fields))
-    assert (e.value.code, e.value.extra["reason"]) == ("VALIDATION_FAILED", reason)
-    assert e.value.extra["field"] == ("dry_run" if reason == "dry_run_profile_only" else "profile")
+    assert (e.value.code, e.value.extra["reason"], e.value.extra["field"]) == (
+        "VALIDATION_FAILED",
+        "profile_alone",
+        "profile",
+    )
+
+
+def test_a_dry_run_without_profile_is_left_to_the_reads_as_check() -> None:
+    # `_update` refuses one that sends no `reads_as` either (`nothing_to_preview`)
+    sources._require_profile_alone(_update(dry_run=True))
+    sources._require_profile_alone(_update(reads_as={"desk": ["group:support"]}, dry_run=True))
 
 
 def test_profile_with_the_defaults_of_other_fields_is_not_refused() -> None:
@@ -633,7 +642,7 @@ async def test_preview_plans_each_chunk_before_reading_the_next(
         monkeypatch.setattr(owner, name, call)
 
     spy(source_profile.documents_store, "head_columns")
-    spy(source_profile.item_links_read, "visible")
+    spy(item_links_read, "visible")
     spy(source_profile.documents_store, "get_many_by_uris")
     spy(item_links_write, "preview_plan")
     got = await source_profile.preview(SOURCE, _profile(links=[PARENT]))
@@ -758,11 +767,16 @@ async def test_an_update_previews_or_applies_the_profile_alone(
     async def registration(src: Any) -> dict[str, Any]:
         return {}
 
+    async def source(input: Any) -> Any:
+        return SOURCE
+
     monkeypatch.setattr(source_profile, "preview", preview)
     monkeypatch.setattr(sources, "card_update_registration", registration)
-    dry = await sources._update(SOURCE, _update(profile={"links": [FIXED_BY]}, dry_run=True))
+    monkeypatch.setattr(sources, "_source_to_update", source)
+    update = sources.handle_knowledge_source_update
+    dry = await update(_update(profile={"links": [FIXED_BY]}, dry_run=True))
     assert dry.preview is not None and dry.profile is None and profile_world.rows == []
     assert "profile" not in dry.model_dump() and dry.model_dump()["preview"]["sampled"] == 0
-    applied = await sources._update(SOURCE, _update(profile={"links": [FIXED_BY]}))
+    applied = await update(_update(profile={"links": [FIXED_BY]}))
     assert applied.profile is not None and applied.profile.changed and applied.preview is None
     assert "preview" not in applied.model_dump()
