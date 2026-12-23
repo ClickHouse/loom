@@ -181,8 +181,8 @@ def test_stable_record_ids_are_pinned():
     # the key's form writes a second record for every erasure or org deletion a rolling
     # upgrade runs on both.
     assert governance_journal.OUTBOX_NS == uuid.UUID("5f0c2e3a-6d4b-5e7f-9a1b-2c3d4e5f6a7b")
-    stable = governance_journal.stable_record_id
-    assert stable("erasure", "e1") == "0661598a-1fe8-5a58-bfc4-befaeffacd97"
+    # The id the erasure saga writes and `loom reconcile` finds an erasure's record by.
+    assert governance_journal.erasure_record_id("e1") == "0661598a-1fe8-5a58-bfc4-befaeffacd97"
 
 
 def test_a_long_free_text_value_is_recorded_by_its_hash():

@@ -336,6 +336,7 @@ module ClickHouse
         "memory.bulk_set" => OpSpec.new("memory.bulk_set", "memory", "bulk_set", true, false, "writer", "stable", %w[audience org namespace agent user_id session_id run_id entries contextualize detect_updates include_per_item].freeze, %w[org namespace agent entries].freeze),
         "memory.chain" => OpSpec.new("memory.chain", "memory", "chain", true, true, "viewer", "experimental", %w[audience reply_chars org namespace memory_key direction depth include_per_item].freeze, %w[org namespace memory_key].freeze),
         "memory.changes" => OpSpec.new("memory.changes", "memory", "changes", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace since until agent user_id session_id kinds limit cursor include_per_item].freeze, %w[org namespace since].freeze),
+        "memory.clean_up" => OpSpec.new("memory.clean_up", "memory", "clean_up", true, true, "viewer", "experimental", %w[org namespace group limit cursor].freeze, %w[org namespace].freeze),
         "memory.clear" => OpSpec.new("memory.clear", "memory", "clear", true, false, "admin", "stable", %w[org namespace user_id agent confirm_subject].freeze, %w[org namespace confirm_subject].freeze),
         "memory.consolidate" => OpSpec.new("memory.consolidate", "memory", "consolidate", false, false, "writer", "stable", %w[audience org namespace agent user_id session_id run_id limit similarity_threshold min_age_seconds dry_run include_per_item].freeze, %w[org namespace agent].freeze),
         "memory.consolidate_apply" => OpSpec.new("memory.consolidate_apply", "memory", "consolidate_apply", true, false, "writer", "experimental", %w[org namespace agent user_id session_id run_id clusters].freeze, %w[org namespace agent clusters].freeze),
@@ -3287,6 +3288,13 @@ module ClickHouse
         # Required: org, namespace, since.
         def changes(body = nil, request_options: nil, **fields)
           call_op("memory.changes", body, fields, request_options)
+        end
+
+        # `memory.clean_up` (viewer, read-only, experimental).
+        # The memories of a namespace to consider removing, and why; it changes nothing.
+        # Required: org, namespace.
+        def clean_up(body = nil, request_options: nil, **fields)
+          call_op("memory.clean_up", body, fields, request_options)
         end
 
         # `memory.clear` (admin, Idempotency-Key).

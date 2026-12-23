@@ -397,9 +397,10 @@ class KnowledgeSourceSetRetentionOutput(BaseModel):
 
 _PROFILE_IN = (
     "Changes to the source's link profile: metadata fields that declare links, URL links "
-    "from text, person edges (off by default) and trusted origins. Each key sent replaces "
-    "that part, a key left out keeps it, and [] clears a list. Changing it needs a "
-    "namespace admin."
+    "from text, person edges (off by default), reference extractors and the container "
+    "rule bare references resolve in, and trusted origins. Each key sent replaces that "
+    "part, a key left out keeps it, [] clears a list and container null clears the "
+    "container rule. Changing it needs a namespace admin."
 )
 
 
@@ -431,8 +432,30 @@ class PreviewLink(BaseModel):
     authority: Literal["strong", "lead"]
     # The trust entry id, or relation:<name>, that made the link strong; '' for a lead.
     authority_rule: str = ""
-    # Who asserts it: field:<name> or stated:text.
+    # Who asserts it: field:<name>, stated:text or extractor:<source>/<id>@<version>.
     asserter: str
+
+
+class PreviewMatch(BaseModel):
+    """One match a reference extractor makes in a previewed item."""
+
+    # The extractor: <origin>/<id>@<version>, origin default or deployment.
+    extractor: str
+    # The text the match is in.
+    field: Literal["title", "body"]
+    # Its characters in the field: start, end.
+    span: tuple[int, int]
+    # The matched text, at most 200 characters.
+    text: Annotated[str, CONTENT] = ""
+    # Up to 60 characters of the field before the match, and after it.
+    before: Annotated[str, CONTENT] = ""
+    after: Annotated[str, CONTENT] = ""
+    # The first end the match asserted: the address it names, or the entity a mention
+    # names; '' when it asserted none.
+    address: str = ""
+    # accepted, or why nothing was asserted: a validator's, an exclusion's or the cap's
+    # reason, contact_dropped or address_invalid.
+    outcome: str
 
 
 class PreviewItem(BaseModel):
@@ -456,6 +479,12 @@ class PreviewItem(BaseModel):
     invalid: dict[str, int] = Field(default_factory=dict)
     # Values no link was written for (a contact, an empty value, the cap), by reason.
     dropped: dict[str, int] = Field(default_factory=dict)
+    # The extractors' matches, at most 10, in profile order: each extractor's in the
+    # title, then in the body, in text order; null when the profile runs no extractor.
+    matches: list[PreviewMatch] | None = None
+    # Every candidate the extractors found, accepted or not; null when the profile runs
+    # none.
+    matches_total: int | None = None
 
 
 class ProfilePreview(BaseModel):
@@ -465,10 +494,12 @@ class ProfilePreview(BaseModel):
     # The readable items previewed, at most 200; an item the caller cannot read is
     # neither listed nor counted.
     sampled: int
-    # The items with a change, a drop or a refusal, at most 50.
+    # The items with a change, a match, a drop or a refusal, at most 50.
     items: list[PreviewItem] = Field(default_factory=list)
     # The sums over every sampled item: items_changed, added, changed, removed,
-    # unchanged, refused, invalid, dropped.
+    # unchanged, refused, invalid, dropped; with extractors, matched, read_in_part (the
+    # items an extractor read in part) and match_<reason> for each reason a match or its
+    # output was not asserted.
     totals: dict[str, int] = Field(default_factory=dict)
     # The rule ids an apply would add, remove and change, by profile key; `settings`
     # names the changed switches.
@@ -1854,6 +1885,31 @@ _AUTHOR_TAG_TYPES = (
 )
 
 
+class SourceExtractor(BaseModel):
+    """One reference extractor a source's profile runs."""
+
+    id: str
+    version: int
+    # default: a rule Loom ships; deployment: one the profile holds inline.
+    origin: Literal["default", "deployment"]
+    # The matches it accepted since this version first ran.
+    matched: int = 0
+    # The link and mention outputs it asserted since then.
+    linked: int = 0
+    # What it did not assert since then, by reason, exclusions included.
+    dropped: dict[str, int] = Field(default_factory=dict)
+    # The items its scan stopped short in since then, at the item's scan budget or reads,
+    # so the rest of each went unread.
+    read_in_part: int = 0
+
+
+class ExtractorDefault(BaseModel):
+    """A reference extractor Loom ships, which a profile names as {default: id}."""
+
+    id: str
+    version: int
+
+
 class KnowledgeSourceEntry(BaseModel):
     # The source's name, unique in the namespace.
     name: str
@@ -2046,6 +2102,12 @@ class KnowledgeSourceEntry(BaseModel):
     access_missing: int | None = Field(default=None, description=_ACCESS_MISSING)
     access_stale: int | None = Field(default=None, description=_ACCESS_STALE)
     withheld_n1: int | None = Field(default=None, description=_WITHHELD_N1)
+    extractors: list[SourceExtractor] = Field(
+        default_factory=list,
+        description="Every reference extractor the source's profile runs, with its origin, "
+        "version and counters since that version first ran; the counters read zero where "
+        "the source's other sync counts are not shown, as for a mirrored source.",
+    )
 
     @model_serializer(mode="wrap")
     def _omit_admin_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -2107,6 +2169,11 @@ class KnowledgeSourceListOutput(AudienceEcho):
         "was disconnected, by name, 100 at most: an assigned source's to every reader of "
         "the namespace, any other's to a namespace admin. A purge that finished leaves "
         "the list; its receipt is in the namespace's audit log.",
+    )
+    extractor_defaults: list[ExtractorDefault] | None = Field(
+        None,
+        description="The reference extractors Loom ships, by id and version, sorted by id: "
+        "a profile names one as {default: id}.",
     )
 
 

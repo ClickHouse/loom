@@ -14,6 +14,7 @@ import {
   letInLabel,
   SIGN_IN_TO_EXCLUDE,
   waitingChannels,
+  type ExtractorListing,
   type KnowledgeSourceChannel,
   type KnowledgeSourceDetail,
   type PlaceNoun,
@@ -84,10 +85,14 @@ export function SourceDetailsDialog({
   focusChannels = false,
   focusWaiting = false,
   siblings = [],
+  listed,
 }: {
   org: string;
   namespace: string;
   name: string;
+  /** The page's list answer for the source's reference extractors; absent where the page
+   *  holds none, and Content reads it. */
+  listed?: ExtractorListing;
   /** The names of the place's other sources, offered as the source's replacements. */
   siblings?: readonly string[];
   /** Opened from a row's "Read a channel again…": the Channels heading takes the focus. */
@@ -103,7 +108,7 @@ export function SourceDetailsDialog({
   /** The list's read of the namespace's holds, for the badge's tooltip. */
   holdFacts?: ReadonlyMap<string, LegalHold>;
   /** The server took a change of the source: its exclusion list, its channels, its
-   *  retention, its recording links, its card or a data set's mode. */
+   *  retention, its recording links, its card, a data set's mode or its link profile. */
   onChanged: () => void;
   /** Lists an assigned source's documents where the dialog was opened; absent where no
    *  list of them is on the page. */
@@ -375,7 +380,9 @@ export function SourceDetailsDialog({
                   }}
                 />
               )}
-              {section === "content" && <Content org={org} namespace={namespace} detail={detail} />}
+              {section === "content" && (
+                <Content org={org} namespace={namespace} detail={detail} listed={listed} onChanged={onChanged} />
+              )}
               {section === "jobs" && <Jobs />}
             </DetailSection>
           ))}

@@ -41,9 +41,10 @@ from server.identity.domain.relations import RelationIndex
 from server.knowledge.app import anchoring, source_profile
 from server.knowledge.app.source_claims import ClaimNested, claim_sources
 from server.knowledge.domain import declared_links
-from server.knowledge.domain.addresses import canonical, key, parse_entity
+from server.knowledge.domain.addresses import canonical, end_kind, key
 from server.knowledge.domain.assigned_source import is_copy_address
 from server.knowledge.domain.document_access import source_id
+from server.knowledge.domain.extraction import NO_CONTAINER, READ_IN_PART, ContainerSpec
 from server.knowledge.domain.item_links import (
     ALL_ALIAS_REASONS,
     DERIVE_ALIAS_REASONS,
@@ -59,6 +60,7 @@ from server.knowledge.domain.item_links import (
     Contribution,
     Contributor,
     DeriveInput,
+    ExtractorCount,
     ItemRef,
     LinkAssertion,
     LinkDiff,
@@ -80,6 +82,7 @@ from server.knowledge.domain.item_links import (
 )
 from server.knowledge.domain.legal_holds import source_names_of
 from server.knowledge.domain.source_profile import (
+    EXTRACTORS_CLASS,
     SourceProfile,
     StoredProfile,
     class_digests,
@@ -102,6 +105,7 @@ from server.knowledge.store.documents import DocumentRow
 from server.knowledge.store.item_links import DerivationRecord
 from server.memory.app.provenance import writer_actor
 from server.observability.metrics import (
+    record_extractor_matches,
     record_links_deferred,
     record_links_refused,
     record_links_written,
@@ -111,6 +115,7 @@ from server.settings.catalog import links_per_item_cap
 
 if TYPE_CHECKING:
     from server.knowledge.app.document_effects import WriteContext
+    from server.knowledge.domain.extraction import CompiledExtractor, MatchNote
 
 log = logging.getLogger("loom.knowledge.item_links_write")
 
@@ -121,10 +126,12 @@ SOURCE_ASSERTERS: Final = ("field:", "stated:", "extractor:", "block:")
 # The prefix of every asserter `asserter_kind` accepts: what an owner's deletion retracts.
 EVERY_ASSERTER: Final = (*SOURCE_ASSERTERS, "board:", "person:", "agent:")
 # The writers a derive runs over each stored source item, in rule order: the links the
-# source profile's field rules declare, then the URLs the text states.
+# source profile's field rules declare, the URLs the text states, then the matches of the
+# profile's reference extractors.
 _CONTRIBUTORS: tuple[Contributor, ...] = (
     Contributor("links", ("field:",), declared_links.declared),
     Contributor("links", ("stated:",), declared_links.stated),
+    Contributor("extractors", ("extractor:",), source_profile.extraction_contributor),
 )
 # not a setting: the copies one catch-up wave derives
 WAVE_MAX: Final = 100
@@ -214,8 +221,9 @@ def tally_into(tally: LinkTally) -> Iterator[None]:
 @dataclass(frozen=True, slots=True)
 class Entry:
     """One owner a write replaces the owned rows of: what it states, who writes, what
-    its contributors dropped before asserting, and the text hash, profile version and
-    profile class digests its record keeps."""
+    its contributors dropped before asserting (the extractors' matches dropped and their
+    counts by extractor too), the text hash, profile version and profile class digests
+    its record keeps, and a preview's match notes."""
 
     item: ItemRef
     writer: Writer
@@ -225,6 +233,11 @@ class Entry:
     content_sha256: str = ""
     profile_version: int = 0
     profile_digests: Mapping[str, str] = field(default_factory=dict)
+    matches_dropped: int = 0
+    extractors: Mapping[str, ExtractorCount] = field(default_factory=dict)
+    # asserters whose live links the write keeps as stored (`Contribution.held`)
+    held: frozenset[str] = frozenset()
+    notes: Sequence[MatchNote] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -266,12 +279,6 @@ class Plan:
         return {o.entry.item.owner_uri: o.counts for o in self.owners}
 
 
-def _end_kind(address: str) -> str:
-    """An end's endpoint token: `entity:<kind>` for an entity address, else `item`."""
-    ref = parse_entity(address)
-    return f"entity:{ref.kind}" if ref is not None else "item"
-
-
 def _retired(index: RelationIndex) -> frozenset[str]:
     return frozenset(n for n, d in index.relations.items() if d.status == "tombstoned")
 
@@ -308,7 +315,7 @@ def _checked(
         except ValueError:
             counts["address_invalid"] += 1
             continue
-        n = relations.normalise(index, a.relation, _end_kind(f), _end_kind(t), f, t)
+        n = relations.normalise(index, a.relation, end_kind(f), end_kind(t), f, t)
         if isinstance(n, relations.Refusal):
             counts[n.reason] += 1
             continue
@@ -416,7 +423,19 @@ async def plan(
         counts: Counter[str] = Counter(e.counts)
         kept = _checked(org, e.links, index, asserters, counts) if index is not None else {}
         owned = live.get(uri, {})
-        others = sum(1 for r in owned.values() if not r.removed and not owns(r.asserter, asserters))
+        # a held asserter's live links it did not state again stay as stored: neither
+        # diffed nor tombstoned, and counted against the item's cap as the others are
+        holds = tuple(e.held)
+        held = {
+            k
+            for k, r in owned.items()
+            if holds and k not in kept and not r.removed and owns(r.asserter, holds)
+        }
+        if held:
+            owned = {k: r for k, r in owned.items() if k not in held}
+        others = len(held) + sum(
+            1 for r in owned.values() if not r.removed and not owns(r.asserter, asserters)
+        )
         kept, capped = cap(kept, max(0, settings.knowledge_links_per_item_max - others))
         record = stored.get(uri)
         rewrite = record is not None and record.state == "pending"
@@ -443,7 +462,11 @@ async def plan(
         )
         retracted = sum(1 for t in links.tombstones if not owned[t.key].removed)
         written = WriteCounts.of(
-            counts, written=len(links.inserts), retracted=retracted, capped=capped
+            counts,
+            written=len(links.inserts),
+            retracted=retracted,
+            capped=capped,
+            matches_dropped=e.matches_dropped,
         )
         rewrites = frozenset(
             w.key for w in links.inserts if (r := owned.get(w.key)) is not None and not r.removed
@@ -569,23 +592,34 @@ async def _write(p: Plan, *, records: RecordState | None, recorded_only: bool = 
 
 
 def _counted(p: Plan) -> None:
-    """The plan's counts into the bound sync tally and the link metrics."""
+    """The plan's counts into the bound sync tally and the link and extractor metrics,
+    the extractors' by (origin, outcome): `matched`, or the reason a match or output was
+    not asserted."""
     tally = _TALLY.get()
     written: Counter[tuple[str, str]] = Counter()
     refused: Counter[str] = Counter()
+    matches: Counter[tuple[str, str]] = Counter()
     for o in p.owners:
         if tally is not None:
             tally.add(o.counts)
+            tally.add_extractors(o.entry.extractors)
         refused.update(o.counts.refused)
         for w in o.links.inserts:
             label = w.assertion.relation
             if relations.seed_entry(label) is None:
                 label = _OTHER_RELATION
             written[(label, str(w.assertion.authority))] += 1
+        for extractor, c in o.entry.extractors.items():
+            origin = extractor.partition("/")[0]
+            matches[(origin, "matched")] += c.matched
+            for reason, n in c.dropped.items():
+                matches[(origin, reason)] += n
     if written:
         record_links_written(written)
     if refused:
         record_links_refused(refused)
+    if matches := +matches:
+        record_extractor_matches(matches)
 
 
 # ---- explicit declarers ----
@@ -731,14 +765,18 @@ async def _derived_items(org: str, pairs: Sequence[tuple[DocumentRow, str]]) -> 
 
 async def contribute(inputs: Sequence[DeriveInput]) -> list[Contribution]:
     """Every registered contributor over each input, in registry order, the results of
-    one input merged: inline for a wave under `anchoring.PARSE_IN_THREAD_CHARS` of title
-    and text, else in one worker thread (`anchoring.off_loop`). The contributors read
-    only their input: what they need is read on the loop before."""
+    one input merged. A wave whose inputs carry extractors runs in one worker thread
+    however short, since a deployment's rule may scan even a short text slowly; any other
+    runs there past `anchoring.PARSE_IN_THREAD_CHARS` of title and text
+    (`anchoring.off_loop`) and inline below it. The contributors read only their input:
+    what they need is read and compiled before."""
     run = _CONTRIBUTORS
 
     def every() -> list[Contribution]:
         return [_merged([c.run(i) for c in run]) for i in inputs]
 
+    if any(i.extractors for i in inputs):
+        return await asyncio.to_thread(every)
     return await anchoring.off_loop(sum(len(i.title) + len(i.text) for i in inputs), every)
 
 
@@ -750,24 +788,80 @@ def _merged(parts: Sequence[Contribution]) -> Contribution:
         links=tuple(a for p in parts for a in p.links),
         aliases=tuple(a for p in parts for a in p.aliases),
         counts=dict(counts),
+        matches_dropped=sum(p.matches_dropped for p in parts),
+        extractors={k: c for p in parts for k, c in p.extractors.items()},
+        held=frozenset(a for p in parts for a in p.held),
+        notes=tuple(n for p in parts for n in p.notes),
     )
 
 
-def _derive_input(d: _Derived, profile: StoredProfile) -> DeriveInput:
-    row = d.row
+@dataclass(frozen=True, slots=True)
+class Extracting:
+    """What a derive of one source's items in one namespace reads before its
+    contributors run, for its extractors: the compiled extractors, the highest number
+    known under each container prefix of the items, the ids of the extractors the
+    profile names that this build does not run, and the compiled container rule."""
+
+    extractors: tuple[CompiledExtractor, ...] = ()
+    known: Mapping[str, int] = field(default_factory=dict)
+    unloaded: tuple[str, ...] = ()
+    container: ContainerSpec = NO_CONTAINER
+
+
+async def _extracting(
+    org: str,
+    namespace: str,
+    source: tuple[str, str],
+    profile: StoredProfile,
+    digest: str,
+    owners: Sequence[str],
+) -> Extracting:
+    """The extractors of `source`, (registration namespace, name), whose profile's
+    `extractors` class digests to `digest`, and the highest numbers stored in
+    `namespace` under the container prefixes of `owners`; none while `link_edges` is
+    off."""
+    p = profile.profile
+    if not p.link_edges:
+        return _NOT_EXTRACTING
+    loaded = await source_profile.source_extractors(
+        p, digest, org=org, namespace=source[0], name=source[1]
+    )
+    if not (loaded.compiled or loaded.unloaded):
+        return _NOT_EXTRACTING
+    known = await source_profile.known_numbers(org, namespace, p, loaded, owners)
+    return Extracting(loaded.compiled, known, loaded.unloaded_ids, loaded.container)
+
+
+_NOT_EXTRACTING: Final = Extracting()
+
+
+def owner_address(source_uri: str) -> str:
+    """The address a derive asserts a stored item's links from: its canonical form, or
+    the stored address itself where it has none, whose links `plan` counts invalid."""
     try:
-        owner = canonical(row.source_uri)
+        return canonical(source_uri)
     except ValueError:
-        owner = row.source_uri  # no address: `plan` counts each link from it invalid
+        return source_uri
+
+
+def _derive_input(
+    d: _Derived, profile: StoredProfile, ext: Extracting = _NOT_EXTRACTING, *, notes: int = 0
+) -> DeriveInput:
+    row = d.row
     return DeriveInput(
         item=d.item,
-        owner_address=owner,
+        owner_address=owner_address(row.source_uri),
         title=row.title,
         text=row.content,
         tags=tuple(row.tags),
         metadata=json_object(row.metadata),
         profile=profile,
         writer_is_sync=d.actor == SYNC_WORKER_ACTOR,
+        known_numbers=ext.known,
+        extractors=ext.extractors,
+        container=ext.container,
+        unloaded=ext.unloaded,
+        notes=notes,
     )
 
 
@@ -792,9 +886,26 @@ async def _derive(org: str, pairs: Sequence[tuple[DocumentRow, str]]) -> frozens
     }
     # each source's class digests once, however many of its items the wave derives
     digests = {s: class_digests(p.profile, classes) for s, p in profiles.items()}
+    tally = _TALLY.get()
     for ns, derived in _by_namespace(items).items():
+        # each source's extractors (compiled in a worker thread) and known numbers once
+        # per namespace
+        ext = {
+            s: await _extracting(
+                org,
+                ns,
+                s,
+                profiles[s],
+                digests[s].get(EXTRACTORS_CLASS, ""),
+                [owner_address(d.row.source_uri) for d in group],
+            )
+            for s, group in _by_source(derived).items()
+        }
+        if tally is not None:
+            for e in ext.values():
+                tally.ran(c.spec.label for c in e.extractors)
         made = (
-            await contribute([_derive_input(d, profiles[d.source]) for d in derived])
+            await contribute([_derive_input(d, profiles[d.source], ext[d.source]) for d in derived])
             if _CONTRIBUTORS
             else [Contribution() for _ in derived]
         )
@@ -808,9 +919,14 @@ async def _derive(org: str, pairs: Sequence[tuple[DocumentRow, str]]) -> frozens
                 content_sha256=d.row.content_sha256,
                 profile_version=profiles[d.source].version,
                 profile_digests=digests[d.source],
+                matches_dropped=c.matches_dropped,
+                extractors=c.extractors,
+                held=c.held,
             )
             for d, c in zip(derived, made, strict=True)
         ]
+        if cut := sum(1 for c in made if c.counts.get(READ_IN_PART)):
+            log.info("reference extractors read %d items in part", cut)
         p = await plan(
             org, ns, entries, asserters=owned_classes(), aliases=DERIVE_ALIAS_REASONS, records=True
         )
@@ -907,6 +1023,14 @@ def _by_namespace[T: _Scoped](items: Iterable[T]) -> dict[str, list[T]]:
     out: dict[str, list[T]] = {}
     for i in items:
         out.setdefault(i.namespace, []).append(i)
+    return out
+
+
+def _by_source(items: Iterable[_Derived]) -> dict[tuple[str, str], list[_Derived]]:
+    """`items` by source, (registration namespace, name), each in the order given."""
+    out: dict[tuple[str, str], list[_Derived]] = {}
+    for d in items:
+        out.setdefault(d.source, []).append(d)
     return out
 
 
@@ -1361,11 +1485,18 @@ async def record_move(src: KnowledgeSource, old_uri: str, new_uri: str) -> None:
 
 
 async def preview_plan(
-    registry_namespace: str, rows: Sequence[DocumentRow], profile: StoredProfile
+    registry_namespace: str,
+    rows: Sequence[DocumentRow],
+    profile: StoredProfile,
+    ext: Extracting = _NOT_EXTRACTING,
+    *,
+    notes: int = 0,
 ) -> Plan:
     """What a derive of `rows`, stored copies of one source in one namespace, under
-    `profile` would do to their links: the registered contributors over each row, then
-    `plan` alone, one owner a row in their order, nothing written and no record read."""
+    `profile` would do to their links: the registered contributors over each row, the
+    extractors of `ext`, read by the caller, keeping the first `notes` matches of each,
+    then `plan` alone, one owner a row in their order, nothing written and no record
+    read."""
     derived = [
         _Derived(
             r,
@@ -1377,9 +1508,18 @@ async def preview_plan(
         )
         for r in rows
     ]
-    made = await contribute([_derive_input(d, profile) for d in derived])
+    made = await contribute([_derive_input(d, profile, ext, notes=notes) for d in derived])
     entries = [
-        Entry(d.item, _writer(d.row, d.actor), links=c.links, counts=dict(c.counts))
+        Entry(
+            d.item,
+            _writer(d.row, d.actor),
+            links=c.links,
+            counts=dict(c.counts),
+            matches_dropped=c.matches_dropped,
+            extractors=c.extractors,
+            held=c.held,
+            notes=c.notes,
+        )
         for d, c in zip(derived, made, strict=True)
     ]
     org, namespace = rows[0].org, rows[0].namespace

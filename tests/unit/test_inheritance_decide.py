@@ -486,7 +486,7 @@ def journal(monkeypatch: pytest.MonkeyPatch) -> _Journal:
     monkeypatch.setattr(governance_journal, "record", found.record)
     monkeypatch.setattr(governance_journal, "outbox_store", lambda: "clickhouse")
     monkeypatch.setattr(governance_journal, "_held", HELD)
-    monkeypatch.setattr(governance_journal, "_stored", _stored)
+    monkeypatch.setattr(governance_journal, "stored_rows", _stored)
     return found
 
 

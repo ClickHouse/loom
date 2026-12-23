@@ -109,8 +109,12 @@ class ProcedureMatchInput(ReplyChars, PerItemInput, AudienceInput):
     page: str = Field(default="", max_length=120, json_schema_extra=MCP_HIDDEN)
     # Not on the wire: the line of work context.pack or memory.stack serves
     # (`serve_line.current_serve_line`); a procedure kept for one session, branch or person
-    # off it is not matched. None (procedure.match itself) matches every one.
+    # off it, or nobody decided, is not matched. None (procedure.match itself) matches
+    # every one.
     _serve_line: ServeLine | None = PrivateAttr(default=None)
+    # Not on the wire either: the `repo:` tags of the checkout they serve
+    # (`MemorySearchInput._repo_tags`).
+    _repo_tags: tuple[str, ...] = PrivateAttr(default=())
 
 
 ProcedureStatus = Literal["template", "exercised", "authored", "candidate", "quarantined"]

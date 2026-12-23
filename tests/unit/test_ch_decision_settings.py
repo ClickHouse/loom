@@ -54,6 +54,7 @@ from server.core import (
     backup_points,
     ch,
     control_state,
+    governance_replay,
     grant_cache,
     idempotency,
     lease_writes,
@@ -1394,6 +1395,12 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "journal keys a backup still needs": lambda c: backup_points.oldest_replay_start(
         730,
         ch=c,  # type: ignore[arg-type]
+    ),
+    # A journal replay writes a restrictive change again by the restored head it reads.
+    "journal replay head": lambda c: governance_replay.heads(
+        "loom.service_accounts",
+        [{"org": "acme", "name": "ci"}],
+        ch=c,
     ),
     # A namespace erasure's receipt counts the transcriptions it cuts by this read.
     "open transcriptions of an erased namespace": lambda c: ingestions.open_in_lane(

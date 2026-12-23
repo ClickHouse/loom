@@ -1466,6 +1466,7 @@ ROUTES: dict[str, str] = {
     "/v1/admin/models/discard POST": "the cell's model configuration",
     "/v1/admin/models/validate POST": "the cell's model configuration",
     "/v1/admin/namespace.adopt POST": "named",
+    "/v1/admin/requests.alerts POST": "named",
     "/v1/admin/prompts.evaluate POST": "evaluates prompts: no org's data",
     "/v1/admin/ratelimit.set POST": "named",
     "/v1/admin/revocations GET": "every org",

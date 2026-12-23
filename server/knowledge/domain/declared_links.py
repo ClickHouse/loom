@@ -44,7 +44,7 @@ STATED_RULE: Final = "text"
 STATED_RELATION: Final = "references"
 
 
-def _holds_contact(text: str) -> bool:
+def holds_contact(text: str) -> bool:
     """Whether `text` holds a contact as it stands or percent-decoded once: an address
     keeps its query byte for byte, and an email in a query value is most often encoded
     (`?attendee=ada%40example.com`)."""
@@ -71,7 +71,7 @@ def _target(rule: LinkFieldRule, value: str) -> str:
     An address keeps its value in clear, so no link may carry one.
     ValueError("address_invalid") for a key no entity address takes."""
     filled = rule.template.replace("{value}", value)
-    if _holds_contact(filled):  # the value's own contact is still one in the template
+    if holds_contact(filled):  # the value's own contact is still one in the template
         raise ValueError("contact_in_clear")
     if rule.to == "person":
         return person_address(value)
@@ -180,7 +180,7 @@ def stated(inp: DeriveInput) -> Contribution:
         forms = _forms(target)
         if forms & seen:
             continue  # a form already linked or cut, or the item itself
-        if _holds_contact(target):
+        if holds_contact(target):
             # its forms stay unseen, so a later URL of the document without one still links
             if not forms & dropped:
                 counts["contact_dropped"] += 1

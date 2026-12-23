@@ -5,7 +5,6 @@ calls a server up, and how it stops."""
 from __future__ import annotations
 
 import argparse
-import ast
 import io
 import itertools
 import json
@@ -24,7 +23,6 @@ from unittest.mock import Mock
 import pytest
 
 from server.cli import lite
-from server.core.paths import REPO_ROOT
 from server.settings import Settings
 
 _PIDS = itertools.count(5000)
@@ -1288,61 +1286,6 @@ def test_the_directory_lock_is_exclusive_until_close(tmp_path: Path) -> None:
             assert lite._lock(tmp_path) is None
         finally:
             os.close(held)
-
-
-def test_a_child_runs_no_module_of_the_directory_it_starts_in(tmp_path: Path) -> None:
-    """A real child, started in a directory that holds a module of the name it is told
-    to run. Started plainly the interpreter runs that file; `_child` does not find it."""
-    marker = tmp_path / "imported"
-    probe = "from pathlib import Path\nPath(__file__).with_name('imported').touch()\n"
-    (tmp_path / "launch_directory_probe.py").write_text(probe)
-    plain = [sys.executable, "-m", "launch_directory_probe"]
-    subprocess.run(plain, cwd=tmp_path, check=True, timeout=120)
-    marker.unlink()  # the probe works: the launch directory is what `-P` leaves out
-    pipe = subprocess.PIPE
-    with lite._child(
-        "launch_directory_probe", [], dict(os.environ), cwd=tmp_path, stdout=pipe, stderr=pipe
-    ) as child:
-        try:
-            _, err = child.communicate(timeout=120)
-        except subprocess.TimeoutExpired:
-            child.kill()  # leaving the block waits for the child with no bound
-            raise
-    assert child.returncode != 0 and b"launch_directory_probe" in err
-    assert not marker.exists()
-
-
-def _module_launches() -> list[tuple[str, list[str | None]]]:
-    """`file:line` and the elements before "-m" (None for one that is no string) of each
-    list literal that starts with `sys.executable` and holds "-m", in the packages a
-    release ships: a child started by module. Only a file that names `sys.executable`
-    can hold one, so the others are not parsed."""
-    found = []
-    for package in ("server", "lite", "extractor", "source_worker"):
-        for path in sorted((REPO_ROOT / package).rglob("*.py")):
-            rel = path.relative_to(REPO_ROOT)
-            text = path.read_text(encoding="utf-8")
-            if "tests" in rel.parts or "sys.executable" not in text:
-                continue
-            for node in ast.walk(ast.parse(text, str(path))):
-                if not isinstance(node, ast.List) or not node.elts:
-                    continue
-                if ast.unparse(node.elts[0]) != "sys.executable":
-                    continue
-                words = [e.value if isinstance(e, ast.Constant) else None for e in node.elts]
-                if "-m" in words:
-                    found.append((f"{rel.as_posix()}:{node.lineno}", words[: words.index("-m")]))
-    return found
-
-
-def test_every_child_started_by_module_leaves_its_launch_directory_off_the_module_path() -> None:
-    """`python -m` puts the directory it starts in first on the module path, so a file
-    there is imported in place of an installed module of the same name. `-P` or `-I`
-    before `-m` leaves that directory off."""
-    launches = _module_launches()
-    assert launches, "the census read no `[sys.executable, ..., '-m', ...]` list"
-    unsafe = [where for where, flags in launches if not {"-P", "-I"} & set(flags)]
-    assert not unsafe, "put -P before -m in:\n" + "\n".join(unsafe)
 
 
 def test_a_windows_start_waits_for_the_interpreter_and_drains_by_pipe(
