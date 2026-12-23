@@ -1934,7 +1934,8 @@ through a key the user wrote there. A `definition` never joins a cluster, and ne
 a session, branch or person row (`fact_scope.scoped_sql` in the candidate statement): a
 summary applies everywhere. Where the namespace's
 [memory protection](security.md#memory-protection) judges the call, a row a person verified
-never joins one either, and `skipped_protected` counts it.
+never joins one either, and `skipped_protected` counts it (0, with `protected_uncounted`
+in `degraded`, when the count fails or takes over 2 seconds).
 
 A `dry_run` answers each cluster with its members and a `cluster_hash`: an HMAC-SHA256,
 under a key derived from the deployment's root secret, over the organization, namespace,

@@ -42,8 +42,9 @@ two calls.
 from __future__ import annotations
 
 import logging
+import math
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from fastapi import HTTPException
@@ -93,7 +94,8 @@ log = logging.getLogger(__name__)
 # The statuses a single-row handler refuses with, rather than fails.
 _REFUSED_STATUS = frozenset({403, 409, 422, 423})
 
-# The actions a protected memory refuses an agent, as the memory protection names each.
+# The actions a protected memory may refuse an agent (`_weakens`), as the memory protection
+# names each.
 PROTECTED_FROM: dict[str, protection.Action] = {
     "delete": "delete",
     "expire": "expire",
@@ -115,7 +117,8 @@ def _ttl_from(ttl_seconds: int | None, until: datetime | None) -> int:
     if ttl_seconds is not None:
         return int(ttl_seconds)
     assert until is not None
-    secs = int((_naive(until) - naive_utc_now()).total_seconds())
+    # Rounded up: the row then ends in the second asked for, never the one before.
+    secs = math.ceil((_naive(until) - naive_utc_now()).total_seconds())
     if secs < 1:
         raise HTTPException(
             status_code=422,
@@ -481,6 +484,20 @@ async def _delete(row: Any, ident: dict[str, str], base: dict[str, Any]) -> Appl
     return ApplyRow(**base, status="noop")
 
 
+def _weakens(row: Any, input: Any) -> bool:
+    """Whether the action is one the memory protection refuses an agent on a protected
+    `row`, by the table its commit reads: a later end or a higher confidence is not."""
+    if input.action == "expire":
+        spec: ApplyExpire = input.expire
+        end = spec.until or naive_utc_now() + timedelta(seconds=spec.ttl_seconds or 0)
+        change: dict[str, Any] = {"expires_at": end}
+    elif input.action == "demote":
+        change = {"confidence": _demoted(row, input.demote)[1]}
+    else:
+        return True
+    return bool(protection.refused_change(row.model_copy(update=change), row))
+
+
 async def apply_one(row: Any, input: Any, *, leaves: Callable[[Any], bool]) -> ApplyRow:
     """Apply `input.action` to one resolved row through the single-row
     handlers, each held to `row.version`, translating a refusal into a row status.
@@ -504,7 +521,7 @@ async def apply_one(row: Any, input: Any, *, leaves: Callable[[Any], bool]) -> A
             status="refused",
             detail=f"locked {mode}: {row.lock_reason or 'no reason recorded'}",
         )
-    if leaves(row):
+    if _weakens(row, input) and leaves(row):
         return ApplyRow(**base, status="refused", detail=protection.REASON)
     # A demote row that would be written, is written or needs no change states the
     # confidence before and after; every other row states neither.

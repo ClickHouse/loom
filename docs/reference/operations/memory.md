@@ -670,7 +670,7 @@ Periodic consolidation pass — merges fragmented memories about the same subjec
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `consolidated` | `list[MemoryConsolidateResult]` | One entry per cluster merged (or that would be, under `dry_run`). |
 | `examined` | `int` | Eligible rows read: live, unpinned, unlocked, embedded, older than `min_age_seconds`, neither labelled `high` nor reading as `high` (never sent to the merge model), and none of `skipped_protected`. |
-| `skipped_protected` | `int` | Rows left out of the read: a person verified them, and the namespace's `memory_protection` lets only a person's own call merge one away. |
+| `skipped_protected` | `int` | Rows left out of the read: a person verified them, and the namespace's `memory_protection` lets only a person's own call merge one away. 0 when they could not be counted, which `degraded` names as `protected_uncounted`. |
 | `clusters_found` | `int` | Clusters of two or more rows found. |
 | `clusters_failed` | `int` | Clusters not merged: the merge LLM call failed or returned an unparseable or incomplete JSON object, the merge guard refused it, a merged row changed since the read, the summary's keys were taken, or the summary could not be embedded. |
 | `clusters_refused_lossy` | `int` | Of the failed clusters, those the merge guard refused because the merged text lost a date, quantity, identifier or name one source carried, or holds fewer of a negation than one source (every negation word counts as one "not", a form of… |

@@ -249,9 +249,10 @@ it. To protect it, a person opens it in the dashboard and presses Verify."
   text, a delete, a retirement, a rename, an unpin, a lower confidence, an earlier expiry
   and the sensitivity `high`, which takes it out of search.
   Saying the same text again, a use, a tag and a conflict mark pass.
-- **A call over many memories goes on.** It leaves each protected memory as it is and
-  counts it in `skipped_protected`: `memory.apply` (the row answers `refused` with the
-  detail `memory_protected`), `memory.clear`, `blacklist.add` with `sweep`,
+- **A call over many memories goes on.** It leaves each protected memory it would change in
+  one of those ways and counts it in `skipped_protected`: `memory.apply` (the row answers
+  `refused` with the detail `memory_protected`; an `expire` to a later end and a `demote`
+  that lowers nothing are not refused), `memory.clear`, `blacklist.add` with `sweep`,
   `blacklist.sweep`, `conflicts.bulk_accept`, `memory.consolidate`,
   `memory.consolidate_apply`, `namespace.rollback` and, in its `counts`, a restore into an
   existing namespace. `memory.bulk_set`, `memory.import`,
@@ -984,9 +985,13 @@ still unchecked at the front of a request as a `memory.set` alone.
 
 **Sweeping existing rows.** `sweep=true` tombstones matching live rows, up to 5,000 per
 call; `swept_truncated=true` means call `blacklist.sweep(pattern_id)` again. The rows a
-person stands behind come last, so a page of them hides no other match. Each sweep
-leaves one `loom.memory_drops` row, so `loom drops` shows what it removed. The sweep runs
-in ClickHouse with RE2, the engine the write path uses.
+person stands behind come last, so in one namespace a page of them hides no other match.
+The sweep of an `org` or `global` pattern puts them last whatever their namespace's
+`memory_protection` says. Once protected rows fill its page, it does not reach a row a
+person stands behind in a namespace whose rule is `off`: add the pattern to that namespace
+with `sweep` to remove it. Each sweep leaves one `loom.memory_drops` row, so `loom drops`
+shows what it removed. The sweep runs in ClickHouse with RE2, the engine the write path
+uses.
 
 ```bash
 curl -sX POST http://localhost:7777/v1/blacklist.add \

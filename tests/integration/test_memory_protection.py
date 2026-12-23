@@ -455,6 +455,31 @@ def test_apply_skips_and_counts(team: _Team, pair: tuple[str, str], dry_run: boo
     assert (_gone(team, pinned), _gone(team, plain)) == (False, not dry_run)
 
 
+def test_apply_ends_a_protected_row_later_and_never_sooner(
+    team: _Team, pair: tuple[str, str]
+) -> None:
+    """The preview and the commit agree on each end, the one the row has included."""
+    pinned, _ = pair
+    team.call("ann", "memory.touch", agent=AGENT, memory_key=KEY, ttl_seconds=3600)
+
+    def expire(dry_run: bool, **end: Any) -> tuple[str, int]:
+        rows = [{"memory_key": KEY, "version": team.head(pinned).version}]
+        body = {"action": "expire", "expire": end, "target": {"rows": rows}, "reason": "r"}
+        out = team.call("bot", "memory.apply", agent=AGENT, dry_run=dry_run, **body)
+        return out["rows"][0]["status"], out["skipped_protected"]
+
+    ends = team.head(pinned).expires_at
+    assert ends is not None
+    same = {"until": ends.replace(tzinfo=UTC).isoformat()}
+    assert [expire(dry, ttl_seconds=60) for dry in (True, False)] == [("refused", 1)] * 2
+    assert team.head(pinned).expires_at == ends
+    assert [expire(dry, **same) for dry in (True, False)] == [("would_apply", 0), ("applied", 0)]
+    later = [expire(dry, ttl_seconds=7200) for dry in (True, False)]
+    assert later == [("would_apply", 0), ("applied", 0)]
+    moved = team.head(pinned)
+    assert moved.pinned and moved.expires_at is not None and moved.expires_at > ends
+
+
 def test_clear_leaves_protected_rows_and_their_vectors(
     team: _Team, pair: tuple[str, str], ch_client: Any
 ) -> None:

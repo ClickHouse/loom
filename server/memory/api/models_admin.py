@@ -90,7 +90,8 @@ class MemoryConsolidateOutput(AudienceEcho):
     # the merge model), and none of `skipped_protected`.
     examined: int = 0
     # Rows left out of the read: a person verified them, and the namespace's
-    # `memory_protection` lets only a person's own call merge one away.
+    # `memory_protection` lets only a person's own call merge one away. 0 when they could
+    # not be counted, which `degraded` names as `protected_uncounted`.
     skipped_protected: int = 0
     # Clusters of two or more rows found.
     clusters_found: int = 0
@@ -193,7 +194,8 @@ class MemoryConsolidateApplyOutput(BaseModel):
     clusters: list[ConsolidateApplyResult] = Field(default_factory=list)
     # Members left as they are: a person verified them, and the namespace's
     # `memory_protection` lets only a person's own call merge one away. A cluster that
-    # still has such a member to retire is skipped as `changed`.
+    # still has such a member to retire is skipped as `changed`. Those of a cluster that
+    # could not be counted are left out, and `degraded` names `protected_uncounted`.
     skipped_protected: int = 0
 
 

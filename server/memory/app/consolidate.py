@@ -19,6 +19,7 @@ from fastapi import HTTPException
 
 import server.memory.store as memory_repo
 from server.core import governance_journal, label_scope, org_quota, pg
+from server.core.ch import statement_timeout
 from server.core.ch_params import fits
 from server.core.datetimes import to_naive_utc_second
 from server.core.error_summary import error_summary
@@ -487,6 +488,9 @@ LIMIT {limit:UInt32}
 _CONSOLIDATION_PROTECTED_SQL = (
     "SELECT count() AS n" + _CONSOLIDATION_ROWS_SQL + "  AND " + protected_sql("m.")
 )
+# The longest a merge waits for that count, which it only reports.
+# not a setting: the count reads no text and no vector, a fraction of the candidate read
+_COUNT_SECONDS = 2.0
 
 
 async def candidates(
@@ -501,10 +505,11 @@ async def candidates(
 ) -> tuple[list[dict[str, Any]], int]:
     """The identity's rows a merge may take, newest first, at most `limit`: all of them,
     or those of `ids`, read by `keys`, the keys those ids are stored under. Beside them,
-    how many more it leaves because only a person may change them. `age_cutoff` is naive
-    UTC. A preview serves the members' text and a merge writes it into its summary, so only
-    the rows the request's label scope admits are read; the active records that keep a
-    decision out of a merge are read by the namespace's names, every one of them."""
+    how many more it leaves because only a person may change them (`_left_out`).
+    `age_cutoff` is naive UTC. A preview serves the members' text and a merge writes it into
+    its summary, so only the rows the request's label scope admits are read; the active
+    records that keep a decision out of a merge are read by the namespace's names, every
+    one of them."""
     asked_keys = sorted(set(keys))
     params: dict[str, Any] = {
         "org": identity.org,
@@ -526,9 +531,9 @@ async def candidates(
     rows = await ch.query_all(sql, params=params)
     left = 0
     if params["guarded"]:
-        sql = label_scope.fill(_CONSOLIDATION_PROTECTED_SQL, label, params)
-        left = int((await ch.query_one(sql, params=params))["n"])
-        protection_gate.count_skipped("delete", left)
+        left = await _left_out(
+            ch, label_scope.fill(_CONSOLIDATION_PROTECTED_SQL, label, params), params
+        )
     # A row whose value reads as high, whatever its label (unset after copy_to or an import,
     # or `low` from its writer), never goes into the merge prompt, which is sent to the LLM.
     rows = [r for r in rows if not value_reads_high(r.get("value"))]
@@ -536,6 +541,20 @@ async def candidates(
     # redaction ClickHouse has not published is never merged back in.
     served: list[dict[str, Any]] = await memory_repo.served_rows(rows)
     return served, left
+
+
+async def _left_out(ch: Any, sql: str, params: dict[str, Any]) -> int:
+    """How many rows the candidate read left for the memory protection; 0, which the
+    answer's `degraded` names, when they could not be counted."""
+    try:
+        with statement_timeout(_COUNT_SECONDS):
+            left = int((await ch.query_one(sql, params=params))["n"])
+    except Exception as e:  # noqa: BLE001 — the merge needs the rows, not their count
+        log.warning("memory.consolidate: protected rows not counted: %s", error_summary(e))
+        degradations.partial("memory.consolidate", "protected_uncounted", e)
+        return 0
+    protection_gate.count_skipped("delete", left)
+    return left
 
 
 def _hash_key() -> bytes:
