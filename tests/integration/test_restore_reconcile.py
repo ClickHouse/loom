@@ -2624,12 +2624,13 @@ async def test_a_list_delete_before_the_reconcile_retires_no_chunk_beside_a_head
     """A document written again after the point ClickHouse is restored to, over one that
     was live at the point, named in a list with a source that holds chunks and no
     document. Before the reconcile the list delete answers 409, retires no chunk of the
-    other source, writes no removal record of either and leaves the head and the org's
-    document count. Fails when the delete reads the heads of the sources it found no
-    live document of alone: the chunks are then retired and a record written before the
-    commit of the tombstones is refused."""
+    other source, writes no removal record, which is a governance outbox row under the
+    call's request id, and leaves the head and the org's document count. Fails when the
+    delete reads the heads of the sources it found no live document of alone: the chunks
+    are then retired and a record written before the commit of the tombstones is
+    refused."""
     from server.knowledge.store import chunks
-    from tests.integration.test_erasure_legal_holds import _rows
+    from tests.integration.test_governance_outbox import _rows as _outbox_rows
 
     d = await _restored_before_a_write(
         control_plane_url, mint_test_token, ch_client, "restorechlist", row_before="live"
@@ -2644,12 +2645,10 @@ async def test_a_list_delete_before_the_reconcile_retires_no_chunk_beside_a_head
         return counted.get(bare, 0)
 
     assert await live_chunks() == stored
-    records = _rows(ch_client, "loom.document_removals", d.org, d.ns, late)
     refused = api.call("knowledge.bulk_delete", source_uris=[late, bare])
     assert refused.status_code == 409, refused.text[:400]
-    assert await live_chunks() == stored
-    assert _rows(ch_client, "loom.document_removals", d.org, d.ns, late) == records
-    assert _rows(ch_client, "loom.document_removals", d.org, d.ns, bare) == 0
+    recorded = _outbox_rows(ch_client, refused.headers["X-Request-Id"])
+    assert (await live_chunks(), recorded) == (stored, [])
     assert await d.unchanged()
 
 

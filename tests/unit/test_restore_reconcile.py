@@ -6147,7 +6147,7 @@ def test_a_purged_heads_step_that_fails_says_what_the_run_may_have_left(
     nothing and says the heads were not counted. The error's text, which could quote a
     stored value, is not printed."""
 
-    async def failing(ch: Any, *, apply: bool) -> int:
+    async def failing(ch: Any, *, apply: bool) -> knowledge_reconcile.PurgedHeads:
         raise RuntimeError("the head of kb://a was not read")
 
     monkeypatch.setattr(knowledge_reconcile, "delete_purged_heads", failing)
