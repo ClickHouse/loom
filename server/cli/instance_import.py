@@ -63,6 +63,7 @@ from server.cli.instance_plan import (
     takes_approval,
 )
 from server.core import governance_journal, pg, pg_grants, pg_namespace_types, pg_registry
+from server.core.ascii_case import ascii_lower
 from server.core.ch_stream import stream_rows
 from server.core.datetimes import (
     as_aware_utc,
@@ -77,7 +78,6 @@ from server.core.principals import USER
 from server.core.retention_stamps import FOREVER_DAYS
 from server.core.shielded import in_thread
 from server.identity.domain.instance_map import MapFile
-from server.memory.domain.fact_scope import ascii_lower
 from server.memory.domain.grounding import CITED
 from server.memory.domain.memory_types import is_namespace_definition
 from server.memory.domain.provenance import cli_actor

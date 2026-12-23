@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from fastapi import HTTPException
 
+from server.core import label_scope
 from server.core.datetimes import parse_iso_dt, to_naive_utc
 from server.core.hashing import sha256_value as _content_sha256
 from server.core.pg_lease import PublicationPending
@@ -1229,6 +1230,8 @@ async def _bulk_embed_rows(
                     # The entry's memory version: a newer write's retire or fence
                     # outranks this vector even when the batch lands late.
                     version=int(state.memory_rows[idx]["version"]),
+                    # The label set and removals the memory row carries from the key's head.
+                    **label_scope.carried(state.memory_rows[idx], label_scope.DEPENDENT_COLUMNS),
                 )
             )
     return emb_idx_of, value_vectors, entity_embeddings

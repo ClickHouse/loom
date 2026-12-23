@@ -1059,27 +1059,66 @@ def test_a_plugin_connection_lists_its_tools_in_the_compact_shapes():
 _LISTING_HASHES = Path(__file__).parent / "snapshots" / "mcp_listing_hashes.json"
 
 
-def _plugin_listing(toolset: str) -> list[dict]:
+def _plugin_listing(toolset: str, profile: str = "plugin") -> list[dict]:
     """``toolset`` as a coding-agent plugin that loads on demand lists it, with no
-    repository header."""
+    repository header. ``profile`` is the server's name for the URL's profile and mode
+    (`plugin-code` for `schema_profile=plugin&mode=code`)."""
     set_tool_loading("on-demand")
     try:
-        return _listing(toolset, False, "plugin")
+        return _listing(toolset, False, profile)
     finally:
         set_tool_loading(None)
 
 
-def test_a_coding_context_plugin_listing_is_measured():
+# The tools `context` brings to a listing, `loom_search` and `loom_op` among them.
+_CONTEXT_TOOLS = {"loom_search", "loom_fetch", "loom_query", "loom_op"}
+
+
+def test_a_coding_context_plugin_listing_fits_its_ceiling():
     """A plugin connection on `coding+context` lists every tool of the `coding` plugin
     listing and every `context` tool once, no `loom_activate`, within its ceiling, with
     `loom_query` within its own."""
     tools = _plugin_listing("coding+context")  # `listed_tools` refuses a repeated name
     by_name = {t["name"]: t for t in tools}
     coding = {t["name"] for t in _plugin_listing("coding")}
-    assert set(by_name) == coding | {"loom_search", "loom_fetch", "loom_query", "loom_op"}
+    assert set(by_name) == coding | _CONTEXT_TOOLS
     assert "loom_activate" not in by_name
     assert _tok({"tools": tools}) <= CODING_CONTEXT_PLUGIN_CEILING
     assert _tok(by_name["loom_query"]) <= CONTEXT_QUERY_END
+
+
+def test_the_compact_context_descriptions_on_the_plugin_listing():
+    """On the plugin listing each `context` tool keeps the purpose of its `context` text
+    and its empty-result sentence, `loom_op` keeps the help call and its routing within
+    the compact cut, and every field of a `context` fixed set is described in at most
+    120 characters."""
+    from server.transport.mcp_context import CONTEXT_FIXED_SETS
+    from server.transport.mcp_descriptions import (
+        EMPTY_RESULT_RULE,
+        FETCH_ABSENCE_RULE,
+        QUERY_ABSENCE_RULE,
+    )
+    from server.transport.mcp_schemas import COMPACT_DESCRIPTION_MAX_CHARS
+
+    tools = {t["name"]: t for t in _plugin_listing("coding+context")}
+    listed, writes = set(tools), mcp_op.routes_writes("coding+context")
+    rules = {"loom_fetch": FETCH_ABSENCE_RULE, "loom_query": QUERY_ABSENCE_RULE}
+    for op_name in _MCP_CONTEXT_OPS:
+        name = OPS[op_name].mcp_tool_name
+        text = tools[name]["description"]
+        what = mcp_op.name_ops_for_listing(
+            CONTEXT_TOOL_DESCRIPTIONS[op_name].split("\n", 1)[0], listed, writes=writes
+        )
+        assert text.startswith(what), name
+        assert rules.get(name, EMPTY_RESULT_RULE) in text, name
+        assert len(text) <= COMPACT_DESCRIPTION_MAX_CHARS, name
+        props = tools[name]["inputSchema"]["properties"]
+        for field in CONTEXT_FIXED_SETS[name]:
+            if field in props:
+                assert len(props[field].get("description", "")) <= 120, (name, field)
+    head = tools["loom_op"]["description"][:COMPACT_DESCRIPTION_MAX_CHARS]
+    for named in ('"op": "help"', "insights.query", "doc_sets", "loom_search", "loom_fetch"):
+        assert named in head, named
 
 
 def test_the_default_plugin_listing_is_unchanged():
@@ -1092,14 +1131,23 @@ def test_the_default_plugin_listing_is_unchanged():
 
 
 def test_listing_hashes_match_the_snapshot(monkeypatch: pytest.MonkeyPatch):
-    """`listing_hash` of the `context` listing, and of the `coding+context` and `coding`
-    plugin listings, at the settings' defaults: a change to a tool's name, text or input
-    schema moves its hash."""
-    for name in ("search_top_k_max", "knowledge_fetch_max_items"):
+    """`listing_hash` of the `context` listing, and of the `coding+context` plugin
+    listings in both planes and in code mode and the `coding` one, at the settings'
+    defaults: a change to a tool's name, text or input schema moves its hash."""
+    for name in (
+        "search_top_k_max",
+        "knowledge_fetch_max_items",
+        "live_query_max_calls",
+        "live_result_max_bytes",
+        "live_handle_ttl_s",
+    ):
         monkeypatch.setattr(settings, name, type(settings).model_fields[name].default)
     hashes = {
         "context standard": listing_hash(_listing("context", False)),
         "coding+context plugin on-demand": listing_hash(_plugin_listing("coding+context")),
+        "coding+context plugin code mode on-demand": listing_hash(
+            _plugin_listing("coding+context", "plugin-code")
+        ),
         "coding plugin on-demand": listing_hash(_plugin_listing("coding")),
     }
     if os.environ.get("LOOM_UPDATE_LISTING_HASHES") == "1":
@@ -1338,6 +1386,50 @@ def test_a_plugin_connection_in_one_mode_lists_that_plane_alone():
             assert named["schema_profile"] is None, (profile, mode)
     # a toolset with no `coding` part keeps its whole listing, as it keeps its own rules
     assert _listing("core", False, "plugin-memory") == _listing("core", False, "plugin")
+
+
+def test_a_coding_context_plugin_in_one_mode_keeps_the_context_tools():
+    """A mode leaves the `context` tools of `coding+context` listed: code mode lists the
+    code tools and the four `context` tools, memory mode every tool but the code tools, and
+    each `context` tool is the one both planes list, bound to a repository or not. With
+    `loom_op` listed, the code tools keep their pointer at code.diagram. The counts the
+    plugin's README and its integration page state are the builder's."""
+    from server.core.paths import REPO_ROOT
+    from server.transport.mcp import _listing_params
+
+    def profile(mode: str) -> str | None:
+        query = {"toolset": "coding+context", "schema_profile": "plugin", "mode": mode}
+        return _listing_params(SimpleNamespace(query_params=query))["schema_profile"]
+
+    both = {t["name"]: t for t in _plugin_listing("coding+context")}
+    code_names = {name for name in both if TOOL_TO_OP.get(name, "").startswith("code.")}
+    assert len(code_names) == 14 and _CONTEXT_TOOLS <= set(both)
+    listed = {}
+    for mode in ("code", "memory"):
+        unbound = _plugin_listing("coding+context", profile(mode))
+        scope = set_code_scope("acme/code-repo")
+        try:
+            assert _plugin_listing("coding+context", profile(mode)) == unbound, mode
+            assert not mt.lists_follow_code_scope("coding+context", profile(mode)), mode
+        finally:
+            reset_code_scope(scope)
+        listed[mode] = {t["name"]: t for t in unbound}
+        for name in _CONTEXT_TOOLS:
+            assert listed[mode][name] == both[name], (mode, name)
+    assert set(listed["code"]) == code_names | _CONTEXT_TOOLS
+    assert set(listed["memory"]) == set(both) - code_names
+    for name in ("loom_code_callers", "loom_code_impact"):
+        assert "code.diagram (via loom_op)" in listed["code"][name]["description"], name
+        assert listed["code"][name] == both[name], name
+    counts = {"both": len(both), "memory": len(listed["memory"]), "code": len(listed["code"])}
+    for page in (
+        "integrations/claude-code-plugin/README.md",
+        "docs/features/integrations/claude-code.md",
+    ):
+        text = (REPO_ROOT / page).read_text()
+        for mode, count in counts.items():
+            row = re.search(rf"^\| `{mode}`[^\n]*\| (\d+) with `context`", text, re.MULTILINE)
+            assert row and int(row.group(1)) == count, f"{page}: {mode}"
 
 
 def test_tracker_toolset_lists_the_tracker_record_bisect_pr_check_and_impact_within_its_own_budget():

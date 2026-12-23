@@ -197,6 +197,7 @@ _WHOAMI_KEYS = {
     "bot_flags",
     "sender_constrained",
     "audience",
+    "write_labels",
 }
 
 
@@ -215,6 +216,8 @@ def test_whoami_reports_the_fleets_bot_flags_and_a_bot_tokens_own(
     person = mint_token(subject="alice", org="o", namespaces=["n"], roles=["writer"])
     body = _client().get("/v1/whoami", headers={"Authorization": f"Bearer {person}"}).json()
     assert body["bot_flags"] == "pending" and "flags" not in body
+    # No build labels a write yet.
+    assert body["write_labels"] == "pending"
     claim = {"grants_only": True, "grants_only_max_role": "writer"}
     for flags in (None, claim):
         token = mint_token(
@@ -268,13 +271,16 @@ def test_whoami_reports_the_subject_a_trusted_caller_acts_for(
 ) -> None:
     """Fails when whoami ignores the acting-for header a trusted caller sends, or reports
     the acted-for subject's roles in place of the bearer's."""
+    from server.auth import sharing
+
     monkeypatch.setattr(rev, "_loaded", True)
     monkeypatch.setattr(settings, "trusted_callers", "gateway")
+    monkeypatch.setattr(sharing, "holds_own_grant", AsyncMock(return_value=False))
     body = _whoami_as("gateway", "x")
     assert (body["effective_subject"], body["impersonated_by"]) == ("x", "gateway")
     assert body["subject"] == "gateway" and body["roles"] == ["VIEWER"]
     assert (body["act"], body["acting_for_mode"]) == ("gateway", "attribution")
-    assert set(body) == _WHOAMI_KEYS
+    assert set(body) == _WHOAMI_KEYS | {"holds_own_grant"}
 
 
 def test_whoami_describes_a_strict_bots_call_for_a_person(
@@ -283,8 +289,11 @@ def test_whoami_describes_a_strict_bots_call_for_a_person(
     """Fails when whoami describes the bearer alone rather than the identity a strict
     bot's call for a person runs as, which the op endpoint serves, or lists any role or
     group of the person."""
+    from server.auth import sharing
+
     monkeypatch.setattr(rev, "_loaded", True)
     monkeypatch.setattr(settings, "trusted_callers", "sa:chat")
+    monkeypatch.setattr(sharing, "holds_own_grant", AsyncMock(return_value=False))
     token = mint_token(
         subject="sa:chat",
         org="o",
@@ -299,7 +308,7 @@ def test_whoami_describes_a_strict_bots_call_for_a_person(
     assert (body["act"], body["acting_for_mode"]) == ("sa:chat", "strict")
     # The bearer's own roles, and nothing read of the person's.
     assert body["roles"] == [] and body["ns_roles"] == {"a": "viewer", "r": "writer"}
-    assert set(body) == _WHOAMI_KEYS | {"flags", "ceiling", "ns_roles"}
+    assert set(body) == _WHOAMI_KEYS | {"flags", "ceiling", "ns_roles", "holds_own_grant"}
     assert body["ceiling"] == [
         {"namespace": "a", "role": "viewer"},
         {"namespace": "r", "role": "writer"},
@@ -403,8 +412,9 @@ def test_whoami_never_checks_the_acted_for_subject(
 ) -> None:
     """A subject revoked outright (`bob`) or unknown to Loom is reported as sent: whoami
     runs no acted-for check, which would refuse `bob` however it were called, and the
-    answer echoes the name and says nothing of its grants, roles or existence."""
-    from server.auth import authz
+    answer echoes the name and names none of its grants or roles; only `holds_own_grant`,
+    for the trusted caller, says whether it holds a grant of its own."""
+    from server.auth import authz, sharing
 
     async def _refuses(*_a: object, **_k: object) -> None:
         raise AssertionError("whoami checked the acted-for subject")
@@ -414,9 +424,10 @@ def test_whoami_never_checks_the_acted_for_subject(
     monkeypatch.setattr(rev, "_revoked_folded", frozenset({"bob"}))
     monkeypatch.setattr(settings, "trusted_callers", "gateway")
     monkeypatch.setattr(authz, "check_acted_for", _refuses)
+    monkeypatch.setattr(sharing, "holds_own_grant", AsyncMock(return_value=False))
     body = _whoami_as("gateway", acted_for)
     assert body["effective_subject"] == acted_for
-    assert set(body) == _WHOAMI_KEYS
+    assert set(body) == _WHOAMI_KEYS | {"holds_own_grant"}
 
 
 def test_whoami_from_an_end_user_token_names_the_service_that_signed_it(

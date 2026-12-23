@@ -18,7 +18,7 @@ from typing import Any, NamedTuple
 from fastapi import HTTPException
 
 import server.memory.store as memory_repo
-from server.core import governance_journal, org_quota, pg
+from server.core import governance_journal, label_scope, org_quota, pg
 from server.core.ch_params import fits
 from server.core.datetimes import to_naive_utc_second
 from server.core.error_summary import error_summary
@@ -306,6 +306,8 @@ def _consolidation_canonical_row(
         "capture_origin": "",
         "capture_sha256": "",
         "client_op_id": "",
+        # A canonical row is a new key: it takes the unlabelled defaults.
+        **label_scope.head_defaults(),
         # Due when its first source is due, at the shortest cadence a source holds.
         "recheck_at": _earliest(cluster, "recheck_at"),
         "recheck_after_seconds": _shortest_cadence(cluster),

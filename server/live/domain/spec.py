@@ -109,6 +109,11 @@ class LiveOperationIn(ClosedModel):
     sql: str | None = Field(default=None, max_length=65_536)
     view: _Qualified | None = None
     endpoint: str | None = Field(default=None, max_length=256)
+    # A PromQL source's body: the query template, and whether it asks a range or an
+    # instant. Left out of the dump when unset, as the canonical form leaves them out, so
+    # a ClickHouse spec's digest is the one a build without them computes.
+    promql: str | None = Field(default=None, max_length=65_536, exclude_if=lambda v: v is None)
+    query: Literal["range", "instant"] | None = Field(default=None, exclude_if=lambda v: v is None)
     params: list[LiveParamIn] = Field(default_factory=list, max_length=32)
     columns: list[LiveColumnIn] = Field(min_length=1, max_length=256)
     golden_params: dict[_ParamName, _Scalar | list[_Scalar]] = Field(
@@ -161,6 +166,10 @@ SpecRule = Literal[
     "attest",
     "pg_body",
     "pg_statement",
+    "engine_body",
+    "query_params",
+    "query_unreadable",
+    "columns_shape",
 ]
 
 
@@ -208,6 +217,14 @@ _SENTENCES: Final[Mapping[SpecRule, str]] = {
     "pg_statement": (
         "{field}: the statement must be one SELECT, WITH, VALUES or TABLE statement ({detail})."
     ),
+    "engine_body": "{field}: an operation of this source runs {detail}.",
+    "query_params": (
+        "{field}: a range query declares start and end, a required datetime pair, and step, "
+        "a required duration whose min is at least the live source's finest step; an "
+        "instant query may declare time ({detail})."
+    ),
+    "query_unreadable": "{field}: the query could not be read ({detail}).",
+    "columns_shape": "{field}: the columns must be the {detail} result shape.",
 }
 _PATH_CHARS: Final = 256
 
@@ -263,6 +280,9 @@ _VIEW_TYPES: Final[Mapping[str, str]] = {
 # An array is never Nullable in ClickHouse: an optional array left out binds [].
 _ARRAYS: Final = frozenset({"array_string", "array_int"})
 _BODIES: Final = ("sql", "view", "endpoint")
+# A PromQL operation's body; kept out of `_BODIES`, so a ClickHouse operation's canonical
+# form, and its digest, holds no key of it.
+PROMQL_BODY: Final = ("promql", "query")
 
 
 def _view_type(p: Param) -> str:
@@ -644,7 +664,7 @@ def _operation_of(op: LiveOperationIn) -> Operation:
         audience=tuple(op.audience),
         cache_ttl_s=op.cache_ttl_s,
         tags=tuple(op.tags),
-        body={b: v for b in _BODIES if (v := getattr(op, b)) is not None},
+        body={b: v for b in (*_BODIES, *PROMQL_BODY) if (v := getattr(op, b)) is not None},
         params=tuple(_param_of(p) for p in op.params),
         columns=tuple((c.name, c.type) for c in op.columns),
         golden_params=dict(op.golden_params),
@@ -668,18 +688,24 @@ def _spec(shaped: LiveSpecIn, *, namespace: str, source_name: str) -> Spec:
 
 # (operation, its field path) -> the refusals of one rule set.
 Rule = Callable[[Operation, str], list[SpecRefusal]]
+# (operation, its field path, its golden parameters bound) -> the refusals once they bind.
+GoldenRule = Callable[[Operation, str, Bound], list[SpecRefusal]]
 
 
 @dataclass(frozen=True, slots=True)
 class StatementRules:
     """What one engine's operations may run: the body an operation holds, refused before
-    any other rule, and its statement and placeholders."""
+    any other rule, its statement and placeholders, and what its statement must read as
+    once its golden parameters bind (None: binding is enough)."""
 
     body: Rule
     statement: Rule
+    golden: GoldenRule | None = None
 
 
 def _clickhouse_body(op: Operation, at: str) -> list[SpecRefusal]:
+    if promql := [b for b in PROMQL_BODY if b in op.body]:
+        return [SpecRefusal(f"{at}.{promql[0]}", "engine_body", "sql or view")]
     bodies = [b for b in _BODIES if b in op.body]
     if len(bodies) != 1:
         return [SpecRefusal(at, "body", ", ".join(bodies) or "none")]
@@ -698,7 +724,7 @@ def _clickhouse_statement(op: Operation, at: str) -> list[SpecRefusal]:
 def _postgres_body(op: Operation, at: str) -> list[SpecRefusal]:
     if list(op.body) == ["sql"]:
         return []
-    return [SpecRefusal(at, "pg_body", ", ".join(b for b in _BODIES if b in op.body) or "none")]
+    return [SpecRefusal(at, "pg_body", ", ".join(op.body) or "none")]
 
 
 def _postgres_statement_fault(sql: str) -> str | None:
@@ -759,9 +785,12 @@ def _operation_refusals(
         found.append(SpecRefusal(f"{at}.cluster_reads", "limit", "cluster_reads"))
     if dup := next((a for i, a in enumerate(op.audience) if a in op.audience[:i]), None):
         found.append(SpecRefusal(f"{at}.audience", "audience", dup))
-    if not found and not isinstance(bound := bind(op, op.golden_params, now, limits=limits), Bound):
-        found.append(SpecRefusal(f"{at}.golden_params.{bound.param}", "golden_params", bound.param))
-    return found
+    if found:
+        return found
+    bound = bind(op, op.golden_params, now, limits=limits)
+    if not isinstance(bound, Bound):
+        return [SpecRefusal(f"{at}.golden_params.{bound.param}", "golden_params", bound.param)]
+    return rules.golden(op, at, bound) if rules.golden is not None else []
 
 
 def parse_spec(
@@ -857,6 +886,8 @@ def canonical_operation(op: Operation) -> dict[str, Any]:
         "description": op.description,
         "tags": list(op.tags),
         **{b: op.body.get(b) for b in _BODIES},
+        # Only where an operation has them: a ClickHouse operation's digest is unchanged.
+        **{b: op.body[b] for b in PROMQL_BODY if b in op.body},
         "params": [_canonical_param(p) for p in op.params],
         "columns": [{"name": n, "type": t} for n, t in op.columns],
         "golden_params": dict(op.golden_params),
@@ -882,7 +913,7 @@ def canonical(spec: Spec) -> dict[str, Any]:
 # ---- what an approval would change
 
 # The keys a person approving reads first: who may run it, then what runs.
-_FIRST: Final = ("audience", "sql", "view", "endpoint", "params", "columns")
+_FIRST: Final = ("audience", "sql", "view", "promql", "query", "endpoint", "params", "columns")
 # What a first spec is compared with.
 _NO_SPEC: Final[Mapping[str, Any]] = {"description": None, "cards": {}, "operations": []}
 

@@ -534,6 +534,8 @@ TABLE_MODULES: dict[str, str] = {
     "server/core/governance_fields.py": "text",
     "server/core/governance_journal.py": "text",
     "server/core/hashing.py": "text",
+    # The label table lists name the tables a label column is on; it reads none.
+    "server/core/label_scope.py": "text",
     "server/core/retention_stamps.py": "text",
     "server/core/schema/migrate.py": "text",
     # A migration's precheck counts the live heads that would break its constraint.

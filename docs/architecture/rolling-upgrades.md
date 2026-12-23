@@ -265,16 +265,20 @@ in ClickHouse as before.
     runs keeps what an N-1 row states. A key that rows of both builds link to one fact
     reads as N's: there an N-1 row can lose that fact until it is stated again.
 12. **A request field N adds is ignored by N-1** until N-1 stops serving: it answers the
-    call as if the field were not sent, naming it in `ignored_args`. So `memory.restore`'s
-    preconditions `if_superseded_by` and `only_if_superseded` (the dashboard's Undo sends
-    them) do not hold on an N-1 replica, which restores a deleted row or one retired
-    behind another memory, and the `relations` of `memory.set`, `memory.update` and
-    `memory.update_by_id` are dropped there, so that write graphs none of the facts it
-    names. The `entities` of `memory.update` and `memory.update_by_id` are dropped there
-    too: that revision copies the replaced value's list, pairs the names it mines from the
-    new text, and removes no link of an unchanged value. `memory.get_by_id`'s
-    `omit_high_value` does not hold there either: N-1 answers a `high` row with its value
-    and hash, and audits that read as a sensitive one. `memory.verify`'s `if_match_sha256`
+    call as if the field were not sent, naming it in `ignored_args`. `dry_run` and
+    `preview_sha256` are the exception: an op that changes state and has no field for one
+    refuses it with 422 `UNKNOWN_ARGUMENT` and changes nothing (`arg_check.DRY_RUN_KEYS`),
+    so a preview a newer client sends to an older replica is never run for real. Every
+    other field is ignored, so `memory.restore`'s preconditions `if_superseded_by` and
+    `only_if_superseded` (the dashboard's Undo sends them) do not hold on an N-1 replica,
+    which restores a deleted row or one retired behind another memory, and the
+    `relations` of `memory.set`, `memory.update` and `memory.update_by_id` are dropped
+    there, so that write graphs none of the facts it names. The `entities` of
+    `memory.update` and `memory.update_by_id` are dropped there too: that revision copies
+    the replaced value's list, pairs the names it mines from the new text, and removes no
+    link of an unchanged value. `memory.get_by_id`'s `omit_high_value` does not hold there
+    either: N-1 answers a `high` row with its value and hash, and audits that read as a
+    sensitive one. `memory.verify`'s `if_match_sha256`
     does not hold on an N-1 replica, which attests or revokes the row it reads.
     `namespace.register_category`'s `if_match_sha256` does not hold there either: N-1
     replaces the category unguarded and takes no claim on its name, so its write can also
@@ -10580,11 +10584,14 @@ in ClickHouse as before.
      under rule 75's gate N queues no receipt while a live replica's schema is below 276
      (`read_receipts.MIGRATION_V2`). A person erasure is refused with 503 `OVERLOADED`,
      reason `rollout_incomplete`, until every live replica of every deployment runs 276: an
-     N-1 resuming the saga would skip `speaker.receipts`. N-1 writes its receipts to the
-     ordinary table without the new columns, which read as their defaults, and its
-     `receipt_id` reads as a hash of the row's identity columns, the same at each read. N-1
-     does not read `X-Loom-Unmapped-Person`, so a call it serves records no person and does
-     not name the header in `ignored_args`. Migration 277 removes the ordinary table's
+     N-1 resuming the saga would skip `speaker.receipts`. N answers `audit.reads` the same
+     503 with a 30-second retry under the same condition, before it reads any receipt,
+     and N-1 answers it as an unknown op; `receipt_reads_wait_for_the_fleet` in the
+     mixed-version gate checks both. N-1 writes its receipts to the ordinary table without
+     the new columns, which read as their defaults, and its `receipt_id` reads as a hash of
+     the row's identity columns, the same at each read. N-1 does not read
+     `X-Loom-Unmapped-Person`, so a call it serves records no person and does not name the
+     header in `ignored_args`. Migration 277 removes the ordinary table's
      fixed TTL; N's retention pass puts `retention_read_receipts_days` on both tables, and
      N-1's pass manages neither, so while N-1 holds the workers lease the ordinary table
      may have no TTL. A rollback follows rule 75 for both tables
@@ -14156,7 +14163,7 @@ in ClickHouse as before.
        `op_class`, so such a body that reaches an N-1 replica answers 422
        `VALIDATION_FAILED` and stores nothing; set quotas once the rollout ends, or retry
        until an N replica answers. N-1's `bots.list` carries no `quota`, and the
-       dashboard hides the Quota column for that answer.
+       dashboard's Users → Bots shows a dash for a bot's quota in that answer.
      - A limiter that raises refuses the call with 503 on N under the default
        `ratelimit_on_error: refuse`, and is admitted on N-1, so during the roll the same
        failure is refused or admitted by the build of the replica that answers. N-1 does
@@ -14561,9 +14568,10 @@ in ClickHouse as before.
      call returns whichever form the replica sent. `loom docs search` refuses an answer
      that names a token it sent in `ignored_args`, and prints a table page and an
      objects page alike (`answer_hits`). N's `loom.agent_events` rows hold
-     `snippet_chars` and `format` in the `args` map and count `fields` there, keys of the
-     existing map with no DDL, which N-1 does not read. A rollback leaves N's parked
-     lists, which N-1 serves as above until they expire after `search_page_ttl_s`.
+     `snippet_chars`, `format` and the names of `fields` in the `args` map (rule 670),
+     keys of the existing map with no DDL, which N-1 does not read. A rollback leaves
+     N's parked lists, which N-1 serves as above until they expire after
+     `search_page_ttl_s`.
      `tests/unit/test_reply_shaping.py`, `tests/unit/test_cli_docs_search.py`,
      `tests/unit/test_sdk_knowledge_search_shaping.py` and
      `tests/integration/test_reply_budget.py` check N's side; the mixed-version gate does
@@ -15241,7 +15249,85 @@ in ClickHouse as before.
      `tests/unit/test_code_git_proxy_wire.py` check N's side; the mixed-version gate
      does not check this rule.
 
-668. **A recheck time on a memory** (migration `350_memory_recheck.sql`: `recheck_at` and
+668. **Org admins list their org's bots, cut to their view** (no migration; wire change):
+     N serves `/v1/admin/bots.list` to org admins as well as platform admins and takes an
+     optional body `{org}`; N-1 serves it to platform admins alone and reads no body. An
+     org admin's listing that reaches an N-1 replica answers 403 `AUTH_INSUFFICIENT`, and
+     Users → Bots reads "Bots are listed for org admins once every replica runs this
+     release." for a caller who holds `org_admin`. A platform admin's body naming an org
+     that reaches N-1 is ignored, so N-1 lists every org the caller is admitted in; the
+     dashboard names no org. N reads each listed org's view for a platform admin too and
+     answers 503 `BACKEND_UNAVAILABLE` while the org's restricted namespaces cannot be
+     read, where N-1 answers, so during the roll the same listing answers or refuses by
+     the build of the replica it reaches. N-1's answer has no `bot_flags`, `use_window_s`,
+     `use_unread`, `audience_groups`, `reads_as_complete` or `use`, and its `reads_as`
+     lists the labels alone, where N's lists each label with the sources that map it:
+     the tab shows a dash for use, audience groups and mappings, `attribution` for a row
+     without `flags`, and no narrowing flag in the registration command. Nothing is
+     stored, so a rollback needs no step. `tests/unit/test_admin_account_routes.py` and
+     `frontend/src/views/admin/Bots.test.tsx` check N's side; the mixed-version gate
+     does not check this rule.
+
+669. **PromQL live sources** (no migration; wire change on `live.source.add`, its row and
+     `live.query`): N registers a Prometheus-compatible API as engine `promql` in the
+     existing `live_sources` columns, its options in `engine_json`, and stores its spec's
+     operations with a `promql` template and a `query` kind. N-1 has no PromQL adapter.
+     Its `live.source.add` refuses `engine: "promql"` and a `promql` field (422), and its
+     re-add, rotate, check, set-spec and approve of a PromQL source answer 422
+     `engine_unavailable`. Its legs on one read `unavailable: registration_refused` with
+     nothing sent, its check pass skips the source and writes nothing, and its probe
+     phase leaves out the operations, whose stored definitions it cannot read. Its
+     `live.source.list` shows the source without its `promql` options and with the check
+     items N stored, whose sentences it reads as stored. A `live.query` call that sends
+     `promql` is refused by N-1 as an unknown field (422). A rollback leaves the PromQL
+     sources in place, serving nothing until N serves again; N-1 removes one as it
+     removes any source. `tests/unit/test_live_engine_seams_mixed.py` checks N-1's side
+     with the adapter removed; the mixed-version gate does not check this rule.
+
+670. **A read's ledger row names its `fields`, and rows count what a document read served
+     and what a live query sent upstream** (no migration, no statement; keys of the `args`
+     map of a `loom.agent_events` row): N stores a read's `fields` by name, joined by `,`
+     (`event_args.NAME_LIST_KEYS`), where N-1 stores how many names it held, so while both
+     builds serve `args['fields']` holds a number on N-1's rows and names on N's, and a
+     reader of the key reads both. N stores the `live_sources` of a `knowledge.search`
+     request as their count, which N-1 leaves out, and a row that no check placed in a
+     namespace keeps `snippet_chars` and `format` on N and drops them on N-1. A successful
+     `knowledge.get` row of one document carries `out_body_total`, `out_char_start`,
+     `out_char_end` and `out_complete` on N, and a `live.query` row carries `out_calls`,
+     `out_upstream_calls` and `out_format` beside its `out_status` on N; a row N-1 writes
+     lacks them all. No server path reads these keys, and the analysis views of
+     `insights.query` grant no request argument. The read-surface bench's proofs read them
+     and fail a row that lacks one: B's proof a successful `live.query` row without
+     `out_upstream_calls`, and the ablation arms' proofs (`bench/ablation_proofs.py`) a
+     row without the key their lever shows or with `fields` as a count, so a run of those
+     arms proves only once every replica of its bench server runs N. Each build writes its
+     own rows and no build rewrites one, so a rollback leaves N's rows as N wrote them;
+     the new keys hold field names, fixed words and counts, never content.
+     `tests/unit/test_event_args.py` and `tests/unit/test_ledger_invariants.py` check N's
+     side; the mixed-version gate does not check this rule.
+
+671. **Derived namespace names are reserved, and every build carries the label columns**
+     (`350_label_state.sql` and `pg_migrations/151_label_state.sql`;
+     `label_scope.LABEL_READER_MIGRATION`): N's gate refuses every request that names a
+     namespace whose name ends in `~derived` after at least one character (only a platform
+     admin's `erasure.request` may name one), with auth on or off, as rule 51 does for
+     mirrors and through the same helper. `namespace.register` and `namespace.restore`
+     refuse the form, and N's org-wide scopes and exports leave it out; N's namespace
+     erasure also erases the name with `~derived` after it. N-1 admits the form as any
+     other name. The migration refuses to run while any namespace of the form is
+     registered or holds live rows in ClickHouse (`prechecks.no_shadow_names`), naming up
+     to ten with their tables as rule 51 does and counting the rest; the operator clears
+     it with N-1, as rule 51 says. No build registers such a name, since a new name never
+     holds `~`, so the one gap is a row an N-1 process writes under an older name of the
+     form after the migration ran. The migration also adds the label columns, each with a
+     default, to the head, dependent and history tables: N-1 writes version rows without
+     them and carries them on `memory` and `documents` (`rmt_carry`), and no build writes a
+     label yet, so nothing is lost ([labels](labels.md#rolling-upgrades)).
+     `tests/unit/test_naming_shadows.py` checks N's side, and the mixed-version gate checks
+     that a labelled memory and document keep their label through a version write by each
+     build.
+
+672. **A recheck time on a memory** (migration `351_memory_recheck.sql`: `recheck_at` and
      `recheck_after_seconds` on `loom.memory` and `loom.memory_versions`; the fields
      `recheck_at`, `recheck_after_seconds` and `clear_recheck` on `memory.set`,
      `memory.pin`, `memory.update` and `memory.update_by_id`; `recheck_due` on the reads,
@@ -15335,7 +15421,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - a column added as N+1's migration would survives a version write by each build, made
   as soon as every process has acknowledged the column (rule 2);
 - a recheck time this build set survives a tags write by a base build without the
-  recheck columns (rule 668);
+  recheck columns (rule 672);
 - a lexical `knowledge.search` with `order: "recent"` over one document is answered with
   that document as one unscored hit by a build that knows `order` and named in
   `ignored_args` by one that does not, and neither refuses it (rule 117);

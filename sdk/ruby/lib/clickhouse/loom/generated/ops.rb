@@ -18,6 +18,7 @@ module ClickHouse
         "agents.connected" => OpSpec.new("agents.connected", "agents", "connected", true, true, "viewer", "stable", %w[reply_chars reply_offset reply_item_offset reply_set org namespace window_hours count_only].freeze, %w[org].freeze),
         "assistant.ask" => OpSpec.new("assistant.ask", "assistant", "ask", false, false, "viewer", "experimental", %w[audience org namespace question history answer_chars turn_key history_budget_chars include_per_item].freeze, %w[org namespace question].freeze, false),
         "audit.list" => OpSpec.new("audit.list", "audit", "list", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace event_type actor since limit cursor fields document document_source document_day].freeze, %w[org].freeze),
+        "audit.reads" => OpSpec.new("audit.reads", "audit", "reads", true, true, "viewer", "experimental", %w[reply_chars org namespace actor bot person source_id item request_id since until limit cursor].freeze, %w[org].freeze),
         "blacklist.add" => OpSpec.new("blacklist.add", "blacklist", "add", true, false, "writer", "experimental", %w[org namespace pattern pattern_type scope reason created_by sweep].freeze, %w[org namespace pattern].freeze),
         "blacklist.list" => OpSpec.new("blacklist.list", "blacklist", "list", true, true, "viewer", "stable", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace scope limit include_per_item].freeze, %w[org namespace].freeze),
         "blacklist.remove" => OpSpec.new("blacklist.remove", "blacklist", "remove", true, false, "admin", "experimental", %w[org pattern_id removed_by reason].freeze, %w[org pattern_id].freeze),
@@ -182,6 +183,7 @@ module ClickHouse
         "help.get" => OpSpec.new("help.get", "help", "get", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org path section anchor offset].freeze, %w[path].freeze),
         "help.search" => OpSpec.new("help.search", "help", "search", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org query limit].freeze, %w[query].freeze),
         "hypothesis.record" => OpSpec.new("hypothesis.record", "hypothesis", "record", true, false, "writer", "experimental", %w[audience org namespace agent user_id session_id run_id memory_key name depends_on tags sensitivity claim refutation_criterion rationale status include_per_item].freeze, %w[org namespace agent name claim].freeze),
+        "identity.members_in" => OpSpec.new("identity.members_in", "identity_", "members_in", true, true, "viewer", "experimental", %w[org group persons].freeze, %w[group persons].freeze),
         "inbox.list" => OpSpec.new("inbox.list", "inbox", "list", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace agent mine_everywhere limit include_per_item].freeze, %w[org namespace].freeze),
         "inbox.policy_list" => OpSpec.new("inbox.policy_list", "inbox", "policy_list", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace agent inbox].freeze, %w[org namespace inbox].freeze),
         "inbox.policy_set" => OpSpec.new("inbox.policy_set", "inbox", "policy_set", true, false, "admin", "experimental", %w[org namespace agent inbox poster kind mode require_evidence remove].freeze, %w[org namespace inbox poster mode].freeze),
@@ -305,7 +307,7 @@ module ClickHouse
         "learnings.quality" => OpSpec.new("learnings.quality", "learnings", "quality", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace source_kind].freeze, %w[org].freeze),
         "learnings.review" => OpSpec.new("learnings.review", "learnings", "review", true, false, "admin", "experimental", %w[org namespace candidate_id decision reason value destination approver approved_sha256].freeze, %w[org namespace candidate_id decision].freeze),
         "live.query" => OpSpec.new("live.query", "live", "query", true, true, "viewer", "experimental", %w[audience reply_chars org calls handle offset limit format reduce handle_ttl_s deadline_ms max_age_s include_per_item].freeze, %w[org].freeze),
-        "live.source.add" => OpSpec.new("live.source.add", "live", "source_add", false, false, "admin", "experimental", %w[audience org namespace name engine credential_mode host port secure database login credential objects replica_hosts cluster_reads limits attested_objects value_columns required_filters ad_hoc_sql include_per_item].freeze, %w[org namespace name].freeze),
+        "live.source.add" => OpSpec.new("live.source.add", "live", "source_add", false, false, "admin", "experimental", %w[audience org namespace name engine credential_mode host port secure database login credential objects replica_hosts cluster_reads limits attested_objects value_columns required_filters ad_hoc_sql promql include_per_item].freeze, %w[org namespace name].freeze),
         "live.source.approve" => OpSpec.new("live.source.approve", "live", "source_approve", false, false, "admin", "experimental", %w[audience org namespace name digest include_per_item].freeze, %w[org namespace name digest].freeze),
         "live.source.check" => OpSpec.new("live.source.check", "live", "source_check", false, false, "admin", "experimental", %w[audience org namespace name include_per_item].freeze, %w[org namespace name].freeze),
         "live.source.list" => OpSpec.new("live.source.list", "live", "source_list", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set fields org namespace limit include_per_item].freeze, %w[org namespace].freeze),
@@ -1071,6 +1073,13 @@ module ClickHouse
         # Required: org.
         def list(body = nil, request_options: nil, **fields)
           call_op("audit.list", body, fields, request_options)
+        end
+
+        # `audit.reads` (viewer, read-only, experimental).
+        # List the read receipts of the namespaces the caller administers, a page at a time.
+        # Required: org.
+        def reads(body = nil, request_options: nil, **fields)
+          call_op("audit.reads", body, fields, request_options)
         end
       end
 
@@ -2186,6 +2195,16 @@ module ClickHouse
         end
       end
 
+      # The `identity.*` operations.
+      class IdentityOps < OpGroup
+        # `identity.members_in` (viewer, read-only, experimental).
+        # Whether every person in a list is a member of `group`, one of this bot's audience groups.
+        # Required: group, persons.
+        def members_in(body = nil, request_options: nil, **fields)
+          call_op("identity.members_in", body, fields, request_options)
+        end
+      end
+
       # The `inbox.*` operations.
       class InboxOps < OpGroup
         # `inbox.list` (viewer, read-only, experimental).
@@ -3049,7 +3068,7 @@ module ClickHouse
         end
 
         # `live.source.add` (admin, experimental).
-        # Register a ClickHouse or Postgres database for live reads, or re-add one to change
+        # Register a ClickHouse or Postgres database, or a Prometheus-compatible API, for
         # Required: org, namespace, name.
         def source_add(body = nil, request_options: nil, **fields)
           call_op("live.source.add", body, fields, request_options)
@@ -5064,6 +5083,7 @@ module ClickHouse
         "grants" => GrantsOps,
         "help" => HelpOps,
         "hypothesis" => HypothesisOps,
+        "identity_" => IdentityOps,
         "inbox" => InboxOps,
         "insights" => InsightsOps,
         "instance" => InstanceOps,
@@ -5201,6 +5221,10 @@ module ClickHouse
 
         def hypothesis
           op_group("hypothesis")
+        end
+
+        def identity_
+          op_group("identity_")
         end
 
         def inbox

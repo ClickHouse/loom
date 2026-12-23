@@ -34,6 +34,8 @@ PAIRS: dict[str, type[BaseModel]] = {
     "LiveSetSpecAnswer": m.LiveSourceSetSpecOutput,
     "LiveRemoveAnswer": m.LiveSourceRemoveOutput,
     "LiveLimits": m.LiveLimits,
+    "PromqlOptions": m.PromqlOptions,
+    "LiveMatcher": m.Matcher,
 }
 
 
@@ -58,6 +60,7 @@ def test_each_interface_names_its_models_fields(interface: str) -> None:
         ("OBJECT_RE", model.OBJECT_PATTERN),
         ("VALUE_COLUMN_RE", model.VALUE_COLUMN_PATTERN),
         ("COLUMN_RE", model.COLUMN_PATTERN),
+        ("LABEL_RE", m.LABEL_PATTERN),
     ],
 )
 def test_the_form_checks_each_line_as_the_server_does(name: str, pattern: str) -> None:

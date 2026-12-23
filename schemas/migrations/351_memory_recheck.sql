@@ -25,5 +25,6 @@ SELECT
     verified_sha256, grounding, evidence, sensitivity, actor, source_class, lock_mode,
     lock_reason, lock_until, locked_by, locked_at, on_expire, expire_reason,
     retention_days, org_retention_days, warm_days, capture_origin, capture_sha256,
-    client_op_id, evidence_class, recheck_at, recheck_after_seconds
+    client_op_id, evidence_class, input_namespaces, label_set_id, reach_removed,
+    derived_from_run, recheck_at, recheck_after_seconds
 FROM loom.memory;

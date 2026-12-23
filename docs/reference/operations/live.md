@@ -45,7 +45,7 @@ Run approved live operations and get current rows from a namespace's live source
 
 ## `live.source.add`
 
-Register a ClickHouse or Postgres database for live reads, or re-add one to change it.
+Register a ClickHouse or Postgres database, or a Prometheus-compatible API, for live reads, or re-add one to change it.
 
 `POST /v1/live.source.add` · not served over MCP · role `admin` · write · audited · experimental
 
@@ -55,10 +55,10 @@ Register a ClickHouse or Postgres database for live reads, or re-add one to chan
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `name` | `str` | required | The source's name in the namespace. |
-| `engine` | `Literal['clickhouse', 'postgres']` | `'clickhouse'` | The database engine; default clickhouse. |
+| `engine` | `Literal['clickhouse', 'postgres', 'promql']` | `'clickhouse'` | The engine: clickhouse or postgres for a database, or promql for a Prometheus-compatible query API; default clickhouse. |
 | `credential_mode` | `Literal['service', 'connected', 'obo', 'none']` | `'service'` | Whose credential the source reads with; default service. |
 | `host` | `str \| None` | `None` | The database's host name or IP literal. |
-| `port` | `int \| None` | `None` | The port: ClickHouse's HTTP interface, default 8443, or Postgres's, default 5432. |
+| `port` | `int \| None` | `None` | The port: ClickHouse's HTTP interface, default 8443, Postgres's, default 5432, or a PromQL API's, default 443. |
 | `secure` | `bool` | `True` | Whether the connection uses TLS; default true. |
 | `database` | `str \| None` | `None` | The database: ClickHouse's default one, default `default`; required for Postgres. |
 | `login` | `str \| None` | `None` | The database user Loom logs in as. |
@@ -70,7 +70,8 @@ Register a ClickHouse or Postgres database for live reads, or re-add one to chan
 | `attested_objects` | `list[str] \| None` | `None` | Tables an admin attests no row policy restricts, so their counts and sampled values may be shown to every reader. |
 | `value_columns` | `list[str] \| None` | `None` | `<db>.<table>.<column>` columns whose values the table's card lists; the table must be one of `objects`. |
 | `required_filters` | `dict[str, str] \| None` | `None` | `{table: column}` every statement over the table must filter on; the table must be one of `objects`. |
-| `ad_hoc_sql` | `bool \| None` | `None` | Let readers run read-only SQL on the source; left out keeps the stored value, null turns it off. |
+| `ad_hoc_sql` | `bool \| None` | `None` | Let readers run read-only SQL, or PromQL on a promql source, on the source; left out keeps the stored value, null turns it off. |
+| `promql` | `PromqlOptions \| None` | `None` | A promql source's options; required on its first add, kept when a re-add leaves it out. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
@@ -105,6 +106,7 @@ Register a ClickHouse or Postgres database for live reads, or re-add one to chan
 | `required_filters` | `dict[str, str] \| None` |  |
 | `hop_grant_public_key` | `str \| None` | On an `obo` source, the Ed25519 public key (PEM) its upstream pins to verify the grant each call sends; null on any other source and for readers who are not namespace admins. |
 | `hop_grant_issuer` | `str \| None` | On an `obo` source, the issuer (`iss`) of the grant each call sends; null on any other source and for readers who are not namespace admins. |
+| `promql` | `PromqlOptions \| None` | A promql source's options as stored. |
 | `ad_hoc_sql_stored` | `bool \| None` | Whether the source's own ad hoc SQL switch is on at the role this deployment asks, whatever live_sql_enabled says. |
 | `ad_hoc_sql_off` | `Literal['deployment', 'role'] \| None` | Why the caller cannot turn the switch on: deployment (live_sql_enabled is off) or role (it needs an org admin); null when the caller can. |
 | `pending` | `LivePendingSpec \| None` | The spec waiting for approval and what approving it changes, filled only in `live.source.list` for a namespace admin; null elsewhere and with none. |
@@ -161,6 +163,7 @@ Approve a live source's pending spec by its digest.
 | `required_filters` | `dict[str, str] \| None` |  |
 | `hop_grant_public_key` | `str \| None` | On an `obo` source, the Ed25519 public key (PEM) its upstream pins to verify the grant each call sends; null on any other source and for readers who are not namespace admins. |
 | `hop_grant_issuer` | `str \| None` | On an `obo` source, the issuer (`iss`) of the grant each call sends; null on any other source and for readers who are not namespace admins. |
+| `promql` | `PromqlOptions \| None` | A promql source's options as stored. |
 | `ad_hoc_sql_stored` | `bool \| None` | Whether the source's own ad hoc SQL switch is on at the role this deployment asks, whatever live_sql_enabled says. |
 | `ad_hoc_sql_off` | `Literal['deployment', 'role'] \| None` | Why the caller cannot turn the switch on: deployment (live_sql_enabled is off) or role (it needs an org admin); null when the caller can. |
 | `pending` | `LivePendingSpec \| None` | The spec waiting for approval and what approving it changes, filled only in `live.source.list` for a namespace admin; null elsewhere and with none. |
@@ -216,6 +219,7 @@ Run a live source's checklist again with its stored credential, and store what i
 | `required_filters` | `dict[str, str] \| None` |  |
 | `hop_grant_public_key` | `str \| None` | On an `obo` source, the Ed25519 public key (PEM) its upstream pins to verify the grant each call sends; null on any other source and for readers who are not namespace admins. |
 | `hop_grant_issuer` | `str \| None` | On an `obo` source, the issuer (`iss`) of the grant each call sends; null on any other source and for readers who are not namespace admins. |
+| `promql` | `PromqlOptions \| None` | A promql source's options as stored. |
 | `ad_hoc_sql_stored` | `bool \| None` | Whether the source's own ad hoc SQL switch is on at the role this deployment asks, whatever live_sql_enabled says. |
 | `ad_hoc_sql_off` | `Literal['deployment', 'role'] \| None` | Why the caller cannot turn the switch on: deployment (live_sql_enabled is off) or role (it needs an org admin); null when the caller can. |
 | `pending` | `LivePendingSpec \| None` | The spec waiting for approval and what approving it changes, filled only in `live.source.list` for a namespace admin; null elsewhere and with none. |
@@ -320,6 +324,7 @@ Replace a live source's credential.
 | `required_filters` | `dict[str, str] \| None` |  |
 | `hop_grant_public_key` | `str \| None` | On an `obo` source, the Ed25519 public key (PEM) its upstream pins to verify the grant each call sends; null on any other source and for readers who are not namespace admins. |
 | `hop_grant_issuer` | `str \| None` | On an `obo` source, the issuer (`iss`) of the grant each call sends; null on any other source and for readers who are not namespace admins. |
+| `promql` | `PromqlOptions \| None` | A promql source's options as stored. |
 | `ad_hoc_sql_stored` | `bool \| None` | Whether the source's own ad hoc SQL switch is on at the role this deployment asks, whatever live_sql_enabled says. |
 | `ad_hoc_sql_off` | `Literal['deployment', 'role'] \| None` | Why the caller cannot turn the switch on: deployment (live_sql_enabled is off) or role (it needs an org admin); null when the caller can. |
 | `pending` | `LivePendingSpec \| None` | The spec waiting for approval and what approving it changes, filled only in `live.source.list` for a namespace admin; null elsewhere and with none. |

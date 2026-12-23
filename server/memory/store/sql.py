@@ -137,6 +137,7 @@ _MEMORY_FINAL_PROJECTION = f"""
             grounding, evidence,
             lock_mode, lock_reason, lock_until, locked_by, locked_at,
             on_expire, expire_reason, capture_origin, capture_sha256, client_op_id,
+            input_namespaces, label_set_id, reach_removed, derived_from_run,
             recheck_at, recheck_after_seconds
         FROM loom.memory FINAL"""
 

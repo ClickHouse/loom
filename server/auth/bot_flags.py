@@ -18,11 +18,13 @@ roles (`server.auth.gateway.effective_auth`). A bot that requires an audience is
 a call that answers content and names none, 400 `audience_required`
 (`server.auth.reach.resolve`), and 403 `audience_unsupported` on a route outside the op
 endpoint that serves content and cannot take one
-(`server.auth.bearer.verify_bearer_header`). A token carrying any other flag, or a key
-or value this build cannot read, is refused when it is authenticated with 503
-`AUTH_UNAVAILABLE`, reason `bot_flags_pending` (`check_enforced`), so a replica never
-serves a bot wider than its flags allow. No flag is set before every replica enforces
-it (`state`, and `REQUIRE_AUDIENCE_MIGRATION` for `require_audience`).
+(`server.auth.bearer.verify_bearer_header`). One that is grants-only too is refused as
+grants-only first: its content read answers as a missing namespace whatever it names,
+its audience unread (`server.transport.gates.audience`). A token carrying any other
+flag, or a key or value this build cannot read, is refused when it is authenticated with
+503 `AUTH_UNAVAILABLE`, reason `bot_flags_pending` (`check_enforced`), so a replica
+never serves a bot wider than its flags allow. No flag is set before every replica
+enforces it (`state`, and `REQUIRE_AUDIENCE_MIGRATION` for `require_audience`).
 """
 
 from __future__ import annotations
@@ -70,6 +72,7 @@ SETTABLE: Final[frozenset[str]] = frozenset(
         "delegation",
         "redirect_uris",
         "reads_as",
+        "audience_groups",
     }
 )
 # What a grants-only bot calls: it manages grants, and reads nothing.
