@@ -2237,7 +2237,7 @@ async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> Knowled
     except Exception as e:  # noqa: BLE001 — the stored source must be answered
         # Refused, its retry would read as a duplicate name: the answer leaves `profile`
         # out and `degraded` names why, and an update applies the profile.
-        log.warning("source %s stored without its profile: %s", out.name, e)
+        log.warning("source %s stored without its profile: %s", out.name, type(e).__name__)
         degradations.partial("knowledge.source.add", "profile_not_stored", e)
     return out
 

@@ -1,10 +1,11 @@
 """The links a source's profile declares of a stored item, and the URLs its text states.
 A defect these fail on: two forms of one URL stated as two links, an item linked to
-itself, a URL in fenced code or the frontmatter stated, a contact in a person field or
-in a URL written as a link, plain or percent-encoded, a link to a person written while
-person edges are off, whatever the rule's `to`, a field's values cut past their bound
-with no count, a scan that is not linear in the text, and a metadata field named `text`
-sharing an asserter with the links the text states."""
+itself, a URL in fenced code or the frontmatter stated, a URL that keeps the Markdown
+emphasis closing it, a contact in a person field or in a URL written as a link, plain or
+percent-encoded, a contact URL counted again each time the text repeats it, a link to a
+person written while person edges are off, whatever the rule's `to`, a field's values
+cut past their bound with no count, a scan that is not linear in the text, and a
+metadata field named `text` sharing an asserter with the links the text states."""
 
 from __future__ import annotations
 
@@ -81,6 +82,11 @@ def test_self_reference_is_no_assertion() -> None:
 def test_fenced_code_and_frontmatter_urls_are_not_links() -> None:
     text = f"---\nsource: {CHANGE}/1\n---\nbody\n```\ncurl {CHANGE}/2\n```\nsee {CHANGE}/3\n"
     assert _ends(stated(_input(text)).links) == [("references", OWNER, f"{CHANGE}/3")]
+
+
+@pytest.mark.parametrize("text", [f"**See {CHANGE}**", f"~~{CHANGE}~~.", f"*{CHANGE}*,"])
+def test_a_url_in_markdown_emphasis_ends_before_its_marks(text: str) -> None:
+    assert _ends(stated(_input(text)).links) == [("references", OWNER, CHANGE)]
 
 
 def test_stated_links_stop_at_their_bound_and_count_each_address_past_it() -> None:
@@ -189,6 +195,18 @@ def test_a_url_that_holds_a_contact_is_dropped() -> None:
     got = stated(_input(text))
     assert _ends(got.links) == [("references", OWNER, "https://wiki.example.com/page")]
     assert got.counts == {"contact_dropped": 4}
+
+
+def test_a_url_that_holds_a_contact_is_counted_once_an_address() -> None:
+    """As `urls_cut` counts: a repeated contact URL is one address. Its forms stay
+    unseen, so the document's clean link still links."""
+    doc = "https://docs.google.com/document/d/abc123"
+    repeated = [f"{doc}/edit?invite=ada@example.com"] * 100
+    got = stated(_input(" ".join([*repeated, "https://cal.example.com/?to=bo@example.com"])))
+    assert got.links == () and got.counts == {"contact_dropped": 2}
+    got = stated(_input(" ".join([*repeated, f"{doc}/view"])))
+    assert _ends(got.links) == [("references", OWNER, f"{doc}/view")]
+    assert got.counts == {"contact_dropped": 1}
 
 
 def test_a_version_pinned_after_an_at_sign_reads_as_a_contact() -> None:

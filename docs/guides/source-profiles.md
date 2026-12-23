@@ -61,14 +61,14 @@ person's is counted under the item and never written, whatever the rule's `to`.
 
 With `link_edges` on, each absolute `http` or `https` URL in an item's prose is a
 `references` link from the item to that address: fenced code and the frontmatter are not
-read, a closing punctuation mark is not part of the URL, and an item states at most 500,
-each address past them counted under the item. Each address is linked once, whichever of
-its forms the text holds (a document's edit and view links, with or without a closing
-`/`), and an item never links to itself. Two URLs that differ in their query name two
-items. A URL that holds a contact, such as an email address in its path or query, plain
-or percent-encoded (`%40`), is counted under the item, never written. The contact rule
-is deliberately broad, so a path that pins a version after an `@` (`/npm/pkg@1.2.3/`)
-reads as one and is dropped too.
+read, a closing punctuation or Markdown emphasis mark (`**`, `~~`) is not part of the
+URL, and an item states at most 500, each address past them counted under the item. Each
+address is linked once, whichever of its forms the text holds (a document's edit and
+view links, with or without a closing `/`), and an item never links to itself. Two URLs
+that differ in their query name two items. A URL that holds a contact, such as an email
+address in its path or query, plain or percent-encoded (`%40`), is counted under the
+item, never written. The contact rule is deliberately broad, so a path that pins a
+version after an `@` (`/npm/pkg@1.2.3/`) reads as one and is dropped too.
 
 ## Trust
 
@@ -137,12 +137,12 @@ loom knowledge source update --namespace eng --name tickets --profile-file profi
 
 Without `--apply` the update is a dry run and prints the preview. `--json` prints the
 answer as JSON. The file is sent alone: an update that also changes items, tags or
-another setting is refused before any call. `loom knowledge source add --profile-file`
-stores a profile with a new source; a refused profile stores no source. When the source
-is stored but its profile then fails to be (the rollout check reads closed again, the
-sources lease is busy, or a write fails), the add answers the source without `profile`,
-`degraded` names `profile_not_stored`, and the command exits 1 with the update that sets
-it.
+another setting, or that gives `--dry-run`, `--apply` or `--json` without the file, is
+refused before any call. `loom knowledge source add --profile-file` stores a profile
+with a new source; a refused profile stores no source. When the source is stored but its
+profile then fails to be (the rollout check reads closed again, the sources lease is
+busy, or a write fails), the add answers the source without `profile`, `degraded` names
+`profile_not_stored`, and the command exits 1 with the update that sets it.
 
 ## Over HTTP
 

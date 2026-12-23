@@ -3145,7 +3145,7 @@ def _recheck_update(args: argparse.Namespace) -> int:
 
 
 def _cmd_update(args: argparse.Namespace) -> int:
-    if args.profile_file is not None or args.dry_run or args.apply:
+    if args.profile_file is not None or args.dry_run or args.apply or args.json:
         return _profile_update(args)
     if _card_asked(args):
         return _card_update(args)
@@ -3330,10 +3330,10 @@ def _profile_object(path: str) -> dict[str, Any] | None:
 def _profile_update(args: argparse.Namespace) -> int:
     """`update --profile-file`: a body of the name, the profile and, unless `--apply`,
     `dry_run`, so a writer previews what a namespace admin applies. Refused before any
-    call (exit 2): `--dry-run` or `--apply` without the file, and the file beside a flag
-    that changes something else."""
+    call (exit 2): `--dry-run`, `--apply` or `--json` without the file, and the file
+    beside a flag that changes something else."""
     if args.profile_file is None:
-        flag = "--dry-run" if args.dry_run else "--apply"
+        flag = "--dry-run" if args.dry_run else "--apply" if args.apply else "--json"
         print(f"{flag} goes with --profile-file", file=sys.stderr)
         return 2
     other = [d for d in _UPDATE_CHANGES if getattr(args, d) not in (None, [])]

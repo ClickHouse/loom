@@ -718,19 +718,20 @@ other way). A value that is not text or an integer, names no valid address or ho
 contact, alone or in the rule's template, is counted (`field_value`, `address_invalid`,
 `contact_dropped`), never asserted, whatever the rule's `to`, and so is a value whose
 address is a person's while `person_edges` is off (`person_edges_off`), however the rule
-or the value spells it. `declared_links.stated`
-asserts one `references` link under `stated:text` to each absolute URL of the item's
-prose (fenced code and frontmatter skipped), at most 500 (each address past them
-counted `urls_cut`): each address once over the stored forms a person may paste of the
-same document (`document_addresses`), none to the item's own address, and none to a URL
-that holds a contact in its user, path or query, which is counted (`contact_dropped`). Both
-test a field value or URL as it stands and percent-decoded once, since a query keeps
-its bytes and an email in a query value is most often encoded (`ada%40example.com`).
-The contact rule is broad on purpose, so a path that pins a version after an `@`
+or the value spells it. `declared_links.stated` asserts one `references` link under
+`stated:text` to each absolute URL of the item's prose (fenced code and frontmatter
+skipped), at most 500 (each address past them counted `urls_cut`): each address once
+over the stored forms a person may paste of the same document (`document_addresses`),
+none to the item's own address, and none to a URL that holds a contact in its user, path
+or query, which is counted (`contact_dropped`, each address once, as `urls_cut`). A
+closing punctuation or Markdown emphasis mark (`**`, `~~`) is not part of a URL. Both
+test a field value or URL as it stands and percent-decoded once, since a query keeps its
+bytes and an email in a query value is most often encoded (`ada%40example.com`). The
+contact rule is broad on purpose, so a path that pins a version after an `@`
 (`pkg@1.2.3`) is dropped as one. Neither writes a link end that holds a contact in
-clear, and both read the stored row only. A worker's copy, at an assigned source's
-copy address, derives with `link_edges` off: its source takes no profile, and its items
-are its worker's.
+clear, and both read the stored row only. A worker's copy, at an assigned source's copy
+address, derives with `link_edges` off: its source takes no profile, and its items are
+its worker's.
 
 **Trust.** Each contributor builds a link's origin with `trust_policy.origin_of` (the
 rule id, the field, the item's canonical address and its stored author) and asks

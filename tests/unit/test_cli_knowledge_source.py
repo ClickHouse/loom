@@ -3317,6 +3317,7 @@ def test_a_profile_answer_prints_as_json_with_json(
     [
         (["--dry-run"], "--dry-run goes with --profile-file"),
         (["--apply"], "--apply goes with --profile-file"),
+        (["--pause", "--json"], "--json goes with --profile-file"),
         (["--profile-file", "{p}", "--link", LINK], "run it without --link"),
         (["--profile-file", "{p}", "--pause"], "run it without --pause"),
         (["--profile-file", "{p}", "--description", "x"], "run it without --description"),

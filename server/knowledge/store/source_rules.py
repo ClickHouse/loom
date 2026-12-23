@@ -222,30 +222,61 @@ async def next_rule_no(org: str, namespace: str, name: str, *, ch: _CHClient | N
     return int((row or {}).get("n") or 0) + 1
 
 
-def rule_row(src: KnowledgeSource, rule: Rule, *, actor: str, version: int) -> dict[str, Any]:
-    """An added rule's row, every column."""
+def _row(
+    src: KnowledgeSource,
+    rule_id: str,
+    kind: str,
+    value: str,
+    *,
+    created_by: str,
+    created_at: datetime,
+    version: int,
+    match_keys: Sequence[str] = (),
+    note: str = "",
+    reason: str = "",
+    requester: str = "",
+) -> dict[str, Any]:
+    """An active row of the source, every column; what the caller does not name is blank.
+    `rule_row`, `profile_row` and `removed_row` build on it."""
     return {
         "org": src.org,
         "namespace": src.namespace,
         "source_name": src.name,
-        "rule_id": rule.rule_id,
+        "rule_id": rule_id,
         "source_id": src.source_id or NIL_SOURCE_ID,
         "agent": "-",
         "user_id": "-",
         "session_id": "-",
-        "kind": rule.kind,
-        "value": json.dumps(dict(rule.value), sort_keys=True),
-        "match_keys": list(rule.match_keys),
-        "note": rule.note,
+        "kind": kind,
+        "value": value,
+        "match_keys": list(match_keys),
+        "note": note,
         "state": "active",
-        "created_by": actor,
-        "created_at": rule.created_at,
+        "created_by": created_by,
+        "created_at": created_at,
         "removed_by": "",
         "removed_at": None,
-        "reason": rule.reason,
-        "requester": rule.requester,
+        "reason": reason,
+        "requester": requester,
         "version": version,
     }
+
+
+def rule_row(src: KnowledgeSource, rule: Rule, *, actor: str, version: int) -> dict[str, Any]:
+    """An added rule's row, every column."""
+    return _row(
+        src,
+        rule.rule_id,
+        rule.kind,
+        json.dumps(dict(rule.value), sort_keys=True),
+        created_by=actor,
+        created_at=rule.created_at,
+        version=version,
+        match_keys=rule.match_keys,
+        note=rule.note,
+        reason=rule.reason,
+        requester=rule.requester,
+    )
 
 
 def profile_row(
@@ -258,30 +289,17 @@ def profile_row(
     created_at: datetime,
     version: int,
 ) -> dict[str, Any]:
-    """A profile row (`source_profile.encode`), every column: no match keys, note or
-    requester, the value as sorted JSON."""
-    return {
-        "org": src.org,
-        "namespace": src.namespace,
-        "source_name": src.name,
-        "rule_id": rule_id,
-        "source_id": src.source_id or NIL_SOURCE_ID,
-        "agent": "-",
-        "user_id": "-",
-        "session_id": "-",
-        "kind": kind,
-        "value": json.dumps(dict(value), sort_keys=True),
-        "match_keys": [],
-        "note": "",
-        "state": "active",
-        "created_by": created_by,
-        "created_at": utc_instant(created_at),
-        "removed_by": "",
-        "removed_at": None,
-        "reason": "",
-        "requester": "",
-        "version": version,
-    }
+    """A profile row (`source_profile.encode`), every column: no match keys, note, reason
+    or requester, the value as sorted JSON."""
+    return _row(
+        src,
+        rule_id,
+        kind,
+        json.dumps(dict(value), sort_keys=True),
+        created_by=created_by,
+        created_at=utc_instant(created_at),
+        version=version,
+    )
 
 
 def removed_row(
@@ -296,28 +314,16 @@ def removed_row(
 ) -> dict[str, Any]:
     """A removed rule's row: value, keys, note, reason and requester blanked, so no
     removed rule keeps a participant's identifier, a title or who asked."""
-    return {
-        "org": src.org,
-        "namespace": src.namespace,
-        "source_name": src.name,
-        "rule_id": rule_id,
-        "source_id": src.source_id or NIL_SOURCE_ID,
-        "agent": "-",
-        "user_id": "-",
-        "session_id": "-",
-        "kind": kind,
-        "value": "{}",
-        "match_keys": [],
-        "note": "",
-        "state": "removed",
-        "created_by": created_by,
-        "created_at": utc_instant(created_at),
-        "removed_by": actor,
-        "removed_at": utc_now(),
-        "reason": "",
-        "requester": "",
-        "version": version,
-    }
+    blank = _row(
+        src,
+        rule_id,
+        kind,
+        "{}",
+        created_by=created_by,
+        created_at=utc_instant(created_at),
+        version=version,
+    )
+    return blank | {"state": "removed", "removed_by": actor, "removed_at": utc_now()}
 
 
 def removed_from_read(

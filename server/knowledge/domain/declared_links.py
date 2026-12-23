@@ -37,8 +37,9 @@ from server.knowledge.domain.trust_policy import decide, origin_of
 STATED_URLS_MAX: Final = 500
 # One character class after a fixed prefix: a scan is linear in the text.
 URL_RE: Final = re.compile(r"https?://[^\s<>\"'`()\[\]{}|\\^]+")
-# What closes a sentence after a URL and is not part of it.
-_TRAILING: Final = ".,;:!?"
+# What closes a sentence or Markdown emphasis (`**`, `~~`) after a URL and is not part
+# of it. Not `_`, which ends a path segment often enough (`__init__`).
+_TRAILING: Final = ".,;:!?*~"
 STATED_RULE: Final = "text"
 STATED_RELATION: Final = "references"
 
@@ -148,7 +149,8 @@ def _forms(address: str, *, bare: bool = False) -> set[str]:
 
 def _urls(text: str) -> Iterable[str]:
     """The absolute URLs of `text`'s prose, in text order: fenced code and the
-    frontmatter are skipped, and a closing punctuation mark is not part of a URL."""
+    frontmatter are skipped, and a closing punctuation or emphasis mark is not part of a
+    URL."""
     for _, _, line in prose_lines(text, start=frontmatter_end(text)):
         for m in URL_RE.finditer(line):
             yield m.group(0).rstrip(_TRAILING)
@@ -159,12 +161,14 @@ def stated(inp: DeriveInput) -> Contribution:
     STATED_URLS_MAX, and each address past them counted (`urls_cut`): each form of an
     address (an edit and a view link, with and without a closing `/`) once, and none to
     the item itself. A URL that holds a contact, plain or percent-encoded, in its user,
-    path or query, is counted (`contact_dropped`), never asserted, as a field value's is."""
+    path or query, is counted (`contact_dropped`, each address once, as `urls_cut`), never
+    asserted, as a field value's is."""
     p = inp.profile.profile
     if not p.link_edges:
         return Contribution()
     counts: Counter[str] = Counter()
     seen = _forms(inp.item.owner_uri, bare=True) | _forms(inp.owner_address, bare=True)
+    dropped: set[str] = set()  # the forms of each URL that holds a contact
     links: list[LinkAssertion] = []
     auth, entry = decide(p.trust, origin_of(inp, rule=STATED_RULE, field=""))
     for url in _urls(inp.text):
@@ -178,7 +182,9 @@ def stated(inp: DeriveInput) -> Contribution:
             continue  # a form already linked or cut, or the item itself
         if _holds_contact(target):
             # its forms stay unseen, so a later URL of the document without one still links
-            counts["contact_dropped"] += 1
+            if not forms & dropped:
+                counts["contact_dropped"] += 1
+            dropped |= forms
             continue
         seen |= forms
         if len(links) == STATED_URLS_MAX:
