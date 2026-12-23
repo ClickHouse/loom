@@ -230,16 +230,12 @@ def test_each_projected_list_pages_rows_of_the_projected_base() -> None:
 
 
 def test_every_list_of_projected_rows_is_named() -> None:
-    """Fails when a list that takes `fields` and pages rows that extend `ProjectedRow` is
-    left out of PROJECTED, so that no test reads its row."""
-    inputs = _list_inputs()
+    """Fails when an op that takes `fields` and pages rows that extend `ProjectedRow` is
+    left out of PROJECTED, so that no test reads its row, whatever its input is named."""
     paged = {
-        name
-        for name, model in inputs.items()
-        if "fields" in model.model_fields
-        and any(
-            _projected_rows(op.output_model) for op in ALL_OPERATIONS if op.input_model is model
-        )
+        op.input_model.__name__
+        for op in ALL_OPERATIONS
+        if "fields" in op.input_model.model_fields and _projected_rows(op.output_model)
     }
     unnamed = sorted(paged - set(PROJECTED))
     assert not unnamed, (
