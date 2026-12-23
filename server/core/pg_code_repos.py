@@ -433,9 +433,10 @@ _UNDECIDED = 2
 
 
 async def decide_inheritance(org: str, namespace: str, value: int) -> bool:
-    """The undecided row's `inherits_trunk_access` set to `value` in place, every other
-    column kept, `updated_at` among them (the registrar orders it against the directory
-    row's, and a decision changes no access); False when the key holds no undecided row."""
+    """The undecided row's `inherits_trunk_access` set to `value` in place under a new
+    `version`, every other column kept, `updated_at` among them (the registrar orders it
+    against the directory row's, and a decision changes no access); False when the key
+    holds no undecided row."""
     await _copied()
     if pg.unstorable((org, namespace)):
         return False

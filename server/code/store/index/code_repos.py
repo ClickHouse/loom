@@ -144,10 +144,11 @@ class CodeReposMixin(CodeRepoBase):
 
     async def decide_inheritance(self, row: Mapping[str, Any], value: int) -> bool:
         """`row`, a namespace's registry row read undecided, written again with
-        `inherits_trunk_access` set to `value`, every other column as stored; False when
-        the namespace holds no undecided row by then, which writes nothing and records no
-        widening. `updated_at` is kept too: the registrar orders it against the directory
+        `inherits_trunk_access` set to `value` under a new `version`, every other column
+        as stored, `updated_at` among them: the registrar orders it against the directory
         row's to tell which row holds the newer access, and a decision changes no access.
+        False when the namespace holds no undecided row by then, which writes nothing and
+        records no widening.
         The caller holds the account claim every writer of the whole row holds
         (`account_change`) and read `row` under it with sequential reads, so the journal
         compares that row."""
