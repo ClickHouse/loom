@@ -175,7 +175,7 @@ BASELINE = {
     "server/knowledge/domain/reference_rules.py": 1,
     "server/knowledge/domain/transcript_upload.py": 3,
     # PromqlUnreadable: Loom-written, fixed words with a bracket and a position in the
-    # template's own query, and none of its other text.
+    # template's own query, or Loom's own length bound, and none of the query's other text.
     "server/live/domain/promql.py": 2,
     "server/memory/app/apply.py": 1,
     "server/memory/app/blacklist.py": 1,
