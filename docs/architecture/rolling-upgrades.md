@@ -15395,12 +15395,12 @@ in ClickHouse as before.
      that only clears a time. `memory.suggestion_decide` writes the kinds a call accepts
      in one write, and the statuses they set in writes of up to 100 hypotheses, so such a
      row answers `write_failed` for every item that shares its write, and those
-     suggestions stay pending for a retry. A `memory.bulk_set` restatement's
-     confirmation is left undone instead: the batch answers with `recheck_unconfirmed`
-     among its degradations and the row stays due. A redacted row that holds a time waits like any other
-     (`memory.redact` rewrites heads in place and never meets the check), and a refused
-     row holds the expiry sweep: each pass selects the same oldest batch again, so no
-     expiry lands and the worker records a failure until the check passes. A
+     suggestions stay pending for a retry. A `memory.bulk_set` restatement's confirmation
+     is left undone instead: the batch answers with `recheck_unconfirmed` among its
+     degradations and the row stays due. A redacted row that holds a time waits like any
+     other (`memory.redact` rewrites heads in place and never meets the check), and a
+     refused row holds the expiry sweep: each pass selects the same oldest batch again,
+     so no expiry lands and the worker records a failure until the check passes. A
      `namespace.restore` checks its whole payload before it creates, reactivates or
      grants anything, so the 503 leaves its target as it was. Each write of an import's
      created-namespace memories (up to 500 rows) checks its rows before its first batch,
