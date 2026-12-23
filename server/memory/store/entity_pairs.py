@@ -250,17 +250,22 @@ OPEN_BY_KIND: Final = (
     f"SELECT kind, count() AS n, min(opened_at) AS oldest FROM {_open_rows('', '')} "
     f"GROUP BY kind ORDER BY oldest, kind LIMIT {KINDS_READ_MAX}"
 )
-# A page of the unrevoked decisions among `{ends}`, in sort key order past the decision
-# `({dn}, {dl}, {dr}, {dd})`.
-DECISIONS_AMONG: Final = (
-    f"SELECT {_PAIR} FROM {TABLE} FINAL "
-    "WHERE org = {org:String} AND namespace IN {nss:Array(String)} AND kind = {kind:String} "
-    "AND decision_id != '' AND revoked_at IS NULL "
-    "AND left_address IN {ends:Array(String)} AND right_address IN {ends:Array(String)} "
-    "AND (namespace, left_address, right_address, decision_id) "
-    "> ({dn:String}, {dl:String}, {dr:String}, {dd:String}) "
-    "ORDER BY namespace, left_address, right_address, decision_id LIMIT {n:UInt32}"
-)
+
+
+def _decisions_among_sql(left: str, right: str) -> str:
+    """A page of the unrevoked decisions of a kind in some namespaces whose two ends are
+    among the ends bound, in sort key order past the decision `({dn}, {dl}, {dr}, {dd})`:
+    `left` and `right` hold where `left_address` and `right_address` are."""
+    return (
+        f"SELECT {_PAIR} FROM {TABLE} FINAL "
+        "WHERE org = {org:String} AND namespace IN {nss:Array(String)} AND kind = {kind:String} "
+        f"AND decision_id != '' AND revoked_at IS NULL AND {left} AND {right} "
+        "AND (namespace, left_address, right_address, decision_id) "
+        "> ({dn:String}, {dl:String}, {dr:String}, {dd:String}) "
+        "ORDER BY namespace, left_address, right_address, decision_id LIMIT {n:UInt32}"
+    )
+
+
 _FORMS_WHERE: Final = (
     "org = {org:String} AND namespace IN {nss:Array(String)} AND kind IN {kinds:Array(String)} "
     f"AND {_OPEN}"
@@ -797,24 +802,30 @@ async def decisions_among(
 ) -> list[PairRow]:
     """The unrevoked decisions of the kind between two ends of one of `groups`, each a
     namespace and the addresses whose decisions there are asked, each decision once: one
-    read per form field's worth of groups, in pages of DECISIONS_READ_MAX, each read on
-    from the last decision the one before served, so none is cut. A read may also serve
-    a decision between the ends of two groups it binds."""
+    read per form field's worth of groups, a group wider than one field bound in as many
+    parameters as it needs (`ch_params.one_of`), which both ends' terms share. Each read
+    runs in pages of DECISIONS_READ_MAX, each read on from the last decision the one
+    before served, so none is cut. A read may also serve a decision between the ends of
+    two groups it binds."""
     client = ch or _default_client()
     out: dict[tuple[str, str, str, str], PairRow] = {}
     for part in ch_params.chunks_multi(groups, widths=_group_widths):
+        ends = sorted({e for _, group in part for e in group})
+        left, bound = ch_params.one_of("left_address", ends, "ends")
+        right, _ = ch_params.one_of("right_address", ends, "ends")
+        sql = _decisions_among_sql(left, right)
         scope = {
             "org": org,
             "nss": sorted({namespace for namespace, _ in part}),
             "kind": kind,
-            "ends": sorted({e for _, ends in part for e in ends}),
             "n": DECISIONS_READ_MAX,
+            **bound,
         }
         last = ("", "", "", "")
         while True:
             dn, dl, dr, dd = last
             rows = await client.query_all(
-                DECISIONS_AMONG, params={**scope, "dn": dn, "dl": dl, "dr": dr, "dd": dd}
+                sql, params={**scope, "dn": dn, "dl": dl, "dr": dr, "dd": dd}
             )
             for d in map(_row, rows):
                 last = (d.namespace, d.left, d.right, d.decision_id)

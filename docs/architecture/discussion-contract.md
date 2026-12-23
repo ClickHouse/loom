@@ -398,7 +398,8 @@ Participant emails go to the namespace's admins only (`authz.row_reach` with the
 role); anyone else reads `null`. Each participant that holds person keys carries `person`,
 the person address its reader gets for it: the oldest person record that reader can read
 among those holding the participant's keys, or one key those records hold, `null` when
-there is none ([one person address per reader](entity-identity.md#one-person-address-per-reader)).
+there is none or more than 64 of them, a shared identity
+([one person address per reader](entity-identity.md#one-person-address-per-reader)).
 Only keyed participants are looked up, at most 500 a call, so a map written before
 identities were stamped makes no lookup. A read that makes one is priced as the `persons`
 shape, with or without turns: the lookup's statements outweigh the map read. A failed

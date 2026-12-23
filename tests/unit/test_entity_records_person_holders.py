@@ -1,10 +1,9 @@
 """The person holders read, over clickhouse-local: a person key finds the served records of
 the asked (namespace, kind) pairs that hold it, at most `pool` of each key; another
 kind's, another namespace's, another org's and a record retired past the window are no
-holders; keys whose holders reach a statement's row bound are read again, as many a
-statement as the bound serves whole, so no key's holders are cut; and the read narrows
-by the sort key and the person-keys index. Over a fake client: however many chunks are
-read again, no more than four statements run at once."""
+holders; a statement serves the pool of every key it binds, so none is read again; and
+the read narrows by the sort key and the person-keys index. Over a fake client: however
+many chunks the keys take, no more than four statements run at once."""
 
 from __future__ import annotations
 
@@ -132,24 +131,12 @@ class _Counted:
 
 
 @needs_clickhouse
-async def test_keys_whose_holders_reach_the_bound_are_read_again_whole(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # three rows a statement: k-2's holders fill it, so each key is read again alone, and
+async def test_one_statement_serves_the_pool_of_every_key_it_binds(tmp_path: Path) -> None:
     # k-2's three holders never take the room of k-1's two
-    monkeypatch.setattr(store, "PERSON_HOLDERS_READ_MAX", 3)
     ch = _Counted(await _stored(tmp_path))
     found = await _held(ch, ["k-1", "k-2"], pool=2)
-    assert [(r["keys"], r["limit"]) for r in ch.reads] == [
-        (["k-1", "k-2"], 3),
-        (["k-1"], 2),
-        (["k-2"], 2),
-    ]
+    assert [(r["keys"], r["limit"]) for r in ch.reads] == [(["k-1", "k-2"], 4)]
     assert [len(found["k-1"]), len(found["k-2"])] == [2, 2]
-    # holders under the bound are read once
-    ch.reads.clear()
-    assert len((await _held(ch, ["k-1", "k-none"], pool=2))["k-1"]) == 2
-    assert [r["keys"] for r in ch.reads] == [["k-1", "k-none"]]
 
 
 class _Overlap:
@@ -181,23 +168,16 @@ class _Overlap:
         return held[: params["limit"]]
 
 
-async def test_keys_read_again_from_many_chunks_run_four_statements_at_once(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # two rows a statement: every chunk of the 5,000 keys fills its statement, and each is
-    # read again two keys a statement, in a pass that runs no more statements at once
-    monkeypatch.setattr(store, "PERSON_HOLDERS_READ_MAX", 2)
+async def test_the_chunks_of_many_keys_run_four_statements_at_once() -> None:
     keys = [f"{n:064x}" for n in range(5_000)]
     overlap = _Overlap()
     ch: Any = overlap
     found = await store.person_holders(ORG, [PAIR], keys, history_days=30, pool=1, ch=ch)
     assert sorted(found) == keys
     assert overlap.most == store.PERSON_HOLDERS_AT_ONCE
-    # the chunks first, then their keys again
-    chunks = [len(part) for part in overlap.reads if len(part) > 2]
-    assert len(chunks) > store.PERSON_HOLDERS_AT_ONCE and sum(chunks) == len(keys)
-    again = overlap.reads[len(chunks) :]
-    assert max(map(len, again)) == 2 and sorted(k for part in again for k in part) == keys
+    # each key is read once, in chunks that each fit one form field
+    assert len(overlap.reads) > store.PERSON_HOLDERS_AT_ONCE
+    assert sorted(k for part in overlap.reads for k in part) == keys
 
 
 @needs_clickhouse

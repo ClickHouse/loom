@@ -10982,7 +10982,10 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # a 600-turn meeting in an org of 1,000,000 person records in five namespaces (64-hex
     # keys, 5,000 `different` decisions) measured p99 471-649 ms for 500 keyed
     # participants (statements' p99 in system.query_log: 144, 150 and 17 ms) and 180-252
-    # ms for 8 (41, 60 and 10 ms), against 56-85 ms for the same 8 without keys.
+    # ms for 8 (41, 60 and 10 ms), against 56-85 ms for the same 8 without keys. Keys are
+    # hashes spread over the sort key, so each holders statement of hundreds of keys reads
+    # every person record the reader can read, about 170 ms a million: the price holds to
+    # about 1,000,000 such records, and each further million adds about 350 ms.
     # "items": a call of several documents (`items`) without `fresh`: a viewer check of
     # each item's namespace past the call's, then the documents, each read as a read of
     # one is, both 8 at a time. At the setting's highest 200 items that is 25 rounds of

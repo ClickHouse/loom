@@ -321,6 +321,7 @@ async def decisions_between(
     groups: Mapping[str, Sequence[tuple[str, Sequence[str]]]],
     *,
     sequential: bool = False,
+    whole: bool = False,
 ) -> list[list[PairRow]] | None:
     """The unrevoked decisions between the ends of `groups`, kind -> its groups, each a
     namespace and the addresses whose decisions there are asked: a list per kind in kind

@@ -14,8 +14,8 @@ aliases: the one place an alias applies, since no participant stores a key from 
 
 `addresses` serves each identity one person address, chosen at read among the person
 records the caller can read, so an address never names a record outside the caller's
-reach; `keys_of_address` turns a served address back into the keys a filter by it
-matches.
+reach; `keys_of_address` turns an address back into the keys whose identities count it
+among their candidates, the keys a filter by it matches.
 """
 
 from __future__ import annotations
@@ -45,7 +45,7 @@ from server.memory.domain.person_identity import (
     email_keys,
     identity_keys,
 )
-from server.memory.store import entity_pairs, entity_records
+from server.memory.store import entity_records
 from server.observability.metrics import record_person_address, record_person_identified
 from server.settings import settings
 
@@ -191,13 +191,15 @@ async def addresses(org: str, identities: Sequence[PersonIdentity]) -> list[str 
     first seen earliest among the served person records it may read (viewer, under the
     request's audience) that hold one of the identity's keys, or one key those records
     hold (one hop, never two). Holders of one key in one namespace and kind count only
-    when they are one identity (`verified_join`), so a reused key resolves nobody, and the
-    kept end of a `same` decision outranks its other end. None for an identity with no
-    key, with no readable holder (the quoted name stands) or with more than HOLDERS_MAX
-    (shared), which depends on its own holders alone. One holders statement per chunk of
-    keys, one more per chunk of the keys one hop on and one decision statement per person
-    kind; raises on a failed read and on a decision read at its bound. ValueError past
-    IDENTITIES_MAX identities: callers batch."""
+    when they are one identity (`verified_join`), and none of a key more than HOLDERS_MAX
+    records hold, so a reused or shared key resolves nobody; the kept end of a `same`
+    decision outranks its other end. None for an identity with no key, with no readable
+    holder (the quoted name stands), or shared, which depends on its own holders alone:
+    more than HOLDERS_MAX candidates, or a key of its own more than HOLDERS_MAX records
+    hold. One holders statement per chunk of keys, one more per chunk of the keys one hop
+    on, and one decisions statement per person kind, read again in parts while it reaches
+    its bound; raises on a failed read. ValueError past IDENTITIES_MAX identities: callers
+    batch."""
     if len(identities) > IDENTITIES_MAX:
         raise ValueError(
             f"addresses takes at most {IDENTITIES_MAX} identities, not {len(identities)}"
@@ -220,12 +222,15 @@ async def addresses(org: str, identities: Sequence[PersonIdentity]) -> list[str 
 
 
 async def keys_of_address(org: str, address: str) -> PersonIdentity | None:
-    """What a filter by the person address `address` matches for the caller: the keys
-    whose identities count a served record at the address, in the person-kind namespaces
-    it may read, among their candidates as `addresses` reads them, sorted
-    (`_HolderIndex.keys_reaching`). A key too many records hold, or one a reused address
-    shares, is left out, as is any past the hop's HOP_KEYS_MAX. None for an address of no
-    person kind or with no readable record; a record that holds no key gives no keys."""
+    """What a filter by the person address `address` matches for the caller, the reverse
+    of `addresses`: each key whose one-key identity is not shared and counts a readable
+    record at the address among its candidates, sorted. Such an identity reaches the
+    record through a key the record counts as a holder of, from that key itself or from
+    any record holding it, counted or not, whose keys its hop takes; so the keys of those
+    records are each read as `addresses` reads a one-key identity. None for an address of
+    no person kind or with no readable record; a record that holds no key, or that no
+    identity counts, gives no keys. Raises past IDENTITIES_MAX such keys, the identities
+    one address read takes, and on a failed read."""
     ref = parse_address(address)
     if ref is None:
         return None
@@ -238,13 +243,32 @@ async def keys_of_address(org: str, address: str) -> PersonIdentity | None:
     )
     if not records:
         return None
-    own = sorted({k for r in records for k in r.person_keys})
-    index = await _HolderIndex.holding(org, pairs, own)
-    # a key whose holders were not all read counts nobody, so the hop goes on from the rest
-    uncut = tuple(k for k in own if k not in index.cut)
-    await index.extend(org, [uncut])
+    here = records[0].address
+    index = await _HolderIndex.holding(org, pairs, {k for r in records for k in r.person_keys})
+    # before the decisions, `counted` takes every holder a `different` could still drop
+    keys = sorted(
+        {
+            k
+            for key, found in index.by_key.items()
+            if any(h.address == here for h in index.counted(key))
+            for h in found
+            for k in h.person_keys
+        }
+    )
+    if len(keys) > IDENTITIES_MAX:
+        raise RuntimeError(
+            f"{len(keys)} keys reach the person address, past the {IDENTITIES_MAX} one read takes"
+        )
+    await index.read(org, keys)
+    await index.extend(org, [(k,) for k in keys])
     await index.decide(org)
-    return PersonIdentity(tuple(index.keys_reaching(records[0].address, uncut)))
+    return PersonIdentity(
+        tuple(
+            k
+            for k in keys
+            if any(h.address == here for h in (index.candidates((k,)) or {}).values())
+        )
+    )
 
 
 async def _person_pairs(org: str) -> list[tuple[str, str]]:
@@ -282,17 +306,19 @@ class _HolderIndex:
         cls, org: str, pairs: Sequence[tuple[str, str]], keys: Collection[str]
     ) -> _HolderIndex:
         index = cls(pairs)
-        await index._read(org, keys)
+        await index.read(org, keys)
         return index
 
-    async def _read(self, org: str, keys: Collection[str]) -> None:
-        self.asked |= set(keys)
-        if not self.pairs or not keys:
+    async def read(self, org: str, keys: Collection[str]) -> None:
+        """Read the holders of the keys among `keys` not read yet."""
+        fresh = set(keys) - self.asked
+        self.asked |= fresh
+        if not self.pairs or not fresh:
             return
         by_key = await entity_records.person_holders(
             org,
             self.pairs,
-            sorted(keys),
+            sorted(fresh),
             history_days=settings.knowledge_entity_catalog_history_days,
             pool=HOLDERS_MAX + 1,
         )
@@ -302,18 +328,19 @@ class _HolderIndex:
     async def extend(self, org: str, identities: Sequence[tuple[str, ...]]) -> None:
         """Keep each identity's hop (the keys its own keys' holders hold) and read the
         holders of the keys in it that were not asked yet. Run before `decide`, so the hop
-        also takes a holder a `different` drops, which `address` then leaves out."""
+        also takes a holder a `different` drops, which `candidates` then leaves out."""
         for own in identities:
             if not self.cut.intersection(own):
                 self.first_hop[own] = self.hop(own)
-        await self._read(org, {k for hop in self.first_hop.values() for k in hop} - self.asked)
+        await self.read(org, {k for hop in self.first_hop.values() for k in hop})
 
     async def decide(self, org: str) -> None:
         """Read the decisions in force between the holders that can count, those of the
         keys whose holders were all read (`entity_read.decisions_between`: one statement
-        per person kind, none before every replica can hold a decision). Raises when a
-        kind's read reaches its bound: a decision left unread could join two people a
-        `different` keeps apart."""
+        per person kind, none before every replica can hold a decision). A kind's read at
+        its bound is read again in parts, since a decision left unread could join two
+        people a `different` keeps apart; raises when a part between two records still
+        reaches it."""
         ends: dict[str, tuple[set[str], set[str]]] = {}
         for key, found in self.by_key.items():
             if key in self.cut:  # its holders never count (`counted`)
@@ -322,12 +349,7 @@ class _HolderIndex:
                 nss, addresses = ends.setdefault(h.kind, (set(), set()))
                 nss.add(h.namespace)
                 addresses.add(h.address)
-        read = await entity_read.decisions_between(org, ends) or []
-        if any(len(rows) >= entity_pairs.DECISIONS_READ_MAX for rows in read):
-            raise RuntimeError(
-                "the decisions between the person records read reach "
-                f"{entity_pairs.DECISIONS_READ_MAX}, the most one read serves"
-            )
+        read = await entity_read.decisions_between(org, ends, whole=True) or []
         for d in (d for rows in read for d in rows if d.pair_kind == "record_record"):
             if d.state == "different":
                 self.differents.setdefault((d.namespace, d.kind), set()).add(d.ends)
@@ -355,35 +377,30 @@ class _HolderIndex:
         reached = sorted({k for key in keys for h in self.counted(key) for k in h.person_keys})
         return list(dict.fromkeys([*keys, *reached]))[:HOP_KEYS_MAX]
 
-    def keys_reaching(self, here: str, own: tuple[str, ...]) -> list[str]:
-        """The keys whose identities count the record at `here`, which holds `own`, among
-        their candidates as `address` reads them, sorted, within `own`'s hop as `extend`
-        read it: each key of `own` that the record counts as a holder of, and each key
-        that a holder counted beside it for one of those counts as a holder of, since the
-        hop of an identity holding that key takes the holder's keys."""
-        holding = {
-            k: {(h.namespace, h.address) for h in self.counted(k)}
-            for k in self.first_hop.get(own, own)
+    def candidates(self, keys: tuple[str, ...]) -> dict[tuple[str, str], Holder] | None:
+        """The candidates of the identity holding `keys`, by (namespace, address): the
+        counted holders of each key of its hop, which is taken again now the decisions are
+        known, within its hop as `extend` read it (its keys alone when `extend` skipped
+        it), so a `different` that narrows it lets in no key its bound left out, even one
+        another identity of the call read. A key one hop on whose holders were not all read
+        adds none (`counted`). None when the identity is shared: a key of its own whose
+        holders were not all read, or more than HOLDERS_MAX candidates."""
+        if self.cut.intersection(keys):
+            return None
+        first = set(self.first_hop.get(keys, keys))
+        found = {
+            (h.namespace, h.address): h
+            for k in self.hop(keys)
+            if k in first
+            for h in self.counted(k)
         }
-        beside: set[tuple[str, str]] = set()
-        for k in own:
-            if any(address == here for _, address in holding.get(k, ())):
-                beside |= holding[k]
-        return sorted(k for k, spots in holding.items() if spots & beside)
+        return found if len(found) <= HOLDERS_MAX else None
 
     def address(self, keys: tuple[str, ...]) -> tuple[str | None, str]:
-        """The address of the identity holding `keys`, and its outcome: `resolved`,
-        `unresolved` with no counted holder, or `shared` past HOLDERS_MAX holders or with
-        a key whose holders were not all read. The hop is taken again now the decisions
-        are known, within the identity's own hop as `extend` read it (its keys alone when
-        `extend` skipped it): a `different` that narrows it lets in no key its bound left
-        out, even one another identity of the call read."""
-        first = set(self.first_hop.get(keys, keys))
-        hopped = [k for k in self.hop(keys) if k in first]
-        if self.cut.intersection(hopped):
-            return None, "shared"
-        candidates = {(h.namespace, h.address): h for k in hopped for h in self.counted(k)}
-        if len(candidates) > HOLDERS_MAX:
+        """The address of the identity holding `keys` among its `candidates`, and its
+        outcome: `resolved`, `unresolved` with no candidate, or `shared`."""
+        candidates = self.candidates(keys)
+        if candidates is None:
             return None, "shared"
         # an end any candidate is kept over stands for none
         kept = {

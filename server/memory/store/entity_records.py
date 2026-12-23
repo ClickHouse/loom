@@ -132,8 +132,9 @@ _BY_STORE_IDS: Final = (
     f"AND {LIVE_WINDOW} LIMIT {{limit:UInt32}}"
 )
 # The served records of person kinds that hold one of the person keys, a row per held key
-# and at most `pool` of each: `(namespace, kind)` is a sort-key prefix and
-# `idx_person_keys` skips the granules that hold none of the keys.
+# and at most `pool` of each, so `limit`, `pool` rows a key, never cuts a key's holders:
+# `(namespace, kind)` is a sort-key prefix and `idx_person_keys` skips the granules that
+# hold none of the keys.
 _PERSON_HOLDERS: Final = (
     "SELECT pk, namespace, kind, key, origin, first_seen, person_keys "
     f"FROM {TABLE} FINAL "
@@ -142,9 +143,6 @@ _PERSON_HOLDERS: Final = (
     "AND hasAny(person_keys, {keys:Array(String)}) "
     f"AND {LIVE_WINDOW} LIMIT {{pool:UInt32}} BY pk LIMIT {{limit:UInt32}}"
 )
-# not a setting: the rows one person holders statement serves; keys whose holders reach it
-# are read again in statements that serve `pool` rows of each whole
-PERSON_HOLDERS_READ_MAX: Final = 5_000
 # not a setting: the person holders statements one read runs at once
 PERSON_HOLDERS_AT_ONCE: Final = 4
 NAME_QUERIES_MAX: Final = 200  # not a setting: the names one blocking read scores
@@ -386,34 +384,22 @@ async def person_holders(
     ch: _CHClient | None = None,
 ) -> dict[str, list[Holder]]:
     """Person key -> the served records of the `(namespace, kind)` pairs that hold it, at
-    most `pool` of each; a key no record holds is absent. One statement per chunk of keys;
-    then the keys of each chunk whose holders reached PERSON_HOLDERS_READ_MAX rows are read
-    again, in statements of as many keys as the bound serves `pool` rows of, so the bound
-    never cuts a key's holders. At most PERSON_HOLDERS_AT_ONCE statements run at once."""
+    most `pool` of each; a key no record holds is absent. One statement per chunk of keys
+    that fits one form field, at most PERSON_HOLDERS_AT_ONCE at once, each serving `pool`
+    rows of every key it binds, so no statement is read again."""
     if not pairs or not keys:
         return {}
     client = ch or _default_client()
     params = {"org": org, "pairs": sorted(set(pairs)), "history_days": history_days, "pool": pool}
-    whole = max(1, PERSON_HOLDERS_READ_MAX // pool)  # the keys a statement serves whole
 
     async def statement(part: Sequence[str]) -> list[dict[str, Any]]:
-        limit = min(pool * len(part), PERSON_HOLDERS_READ_MAX)
         return await client.query_all(
-            _PERSON_HOLDERS, params={**params, "keys": list(part), "limit": limit}
+            _PERSON_HOLDERS, params={**params, "keys": list(part), "limit": pool * len(part)}
         )
 
-    parts = list(ch_params.chunks(sorted(set(keys))))
-    first = await bounded_gather(PERSON_HOLDERS_AT_ONCE, map(statement, parts))
-    # a chunk read at the bound is read again in a second pass, never inside the first,
-    # where each such chunk would run PERSON_HOLDERS_AT_ONCE statements of its own
-    pages: list[list[dict[str, Any]]] = []
-    again: list[Sequence[str]] = []
-    for part, rows in zip(parts, first, strict=True):
-        if len(part) > whole and len(rows) >= PERSON_HOLDERS_READ_MAX:
-            again += batched(part, whole)
-        else:
-            pages.append(rows)
-    pages += await bounded_gather(PERSON_HOLDERS_AT_ONCE, map(statement, again))
+    pages = await bounded_gather(
+        PERSON_HOLDERS_AT_ONCE, map(statement, ch_params.chunks(sorted(set(keys))))
+    )
     found: dict[str, list[Holder]] = {}
     for r in (r for page in pages for r in page):
         kind, key = str(r["kind"]), str(r["key"])

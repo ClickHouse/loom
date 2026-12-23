@@ -2,26 +2,32 @@
 one person address, the oldest of the person records the caller can read that hold the
 identity's keys or one key those hold; a reused key resolves nobody, a `different`
 keeps two records apart, a `same` keeps its kept end, more holders than one person has
-serve none, and an unverifiable reach reads nothing it cannot check. Whether an identity
-is shared depends on its own holders alone, however many identities share the call."""
+serve none, a key one hop on that too many records hold adds no candidate, and an
+unverifiable reach reads nothing it cannot check. Whether an identity is shared depends
+on its own holders alone, however many identities share the call, and the decisions
+between the holders are read whole however many there are."""
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator
+from itertools import combinations
+from typing import Any
 
 import pytest
 
 from server.core import ch_params, keyed_hash
 from server.memory.app import person_identity
+from server.memory.domain.entity_kinds import pair_ends
 from server.memory.domain.person_identity import (
     HOLDERS_MAX,
     IDENTITIES_MAX,
     PersonIdentity,
     email_keys,
 )
-from server.memory.store import entity_pairs, entity_records
+from server.memory.store import entity_pairs
 from server.observability import degradations
-from tests.unit.person_records import ENDS, HOLDERS, ORG, People, Rec, install
+from tests.unit.person_records import ENDS, HOLDERS, ORG, RIGHT_ENDS, People, Rec, install
 from tests.unit.principals import acting_as, principal
 
 
@@ -171,6 +177,17 @@ async def test_more_holders_of_a_key_than_one_person_has_serve_none(people: Peop
     assert people.counter.by == {"shared": 1, "unresolved": 1}
 
 
+async def test_a_key_one_hop_on_that_too_many_records_hold_adds_no_candidate(
+    people: People,
+) -> None:
+    # the desk records, older than ana, would be candidates if their shared key counted
+    ana = Rec("people", "ana", "stream:chat", 1, ("k-ana", "k-desk"))
+    desk = [Rec("people-hr", f"d{n}", f"stream:s{n}", 0, ("k-desk",)) for n in range(HOLDERS_MAX)]
+    people.records += [ana, *desk]
+    assert await _addresses(("k-ana",), ("k-desk",)) == [ana.address, None]
+    assert people.counter.by == {"resolved": 1, "shared": 1}
+
+
 async def test_more_candidates_through_the_hop_than_one_person_has_serve_none(
     people: People,
 ) -> None:
@@ -188,8 +205,8 @@ async def test_more_candidates_through_the_hop_than_one_person_has_serve_none(
 async def test_a_call_of_many_identities_reads_every_key_s_holders_whole(
     people: People,
 ) -> None:
-    # 500 identities of eleven holders each: 5,500 rows in all, more than one holders
-    # statement serves, and holder addresses wider than one form field
+    # 500 identities of eleven holders each: 5,500 rows in all, and holder addresses wider
+    # than one form field
     people.kinds = [(f"team{n:02}", "person") for n in range(11)]
     people.reach = {ns: True for ns, _ in people.kinds}
     people.records += [
@@ -206,12 +223,10 @@ async def test_a_call_of_many_identities_reads_every_key_s_holders_whole(
     assert got[:2] == ["entity:person/p0000n00", "entity:person/p0001n00"]
     assert got[-1] == twin.address
     assert people.counter.by == {"resolved": IDENTITIES_MAX}
-    # the one statement of the 500 keys fills its bound, so they are read again, as many a
-    # statement as the bound serves whole
-    whole = entity_records.PERSON_HOLDERS_READ_MAX // (HOLDERS_MAX + 1)
-    reads = people.holders_reads()
-    assert [len(r["keys"]) for r in reads] == [IDENTITIES_MAX, *[whole] * 6, IDENTITIES_MAX % whole]
-    assert all(r["limit"] <= entity_records.PERSON_HOLDERS_READ_MAX for r in reads)
+    # one statement of the 500 keys, which serves every key's pool
+    (read,) = people.holders_reads()
+    assert len(read["keys"]) == IDENTITIES_MAX
+    assert read["limit"] == IDENTITIES_MAX * (HOLDERS_MAX + 1)
     # one decisions statement, its ends in as many parameters as they need
     (decisions,) = people.decisions_reads()
     parts = [decisions[name] for name in decisions if ENDS.fullmatch(name)]
@@ -219,7 +234,50 @@ async def test_a_call_of_many_identities_reads_every_key_s_holders_whole(
     assert sum(map(len, parts)) == len(people.records)
 
 
-async def test_a_decisions_read_at_its_bound_fails_the_lookup(
+async def test_more_decisions_than_one_read_serves_are_read_whole(people: People) -> None:
+    # 500 identities, each held by two records a `same` keeps the newer of, and 600
+    # `different` decisions between records of two identities: 1,100 decisions
+    olds = [Rec("people", f"a{i:04}", "stream:chat", 0, (f"k-{i:04}",)) for i in range(500)]
+    news = [Rec("people", f"b{i:04}", "stream:tracker", 1, (f"k-{i:04}",)) for i in range(500)]
+    people.records += [*olds, *news]
+    for old, new in zip(olds, news, strict=True):
+        people.decide(old, new, "same", keep=new)
+    for i, old in enumerate(olds):
+        people.decide(old, news[(i + 1) % 500], "different")
+    for i in range(100):
+        people.decide(olds[i], olds[i + 1], "different")
+    assert len(people.decisions) > entity_pairs.DECISIONS_READ_MAX
+    # a `same` left unread would serve the older record
+    assert await _addresses(*(r.person_keys for r in olds)) == [r.address for r in news]
+
+    def ends(params: dict[str, Any], names: re.Pattern[str]) -> int:
+        return sum(len(part) for name, part in params.items() if names.fullmatch(name))
+
+    # all 1,000 holders, then within and across the two halves, and the read across them,
+    # still at the bound, in halves of its left side
+    reads = sorted((ends(p, ENDS), ends(p, RIGHT_ENDS)) for p in people.decisions_reads())
+    assert reads == [(250, 500), (250, 500), (500, 0), (500, 0), (500, 500), (1000, 0)]
+
+
+async def test_a_decisions_read_splits_until_every_part_is_under_its_bound(
+    people: People, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # every pair of five records decided, three rows a read: the lower two and the higher
+    # three are read within and across, and each part at the bound splits its longer side
+    recs = [Rec("people", f"r{n}", f"stream:s{n}", n, ("k",)) for n in range(5)]
+    for a, b in combinations(recs, 2):
+        people.decide(a, b, "different")
+    monkeypatch.setattr(entity_pairs, "DECISIONS_READ_MAX", 3)
+    got = await entity_pairs.decisions_among(
+        ORG, ["people"], "person", [r.address for r in recs], whole=True
+    )
+    assert sorted(d.ends for d in got) == sorted(
+        pair_ends(a.address, b.address) for a, b in combinations(recs, 2)
+    )
+    assert len(people.decisions_reads()) == 10
+
+
+async def test_a_decisions_read_between_two_records_at_its_bound_fails_the_lookup(
     people: People, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ada = Rec("people", "ada", "stream:chat", 0, ("k-ada",))

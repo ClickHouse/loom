@@ -16,6 +16,7 @@ import pytest
 from server.auth import authz, machines
 from server.memory.app import entity_read, person_identity
 from server.memory.domain.entity_kinds import pair_ends
+from server.memory.store import entity_pairs
 from server.observability import metrics
 from tests.unit.ch_fake import RecordingCH
 
@@ -25,6 +26,7 @@ HOLDERS = "ARRAY JOIN arrayIntersect(person_keys"
 DECISIONS = "FROM loom.entity_pairs FINAL"
 RECORDS = "FROM loom.entity_records FINAL"
 ENDS = re.compile(r"ends(_\d+)?")
+RIGHT_ENDS = re.compile(r"right_ends(_\d+)?")
 
 
 @dataclass(frozen=True)
@@ -140,16 +142,18 @@ class People:
         return [s.params for s in self.ch.statements(DECISIONS)]
 
     def _decisions(self, sql: str, p: dict[str, Any]) -> list[dict[str, Any]]:
-        # the ends, bound in `ends`, `ends_1`, ... when one parameter cannot carry them
-        ends = {e for name, part in p.items() if ENDS.fullmatch(name) for e in part}
+        # the ends, bound in `ends`, `ends_1`, ... when one parameter cannot carry them;
+        # a read across two lists binds the right ends in `right_ends`, ...
+        left = {e for name, part in p.items() if ENDS.fullmatch(name) for e in part}
+        right = {e for name, part in p.items() if RIGHT_ENDS.fullmatch(name) for e in part}
         return [
             d
             for d in self.decisions
             if d["namespace"] in p["nss"]
             and d["kind"] == p["kind"]
-            and d["left_address"] in ends
-            and d["right_address"] in ends
-        ]
+            and d["left_address"] in left
+            and d["right_address"] in (right or left)
+        ][: entity_pairs.DECISIONS_READ_MAX]
 
 
 def install(monkeypatch: pytest.MonkeyPatch) -> People:
