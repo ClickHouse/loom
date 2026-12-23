@@ -70226,6 +70226,44 @@ pub struct KnowledgeSourceRepositoryState {
     pub documents: Integer,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceTraversalPhase {
+    #[serde(rename = "listing")]
+    Listing,
+    #[serde(rename = "retiring")]
+    Retiring,
+    #[serde(rename = "done")]
+    Done,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceTraversal {
+    #[serde(default = "default_knowledge_source_traversal_generation")]
+    pub generation: Integer,
+    #[serde(default = "default_knowledge_source_traversal_phase")]
+    pub phase: KnowledgeSourceTraversalPhase,
+    #[serde(default = "default_knowledge_source_traversal_started_at")]
+    pub started_at: String,
+    #[serde(default = "default_knowledge_source_traversal_done_at")]
+    pub done_at: String,
+    #[serde(default = "default_knowledge_source_traversal_queue")]
+    pub queue: Integer,
+    #[serde(default = "default_knowledge_source_traversal_checkpoint_at")]
+    pub checkpoint_at: String,
+    #[serde(default = "default_knowledge_source_traversal_incomplete")]
+    pub incomplete: bool,
+    #[serde(default = "default_knowledge_source_traversal_search_incomplete")]
+    pub search_incomplete: Integer,
+    #[serde(default = "default_knowledge_source_traversal_partitioned_queries")]
+    pub partitioned_queries: Integer,
+    #[serde(default = "default_knowledge_source_traversal_excluded")]
+    pub excluded: Integer,
+    #[serde(default = "default_knowledge_source_traversal_ancestry_unknown")]
+    pub ancestry_unknown: Integer,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct DependencyHoldOut {
@@ -70430,6 +70468,8 @@ pub struct KnowledgeSourceSync {
     pub checks_held_total: Integer,
     #[serde(default = "default_knowledge_source_sync_repositories")]
     pub repositories: Vec<KnowledgeSourceRepositoryState>,
+    #[serde(default = "default_knowledge_source_sync_traversal")]
+    pub traversal: Option<KnowledgeSourceTraversal>,
     #[serde(default = "default_knowledge_source_sync_held_now")]
     pub held_now: Option<Integer>,
     #[serde(default = "default_knowledge_source_sync_dependency_hold")]
@@ -157742,6 +157782,42 @@ fn default_knowledge_source_repository_state_documents() -> Integer {
 fn default_knowledge_source_sync_repositories() -> Vec<KnowledgeSourceRepositoryState> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_knowledge_source_traversal_generation() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_traversal_phase() -> KnowledgeSourceTraversalPhase {
+    serde_json::from_str("\"done\"").expect("schema default")
+}
+fn default_knowledge_source_traversal_started_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_traversal_done_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_traversal_queue() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_traversal_checkpoint_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_traversal_incomplete() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_source_traversal_search_incomplete() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_traversal_partitioned_queries() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_traversal_excluded() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_traversal_ancestry_unknown() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_sync_traversal() -> Option<KnowledgeSourceTraversal> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_sync_held_now() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -157815,7 +157891,7 @@ fn default_knowledge_source_sync_extract_error() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_inspect_output_sync() -> KnowledgeSourceSync {
-    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"reader_stats\":{},\"profile_changed\":false,\"fields\":null,\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"rolling_since\":\"\",\"rederived_total\":0,\"max_derived_age_s\":0,\"purged_unrederived\":0,\"window_phase\":null,\"days_listed\":null,\"days_total\":null,\"users_walked\":null,\"users_total\":null,\"window_end\":null,\"window_advanced_at\":null,\"page_token_expired\":null,\"users_not_found\":null,\"revocation\":null,\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"too_large\":0,\"comments_cut\":0,\"comments_unread\":0,\"secrets_masked\":0,\"secrets_held\":0,\"documents_refused\":0,\"links_written\":0,\"links_retracted\":0,\"links_invalid\":0,\"links_capped\":0,\"links_refused\":{},\"facets_written\":0,\"facets_dropped\":0,\"facet_rules\":{},\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"repositories\":[],\"held_now\":null,\"dependency_hold\":null,\"disabled\":null,\"probe\":null,\"failed_counts\":null,\"health\":null,\"last_success_age_s\":null,\"lag_bound_s\":null,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
+    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"reader_stats\":{},\"profile_changed\":false,\"fields\":null,\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"rolling_since\":\"\",\"rederived_total\":0,\"max_derived_age_s\":0,\"purged_unrederived\":0,\"window_phase\":null,\"days_listed\":null,\"days_total\":null,\"users_walked\":null,\"users_total\":null,\"window_end\":null,\"window_advanced_at\":null,\"page_token_expired\":null,\"users_not_found\":null,\"revocation\":null,\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"too_large\":0,\"comments_cut\":0,\"comments_unread\":0,\"secrets_masked\":0,\"secrets_held\":0,\"documents_refused\":0,\"links_written\":0,\"links_retracted\":0,\"links_invalid\":0,\"links_capped\":0,\"links_refused\":{},\"facets_written\":0,\"facets_dropped\":0,\"facet_rules\":{},\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"repositories\":[],\"traversal\":null,\"held_now\":null,\"dependency_hold\":null,\"disabled\":null,\"probe\":null,\"failed_counts\":null,\"health\":null,\"last_success_age_s\":null,\"lag_bound_s\":null,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
 }
 fn default_knowledge_source_document_title() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -158471,7 +158547,7 @@ fn default_knowledge_source_entry_created_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_entry_sync() -> KnowledgeSourceSync {
-    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"reader_stats\":{},\"profile_changed\":false,\"fields\":null,\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"rolling_since\":\"\",\"rederived_total\":0,\"max_derived_age_s\":0,\"purged_unrederived\":0,\"window_phase\":null,\"days_listed\":null,\"days_total\":null,\"users_walked\":null,\"users_total\":null,\"window_end\":null,\"window_advanced_at\":null,\"page_token_expired\":null,\"users_not_found\":null,\"revocation\":null,\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"too_large\":0,\"comments_cut\":0,\"comments_unread\":0,\"secrets_masked\":0,\"secrets_held\":0,\"documents_refused\":0,\"links_written\":0,\"links_retracted\":0,\"links_invalid\":0,\"links_capped\":0,\"links_refused\":{},\"facets_written\":0,\"facets_dropped\":0,\"facet_rules\":{},\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"repositories\":[],\"held_now\":null,\"dependency_hold\":null,\"disabled\":null,\"probe\":null,\"failed_counts\":null,\"health\":null,\"last_success_age_s\":null,\"lag_bound_s\":null,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
+    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"reader_stats\":{},\"profile_changed\":false,\"fields\":null,\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"rolling_since\":\"\",\"rederived_total\":0,\"max_derived_age_s\":0,\"purged_unrederived\":0,\"window_phase\":null,\"days_listed\":null,\"days_total\":null,\"users_walked\":null,\"users_total\":null,\"window_end\":null,\"window_advanced_at\":null,\"page_token_expired\":null,\"users_not_found\":null,\"revocation\":null,\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"too_large\":0,\"comments_cut\":0,\"comments_unread\":0,\"secrets_masked\":0,\"secrets_held\":0,\"documents_refused\":0,\"links_written\":0,\"links_retracted\":0,\"links_invalid\":0,\"links_capped\":0,\"links_refused\":{},\"facets_written\":0,\"facets_dropped\":0,\"facet_rules\":{},\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"repositories\":[],\"traversal\":null,\"held_now\":null,\"dependency_hold\":null,\"disabled\":null,\"probe\":null,\"failed_counts\":null,\"health\":null,\"last_success_age_s\":null,\"lag_bound_s\":null,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
 }
 fn default_knowledge_source_entry_access_rule() -> Option<KnowledgeSourceAccessRule> {
     serde_json::from_str("null").expect("schema default")

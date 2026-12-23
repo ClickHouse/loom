@@ -1,0 +1,454 @@
+"""A page store source's workspace turn over an in-memory page store (`notion_fake`): what
+a generation lists, writes, keeps out and retires, how it resumes across turns within the
+pass's budget, what a turn reads of the edits since its stamp, and how its state reads
+back from either store."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from datetime import timedelta
+from typing import Any
+
+import httpx
+import pytest
+
+from server.clients import notion
+from server.code.app.index.pass_budget import PassBudget
+from server.knowledge.app import source_sync
+from server.knowledge.app import source_sync_notion_workspace as walk
+from server.knowledge.domain.kinds import notion as kind
+from server.knowledge.domain.sources import KnowledgeSource, home
+from server.knowledge.store import sources as source_store
+from server.settings import settings
+from tests.unit.notion_fake import (
+    TOKEN,
+    Workspace,
+    oid,
+    under_page,
+)
+from tests.unit.source_claims_fake import claims as claims  # the fixture
+
+ROOT = oid(1)
+OTHER = oid(2)
+DB1, DB2 = oid(1, "d"), oid(2, "d")
+DS1, DS2 = oid(1, "5"), oid(2, "5")
+PERSON = oid(7, "e")
+# The store's own state write, which the test world replaces.
+_WRITE_STATE = source_store.write_state
+
+
+@pytest.fixture
+def world(monkeypatch: pytest.MonkeyPatch) -> Workspace:
+    w = Workspace().install(monkeypatch)
+    w.source()
+    w.add_page(ROOT, title="Handbook")
+    return w
+
+
+def _run(**kw: Any) -> source_sync.PassResult:
+    return asyncio.run(source_sync.run_sync(**kw))
+
+
+def _traversal(w: Workspace) -> dict[str, Any]:
+    return w.detail()["traversal"]
+
+
+def _generation(w: Workspace, *, full: bool = False, turns: int = 60) -> int:
+    """Turns until the generation the first one starts or goes on with is done: how many."""
+    for n in range(1, turns + 1):
+        _run(full=full and n == 1)
+        if _traversal(w)["phase"] == "done":
+            return n
+    raise AssertionError("the generation never finished")
+
+
+def _children(w: Workspace, n: int, *, under: str = ROOT, family: str = "2") -> list[str]:
+    """`n` child pages under `under`, which only the traversal finds."""
+    found = [oid(100 + i, family) for i in range(n)]
+    for page_id in found:
+        w.add_page(page_id, under_page(under))
+    w.unlisted.update(found)
+    return found
+
+
+def _mechanisms(w: Workspace) -> dict[str, str]:
+    return {uri: decided.mechanism for uri, decided in w.removals}
+
+
+def _forget(w: Workspace, page_id: str) -> None:
+    """Drop a known page from the stored state, as if no generation had found it."""
+    state = w.states["wiki"]
+    detail = json.loads(state["detail"])
+    detail["child_pages"].pop(page_id)
+    w.states["wiki"] = {**state, "detail": json.dumps(detail)}
+
+
+def test_a_generation_writes_every_child_page_and_every_row_of_a_child_database(
+    world: Workspace,
+) -> None:
+    kids = _children(world, 250)
+    world.add_database(DB1, kids[0], [DS1])
+    rows = [oid(500 + i, "6") for i in range(3)]
+    for row in rows:
+        world.add_row(row, DS1)
+    world.unlisted.update([DS1, *rows])
+    turns = _generation(world)
+    assert world.written() == {ROOT, *kids, *rows}
+    assert turns > 1  # 254 pages at 40 a turn
+    trav = _traversal(world)
+    assert (trav["generation"], trav["phase"], trav["incomplete"]) == (1, "done", False)
+    assert world.detail()["data_sources"] == {DS1: f"{kids[0]}|1"}
+    assert world.detail()["child_pages"][kids[1]] == f"{ROOT}|1"
+    assert world.detail()["queue"] == {}
+
+
+def test_an_excluded_data_source_is_never_queried_and_its_stored_rows_retire_by_rule(
+    world: Workspace,
+) -> None:
+    gone = oid(9)
+    world.add_database(DB1, ROOT, [DS1])
+    world.add_database(DB2, ROOT, [DS2])
+    kept, dropped = oid(1, "6"), oid(2, "6")
+    world.add_row(kept, DS1)
+    world.add_row(dropped, DS2)
+    world.add_page(gone, under_page(ROOT))
+    _generation(world)
+    assert world.written() == {ROOT, kept, dropped, gone}
+    old_row, old_page = world.uri(dropped), world.uri(gone)
+
+    world.source([{"type": "exclude_data_source", "id": DS2}])
+    world.unshared.add(gone)
+    later = oid(3, "6")
+    world.add_row(later, DS2)  # the search lists it
+    world.ledger.clear()
+    _generation(world, full=True)
+    assert world.queries(DS2) == []
+    assert world.written() == {ROOT, kept}
+    assert _mechanisms(world) == {old_row: "rule", old_page: "listing"}
+    listing = next(d for uri, d in world.removals if uri == old_page)
+    assert listing.listing_count >= 2 and len(listing.listing_digest) == 64
+    assert set(world.detail()["data_sources"]) == {DS1}
+    assert _traversal(world)["excluded"] >= 2
+
+
+def test_an_excluded_creator_s_pages_and_those_under_them_are_not_written(
+    world: Workspace,
+) -> None:
+    theirs, under, below = oid(3), oid(4), oid(5)
+    world.add_page(theirs, under_page(ROOT), creator=PERSON)
+    world.add_page(under, under_page(theirs))
+    world.add_page(below, under_page(under))
+    world.unlisted.add(under)  # the grandchild alone is listed by the search
+    world.source([{"type": "exclude_creator", "id": PERSON}])
+    _generation(world)
+    assert world.written() == {ROOT}
+    marks = world.detail()["child_pages"]
+    assert marks[theirs] == f"{ROOT}|-1" and marks[below] == f"{under}|-1"
+
+
+def test_a_page_whose_place_is_past_the_hop_bound_is_kept_unwritten_and_counted(
+    world: Workspace,
+) -> None:
+    chain = [oid(n, "3") for n in range(40)]
+    world.add_page(chain[0])
+    for parent, page_id in zip(chain, chain[1:], strict=False):
+        world.add_page(page_id, under_page(parent))
+    world.unlisted.update(chain[:-1])  # the search lists the deepest page alone
+    _generation(world)
+    assert chain[-1] not in world.written()
+    assert _traversal(world)["ancestry_unknown"] == 1
+    assert world.detail()["child_pages"][chain[-1]] == f"{chain[-2]}|k1"
+
+
+def test_an_edit_after_the_stamp_is_written_by_the_next_turn(world: Workspace) -> None:
+    world.add_database(DB1, ROOT, [DS1])
+    row = oid(1, "6")
+    world.add_row(row, DS1)
+    _generation(world)
+    world.now += timedelta(minutes=10)
+    edited = kind.stamp_of(world.now - timedelta(minutes=5))
+    world.edit(ROOT, edited, "Edited page.")
+    world.edit(row, edited, "Edited row.")
+    world.ledger.clear()
+    _run()
+    assert "Edited page." in world.docs[world.uri(ROOT)]["input"].content
+    assert "Edited row." in world.docs[world.uri(row)]["input"].content
+    # One read each, though the search and the data source's query both list the row.
+    assert (world.block_reads(ROOT), world.block_reads(row)) == (1, 1)
+    edits = world.queries(DS1)[-1]["filter"]
+    assert edits["timestamp"] == "last_edited_time"
+    assert _traversal(world)["generation"] == 1  # no new generation for an edit
+    assert world.states["wiki"]["state_value"] == edited
+
+
+def test_a_generation_over_several_turns_reads_each_page_once_and_an_edit_once_more(
+    world: Workspace,
+) -> None:
+    kids = _children(world, 100)
+    _run()
+    first = [k for k in kids if k in world.written()]
+    assert first and len(first) < len(kids)
+    edited_page = first[0]
+    world.edit(edited_page, kind.stamp_of(world.now + timedelta(minutes=1)), "Edited.")
+    world.unlisted.discard(edited_page)  # the search lists an edit
+    world.now += timedelta(minutes=10)
+    _generation(world)
+    _run()  # the stamp has moved past the edit: nothing to read again
+    assert world.written() == {ROOT, *kids}
+    reads = {k: world.block_reads(k) for k in kids}
+    assert reads.pop(edited_page) == 2
+    assert set(reads.values()) == {1}
+    assert world.docs[world.uri(edited_page)]["input"].content.startswith("Edited.")
+
+
+def test_an_unshared_page_retires_after_the_generation(world: Workspace) -> None:
+    gone = oid(9)
+    world.add_page(gone, under_page(ROOT))
+    _generation(world)
+    old = world.uri(gone)
+    world.unshared.add(gone)
+    _generation(world, full=True)
+    assert world.written() == {ROOT}
+    assert _mechanisms(world) == {old: "listing"}
+
+
+def test_a_failed_lookup_retires_nothing(world: Workspace) -> None:
+    unsure = oid(9)
+    world.add_page(unsure, under_page(ROOT))
+    _generation(world)
+    world.answers[f"/pages/{unsure}"] = httpx.Response(503)
+    _generation(world, full=True)
+    assert world.written() == {ROOT, unsure} and world.removals == []
+
+
+def test_a_rate_limit_while_retiring_stops_the_phase_which_resumes(world: Workspace) -> None:
+    gone = oid(9)
+    world.add_page(gone, under_page(ROOT))
+    _generation(world)
+    _forget(world, gone)  # only the generation's end looks it up
+    world.blocks[ROOT] = world.blocks[ROOT][:1]
+    world.unlisted.add(gone)
+    world.answers[f"/pages/{gone}"] = httpx.Response(429)
+    _run(full=True)
+    assert world.detail()["status"] == "rate_limited"
+    assert _traversal(world)["phase"] == "retiring" and gone in world.written()
+    del world.answers[f"/pages/{gone}"]
+    world.unshared.add(gone)
+    _run()
+    assert _traversal(world)["phase"] == "done" and world.written() == {ROOT}
+
+
+def test_a_data_source_too_large_for_one_query_is_split_by_creation_time(
+    world: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_turn", 1_000)
+    world.add_database(DB1, ROOT, [DS1])
+    world.window_rows = 100
+    rows = [oid(1_000 + i, "6") for i in range(250)]
+    for i, row in enumerate(rows):
+        created = kind.stamp_of(world.now - timedelta(days=30) + timedelta(minutes=i))
+        world.add_row(row, DS1, created=created)
+    world.unlisted.update(rows)
+    _generation(world)
+    assert world.written() == {ROOT, *rows}
+    trav = _traversal(world)
+    assert trav["partitioned_queries"] >= 2 and not trav["incomplete"]
+
+
+def test_a_window_still_incomplete_at_one_second_leaves_the_generation_retiring_nothing(
+    world: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_turn", 1_000)
+    gone = oid(9)
+    world.add_page(gone, under_page(ROOT))
+    world.add_database(DB1, ROOT, [DS1])
+    _generation(world)
+    world.window_rows = 100
+    same = kind.stamp_of(world.now - timedelta(days=3))
+    for i in range(150):
+        world.add_row(oid(2_000 + i, "6"), DS1, created=same)
+    world.unshared.add(gone)
+    _generation(world, full=True)
+    assert gone in world.written() and world.removals == []
+    assert _traversal(world)["incomplete"]
+    assert world.detail()["error"].endswith("workspace reading incomplete: nothing retired")
+
+
+def test_a_page_an_incomplete_search_omits_is_listed_by_the_traversal_and_not_looked_up(
+    world: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    page_id = oid(3)
+    world.add_page(page_id, under_page(ROOT))
+    _generation(world)
+    looked_up: list[str] = []
+    gone = walk._page_gone
+
+    async def spy(t: Any, file_id: str) -> bool | None:
+        looked_up.append(file_id)
+        return await gone(t, file_id)
+
+    monkeypatch.setattr(walk, "_page_gone", spy)
+    world.unlisted.add(page_id)
+    world.search_incomplete = True
+    _generation(world, full=True)
+    assert page_id in world.written() and page_id not in looked_up
+    assert _traversal(world)["search_incomplete"] >= 1
+
+
+def test_a_stored_page_nothing_lists_is_kept_and_read_again_from_where_it_sits(
+    world: Workspace,
+) -> None:
+    page_id = oid(3)
+    world.add_page(page_id, under_page(ROOT))
+    _generation(world)
+    _forget(world, page_id)
+    world.blocks[ROOT] = world.blocks[ROOT][:1]
+    world.unlisted.add(page_id)
+    _generation(world, full=True)
+    assert page_id in world.written() and world.removals == []
+    assert world.detail()["child_pages"][page_id] == f"{ROOT}|k2"
+    world.edit(page_id, kind.stamp_of(world.now - timedelta(days=1)), "Kept.")
+    _generation(world, full=True)
+    assert world.detail()["child_pages"][page_id] == f"{ROOT}|3"
+    assert world.docs[world.uri(page_id)]["input"].content.startswith("Kept.")
+
+
+def test_a_rate_limit_mid_traversal_keeps_the_queue_and_the_next_turn_resumes(
+    world: Workspace,
+) -> None:
+    kids = _children(world, 100)
+    gone = oid(9)
+    world.add_page(gone, under_page(ROOT))
+    _generation(world)
+    world.unshared.add(gone)
+    for page_id in kids:
+        world.edit(page_id, kind.stamp_of(world.now - timedelta(days=1)), "Second.")
+    world.ledger.clear()
+    for page_id in kids:
+        world.answers[f"/blocks/{page_id}/children"] = httpx.Response(429)
+    _run(full=True)
+    detail = world.detail()
+    assert detail["status"] == "rate_limited" and detail["queue"]
+    assert detail["checkpoint_at"] and world.removals == []
+    (limited,) = [k for k in kids if world.block_reads(k)]
+    world.answers.clear()
+    _generation(world)
+    assert world.written() == {ROOT, *kids}
+    reads = {k: world.block_reads(k) for k in kids}
+    assert reads.pop(limited) == 2 and set(reads.values()) == {1}
+    assert "Second." in world.docs[world.uri(limited)]["input"].content
+
+
+def test_a_request_during_a_generation_starts_one_new_generation(world: Workspace) -> None:
+    kids = _children(world, 100)
+    _run()
+    assert _traversal(world)["generation"] == 1
+    for page_id in kids:
+        world.answers[f"/blocks/{page_id}/children"] = httpx.Response(429)
+    _run(full=True)  # the request stays: the turn is rate limited
+    assert _traversal(world)["generation"] == 2 and world.detail()["full"]
+    world.answers.clear()
+    _run()
+    _run()
+    assert _traversal(world)["generation"] == 2
+    _generation(world)
+    assert _traversal(world)["generation"] == 2
+    assert "full" not in world.detail() and "requested_at" not in world.detail()
+    # The pages the first generation had found and not handled were carried into the new one.
+    assert world.written() == {ROOT, *kids}
+
+
+def test_the_state_reads_back_the_same_from_either_store(world: Workspace) -> None:
+    kids = _children(world, 100)
+    world.add_database(DB1, kids[0], [DS1])
+    world.add_row(oid(1, "6"), DS1)
+    _run()
+    written = world.detail()
+    assert written["queue"] and written["child_pages"] and written["data_sources"]
+    keys = ("traversal", "child_pages", "data_sources", "queue")
+    row = source_store.state_row("id-wiki", world.states["wiki"]["state_value"], written)
+    members = [(name, text) for name, held in row.members.items() for text in held.values()]
+    assert set(row.members) == {"child_pages", "data_sources"}
+    from_postgres = json.loads(source_store.spliced(row.detail, members))
+
+    class _CH:
+        rows: list[dict[str, Any]] = []
+
+        async def insert(self, table: str, rows: list[dict[str, Any]]) -> None:
+            self.rows.extend(rows)
+
+    ch = _CH()
+    asyncio.run(
+        _WRITE_STATE(
+            "acme", "eng", "wiki", source_id="id-wiki", state_value="", detail=written, ch=ch
+        )
+    )
+    from_clickhouse = json.loads(ch.rows[0]["detail"])
+    for key in keys:
+        assert from_postgres[key] == written[key] == from_clickhouse[key], key
+
+
+def test_the_queue_holds_a_bounded_number_of_pages_and_the_rest_wait_in_their_marks(
+    world: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(walk, "NOTION_QUEUE_MAX", 30)
+    kids = _children(world, 120)
+    most, waited = 0, 0
+    for _ in range(40):
+        _run()
+        detail = world.detail()
+        pages = [v for v in detail["queue"].values() if v.startswith("p:")]
+        most = max(most, len(pages))
+        waiting = [v for v in detail["child_pages"].values() if v.endswith("|p1")]
+        waited = max(waited, len(waiting))
+        if detail["traversal"]["phase"] != "listing":
+            assert not waiting  # retiring only once every waiting page was handled
+            break
+    else:
+        raise AssertionError("the generation never finished")
+    assert 0 < most <= 30 and waited > 0
+    assert world.written() == {ROOT, *kids}
+    assert {world.block_reads(k) for k in kids} == {1}
+
+
+def _turn(children: dict[str, str], generation: int) -> walk._W:
+    src = KnowledgeSource(
+        org="acme",
+        namespace="eng",
+        name="wiki",
+        kind="notion",
+        source_id="id-wiki",
+        items=[{"type": "workspace"}],
+    )
+    run = source_sync.Pass(budget=PassBudget(0.0, 600.0), left=10)
+    return walk._W(
+        src,
+        TOKEN,
+        source_sync.TurnResult(),
+        run,
+        {},
+        kind.Traversal(generation=generation, phase="listing", search_step="queue"),
+        kind.Exclusions(),
+        children=children,
+        data_sources={},
+        queue={},
+    )
+
+
+def test_a_page_waiting_from_an_older_generation_is_not_refilled() -> None:
+    old, now = oid(1, "a"), oid(2, "a")
+    t = _turn({old: f"{ROOT}|p1", now: f"{ROOT}|p2", ROOT: "|2"}, 2)
+    assert walk._refill(t)
+    assert t.queue == {now: f"p:{ROOT}"}
+
+
+def test_writes_only_home(world: Workspace) -> None:
+    kids = _children(world, 5)
+    world.add_database(DB1, kids[0], [DS1])
+    world.add_row(oid(1, "6"), DS1)
+    _generation(world)
+    namespace = home(world.sources[0])[0]
+    assert world.upserts
+    assert {(u.org, u.namespace) for u in world.upserts} == {(world.sources[0].org, namespace)}
+    assert all(notion.valid_id(k) for k in world.detail()["child_pages"])

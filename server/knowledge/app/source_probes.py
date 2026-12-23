@@ -16,10 +16,11 @@ private, which a person attests before they are read.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import itertools
 import math
 import time
-from collections.abc import Awaitable, Callable, Collection
+from collections.abc import Awaitable, Callable, Collection, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
@@ -31,6 +32,7 @@ from server.knowledge.domain import failures, recording_scope
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.kinds import github
 from server.knowledge.domain.sources import (
+    NOTION_EXCLUSIONS,
     SAMPLE_ITEMS,
     channel_items,
     include_in,
@@ -69,7 +71,8 @@ class Probe:
     # Documents the source lists now: the first page, 1000 at most, of the folders, of
     # each shared drive and of each filter, and each file item (gdrive); at most 1000
     # (recording); each project's first page (linear); the listed pages and the first
-    # 100 pages of each of up to three databases (notion).
+    # 100 pages of each of up to three databases, or the first 100 pages shared with the
+    # integration for a workspace item (notion).
     documents: int
     # Up to five of their titles, most recently changed first.
     sample: list[str] = field(default_factory=list)
@@ -151,13 +154,18 @@ class CredentialRefused(Exception):
 
 
 def sample(items: list[dict[str, Any]], kind: str) -> list[dict[str, Any]]:
-    """The items a probe checks: all of them, or the SAMPLE_ITEMS added last. Every
+    """The items a probe checks: all of them, or the SAMPLE_ITEMS added last, a page
+    store source's exclusions left out (`check_exclusions`). Every
     channel item of a slack source (at most 50): whether each may be read at all is the
     probe's answer; its follow item's channels are checked by each sync turn. Every
     repository of a github source: which of them are private is what a person attests,
     and a repository the installation lists costs no request."""
     if kind == "slack":
         return channel_items(items)
+    if kind == "notion":
+        # A page store's exclusions are checked on an add or update alone
+        # (`check_exclusions`): one whose data source is gone since keeps nothing out.
+        items = [i for i in items if i["type"] not in NOTION_EXCLUSIONS]
     return items if kind == "github" else items[-SAMPLE_ITEMS:]
 
 
@@ -390,7 +398,12 @@ async def _probe_notion(
     found: list[dict[str, Any]] = []
     more = False
     sampled = 0
-    try:
+    with _page_store_errors():
+        if any(i["type"] == "workspace" for i in items):
+            # One page of what is shared with the integration, the latest edit first.
+            shared = await notion.search(credential, object_type="page")
+            found.extend(shared.results)
+            more = bool(shared.next_cursor)
         # Every listed page and database must be one the integration sees: one
         # shared with it answers, one that is not answers 404.
         for page_id in item_ids(items, "page"):
@@ -410,17 +423,74 @@ async def _probe_notion(
                 more = more or has_more or len(sources) > 1
             elif sources:
                 more = True  # not sampled: its pages are not counted
+    # A listed page may also be a listed database's.
+    found = list({str(p.get("id")): p for p in found}.values())
+    found.sort(key=lambda p: str(p.get("last_edited_time") or ""), reverse=True)
+    titles = [notion.title_of(p) for p in found[:SAMPLE_TITLES]]
+    # The items are kept as sent: the probe names none otherwise.
+    return Probe(documents=len(found), sample=titles, more=more)
+
+
+@contextlib.contextmanager
+def _page_store_errors() -> Iterator[None]:
+    """A page store request's failure as a probe's: a refused token, an id the integration
+    does not see, or a store that refused or failed the request."""
+    from server.clients import notion
+
+    try:
+        yield
     except notion.CredentialRefused as e:
         raise CredentialRefused(str(e)) from None
     except notion.NotFound as e:
         raise SourceUnreachable(f"{e}; share it with the integration") from None
     except notion.VendorError as e:
         raise SourceUnreachable(str(e), unanswered=_no_answer(e)) from None
-    # A listed page may also be a listed database's.
-    found = list({str(p.get("id")): p for p in found}.values())
-    found.sort(key=lambda p: str(p.get("last_edited_time") or ""), reverse=True)
-    titles = [notion.title_of(p) for p in found[:SAMPLE_TITLES]]
-    return Probe(documents=len(found), sample=titles, more=more, items=items)
+
+
+async def check_exclusions(items: list[dict[str, Any]], credential: Credential) -> None:
+    """A page store source's `exclude_data_source` items an add or update sends, the
+    SAMPLE_ITEMS last of them, each a data source the integration sees, bounded as a probe
+    is: BAD_CONFIG for one it does not see, and with reason `database_not_data_source`
+    for a database's id, naming its data sources (`data_sources`) to exclude instead.
+    `exclude_creator` ids are only checked for their form: reading people takes a
+    capability an integration may lack."""
+    ids = item_ids(items, "exclude_data_source")[-SAMPLE_ITEMS:]
+    if not ids:
+        return
+    limit = float(settings.knowledge_source_probe_timeout_s)
+    try:
+        async with asyncio.timeout(limit):
+            with upstream_draw.step(deadline=time.monotonic() + limit), _page_store_errors():
+                for data_source_id in ids:
+                    await _excluded_data_source(credential, data_source_id)
+    except TimeoutError:
+        raise SourceTimedOut(
+            f"the source did not answer within {limit:g} s", unanswered=True
+        ) from None
+
+
+async def _excluded_data_source(credential: Credential, data_source_id: str) -> None:
+    from server.clients import notion
+
+    try:
+        await notion.data_source(credential, data_source_id)
+        return
+    except notion.NotFound:
+        pass
+    try:
+        db = await notion.database(credential, data_source_id)
+    except notion.NotFound:
+        raise BadConfigError(
+            f"exclude_data_source {data_source_id}: not shared with the integration"
+        ) from None
+    sources = notion.data_source_ids(db)
+    raise BadConfigError(
+        f"exclude_data_source {data_source_id}: a database's id; exclude its data sources: "
+        + ", ".join(sources),
+        reason="database_not_data_source",
+        database=data_source_id,
+        data_sources=sources,
+    )
 
 
 async def _probe_recording(
@@ -842,6 +912,7 @@ __all__ = [
     "Probe",
     "SourceTimedOut",
     "SourceUnreachable",
+    "check_exclusions",
     "probe",
     "resolve",
     "sample",

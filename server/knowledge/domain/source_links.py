@@ -143,6 +143,33 @@ def _notion(path: str, query: dict[str, list[str]]) -> tuple[str, dict[str, Any]
     return "notion", {"type": item_type, "id": m.group(1)}
 
 
+def notion_id(value: str) -> str:
+    """The dashed lower-case id `value` names: an id with or without its dashes, or a
+    page-store link's (its `p` query, else its last path segment, as `_notion` reads
+    them); '' for anything else, another host's link included."""
+    text = value.strip()
+    if m := _NOTION_ID_RE.fullmatch(text.replace("-", "")):
+        return _dashed(m.group(1))
+    try:
+        url = urlsplit(text if "://" in text else f"https://{text}")
+    except ValueError:
+        return ""
+    if url.scheme not in ("https", "http") or kind_of_host((url.hostname or "").lower()) != (
+        "notion"
+    ):
+        return ""
+    peeked = parse_qs(url.query).get("p", [""])[0]
+    if m := _NOTION_ID_RE.fullmatch(peeked):
+        return _dashed(m.group(1))
+    m = _NOTION_ID_RE.search(url.path.rstrip("/").rsplit("/", 1)[-1])
+    return _dashed(m.group(1)) if m else ""
+
+
+def _dashed(hexes: str) -> str:
+    h = hexes.lower()
+    return f"{h[:8]}-{h[8:12]}-{h[12:16]}-{h[16:20]}-{h[20:]}"
+
+
 def _linear(path: str) -> tuple[str, dict[str, Any]] | str:
     m = _LINEAR_RE.match(path)
     if not m:
@@ -241,6 +268,7 @@ __all__ = [
     "ParsedLink",
     "document_addresses",
     "is_slack_message_link",
+    "notion_id",
     "parse_links",
     "slack_link_addresses",
 ]

@@ -23,6 +23,10 @@ it gone: not found, in the trash, or under none of the listed pages, listed
 databases, pages the turn listed and children the store refused this turn (for a
 page under a block whose holding page is unknown, after walking the block's parents
 to that page).
+
+A source with a workspace item reads everything shared with its integration instead,
+by `source_sync_notion_workspace`'s traversal, which reads and writes each page as this
+turn does (`read_page`, `write_page`).
 """
 
 from __future__ import annotations
@@ -41,6 +45,7 @@ from server.core.hashing import sha256_text
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import convert, failures
+from server.knowledge.domain.kinds.notion import holder_of, reads_workspace
 from server.knowledge.domain.sources import KnowledgeSource, item_ids, json_object
 from server.settings import settings
 
@@ -56,7 +61,7 @@ _MAX_CHILD_PAGES = 200  # not a setting: a bound on one source's share of a pass
 # How long after a page's revision a read of it is final: the store's edit stamps
 # may be coarser than its edits, and its clock may differ from ours, so a page read
 # sooner is read again.
-_SETTLE_S = 90.0  # not a setting: a margin on the store's stamp resolution and clock skew
+SETTLE_S = 90.0  # not a setting: a margin on the store's stamp resolution and clock skew
 # Blocks a lookup walks up from a page under a block to the page that holds it, when the
 # source does not know that page: a column inside a toggle inside a page is three.
 _MAX_BLOCK_HOPS = 4  # not a setting: a bound on one lookup's requests
@@ -66,7 +71,7 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
-class _TurnStop(Exception):
+class TurnStop(Exception):
     """A rate limit or a refused token while listing: the turn's, not one page's."""
 
     def __init__(self, error: notion.VendorError) -> None:
@@ -99,7 +104,7 @@ class _Turn:
     refused: set[str] = field(default_factory=set)
 
     def add(self, page: dict[str, Any]) -> None:
-        item = _item(page)
+        item = page_item(page)
         if notion.valid_id(item["id"]) and item["id"] not in self.ids:
             self.items.append(item)
             self.ids.add(item["id"])
@@ -107,11 +112,15 @@ class _Turn:
 
 async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> sync.TurnResult:
     """List, fetch, convert and write one source's changed pages; retire those a
-    complete full listing no longer has."""
+    complete full listing no longer has. A source with a workspace item takes the
+    workspace's traversal (`source_sync_notion_workspace.walk`), which is never full."""
     detail = json_object(state.get("detail", ""))
     stamp = state.get("state_value", "")
     result = sync.TurnResult()
-    result.full = bool(detail.get("full")) or not sync.valid_stamp(stamp) or sync.full_due(detail)
+    workspace = reads_workspace(src.items)
+    result.full = not workspace and (
+        bool(detail.get("full")) or not sync.valid_stamp(stamp) or sync.full_due(detail)
+    )
     sync.start_waits(result, detail)
     try:
         token = await source_ops.credential_for(
@@ -125,9 +134,15 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
         # Fail closed: a credential that no longer opens is never read as "no auth".
         result.fail("credential_invalid", "the stored credential no longer opens; rotate it")
         return result
+    if workspace:
+        from server.knowledge.app import source_sync_notion_workspace  # it imports this module
+
+        await source_sync_notion_workspace.walk(src, detail, stamp, token, run, result)
+        return result
     stored_children = detail.get("child_pages")
     known = {
-        str(k): str(v)
+        # A workspace source's value also marks what its traversal did with the page.
+        str(k): holder_of(v)
         for k, v in (stored_children if isinstance(stored_children, dict) else {}).items()
         if notion.valid_id(str(k))
     }
@@ -137,8 +152,8 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     listed_at = _now()
     try:
         await _list(t, "" if result.full else stamp)
-    except _TurnStop as stop:
-        _fail_turn(result, stop.error)
+    except TurnStop as stop:
+        fail_turn(result, stop.error)
         return result
     # Only a complete listing of containers the integration still sees says what is absent.
     trusted = result.full and result.complete
@@ -149,7 +164,7 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     # The stamp trails the listing by 150 s, the shared minute plus the settle margin,
     # so a database page read within the margin is listed again by the next turn.
     newest = max((f["modifiedTime"] for f in t.items), default="")
-    result.newest = sync.capped(newest, listed_at - timedelta(seconds=_SETTLE_S))
+    result.newest = sync.capped(newest, listed_at - timedelta(seconds=SETTLE_S))
     # Changed pages first, newest first among them: a pass bound spent on settling
     # re-reads delays no edit, and a cut turn leaves the oldest pages for the next.
     t.items = sync.newest_first(t.items)
@@ -193,7 +208,7 @@ def _changed(
     return stored["source_revision"] != f["modifiedTime"] or stored["source_uri"] != uri
 
 
-def _item(page: dict[str, Any]) -> dict[str, Any]:
+def page_item(page: dict[str, Any]) -> dict[str, Any]:
     """A listed page in the shape the shared turn helpers read, with its parent and its
     creation time. A listed page names its creator by id alone (`created_by` holds no
     `name`), so a page's copy carries no author: `author` is '' unless a listing sends
@@ -215,7 +230,7 @@ def _item(page: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _ends_turn(e: notion.VendorError) -> bool:
+def ends_turn(e: notion.VendorError) -> bool:
     """A rate limit or a refused token: the turn's, not one page's."""
     return isinstance(e, notion.RateLimited) or e.status == 401
 
@@ -243,7 +258,7 @@ def _read_again(t: _Turn, child_id: str) -> None:
         del t.result.waits[child_id]
 
 
-def _fail_turn(result: sync.TurnResult, e: notion.VendorError) -> None:
+def fail_turn(result: sync.TurnResult, e: notion.VendorError) -> None:
     if isinstance(e, notion.RateLimited):
         result.fail("rate_limited", "rate_limited")
     else:
@@ -254,8 +269,8 @@ def _container_failed(result: sync.TurnResult, e: notion.VendorError) -> None:
     """A listed page, database or data source, or a known child, that could not be
     read: the turn fails and retires nothing, but goes on with the others. A rate
     limit or a 401 stops it."""
-    if _ends_turn(e):
-        raise _TurnStop(e)
+    if ends_turn(e):
+        raise TurnStop(e)
     result.fail("failed", sync.client_error(e))
 
 
@@ -357,20 +372,20 @@ async def _lookup(t: _Turn, page_id: str) -> bool | None:
     """Whether the store says the page is gone: not found, in the trash, or under none
     of the listed pages, listed databases, pages this turn listed and children the
     store refused this turn. For a page under a block whose holding page the source
-    does not know, the block's parents are walked up to that page (`_block_page`). A
+    does not know, the block's parents are walked up to that page (`block_page`). A
     page the store refuses (403) or fails on, or whose walk fails, is kept; a rate
     limit or a 401 is the turn's, and None stops the retiring."""
     try:
         page = await notion.page(t.token, page_id)
     except notion.VendorError as e:
-        if _ends_turn(e):
-            _fail_turn(t.result, e)
+        if ends_turn(e):
+            fail_turn(t.result, e)
             return None
         # Only a 404 says the page is gone; a refusal (403) or a failure keeps it.
         return isinstance(e, notion.NotFound)
     if page.get("in_trash"):
         return True
-    item = _item(page)
+    item = page_item(page)
     if page_id in item_ids(t.src.items, "page") or item["parent_database"] in item_ids(
         t.src.items, "database"
     ):
@@ -378,9 +393,9 @@ async def _lookup(t: _Turn, page_id: str) -> bool | None:
     holder = _holder(t, item)
     if item["parent_block"] and not holder:
         try:
-            walked = await _block_page(t, item["parent_block"])
+            walked = await block_page(t.token, item["parent_block"])
         except notion.VendorError as e:
-            _fail_turn(t.result, e)  # a rate limit or a 401
+            fail_turn(t.result, e)  # a rate limit or a 401
             return None
         if walked is None:
             return False  # the walk could not tell: kept
@@ -394,7 +409,7 @@ async def _lookup(t: _Turn, page_id: str) -> bool | None:
     return False
 
 
-async def _block_page(t: _Turn, block_id: str) -> str | None:
+async def block_page(token: Credential, block_id: str) -> str | None:
     """The page a block sits in, walking its parents up (at most `_MAX_BLOCK_HOPS`
     requests): its id, "" when the walk reaches no page (the workspace, or a block the
     store answers 404 for), or None when it cannot tell (another failure, an unexpected
@@ -405,11 +420,11 @@ async def _block_page(t: _Turn, block_id: str) -> str | None:
         if not notion.valid_id(block_id):
             return None
         try:
-            block = await notion.block(t.token, block_id)
+            block = await notion.block(token, block_id)
         except notion.NotFound:
             return ""
         except notion.VendorError as e:
-            if _ends_turn(e):
+            if ends_turn(e):
                 raise
             return None
         parent = block.get("parent") or {}
@@ -424,13 +439,13 @@ async def _block_page(t: _Turn, block_id: str) -> str | None:
     return None
 
 
-def _settled(revision: str, read_at: str) -> bool:
+def settled(revision: str, read_at: str) -> bool:
     """Whether a copy read at `read_at` holds every edit stamped `revision`."""
     try:
         edited, read = datetime.fromisoformat(revision), datetime.fromisoformat(read_at)
     except ValueError:
         return False
-    return (read - edited).total_seconds() >= _SETTLE_S
+    return (read - edited).total_seconds() >= SETTLE_S
 
 
 async def _sync_page(
@@ -444,7 +459,7 @@ async def _sync_page(
     unsettled = bool(
         prior
         and prior["source_uri"] == uri
-        and not _settled(f["modifiedTime"], prior.get("read_at", ""))
+        and not settled(f["modifiedTime"], prior.get("read_at", ""))
     )
     fetch_and_write = functools.partial(_fetch_and_write, t, f, uri)
     if not await sync.sync_item(
@@ -459,16 +474,41 @@ async def _fetch_and_write(t: _Turn, f: dict[str, Any], uri: str) -> str:
     """Read one page's blocks, record its child pages, convert and write them:
     `written`, `skipped` (another writer took the address during the fetch), `waiting`,
     `given_up` or `stop`, as `sync.sync_item` expects."""
-    result = t.result
     read_at = _now()
+    read = await read_page(t.token, t.result, f)
+    if isinstance(read, str):
+        return read
+    blocks, content, skipped = read
+    children = convert.child_page_ids(blocks)
+    found = _record_children(
+        t, f["id"], children, skipped, whole=not convert.unreadable_blocks(blocks)
+    )
+    outcome = await write_page(t.src, t.result, f, uri, (content, skipped), read_at)
+    # A rate limit or a refused token here ends the turn after this page's outcome,
+    # so a written page's old address is still retired (`_sync_page`).
+    await _add_new_children(t, found)
+    return outcome
+
+
+async def read_page(
+    token: Credential,
+    result: sync.TurnResult,
+    f: dict[str, Any],
+    *,
+    layout: frozenset[str] = frozenset(),
+) -> tuple[list[dict[str, Any]], str, dict[str, int]] | str:
+    """Read one page's blocks and convert them (`convert.page_markdown` with `layout`): the
+    blocks, the Markdown and the blocks left out by type; else the outcome `sync.sync_item`
+    takes (`given_up`, `waiting`, or `stop` once a rate limit or a refused token ended the
+    turn)."""
     try:
-        blocks = await notion.page_blocks(t.token, f["id"], max_requests=MAX_BLOCK_REQUESTS)
-        content, skipped = convert.page_markdown(blocks)
+        blocks = await notion.page_blocks(token, f["id"], max_requests=MAX_BLOCK_REQUESTS)
+        content, skipped = convert.page_markdown(blocks, layout=layout)
     except notion.TooLarge:
         return sync.give_up(f, result, "too_large")
     except notion.VendorError as e:
-        if _ends_turn(e):
-            _fail_turn(result, e)
+        if ends_turn(e):
+            fail_turn(result, e)
             return "stop"
         if e.refused:
             return sync.give_up(f, result, f"http_{e.status}")
@@ -476,20 +516,25 @@ async def _fetch_and_write(t: _Turn, f: dict[str, Any], uri: str) -> str:
     except Exception as e:  # noqa: BLE001 — one page's conversion must not stop the others
         log.warning("knowledge_source_sync: reading %s failed: %s", f["id"], e)
         return sync.wait(f, result, failures.failed_reason("fetch_failed", e), type(e).__name__)
-    children = convert.child_page_ids(blocks)
-    found = _record_children(
-        t, f["id"], children, skipped, whole=not convert.unreadable_blocks(blocks)
-    )
+    return blocks, content, skipped
+
+
+async def write_page(
+    src: KnowledgeSource,
+    result: sync.TurnResult,
+    f: dict[str, Any],
+    uri: str,
+    converted: tuple[str, dict[str, int]],
+    read_at: datetime,
+) -> str:
+    """Write a page read at `read_at` as its Markdown and the blocks left out
+    (`converted`): given up when it holds no text or passes the size bound."""
+    content, skipped = converted
     if not content.strip():
-        outcome = sync.give_up(f, result, "no_text")
-    elif len(content.encode()) > int(settings.knowledge_source_sync_max_file_bytes):
-        outcome = sync.give_up(f, result, "too_large")
-    else:
-        outcome = await _write(t, f, uri, content, skipped, read_at)
-    # A rate limit or a refused token here ends the turn after this page's outcome,
-    # so a written page's old address is still retired (`_sync_page`).
-    await _add_new_children(t, found)
-    return outcome
+        return sync.give_up(f, result, "no_text")
+    if len(content.encode()) > int(settings.knowledge_source_sync_max_file_bytes):
+        return sync.give_up(f, result, "too_large")
+    return await _write(src, result, f, uri, content, skipped, read_at)
 
 
 def _exact_hash(f: dict[str, Any], content: str, skipped: dict[str, int]) -> str:
@@ -501,14 +546,15 @@ def _exact_hash(f: dict[str, Any], content: str, skipped: dict[str, int]) -> str
 
 
 async def _write(
-    t: _Turn,
+    src: KnowledgeSource,
+    result: sync.TurnResult,
     f: dict[str, Any],
     uri: str,
     content: str,
     skipped: dict[str, int],
     read_at: datetime,
 ) -> str:
-    await sync.require_current(t.src)
+    await sync.require_current(src)
     metadata: dict[str, Any] = {
         "read_at": sync.stamp_of(read_at),
         "text_sha256": _exact_hash(f, content, skipped),
@@ -517,18 +563,18 @@ async def _write(
         metadata["skipped_blocks"] = skipped
     try:
         written = await sync.write_document(
-            t.src, f, uri, content, ingested_format="blocks", extra_metadata=metadata
+            src, f, uri, content, ingested_format="blocks", extra_metadata=metadata
         )
     except ChecksRequiredError as e:
-        return sync.hold_for_checks(f, t.result, e)
+        return sync.hold_for_checks(f, result, e)
     except ValidationError as e:
         # The write refuses this page whatever the pass: it will not go through.
         code = e.to_detail().get("code") or "invalid"
-        return sync.give_up(f, t.result, f"write_refused:{code}")
+        return sync.give_up(f, result, f"write_refused:{code}")
     except Exception as e:  # noqa: BLE001 — one page's write must not stop the others
         log.warning("knowledge_source_sync: writing %s failed: %s", f["id"], e)
-        return sync.wait(f, t.result, failures.failed_reason("write_failed", e), type(e).__name__)
-    return sync.counted(t.result, written)
+        return sync.wait(f, result, failures.failed_reason("write_failed", e), type(e).__name__)
+    return sync.counted(result, written)
 
 
 def _record_children(
@@ -567,8 +613,8 @@ async def _add_new_children(t: _Turn, children: list[str]) -> None:
         try:
             page = await notion.page(t.token, child)
         except notion.VendorError as e:
-            if _ends_turn(e):
-                _fail_turn(t.result, e)
+            if ends_turn(e):
+                fail_turn(t.result, e)
                 return
             if isinstance(e, notion.NotFound):
                 t.absent.add(child)
@@ -584,4 +630,16 @@ async def _add_new_children(t: _Turn, children: list[str]) -> None:
             t.add(page)
 
 
-__all__ = ["MAX_BLOCK_REQUESTS", "turn"]
+__all__ = [
+    "MAX_BLOCK_REQUESTS",
+    "SETTLE_S",
+    "TurnStop",
+    "block_page",
+    "ends_turn",
+    "fail_turn",
+    "page_item",
+    "read_page",
+    "settled",
+    "turn",
+    "write_page",
+]

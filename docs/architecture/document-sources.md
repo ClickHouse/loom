@@ -1813,16 +1813,18 @@ shows for it.
 
 A source's items are its things to read, of mixed types:
 
-| Kind     | Item `type`        | Fields                                                                                        | Reads                                                                                                                                  |
-| -------- | ------------------ | --------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `gdrive` | `folder`           | `id`, `recursive` (default `false`)                                                           | the folder's files; with `recursive`, every subfolder's too, to a depth of 8 and at most 500 subfolders per source (both not settings) |
-| `gdrive` | `file`             | `id`                                                                                          | one file of a kind `include` names                                                                                                     |
-| `gdrive` | `shared_drive`     | `id`                                                                                          | every file of a shared drive                                                                                                           |
-| `gdrive` | `filter`           | any of `name_contains`, `kinds`, `modified_after` (a date), and optionally `in` (a folder id) | the files that match, as a query the server builds                                                                                     |
-| `notion` | `page`, `database` | `id`                                                                                          | as today's `page_ids` and `database_ids`                                                                                               |
-| `linear` | `project`          | `id` or `slug_id`                                                                             | the project's documents, as today's `project_ids`                                                                                      |
-| `linear` | `team`             | `id` or `key`, optionally `include`                                                           | the team's issues and the data sets `include` names ([tracker teams](#tracker-teams-and-workspaces))                                   |
-| `linear` | `workspace`        | optionally `include`                                                                          | every team the credential sees, as a `team` item reads one                                                                             |
+| Kind     | Item `type`                              | Fields                                                                                        | Reads                                                                                                                                  |
+| -------- | ---------------------------------------- | --------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `gdrive` | `folder`                                 | `id`, `recursive` (default `false`)                                                           | the folder's files; with `recursive`, every subfolder's too, to a depth of 8 and at most 500 subfolders per source (both not settings) |
+| `gdrive` | `file`                                   | `id`                                                                                          | one file of a kind `include` names                                                                                                     |
+| `gdrive` | `shared_drive`                           | `id`                                                                                          | every file of a shared drive                                                                                                           |
+| `gdrive` | `filter`                                 | any of `name_contains`, `kinds`, `modified_after` (a date), and optionally `in` (a folder id) | the files that match, as a query the server builds                                                                                     |
+| `notion` | `page`, `database`                       | `id`                                                                                          | as today's `page_ids` and `database_ids`                                                                                               |
+| `notion` | `workspace`                              | none                                                                                          | every page and data-source row shared with the integration ([workspace](#a-page-stores-workspace))                                     |
+| `notion` | `exclude_data_source`, `exclude_creator` | `id`                                                                                          | beside a `workspace` item: a data source's rows, or the pages a person or integration created, kept out                                |
+| `linear` | `project`                                | `id` or `slug_id`                                                                             | the project's documents, as today's `project_ids`                                                                                      |
+| `linear` | `team`                                   | `id` or `key`, optionally `include`                                                           | the team's issues and the data sets `include` names ([tracker teams](#tracker-teams-and-workspaces))                                   |
+| `linear` | `workspace`                              | optionally `include`                                                                          | every team the credential sees, as a `team` item reads one                                                                             |
 
 Every id keeps today's alphabet check, since an id goes into a store query or a request
 path. A `filter` never takes a raw query string: each field has a pattern (a name
@@ -4814,6 +4816,54 @@ projects only. The turn is `source_sync_linear_teams`.
   credentials needs migration 348 (`LINEAR_APP_CREDENTIAL_MIGRATION`, rule 661), read by
   `source_gates.credential_gate`, since `gate_of` takes no credential and an update sends
   none.
+
+## A page store's workspace
+
+A `notion` source reads either listed pages and databases (its `page` and `database`
+items) or the one `workspace` item, which reads every page and data-source row shared with
+its integration, with `exclude_data_source` and `exclude_creator` items beside it (at most
+100). One source never holds both forms, and only a shared source holds a workspace: a
+connected account reads its own pages. The turn is `source_sync_notion_workspace`, which
+writes each page as the page turn does (`source_sync_notion.read_page`, `write_page`).
+
+- **The listing is a union.** The store's search does not promise every page, so no single
+  read is a complete listing. A generation lists the union of the search's pages and data
+  sources, a traversal of every known page (its child pages and the child databases in its
+  blocks) and each data source's rows, queried in windows of creation time. A query the
+  store answers incomplete is split at the window's middle until it answers whole
+  (`partitioned_queries`); one still incomplete at a second marks the generation
+  incomplete. A search answer marked incomplete is counted (`search_incomplete`), since the
+  traversal and the queries list what it left out.
+- **A generation spans turns.** The sync state keeps the traversal as ids, counts and
+  times, never titles (`kinds.notion`): `traversal` (the generation, its phase and search
+  cursor, its counters and the request it started for), `child_pages` (each page's holder
+  and the generation's mark of what it did with the page), `data_sources` (each data
+  source's holder and the generation that last queried it), `queue` (the pages,
+  databases, data sources and windows left, at most 5,000 pages; a page found past that
+  waits in its mark) and `checkpoint_at`. A turn first reads the edits since its stamp,
+  then goes on with the generation until the pass's budget is spent, handling each page
+  once a generation and writing its mark after the outcome, so a page a turn stops at is
+  handled again and no unchanged page's blocks are read twice. A page whose stored copy
+  has its revision is not read; what it held when last read joins the queue instead. A
+  generation starts when the last one is done and the full interval has passed, or for a
+  full sync request, once a request; a new one carries the old queue's work.
+- **Exclusions and fail-closed ancestry.** A page is kept out when it is a row of an
+  excluded data source, an excluded person or integration created it, or a page or data
+  source above it is kept out. Its place is walked up its parents, at most 32 lookups,
+  each verdict kept for the turn. A refused or failed lookup, or the bound, cannot tell:
+  the page is not written, its stored copy is kept, and it is counted
+  (`ancestry_unknown`).
+- **Retirement evidence.** Once the queue is empty, each stored page the generation did
+  not list is looked up by itself: one the store answers 404 for or has in the trash is
+  retired (`listing`, with the generation's count and digest), one an exclusion keeps
+  out is retired as decided by a rule (`rule`), and any other is kept and marked, so the
+  next generation reads it from where it sits. A refused, failed or rate-limited lookup
+  retires nothing; a rate limit leaves the phase `retiring` for the next turn. A
+  generation that went incomplete retires nothing. `full_listed_at` is written only when
+  a generation completes; a workspace turn is never a full turn.
+- **The fleet gate.** Workspace and exclusion items need migration 377 on every live
+  process (`NOTION_WORKSPACE_MIGRATION`, [rolling upgrades](rolling-upgrades.md), rule
+  743).
 
 ## Surfaces
 

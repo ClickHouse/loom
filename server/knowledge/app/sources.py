@@ -552,6 +552,8 @@ def _registration(
     domain.require_propose_patterns(items, "items")
     _require_count(kind, items, sent)
     domain.check_tracker_items(items, credential_mode=input.credential_mode)
+    if kind == "notion":
+        domain.notion_item_rules(items, credential_mode=input.credential_mode)
     return _stored_options(kind, items, include or list(domain.GDRIVE_DEFAULT_INCLUDE)), items
 
 
@@ -601,6 +603,8 @@ async def _probe_items(
     checked = source_probes.sample(items, kind)
     with _store_refusals(suffix):
         found = await source_probes.probe(kind, config, credential, items=checked)
+        if kind == "notion":
+            await source_probes.check_exclusions(items, credential)
     if refused := source_probes.unknown_user_refusal(found):
         raise refused
     if found.trashed:
@@ -4409,6 +4413,8 @@ def _updated(
         raise BadConfigError("that removes every item; knowledge.source.remove ends a source")
     domain.check_item_counts(src.kind, items, "items")
     domain.check_tracker_items(items, credential_mode=src.credential_mode)
+    if src.kind == "notion":
+        domain.notion_item_rules(items, credential_mode=src.credential_mode)
     config = _stored_options(src.kind, items, include or domain.include_in(src.config))
     return _Change(dataclasses.replace(src, items=items, config=config), added_now, dropped)
 
