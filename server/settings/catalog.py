@@ -5335,6 +5335,11 @@ class MemorySearchSettings(BaseModel):
     # before the TTL merge reclaims it.
     memory_search_page_ttl_s: Annotated[int, LIVE] = Field(default=1800, ge=1)
 
+    @property
+    def search_page_ttl_s(self) -> int:
+        """How long a continuation reads after its page: the parked page lifetime."""
+        return self.memory_search_page_ttl_s
+
     # Entity-boost candidate shape (server/memory/app/search/ann_entity_boosts.py).
     # loom.entity_vectors holds one row per (entity, memory_key) edge, so the
     # lookup ranks distinct entities first, then expands to edges (a flat

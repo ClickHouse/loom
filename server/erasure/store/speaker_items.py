@@ -34,6 +34,9 @@ PREVIEW_NAMESPACE = "preview_namespace"
 PREVIEW_DOC = "preview_doc"
 PREVIEW_RUNS = "preview_runs"
 PREVIEW_DERIVED = "preview_derived"
+# One row per namespace with the hashes of the upstream ids the preview matched there, each
+# with its kind and the step that found it: what an export lists, never an id in clear.
+PREVIEW_IDS = "preview_ids"
 # The record's rows a saga copies before the namespace's marker.
 PREVIEW_ROWS = (PREVIEW_DOC, PREVIEW_RUNS, PREVIEW_DERIVED)
 # Beside the namespaces: one row (namespace and key '') with the person's hashes, the
@@ -474,6 +477,7 @@ __all__ = [
     "PREVIEW_COPYABLE",
     "PREVIEW_DERIVED",
     "PREVIEW_DOC",
+    "PREVIEW_IDS",
     "PREVIEW_NAMESPACE",
     "PREVIEW_PERSON",
     "PREVIEW_ROWS",

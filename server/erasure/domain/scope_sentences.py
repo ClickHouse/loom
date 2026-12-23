@@ -5,7 +5,40 @@ reads them. Pure.
 
 from __future__ import annotations
 
-from typing import Final
+from typing import Final, Literal
+
+# The requester's kind of view, which decides what the erasure covers.
+View = Literal["namespace_admin", "org_admin", "platform_admin"]
+
+# The receipts and ledger rows no person erasure erases, which every view's words end with.
+SCOPE_TAIL: Final = (
+    " Read receipts and ledger rows naming a Loom user id, in every namespace, are erased by"
+    " a user erasure, not by this erasure; where none runs, and for those naming anyone else"
+    " in namespaces the preview did not search, the receipts leave when the receipt"
+    " retention expires and the ledger rows with the ledger's retention, never while it is"
+    " 0, as it is by default."
+)
+
+SCOPE_SENTENCES: Final[dict[View, str]] = {
+    "namespace_admin": (
+        "This erasure covers the namespaces its preview searched among those this admin"
+        " administers; the person's items and the copies of their words in any other"
+        " namespace are erased only by a preview and confirmation of an admin of that"
+        " namespace or of an org-wide admin." + SCOPE_TAIL
+    ),
+    "org_admin": (
+        "This erasure covers the namespaces its preview searched in this org-wide admin's"
+        " view, which leaves out the restricted namespaces without this admin's direct admin"
+        " grant and literal claim and the collections without an admin grant in their tree;"
+        " the person's items there are erased only by an admin who holds them." + SCOPE_TAIL
+    ),
+    "platform_admin": (
+        "This erasure covers the namespaces its preview searched in this platform admin's"
+        " view, which leaves out the restricted namespaces other than repositories without"
+        " this admin's direct admin grant and literal claim; the person's items there are"
+        " erased only by an admin who holds them." + SCOPE_TAIL
+    ),
+}
 
 # On every preview and every receipt: how the erasure decides a derived document, memory
 # or shadow row, and what it does to a kept one's earlier versions.
@@ -43,4 +76,12 @@ ADDED_NAMESPACES_LABEL: Final = (
     "the ledger's retention, never while it is 0, as it is by default"
 )
 
-__all__ = ["ADDED_NAMESPACES_LABEL", "DERIVED_LINE", "HELD_SENTENCE", "OUTSIDE_LINE"]
+__all__ = [
+    "ADDED_NAMESPACES_LABEL",
+    "DERIVED_LINE",
+    "HELD_SENTENCE",
+    "OUTSIDE_LINE",
+    "SCOPE_SENTENCES",
+    "SCOPE_TAIL",
+    "View",
+]

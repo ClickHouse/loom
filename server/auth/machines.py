@@ -166,6 +166,12 @@ async def require_fleet(ch: Any, migration: int) -> None:
         raise OverloadedError(ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete")
 
 
+async def require_fleet_cached(migration: int) -> None:
+    """`require_fleet` on `fleet_at_cached`'s answer, for a gate asked on every request."""
+    if not await fleet_at_cached(migration):
+        raise OverloadedError(ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete")
+
+
 class Refused(Exception):
     """A proof Loom does not accept; `error` is the OAuth error code."""
 
