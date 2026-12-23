@@ -401,7 +401,10 @@ changed; requests to the server go through Lite's own chDB transport. The endpoi
 - loads external data as temporary tables, as `server.core.chdb.AsyncChdbClient` does;
 - starts each connection with a server's `session_timezone = 'UTC'` and
   `mutations_sync = 0`, and keeps the statements that stand in for the request's
-  settings and external data out of `system.query_log`.
+  settings and external data out of `system.query_log`;
+- reports the rows and bytes a statement wrote, as a server does. Lite's own client
+  reports none for a command, so `ch.execute` of an `INSERT ... SELECT` returns the count
+  in the tests' process and 0 in Lite's.
 
 The run starts the reference extractor, gives both processes the integration job's
 environment (fake providers, `LOOM_BACKGROUND_WORKERS=off`, the assistant off, sign-up
