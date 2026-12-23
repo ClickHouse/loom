@@ -65,7 +65,8 @@ def _pair(
     """Run `ephemeral_pair` over two fake Lites, each a store of its own unless one
     `leaks` into the other, that leave `leftover` under their temporary directory, or
     whose start leaves the directory the SDK made in this process (`sdk_leftover`); what
-    each start saw of the environment and of this process's temporary directory."""
+    each start saw of the environment and of this process's temporary directory. Two
+    that served and passed are a pair checked: `ephemeral_pair` returns True."""
     stores: dict[str, dict[str, str]] = {}
     seen: list[dict[str, str]] = []
 
@@ -96,7 +97,7 @@ def _pair(
 
     monkeypatch.setattr(lite_smoke.lite, "ephemeral", ephemeral)
     monkeypatch.setattr(lite_smoke, "Agent", agent)
-    lite_smoke.ephemeral_pair()
+    assert lite_smoke.ephemeral_pair() is True
     return seen
 
 

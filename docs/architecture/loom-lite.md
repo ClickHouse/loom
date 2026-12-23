@@ -696,12 +696,12 @@ Two wheels, both pure Python:
   backup taken before it did
   ([backup and recovery](../operations/backup-and-recovery.md#loom-lite)).
 
-Every package Lite installs needs a wheel for macOS 14 or later on Apple silicon and for Linux
-on x86_64 and arm64 with glibc 2.28 or later. On Windows x86_64 Lite uses Python 3.12.4
-or later in the 3.12 or 3.13 series for private directory creation. Intel macOS is not
-among them: `cryptography` and `onnxruntime` publish macOS wheels for Apple silicon only.
-Nor is musl (Alpine), for which `chdb-core` has none, or an older glibc, below
-`pyarrow`'s. The `lite` workflow checks that PyPI has the Pillow release Lite pins
+Every package Lite installs needs a wheel for macOS 14 or later on Apple silicon and for
+Linux on x86_64 and arm64 with glibc 2.28 or later. On Windows x86_64 Lite uses Python
+3.12.4 or later in the 3.12 or 3.13 series for private directory creation. Intel macOS
+is not among them: `cryptography` and `onnxruntime` publish macOS wheels for Apple
+silicon only. Nor is musl (Alpine), for which `chdb-core` has none, or an older glibc,
+below `pyarrow`'s. The `lite` workflow checks that PyPI has the Pillow release Lite pins
 (`scripts/gates/lite_pillow.py`). While it is missing, the workflow warns and skips the
 smoke tests, and a release publishes no Lite and its Python SDK goes out without waiting
 for one. If PyPI does not answer, the release check fails and holds the final Python SDK
@@ -714,9 +714,9 @@ runs `scripts/gates/no_network_smoke.py` against the installed Lite with the net
 fenced off ([what CI checks](../operations/run-with-no-network.md#what-ci-checks)). The
 workflow also packs the npx launcher and checks that it can invoke the Lite command from
 the built wheels on each platform. The release workflow calls it at the tag (`lite`). On
-a final release, `pypi-lite` publishes both wheels before `npm-lite` publishes the tested
-tarball. The Lite workflow runs on a pull request that touches anything the server wheel
-ships, the Python SDK the smoke drives or a script the smoke runs
+a final release, `pypi-lite` publishes both wheels before `npm-lite` publishes the
+tested tarball. The Lite workflow runs on a pull request that touches anything the
+server wheel ships, the Python SDK the smoke drives or a script the smoke runs
 (`scripts/gates/lite_*.py`, `scripts/gates/no_network_*`), on every cell when Lite's own
 files change and on one cell (Linux x86_64, Python 3.12) otherwise, and on every cell on
 main and nightly. In the release workflow the preflight reports the same check as a
