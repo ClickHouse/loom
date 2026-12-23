@@ -592,14 +592,17 @@ What agents ask a person to change on the namespace's pinned and protected memor
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `fresh` | `bool` | `False` | Read with sequential consistency, so a list asked right after a decision shows it on whichever replica answers (the dashboard sends it then); default false. |
 | `limit` | `int` | `20` | At most this many cards returned; default 20. |
 | `cursor` | `str` | `''` | The `next_cursor` of the answer before; "" (the default) reads the first page. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `cards` | `list[ChangeRequestCard]` |  |
 | `total` | `int` | The cards waiting whose memory the caller may read. |
 | `next_cursor` | `str` | Send it as `cursor` to read the next page; "" when the list ended. |
@@ -1417,6 +1420,7 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `withheld` | `Literal['refused'] \| None` | `refused` when the version's text matches a deletion and is not served. |
 | `found` | `bool` | False when no live, unexpired row of this user holds the key. |
 | `next` | `str` | On a miss of a get that named no user, the user_id the key is live under and how to read it; left out of the response when empty. |
+| `searched` | `str` | On `found: false`, one sentence that says where the read looked: the namespace asked and, for a caller who can have any, their private notes. |
 | `namespace` | `str` | The caller's own namespace, on a private note of theirs that answers for a key the namespace asked holds no row of; left out of any other answer. |
 | `coverage` | `Coverage \| None` | What an answer for another time covers and what it may leave out; only on an answer to a request that sent a time field. |
 | `unchanged` | `bool` | True when `if_version` matched the live row: version below, no body. |
@@ -2847,6 +2851,7 @@ Search the namespace's memories.
 | `results` | `list[_MemorySearchHit]` | The served hits in rank order, with the rows of `kinds_first` ahead on the first page; empty when nothing passed the noise floor. |
 | `taken_up_results` | `list[_MemorySearchHit]` | `namespace_scope: taken_up` only: up to three hits of the namespaces the caller took up, highest similarity first, each with its `namespace` and `author`. |
 | `private_results` | `list[_MemorySearchHit]` | Up to three of the caller's own private notes about the namespace, highest similarity first, each with `private: true`, its `namespace` (the caller's own) and `author`. |
+| `searched` | `str` | When no list above holds a hit, one sentence that says where the search looked: the namespaces, the caller's private notes if they can have any, and what it did not search in time. |
 | `coverage` | `Coverage \| None` | What the answer covers and may leave out: the memory leg, partly searched with the readable namespaces a limit left unread, and one sentence. |
 | `code_note` | `str` | What the search compared, of the `results` this output was built with: no code for an `unlinked` hit, and for any other `code_state` the repository as indexed, not the caller's checkout. '' when no hit names code. |
 | `reader_block` | `str` | render="reader" only: the results as memory.ask's prompt block would read them ("[date] [key] (type) excerpt", in its order), except that a hit with use guidance names its step after the key ("[date] [key] [use: &lt;step>] (type) excerpt")… |

@@ -3314,7 +3314,8 @@ issues only for candidates (the lists, the members rows, the heads) that fails d
 every mirrored result without the marker, so the marker says nothing about what matched.
 For the same reason a repository-docs search, its renewal or a listing that passes
 `knowledge_repo_docs_timeout_s` under a plan that reads mirrors is dropped without
-`knowledge: repo_docs_dropped` or `repo_docs_unlisted`: its candidate checks run inside
+`knowledge: repo_docs_dropped` or `repo_docs_unlisted`, and the `searched` sentence of an
+empty `loom_search` names the repository as searched: its candidate checks run inside
 that bound. Each leg reads the registry row and the listing row first and then the
 members rows and the lists, under `sequential_reads()`, so a lagging replica cannot pair
 a fresh listing row with an older list. It computes the addresses the reader may see

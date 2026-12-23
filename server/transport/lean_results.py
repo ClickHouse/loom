@@ -191,21 +191,28 @@ def keep_coverage(output_model: Any, full: Any, leaned: Any) -> Any:
 
 
 def tool_text(output_model: Any, leaned: Any) -> str:
-    """The text block of a tool result: the result as JSON, after the coverage
-    sentence when the answer carries the block, so a reader of the text alone sees what
-    the answer covers first. The text of an item copied from outside Loom or read live is
-    fenced with a nonce drawn for the call (`prompt_fence.fence_untrusted`), and the
-    sentence that says what the fence means leads the block; `structuredContent` is fenced
-    only for a client whose model reads it (`fence_structured`). Non-ASCII text is written
-    as itself, as `structuredContent` carries it, except what renders as nothing or breaks
-    a line (`json_literal`)."""
+    """The text block of a tool result: the result as JSON, after where a read that found
+    nothing looked (`searched`) and the coverage sentence, each when the answer carries it,
+    so a reader of the text alone sees them first.
+    The text of an item copied from outside Loom or read live is fenced with a nonce drawn
+    for the call (`prompt_fence.fence_untrusted`), and the sentence that says what the
+    fence means comes before the JSON; `structuredContent` is fenced only for a client whose
+    model reads it (`fence_structured`). Non-ASCII text is written as itself, as
+    `structuredContent` carries it, except what renders as nothing or breaks a line
+    (`json_literal`)."""
     fenced, count = prompt_fence.fence_untrusted(leaned, prompt_fence.new_nonce())
     text = json_literal(fenced, default=str)
     name = coverage_field(output_model)
     block = leaned.get(name) if name and isinstance(leaned, dict) else None
     summary = block.get("summary") if isinstance(block, dict) else None
-    lines = [prompt_fence.UNTRUSTED_NOTE] if count else []
-    return "\n".join([*lines, *([summary] if summary else []), text])
+    looked = leaned.get("searched") if isinstance(leaned, dict) else None
+    # The list an assistant's answer has under the same name is no sentence.
+    lines = [looked] if isinstance(looked, str) else []
+    if count:
+        lines.append(prompt_fence.UNTRUSTED_NOTE)
+    if summary:
+        lines.append(summary)
+    return "\n".join([*lines, text])
 
 
 def lean_result(payload: Any, arguments: dict[str, Any] | None) -> Any:
@@ -427,7 +434,7 @@ def mcp_op_result(
     out = on_response(_with_ignored_args(op_name, out, arguments))
     if hint is not None and isinstance(out, dict):
         if hint[1] not in str(out.get("rendered") or ""):
-            # A key, never a prose prefix: content[0].text stays parseable JSON.
+            # A key, not another line before the JSON of content[0].text.
             out = {**out, "hint": hint[1], "hint_code": hint[0]}
     return out
 
@@ -900,10 +907,11 @@ def fence_structured(resp: dict[str, Any], agent: str) -> dict[str, Any]:
 def single_channel(resp: dict[str, Any], agent: str, *, caller_type: str = "") -> dict[str, Any]:
     """Drop the duplicate text block of a `tools/call` answer for a client
     that reads the whole result (`SINGLE_CHANNEL_AGENTS`), keeping the note on the fence
-    that leads a text block which fenced an item (`tool_text`), whichever block that is:
-    a mirror-marked `loom_search` answer's flag block comes first. A call that declares
-    the `sdk` caller type (`SDK_CALLER`) keeps its text whatever agent its connection
-    names: an SDK's toolset helper hands its model the text alone."""
+    of a text block which fenced an item (`tool_text`), its first line or the one after
+    `searched`, whichever block that is: a mirror-marked `loom_search` answer's flag block
+    comes first. A call that declares the `sdk` caller type (`SDK_CALLER`) keeps its text
+    whatever agent its connection names: an SDK's toolset helper hands its model the text
+    alone."""
     if agent not in SINGLE_CHANNEL_AGENTS or caller_type == SDK_CALLER:
         return resp
     result = resp.get("result")
@@ -915,6 +923,6 @@ def single_channel(resp: dict[str, Any], agent: str, *, caller_type: str = "") -
     if any(c.get("type") != "text" for c in content):
         return resp  # images / resources ride only in content
     note = prompt_fence.UNTRUSTED_NOTE
-    fenced = any(str(c.get("text", "")).startswith(note) for c in content)
+    fenced = any(note in str(c.get("text", "")).split("\n", 2)[:2] for c in content)
     text = f"{note}\n{STRUCTURED_POINTER}" if fenced else STRUCTURED_POINTER
     return {**resp, "result": {**result, "content": [{"type": "text", "text": text}]}}

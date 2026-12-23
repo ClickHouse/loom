@@ -114,8 +114,8 @@ class MemoryGetInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     stated_dates_only: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # A whitelist of output field names (`value`, `tags`,
     # `status`, `memory_type`, `recall_count`, `created_at`, …). The response
-    # carries only those plus `found` / `unchanged` (and `resolved_from`, `next` and what
-    # marks a private note when set); an unknown name is a 422.
+    # carries only those plus `found` / `unchanged` (and `resolved_from`, `next`,
+    # `searched` and what marks a private note when set); an unknown name is a 422.
     # Empty (the default) = every field.
     fields: list[str] = Field(default_factory=list, max_length=64)
     # Serve the live canonical a `status='duplicate'` row
@@ -298,6 +298,9 @@ class MemoryGetOutput(
     # On a miss of a get that named no user, the user_id the key is live under and how to
     # read it; left out of the response when empty.
     next: str = ""
+    # On `found: false`, one sentence that says where the read looked: the namespace asked
+    # and, for a caller who can have any, their private notes. Left out of any other answer.
+    searched: str = Field(default="", exclude_if=operator.not_)
     # The caller's own namespace, on a private note of theirs that answers for a key the
     # namespace asked holds no row of; left out of any other answer.
     namespace: str = Field(default="", exclude_if=operator.not_)
