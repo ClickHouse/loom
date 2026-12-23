@@ -12227,7 +12227,7 @@ export interface KnowledgeSourcePrivateAccess {
 export interface SourceRetentionInput {
   /** Days after an item's own time its copy is deleted for good; 0 or unset: no source retention. */
   retention_days?: number | null;
-  /** discussions (meeting transcripts and Slack items) or all documents; unset: the kind's default (discussions on gdrive, all elsewhere; notion and linear need all) */
+  /** discussions (meeting transcripts and Slack items) or all documents; unset: the kind's default (discussions on gdrive, all elsewhere; notion, linear and github n */
   retention_scope?: "discussions" | "all" | null;
   /** Recording sources: delete copies of transcripts Zoom deleted, on from the first sync pass (a new source stores nothing to check); unset: off. */
   follow_store?: boolean | null;
@@ -13014,7 +13014,7 @@ export interface KnowledgeSourceRevocation {
 
 export interface KnowledgeSourceRepositoryState {
   repository: string;
-  status?: "ok" | "no_access" | "rate_limited" | "";
+  status?: "ok" | "no_access" | "rate_limited" | "withdrawn_pending" | "";
   reason?: string;
   reset_at?: string;
   last_synced_at?: string;
@@ -22841,6 +22841,7 @@ export interface OpsFailingSource {
   namespace: string;
   name: string;
   status: string;
+  no_access?: string[];
 }
 
 export interface OpsNoticeWaiting {

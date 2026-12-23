@@ -52086,7 +52086,7 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "What retention reaches: meeting transcripts and Slack items, or every document (notion and linear need all); default the kind's",
+               "help": "What retention reaches: meeting transcripts and Slack items, or every document (notion, linear and github need all); default the kind's",
                "metavar": null
               },
               {

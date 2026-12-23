@@ -399,7 +399,11 @@ operation.
   private repositories the source holds when it is given, so one added or made private
   later needs it again. Not in the dashboard's Add a source form yet. The Library lists
   the source; each repository's state is in the `repositories` sync block of
-  `knowledge.source.list` and `knowledge.source.inspect`
+  `knowledge.source.list` and `knowledge.source.inspect`, and `ops.incidents` names the
+  repositories of a failing source that could not be read. An issue is retired once its
+  own lookup answers it deleted or moved to another repository, once an ignore list
+  leaves it out, or once its repository leaves the items or the installation; a failing
+  read retires nothing
   ([a GitHub source](../architecture/document-sources.md#a-github-source)).
 - A tracker source of teams:
   `loom knowledge source add --kind linear --item team:<key> --include issues,projects`
@@ -442,6 +446,12 @@ operation.
   the channels waiting for their notice; `loom worklist --kind channel_proposed` lists
   them too
   ([propose channels by name](../guides/slack-channels.md#propose-channels-by-name)).
+- `knowledge.source.set_retention` ([reference](../reference/operations/knowledge.md#knowledgesourceset_retention)):
+  in the dashboard, a source's Privacy and retention… → Retention;
+  `loom sources retention --name <source> --retention-days 365 --retention-scope all`,
+  or `loom call knowledge.source.set_retention`. A GitHub source takes retention once every
+  replica runs the build that applies it, counted from each issue's last change. Not served
+  over MCP: only a person sets how long a source's documents are kept.
 - `knowledge.source.set_rules` ([reference](../reference/operations/knowledge.md#knowledgesourceset_rules)):
   in the dashboard, a document's Exclude from its source… → Delete for good now on the
   Documents page, or a source's Privacy and retention… → Exclusion rules;
@@ -1934,17 +1944,18 @@ namespace, an assigned source's copies are queued the same way.
 
 A namespace admin sets how many days a source keeps each document after the item's own
 time: a meeting's start on a `recording` source, a file's or page's last change on
-`gdrive`, `notion` and `linear`, a thread's last message on `slack`. A document past it is
-deleted for good with the decisions mined only from it (a decision a person kept stays,
-marked 'Source gone'), cannot be restored, and is never fetched again. A document with no
-item time is never deleted by retention. Retention applies to a shared source, whose
-copies live in the namespace.
+`gdrive`, `notion` and `linear`, a thread's last message on `slack`, an issue's last
+change (`updated_at`) on `github`, so an old issue with a new comment is kept. A
+document past it is deleted for good with the decisions mined only from it (a decision
+a person kept stays, marked 'Source gone'), cannot be restored, and is never fetched
+again. A document with no item time is never deleted by retention. Retention applies to
+a shared source, whose copies live in the namespace.
 
 What it reaches is its scope: `discussions` (meeting transcripts; the default on
 `gdrive`, where it reaches Meet transcripts and leaves other files) or `all` (every
-document; `notion` and `linear` need it named). Below the source's own retention,
-namespace and org retention still apply, counted from when Loom stored the copy;
-`effective_retention` on `knowledge.source.list` and `inspect` names the one that
+document; `notion`, `linear` and `github` need it named). Below the source's own
+retention, namespace and org retention still apply, counted from when Loom stored the
+copy; `effective_retention` on `knowledge.source.list` and `inspect` names the one that
 deletes first.
 
 A change that deletes nothing (a longer retention, or none) is in force at once. One that
@@ -4348,7 +4359,7 @@ Zoom deletes cloud recordings after the account's retention period. A namespace 
 have Loom delete its copies of those too, with the decisions mined only from them:
 **Delete transcripts Zoom has deleted** in **Privacy and retention…**, or `follow_store:
 true` on `knowledge.source.set_retention`. Other kinds take no switch: a document deleted
-in Google Drive, Notion, Linear or Slack is always removed.
+in Google Drive, Notion, Linear, Slack or GitHub is always removed.
 
 Turning it on takes two steps. First a store check asks Zoom about each transcript the
 source holds, one request per transcript, and changes nothing: `start_store_check: true`,

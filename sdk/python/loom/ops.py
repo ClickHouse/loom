@@ -27156,7 +27156,7 @@ class KnowledgeSourceRepositoryState(TypedDict, total=False):
     "One repository of a github source as its sync passes left it: ids, times and counts."
 
     repository: Required[str]
-    status: NotRequired[Literal["ok", "no_access", "rate_limited", ""]]
+    status: NotRequired[Literal["ok", "no_access", "rate_limited", "withdrawn_pending", ""]]
     reason: NotRequired[str]
     reset_at: NotRequired[str]
     last_synced_at: NotRequired[str]
@@ -40363,6 +40363,7 @@ class OpsFailingSource(TypedDict, total=False):
     namespace: Required[str]
     name: Required[str]
     status: Required[str]
+    no_access: NotRequired[list[str]]
 
 
 class OpsNoticeWaiting(TypedDict, total=False):

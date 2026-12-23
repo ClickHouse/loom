@@ -240,8 +240,8 @@ class SourceRetentionInput(BaseModel):
     retention_scope: Literal["discussions", "all"] | None = Field(
         None,
         description="discussions (meeting transcripts and Slack items) or all documents; "
-        "unset: the kind's default (discussions on gdrive, all elsewhere; notion and linear "
-        "need all).",
+        "unset: the kind's default (discussions on gdrive, all elsewhere; notion, linear and "
+        "github need all).",
     )
     follow_store: bool | None = Field(
         None,
@@ -979,16 +979,21 @@ class KnowledgeSourceTeam(BaseModel):
 class KnowledgeSourceRepositoryState(BaseModel):
     """One repository of a github source as its sync passes left it: ids, times and counts.
 
-    The repository may be one the source no longer names: its copies stay under it."""
+    The repository may be one the source no longer names: its copies are retired, and it is
+    listed until none is left."""
 
     # owner/name, lower-cased.
     repository: str
     # ok: the last turn that reached it read it (an issue of it may still wait);
     # no_access: it could not be read (`reason`); rate_limited: GitHub limited the
-    # requests until `reset_at`; '' before a pass read it.
-    status: Literal["ok", "no_access", "rate_limited", ""] = ""
+    # requests until `reset_at`; withdrawn_pending: the installation no longer lists it,
+    # or GitHub no longer answers for it, and its issues are retired once a second
+    # complete list of the installation lacks it; '' before a pass read it.
+    status: Literal["ok", "no_access", "rate_limited", "withdrawn_pending", ""] = ""
     # Why it is `no_access`: http_<status> for GitHub's answer, unreachable, too_large,
-    # bad_answer (an answer that could not be read) or private_unattested; '' for `ok`.
+    # bad_answer (an answer that could not be read), private_unattested, or
+    # `renamed: <owner/name>` (the item names its old name); `withdrawn` with
+    # `withdrawn_pending`; '' for `ok`.
     reason: str = ""
     # With `rate_limited`: when the budget lets its next request out, ISO UTC; else ''.
     reset_at: str = ""

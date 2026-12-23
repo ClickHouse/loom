@@ -463,6 +463,107 @@ async def test_a_comment_query_error_is_a_vendor_error_or_a_rate_limit(fake: Fak
         await github_issues.comments(_inst(), REPO, 99, max_bytes=100)
 
 
+# -- whether issues still exist, and one issue's own lookup -----------------------------------
+
+
+async def test_an_exist_query_sends_each_number_as_a_typed_variable(fake: FakeGitHub) -> None:
+    for n in (57, 68):
+        fake.issue(REPO, n, updated=1)
+    fake.issue(REPO, 79, updated=1, pull_request=True)
+    found = await github_issues.exist(_inst(), REPO, [57, 68, 79, 95])
+    assert found == {57: True, 68: True, 79: False, 95: False}
+    [request] = fake.requests
+    body = json.loads(request.content)
+    # The aliases are built from the batch's index alone (0 to 3): no digit of the input
+    # is in the query's text.
+    assert not any(d in body["query"] for d in "56789")
+    assert "$n0: Int!" in body["query"] and "i3: issue(number: $n3)" in body["query"]
+    numbers = {"n0": 57, "n1": 68, "n2": 79, "n3": 95}
+    assert body["variables"] == {"owner": "acme", "name": "api", **numbers}
+
+
+async def test_an_exist_query_reads_whole_or_raises(fake: FakeGitHub) -> None:
+    assert await github_issues.exist(_inst(), REPO, []) == {} and fake.requests == []
+    with pytest.raises(ValueError):
+        await github_issues.exist(_inst(), REPO, list(range(1, github_issues.EXIST_BATCH + 2)))
+    errors = [{"type": "NOT_FOUND", "path": ["repository", "i0"]}, {"type": "INTERNAL"}]
+    answer = {"data": {"repository": {"i0": None, "i1": {"number": 2}}}, "errors": errors}
+    fake.queue("/graphql", httpx.Response(200, json=answer))
+    with pytest.raises(github_issues.VendorError, match="graphql_error"):
+        await github_issues.exist(_inst(), REPO, [1, 2])
+    # A repository it does not resolve decides none of its issues.
+    with pytest.raises(github_issues.VendorError, match="unexpected answer"):
+        await github_issues.exist(_inst(), "acme/gone", [1])
+    fake.queue("/graphql", httpx.Response(200, json={"errors": [{"type": "RATE_LIMITED"}]}))
+    with pytest.raises(github_issues.RateLimited):
+        await github_issues.exist(_inst(), REPO, [1])
+    fake.queue("/graphql", httpx.Response(502))
+    with pytest.raises(github_issues.VendorError) as failed:
+        await github_issues.exist(_inst(), REPO, [1])
+    assert failed.value.status == 502
+
+
+def _moved(repo_id: int) -> httpx.Response:
+    location = f"https://api.github.com/repositories/{repo_id}/issues/12"
+    return httpx.Response(301, headers={"location": location})
+
+
+async def test_an_issue_s_lookup_tells_present_gone_moved_and_renamed_apart(
+    fake: FakeGitHub,
+) -> None:
+    entry = fake.issue(REPO, 5, updated=3, title="Join order")
+    repo_id = fake.repos[REPO].repo_id
+    found = await github_issues.lookup(_inst(), REPO, 5, repo_id=repo_id)
+    assert found.outcome == "present" and found.issue == entry
+    assert (await github_issues.lookup(_inst(), REPO, 6, repo_id=repo_id)).outcome == "gone"
+    path = f"/repos/{REPO}/issues/5"
+    fake.queue(path, httpx.Response(410, json={"message": "This issue was deleted"}))
+    assert (await github_issues.lookup(_inst(), REPO, 5, repo_id=repo_id)).outcome == "gone"
+    # Transferred: the redirect names another repository's id. Renamed: its own.
+    fake.queue(path, _moved(repo_id + 1))
+    moved = await github_issues.lookup(_inst(), REPO, 5, repo_id=repo_id)
+    assert (moved.outcome, moved.issue) == ("moved", None)
+    fake.queue(path, _moved(repo_id))
+    assert (await github_issues.lookup(_inst(), REPO, 5, repo_id=repo_id)).outcome == "renamed"
+    # Never followed: one request each.
+    assert fake.paths().count(path) == 4
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        httpx.Response(301, headers={"location": "https://api.github.com/repos/acme/web/issues/5"}),
+        httpx.Response(
+            301, headers={"location": "https://evil.example.com/repositories/9/issues/1"}
+        ),
+        httpx.Response(
+            301, headers={"location": "https://api.github.com:8443/repositories/9/issues/1"}
+        ),
+        httpx.Response(500),
+        httpx.Response(403, json={"message": "Forbidden"}),
+        httpx.Response(200, json=["not", "an", "issue"]),
+    ],
+)
+async def test_any_other_answer_to_an_issue_s_lookup_raises(
+    fake: FakeGitHub, answer: httpx.Response
+) -> None:
+    fake.issue(REPO, 5, updated=3)
+    fake.queue(f"/repos/{REPO}/issues/5", answer)
+    with pytest.raises(github_issues.VendorError) as failed:
+        await github_issues.lookup(_inst(), REPO, 5, repo_id=fake.repos[REPO].repo_id)
+    assert not isinstance(failed.value, github_issues.NotFound)
+
+
+async def test_a_lookup_s_rate_limit_and_refused_token_raise_as_such(fake: FakeGitHub) -> None:
+    path = f"/repos/{REPO}/issues/5"
+    fake.queue(path, httpx.Response(429, headers={"retry-after": "30"}))
+    with pytest.raises(github_issues.RateLimited):
+        await github_issues.lookup(_inst(), REPO, 5, repo_id=1000)
+    fake.queue(path, httpx.Response(401, json={"message": "Bad credentials"}))
+    with pytest.raises(github_issues.CredentialRefused):
+        await github_issues.lookup(_inst(), REPO, 5, repo_id=1000)
+
+
 # -- the upstream budget ---------------------------------------------------------------------
 
 Events = list[tuple[Any, ...]]
