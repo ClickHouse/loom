@@ -15414,22 +15414,22 @@ in ClickHouse as before.
      outage or a full connection pool, the commit answers as any write does: 503
      `POSTGRES_UNAVAILABLE` or 503 `OVERLOADED`. Once a process has seen every live
      process keep the columns and no N-1 beat within the live window and the drain
-     budget, it checks no more. On a rollout no head holds a time while N-1
-     serves, so N-1 drops none, and its delivery workers never meet a head with the two
-     columns. N-1 stores and reuses a `memory.ask` precedent over a row that carries a
-     recheck time, which N does neither; with precedents on, N's fast path, which reads
-     no window, can serve such a precedent without `recheck_due_keys` for up to
+     budget, it checks no more. On a rollout no head holds a time while N-1 serves, so
+     N-1 drops none, and its delivery workers never meet a head with the two columns. N-1
+     stores and reuses a `memory.ask` precedent over a row that carries a recheck time,
+     which N does neither; with precedents on, N's fast path, which reads no window, can
+     serve such a precedent without `recheck_due_keys` for up to
      `LOOM_MEMORY_ASK_PRECEDENTS_FAST_MAX_AGE_HOURS` after N-1 last reused it. N-1's
      reads carry no `recheck_due` and its guidance never reads the time; its worklist has
      no `recheck_due` kind and answers the name in `unknown_kinds`, so N's Review queue
      answered by it shows the Other tab with no count. N's dashboard restates the value
      for a tag or expiry change with the recheck time its read before the write found,
-     which keeps it; a read N-1 answers carries no `recheck_due`, so the change is refused
-     with the upgrade line and sends nothing, as N would take the restatement for a
-     confirmation. N-1's dashboard (a page loaded from N-1, or before the rollout and not
-     reloaded since) sends no recheck field with such a change, so on N it confirms the
-     time, as any restatement from an N-1 client does: reload the dashboard once N serves.
-     A `memory.get` or `memory.bulk_get` whose `fields` names `recheck_at`,
+     which keeps it; a read N-1 answers carries no `recheck_due`, so the change is
+     refused with the upgrade line and sends nothing, as N would take the restatement for
+     a confirmation. N-1's dashboard (a page loaded from N-1, or before the rollout and
+     not reloaded since) sends no recheck field with such a change, so on N it confirms
+     the time, as any restatement from an N-1 client does: reload the dashboard once N
+     serves. A `memory.get` or `memory.bulk_get` whose `fields` names `recheck_at`,
      `recheck_after_seconds` or `recheck_due` answers 422 on N-1, which knows no such
      field. A due row's guidance is derived per read and adds no value to a closed enum:
      its step `recheck_source` and its reason `source_recheck_needed` are values N-1's
