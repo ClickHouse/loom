@@ -147,6 +147,12 @@ def _mcp(
     return asyncio.run(run())
 
 
+def _headers(sent: dict[str, str]) -> dict[str, str]:
+    """`sent` with a `tag` that names a configured namespace as that repository's tag."""
+    tag = sent.get("tag", "")
+    return {**sent, "tag": namespace_repo_tag(ORG, tag) or tag}
+
+
 def _body(result: dict[str, Any]) -> dict[str, Any]:
     """The structured body of an answer that is no error; its text is the same JSON."""
     assert result["isError"] is False, result
@@ -260,7 +266,6 @@ def test_the_scoped_code_reads_are_these() -> None:
             {"tag": UNKNOWN_TAG},
             f"This checkout is not indexed. {ABOUT_MAIN} Use grep and Read for this checkout.",
         ),
-        ({"scope": MAIN, "tag": UNKNOWN_TAG}, f"This checkout is not indexed. {ABOUT_MAIN}"),
         ({"scope": MAIN, "tag": APP}, ABOUT_MAIN),
     ],
 )
@@ -269,9 +274,7 @@ def test_an_answer_about_another_repository_says_so_first(
 ) -> None:
     """The last sentence is left out where the person scoped the connection there."""
     monkeypatch.setattr(settings, "code_namespace", MAIN)
-    if headers["tag"] == APP:
-        headers = {**headers, "tag": namespace_repo_tag(ORG, APP)}
-    body = _body(_mcp("code.search", SEARCH, **headers))
+    body = _body(_mcp("code.search", SEARCH, **_headers(headers)))
     assert list(body)[:2] == ["source_note", "source_basis"]
     assert body["source_note"] == note
     assert body["source_basis"] == ("scope" if "scope" in headers else "deployment_default")
@@ -279,8 +282,10 @@ def test_an_answer_about_another_repository_says_so_first(
 
 
 def test_the_checkouts_own_repository_answers_with_no_note() -> None:
-    body = _body(_mcp("code.search", SEARCH, scope=APP, tag=namespace_repo_tag(ORG, APP)))
-    assert "source_note" not in body and body["source_basis"] == "scope"
+    """Also under a tag no repository has: its remote may be written another way."""
+    for tag in (namespace_repo_tag(ORG, APP), UNKNOWN_TAG):
+        body = _body(_mcp("code.search", SEARCH, scope=APP, tag=tag))
+        assert "source_note" not in body and body["source_basis"] == "scope"
 
 
 def test_a_repository_the_call_names_answers_as_it_did() -> None:
@@ -331,10 +336,13 @@ def test_a_typo_beside_an_indexed_checkout_never_says_to_use_grep() -> None:
 
 
 @pytest.mark.parametrize("name", ["org/payments", "payments", "code-payments"])
-@pytest.mark.parametrize("scope", ["", SECRET])
-def test_a_name_with_none_near_it_is_a_repository_no_index_holds(name: str, scope: str) -> None:
-    """Never another repository to search, whatever is configured."""
-    body = _body(_mcp("code.search", {**SEARCH, "namespace": name}, scope=scope))
+@pytest.mark.parametrize("sent", [{}, {"scope": SECRET}, {"tag": SECRET}, {"tag": UNKNOWN_TAG}])
+def test_a_name_with_none_near_it_is_a_repository_no_index_holds(
+    monkeypatch: pytest.MonkeyPatch, name: str, sent: dict[str, str]
+) -> None:
+    """Never another repository to search, whatever is configured or the default."""
+    monkeypatch.setattr(settings, "code_namespace", MAIN)
+    body = _body(_mcp("code.search", {**SEARCH, "namespace": name}, **_headers(sent)))
     assert body == {
         "source_note": NOT_INDEXED.replace("repository.", f"repository (`{name}`).", 1),
         "abstain": True,
@@ -342,8 +350,11 @@ def test_a_name_with_none_near_it_is_a_repository_no_index_holds(name: str, scop
     }
 
 
-def test_a_name_with_none_near_it_from_an_indexed_checkout_is_offered_that_one() -> None:
-    result = _mcp("code.search", {**SEARCH, "namespace": "org/payments"}, scope=MAIN)
+@pytest.mark.parametrize("sent", [{"scope": MAIN}, {"tag": MAIN}])
+def test_a_name_with_none_near_it_from_an_indexed_checkout_is_offered_that_one(
+    sent: dict[str, str],
+) -> None:
+    result = _mcp("code.search", {**SEARCH, "namespace": "org/payments"}, **_headers(sent))
     body = _body(result)
     assert body["abstain_code"] == "unknown_namespace" and body["did_you_mean"] == [MAIN]
     assert "grep" not in json.dumps(result)
@@ -416,20 +427,45 @@ def test_an_unknown_name_echoes_the_audience_it_is_answered_for(
     assert _body(_mcp(op, {**asked, "audience": "everyone"}))["audience"] == "everyone"
 
 
-def test_a_failed_near_name_read_leaves_the_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("op", GRAPH_OPS)
+def test_a_failed_near_name_read_leaves_the_answer_and_is_said(
+    monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """Else no candidates would read as no near name."""
+
     async def down(*_a: Any, **_k: Any) -> list[Any]:
         raise OSError("down")
 
     monkeypatch.setattr(CodeRepo, "symbols_fuzzy", down)
-    body = _body(_mcp("code.callers", {"name": "parse", "namespace": APP}))
+    body = _body(_mcp(op, {"name": "parse", "namespace": APP}))
     assert body["abstain_code"] == "symbol_not_found" and not body.get("candidates")
+    assert any("near_names_unread" in note for note in body["degraded"])
+
+
+@pytest.mark.parametrize("op", GRAPH_OPS)
+def test_the_ledger_counts_the_time_of_the_near_name_read(
+    monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    order: list[str] = []
+
+    async def fuzzy(*_a: Any, **_k: Any) -> list[Any]:
+        order.append("read")
+        return []
+
+    def ms_since(_began: float) -> int:
+        order.append("timed")
+        return 0
+
+    monkeypatch.setattr(CodeRepo, "symbols_fuzzy", fuzzy)
+    monkeypatch.setattr(mcp_call.request_work, "ms_since", ms_since)
+    _body(_mcp(op, {"name": "parse", "namespace": APP}))
+    assert order[:2] == ["read", "timed"]
 
 
 def test_a_symbol_missed_in_another_repository_says_both() -> None:
-    body = _body(_mcp("code.callers", {"name": "parse"}, scope=MAIN, tag=UNKNOWN_TAG))
-    assert body["source_note"] == (
-        f"This checkout is not indexed. {ABOUT_MAIN} No definition named `parse` is indexed."
-    )
+    tag = namespace_repo_tag(ORG, APP)
+    body = _body(_mcp("code.callers", {"name": "parse"}, scope=MAIN, tag=tag))
+    assert body["source_note"] == f"{ABOUT_MAIN} No definition named `parse` is indexed."
 
 
 @pytest.mark.parametrize("op", GRAPH_OPS)

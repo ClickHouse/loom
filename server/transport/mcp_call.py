@@ -669,6 +669,10 @@ async def _handled_within_budget(
                 hint_naming(call.toolset, call.schema_profile) as namer,
             ):
                 result = await gates.handled(op, auth, call.target, input_obj, transport="mcp")
+            if op.name == "code.symbol_history":
+                result = await code_answers.with_near_names(
+                    result, call.rl_org, call.rl_ns, input_obj
+                )
         except SymbolNotFoundError as e:
             result = gates.echoed(op, await code_answers.symbol_not_found(op.name, e))
         except Exception as e:  # noqa: BLE001 — any handler error becomes a refusal or RPC error

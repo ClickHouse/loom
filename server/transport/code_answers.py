@@ -22,13 +22,14 @@ from server.transport import gates
 
 if TYPE_CHECKING:
     from server.auth.jwt import AuthInfo
+    from server.code.api.models_history import CodeSymbolHistoryOutput
     from server.operations.base import Operation
 
 # These codes are only in an MCP body: `CodeSearchOutput.abstain_code` is a closed enum, on
 # which an SDK of an earlier build fails.
-REPO_NOT_INDEXED: Final = "repo_not_indexed"
-UNKNOWN_NAMESPACE: Final = "unknown_namespace"
-SYMBOL_NOT_FOUND: Final = "symbol_not_found"
+ABSTAIN_REPO_NOT_INDEXED: Final = "repo_not_indexed"
+ABSTAIN_UNKNOWN_NAMESPACE: Final = "unknown_namespace"
+ABSTAIN_SYMBOL_NOT_FOUND: Final = "symbol_not_found"
 
 NOT_INDEXED: Final = (
     "Loom does not index this repository{named}. Use grep and Read here; the other Loom code "
@@ -120,7 +121,7 @@ def _other_repository(source: CodeSource) -> str:
 def not_indexed(name: str = "") -> dict[str, Any]:
     """The tool result for a repository no index holds; `name` as the call gave it."""
     note = NOT_INDEXED.format(named=f" (`{name}`)" if name else "")
-    return _answer({"source_note": note, "abstain": True, "abstain_code": REPO_NOT_INDEXED})
+    return _answer({"source_note": note, "abstain": True, "abstain_code": ABSTAIN_REPO_NOT_INDEXED})
 
 
 def unknown_namespace(name: str, near: list[str]) -> dict[str, Any]:
@@ -134,7 +135,7 @@ def unknown_namespace(name: str, near: list[str]) -> dict[str, Any]:
             "source_note": UNKNOWN_NAME.format(name=name, near=names),
             "did_you_mean": near,
             "abstain": True,
-            "abstain_code": UNKNOWN_NAMESPACE,
+            "abstain_code": ABSTAIN_UNKNOWN_NAMESPACE,
         }
     )
 
@@ -156,19 +157,19 @@ async def symbol_not_found(op_name: str, missing: SymbolNotFoundError) -> dict[s
     return {
         "source_note": note,
         "abstain": True,
-        "abstain_code": SYMBOL_NOT_FOUND,
+        "abstain_code": ABSTAIN_SYMBOL_NOT_FOUND,
         "candidates": await near_names(missing.org, missing.namespace, missing.name),
         **({_EMPTY_LIST[op_name]: []} if op_name in _EMPTY_LIST else {}),
     }
 
 
 async def with_near_names(
-    body: dict[str, Any], org: str, namespace: str, asked: Any
-) -> dict[str, Any]:
-    """`body`, the `code.symbol_history` answer to `asked`, led by what the graph ops say of
-    a symbol no index holds, where its symbol did not resolve: that op raises no error."""
-    if "symbol_unresolved" not in (body.get("causes") or ()):
-        return body
+    result: CodeSymbolHistoryOutput, org: str, namespace: str, asked: Any
+) -> CodeSymbolHistoryOutput | dict[str, Any]:
+    """`result`, the `code.symbol_history` answer to `asked`, led by what the graph ops say
+    of a symbol no index holds, where its symbol did not resolve: that op raises no error."""
+    if "symbol_unresolved" not in result.causes:
+        return result
     missing = SymbolNotFoundError(org, namespace, name=asked.name, symbol_id=asked.symbol_id)
     said = await symbol_not_found("code.symbol_history", missing)
-    return {**said, **{k: v for k, v in body.items() if k not in said}}
+    return {**said, **result.model_dump(mode="json", exclude=set(said))}

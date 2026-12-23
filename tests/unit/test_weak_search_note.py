@@ -73,6 +73,17 @@ def test_a_search_already_in_that_directory_is_not_sent_back_to_it(path_prefix: 
     )
 
 
+def test_directories_the_search_is_already_in_are_not_counted() -> None:
+    tokens = [f"server/auth/tokens/{name}.py" for name in "abcde"]
+    here = [f"server/auth/{name}.py" for name in "abc"]
+    keys = [f"server/auth/keys/{name}.py" for name in "ab"]
+    paths = [*tokens, *here, *keys]
+    assert "`server/auth/tokens/` and `server/auth/`. " in _note(paths)
+    narrowed = _note(paths, path_prefix="server/auth")
+    assert "`server/auth/tokens/` and `server/auth/keys/`. " in narrowed
+    assert _note([*tokens[:3], *here], path_prefix="server/auth") == ""  # half are not most
+
+
 # ---- in the answer
 
 

@@ -15,7 +15,8 @@ from server.auth import authz, bot_flags
 from server.auth.authz import ActedForRefused, may_act_in_org
 from server.auth.context import caller_org
 from server.auth.fanout import knowledge_search_reads_collections
-from server.code.domain.scope import current_code_scope, set_code_scope
+from server.code.app.source import resolve_code_source
+from server.code.domain.scope import set_code_scope
 from server.core.errors import (
     ORG_REFUSED,
     LoomServerError,
@@ -270,7 +271,7 @@ async def _plane_namespace(
             del known[name]
         return not hidden, failed
 
-    def unknown(unverified: bool, unchecked: set[str]) -> tuple[dict[str, Any] | None, bool]:
+    async def unknown(unverified: bool, unchecked: set[str]) -> tuple[dict[str, Any] | None, bool]:
         if registry_unread():
             return None, False  # a code name not listed yet is no unknown name: refuse as before
         named = functools.partial(authz.names_namespace, auth)
@@ -280,9 +281,12 @@ async def _plane_namespace(
             if s not in unchecked and s not in kept
         ]
         # A code read of a repository no index holds must not be sent to another one: it
-        # is offered the names near its own, else the scope the connection works in.
+        # is offered the names near its own, else the one the call reads without a name.
         near = nr.suggest(ns, names, fill=not code_read)
-        near = near or [s for s in names[:1] if (org, s) == current_code_scope()]
+        if code_read and not near:
+            source = await resolve_code_source(org, "", auth)
+            if source.basis == "scope" and source.namespace in names:
+                near = [source.namespace]
         answer = unknown_namespace if code_read else nr.unknown_result
         return answer(ns, near), unverified
 
@@ -291,7 +295,7 @@ async def _plane_namespace(
         if told:
             return None, False
         if failed or given_unverified:
-            return unknown(True, set())  # a read failed: no other name is tried
+            return await unknown(True, set())  # a read failed: no other name is tried
     branches = nr.default_branches(org)
     while to := nr.match(ns, known, default_branch=branches):
         allowed, unverified = await _may_read(auth, org, to)
@@ -305,7 +309,7 @@ async def _plane_namespace(
             )
             return refused, unverified
         if failed or unverified:
-            return unknown(True, set())  # a read failed: no other name is tried
+            return await unknown(True, set())  # a read failed: no other name is tried
     # The same name with a longer or shorter commit hash. Only what the caller reads
     # counts, so a namespace it cannot read neither resolves nor changes the answer.
     checks = {c: await _may_read(auth, org, c) for c in nr.revision_matches(ns, known)}
@@ -316,7 +320,7 @@ async def _plane_namespace(
     if len(near) == 1 and not unchecked:
         nr.RESOLVED.set({"from": ns, "to": near[0]})
         return near[0], False
-    return unknown(bool(unchecked), unchecked)
+    return await unknown(bool(unchecked), unchecked)
 
 
 async def _verify_bearer(request: Request) -> AuthInfo | None:

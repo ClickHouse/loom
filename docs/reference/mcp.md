@@ -487,10 +487,11 @@ What a client gets with and without a plugin is in
   told of (`did_you_mean`; a restricted or closed one only where the claim names it),
   except that a code read answers it without an error
   ([code reads that find nothing](#code-reads-that-find-nothing)).
-  A code read is offered only names near its own or, where none is, the checkout's
-  code scope alone; another tool's list is filled up to three with other names, that
-  code scope first. The code scope is offered only when it is one the caller may be
-  told of. A restricted namespace the caller cannot read counts as
+  A code read is offered only names near its own or, where none is, the repository that
+  the connection's code scope or `X-Loom-Repo` gives a read with no `namespace`; another
+  tool's list is filled up to three with other names, the code scope first. The
+  connection's repository is offered only when it is one the caller may be told of.
+  A restricted namespace the caller cannot read counts as
   no name unless its directory row is active and either it is a repository whose rule
   resolves to approval or the caller holds a grant or a request there, so a grant
   holder on one with no active directory row is told of no name. A closed namespace
@@ -1160,14 +1161,18 @@ what to do. HTTP and the SDKs keep their status codes.
 | `abstain_code`      | When                                                                                                                                                                      | Also in the answer                                                             |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
 | `repo_not_indexed`  | the call names no namespace, and the connection's checkout is no repository the caller may be told of; or it names a namespace that does not exist, with no name to offer |                                                                                |
-| `unknown_namespace` | the call names a namespace that does not exist, with others near it, or from a checkout whose code scope the caller may be told of                                        | `did_you_mean`, at most three code namespaces                                  |
+| `unknown_namespace` | the call names a namespace that does not exist, with others near it, or on a connection whose code scope or `X-Loom-Repo` names a repository the caller may be told of    | `did_you_mean`, at most three code namespaces                                  |
 | `symbol_not_found`  | no definition has the name or id sent to `loom_code_callers`, `loom_code_impact`, `code.callees`, `code.examples`, `code.symbol_history` or `code.diagram`                | `candidates`, up to five names near the one sent, and the op's own list, empty |
 
 An answer about another repository than the connection's checkout starts with a
-`source_note` that names the repository. A code namespace the caller is told of but may
-not read is an error ([errors](#errors)), and so is an unknown namespace on a code tool
-that writes or on a tracker tool. While the server has not read its repositories, no
-answer says that one is not indexed.
+`source_note` that names the repository. Under a code scope it has the note only when
+`X-Loom-Repo` is the id of another repository the caller may be told of. Any other id says
+nothing there: a remote written with an SSH alias, or an index that reads a mirror, gives
+one repository two ids.
+
+A code namespace the caller is told of but may not read is an error ([errors](#errors)),
+and so is an unknown namespace on a code tool that writes or on a tracker tool. While the
+server has not read its repositories, no answer says that one is not indexed.
 
 ### The assistant toolset
 

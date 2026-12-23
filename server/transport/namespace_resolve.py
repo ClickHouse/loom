@@ -243,20 +243,24 @@ def revision_matches(name: str, known: Iterable[str]) -> list[str]:
     return out
 
 
+_CODE_PREFIX = "code-"
+
+
 def _stem(name: str) -> str:
     """`name` without what says nothing of the repository it means: the prefix every code
     namespace has, and the commit hash one may end in."""
     n = _norm(name)
     at_commit = _REVISION.match(n)
-    return (at_commit[1] if at_commit else n).removeprefix("code-")
+    return (at_commit[1] if at_commit else n).removeprefix(_CODE_PREFIX)
 
 
 def suggest(name: str, readable: list[str], *, limit: int = 3, fill: bool = True) -> list[str]:
-    """The readable namespaces nearest `name`: a substring match first, then
-    difflib's close matches of what sets the names apart (`_stem`), then, to `fill` the
-    list, the first readable ones (the checkout's code scope leads `readable`)."""
+    """The readable namespaces nearest `name`: a substring match first (none for a part of
+    the prefix, which every code namespace holds), then difflib's close matches of what
+    sets the names apart (`_stem`), then, to `fill` the list, the first readable ones (the
+    checkout's code scope leads `readable`)."""
     n = _norm(name)
-    sub = [ns for ns in readable if n and n in _norm(ns)]
+    sub = [ns for ns in readable if n not in _CODE_PREFIX and n in _norm(ns)]
     stems: dict[str, list[str]] = {}
     for ns in readable:
         stems.setdefault(_stem(ns), []).append(ns)

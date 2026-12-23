@@ -76,7 +76,7 @@ from server.operations.toolsets import (
     toolset_parts,
 )
 from server.settings.catalog import LINKS_EXPAND_CEILING
-from server.transport.code_answers import REPO_NOT_INDEXED, UNKNOWN_NAMESPACE
+from server.transport.code_answers import ABSTAIN_REPO_NOT_INDEXED, ABSTAIN_UNKNOWN_NAMESPACE
 from server.transport.lean_results import lean_search_result
 from server.transport.mcp_config import (
     _DESTRUCTIVE_NAME_TOKENS,
@@ -348,7 +348,10 @@ def _op_output_schema(op: Operation) -> dict[str, Any]:
     schema = structured_output_schema(op.output_model)
     if op.name == "code.search":
         # The transport may answer in place of the op, with codes the op does not have.
-        schema["properties"]["abstain_code"]["enum"] += [REPO_NOT_INDEXED, UNKNOWN_NAMESPACE]
+        schema["properties"]["abstain_code"]["enum"] += [
+            ABSTAIN_REPO_NOT_INDEXED,
+            ABSTAIN_UNKNOWN_NAMESPACE,
+        ]
     return schema
 
 

@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Literal
 
 from server.auth.authz import reads_for_wording
 from server.auth.fail_closed import note_answered_unverified
-from server.code.app.repo_scope import namespace_repo_tag, repo_names
+from server.code.app.repo_scope import namespace_repo_tag, repo_names, trunk_namespace_of
 from server.code.app.repos import repo_slug
 from server.code.domain.index.repos import (
     default_code_namespace,
@@ -39,7 +39,8 @@ class CodeSource:
     basis: Basis
     repo: str = ""  # its owner/name, "" where it is not a configured repository
     other: bool = False  # the checkout is known to be another repository
-    unindexed: bool = False  # the checkout is known, and is no repository the caller is told of
+    # The checkout is known and is no repository the caller is told of; never beside a scope.
+    unindexed: bool = False
 
 
 async def resolve_code_source(org: str, namespace: str, auth: AuthInfo | None) -> CodeSource:
@@ -54,10 +55,8 @@ async def resolve_code_source(org: str, namespace: str, auth: AuthInfo | None) -
     scoped = scope[1] if scope and scope[0] == org else ""
     with derived_once():
         if scoped and await _shown(auth, org, scoped):
-            tag = namespace_repo_tag(org, scoped)
-            other = bool(checkout and tag and checkout != tag)
-            unindexed = other and not (await _checkout_repo(auth, org, checkout))[1]
-            return CodeSource(scoped, "scope", _repo_name(org, scoped), other, unindexed)
+            other = await _is_another(auth, org, checkout, scoped)
+            return CodeSource(scoped, "scope", _repo_name(org, scoped), other)
         name, trunk = await _checkout_repo(auth, org, checkout)
         if trunk:
             return CodeSource(trunk, "scope", name)
@@ -94,6 +93,17 @@ async def _checkout_repo(auth: AuthInfo | None, org: str, checkout: str) -> tupl
     ("", "") for no tag and for a repository the caller is not told of."""
     name, trunk = repo_names(org).get(checkout, ("", "")) if checkout else ("", "")
     return (name, trunk) if trunk and await _shown(auth, org, trunk) else ("", "")
+
+
+async def _is_another(auth: AuthInfo | None, org: str, checkout: str, scoped: str) -> bool:
+    """Whether the tag `checkout` is that of another repository of `org` than the one
+    `scoped` indexes. The plugin finds the scope by owner/name, while the tag hashes the
+    host too: a remote written with an SSH alias, or an entry that fetches a mirror, gives
+    one repository two tags. So a tag of no repository the caller is told of says nothing."""
+    if checkout == namespace_repo_tag(org, scoped):
+        return False
+    _, trunk = await _checkout_repo(auth, org, checkout)
+    return bool(trunk) and trunk != trunk_namespace_of(org, scoped)
 
 
 def _repo_name(org: str, namespace: str) -> str:

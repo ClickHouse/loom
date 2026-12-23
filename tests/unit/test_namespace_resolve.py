@@ -66,6 +66,10 @@ def test_suggestions_prefer_substrings_then_close_names() -> None:
         ("code-app-c559a8421ac4", ["code-app", "code-app-2b4afb6cd0a7"]),  # another commit
         ("code-payments", []),  # the prefix alone is no likeness
         ("acme/payments", []),
+        ("code", []),
+        ("code-", []),
+        ("co", []),
+        ("2b4afb6cd0a7", ["code-app-2b4afb6cd0a7"]),
     ],
 )
 def test_suggestions_that_fill_no_list_are_near_names_alone(name: str, near: list[str]) -> None:

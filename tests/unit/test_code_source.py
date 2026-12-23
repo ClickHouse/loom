@@ -13,6 +13,7 @@ from server.code.app import source
 from server.code.app.repo_scope import namespace_repo_tag
 from server.code.app.source import CodeSource
 from server.code.domain.index import repos
+from server.code.domain.index.remote import repo_tag
 from server.code.domain.scope import set_code_scope
 from server.core import request_work
 from server.identity.app import registration
@@ -106,10 +107,30 @@ def test_a_default_the_deployment_refuses_is_none(monkeypatch: pytest.MonkeyPatc
 # ---- a checkout of another repository than the one that answers
 
 
-def test_a_scope_beside_another_checkout_says_whether_that_one_is_indexed() -> None:
+def test_a_scope_beside_a_checkout_of_another_configured_repository_says_so() -> None:
     assert _resolve(scope=MAIN, tag=_tag(APP)) == CodeSource(MAIN, "scope", "acme/main", other=True)
-    assert _resolve(scope=MAIN, tag=UNKNOWN_TAG) == CodeSource(
-        MAIN, "scope", "acme/main", other=True, unindexed=True
+
+
+@pytest.mark.parametrize(
+    "tag", [UNKNOWN_TAG, repo_tag("git@github-work:acme/main.git"), _tag(SECRET)]
+)
+def test_a_tag_of_no_repository_the_caller_knows_says_nothing_beside_a_scope(tag: str) -> None:
+    """The checkout may be the scope's own repository, its remote written with an SSH alias."""
+    assert tag != _tag(MAIN)
+    assert _resolve(scope=MAIN, tag=tag) == CodeSource(MAIN, "scope", "acme/main")
+
+
+def test_a_branch_fetched_from_a_mirror_is_the_same_repository(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    remote = "https://mirror.example.com/acme/app.git"
+    mirrored = repo_config(
+        org=ORG, namespace="code-app-next", repo="acme/app", git_remote=remote, git_branch="next"
+    )
+    configure_repositories(monkeypatch, ENTRIES[0], mirrored)
+    assert _tag("code-app-next") != _tag(APP)
+    assert _resolve(scope="code-app-next", tag=_tag(APP)) == CodeSource(
+        "code-app-next", "scope", "acme/app"
     )
 
 
