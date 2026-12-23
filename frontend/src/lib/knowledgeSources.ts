@@ -753,6 +753,48 @@ export interface KnowledgeSource {
   /** Its upstream budget, answered to a namespace admin alone; absent for anyone else,
    *  when the budget store did not answer and from an older server. */
   rate?: KnowledgeSourceRate | null;
+  /** The reference extractors its link profile runs, on list alone; absent from an older
+   *  server. */
+  extractors?: SourceExtractor[];
+}
+
+/** One reference extractor a source's link profile runs, with what it did since this
+ *  version first ran. */
+export interface SourceExtractor {
+  id: string;
+  version: number;
+  /** default: a rule Loom ships; deployment: one the profile holds inline. A later server
+   *  may answer another. */
+  origin: string;
+  matched: number;
+  linked: number;
+  /** What it did not assert, by reason. */
+  dropped: Record<string, number>;
+  /** The items its scan stopped short in, so the rest of each went unread; absent from an
+   *  older server. */
+  read_in_part?: number;
+}
+
+/** A reference extractor Loom ships, which a profile names as `{default: id}`. */
+export interface ExtractorDefault {
+  id: string;
+  version: number;
+}
+
+/** What a namespace's list answer says of one source's reference extractors and of the
+ *  ones the server ships; null for what an older server answers none of. */
+export interface ExtractorListing {
+  extractors: SourceExtractor[] | null;
+  defaults: ExtractorDefault[] | null;
+}
+
+/** The list answer's listing of the source `name`'s extractors. */
+export function extractorListing(
+  list: Pick<KnowledgeSourceList, "sources" | "extractor_defaults">,
+  name: string,
+): ExtractorListing {
+  const entry = list.sources.find((s) => s.name === name);
+  return { extractors: entry?.extractors ?? null, defaults: list.extractor_defaults ?? null };
 }
 
 /** The mining switch's label, on the add form and the item editor. */
@@ -1072,6 +1114,8 @@ export interface KnowledgeSourceList {
   /** The purges of sources `sources` no longer lists, while they run; absent from an
    *  older server. */
   revoked_sources?: KnowledgeSourceRevoked[];
+  /** The reference extractors Loom ships, sorted by id; absent from an older server. */
+  extractor_defaults?: ExtractorDefault[] | null;
 }
 
 export interface CopyCounts {

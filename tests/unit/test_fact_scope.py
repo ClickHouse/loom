@@ -5,6 +5,7 @@ same rows."""
 from __future__ import annotations
 
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -13,6 +14,7 @@ from server.core.errors import ScopeUnknownError, ValidationError
 from server.memory.domain import fact_scope
 from server.memory.domain.decision_schema import PROPOSED_TAG
 from server.memory.domain.fact_scope import ServeLine
+from server.memory.domain.pack_rule import PackRule
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 
 REPO = "0123456789"
@@ -154,7 +156,7 @@ def test_in_line_params_leave_out_a_branch_without_a_repository() -> None:
     assert full["fs_branch_tag"] == "branch:feat/x" and full["fs_repo_tag"] == f"repo:{REPO}"
 
 
-def _rows_sql() -> list[str]:
+def _rows_sql(rows: list[tuple[str, list[str], str]] = ROWS) -> list[str]:
     def literal(v: Any) -> str:
         if isinstance(v, list):
             return "[" + ", ".join(literal(x) for x in v) + "]"
@@ -162,7 +164,7 @@ def _rows_sql() -> list[str]:
 
     values = ", ".join(
         f"({literal(k)}, {literal(t)}, {literal(s)}, {literal(WRITTEN.get(k, FIRST))})"
-        for k, t, s in ROWS
+        for k, t, s in rows
     )
     return [
         ddl("memory"),
@@ -179,6 +181,65 @@ def test_sql_twin_matches(line: str) -> None:
         fact_scope.in_line_params(LINES[line]),
     )
     assert {r["memory_key"] for r in rows} == SERVED[line]
+
+
+UPSTREAM = "repo:1111111111"
+
+# The rows left out for a request that names no repository, for a checkout of `REPO`, and
+# for one that also answers to `UPSTREAM`.
+LEFT_OUT: dict[tuple[str, ...], set[str]] = {
+    (): set(),
+    (f"repo:{REPO}",): {"branch_other_repo", "learned_upstream"},
+    (f"repo:{REPO}", UPSTREAM): {"branch_other_repo"},
+}
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("repo_tags", LEFT_OUT)
+def test_same_repository_and_its_sql_twin(repo_tags: tuple[str, ...]) -> None:
+    """A row with no `repo:` tag applies in every repository, one tagged with several in
+    each of them, and a request that names none is served every row."""
+    rows = [
+        *ROWS,
+        ("learned_upstream", [UPSTREAM], "-"),
+        ("learned_in_both", [UPSTREAM, f"repo:{REPO}"], "-"),
+    ]
+    want = {k for k, _, _ in rows} - LEFT_OUT[repo_tags]
+    assert {k for k, t, _ in rows if fact_scope.same_repository(t, repo_tags)} == want
+    got = run(
+        _rows_sql(rows),
+        f"SELECT memory_key FROM loom.memory AS m WHERE {fact_scope.same_repository_sql('m.')}",
+        {"repo_tags": list(repo_tags)},
+    )
+    assert {r["memory_key"] for r in got} == want
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_a_packs_rule_and_its_sql_twin() -> None:
+    """A pack serves what is on its line, of its repositories and decided."""
+    rows = [
+        *ROWS,
+        ("learned_upstream", [UPSTREAM], "-"),
+        ("undecided", ["decision:proposed"], "-"),
+        ("undecided_here", ["decision:proposed", *BRANCH_TAGS], "-"),
+    ]
+    rule = PackRule(LINES["merged"], (f"repo:{REPO}",))
+    served = {
+        key
+        for key, tags, session in rows
+        if rule.serves(
+            SimpleNamespace(
+                memory_type="semantic",
+                tags=tags,
+                session_id=session,
+                created_at=WRITTEN.get(key, FIRST),
+            )
+        )
+    }
+    assert served == SERVED["merged"]
+    params: dict[str, Any] = {}
+    sql = f"SELECT memory_key FROM loom.memory WHERE {rule.sql(params)}"
+    assert {r["memory_key"] for r in run(_rows_sql(rows), sql, params)} == served
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -358,10 +419,76 @@ def test_restated_tags_serve_no_other_line(
     assert not fact_scope.in_line(kept, "-", elsewhere)
 
 
-def test_restated_tags_of_a_named_or_no_stored_scope_are_as_said() -> None:
-    said = ["a", "repo:9999999999"]
-    assert fact_scope.restated_tags(said, ["old", f"repo:{REPO}"]) == said
+def test_restated_tags_that_name_a_scope_are_as_said() -> None:
     assert fact_scope.restated_tags(["scope:session"], BRANCH_TAGS) == ["scope:session"]
+
+
+OURS, THEIRS_TOO, THIRD = f"repo:{REPO}", "repo:9999999999", "repo:7777777777"
+
+
+@pytest.mark.parametrize(
+    ("kept", "written", "covers"),
+    [
+        ([], [], True),
+        ([], [OURS], True),
+        ([OURS], [OURS], True),
+        ([OURS, THEIRS_TOO], [OURS], True),
+        ([OURS], [THEIRS_TOO], False),
+        ([OURS], [OURS, THEIRS_TOO], False),
+        # A write with no `repo:` tag applies in every repository, the tagged row in one.
+        ([OURS], ["topic"], False),
+    ],
+)
+def test_a_row_stands_for_a_write_only_where_the_write_is_served(
+    kept: list[str], written: list[str], covers: bool
+) -> None:
+    assert fact_scope.covers_repositories(kept, written) is covers
+    # What it means for automatic recall, for a request from each repository or from none.
+    asked = [(OURS,), (THEIRS_TOO,), (THIRD,)]
+    served_too = all(
+        fact_scope.same_repository(kept, repo)
+        for repo in asked
+        if fact_scope.same_repository(written, repo)
+    )
+    assert served_too is covers
+
+
+@pytest.mark.parametrize(
+    ("stored", "said", "expected", "advice"),
+    [
+        (["old", OURS], ["a", THEIRS_TOO], ["a", THEIRS_TOO, OURS], ""),
+        ([OURS], ["a", OURS], ["a", OURS], ""),
+        # A memory of every repository is not limited to one by a repeat from it.
+        (["old"], ["a", THEIRS_TOO], ["a"], fact_scope.EVERYWHERE_ADVISORY),
+        # A write that names no repository says that the text applies in every one.
+        ([OURS], ["a"], ["a"], ""),
+        (BRANCH_TAGS, ["a", THEIRS_TOO], [*BRANCH_TAGS, "a"], fact_scope.KEPT_ADVISORY),
+    ],
+)
+def test_a_restatement_leaves_a_memory_served_wherever_it_was(
+    stored: list[str], said: list[str], expected: list[str], advice: str
+) -> None:
+    kept = fact_scope.restated_tags(said, stored)
+    assert sorted(kept) == sorted(expected)
+    assert fact_scope.kept_advisory(said, kept) == advice
+
+
+@pytest.mark.parametrize(
+    ("stored", "said", "expected", "advice"),
+    [
+        ([OURS], ["a", THEIRS_TOO], ["a", OURS], fact_scope.PROTECTED_ADVISORY),
+        ([OURS, THEIRS_TOO], ["a", OURS], ["a", OURS, THEIRS_TOO], ""),
+        ([OURS], ["a"], ["a", OURS], ""),
+        (["old"], ["a", OURS], ["a"], fact_scope.EVERYWHERE_ADVISORY),
+        (BRANCH_TAGS, ["a", THEIRS_TOO], [*BRANCH_TAGS, "a"], fact_scope.KEPT_ADVISORY),
+    ],
+)
+def test_a_restatement_leaves_a_protected_memory_its_repositories(
+    stored: list[str], said: list[str], expected: list[str], advice: str
+) -> None:
+    kept = fact_scope.restated_tags(said, stored, protected=True)
+    assert kept == expected
+    assert fact_scope.kept_advisory(said, kept) == advice
 
 
 def test_scope_key_reads_only_the_scope_tags() -> None:

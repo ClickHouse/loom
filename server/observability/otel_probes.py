@@ -23,6 +23,7 @@ from server.observability import integrity_census
 from server.observability.budget import SPEND_MARK_SQL
 from server.observability.otel_probe_client import _probe_client
 from server.observability.state_inputs import state_inputs
+from server.observability.store import request_health
 from server.settings import settings
 from server.workers import leader as _leader
 
@@ -267,26 +268,6 @@ _SLI_LAG_SQL = """
         WHERE slo_class = '' AND minute >= toStartOfMinute(now() - toIntervalDay(31))
         HAVING count() > 0
 """
-
-# Group inside ClickHouse. Only two counts and the observation time leave the ledger.
-_NAMESPACE_HEALTH_SQL = f"""
-    WITH now() AS checked, checked - INTERVAL 15 MINUTE AS since
-    SELECT countIf(requests >= 20 AND faults * 10 > requests) AS failing,
-           countIf(ok >= 20 AND over_budget * 10 > ok) AS slow,
-           toUnixTimestamp(checked) AS checked_at
-    FROM (
-        SELECT count() AS requests, countIf(status_class = 'server') AS faults,
-               countIf(status_class = 'ok') AS ok,
-               countIf(status_class = 'ok' AND latency_ms > budget_ms) AS over_budget
-        FROM loom.agent_events
-        WHERE ingested_at >= since AND ts >= since AND ts < checked
-          AND kind = 'request' AND slo_class != '' AND mirror_marked = 0
-          AND org NOT IN ('', '-') AND namespace NOT IN ('', '-') AND {not_reserved_sql()}
-          AND traffic_class NOT IN ('bench', 'background')
-        GROUP BY org, namespace
-    )
-"""
-
 
 # Ledger request rows of the last day that ClickHouse took before the rollup's
 # mark but the rollup did not count, minute by minute: a ledger insert whose
@@ -571,15 +552,8 @@ def _probe_recording_stall(now: Any = None) -> _Series:
 def _probe_namespace_health() -> _Series:
     """The check time distinguishes a healthy zero from a cached or missing probe."""
     try:
-        reading = _probe_client().query(
-            _NAMESPACE_HEALTH_SQL,
-            settings={
-                "max_threads": 2,
-                "max_execution_time": 5,
-                "max_memory_usage": 128 * 1024 * 1024,
-            },
-        )
-        ((failing, slow, checked),) = reading.result_rows
+        reading = _probe_client().query(request_health.FLEET_SQL, settings=request_health.LIMITS)
+        ((failing, slow, failing_orgs, slow_orgs, checked),) = reading.result_rows
     except Exception as e:  # noqa: BLE001 — a failed check leaves the other storage gauges intact
         log.debug("namespace health probe failed: %s", e)
         return {}
@@ -587,6 +561,10 @@ def _probe_namespace_health() -> _Series:
         "sli_degraded_namespaces": [
             (float(failing), {"reason": "server"}),
             (float(slow), {"reason": "latency"}),
+        ],
+        "sli_degraded_orgs": [
+            (float(failing_orgs), {"reason": "server"}),
+            (float(slow_orgs), {"reason": "latency"}),
         ],
         "sli_namespace_check_time": [(float(checked), {})],
     }

@@ -393,11 +393,15 @@ def outbox_row(
 
 
 def genesis_pending(
-    ring: AuditKeyRing, *, store: str = "bucket", at: datetime | None = None
+    ring: AuditKeyRing,
+    *,
+    store: str = "bucket",
+    at: datetime | None = None,
+    coverage_start: str = "2026-03-01T09:58:00.000000Z",
 ) -> journal_store.Pending:
     """The genesis the drainer appends, naming every key of `ring`."""
     body = {
-        "coverage_start": "2026-03-01T09:58:00.000000Z",
+        "coverage_start": coverage_start,
         "outbox_migration": 279,
         "store": store,
         "failure_domain": "zone-b",

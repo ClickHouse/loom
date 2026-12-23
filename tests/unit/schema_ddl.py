@@ -12,6 +12,7 @@ from functools import cache
 from pathlib import Path
 
 SCHEMA = Path(__file__).resolve().parents[2] / "schemas" / "schema.sql"
+PG_MIGRATIONS = SCHEMA.parent / "pg_migrations"
 
 
 @cache
@@ -92,3 +93,16 @@ def ttl(name: str) -> str | None:
 def view_select(name: str) -> str:
     """The SELECT a materialized view `loom.<name>` runs, without the `;`."""
     return ddl(name).split("\nAS ", 1)[1].rstrip(";")
+
+
+def pg_column_lines(table: str) -> list[tuple[str, str]]:
+    """Each column of the Postgres table `table` (`loom.<name>`) in schemas/pg_migrations,
+    created or added later, with the rest of its definition."""
+    out: list[tuple[str, str]] = []
+    name = re.escape(table)
+    for path in sorted(PG_MIGRATIONS.glob("*.sql")):
+        text = path.read_text()
+        if m := re.search(rf"CREATE TABLE IF NOT EXISTS {name} \((.*?)\n\)", text, re.S):
+            out += re.findall(r"(?m)^\s{4}(\w+) (.*)$", m[1])
+        out += re.findall(rf"ALTER TABLE {name}\s+ADD COLUMN IF NOT EXISTS (\w+) ([^;]*)", text)
+    return out

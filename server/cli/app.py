@@ -304,7 +304,7 @@ def _add_integrity_and_stats_parsers(sub: Any) -> None:
 
 
 def _add_version_install_demo_init_parsers(sub: Any) -> None:
-    """The `version`, `install`, `demo` and `init` subcommands."""
+    """The `version`, `install`, `demo`, `evaluate` and `init` subcommands."""
     p_ver = sub.add_parser("version", help="Print installed Loom version.")
     p_ver.set_defaults(func=_cmd_version)
 
@@ -313,9 +313,11 @@ def _add_version_install_demo_init_parsers(sub: Any) -> None:
     p_install.set_defaults(func=_cmd_install)
 
     from server.cli.demo import register_demo_cli
+    from server.cli.evaluate import register_evaluate_cli
     from server.cli.init import register_init_cli
 
     register_demo_cli(sub)
+    register_evaluate_cli(sub)
     register_init_cli(sub)
 
 

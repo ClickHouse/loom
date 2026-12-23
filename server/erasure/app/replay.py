@@ -181,7 +181,13 @@ from server.erasure.app.saga_steps import (
     steps_for,
 )
 from server.erasure.domain.failure_reason import REPLAY_PENDING_REASON
-from server.erasure.domain.scopes import parse_namespace_list, parse_session_scope, shown_scope
+from server.erasure.domain.scopes import (
+    census_scope_type,
+    parse_namespace_list,
+    parse_session_scope,
+    shown_scope,
+)
+from server.erasure.store import census as erasure_census
 from server.erasure.store import ledger as erasure_ledger
 from server.erasure.store import mutations as erasure_mutations
 from server.erasure.store import pg_ledger, steps_pg
@@ -581,6 +587,35 @@ async def replay(entry: Mapping[str, Any], restored: Restored, point: datetime) 
         request_id=erasure_id,
     )
     return "completed"
+
+
+async def census(entry: Mapping[str, Any]) -> dict[str, int]:
+    """The residue census of a completed erasure `entry` that `replay` ran again on a
+    restored ClickHouse, per table, counted as its saga's `verify.residue` counts the
+    tables: a user's under every spelling the directory ties to them, a namespace scope
+    with its mirrors, a speaker's by its own census. It is bounded as the replay's steps
+    are, by the second the erasure was recorded in (`recorded_scope`): what the user wrote
+    after asking is not the erasure's to delete, and counting it would find residue on
+    every run. The document bucket is not counted: a restore does not take it back, so it
+    holds what the scope wrote after the erasure. Only `loom reconcile` of a deployment
+    with no other store calls it: over one that was not restored, it would count the
+    user's later writes too."""
+    input, row = _request(entry)
+    scope_type = census_scope_type(input.scope_type)
+    with erasure_mutations.recorded_scope(row["requested_at"]):
+        if scope_type == "speaker":
+            run = await speaker_saga.start_run(
+                input.org, str(entry["id"]), input.scope_value, row, replay=True
+            )
+            return await speaker_saga.speaker_residue(run)
+        scope: str | list[str] = input.scope_value
+        if input.scope_type == "namespace_list":
+            scope = parse_namespace_list(input.scope_value)
+        spellings = await census_spellings(input.org, scope_type, scope)
+        async with erased_scope(input.org, scope_type, scope) as expanded:
+            return await erasure_census.residue_census(
+                input.org, scope_type, expanded, spellings=spellings
+            )
 
 
 async def _run_postgres_steps(

@@ -1,6 +1,7 @@
 """The called code that changed, end to end against a live ClickHouse: a real repository is
 indexed commit by commit, and the link pass records on each memory's link the functions its
-code calls that changed since it was written, through the edges the index holds.
+code calls that changed since it was written, through the edges the index holds. memory.get
+and the lessons of code.symbol say so.
 
 Handlers run in-process; skips without LOOM_CH_HOST (house rule).
 """
@@ -10,6 +11,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from pydantic_core import to_jsonable_python
 
 from tests.integration import test_memory_code_links as links
 from tests.integration.test_memory_code_links import _index, _pass, _registry_kept, _remember, env
@@ -197,3 +199,51 @@ async def test_a_text_revised_after_a_rename_keeps_the_changed_callees(env) -> N
     link = await _link(memory)
     assert (link["anchored_commit"], link["deps_checked_commit"]) == (c3, c2)
     assert await _marks(memory) == marked
+
+
+async def _get(key: str) -> dict[str, Any]:
+    """What memory.get says of the changed dependencies of the memory `key`."""
+    from server.memory.api.models_crud import MemoryGetInput
+    from server.memory.app.handlers import handle_memory_get
+
+    out = await handle_memory_get(
+        MemoryGetInput(org=links.ORG, namespace=links.MEM, agent="claude-code", memory_key=key)
+    )
+    return _said(out)
+
+
+def _said(answer: Any) -> dict[str, Any]:
+    """The fields of changed dependencies of an answer or a lesson, as they are sent."""
+    sent = to_jsonable_python(answer)
+    return {k: v for k, v in sent.items() if k.startswith("dependencies_")}
+
+
+async def test_a_memory_and_its_lesson_name_the_changed_function_its_code_calls(env) -> None:
+    c1 = env.commit({RULES: LIMIT, USE: BILLING})
+    for ns in (links.TRUNK, links.BRANCH):
+        await _index(ns, env, c1, [RULES, USE])
+    await _remember(links.MEM, "apply", "`apply_price` takes any price over one")
+    await _pass()
+    (lesson,) = await links._lessons(links.TRUNK, "apply_price")
+    assert (await _get("apply"), _said(lesson)) == ({}, {})
+
+    c2 = env.commit({RULES: LIMIT.replace("> 1", "> 2")})
+    await _index(links.TRUNK, env, c2, [RULES])
+    await _pass()
+    said = await _get("apply")
+    (lesson,) = await links._lessons(links.TRUNK, "apply_price")
+    assert (_said(lesson), lesson["code_state"]) == (said, "fresh")
+    assert said["dependencies_changed"] == [
+        {"path": RULES, "symbol": "src.rules::price_limit", "changed_since": c2}
+    ]
+    assert f"`price_limit` in `{RULES}`, commit {c2[:7]}" in said["dependencies_note"]
+    # the marks are of trunk: a lesson of another branch leaves them out
+    (lesson,) = await links._lessons(links.BRANCH, "apply_price")
+    assert _said(lesson) == {}
+
+    # once the linked code itself changed, that mark stands alone
+    c3 = env.commit({USE: BILLING.replace("price_limit(n)\n\n", "not price_limit(n)\n\n")})
+    await _index(links.TRUNK, env, c3, [USE])
+    await _pass()
+    (lesson,) = await links._lessons(links.TRUNK, "apply_price")
+    assert (await _get("apply"), _said(lesson), lesson["code_state"]) == ({}, {}, "changed")

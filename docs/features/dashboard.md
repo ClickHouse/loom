@@ -1033,8 +1033,9 @@ A memory a coding session stored from an idea nobody decided reads `stage=undeci
 ([stage and speaker](memory/extraction.md#stage-and-speaker)). In Memories its card shows
 an **Undecided** badge and leads its tags with an **undecided** chip, and its drawer shows
 the badge beside the key with **About undecided**. The chip and that button say:
-"Undecided: put forward in a session, never decided. Left out of session start and the
-profile; search still finds it, labelled. To decide it, pin it or edit it."
+"Undecided: put forward in a session, never decided. Left out of session start, prompts,
+file edits and the profile; search still finds it, labelled. To decide it, pin it or edit
+it."
 
 The chip filters the list by **Status → Undecided**, and a second press goes back to
 **Live**. The server applies that status over the whole namespace
@@ -1172,6 +1173,32 @@ In the header search, the Recall tab and **Why this result**, an out-of-date hit
 use names the event as well, such as "Suggested use: recheck source · Out of date: PR #4127
 merged {day}", in place of the bare reason "event recheck needed".
 
+### Memories whose code changed
+
+A memory [linked to code](../concepts/memory.md#memories-linked-to-code) carries one badge on
+its card in Memories, for the worst state of that code: **Code changed**, **Possibly renamed**
+(the code was not found again) or **Code removed**. A card has no badge when the code is
+current or only moved, when the links could not be read, on a list of another time, and from
+a server a release behind.
+
+The drawer says it above **Linked code**, with the code in the worst state, its file and the
+commit: "Code changed: `refresh_token` in `src/auth.py`, commit 9b5c03f, and 2 more under
+Linked code." When the linked code stands and code it calls or reads changed, the line names
+that code instead: "Code it relies on changed: `apply_pricing_rules` in `billing/rules.py`,
+commit 9b5c03f. Read it before you rely on this note." No card shows a badge for that.
+
+- **Still true** beside the line does what it does for
+  [an out-of-date memory](#out-of-date-memories), also on a memory already verified. Its
+  question says that it signs the memory "against the code as it is now", and the drawer then
+  reads "Marked still true; the code mark is cleared." The line and the card's badge go, and
+  **Linked code** keeps the code's state with "Still true, confirmed" beside it. **Verify**
+  clears the mark too. A later change of the code
+  [marks the memory again](memory/history-and-provenance.md#still-true).
+- With an out-of-date event on the same memory, the one **Still true** beside the event
+  clears both marks.
+- A decision that offers **Confirm** reads "Confirm also clears this." under the line and has
+  no **Still true**. While its reviews could not be read, the line stands alone.
+
 ### Upstream changes
 
 A memory that rests on another (a `depends_on` or `derived_from` link) has an upstream note
@@ -1253,11 +1280,12 @@ same settles. After **Set this aside too** it announces the memory's new label, 
 upstream: Still true's confirm says which notes go, and a line above **Save** says what an
 edit settles (opened with **Edit** from a group of the tab, it names the other upstreams
 the memory rests on). For an upstream replaced at another key, a ticked **Rest on {key}
-instead of {upstream}** re-points the edge first, so its next change is watched. When a
-re-point leaves the edge on the old key because other rows replaced it too, the tab and
-the section offer **Rest on {key} too** for each of them. A row whose upstream notes could
-not be read says "Could not check what this rests on." A superseded memory's status names
-the row that superseded it.
+instead of {upstream}** re-points the edge first, so its next change is watched, and Still
+true's confirm names each re-point. **Verify** in the menu settles the notes and re-points
+nothing. When a re-point leaves the edge on the old key because other rows replaced it too,
+the tab and the section offer **Rest on {key} too** for each of them. A row whose upstream
+notes could not be read says "Could not check what this rests on." A superseded memory's
+status names the row that superseded it.
 
 The **Links** section lists what the memory rests on, each link with the day it was last
 confirmed and **No longer rests on {key}**, which asks first. **Rests on…** searches the

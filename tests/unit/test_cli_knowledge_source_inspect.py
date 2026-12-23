@@ -258,18 +258,25 @@ def test_an_admin_s_profile_prints_its_counts_and_never_its_text(
             {"id": "parent", "field": "parent_secret", "relation": "child_of"},
         ],
         trust=[{"id": "own", "field": "fixed_by"}],
+        extractors=[{"default": "url_references"}],
+        container={"pattern": "(?P<team_secret>[a-z]+)/", "prefix": "kb://{team_secret}/"},
     )
     lines = _shown(monkeypatch, capsys, _plain(profile=profile, profile_version=3))
-    assert lines[-6:] == [
+    assert lines[-8:] == [
         "profile: version 3",
         "  links: 2 rules",
         "  trust: 1 rule",
+        "  extractors: 1 rule",
+        "  container: set",
         "  link_edges: on",
         "  person_edges: on",
         "  full profile: --json",
     ]
+    assert not any("team_secret" in line for line in lines)
     assert not any("parent_secret" in line for line in lines)
     assert not any("profile" in line for line in _shown(monkeypatch, capsys, _plain()))
+    bare = _shown(monkeypatch, capsys, _plain(profile=SourceProfile(), profile_version=1))
+    assert "  container: none" in bare and "  extractors: 0 rules" not in bare
 
 
 def test_a_list_prints_its_first_50_rows_and_counts_the_rest(

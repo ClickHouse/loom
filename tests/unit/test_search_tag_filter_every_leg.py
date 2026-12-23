@@ -37,6 +37,9 @@ from server.memory.app.search.sql import (
 from server.memory.app.search.tiers import _prepend_anchor, _prepend_recent
 from server.memory.app.search.vector_legs import _stamp_row_fields
 from server.memory.app.search_tag_filter import stamp_row_tags, tagged_row_hit
+from server.memory.domain.fact_scope import ServeLine, same_repository_sql
+from server.memory.domain.pack_rule import PackRule
+from server.memory.domain.query_intent import QueryIntent
 from server.memory.domain.search_sql import _build_where, hard_tag_filter, hard_tag_where
 from server.memory.domain.search_types import SearchHit, SearchQuery
 
@@ -61,6 +64,8 @@ def _inp(**kw: Any) -> SimpleNamespace:
         "tags_every": False,
         "exclude_tags": [],
         "include_duplicates": None,
+        "_serve_line": None,
+        "_repo_tags": (),
     }
     base.update(kw)
     return SimpleNamespace(**base)
@@ -715,6 +720,7 @@ def test_a_blank_tag_is_dropped_where_the_request_is_read() -> None:
 # ------------------------------------------------- side legs off the fact table
 
 WHOLE = TagFilter(("retry", "billing"), "exact_all", ("wip",))
+REPOS = ("repo:0123456789",)
 
 
 class _StubCH:
@@ -819,13 +825,17 @@ async def test_the_search_hands_its_filter_to_the_observation_and_date_differenc
     await task
     await computed._maybe_temporal_diff(ctx)  # type: ignore[arg-type]
     assert seen == {"observation": WHOLE, "diff": WHOLE}
+    # An observation carries no stage or tags a pack could judge: a pack opens none.
+    inp._serve_line = ServeLine()
+    assert side_legs._launch_observation_leg(ctx) is None  # type: ignore[arg-type]
 
 
 async def test_entity_summaries_do_not_open_under_a_hard_tag_filter(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when an entity summary, written over rows of any tags, is served to a search
-    that keeps only some tags or leaves one out."""
+    that keeps only some tags or leaves one out, or to a pack, which could not tell whether
+    it restates a memory the pack leaves out."""
     import server.memory.app.retrieval as retrieval
     from server.memory.app.search import side_legs
 
@@ -844,7 +854,7 @@ async def test_entity_summaries_do_not_open_under_a_hard_tag_filter(
             input=inp, embedder=None, namespaces=["ns"], effective_entity_filter=[]
         )
 
-    for hard in ({"tags": ["retry"]}, {"exclude_tags": ["wip"]}):
+    for hard in ({"tags": ["retry"]}, {"exclude_tags": ["wip"]}, {"_serve_line": ServeLine()}):
         assert await side_legs._launch_entity_summary_leg(_ctx(**hard)) is None
     assert asked == []
     await side_legs._launch_entity_summary_leg(_ctx(tags=["retry"], tags_soft=True))
@@ -915,3 +925,73 @@ def test_the_request_fields_reach_the_search_query() -> None:
         org="o", namespace="ns", embedding_model="m", query_vec=[0.1], top_k=5, **fields
     )
     assert hard_tag_filter(q) == TagFilter(("retry", "billing"), "exact_all", ("wip",))
+
+
+def test_a_packs_repositories_narrow_every_leg_and_no_other_search() -> None:
+    """The legs that read the request and the ones that read the query built from it carry
+    one predicate, beside the hard tag filter, before their limits; a search that names no
+    repository issues the statements it always did."""
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app.search.filters import read_filters
+
+    inp = MemorySearchInput(org="o", namespace="ns", agent="a", query="retries", tags=["x"])
+    query = {"org": "o", "namespace": "ns", "embedding_model": "m", "query_vec": [0.1], "top_k": 5}
+    assert "repo_tags" not in _build_where(SearchQuery(**query, **read_filters(inp)))[1]
+    inp._repo_tags = REPOS
+    where, params = _build_where(SearchQuery(**query, **read_filters(inp.model_copy())))
+    assert TAG in where and same_repository_sql("e.") in where
+    assert params["repo_tags"] == ["repo:0123456789"]
+    for leg, alias in (
+        (_anchor_pool_where, "e."),
+        (_key_match_where, "e."),
+        (_digest_descent_where, ""),
+    ):
+        params = {}
+        assert same_repository_sql(alias) in leg(inp, params, _LABEL)
+        assert params["repo_tags"] == ["repo:0123456789"]
+
+
+@pytest.mark.parametrize("line", [None, ServeLine()], ids=["search", "pack"])
+async def test_a_packs_computed_rows_rest_on_the_memories_it_would_serve(
+    monkeypatch: pytest.MonkeyPatch, line: ServeLine | None
+) -> None:
+    """Fails when a pack counts a memory nobody decided or one of another repository or line
+    of work: a computed row carries no tags or stage, so its statement is the only place the
+    rule holds. Any other search reads every memory."""
+    from server.memory.app.search import computed
+
+    async def _embed(*a: Any, **kw: Any) -> list[float]:
+        return [0.1]
+
+    ch = _StubCH()
+    monkeypatch.setattr(computed, "bounded_embed", _embed)
+    monkeypatch.setattr(computed, "get_client", lambda: ch)
+    inp = _inp(user_id="u", session_id=None, session_ids=[], scope="private")
+    inp._serve_line, inp._repo_tags = line, REPOS if line else ()
+    ctx = SimpleNamespace(
+        input=inp,
+        embedder=SimpleNamespace(model_name="m"),
+        llm_free=True,
+        query_shape="aggregational",
+        stated_value_update=False,
+        parser_derived_intent={"op": "count", "predicate": "spent"},
+        derived_aggregate_cache={},
+    )
+    await computed._maybe_derived_aggregate(ctx)  # type: ignore[arg-type]
+    [(sql, params)] = [c for c in ch.calls if "FROM loom.derived_facts" in c[0]]
+    assert (PackRule(ServeLine(), REPOS).sql({}) in sql) == bool(line)
+    assert params.get("repo_tags") == (list(REPOS) if line else None)
+
+
+def test_a_pack_computes_no_date_difference() -> None:
+    """Fails when a pack runs the leg: its row names no memory the pack could judge."""
+    from server.memory.app.search.computed import _computed_answer_inputs
+
+    asked = QueryIntent(
+        query_shape="temporal_diff", op="date_span", diff_operands=("the launch", "the audit")
+    )
+    budget: Any = SimpleNamespace(plan_cache={})
+    search: Any = _inp(query="How many days between the launch and the audit?")
+    assert _computed_answer_inputs(search, asked, budget)[-1] == asked.temporal_diff_spec()
+    search._serve_line = ServeLine()
+    assert _computed_answer_inputs(search, asked, budget)[-1] is None
