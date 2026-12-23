@@ -4,8 +4,9 @@ a lap started by the profile version alone (so a build applying a new class deri
 nothing, or an empty class starts a lap), a class another build applies compared, a
 cancel of an older lap applied, a resume that never tries again what the lap gave up
 on, a state that grows without bound, a failed pass kept once a write moved its item or
-no derive of it waits, or an item counted unprocessed twice, an idle source's past its
-bounds included."""
+no derive of it waits, an item counted unprocessed twice, an idle source's past its
+bounds included, or an org's alias row that reads a flag as a time or holds an item's
+address."""
 
 from __future__ import annotations
 
@@ -17,6 +18,7 @@ from server.knowledge.domain.item_derive import (
     MAX_ATTEMPTS,
     REPAIR_EVERY_S,
     RETRY_KEPT,
+    AliasOrgRow,
     Control,
     DeriveState,
     Phase,
@@ -253,3 +255,15 @@ def test_repair_is_due_once_an_hour_for_an_idle_source() -> None:
     assert repair_due(st, NOW + REPAIR_EVERY_S)
     st.retry = ["kb://a"]
     assert not repair_due(st, NOW + 2 * REPAIR_EVERY_S)
+
+
+def test_an_org_alias_row_round_trips_and_holds_no_address() -> None:
+    """The org's alias row decodes what it stored, reads a flag or a negative number as
+    no time, and holds a namespace, never an item's address."""
+    row = AliasOrgRow(done=True, checked_at=NOW, repair_from="ns3")
+    assert row.stored() == {"done": True, "checked_at": NOW, "repair_from": "ns3"}
+    assert AliasOrgRow.of(row.stored()) == row
+    assert AliasOrgRow.of({"done": 1, "checked_at": True, "repair_from": None}) == AliasOrgRow()
+    assert AliasOrgRow.of({"checked_at": -5.0}).checked_at == 0.0
+    assert not row.repair_due(NOW + REPAIR_EVERY_S - 1)
+    assert row.repair_due(NOW + REPAIR_EVERY_S)

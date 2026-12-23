@@ -1,7 +1,8 @@
 """The re-derivation's state read on clickhouse-local, over the production state table
 (`server.knowledge.store.item_derive.read_states`): each source's newest state and control
 row and each org's own alias row, every detail decoded, a state's without its failure
-entries and with its first address to try again alone, and no namespace's alias row.
+entries and with its first address to try again alone, and no namespace's alias row; a
+page's keyed read of the rows it names.
 
 A defect these fail on: a pass that reads every state's failure entries and whole retry
 list, a detail decoded into other values or types than were written, an older version of
@@ -15,9 +16,9 @@ from pathlib import Path
 
 import pytest
 
-from server.knowledge.domain.item_derive import Control, DeriveState, Phase
+from server.knowledge.domain.item_derive import AliasOrgRow, Control, DeriveState, Phase
 from server.knowledge.domain.sources import DERIVE_ALIASES_KEY
-from server.knowledge.store.item_derive import read_states
+from server.knowledge.store.item_derive import read_keyed, read_states
 from server.knowledge.store.sources import write_backfill_state
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
@@ -42,7 +43,7 @@ async def test_the_pass_reads_each_state_without_its_failure_entries(tmp_path: P
         checked_at=12.5,
     )
     control = Control("id-docs", "cancel", 3, "user:ada", 40.25)
-    org_row = {"checked_at": 5.0, "done": False, "repaired_to": ["ns3", "kb://p"]}
+    org_row = AliasOrgRow(checked_at=5.0, repair_from="ns3").stored()
     await write_backfill_state(ORG, NS, "item_derive:docs", replace(state, done=1).stored(), ch=ch)
     await write_backfill_state(ORG, NS, "item_derive:docs", state.stored(), ch=ch)
     await write_backfill_state(ORG, NS, "item_derive_control:docs", control.stored(), ch=ch)
@@ -62,3 +63,8 @@ async def test_the_pass_reads_each_state_without_its_failure_entries(tmp_path: P
     )
     assert Control.of(read[(ORG, NS, "item_derive_control:docs")], "id-docs") == control
     assert read[(ORG, "", DERIVE_ALIASES_KEY)] == {**org_row, "retry": []}
+    # A page's keyed read: the newest version of each row asked that exists, whole.
+    keyed = await read_keyed(
+        ORG, [(NS, "item_derive:docs"), ("", DERIVE_ALIASES_KEY), (NS, "item_derive:gone")], ch=ch
+    )
+    assert keyed == {(NS, "item_derive:docs"): state.stored(), ("", DERIVE_ALIASES_KEY): org_row}

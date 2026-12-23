@@ -61,10 +61,11 @@ from server.knowledge.app import (
 )
 from server.knowledge.app.source_sync import SourceTally
 from server.knowledge.domain import access_list
+from server.knowledge.domain.discussion import discussion_kind
 from server.knowledge.domain.item_derive import (
     BUSY,
-    REPAIR_EVERY_S,
     RETRY_KEPT,
+    AliasOrgRow,
     Control,
     DeriveState,
     Phase,
@@ -189,22 +190,13 @@ class _Rows:
         return self.keyed.get((src.org, src.namespace, key), {})
 
     def aliases(self) -> dict[str, _AliasOrg]:
-        """Each org's alias catch-up as its org row holds it: whether every namespace is
-        done, its last repair check and where that check stopped. Where an org under way
-        stands is its namespace rows' (`_place`)."""
-        out: dict[str, _AliasOrg] = {}
-        for (org, ns, key), detail in self.keyed.items():
-            if key == DERIVE_ALIASES_KEY and not ns:
-                checked, at = detail.get("checked_at"), detail.get("repaired_to")
-                out[org] = _AliasOrg(
-                    org,
-                    done=detail.get("done") is True,
-                    checked_at=float(checked) if isinstance(checked, int | float) else 0.0,
-                    repaired_to=(str(at[0]), str(at[1]))
-                    if isinstance(at, list) and len(at) == 2
-                    else ("", ""),
-                )
-        return out
+        """Each org's alias catch-up as its org row holds it (`AliasOrgRow`). Where an
+        org under way stands is its namespace rows' (`_place`)."""
+        return {
+            org: _AliasOrg(org, AliasOrgRow.of(detail))
+            for (org, ns, key), detail in self.keyed.items()
+            if key == DERIVE_ALIASES_KEY and not ns
+        }
 
 
 def _cursor_of(src: KnowledgeSource) -> str:
@@ -460,7 +452,7 @@ class _Page:
                 keyed.append(k)
             else:
                 plain.append(k.source_uri)
-        checked = await self._keyed(keyed)
+        checked = await self._keyed(keyed, exhausted)
         await self._catch_up([*plain, *checked, *gone], revisions, checked, exhausted)
         await self._lap_end()
         untried = any(u not in tried for u in st.retry)
@@ -499,11 +491,14 @@ class _Page:
             n *= _GROWTH
         return found
 
-    async def _keyed(self, rows: Sequence[KeyRow]) -> dict[str, tuple[int, str]]:
+    async def _keyed(
+        self, rows: Sequence[KeyRow], exhausted: Callable[[], bool]
+    ) -> dict[str, tuple[int, str]]:
         """Read the text of the items behind on their key outputs: one whose live chunks
         hold the keys a write under the profile gives them is checked, by revision and
-        `keys` digest, for its derive to stamp; any other is written again. The ones
-        checked."""
+        `keys` digest, for its derive to stamp; any other is written again. Once
+        `exhausted()`, no text is read and nothing is written: the items not reached are
+        tried first next pass, so the page ends and files its state. The ones checked."""
         if not rows:
             return {}
         src, ns = self.work.src, self.namespace
@@ -515,8 +510,11 @@ class _Page:
         )
         digest = self.work.wanted.get(KEYS_CLASS, "")
         checked: dict[str, tuple[int, str]] = {}
+        unreached: list[str] = []
         for batch in batched(rows, TEXT_BATCH):
-            pass_context.check_stop()
+            if exhausted():
+                unreached += [k.source_uri for k in batch]
+                continue
             at = {k.source_uri: k.revision for k in batch}
             # A copy written since the page's read was derived by that write.
             docs = [
@@ -543,18 +541,22 @@ class _Page:
             for r in docs:
                 if keys[r.source_uri] == held.get(r.source_uri, frozenset()):
                     checked[r.source_uri] = (r.revision, digest)
+                elif exhausted():
+                    unreached.append(r.source_uri)
                 else:
                     await self._rewrite(r)
+        self._defer_busy(unreached)
         return checked
 
     async def _rewrite(self, row: DocumentRow) -> None:
         """Write the stored row again through the write path, for its chunks to take the
-        profile's keys: the same text as the sync's (its review route, its author kept),
-        over the version read, with its stored vectors reused. A write that took the item
-        since derived it. A failure of the store (`_store_wide`) raises; any other
-        (`too_large`, a required suite's checks, a statement past its deadline) counts
-        against the item's revision alone, and the page goes on."""
-        pass_context.check_stop()
+        profile's keys: the same text as the sync's (its review route, its author kept,
+        the embedding path of a meeting or chat item's turns), over the version read,
+        with its stored vectors reused. A write that took the item since derived it. A
+        failure of the store (`_store_wide`) raises; any other (`too_large`, a required
+        suite's checks, a statement past its deadline) counts against the item's revision
+        alone, and the page goes on."""
+        metadata = json_object(row.metadata)  # its source link and date included
         request = KnowledgeUpsertInput(
             org=row.org,
             namespace=row.namespace,
@@ -563,7 +565,7 @@ class _Page:
             title=row.title,
             description=row.description,
             tags=list(row.tags),
-            metadata=json_object(row.metadata),  # its source link and date included
+            metadata=metadata,
             source_class="imported",  # as the sync's writes declare
         )
         try:
@@ -575,7 +577,8 @@ class _Page:
                     permissions=access_list.from_json(row.access_json),
                     duplicate_hints=False,
                     review_route="internal:source-sync",
-                    embed_path="sync",
+                    # as the sync's: the write carries a discussion's turn map over
+                    embed_path="discussion" if discussion_kind(metadata) else "sync",
                     rewrite=True,
                 )
         except HeadMoved:
@@ -643,9 +646,14 @@ class _Page:
                     waves.extend([u] for u in wave)
                 else:
                     st.note_failure(wave[0], revisions.get(wave[0], 0), _refusal(error))
-        for uri in busy:
-            st.defer(uri, BUSY)
-        self.figures.busy += len(busy)
+        self._defer_busy(busy)
+
+    def _defer_busy(self, uris: Sequence[str]) -> None:
+        """Try `uris` first next pass: a claim held them, or the time or a failure of the
+        store left them."""
+        for uri in uris:
+            self.st.defer(uri, BUSY)
+        self.figures.busy += len(uris)
 
     def _advance(self, rows: Sequence[KeyRow], examined: int, *, asked: int) -> None:
         """The cursor past the first `examined` of `rows`, a read of `asked` keys: the
@@ -672,9 +680,11 @@ class _Page:
             return
         org, ns, tag = self.work.src.org, self.namespace, self.tag
         if not st.swept:
-            found = await store.behind_uris(
-                org, ns, tag, self.work.wanted, after=st.swept_to, n=RETRY_KEPT
-            )
+            # Sequential: it reads the records this page's derives just wrote.
+            with sequential_reads():
+                found = await store.behind_uris(
+                    org, ns, tag, self.work.wanted, after=st.swept_to, n=RETRY_KEPT
+                )
             st.retry = [u for u, revision in found if not st.given_up(u, revision)]
             st.swept_to = found[-1][0] if found else st.swept_to
             st.swept = len(found) < RETRY_KEPT
@@ -694,14 +704,15 @@ class _Page:
         theirs waits (`forget_unpending`)."""
         st, src = self.st, self.work.src
         st.checked_at = now
-        if not st.repaired_to:
-            top = await discussion_turns.source_max_version(src.org, self.namespace, self.tag)
-            if top == st.done_at:
-                return
-            st.done_at = top
-        pending = await item_links_write.pending_of(
-            src, self.namespace, after=st.repaired_to, limit=RETRY_KEPT
-        )
+        with sequential_reads():
+            if not st.repaired_to:
+                top = await discussion_turns.source_max_version(src.org, self.namespace, self.tag)
+                if top == st.done_at:
+                    return
+                st.done_at = top
+            pending = await item_links_write.pending_of(
+                src, self.namespace, after=st.repaired_to, limit=RETRY_KEPT
+            )
         upto = pending[-1] if len(pending) == RETRY_KEPT else None
         st.forget_unpending(set(pending), after=st.repaired_to, upto=upto)
         st.retry = list(pending)
@@ -742,18 +753,14 @@ def _refusal(e: Exception) -> str:
 
 @dataclass
 class _AliasOrg:
-    """An org's alias catch-up: the namespace under way and its cursor, the greatest
-    namespace done, whether every namespace is done, its last repair check and the last
-    (namespace, address) that check reached, ('', '') once a check read to the last
-    record, and whether this pass read where it stands."""
+    """An org's alias catch-up: its org row, the namespace under way and its cursor, the
+    greatest namespace done, and whether this pass read where it stands."""
 
     org: str
+    row: AliasOrgRow = field(default_factory=AliasOrgRow)
     namespace: str = ""
     cursor: str = ""
     after: str = ""
-    done: bool = False
-    checked_at: float = 0.0
-    repaired_to: tuple[str, str] = ("", "")
     placed: bool = False
 
 
@@ -782,12 +789,13 @@ async def _alias_round(
 ) -> None:
     """Rounds of one page an org over the orgs whose catch-up is under way or whose
     repair is due, until the time is spent. An org done reads nothing more but its
-    repair, at most once per REPAIR_EVERY_S."""
+    repair, at most once per REPAIR_EVERY_S. A page's statements and model calls are
+    its org's (`customer.for_org`)."""
     known = rows.aliases()
     now = time.time()
     orgs = [o for o in await store.directory_orgs() if org_registry.takes_work(o, refused)]
     work = [known.get(o) or _AliasOrg(o) for o in orgs]
-    work = [a for a in work if not a.done or now - a.checked_at >= REPAIR_EVERY_S]
+    work = [a for a in work if not a.row.done or a.row.repair_due(now)]
     exhausted = functools.partial(_spent, stop_at)
     while work:
         kept: list[_AliasOrg] = []
@@ -797,7 +805,8 @@ async def _alias_round(
             pass_context.check_stop()
             set_worker_identity(WORKER, org=a.org)
             try:
-                more = await _alias_page(a, lapped, result.counted, exhausted)
+                with customer.for_org(a.org):
+                    more = await _alias_page(a, lapped, result.counted, exhausted)
             except Exception as e:  # noqa: BLE001 — one org's alias catch-up must not stop the others
                 result.failed += 1
                 result.errors.append(f"{a.org}: aliases: {type(e).__name__}")
@@ -817,14 +826,14 @@ async def _alias_page(
     """The org's repair when due, then one page of the namespace under way, or the next
     namespace found. Whether the org has more pages. A repair that fails raises, and
     waits its hour as one that ran, so the next pass walks; the next check reads on from
-    where it stopped."""
-    if time.time() - a.checked_at >= REPAIR_EVERY_S:
+    the namespace where it stopped."""
+    if a.row.repair_due(time.time()):
         try:
             await _alias_repair(a, figures, exhausted)
         finally:
-            a.checked_at = time.time()
+            a.row.checked_at = time.time()
             await _file_org(a)
-    if a.done:
+    if a.row.done:
         return False
     if not a.placed:
         await _place(a)
@@ -835,7 +844,7 @@ async def _alias_page(
     if not a.namespace:
         a.namespace, a.cursor = await store.next_namespace(a.org, a.after), ""
         if not a.namespace:
-            a.done = True
+            a.row.done = True
             await _file_org(a)
             return False
         if await _left(a):
@@ -929,16 +938,20 @@ async def catch_up_aliases(
 
 async def _alias_repair(a: _AliasOrg, figures: Tally, exhausted: Callable[[], bool]) -> None:
     """The records a failed wave left `pending` on items no source wrote, read a page
-    past the last, from where the org's last check stopped (`a.repaired_to`), until a
-    page comes back short, a claim is held or the time is spent: each still pending by
-    its keyed record is caught up under its claim, so a live item takes its alias and a
-    `current` record and a deleted one is retracted. Where the check stops is kept, so
-    the next one reads on past it, and one that read to the last record leaves the next
-    to start from the first. The pages move past the versions another part already
-    replaced, so those never hide the records behind them."""
-    org = a.org
+    past the last in key order, from the namespace where the org's last check stopped
+    (`AliasOrgRow.repair_from`), until a page comes back short, a claim is held or the
+    time is spent: each still pending by its keyed record is caught up under its claim,
+    so a live item takes its alias and a `current` record and a deleted one is
+    retracted. A check cut short keeps the namespace it stopped in, never an address, as
+    the org row is under no namespace: the next check reads that namespace again from
+    its first record, where the items this one caught up read `current` by their keyed
+    records. One that read to the last record leaves the next to start from the first.
+    The pages move past the versions another part already replaced, so those never hide
+    the records behind them."""
+    org, row = a.org, a.row
+    after = (row.repair_from, "")
     while not exhausted():
-        found = await store.pending_unsourced(org, after=a.repaired_to, n=KEYS_PER_READ)
+        found = await store.pending_unsourced(org, after=after, n=KEYS_PER_READ)
         by_namespace: dict[str, list[str]] = defaultdict(list)
         for ns, uri in found:
             if not is_mirror_name(ns):  # a mirror's copies are their sources' laps'
@@ -955,13 +968,13 @@ async def _alias_repair(a: _AliasOrg, figures: Tally, exhausted: Callable[[], bo
             written, stopped = await catch_up_aliases(org, ns, still, exhausted)
             figures.aliases_written += written
             if stopped is not None:
-                # The next check reads from the first item this one did not reach.
-                a.repaired_to = max((p for p in found if p < (ns, stopped)), default=a.repaired_to)
+                row.repair_from = ns
                 return
         if len(found) < KEYS_PER_READ:
-            a.repaired_to = ("", "")
+            row.repair_from = ""
             return
-        a.repaired_to = found[-1]
+        after = found[-1]
+        row.repair_from = after[0]
 
 
 async def _file_namespace(a: _AliasOrg, *, done: bool) -> None:
@@ -971,12 +984,7 @@ async def _file_namespace(a: _AliasOrg, *, done: bool) -> None:
 
 
 async def _file_org(a: _AliasOrg) -> None:
-    await source_store.write_backfill_state(
-        a.org,
-        "",
-        DERIVE_ALIASES_KEY,
-        {"checked_at": a.checked_at, "done": a.done, "repaired_to": list(a.repaired_to)},
-    )
+    await source_store.write_backfill_state(a.org, "", DERIVE_ALIASES_KEY, a.row.stored())
 
 
 # ---- what the source operations answer and write ----

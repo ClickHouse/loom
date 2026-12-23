@@ -279,6 +279,33 @@ class Control:
         return asdict(self)
 
 
+@dataclass
+class AliasOrgRow:
+    """An org's row of the alias catch-up, under namespace '': whether every namespace is
+    done, the time of its last repair check, and the namespace the next check reads from
+    ('' for the first). It holds no item's address, since a namespace's erasure deletes
+    the rows under that namespace and this one is under none."""
+
+    done: bool = False
+    checked_at: float = 0.0  # epoch seconds
+    repair_from: str = ""
+
+    @classmethod
+    def of(cls, detail: Mapping[str, Any]) -> AliasOrgRow:
+        return cls(
+            detail.get("done") is True,
+            _float(detail.get("checked_at")),
+            str(detail.get("repair_from") or ""),
+        )
+
+    def stored(self) -> dict[str, Any]:
+        return asdict(self)
+
+    def repair_due(self, now: float) -> bool:
+        """At most once per REPAIR_EVERY_S."""
+        return now - self.checked_at >= REPAIR_EVERY_S
+
+
 class Due(NamedTuple):
     """A source's state with its control row and profile applied, whether it has page
     work, and whether a new lap started (its `total` is the caller's to count)."""

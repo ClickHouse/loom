@@ -1764,34 +1764,21 @@ async def _fill_profiles(
     counted: Set[str],
 ) -> None:
     """Each listed source's reference extractors and re-derivation, from its stored
-    profile, read once for both (`_fill_extractors`, `_fill_derivations`)."""
-    stored = await _fill_extractors(org, namespace, found, entries, states, counted)
-    await _fill_derivations(org, found, entries, stored, counted)
-
-
-async def _fill_extractors(
-    org: str,
-    namespace: str,
-    found: Sequence[KnowledgeSource],
-    entries: Sequence[KnowledgeSourceEntry],
-    states: Mapping[str, Mapping[str, str]],
-    counted: Set[str],
-) -> dict[str, profiles.StoredProfile]:
-    """Each listed source's reference extractors, from its stored profile, read for every
-    source this server syncs in one statement per batch of sources
-    (`source_profile.read_profile_rows`): id, version and origin wherever the source is
-    listed, and the counters its sync state holds since each version first ran for the
-    sources in `counted`, zero for the others.
-    A failed read, or a source's row that does not decode, leaves its extractors empty
-    and is noted. The stored profiles read, by name."""
+    profile, read for every source this server syncs in one statement per batch of
+    sources (`source_profile.read_profile_rows`). Its extractors: id, version and origin
+    wherever the source is listed, and the counters its sync state holds since each
+    version first ran for the sources in `counted`, zero for the others; its
+    re-derivation from the same profiles (`_fill_derivations`).
+    A failed read, or a source's row that does not decode, leaves both empty and is
+    noted."""
     synced = [s for s in found if not domain.is_worker_source(s)]
     if not synced:
-        return {}
+        return
     try:
         rows = await source_profile.read_profile_rows(org, namespace, [s.name for s in synced])
     except Exception as e:  # noqa: BLE001 — the extractors must not fail the source list
         degradations.partial("knowledge.source.list", "profile_unread", e)
-        return {}
+        return
     shipped = reference_rules.default_rules()
     by_name = {e.name: e for e in entries}
     out: dict[str, profiles.StoredProfile] = {}
@@ -1814,7 +1801,7 @@ async def _fill_extractors(
             )
             for spec in profiles.extractor_specs(stored.profile.extractors, shipped)
         ]
-    return out
+    await _fill_derivations(org, found, entries, out, counted)
 
 
 async def _fill_derivations(

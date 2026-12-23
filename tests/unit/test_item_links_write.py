@@ -341,7 +341,7 @@ class Store:
         source_name: str,
         *,
         limit: int,
-        failed_since: int,
+        failed_since: int | None = None,
         **_: Any,
     ) -> list[str]:
         self.pending_reads.append((namespace, source_name, limit))
@@ -349,7 +349,7 @@ class Store:
         return sorted(
             uri
             for uri, r in pending.items()
-            if not (self.failed_alone(r) and r["version"] >= failed_since)
+            if failed_since is None or not (self.failed_alone(r) and r["version"] >= failed_since)
         )[:limit]
 
     async def holds_items(self, org: str, namespace: str, source_name: str, **_: Any) -> bool:

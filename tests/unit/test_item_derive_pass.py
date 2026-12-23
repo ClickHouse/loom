@@ -19,7 +19,10 @@ underived, a rewrite attributed to no org, a mirrored failure's text or a mirror
 source's counts shown, or the alias catch-up reading a namespace again once done,
 writing in a deactivated one, one deactivated while under way included, held in place
 by a wave that fails past its deadline at every pass, running its repair, a failed one
-too, more than once an hour, or starting a repair cut short from its first record.
+too, more than once an hour, starting a repair cut short from the org's first record,
+filing an item's address in the org's row, or running unattributed to its org; a page
+that writes on past its time, a lap's end or repair read that may miss this pass's own
+writes, or a meeting's rewrite on the plain sync path.
 
 The stores, the link writer's catch-up and the write path are in-memory fakes."""
 
@@ -38,7 +41,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from server.core import leases, org_registry
-from server.core.ch import current_query_tag
+from server.core.ch import current_query_tag, sequential_reads_active
 from server.core.errors import (
     BackendTimeoutError,
     BackendUnavailableError,
@@ -125,6 +128,8 @@ class _World:
     waves: list[tuple[str, list[str]]] = field(default_factory=list)  # alias waves
     statements: list[tuple[str, str]] = field(default_factory=list)  # (name, org)
     tags: list[str] = field(default_factory=list)  # each statement's query tag
+    sequential: dict[str, set[bool]] = field(default_factory=dict)  # by statement name
+    wave_orgs: list[str] = field(default_factory=list)  # each alias wave's attributed org
     links_on: bool = True
     page_error: BaseException | None = None
 
@@ -147,6 +152,7 @@ class _World:
         actor: str = SYNC_WORKER_ACTOR,
         tags: Sequence[str] | None = None,
         revision: int = 1,
+        metadata: dict[str, Any] | None = None,
     ) -> DocumentRow:
         version = 10 + len(self.docs)
         row = DocumentRow(
@@ -160,7 +166,7 @@ class _World:
             tags=list(tags if tags is not None else [copy_tag(src)]),
             actor=actor,
             revision=revision,
-            metadata=json.dumps({"source_link": "https://docs.example.com/a"}),
+            metadata=json.dumps({"source_link": "https://docs.example.com/a", **(metadata or {})}),
         )
         self.docs[(src.org, namespace, uri)] = row
         return row
@@ -219,6 +225,7 @@ class _World:
     def _read(self, name: str, org: str = ORG) -> None:
         self.statements.append((name, org))
         self.tags.append(current_query_tag())
+        self.sequential.setdefault(name, set()).add(sequential_reads_active())
 
     def _top(self, org: str, ns: str) -> int:
         versions = [r.version for (o, n, _u), r in self.docs.items() if (o, n) == (org, ns)]
@@ -448,6 +455,7 @@ class _World:
 
     async def catch_up_wave(self, org: str, ns: str, uris: list[str], **_: Any) -> int | None:
         self.waves.append((ns, list(uris)))
+        self.wave_orgs.append(customer.attribution().org)
         if set(uris) & self.busy:
             return None
         if error := next((self.fails[u] for u in uris if u in self.fails), None):
@@ -690,6 +698,22 @@ async def test_key_change_rewrites_with_stored_vectors(world: _World) -> None:
     assert world.chunk_keys[(ORG, NS, "kb://a")] == {"error_code:42"}
 
 
+async def test_a_meetings_rewrite_embeds_on_the_discussion_path(world: _World) -> None:
+    """A meeting's or chat's rewrite embeds as the sync writes it, on the path whose
+    windows snap to its turns; any other item's on the sync's."""
+    src = _src()
+    world.source(src, PLAIN, 1)
+    world.doc(src, "kb://m", "error 42 was raised", metadata={"ingested_format": "transcript"})
+    world.doc(src, "kb://n", "error 43 was raised")
+    world.settled(src)
+    world.profiles[src.source_id] = StoredProfile(KEYED, 2)
+    await _run()
+    assert [(r.source_uri, kw["embed_path"]) for r, kw in world.upserts] == [
+        ("kb://m", "discussion"),
+        ("kb://n", "sync"),
+    ]
+
+
 async def test_key_apply_survives_a_sync_catch_up(world: _World) -> None:
     src = _src()
     world.source(src, PLAIN, 1)
@@ -811,6 +835,31 @@ async def test_a_store_failure_of_a_rewrite_stops_the_page_and_counts_no_attempt
     del world.refuse["kb://a"]
     await _run()
     assert len(world.upserts) == domain.MAX_ATTEMPTS + 1
+    assert world.state(src).phase is Phase.IDLE
+
+
+async def test_a_page_whose_time_is_spent_writes_no_more_and_files_its_state(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A page whose time runs out among its rewrites reads no more text and writes
+    nothing more: the items it did not reach are tried first next pass, as busy, and
+    the page files its state, so the next pass reads none of its work again."""
+    src = _src()
+    world.source(src, KEYED, 2)
+    for uri in ("kb://a", "kb://b", "kb://c"):
+        world.doc(src, uri, "error 42")
+    monkeypatch.setattr(item_derive, "TEXT_BATCH", 2)
+    writes_left = [1]
+    monkeypatch.setattr(item_derive, "_spent", lambda stop_at: len(world.upserts) >= writes_left[0])
+    result, _ = await _run()
+    st = world.state(src)
+    assert [r.source_uri for r, _kw in world.upserts] == ["kb://a"]
+    assert world.names().count("texts") == 1  # the second batch's text is never read
+    assert (st.phase, st.retry, st.done) == (Phase.BACKFILL, ["kb://b", "kb://c"], 3)
+    assert result.counted.busy == 2 and st.failures == {}
+    writes_left[0] = 10
+    await _run()
+    assert [r.source_uri for r, _kw in world.upserts] == ["kb://a", "kb://b", "kb://c"]
     assert world.state(src).phase is Phase.IDLE
 
 
@@ -999,6 +1048,8 @@ async def test_lap_end_catches_items_written_under_the_old_profile(
     st = world.state(src)
     assert (st.phase, st.retry, st.swept) == (Phase.BACKFILL, ["kb://a"], True)
     assert world.names().count("behind_uris") == 1
+    # It reads the records the page's derives just wrote, so it reads sequentially.
+    assert world.sequential["behind_uris"] == {True}
     await _run()
     assert world.derived[-1] == ["kb://a"] and world.state(src).phase is Phase.IDLE
     assert world.names().count("behind_uris") == 1  # once a lap
@@ -1140,6 +1191,7 @@ async def test_repair_reads_pending_records_not_documents(world: _World) -> None
     world.statements.clear()
     await _run()
     assert "max_version" in world.names() and "pending_records" in world.names()
+    assert world.sequential["max_version"] == world.sequential["pending_records"] == {True}
     assert not {"page_keys", "texts", "behind_uris", "live_count"} & set(world.names())
     assert world.state(src).retry == ["kb://c"]
     await _run()
@@ -1337,6 +1389,7 @@ async def test_alias_catch_up_writes_missing_aliases_once(world: _World) -> None
     world.aliases.add((ORG, "ns3", "kb://p3"))
     result, _ = await _run()
     assert world.waves == [("ns3", ["kb://p1", "kb://p2"])]
+    assert world.wave_orgs == [ORG]  # its statements carry the org's quota key
     assert result.counted.aliases_written == 2
     assert world.states[(ORG, "ns3", DERIVE_ALIASES_KEY)] == {"cursor": "", "done": True}
     assert world.states[(ORG, "", DERIVE_ALIASES_KEY)]["done"] is True
@@ -1385,20 +1438,22 @@ async def test_an_alias_wave_past_its_deadline_at_every_pass_holds_no_namespace(
     world.states[(ORG, "", DERIVE_ALIASES_KEY)]["checked_at"] = 0.0
     result, _ = await _run()
     assert world.waves == [("ns3", ["kb://p1"])] and result.failed == 0
-    assert world.states[(ORG, "", DERIVE_ALIASES_KEY)]["repaired_to"] == ["", ""]
+    assert world.states[(ORG, "", DERIVE_ALIASES_KEY)]["repair_from"] == ""
 
 
-async def test_an_alias_repair_cut_short_resumes_past_its_last_page(
+async def test_an_alias_repair_cut_short_reads_its_namespace_again_and_files_no_address(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A repair a held claim stops reads on, at its next check, from the first record it
-    did not reach, not from the first record; one that read to the last starts the next
-    from the first."""
+    """A repair a held claim stops keeps the namespace it stopped in, never an address,
+    since the org's row is under no namespace and no namespace's erasure reaches it: the
+    next check reads that namespace again from its first record, not the org's first
+    record, and one that read to the last record starts the next from the first."""
     src = _src()
     world.doc(src, "kb://z", actor="user:ada", tags=[], namespace="ns3")
     world.record(src, "kb://z", {}, state="pending", namespace="ns3", source_name="")
     world.states[(ORG, "", DERIVE_ALIASES_KEY)] = {"done": True, "checked_at": 0.0}
-    found = sorted([("ns3", f"kb://s{i:04d}") for i in range(KEYS_PER_READ)] + [("ns3", "kb://z")])
+    stale = [("ns3", f"kb://s{i:04d}") for i in range(KEYS_PER_READ)]
+    found = sorted([("ns2", "kb://a"), *stale, ("ns3", "kb://z")])
     reads: list[tuple[str, str]] = []
 
     async def pending(org: str, *, after: tuple[str, str], n: int) -> list[tuple[str, str]]:
@@ -1408,15 +1463,36 @@ async def test_an_alias_repair_cut_short_resumes_past_its_last_page(
     monkeypatch.setattr(derive_store, "pending_unsourced", pending)
     world.busy.add("kb://z")
     await _run()
-    stopped = found[KEYS_PER_READ - 1]
-    assert reads == [("", ""), stopped] and world.waves == [("ns3", ["kb://z"])]
-    assert world.states[(ORG, "", DERIVE_ALIASES_KEY)]["repaired_to"] == list(stopped)
+    assert reads == [("", ""), found[KEYS_PER_READ - 1]] and world.waves == [("ns3", ["kb://z"])]
+    org_row = world.states[(ORG, "", DERIVE_ALIASES_KEY)]
+    assert org_row["repair_from"] == "ns3" and "kb://" not in json.dumps(org_row)
     world.busy.clear()
-    world.states[(ORG, "", DERIVE_ALIASES_KEY)]["checked_at"] = 0.0
+    org_row["checked_at"] = 0.0
     await _run()
-    assert reads[2:] == [stopped] and world.waves[1:] == [("ns3", ["kb://z"])]
+    assert reads[2:] == [("ns3", ""), stale[-1]] and world.waves[1:] == [("ns3", ["kb://z"])]
     assert world.records[(ORG, "ns3", "kb://z")].state == "current"
-    assert world.states[(ORG, "", DERIVE_ALIASES_KEY)]["repaired_to"] == ["", ""]
+    assert world.states[(ORG, "", DERIVE_ALIASES_KEY)]["repair_from"] == ""
+
+
+async def test_an_alias_repair_the_time_cuts_after_a_full_page_files_its_namespace(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = _src()
+    world.doc(src, "kb://p", actor="user:ada", tags=[], namespace="ns3")
+    world.states[(ORG, "", DERIVE_ALIASES_KEY)] = {"done": True, "checked_at": 0.0}
+    found = [("ns3", f"kb://s{i:04d}") for i in range(KEYS_PER_READ + 1)]
+    reads: list[tuple[str, str]] = []
+
+    async def pending(org: str, *, after: tuple[str, str], n: int) -> list[tuple[str, str]]:
+        reads.append(after)
+        return [p for p in found if p > after][:n]
+
+    monkeypatch.setattr(derive_store, "pending_unsourced", pending)
+    monkeypatch.setattr(item_derive, "_spent", lambda stop_at: bool(reads))
+    await _run()
+    org_row = world.states[(ORG, "", DERIVE_ALIASES_KEY)]
+    assert reads == [("", "")] and org_row["repair_from"] == "ns3"
+    assert "kb://" not in json.dumps(org_row)
 
 
 async def test_alias_repair_reads_pending_unsourced_records(world: _World) -> None:
@@ -1425,7 +1501,7 @@ async def test_alias_repair_reads_pending_unsourced_records(world: _World) -> No
     world.record(src, "kb://p1", {}, state="pending", namespace="ns3", source_name="")
     world.states[(ORG, "", DERIVE_ALIASES_KEY)] = {"done": True, "checked_at": 0.0}
     result, _ = await _run()
-    assert world.waves == [("ns3", ["kb://p1"])]
+    assert world.waves == [("ns3", ["kb://p1"])] and world.wave_orgs == [ORG]
     assert world.records[(ORG, "ns3", "kb://p1")].state == "current"
     assert result.counted.aliases_written == 1
     assert not [n for n in world.names() if n.startswith("page_all_keys")]

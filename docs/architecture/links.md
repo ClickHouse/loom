@@ -1528,7 +1528,9 @@ catch-up was under way in it included: that one is checked again once a pass. A
 namespace's cursor and its end are an `item_derive_aliases` row under it, which the pass
 reads for an org under way alone (the row of the greatest namespace reached), and the
 org's row (namespace `''`) holds only whether every namespace is done, the time of its
-last repair and where that repair stopped. Once a namespace is done it is not read
+last repair and the namespace where that repair stopped, never an item's address: a
+namespace erasure deletes the rows under that namespace, and the org's row is under
+none. Once a namespace is done it is not read
 again. A failure of the store stops the page, which the next pass reads again. A wave
 that fails in any other way, such as past its statement deadline or on one item's text,
 does not say which item failed: its items run again in waves of one, and one that still
@@ -1538,8 +1540,10 @@ records a failed wave left `pending` on items no source wrote, 2,000 a read in k
 past the last read, so versions another part already replaced never hide the records
 behind them, and catches up those its keyed record still reads `pending`. A repair that
 fails, or that the time or a held claim cuts short, waits its hour as one that ran, so
-the org's walk goes on at the next pass, and the next repair reads on from where it
-stopped; one that reads to the last record leaves the next to start from the first.
+the org's walk goes on at the next pass, and the next repair reads the namespace where
+it stopped again from its first record, where the items already caught up read
+`current` by their keyed records; one that reads to the last record leaves the next to
+start from the first.
 
 ## Erasure
 

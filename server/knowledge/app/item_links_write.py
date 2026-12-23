@@ -149,8 +149,6 @@ CATCH_UP_WAVES: Final = 20
 # (`FAILED_ALONE`) before it tries it again, so an item that always fails costs its split
 # once an hour, and one a later build derives waits an hour at most
 FAILED_RETRY_S: Final = 3600
-# a `failed_since` no record's version reaches: a pending read with it leaves none out
-SET_ASIDE_NONE: Final = 2**64 - 1
 # not a setting: the share of what is left of its claim's block a wave's retraction of a
 # source removed meanwhile takes; it is the wave's last step, so the claim's next waves and
 # its exit keep the rest
@@ -1503,12 +1501,12 @@ async def pending_of(
     *,
     limit: int,
     after: str = "",
-    failed_since: int = SET_ASIDE_NONE,
+    failed_since: int | None = None,
 ) -> list[str]:
     """The first `limit` items past `after`, in address order, whose record the source
-    wrote that read `pending` in `namespace`, where its copies live, but not one whose
-    derive failed alone at a version from `failed_since` on (`store.pending_items`); by
-    default none is left out."""
+    wrote that read `pending` in `namespace`, where its copies live, but, with
+    `failed_since`, not one whose derive failed alone at a version from it on
+    (`store.pending_items`)."""
     return await store.pending_items(
         src.org, namespace, _record_key(src), limit=limit, after=after, failed_since=failed_since
     )

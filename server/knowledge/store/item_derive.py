@@ -109,8 +109,8 @@ async def read_keyed(
         rows = await client.query_all(
             f"SELECT namespace, state_key, detail FROM {STATE_TABLE} FINAL "
             "WHERE org = {org:String} "
-            "AND (namespace, state_key) IN {keys:Array(Tuple(String, String))}",
-            params={"org": org, "keys": part},
+            "AND (namespace, state_key) IN {keys:Array(Tuple(String, String))} LIMIT {n:UInt32}",
+            params={"org": org, "keys": part, "n": len(part)},
         )
         out |= {
             (str(r["namespace"]), str(r["state_key"])): json_object(str(r["detail"] or ""))
