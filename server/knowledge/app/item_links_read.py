@@ -1545,7 +1545,7 @@ class _Walk:
             nodes,
             served,
             cut,
-            _depth_applied(self.req.depth, self.depth, "knowledge_links_traverse_max_hops"),
+            _depth_applied(self.req.depth, self.depth, by_hops=True),
             depth=self.depth,
             start=after or start,
             resume=self.resume,
@@ -1630,12 +1630,21 @@ class _Walk:
         )
 
 
-def _depth_applied(requested: int, served: int, setting: str | None = None) -> tuple[Applied, ...]:
-    """The `applied` entry of a walk served at fewer hops than `requested`, naming the
-    `setting` that bounded it; none for a walk of every hop asked for."""
+def _depth_applied(requested: int, served: int, *, by_hops: bool = False) -> tuple[Applied, ...]:
+    """The `applied` entry of a walk served at fewer hops than `requested`, naming
+    `knowledge_links_traverse_max_hops` when that setting bounded it (`by_hops`); none
+    for a walk of every hop asked for."""
     if served >= requested:
         return ()
-    return (Applied(field="links.depth", requested=requested, served=served, setting=setting),)
+    if by_hops:
+        bounded = Applied(
+            field="links.depth",
+            requested=requested,
+            served=served,
+            setting="knowledge_links_traverse_max_hops",
+        )
+        return (bounded,)
+    return (Applied(field="links.depth", requested=requested, served=served),)
 
 
 async def _neighbours(
