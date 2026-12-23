@@ -24,14 +24,10 @@ name (`next_version`).
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import json
 import logging
-import math
 import time
-import weakref
-from collections.abc import AsyncIterator
 from datetime import datetime
 from typing import Any
 
@@ -40,7 +36,6 @@ from pydantic import ValidationError
 from server.core import readiness
 from server.core.datetimes import naive_utc_now_seconds as _now
 from server.core.secrets_at_rest import SealingUnavailable, resealed, seal, unseal
-from server.core.slots import loop_value
 from server.core.versions import next_version
 from server.observability import degradations
 from server.settings import settings
@@ -199,94 +194,57 @@ async def read_registry() -> bool:
     return await _read(force=True, ch=None)
 
 
-# One registry read at a time, so a read's rows are installed only after those of the
-# read that asked before it. A lock binds to one event loop: each loop has its own.
-_READS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = (
-    weakref.WeakKeyDictionary()
-)
-# The statements begun, and the read whose rows the snapshot holds: its number among
-# them and whether it was forced.
+# The statements begun, the read whose rows the snapshot holds (its number among them and
+# whether it was forced) and how many forced reads have landed.
 _BEGUN = 0
 _HELD: tuple[int, bool] = (0, False)
+_FORCED_LANDED = 0
 
 
-@contextlib.asynccontextmanager
-async def _turn() -> AsyncIterator[None]:
-    """This read's turn at the registry. The wait for it and the statement share the
-    deadline a read statement has here (`class_timeout_s`), so a read costs its caller
-    no longer than its statement alone would: a read that waited runs its statement in
-    what is left, and one whose wait took it all raises."""
-    from server.core.ch import class_timeout_s, statement_timeout
+def _newer_rows_landed(number: int, forced_landed: int, *, force: bool) -> bool:
+    """Whether the snapshot holds newer rows than statement `number` read, which began
+    when `forced_landed` forced reads had landed. Statements run side by side, so one can
+    answer after a later one has. A forced read follows a write and reads with sequential
+    consistency:
 
-    one_read = loop_value(_READS, asyncio.Lock)
-    limit, asked = class_timeout_s("read"), time.monotonic()
-    if limit <= 0:
-        async with one_read:
-            yield
-        return
-    spent = f"the reads before this one took its {limit:g} s"
-    try:
-        async with asyncio.timeout(limit):
-            await one_read.acquire()
-    except TimeoutError:
-        raise TimeoutError(spent) from None
-    try:
-        # In whole milliseconds, rounded up: the least bound ClickHouse keeps, and a read
-        # that did not wait sends the bound it had.
-        left = math.ceil((limit - (time.monotonic() - asked)) * 1000) / 1000
-        if left <= 0:
-            raise TimeoutError(spent)
-        with statement_timeout(left):
-            yield
-    finally:
-        one_read.release()
-
-
-def _served(*, force: bool, held: tuple[int, bool], begun: int) -> bool:
-    """The wait for this read's turn left the snapshot it wanted, given the read whose
-    rows the snapshot `held` and the statements `begun` when it asked. A plain read
-    wants any read's rows: those of one that landed while it waited. A forced read
-    follows a write, so it wants the rows of a forced read whose statement began after
-    it asked, with no plain read's rows over them."""
-    number, forced = _HELD
+    - a plain read's rows are older once a forced read landed after it began, since a
+      plain statement can be answered by a replica that has not seen that write;
+    - a forced read's rows are older than a snapshot read by a forced read that began
+      after it."""
     if force:
-        return forced and number > begun
-    return _HELD != held
+        held, forced = _HELD
+        return forced and held > number
+    return _FORCED_LANDED != forced_landed
 
 
 async def _read(*, force: bool, ch: Any | None) -> bool:
-    """Read the active rows into the snapshot, after every read that asked before this
-    one: a plain read still in flight when a forced one starts cannot put its older rows
-    back over the forced one's.
-
-    A read runs no statement when its wait left the snapshot it wanted (`_served`), so
-    however many reads ask while one is in flight, two statements that land serve them.
-
-    False when the read failed, noted: the last snapshot is kept."""
-    global _LOADED_AT, _BEGUN, _HELD
+    """Read the active rows into the snapshot, unless it holds newer ones by the time
+    they are read (`_newer_rows_landed`). False when the read failed, noted: the last
+    snapshot is kept."""
+    global _LOADED_AT, _BEGUN, _HELD, _FORCED_LANDED
+    now = time.monotonic()
     try:
         from server.core.ch import get_client, sequential_reads, shared_work
 
         client = ch or get_client()
-        held, begun = _HELD, _BEGUN
-        # Every request reads the snapshot, so the read runs outside a best-effort lane.
-        with shared_work():
-            async with _turn():
-                if _served(force=force, held=held, begun=begun):
-                    return True
-                _BEGUN += 1
-                number, now = _BEGUN, time.monotonic()
-                # A forced refresh follows a write (add, rotate, retire) or a miss right
-                # after one on another process; on Cloud a plain read can land on a
-                # replica that has not seen that write yet.
-                with sequential_reads() if force else contextlib.nullcontext():
-                    rows = await _read_rows(client)
-                read = [row_to_source(r) for r in rows if r.get("name") and r.get("host")]
-                _warn_of_unopened(read)
-                sources.set_registered(read)
-                _LOADED_AT, _HELD = now, (number, force)
-                # A source that left the map: its slot and client go with it.
-                qa_intel.close_removed()
+        _BEGUN += 1
+        number, forced_landed = _BEGUN, _FORCED_LANDED
+        # A forced refresh follows a write (add, rotate, retire)
+        # or a miss right after one on another process; on Cloud a plain read
+        # can land on a replica that has not seen that write yet. Every request reads
+        # the snapshot, so the read runs outside a best-effort lane.
+        with shared_work(), sequential_reads() if force else contextlib.nullcontext():
+            rows = await _read_rows(client)
+        if _newer_rows_landed(number, forced_landed, force=force):
+            return True
+        read = [row_to_source(r) for r in rows if r.get("name") and r.get("host")]
+        _warn_of_unopened(read)
+        sources.set_registered(read)
+        _LOADED_AT, _HELD = now, (number, force)
+        if force:
+            _FORCED_LANDED += 1
+        # A source that left the map: its slot and client go with it.
+        qa_intel.close_removed()
     except Exception as e:  # noqa: BLE001 — keep the last snapshot
         degradations.partial("tracker", "sources_registry_unread", e)
         logger.warning(
@@ -313,10 +271,9 @@ def find(org: str, name: str) -> DbSource | None:
 
 
 def reset_for_tests(rows: list[DbSource] | None = None) -> None:
-    global _LOADED_AT, _UNOPENED, _BEGUN, _HELD
+    global _LOADED_AT, _UNOPENED, _BEGUN, _HELD, _FORCED_LANDED
     _UNOPENED = frozenset()
-    _READS.clear()
-    _BEGUN, _HELD = 0, (0, False)
+    _BEGUN, _HELD, _FORCED_LANDED = 0, (0, False), 0
     sources.set_registered(list(rows or []))
     _LOADED_AT = time.monotonic() if rows else 0.0
 
