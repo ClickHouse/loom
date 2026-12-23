@@ -589,8 +589,9 @@ TABLE_MODULES: dict[str, str] = {
     "server/core/schema/chunks_text_index_merges.py": "text",
     "server/core/vectors/codes_state.py": "text",
     "server/core/vectors/index/classes.py": "text",
-    # The copy back-fill's namespace statement, run by `knowledge.store.vector_copy`.
-    "server/core/vectors/index/domain.py": "text",
+    # The copy back-fill's namespace statement counts each namespace's live chunk rows;
+    # `knowledge.store.vector_copy` runs it.
+    "server/core/vectors/index/domain.py": "count",
     "server/core/vectors/placeholders.py": "text",
     "server/erasure/app/saga_steps.py": "erasure",
     # A speaker erasure's residue names the tables as its census keys; it reads documents
