@@ -16,52 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 306 tables + 8 views + 29 materialized views.
--- Counts: 305 tables + 8 views + 29 materialized views.
--- Counts: 276 tables + 6 views + 26 materialized views.
--- Counts: 277 tables + 6 views + 26 materialized views.
--- Counts: 279 tables + 6 views + 26 materialized views.
--- Counts: 280 tables + 6 views + 26 materialized views.
--- Counts: 280 tables + 8 views + 26 materialized views.
--- Counts: 281 tables + 8 views + 26 materialized views.
--- Counts: 282 tables + 8 views + 26 materialized views.
--- Counts: 284 tables + 8 views + 26 materialized views.
--- Counts: 285 tables + 8 views + 26 materialized views.
--- Counts: 286 tables + 8 views + 26 materialized views.
--- Counts: 294 tables + 8 views + 29 materialized views.
--- Counts: 295 tables + 8 views + 29 materialized views.
--- Counts: 297 tables + 8 views + 29 materialized views.
--- Counts: 299 tables + 8 views + 29 materialized views.
--- Counts: 300 tables + 8 views + 29 materialized views.
--- Counts: 301 tables + 8 views + 29 materialized views.
--- Counts: 302 tables + 8 views + 29 materialized views.
--- Counts: 306 tables + 8 views + 29 materialized views.
--- Counts: 307 tables + 8 views + 29 materialized views.
+-- Counts: 308 tables + 8 views + 29 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (306)
--- Tables (305)
--- Tables (276)
--- Tables (277)
--- Tables (279)
--- Tables (280)
--- Tables (281)
--- Tables (282)
--- Tables (284)
--- Tables (285)
--- Tables (286)
--- Tables (294)
--- Tables (295)
--- Tables (297)
--- Tables (299)
--- Tables (300)
--- Tables (301)
--- Tables (302)
--- Tables (306)
--- Tables (307)
+-- Tables (308)
 -- ======================================================================
 
 -- loom.acl_versions

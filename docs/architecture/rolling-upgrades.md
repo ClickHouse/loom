@@ -15641,20 +15641,22 @@ in ClickHouse as before.
      starts N-1 again while such a token lives.
 
 680. **Deployment moves and absorbs** (`loom.deployment_moves`, `loom.move_partitions` and
+
+683. **Deployment moves and absorbs** (`loom.deployment_moves`, `loom.move_partitions` and
      the columns `source` and `sealed` on `loom.instance_transfers`, migration
-     `355_deployment_moves.sql`; under the Postgres authority `loom.absorb_copies`,
+     `357_deployment_moves.sql`; under the Postgres authority `loom.absorb_copies`,
      Postgres migration `152_absorb_copies.sql`; the transfer kind `absorb`; the op
      `deployment.status`): N-1 neither reads nor writes the three tables, and its ledger
      rows name their columns, so the two new columns take their empty defaults. N-1's
      `instance.transfer.get` and `instance.transfer.list` validate a row's kind against a
      `Literal` without `absorb` and would answer 500 on one (rule 3). So while any live
-     replica, in every deployment sharing the database, has a schema version below 355, or
+     replica, in every deployment sharing the database, has a schema version below 357, or
      no heartbeat has been read, `instance.absorb` answers 503 (`absorb_ready`), and no
      absorb row exists while N-1 serves. N-1 answers `deployment.status` as an op it does
      not serve. `loom deployment move` and `loom instance absorb` are N's commands: each
      refuses stores whose migration ledgers differ from its own, a move copies with the
      source stopped, and an absorb runs its last pass so. `loom instance absorb`'s last
-     pass refuses while a replica runs below 355 or no heartbeat is read, and is run again
+     pass refuses while a replica runs below 357 or no heartbeat is read, and is run again
      after the rollout: it lands the orgs' bots with their flags (rule 598), which a build
      before them leaves out of a bot's tokens. A `--live` pass runs while N-1 serves, and
      N-1's `org.create`, sign-up and import worker do not read an absorb's claim of the
