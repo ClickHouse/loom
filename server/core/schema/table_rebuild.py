@@ -363,9 +363,9 @@ def preflight(ch: Any, sql: str) -> dict[str, tuple[str, int]]:
 
 
 def tool_command(table: str) -> str:
-    """The operator tool's command line for `table`, as a module: the image runs it so,
-    since the file has no execute bit there."""
-    return f"python -P -m scripts.ops.table_rebuild --table {table}"
+    """The operator tool's command line for `table`, as the module TOOL names: the image
+    runs it so, since the file has no execute bit there."""
+    return f"python -P -m {TOOL.removesuffix('.py').replace('/', '.')} --table {table}"
 
 
 def _rebuild_advice(table: str) -> str:
