@@ -4782,9 +4782,10 @@ than the one expected is `fail`, since another code path refused. The three toke
 call an op, which refuses a token that does not verify; `whoami` would describe it
 instead, with 200 and `authenticated` false. `canary_reach` is `not_run`
 (`token_roles_unread`) when `namespace.list_mine` could not read the token's
-roles. A webhook a probe registered by mistake is removed at once. The webhook probes are
-refused as anyone's, but leave no host on the `egress_refused` problem: a refusal under
-the canary principal tells no refusal observer. A round sends at most
+roles. A webhook a probe registered by mistake is removed at once, and a removal that
+fails logs a warning naming the webhook. The webhook probes are refused as anyone's, but
+leave no host on the `egress_refused` problem: a refusal under the canary principal tells
+no refusal observer. A round sends at most
 `security_canary_round_requests_max` requests and ends by
 `security_canary_round_timeout_s`; a check past either is `not_run` (`request_cap`,
 `timeout`). The canary's client sends to `public_base_url`'s scheme, host and port alone

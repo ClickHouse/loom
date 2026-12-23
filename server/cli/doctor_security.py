@@ -26,9 +26,10 @@ RUN = "/v1/admin/security_canary.run"
 RESULTS = "/v1/admin/security_canary.results"
 REMOVE = "/v1/admin/security_canary.remove"
 # Seconds between two reads of a running round, and between two progress lines.
-POLL_S = 2.0
-PROGRESS_S = 10.0
+POLL_S = 2.0  # not a setting: the client's pace, which no server sees
+PROGRESS_S = 10.0  # not a setting: the client's pace, which no server sees
 # Past the round's own deadline: its rows are written in the minute after it.
+# not a setting: the minute the server's round lease outlives the deadline
 GRACE_S = 60
 NEEDS_ADMIN = "loom doctor --security needs a platform admin token"
 NONE_FINISHED = "no security canary round has finished"

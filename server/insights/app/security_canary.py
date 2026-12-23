@@ -59,8 +59,10 @@ LEASE: Final = "security_canary.round"
 # The lease holder's suffix while `remove` runs: it names no round, so a start answers retry.
 _REMOVING: Final = "remove"
 # Seconds between two reads of the Health snapshot; the gauges report a reading for three.
+# not a setting: the gauges' freshness window is derived from it
 REFRESH_S: Final = 60.0
 # One request's own bound, inside the round's deadline.
+# not a setting: security_canary_round_timeout_s bounds it from above
 _REQUEST_S: Final = 30.0
 _AUDIENCE_HEADER: Final = "X-Loom-Audience"
 
@@ -496,7 +498,14 @@ async def _register(r: _Round, url: str) -> Answer:
     hook = a.body.get("webhook") if 200 <= a.status < 300 else None
     if isinstance(hook, Mapping) and hook.get("webhook_id"):
         gone = {"org": r.org, "namespace": r.b, "webhook_id": str(hook["webhook_id"])}
-        await r.send("/v1/webhook.remove", r.tokens.setup, gone, counted=False)
+        removed = await r.send("/v1/webhook.remove", r.tokens.setup, gone, counted=False)
+        if not 200 <= removed.status < 300:  # no row names a webhook: the log does
+            log.warning(
+                "security canary: webhook %s on %s was accepted and not removed (%s)",
+                gone["webhook_id"],
+                r.b,
+                canary.detail(removed),
+            )
     return a
 
 
@@ -720,8 +729,8 @@ async def start_or_attach(org: str) -> tuple[str, bool]:
             )
             return round_id, True
         held = await leases.holder_row(LEASE)
-        if held is not None and _held_round(held.holder):
-            return _held_round(held.holder), False
+        if held is not None and (held_id := _held_round(held.holder)):
+            return held_id, False
     raise BackendUnavailableError(
         "the security canary's round lease is held by a removal, or changed hands; retry"
     )

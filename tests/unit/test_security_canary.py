@@ -596,6 +596,8 @@ class _Server:
                 detail["reason"] = "egress_refused"
             return httpx.Response(422, json={"detail": detail})
         if path == "webhook.remove":
+            if "remove" in self.leaks:
+                return httpx.Response(503, json={"detail": {"code": "BACKEND_UNAVAILABLE"}})
             return httpx.Response(200, json={"removed": True})
         if path == "knowledge.upsert":
             if "invalid_upsert" in self.leaks:
@@ -722,6 +724,16 @@ async def test_a_refusal_that_does_not_hold_fails_its_check_alone(round_env) -> 
     assert got["reader_cannot_write"] == ("fail", "200")
     # A webhook accepted by mistake is removed at once.
     assert round_env["server"].paths.count("webhook.remove") == 4
+
+
+async def test_a_webhook_left_registered_is_logged_by_its_id(round_env, caplog) -> None:
+    round_env["leaks"] = frozenset({"webhook", "remove"})
+    await app.run_round(ORG, ROUND)
+    left = [r for r in caplog.records if "accepted and not removed" in r.getMessage()]
+    assert len(left) == 4
+    assert {r.levelname for r in left} == {"WARNING"}
+    assert f"webhook w-1 on {B}" in left[0].getMessage()
+    assert "503 BACKEND_UNAVAILABLE" in left[0].getMessage()
 
 
 async def test_an_unlisted_host_refused_by_its_lookup_fails_egress_unlisted(round_env) -> None:

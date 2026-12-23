@@ -299,8 +299,8 @@ async def handle_webhook_register(input: WebhookRegisterInput) -> WebhookRegiste
             f"{webhook_secret_org_prefix(input.org)}<letters and digits>, "
             "the name of an environment variable this org owns"
         )
-    # The security canary's probes are refused as anyone's, but sent to be: they leave no
-    # host on the outbound host problem for an operator to list.
+    # The security canary's probes are refused as anyone's are; inside expected_refusals
+    # they reach no refusal observer, so their hosts never land on the egress problem.
     expected = canary.is_canary(current_auth(), settings.security_canary_org)
     try:
         async with asyncio.timeout(settings.memory_webhook_ack_timeout_seconds):
