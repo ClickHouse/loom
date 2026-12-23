@@ -3531,9 +3531,9 @@ export function formFollowStore(f: SourceForm): boolean {
   return f.followStore && f.credentialMode === "shared" && f.kind === "recording";
 }
 
-/** The retention an add sends, or null for none: notion and linear name `all`, which the
- *  server needs there; gdrive names the scope picked; a recording source takes no scope,
- *  and names `follow_store` when it deletes what Zoom deleted. */
+/** The retention an add sends, or null for none: notion, linear and github name `all`,
+ *  which the server needs there; gdrive names the scope picked; a recording source takes
+ *  no scope, and names `follow_store` when it deletes what Zoom deleted. */
 function addRetention(
   f: SourceForm,
 ): { retention_days?: number; retention_scope?: "discussions" | "all"; follow_store?: true } | null {

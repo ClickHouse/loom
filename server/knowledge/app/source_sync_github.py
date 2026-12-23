@@ -963,14 +963,16 @@ async def _retire(
     own mechanism, a rule's and a scope's before any a lookup decides, so a stop a lookup
     meets leaves none of them undecided. The stored issues the turn listed are passed as
     listed, also on a turn with no candidate, so a deferred one listed again has its
-    record cancelled; no other copy is judged. Answers the candidates decided: every one
-    once `retire_absent` decided all it judged, else those it had answered."""
+    record cancelled; one an ignore list leaves out is never listed, so a deferral of its
+    rule's retirement stays while its repository retires nothing. No other copy is judged.
+    Answers the candidates decided: every one once `retire_absent` decided all it judged,
+    else those it had answered."""
     every = {f: copy for copies in by_repo.values() for f, copy in copies.items()}
     listed = {
         f: every[f]["source_uri"]
         for repo in read
         for f in repo.handled
-        if f in every and f not in candidates
+        if f in every and f not in candidates and f not in repo.ruled
     }
     if not (candidates or listed) or result.hold_stops:
         return ()  # nothing to judge, or a dependency holds the turn: the next one judges

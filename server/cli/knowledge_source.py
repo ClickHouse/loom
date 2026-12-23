@@ -364,7 +364,7 @@ def _register_add(ssub: Any) -> None:
         "--retention-scope",
         choices=("discussions", "all"),
         help="What retention reaches: meeting transcripts and Slack items, or every document "
-        "(notion and linear need all); default the kind's",
+        "(notion, linear and github need all); default the kind's",
     )
     p_add.add_argument(
         "--rule-json",

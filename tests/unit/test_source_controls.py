@@ -410,4 +410,4 @@ def test_retention_on_a_gated_kind_waits_for_the_fleet(
         behind.clear()
         seen.clear()
     asyncio.run(source_controls.require_controls_fleet(kind, days))
-    assert seen == [controls, sc.GITHUB_RETENTION_MIGRATION] if gated else [controls]
+    assert seen == ([controls, sc.GITHUB_RETENTION_MIGRATION] if gated else [controls])

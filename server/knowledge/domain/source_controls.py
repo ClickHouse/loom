@@ -182,7 +182,7 @@ def defaults(kind: str, source_id: str) -> Controls:
 
 class StoredControls(NamedTuple):
     controls: Controls
-    raw_scope: str  # '' when no call sent a scope: notion and linear need an explicit `all`
+    raw_scope: str  # '' when no call sent a scope: NO_TRANSCRIPTS kinds need an explicit `all`
     version: int = 0  # the row's version; 0 with no row of the live source id
 
 

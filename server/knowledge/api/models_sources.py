@@ -238,8 +238,8 @@ class SourceRetentionInput(BaseModel):
     retention_scope: Literal["discussions", "all"] | None = Field(
         None,
         description="discussions (meeting transcripts and Slack items) or all documents; "
-        "unset: the kind's default (discussions on gdrive, all elsewhere; notion and linear "
-        "need all).",
+        "unset: the kind's default (discussions on gdrive, all elsewhere; notion, linear and "
+        "github need all).",
     )
     follow_store: bool | None = Field(
         None,

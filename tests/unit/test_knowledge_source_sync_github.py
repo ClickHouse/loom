@@ -1308,6 +1308,31 @@ def test_a_deferred_issue_listed_again_has_its_deferral_cancelled(
     assert records.state(address) == "cancelled" and address in world.docs
 
 
+def test_a_deferred_ignored_issue_of_a_repository_that_fails_keeps_its_deferral(
+    world: _World, hub: FakeGitHub, records: Records
+) -> None:
+    world.sources = [
+        dataclasses.replace(world.sources[0], items=[_item(API, ignore_labels=["wontfix"])])
+    ]
+    hub.issue(API, 1, updated=10)
+    hub.issue(API, 2, updated=10)
+    _sync()
+    address = github.address(API, 1)
+    # A hold kept it when the rule retired it; it is labelled still, and changed again.
+    records.add(address, "store_retired", source_name="decks", mechanism="rule")
+    hub.issue(API, 1, updated=20, labels=("wontfix",))
+    hub.issue(API, 2, updated=30)
+    # Its page is handled, the next one fails: the repository is `no_access`.
+    hub.page_size = 1
+    hub.queue(f"/repositories/{hub.repos[API].repo_id}/issues", httpx.Response(500))
+    _sync()
+    state = _repositories(world)[API]
+    assert (state["status"], state["status_reason"]) == ("no_access", "http_500")
+    # Named only as the ignore list leaves it out: no listing outside the lists.
+    assert records.state(address) == "deferred" and address in world.docs
+    assert state["ruled"] == [1] and _removals(world) == {}
+
+
 def test_a_repository_the_installation_lists_by_its_id_under_another_name_keeps_its_issues(
     world: _World, hub: FakeGitHub
 ) -> None:

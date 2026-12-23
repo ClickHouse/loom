@@ -9,8 +9,14 @@
     "window_minutes": 15,
     "requests": "read",
     "sources": {
-      "failing": 1,
+      "failing": 2,
       "sample": [
+        {
+          "namespace": "team",
+          "name": "issues",
+          "status": "failed",
+          "no_access": ["acme/api", "acme/web"]
+        },
         {
           "namespace": "team",
           "name": "drive",
