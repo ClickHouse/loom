@@ -54,7 +54,7 @@ import sys
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final, Literal
 
 from server.cli.restore_report import (
@@ -189,8 +189,9 @@ def replay_start(points: Sequence[GroupPoint], group: Group) -> datetime:
 
 def restored_until(points: Sequence[GroupPoint], group: Group) -> datetime:
     """The latest time a row of the group's restored copy is taken to have been drawn at:
-    its point plus the margin. A row drawn later is taken as written after the restore."""
-    return next(p.point for p in points if p.group == group) + _margin()
+    its point plus the write margin. A row drawn later is taken as written after the
+    restore."""
+    return next(p.point for p in points if p.group == group) + pg.write_margin()
 
 
 # -- records --------------------------------------------------------------------------------
@@ -472,12 +473,17 @@ class JournalRun:
         how many failed. `from_ledger` and `ledger_redactions` are the erasures and
         redactions the reconcile's own steps run, which run once, from their richer
         entries. `ahead` holds, by table, the rows an apply writes before its replay (the
-        legal holds written back): a dry run reads them as restored, so it lists what the
-        apply does."""
+        legal holds written back): the listing reads them over the rows read before, and a
+        dry run's replay reads them as restored too, so both list what the apply does."""
         from server.cli import journal_widening
 
         if not self.replays:
             return 0
+        brought = {
+            (table, governance_replay.key_of(table, row)): dict(row)
+            for table, rows in (ahead or {}).items()
+            for row in rows
+        }
         run = _Run(
             restored,
             self.points,
@@ -487,11 +493,8 @@ class JournalRun:
             ledger_redactions=frozenset(ledger_redactions),
             erased=self.erased,
             unplaced=self.unplaced,
-            ahead={
-                (table, governance_replay.key_of(table, row)): row
-                for table, rows in (ahead or {}).items()
-                for row in rows
-            },
+            # An apply's replay reads them from the store, which holds them by then.
+            ahead={} if apply else brought,
         )
         failed = 0
         for record in sorted((r for r in self.records if selected(r, self.points)), key=_order):
@@ -502,8 +505,9 @@ class JournalRun:
         failed += await run.rebuild_mirrors()
         if reissue := [r for r in self.report.restrictive if r.status == "re-issue"]:
             self.reissue(*(f"  {r.kind} {r.record_id}: {r.detail}" for r in reissue))
+        heads = None if self.heads is None else {**self.heads, **brought}
         return failed + await journal_widening.report_widening(
-            self, restored, self.heads, apply=apply, ch=ch
+            self, restored, heads, apply=apply, ch=ch
         )
 
     def hold_back[E: Mapping[str, Any]](self, erasures: Iterable[E]) -> list[E]:
@@ -837,7 +841,7 @@ class _Run:
     registry_read: bool = False
     # A dry run's (table, key) -> the row an apply's step before the replay writes there,
     # which the dry run plans over as restored.
-    ahead: dict[tuple[str, tuple[Any, ...]], Mapping[str, Any]] = field(default_factory=dict)
+    ahead: Mapping[tuple[str, tuple[Any, ...]], Mapping[str, Any]] = field(default_factory=dict)
 
     @property
     def memory_store(self) -> Literal["clickhouse", "postgres"]:

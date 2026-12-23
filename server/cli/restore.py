@@ -693,10 +693,10 @@ async def _journal_replay(
     redactions: Sequence[Mapping[str, Any]] = (),
     ahead: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
 ) -> int:
-    """The journal's restrictive records made again (listed in a dry run, over the rows
-    `ahead` an apply writes first), then each widening change the restored store lacks
-    listed with its audit event, then the erasure residue census: how many failed, the
-    census's residue counting one."""
+    """The journal's restrictive records made again (listed in a dry run), then each
+    widening change the restored store lacks listed with its audit event, both over the
+    rows `ahead` an apply writes first, then the erasure residue census: how many failed,
+    the census's residue counting one."""
     if not journal.replays:
         return 0
     with timed(steps, "journal_replay") as step:
@@ -911,7 +911,7 @@ async def _reconcile(
     ):
         return 1
     # Before the erasures: a replay runs beside the legal holds the restored store holds.
-    if await _legal_holds(ch, store, apply=True, steps=steps) is None:
+    if (holds := await _legal_holds(ch, store, apply=True, steps=steps)) is None:
         return 1
     unfinished = 0
     if journal is not None:
@@ -927,6 +927,7 @@ async def _reconcile(
             steps=steps,
             erasures=[*erasures, *still_open],
             redactions=redactions,
+            ahead={"loom.legal_holds": holds.rows},
         )
         tally.failed += unfinished
         erasures = journal.hold_back(erasures)

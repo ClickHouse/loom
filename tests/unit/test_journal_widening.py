@@ -31,6 +31,7 @@ from server.core import governance_journal_store as journal_store
 from server.core.governance_fields import (
     GOVERNED_FIELDS,
     GOVERNED_SETTINGS,
+    GROUP_CONSENT,
     NO_CONTROL,
     OVERRIDE_LIMITS,
     QUOTA_UNIT_RULES,
@@ -76,7 +77,7 @@ TYPES = {
 @pytest.fixture(autouse=True)
 def _deployment(monkeypatch: pytest.MonkeyPatch) -> None:
     """A fixed margin, and every table's head in ClickHouse."""
-    monkeypatch.setattr(journal_replay, "_margin", lambda: MARGIN)
+    monkeypatch.setattr(pg, "write_margin", lambda: MARGIN)
     monkeypatch.setattr(pg, "enabled", lambda: False)
 
 
@@ -763,6 +764,30 @@ def test_a_release_names_the_hold_it_reverses_and_a_revoked_grant_supersedes_its
     assert f"superseded by {revoked[0]['record_id']}, do not redo" in text
 
 
+@pytest.mark.parametrize("apply", [True, False])
+def test_a_legal_hold_written_back_before_the_replay_is_read_as_restored(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch, apply: bool
+) -> None:
+    """After a ClickHouse restore under the Postgres authority the run writes back each
+    legal hold the record holds newer, once the widening rows were read. A release the
+    write-back carries is held, in an apply and a dry run alike; one it does not is listed."""
+    hold = {**HOLD_KEY, "state": "active", "targets": [], "version": _ns(T0 - timedelta(days=1))}
+    other = {**hold, "hold_no": 8}
+    at = T0 + timedelta(minutes=1)
+    rows = [
+        *_records(HOLDS, hold, {**hold, "state": "released"}, at),
+        *_records(HOLDS, other, {**other, "state": "released"}, at),
+    ]
+    written_back = {**hold, "state": "released", "version": _ns(T0 + timedelta(minutes=10))}
+    _Store(monkeypatch, (HOLDS, hold), (HOLDS, other))
+    run = _run(_journal(ring, rows), apply=apply)
+    assert asyncio.run(run.prepare("clickhouse")) == 0
+    asyncio.run(run.read_widening_heads("clickhouse", ch=None))
+    ahead = {HOLDS: [written_back]}
+    assert asyncio.run(run.replay("clickhouse", apply=apply, ch=None, ahead=ahead)) == 0
+    assert [w.ids for w in run.report.widening] == [{"hold_no": "8"}]
+
+
 def test_directory_changes_are_summed_for_a_re_provisioning(
     ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -791,7 +816,7 @@ def test_each_kind_of_lost_change_is_counted_and_filed_where_its_change_was(
     ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """After the backup an org's documents quota was raised, a namespace's cost cap lowered,
-    an admin consented to a bot for the org, a bot was enabled again and 50 people were
+    an admin consented to a bot for a group, a bot was enabled again and 50 people were
     granted a namespace. The lowered cap is made again; each widening change gets its event
     where its change was filed, and the report counts them by kind."""
     at = T0 + timedelta(minutes=1)
@@ -803,10 +828,11 @@ def test_each_kind_of_lost_change_is_counted_and_filed_where_its_change_was(
     consent = {
         "org": "acme",
         "bot_id": "triage",
-        "person_id": "-",
+        "person_id": "",
         "consent_id": "c-1",
-        "kind": "admin",
-        "namespaces": ["team"],
+        "kind": "admin_group",
+        "group_name": "support-team",
+        "ns_roles": [("team", "viewer")],
         "revoked": False,
     }
     joins = [
@@ -842,6 +868,8 @@ def test_each_kind_of_lost_change_is_counted_and_filed_where_its_change_was(
     [raised] = [w for w in run.report.widening if w.kind == "runtime_overrides"]
     assert raised.label == REDO["tenant.quota"].label
     assert raised.ids == {"kind": "tenant.quota", "key": '["acme", "documents"]'}
+    [group] = [w for w in run.report.widening if w.kind == "delegation_consents"]
+    assert (group.label, group.self_service) == (REDO[GROUP_CONSENT].label, False)
 
 
 def test_a_widening_before_the_governance_replay_start_is_in_the_backup(
@@ -924,7 +952,8 @@ def test_an_event_counts_the_members_its_readers_may_not_see(
         "bot_id": "triage",
         "person_id": "ada",
         "consent_id": "c-1",
-        "namespaces": ["team"],
+        "kind": "person",
+        "ns_roles": [("team", "viewer")],
         "revoked": False,
     }
     rows = [
@@ -934,7 +963,10 @@ def test_an_event_counts_the_members_its_readers_may_not_see(
         ),
         *_records(SA, account, {**account, "namespaces": ["team", "vault-x"]}, at),
         *_records(
-            "loom.delegation_consents", consent, {**consent, "namespaces": ["team", "vault-y"]}, at
+            "loom.delegation_consents",
+            consent,
+            {**consent, "ns_roles": [("team", "viewer"), ("vault-y", "viewer")]},
+            at,
         ),
     ]
     store = _Store(monkeypatch)
@@ -945,7 +977,7 @@ def test_an_event_counts_the_members_its_readers_may_not_see(
         ({"repo_group": "platform", "members": "1 added"}, "acme", "-"),
         ({"name": "ci-bot", "namespaces": "1 added"}, "acme", "-"),
         (
-            {"bot_id": "triage", "person_id": "ada", "consent_id": "c-1", "namespaces": "1 added"},
+            {"bot_id": "triage", "person_id": "ada", "consent_id": "c-1", "ns_roles": "1 added"},
             "acme",
             "-",
         ),
@@ -1028,7 +1060,7 @@ def test_every_kind_of_widening_change_has_its_redo() -> None:
         for (table, _), rule in GOVERNED_FIELDS.items()
         if rule.kind != "any_restrictive" and table != "loom.runtime_overrides"
     }
-    assert set(REDO) == widens | set(OVERRIDE_LIMITS) | {"setting"}
+    assert set(REDO) == widens | set(OVERRIDE_LIMITS) | {"setting", GROUP_CONSENT}
     for kind, redo in REDO.items():
         assert redo.label and redo.how, kind
         assert len(redo.label) <= 120 and len(redo.control) <= 120 and len(redo.how) <= 300, kind
@@ -1038,8 +1070,11 @@ def test_each_redo_names_the_ops_its_rules_name() -> None:
     """An event's redo and the journalled-fields table name the same ops for a change."""
     named: dict[str, set[str]] = defaultdict(set)
     for (table, _), rule in GOVERNED_FIELDS.items():
+        kind = table.removeprefix("loom.")
         if table != "loom.runtime_overrides" and rule.redo:
-            named[table.removeprefix("loom.")].add(rule.redo)
+            named[kind].add(rule.redo)
+        for value, op in rule.redo_by_value.items():
+            named[f"{kind}.{value}" if f"{kind}.{value}" in REDO else kind].add(op)
     for kind, (_, rule) in OVERRIDE_LIMITS.items():
         named[kind].add(rule.redo)
     named["tenant.quota"] |= {rule.redo for rule in QUOTA_UNIT_RULES.values()}

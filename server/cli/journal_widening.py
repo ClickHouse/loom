@@ -70,7 +70,7 @@ if TYPE_CHECKING:
     from server.cli.journal_replay import JournalRun
 
 EVENT: Final = "governance.restore_not_reapplied"
-# Keys one head read names, per table.
+# not a setting: the keys one head read of this command names, per table
 HEADS_BATCH: Final = 1_000
 # The most characters of a set's members one event names; the rest are counted.
 MEMBERS_SHOWN: Final = 300
@@ -126,9 +126,7 @@ def _key(table: str, entry: Mapping[str, Any]) -> Mapping[str, Any] | None:
 def _readable(table: str) -> bool:
     """Whether the table's head is read by its key here: a Postgres head keyed apart from
     its record is not."""
-    return governance_replay.head_store(table) == "clickhouse" or governance_replay.pg_writable(
-        table
-    )
+    return governance_replay.head_store(table) == "clickhouse" or TABLE_KEYS[table].in_postgres
 
 
 def checkable(table: str, entry: Mapping[str, Any]) -> bool:

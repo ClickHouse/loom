@@ -19763,9 +19763,15 @@ def test_an_org_admin_reads_a_widening_to_a_restricted_namespace_without_its_nam
             "consent_id": f"c-{tag}",
         },
     }
+    # The set that holds each kind's namespaces, and the member its widening added.
+    added = {
+        "service_accounts": ("namespaces", vault),
+        "delegation_consents": ("ns_roles", [vault, "viewer"]),
+    }
 
     def subject(kind: str) -> dict[str, Any]:
-        entry = {"key": entries[kind], "fields": {"namespaces": {"added": [vault]}}}
+        field, member = added[kind]
+        entry = {"key": entries[kind], "fields": {field: {"added": [member]}}}
         redo = redo_of(kind, entry["key"])
         return NotReapplied(
             restore_id=f"restore-{tag}",
@@ -19775,7 +19781,7 @@ def test_an_org_admin_reads_a_widening_to_a_restricted_namespace_without_its_nam
             kind=kind,
             change_id=f"change-{kind}-{tag}",
             committed_at=datetime.now(UTC),
-            fields=["namespaces"],
+            fields=[field],
             ids=journal_widening.ids(f"loom.{kind}", entry, (org, "-")),
             label=redo.label,
             control=redo.control,
@@ -19814,5 +19820,6 @@ def test_an_org_admin_reads_a_widening_to_a_restricted_namespace_without_its_nam
 
     # The positive control: the org admin reads both events.
     wait_until(lambda: len(read()) == 2, max_wait=15, description="the org admin reads both")
-    named = sorted(json.loads(row["subject"])["ids"].get("namespaces") for row in read())
-    assert named == ["1 added", "1 added"]
+    subjects = [json.loads(row["subject"]) for row in read()]
+    counted = {s["kind"]: s["ids"].get(added[s["kind"]][0]) for s in subjects}
+    assert counted == {"service_accounts": "1 added", "delegation_consents": "1 added"}

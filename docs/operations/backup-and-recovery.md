@@ -1648,18 +1648,20 @@ writes one `governance.restore_not_reapplied` audit event for each row of it (wi
 
 - The check reads the restored rows once the outbox is drained, before any step of the run
   writes to the restored store, so a version the source cleanup or the replay writes never
-  reads as holding a widening of the same row. A row drawn after the change was recorded
-  holds it, or a later change of the row, when the restored copy could hold that version:
-  drawn before the group's point plus the write margin, and before each restrictive record
-  of the row whose replay may version the row after the change. The replay versions a row
-  at its record's commit time rounded up to the second, or a second past the version it
-  wrote for the record before. Any other row holds the change when it holds its values: an
-  older row, one drawn at the same time, and one drawn later, such as a row an earlier run
-  of the same restore wrote. So a second run lists every change the first listed, and may
-  list one more, as superseded: a change the first run found held in a row drawn before a
-  later restriction of the same field, once the replay wrote that restriction over it.
-  The outbox is never asked: a backup copies its tables one after another, so a restored
-  outbox row says nothing about the table the change was made in.
+  reads as holding a widening of the same row. A legal hold the run writes back from the
+  Postgres record is read as the restored row, in an apply and a dry run alike: it holds
+  what the record holds, a release made after the point among it. A row drawn after the
+  change was recorded holds it, or a later change of the row, when the restored copy could
+  hold that version: drawn before the group's point plus the write margin, and before each
+  restrictive record of the row whose replay may version the row after the change. The
+  replay versions a row at its record's commit time rounded up to the second, or a second
+  past the version it wrote for the record before. Any other row holds the change when it
+  holds its values: an older row, one drawn at the same time, and one drawn later, such as a
+  row an earlier run of the same restore wrote. So a second run lists every change the first
+  listed, and may list one more, as superseded: a change the first run found held in a row
+  drawn before a later restriction of the same field, once the replay wrote that restriction
+  over it. The outbox is never asked: a backup copies its tables one after another, so a
+  restored outbox row says nothing about the table the change was made in.
 - The event is filed where the change's own record was: its namespace, its org (namespace
   `-`) or the deployment (`-`, `-`). `audit.list` shows a namespace's event to that
   namespace's readers and an org's event to the org's admins. No token's `audit.list` reads

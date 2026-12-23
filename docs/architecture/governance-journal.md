@@ -695,9 +695,9 @@ the governance tables' replay start whose change the restored store lacks
 was. It decides from the restored rows read once the outbox is drained, before any step
 writes to the restored store, so a version the replay or the source cleanup writes never
 reads as holding a lost change. A row's version alone says it holds a change only when the
-restored copy could hold that version: drawn before the group's point plus the margin and
-before each restrictive record of the row whose replay may version the row after the
-change. Any other row is decided by its values, so a second run of the same restore lists
+restored copy could hold that version: drawn before the group's point plus the write
+margin and before each restrictive record of the row whose replay may version the row after
+the change. Any other row is decided by its values, so a second run of the same restore lists
 every change the first did, and as superseded a change the first found held in a row that
 a later restriction's replay then wrote. The event names a set's members only where every
 reader of its scope sees them, and counts any other set's, a namespace among them. The event

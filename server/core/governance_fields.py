@@ -1059,9 +1059,13 @@ _BUDGET = Redo(
     "latency budget raised", NO_CONTROL, "a platform admin raises it again (`/v1/admin/budget.set`)"
 )
 
-# Each widening change by its record's kind, and a runtime override's by the override's kind
-# (`redo_of`): tests/unit/test_journal_widening.py holds every kind that can widen to a
-# row, and each control to a page and tab the dashboard shows.
+# A group consent (`person_id` ''), which an org admin sets, apart from a person's own.
+GROUP_CONSENT: Final = "delegation_consents.admin_group"
+
+# Each widening change by its record's kind, a runtime override's by the override's kind
+# and a group consent's by `GROUP_CONSENT` (`redo_of`): tests/unit/test_journal_widening.py
+# holds every kind that can widen to a row, and each control to a page and tab the
+# dashboard shows.
 REDO: Final[Mapping[str, Redo]] = {
     "namespace_grants": Redo(
         "access granted",
@@ -1139,6 +1143,13 @@ REDO: Final[Mapping[str, Redo]] = {
         "a repository admin sets its access again (`code.repo.set_access`), or adds it again "
         "(`code.repo.add`)",
     ),
+    "code_repo_audience": Redo(
+        "repository audience widened",
+        NO_CONTROL,
+        "a maintainer sets its audience grants again (`code.repo.set_access`), an org admin "
+        "for `public`; an operator entry's grants are stored again at the next start while "
+        "`LOOM_CONFIG_GENERATION` is above the restored row's",
+    ),
     "code_repo_groups": Redo(
         "repository group widened",
         NO_CONTROL,
@@ -1163,6 +1174,11 @@ REDO: Final[Mapping[str, Redo]] = {
         NO_CONTROL,
         "the person accepts the bot's next consent link (`delegation.grant`)",
         True,
+    ),
+    GROUP_CONSENT: Redo(
+        "group consent to a bot given or widened",
+        NO_CONTROL,
+        "an org admin sets the group consent again (`delegation.admin_consent.set`)",
     ),
     "blacklist": Redo(
         "blacklist pattern lifted",
@@ -1199,11 +1215,16 @@ REDO: Final[Mapping[str, Redo]] = {
 
 
 def redo_of(kind: str, key: Mapping[str, Any]) -> Redo:
-    """How a widening record's row is made again: its kind's `REDO` entry, or a runtime
-    override's by the override's own kind. A kind `REDO` does not name (a newer build's
-    override, or one recorded without its kind) takes an entry with no control that names
-    the ops its table's field rules name."""
-    name = str(key.get("kind") or "") if kind == "runtime_overrides" else kind
+    """How a widening record's row is made again: its kind's `REDO` entry, a runtime
+    override's by the override's own kind, or a group consent's (`person_id` '').
+    A kind `REDO` does not name (a newer build's override, or one recorded without its
+    kind) takes an entry with no control that names the ops its table's field rules name."""
+    if kind == "runtime_overrides":
+        name = str(key.get("kind") or "")
+    elif kind == "delegation_consents" and key.get("person_id") == "":
+        name = GROUP_CONSENT
+    else:
+        name = kind
     return REDO.get(name) or _unnamed_redo(kind)
 
 
