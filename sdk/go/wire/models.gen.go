@@ -648,6 +648,7 @@ type AuditListInput struct {
 	EventType       Optional[string]   `json:"event_type,omitempty"`
 	Actor           Optional[[]string] `json:"actor,omitempty"`
 	Since           Optional[string]   `json:"since,omitempty"`
+	Until           Optional[string]   `json:"until,omitempty"`
 	Limit           *int64             `json:"limit,omitempty"`
 	Cursor          Optional[string]   `json:"cursor,omitempty"`
 	Fields          Optional[[]string] `json:"fields,omitempty"`
@@ -5174,6 +5175,34 @@ type CompletableEntry struct {
 	Visibility  *string `json:"visibility,omitempty"`
 	Title       *string `json:"title,omitempty"`
 	Description *string `json:"description,omitempty"`
+}
+
+// ComplianceExportInput is the request to compliance.export.
+type ComplianceExportInput struct {
+	Org      string    `json:"org"`
+	Since    string    `json:"since"`
+	Until    string    `json:"until"`
+	Sections *[]string `json:"sections,omitempty"`
+	ReadRows *bool     `json:"read_rows,omitempty"`
+}
+
+// ComplianceExportOutput is the response from compliance.export.
+type ComplianceExportOutput struct {
+	IgnoredArgs    *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean     *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored       *bool              `json:"mirrored,omitempty"`
+	Degraded       *[]string          `json:"degraded,omitempty"`
+	Org            string             `json:"org"`
+	Since          string             `json:"since"`
+	Until          string             `json:"until"`
+	Role           string             `json:"role"`
+	Scope          *string            `json:"scope,omitempty"`
+	ScopeStatement string             `json:"scope_statement"`
+	Sections       []SectionEstimate  `json:"sections"`
+	EstimatedBytes int64              `json:"estimated_bytes"`
+	MaxBytes       int64              `json:"max_bytes"`
+	KeyID          string             `json:"key_id"`
+	Stream         StreamPlan         `json:"stream"`
 }
 
 // ConfirmIn is a model used by Loom operations.
@@ -24573,6 +24602,12 @@ type SearchTraceLogRow struct {
 	Operation      *string   `json:"operation,omitempty"`
 }
 
+// SectionEstimate is a model used by Loom operations.
+type SectionEstimate struct {
+	Section string `json:"section"`
+	Bytes   int64  `json:"bytes"`
+}
+
 // SeenDecision is a model used by Loom operations.
 type SeenDecision struct {
 	Namespace string `json:"namespace"`
@@ -25894,6 +25929,12 @@ type StoredFindingDay struct {
 	RulesSkipped []string         `json:"rules_skipped"`
 	Rose         []string         `json:"rose"`
 	RuleChanged  []string         `json:"rule_changed"`
+}
+
+// StreamPlan is a model used by Loom operations.
+type StreamPlan struct {
+	Path *string                    `json:"path,omitempty"`
+	Body map[string]json.RawMessage `json:"body"`
 }
 
 // SuccessorRef is a model used by Loom operations.

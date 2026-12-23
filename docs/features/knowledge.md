@@ -4754,15 +4754,15 @@ document is never served from the index. The answer says what ranked the leg:
 miss a near chunk that the scan finds. Send `brute_force: true` for the exact ranking;
 a request can only ask for the more exact method.
 
-| `reason`     | The search was ranked by brute force because                                                                   | In `degraded` |
-| ------------ | -------------------------------------------------------------------------------------------------------------- | ------------- |
-| `building`   | the index is not ready: it is being built, or built again after an erasure or a change of the embedding model  | no            |
-| `merging`    | the index is in too many parts for this page size, or holds rows outside a graph; ClickHouse's merges fix both | no            |
-| `filtered`   | the request carries a filter, or a source of the namespace is withheld                                         | no            |
-| `page_size`  | the request asks for more rows than an index read returns (a vector leg over 125 rows)                         | no            |
-| `requested`  | the request sent `brute_force`                                                                                 | no            |
-| `unverified` | nothing vouched for the index in the last ten minutes, or its state could not be read                          | yes           |
-| `failed`     | a read of the index failed, passed its one-second limit or could not fill the page; the index is left for 30 s | yes           |
+| `reason`     | The search was ranked by brute force because                                                                    | In `degraded` |
+| ------------ | --------------------------------------------------------------------------------------------------------------- | ------------- |
+| `building`   | the index is not ready: it is being built, or built again after an erasure or a change of the embedding model   | no            |
+| `merging`    | the index is in too many parts for this page size, or holds rows outside a graph; ClickHouse's merges fix both  | no            |
+| `filtered`   | the request carries a filter, a source of the namespace is withheld, or the caller's reads leave rows of it out | no            |
+| `page_size`  | the request asks for more rows than an index read returns (a vector leg over 125 rows)                          | no            |
+| `requested`  | the request sent `brute_force`                                                                                  | no            |
+| `unverified` | nothing vouched for the index in the last ten minutes, or its state could not be read                           | yes           |
+| `failed`     | a read of the index failed, passed its one-second limit or could not fill the page; the index is left for 30 s  | yes           |
 
 A filtered search is always ranked by the scan, which filters before it ranks and is
 exact. The filters are `tags`, `exclude_tags`, `since_seconds`, `since`, `until`,

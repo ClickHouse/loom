@@ -6569,6 +6569,69 @@ def test_an_org_admin_neither_reads_nor_sets_another_orgs_model_calls(
     assert (read["enabled"], read["reason"], read["updated_by"]) == (False, "AI off", "ann")
 
 
+def test_an_evidence_pack_refusal_tells_no_outsider_whether_an_export_runs(
+    control_plane_url, mint_test_token
+) -> None:
+    """An admin of another org and a namespace admin of the org, naming the org to
+    `compliance.export` and to `POST /v1/compliance/pack`, get the same 403 while an export
+    of the org holds its lease as when none does. The 409 `export_running` answers the
+    org's own admin alone, and no refusal holds a plan, a pack or a word of the export."""
+    from server.core import leases, pg
+    from server.insights.app.compliance import lease_name
+
+    with httpx.Client(base_url=control_plane_url, timeout=30.0) as c:
+        authority = c.get("/v1/health").json()["storage_authority"]
+    # The lease is taken in this process: it must land in the store the server reads.
+    assert pg.enabled() == (authority == "postgres"), (
+        "the pytest process needs the server's LOOM_STORAGE_AUTHORITY"
+    )
+    org, other = unique_org("pack-a"), unique_org("pack-b")
+    admin = mint_test_token(org=org, namespaces=["*"], roles=["org_admin"], subject="ann")
+    outsiders = {
+        "other org admin": mint_test_token(
+            org=other, namespaces=["*"], roles=["org_admin"], subject="ben"
+        ),
+        "ns admin": mint_test_token(
+            org=org, namespaces=["team"], roles=["admin", "writer"], subject="lee"
+        ),
+    }
+    until = datetime.now(UTC) + timedelta(hours=1)
+    window = {"since": (until - timedelta(days=7)).isoformat(), "until": until.isoformat()}
+    body = {"org": org, **window}
+
+    def refusals() -> dict[tuple[str, str], tuple[int, str, str]]:
+        answers = {}
+        for who, token in outsiders.items():
+            for path in ("compliance.export", "compliance/pack"):
+                r = _post(control_plane_url, token, path, body)
+                assert r.headers.get("content-type", "").startswith("application/json"), (
+                    who,
+                    path,
+                    r.text[:300],
+                )
+                assert "running" not in r.text, (who, path, r.text[:300])
+                detail = r.json()["detail"]
+                answers[(who, path)] = (r.status_code, detail["code"], detail["message"])
+        return answers
+
+    idle = refusals()
+    assert {status for status, _, _ in idle.values()} == {403}, idle
+
+    async def while_an_export_runs() -> tuple[httpx.Response, dict[tuple[str, str], Any]]:
+        lease = await leases.take(lease_name(org), ttl_s=120, holder="leak-export")
+        assert lease is not None
+        try:
+            return _post(control_plane_url, admin, "compliance.export", body), refusals()
+        finally:
+            await lease.release()
+
+    running, held = _in_process.run(while_an_export_runs)
+    # The org's own admin is told, so the server reads the lease this test holds.
+    assert running.status_code == 409, running.text[:300]
+    assert running.json()["detail"]["reason"] == "export_running"
+    assert held == idle
+
+
 @pytest.mark.parametrize("who", ["writer", "ns admin", "other org admin", "end user"])
 def test_only_the_orgs_admin_sets_or_clears_its_extraction_policy_and_a_namespaces_admin_reads_its_own(
     control_plane_url, mint_test_token, who: str

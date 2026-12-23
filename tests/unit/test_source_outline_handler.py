@@ -110,7 +110,7 @@ async def test_ordinary_outline_wins_as_a_complete_copy(world, monkeypatch):
     input, _plan, phases = world
     documents.get_one.side_effect = None
     documents.get_one.return_value = SimpleNamespace(
-        title="Ordinary title", source_class="asserted"
+        namespace="team", title="Ordinary title", source_class="asserted"
     )
     row = SimpleNamespace(
         chunk_idx=0, content="Ordinary section.", chunk_metadata="{}", hidden=0, hidden_reason=""

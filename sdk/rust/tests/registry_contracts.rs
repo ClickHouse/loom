@@ -11551,6 +11551,22 @@ fn audit_reads() {
     );
 }
 #[test]
+fn compliance_export() {
+    let value: clickhouse_loom::ComplianceExportInput =
+        serde_json::from_str("{\"org\":\"sample\",\"since\":\"sample\",\"until\":\"sample\"}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::ComplianceExportOutput = serde_json::from_str("{\"org\":\"sample\",\"since\":\"sample\",\"until\":\"sample\",\"role\":\"sample\",\"scope_statement\":\"sample\",\"sections\":[],\"estimated_bytes\":1,\"max_bytes\":1,\"key_id\":\"sample\",\"stream\":{\"body\":{}}}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["scope"],
+        serde_json::from_str::<serde_json::Value>("\"caller_reach\"").unwrap(),
+        "compliance.export:scope"
+    );
+}
+#[test]
 fn namespace_register() {
     let value: clickhouse_loom::NamespaceRegisterInput = serde_json::from_str(
         "{\"org\":\"sample\",\"namespace\":\"sample\",\"owner_email\":\"sample\"}",

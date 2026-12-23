@@ -549,12 +549,17 @@ chdb-core release. If PyPI does not answer,
 the release check fails and holds the final Python SDK until the failed jobs run again.
 It builds both wheels, checks what the server wheel carries, scans the pinned set for a
 critical CVE with a fix, installs binaries only on each platform with Python 3.12 and
-3.13, and runs `scripts/gates/lite_smoke.py`. It also packs the npx launcher and
+3.13, and runs `scripts/gates/lite_smoke.py`. On the Linux x86_64 cell with Python 3.12
+it then runs `scripts/gates/no_network_smoke.py` against the installed Lite with the
+network fenced off
+([what CI checks](../operations/run-with-no-network.md#what-ci-checks)). It also packs
+the npx launcher and
 checks that it can invoke the Lite command from the built wheels on each platform.
 The release workflow calls it at the tag (`lite`). On a final release, `pypi-lite`
 publishes both wheels before `npm-lite` publishes the tested tarball.
 The Lite workflow runs on a pull request that
-touches anything the server wheel ships or the Python SDK the smoke drives, on every
+touches anything the server wheel ships, the Python SDK the smoke drives or a script the
+smoke runs (`scripts/gates/lite_*.py`, `scripts/gates/no_network_*`), on every
 cell when Lite's own files change and on one cell (Linux x86_64, Python 3.12) otherwise,
 and on every cell on main and nightly. In the release workflow the preflight reports the
 same check as a warning, and once both releases are on PyPI the job that

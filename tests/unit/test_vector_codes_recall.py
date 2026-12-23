@@ -1060,7 +1060,7 @@ def _built_where() -> dict[str, str]:
     from server.knowledge.app.search import HybridSearchQuery, _common_where
 
     knowledge = HybridSearchQuery("o", ("n",), "m", [0.1], 5)
-    return {"knowledge_scan": " AND ".join(_common_where(knowledge)[0])}
+    return {"knowledge_scan": " AND ".join(asyncio.run(_common_where(knowledge))[0])}
 
 
 def test_each_read_filter_binds_only_the_scope_and_holds_the_sites_predicates() -> None:

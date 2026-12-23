@@ -659,6 +659,7 @@ P_KEPT: tuple[Kept, ...] = (
             *_seq(
                 "erasure.store.steps_principals.rewrite_live_rows",
                 "code_index_state",
+                "compliance_exports",
                 "document_rules",
                 "knowledge_source_archive_imports",
             ),
@@ -668,6 +669,7 @@ P_KEPT: tuple[Kept, ...] = (
                 "erasure.store.steps_archive_imports.blank_by_user",
                 "knowledge_source_archive_imports",
             ),
+            *_seq("erasure.store.steps_compliance_exports.blank_by_user", "compliance_exports"),
             *_seq("erasure.store.steps_lineage._scrub", "decision_sources", "documents"),
             # the links, aliases, facet values, derivation records and audit samples the
             # user wrote or that name the user, each table pair read by whole key

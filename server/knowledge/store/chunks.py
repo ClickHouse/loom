@@ -352,29 +352,29 @@ async def list_for_doc(
     """All active (non-superseded) chunks for one document, ordered by chunk_idx, hidden
     ones included: each reader filters by `hidden`."""
     ch = ch or _default_client()
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "em": embedding_model,
+        "uri": source_uri,
+    }
+    names = await label_scope.where(params, org=org, targets=[namespace])
     rows = await ch.query_all(
-        """
+        f"""
         SELECT org, namespace, source_uri, chunk_idx, content, tags,
                doc_metadata, chunk_metadata, ingested_at, doc_superseded_at,
                embedding_model, embedding_dim, embedding, created_at,
                embed_attempts, embed_last_error, embed_failed_at, doc_version,
                toString(hidden_reason) AS hidden_reason, hidden
         FROM loom.chunks
-        WHERE org = {org:String}
-          AND namespace = {ns:String}
-          AND embedding_model = {em:String}
-          AND source_uri = {uri:String}
-          AND """
-        + _LIVE_OF_MODEL_SQL
-        + """
+        WHERE org = {{org:String}}
+          AND {names}
+          AND embedding_model = {{em:String}}
+          AND source_uri = {{uri:String}}
+          AND {_LIVE_OF_MODEL_SQL}
         ORDER BY chunk_idx ASC
         """,
-        params={
-            "org": org,
-            "ns": namespace,
-            "em": embedding_model,
-            "uri": source_uri,
-        },
+        params=params,
     )
     return [_hydrate(r) for r in rows]
 
@@ -1038,7 +1038,8 @@ async def find_doc_duplicate_clusters(
     scan leaves out; '' leaves out none.
     """
     ch = ch or _default_client()
-    params: dict[str, Any] = {"org": org, "ns": namespace, "lim": int(limit)}
+    params: dict[str, Any] = {"org": org, "lim": int(limit)}
+    names = await label_scope.where(params, org=org, targets=[namespace])
     rows = await ch.query_all(
         f"""
         SELECT
@@ -1047,7 +1048,7 @@ async def find_doc_duplicate_clusters(
             groupArray(50)((doc_id, source_uri, title, ingested_at)) AS docs
         FROM loom.documents FINAL
         WHERE org = {{org:String}}
-          AND namespace = {{ns:String}}
+          AND {names}
           AND superseded_at IS NULL
           AND content_sha256 != ''{_excluded(exclude, params)}
         GROUP BY content_sha256
@@ -1075,19 +1076,18 @@ async def find_chunk_duplicate_clusters(
     """
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "ns": namespace, "lim": int(limit)}
+    names = await label_scope.where(params, org=org, targets=[namespace])
     rows = await ch.query_all(
-        """
+        f"""
         SELECT
             content_sha256,
             count() AS chunk_count,
             uniqExact(source_uri) AS uri_count,
             groupArray(20)((source_uri, chunk_idx)) AS samples
         FROM loom.chunks
-        WHERE org = {org:String}
-          AND namespace = {ns:String}
-          AND """
-        + _LIVE_SQL
-        + """
+        WHERE org = {{org:String}}
+          AND {names}
+          AND {_LIVE_SQL}
           AND content_sha256 != ''"""
         + _excluded(exclude, params)
         + """
@@ -1119,25 +1119,22 @@ async def find_doc_by_content_sha256(
     if not content_sha256:
         return None
     ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "sha": content_sha256, "ex": excluding_source_uri}
+    names = await label_scope.where(params, org=org, targets=[namespace])
     row = await ch.query_one(
-        """
+        f"""
         SELECT source_uri, doc_id, title, ingested_at
         FROM loom.documents FINAL
-        WHERE org = {org:String}
-          AND namespace = {ns:String}
-          AND content_sha256 = {sha:String}
+        WHERE org = {{org:String}}
+          AND {names}
+          AND content_sha256 = {{sha:String}}
           AND content_sha256 != ''
-          AND source_uri != {ex:String}
+          AND source_uri != {{ex:String}}
           AND superseded_at IS NULL
         ORDER BY ingested_at DESC
         LIMIT 1
         """,
-        params={
-            "org": org,
-            "ns": namespace,
-            "sha": content_sha256,
-            "ex": excluding_source_uri,
-        },
+        params=params,
     )
     return cast(DocHashMatch | None, row)
 

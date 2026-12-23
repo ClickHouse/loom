@@ -1739,7 +1739,7 @@ async def test_a_chunk_served_inside_the_first_calls_time_window_is_served_after
 
     async def where(q: Any, ch: Any) -> Any:
         scopes.append(q)
-        return search._common_where(q)
+        return await search._common_where(q)
 
     async def chunks_at(keys: Any, fields: Any, where: Any, params: Any, *, ch: Any) -> Any:
         if params.get("since") is not None and written < params["since"]:
