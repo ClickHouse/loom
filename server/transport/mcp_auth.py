@@ -288,8 +288,9 @@ async def _plane_namespace(
             source = await resolve_code_source(org, "", auth)
             if source.basis == "scope" and source.namespace not in unchecked | kept:
                 near = [source.namespace]
-        answer = unknown_namespace if code_read else nr.unknown_result
-        return answer(ns, near), unverified
+        if code_read:
+            return unknown_namespace(ns, near), unverified
+        return nr.unknown_result(ns, near, org), unverified
 
     if ns in known:
         told, failed = await told_of(ns)

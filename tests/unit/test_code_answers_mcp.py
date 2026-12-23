@@ -403,7 +403,7 @@ def test_a_write_and_a_tracker_read_of_an_unknown_name_stay_errors(
     assert default in said() and checkout not in said()
     assert checkout in said(scope=APP) and default not in said(scope=APP)
     # A default the page added or retired is refused to a code tool that names none.
-    page = frozenset({(str(settings.code_org), MAIN)})
+    page = frozenset({(ORG, MAIN)})
     monkeypatch.setattr(repos, "page_namespaces", lambda: page)
     assert "omit `namespace`" not in said()
 
