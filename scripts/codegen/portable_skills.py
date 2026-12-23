@@ -213,7 +213,7 @@ EDITS: dict[str, tuple[Edit, ...]] = {
             "and one next action, from the\nstep that failed.",
         ),
         Edit(
-            "The user decides it by saying so\nin a session, which the capture adopts, or by"
+            "The user decides it by saying so in a session, which the capture\nadopts, or by"
             " pinning it.",
             "The user decides it by pinning it.",
         ),

@@ -8,6 +8,7 @@ from typing import Any
 
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app.search.scoring import _score_explanation
+from server.memory.domain.memory_stage import may_be_undecided
 from server.memory.domain.transcript_rows import is_hint_key
 
 log = logging.getLogger(__name__)
@@ -206,7 +207,7 @@ def _decorate_hits(
         )
 
 
-def _dedup_redundant_chunks(hits: list[Any]) -> list[Any]:
+def _dedup_redundant_chunks(hits: list[Any], *, settled_only: bool = False) -> list[Any]:
     """Drop a chunk whose passage is near-duplicate of a higher-ranked item.
 
     Greedy, rank-ordered, LLM- and embedding-free (token-set containment /
@@ -218,6 +219,9 @@ def _dedup_redundant_chunks(hits: list[Any]) -> list[Any]:
     alpha-only (digits stripped), so "score 124" and "score 132" tokenize
     identically — fact-vs-fact dedup would collapse two distinct numeric
     values into one (the de-atomization trap).
+
+    With `settled_only` the caller drops the undecided facts later, so one that may be
+    undecided drops no chunk.
     """
     from server.memory.domain.passage_trim import (
         _content_token_set,
@@ -239,7 +243,11 @@ def _dedup_redundant_chunks(hits: list[Any]) -> list[Any]:
                 continue
         out.append(h)
         # a hint note holds several claims: its words drop no chunk
-        if excerpt and not is_hint_key(getattr(h, "memory_key", "")):
+        if (
+            excerpt
+            and not is_hint_key(getattr(h, "memory_key", ""))
+            and not (settled_only and may_be_undecided(h))
+        ):
             kept_sets.append(cand_set)
     return out
 

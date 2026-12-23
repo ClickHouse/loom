@@ -891,6 +891,8 @@ async def _set_conflict_verdict(
             new_user_id=input.user_id,
             new_valid_at=conflict_date(input.valid_at, input.valid_to),
             write_scope=_write_scope(input),
+            write_tags=input.tags or (),
+            undecided=memory_stage.row_stage(w.memory_row) == "undecided",
             **check_kwargs,
         )
     # An undecided write, or a distilled event, disputes nothing: its conflict lands clear,
@@ -997,7 +999,8 @@ def _still_undecided(w: _SetWrite, merged_into: Any) -> list[str]:
         return []
     return [
         f"still_undecided: {merged_into.memory_key!r} holds this text as an idea nobody "
-        "decided, and nothing was written. To decide it, send memory.update for that key "
+        "decided, and nothing was written. Until it is decided, automatic recall serves "
+        "neither. To decide it, send memory.update for that key "
         "with its current `tags` except `decision:proposed`. When the user decided it, send "
         "the `kept_tags` memory.get answers instead, which mark the text as said by the user; "
         "an idea only the assistant said stays undecided without them."

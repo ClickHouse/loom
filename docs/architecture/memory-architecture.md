@@ -85,7 +85,7 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
    people change [protected memories](security.md#memory-protection), an agent's new pin,
    and a new text or scope under a pin an agent made, beside a pinned row a person stands
    behind answers 423. With that rule on or off, an agent's restatement of a protected row
-   keeps its type, scope, end, sensitivity and higher confidence.
+   keeps its type, scope, repositories, end, sensitivity and higher confidence.
 4. **Expiry** (`_set_expiry`). `ttl_seconds`, `valid_to` and type or namespace retention
    become `expires_at`.
 5. **Prepare the value** (`_set_prepare_value`): canonical JSON, `content_sha256`, the
@@ -3345,7 +3345,7 @@ person. Tags match as stored, case-sensitively.
   in the stack's pinned and recent reads. Over search hits it runs in Python
   (`serve_line.drop_out_of_line`): a pack asks the search for five hits more
   (`OUT_OF_LINE_SLACK`) and cuts its ranked hits back to `top_k`, so the hits it drops
-  do not leave the section short, and keeps the computed, derived and observation rows
+  do not leave the section short, and keeps the computed and derived rows
   the search serves on top of them (`context_block.is_tier0`); the search judges a pack's
   taken-up hits on the pack's line before it cuts them to three
   (`MemorySearchInput._serve_line`), so a hit off it gives its place to the next one;
@@ -3355,6 +3355,44 @@ person. Tags match as stored, case-sensitively.
   lessons and the profile digest leave out every
   scoped row (`SCOPED_SQL`). `in_line` and `in_line_sql` are twins checked on the same
   rows (`tests/unit/test_fact_scope.py`).
+- **Undecided and other repositories' memories.** Every automatic surface but
+  `loom_search` leaves both out (`serve_line.drop_unsettled`). A `repo:` tag without
+  `scope:branch` says where a memory was learned, so a row tagged only with repositories
+  the request does not name is left out (`fact_scope.same_repository`, and
+  `same_repository_sql`, its twin checked on the same rows); a request that names none is
+  served every row. `X-Loom-Repo-Ids` names them, at most 16
+  (`request_repo.current_request_repos`), since a fork's memories may carry the
+  upstream's tag and `X-Loom-Repo` holds one id; `memory.for_file` takes the `repo:` tags
+  of its request. The statements of the startup listing, the stack and `memory.for_file`
+  hold both conditions before their limits. A pack's search holds the repository's in each
+  leg that reads memory rows (`MemorySearchInput._repo_tags`, `search_sql.hard_tag_where`),
+  as does the procedure match of a pack or the stack; the chunk leg tests a chunk's parent
+  key, which one row of those repositories keeps, and a chunk of no memory row stays. A
+  chunk of a session's raw turns names the first memory of its capture, whose stage and
+  scope say nothing of the other turns, so it is judged by that memory's repository alone:
+  the turns an undecided or scoped memory came from can still be printed. The search is
+  asked for five hits more for the undecided ones (`UNSETTLED_SLACK`), beside the five for
+  the ones off the line (`OUT_OF_LINE_SLACK`), and for as many more rows of each taken-up
+  namespace. It drops the undecided ones of its own hits once their heads are read
+  (`output._select_served_hits`), before it settles its verdict and tells the taken-up
+  copies, so neither rests on an undecided hit. A promoted copy holds no tags
+  (`loom.shared`), so it takes the stage of the memory it was promoted from while that
+  memory holds the copied text (`guidance._undecided_copies`), and its repository and scope
+  are not judged. Until that read, a row whose tags read undecided, and any promoted copy
+  (`memory_stage.may_be_undecided`), takes no other row with it: it drops no
+  repeat, and no digest or chunk that holds its words, and it is capped apart from the
+  decided rows of its key. The pack
+  judges the hits again on their head's tags, a hit that shows a chunk of a long memory on
+  that memory's head (`guidance.attach_stage`). A pinned row is decided, so it stays. An
+  answer that carries no tags or stage is judged on the rows it rests on, their line of work included
+  (`pack_rule.PackRule`, whose `serves` and `sql` are twins checked on the same rows): a
+  pack's derived aggregate reads only memories the pack would serve, and a session digest,
+  which repeats its memories word for word, is withheld when the pack would leave out any of
+  them (`summary_sources.current_summary_sources`): a pack's shortlist of digests is twice a
+  search's, and the sources of the second half are read only when the first leaves the pack
+  short. A procedure is judged so on the row read for its body, and the match reads ten keys
+  more, so the next one takes the place of one left out. The date difference, the
+  current-state observation and the entity summaries do not run for a pack.
 - **Fail closed.** A search hit is judged, and its printed line labelled, on the head
   read's tags, else the ones a search leg or the `include_tags` point read stamped
   (`_row_tags`), never on its wire `tags`, which a failed point read leaves empty and a
@@ -3362,7 +3400,8 @@ person. Tags match as stored, case-sensitively.
   that names no writer, when every live row of the key holds the same tags
   (`search_tag_filter.tags_of_hit`): one key is often live under several writers. A hit
   whose tags were not read is left out, never served for want of them, and the answer
-  notes `fact_scope_unverified` as partial.
+  notes `fact_scope_unverified` as partial. A pack leaves out a promoted copy whose row or
+  source could not be read, and notes `guidance_heads_unread`.
 - **Explicit reads.** `memory.search`, `memory.get`, `memory.list` and `loom_search` with
   `include_scoped` serve every row with `fact_scope`, `fact_branch` and
   `fact_scope_label` (`served_label.scope_label`, computed where the line is known:
@@ -3509,6 +3548,18 @@ person. Tags match as stored, case-sensitively.
   retires "always run the tests", a close pinned rule refuses only a write of its own
   scope key, and an `apply_everywhere` revision is checked against everywhere peers. A
   peer row read without its scope tags is never a peer.
+- **One repository's copy stands for no other's.** The scope key of an unscoped row does not
+  name its `repo:` tags, but automatic recall reads them, so a step that keeps one row for
+  the same words asks `fact_scope.covers_repositories`: the row has no `repo:` tag, or every
+  one the write has. It holds for the merge and duplicate verdicts, identity and hash dedup,
+  the extraction's stored neighbours and the memories it is shown as known, and for a row of
+  the same key and text under `newest_wins`. The same fact in another repository is no
+  conflict, and refuses no write when it is pinned, except that another user's or a shared
+  pin still refuses one under a token bounded to one user. A restatement under the same key
+  adds its repositories to the row's (`joined_repositories`); a row with no `repo:` tag keeps
+  none, and one a person stands behind keeps its own when an agent restates it
+  (`protection_gate.holds`). Another text still replaces or disputes a row whatever
+  repository either names.
 - **Rolling upgrade.** N-1 ignores the headers and serves scoped rows on every line
   ([rule 224](rolling-upgrades.md#the-rules)), N stamps no scope tag until every
   replica has the one-scope rules ([rule 232](rolling-upgrades.md#the-rules)), and a

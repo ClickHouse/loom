@@ -2256,8 +2256,9 @@ class CodeSettings(BaseModel):
     # interpreter, so raising this barely shortens a heal (32 at once healed at
     # about the rate 4 does) and adds that much concurrent load on the cluster.
     code_extractor_rechunk_concurrency: int = 4
-    # Store the functions C and C++ tables hold and the calls through them: at ingest, and for files
-    # indexed before, 2,000 a pass. Off writes, reads and retires no `loom.code_registrations` row.
+    # Store where the code puts functions in tables, event emitters and lists, and the calls
+    # through them: at ingest, and for files indexed before, 2,000 a pass. Off writes, reads
+    # and retires no `loom.code_registrations` row.
     code_registration_facts: bool = True
     # --- document anchors (the code_doc_anchors worker) -----------------------
     # Follow the code that documents' anchors name and mark the sections it changed. Off
@@ -8504,7 +8505,8 @@ class StorageSettings(BaseModel):
     # head once it settles (a write whose commit answer was lost, a sensitivity relabel's
     # close of its owed facts, by the sweep or the projection repair) waits on each head's
     # lock, and how long a read that drops a knowledge head ClickHouse no longer backs waits
-    # for its namespace's lock before it leaves the head to a later read.
+    # for each lock it takes (its namespace's, its org's rows) before it leaves the head to
+    # a later read.
     pg_commit_lock_timeout_ms: int = Field(default=2000, ge=1)
     # Milliseconds a memory.set or memory.bulk_set keeps re-reaching its verdict while
     # writes commit in its namespace (each round adds only those writes) before answering
@@ -8634,6 +8636,20 @@ class StorageSettings(BaseModel):
     # Document ids an erasure reads from ClickHouse per statement, and keeps as deletion
     # evidence per insert: what one page of a large scope holds in memory.
     pg_erasure_evidence_page_rows: int = Field(default=10_000, ge=1)
+    # Seconds after an org's content key retirement was claimed before its next one is, so
+    # the key deletes of an interval share one re-wrap of the org's keys; an org's first
+    # deletes after a quiet interval are claimed at once.
+    pg_content_key_retire_interval_s: Annotated[int, LIVE] = Field(default=86_400, ge=60)
+    # Bytes of WAL a second a content key retirement's statements write at most, measured
+    # from their own plans (the standbys absorb it under synchronous replication).
+    pg_content_key_rewrap_wal_bytes_per_second: Annotated[int, LIVE] = Field(
+        default=8_388_608, ge=65_536
+    )
+    # Bytes a second a content key retirement's statements read from outside shared buffers
+    # at most, measured from their own plans.
+    pg_content_key_rewrap_read_bytes_per_second: Annotated[int, LIVE] = Field(
+        default=33_554_432, ge=65_536
+    )
     # Heads and revisions one transaction of an erasure's Postgres step removes. Each page
     # holds the scope's refusal locks, and a user page those of the namespaces it removes
     # rows from, so a page should end well inside pg_commit_lock_timeout_ms, which a
@@ -10102,11 +10118,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "memory.import": 30000,
     # ~50 sections × per-section memory.set; embed-on-write dominates.
     "memory.import_curated": 30000,
-    # One embed_many over at most 256 chunks and two synchronous inserts, after the reads
-    # that leave out what a previous deletion refuses, one for the chunks and one for the
-    # digests: a probe for each `(org, namespace, user_id)` group of the items when nothing
-    # is refused, about 2 * log2(n) more for each refused item of n, so a call with many
-    # refused items exceeds this budget.
+    # Before embedding up to 256 chunks and writing two batches, check chunks and digests
+    # per user. A group with several items and a match needs one more batched check.
     "memory.import_evidence": 30000,
     # Eight reads per view (two of them the citation read, by sort key), the ledger and
     # the namespace's retention, plus the guide, the categories, the access check and,

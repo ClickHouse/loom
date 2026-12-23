@@ -13,6 +13,7 @@ from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now
 from server.core.errors import BackendUnavailableError
 from server.core.repo_base import _CHClient
+from server.memory.domain.pack_rule import PackRule
 from server.memory.domain.sensitivity import value_reads_high
 from server.memory.domain.summary_provenance import render_summary, source_text
 from server.memory.store import blacklist_policy, pg_memory
@@ -91,6 +92,7 @@ def _verified(
     *,
     org: str,
     namespace: str,
+    rule: PackRule | None = None,
 ) -> list[dict[str, Any]]:
     now = naive_utc_now()
     result = []
@@ -100,7 +102,9 @@ def _verified(
         texts = []
         for key in row["derived_from"]:
             source = heads.get((org, namespace, *_identity(row), key))
-            text = source_text(source, now=now) if source else None
+            if source is None or (rule and not rule.serves(source)):
+                break
+            text = source_text(source, now=now)
             if text is None:
                 break
             texts.append(text)
@@ -115,12 +119,15 @@ async def current_summary_sources(
     *,
     org: str,
     namespace: str,
+    rule: PackRule | None = None,
 ) -> list[dict[str, Any]]:
-    """Withhold missing, unverifiable and rewritten lineage, including legacy digests."""
+    """Withhold missing, unverifiable and rewritten lineage, including legacy digests, and
+    with a pack's `rule` a digest of any memory the pack would not serve: a digest repeats
+    its memories word for word."""
     if not rows:
         return []
     heads = await _source_heads(ch, rows, org=org, namespace=namespace)
-    verified = _verified(rows, heads, org=org, namespace=namespace)
+    verified = _verified(rows, heads, org=org, namespace=namespace, rule=rule)
     if not verified:
         return []
     policy = await blacklist_policy.current_policy().capture(org)

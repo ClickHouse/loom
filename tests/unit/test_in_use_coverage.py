@@ -268,6 +268,9 @@ PG_EXEMPT: dict[str, str] = {
     "loom.memory_redactions": "a redaction's record; kept past its namespace's last memory",
     "loom.memory_usage_counters": "the usage fold's counts of a memory; beside its head",
     "loom.content_keys": "a memory's content key; beside its rows",
+    "loom.content_key_retirements": (
+        "an org's retirement state; its cursor names the namespace a key pass reached, no content"
+    ),
     "loom.shared_sources": "the sources of a shared head, which the in-use check reads",
     "loom.erased_memories": "evidence that rows were erased; holds no content",
     "loom.erased_documents": "evidence that documents were erased; holds no content",

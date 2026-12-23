@@ -1,0 +1,58 @@
+"""The claim on one scope's vocabulary: a register reads the scope's rows, checks the term
+against them and inserts its row under it, so two writes of one scope never build their
+rows from the same read and one never drops what the other stored.
+
+One claim per (org, namespace), never two in one request: a write of one scope holds
+nothing of another, and the code-ref rows a register owes are written after the release.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Final
+
+from server.core import leases
+from server.core.errors import OverloadedError
+from server.observability import metrics
+
+LEASE_PREFIX: Final = "namespace-ontology:"
+# A register is two reads, the code-ref resolution and one insert: the TTL is margin for a
+# slow statement, the wait long enough for another register of the scope to end.
+REGISTER_TTL_S: Final = 30.0
+REGISTER_WAIT_S: Final = 5.0
+
+
+def lease_name(org: str, namespace: str) -> str:
+    """The claim's name: JSON, so no org or namespace text can make two scopes' names
+    equal."""
+    return LEASE_PREFIX + json.dumps([org, namespace])
+
+
+@asynccontextmanager
+async def scope_lease(org: str, namespace: str) -> AsyncIterator[None]:
+    """Hold the scope's claim for the block. OverloadedError when another write of the
+    scope keeps it past the wait; LeaseUnavailable when the lease store cannot answer.
+    ClaimExpired when the block runs past its share of the TTL: a cut before the insert
+    writes nothing, and one at the insert answers `outcome_unknown`, as does the
+    LeaseUnavailable of an insert still unanswered when the block ends: the row may have
+    landed, so read the term before sending the save again. `settle_writes`: an insert
+    the server has not answered keeps the claim until it can no longer land, so the next
+    holder's read never misses a row an earlier holder sent. The wait is recorded either
+    way (`loom.ontology.lease_wait`)."""
+    started = time.monotonic()
+    async with leases.holding(
+        lease_name(org, namespace),
+        ttl_s=REGISTER_TTL_S,
+        wait_s=REGISTER_WAIT_S,
+        settle_writes=True,
+    ) as held:
+        metrics.record_ontology_lease_wait(time.monotonic() - started, held=held)
+        if not held:
+            raise OverloadedError(
+                "another change to this vocabulary is being saved; retry shortly",
+                retry_after_s=1,
+            )
+        yield

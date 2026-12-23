@@ -199,6 +199,7 @@ async def test_use_guidance_reads_each_shared_hits_head_a_tombstone_included(
             "version": 4,
             "superseded_by": None,
             "tombstoned_at": None,
+            "promoted_from": [ENTRY],
             # as `shared_embedding_source` hashes the body a shared hit serves
             "content_sha256": sha256_value("the promoted value"),
         },
@@ -208,6 +209,7 @@ async def test_use_guidance_reads_each_shared_hits_head_a_tombstone_included(
             "version": 7,
             "superseded_by": "k",
             "tombstoned_at": NOW,
+            "promoted_from": [ENTRY],
             "content_sha256": sha256_value("x"),
         },
     }

@@ -401,7 +401,8 @@ async def test_active_heads_by_ids_pick_among_the_active_copies(fake: _PG) -> No
     head = pg_memory.HEAD_COLUMNS
     assert sql.startswith(f"SELECT DISTINCT ON (namespace, memory_id) {head} FROM")
     assert "IS NULL AND coalesce(row->>'status', 'active') = 'active' ORDER BY" in sql
-    assert "JOIN" not in sql  # no usage counters: a canonical serves none
+    # No usage counters: a canonical serves none (the head columns join a key to its wrap).
+    assert "JOIN" not in sql.removeprefix(f"SELECT DISTINCT ON (namespace, memory_id) {head}")
 
 
 @pytest.mark.asyncio
