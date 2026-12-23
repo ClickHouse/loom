@@ -23,6 +23,7 @@ import {
   decideRecordSchema,
   getProfileSchema,
   listCategories,
+  listDerivedRules,
   listOntology,
   listRecordSchemas,
   queryRecords,
@@ -36,6 +37,7 @@ import {
   termMoved,
   type Category,
   type ConfirmAnswer,
+  type DerivedRulesRead,
   type OntologyEntry,
   type OntologyList,
   type OntologyStatus,
@@ -77,6 +79,7 @@ import { EntityIdentityPanel } from "./EntityIdentityPanel";
 import { EntityKindEditor, entityKindNamed, entitySummary } from "./EntityKindEditor";
 import { TermDialog, kindLabel, pastCap, statusWord, termKey } from "../flows/TermDialog";
 import { docsCount, docsText, shortCommit, type DocsTextKey } from "../lib/docsText";
+import { DerivedRuleDialog } from "../flows/DerivedRuleDialog";
 import { fmtInt } from "../lib/format";
 import { openButtonRows, useRowNav } from "../lib/useRowNav";
 import { MORE_SHOWN, useShowMore } from "../lib/useShowMore";
@@ -107,6 +110,7 @@ export function StructureTab() {
         registerReason={why("namespace.register_ontology")}
         confirmReason={why("namespace.confirm_ontology")}
       />
+      <DerivedRules registerReason={why("namespace.register_ontology")} />
       <EntityIdentityPanel readReason={why("entity.history")} decideReason={why("entity.decide")} />
       <Categories addReason={why("namespace.register_category")} />
     </div>
@@ -834,7 +838,11 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
   const { entries, delivery } = vocab;
   const namesakes = useMemo(() => namesakeRepos(entries), [entries]);
   const staleCount = useMemo(() => entries.filter(isStale).length, [entries]);
-  const rows = useMemo(() => termsUnder(entries, filter, query, settled?.key), [entries, filter, query, settled]);
+  const rows = useMemo(
+    // A derived rule is listed under Derived rules, and edited there.
+    () => termsUnder(entries.filter((e) => !e.derived), filter, query, settled?.key),
+    [entries, filter, query, settled],
+  );
   const heading = () => document.getElementById(headingId);
   const revealed = rows.find((e) => termKey(e) === reveal) ?? null;
   const { shown, list, moreLabel, showMore } = useShowMore<OntologyEntry>(
@@ -1188,6 +1196,129 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
           onSaved={saved}
           onOpenOther={openOther}
           onCloseAutoFocus={afterDialog}
+        />
+      )}
+    </Panel>
+  );
+}
+
+/** A derived rule's path as read: each step's relation, with its direction when followed
+ *  against it and whether the path may end before it. */
+export function pathWords(path: readonly { relation: string; direction: string; optional: boolean }[]): string {
+  return path
+    .map((s) => {
+      const marks = [s.direction === "in" ? "in" : "", s.optional ? "optional" : ""].filter(Boolean);
+      return marks.length ? `${s.relation} (${marks.join(", ")})` : s.relation;
+    })
+    .join(" → ");
+}
+
+/**
+ * The namespace's derived rules: relations computed at read from a path of stored
+ * relations. Each row shows the rule's path, the facet it returns and its status, and,
+ * when its path is longer than this deployment's limit, that reads skip it. Add and Edit
+ * open DerivedRuleDialog; Tombstone asks first. Each sits behind the register's role.
+ */
+function DerivedRules({ registerReason }: { registerReason: Reason }) {
+  const identity = useIdentity();
+  const { data, error, refresh } = useSection<DerivedRulesRead>((signal) => listDerivedRules(identity, { signal }));
+  // The rule the dialog edits: null for a new one, undefined while it is closed.
+  const [editing, setEditing] = useState<OntologyEntry | null | undefined>(undefined);
+  const [busy, setBusy] = useState<string | null>(null);
+  const retire = async (e: OntologyEntry) => {
+    const asked = await confirmAction({
+      title: `Tombstone ${e.name}?`,
+      message: "Reads stop returning its links.",
+      confirmLabel: "Tombstone",
+      danger: true,
+    });
+    if (!asked) return;
+    setBusy(e.name);
+    try {
+      await registerOntologyTerm(identity, e, { status: "tombstoned" });
+      toast(`Tombstoned ${e.name}`, "ok");
+      refresh();
+    } catch (err) {
+      toastError(`Couldn't tombstone ${e.name}`, err);
+    } finally {
+      setBusy(null);
+    }
+  };
+  const maxPath = data?.maxPath ?? null;
+  return (
+    <Panel>
+      <SectionHeading
+        label="Derived rules"
+        level={2}
+        caption="Links computed at read from a path of stored relations."
+        actions={
+          <Unavailable reason={registerReason}>
+            <Button type="secondary" htmlType="button" iconLeft="plus" onClick={() => setEditing(null)}>
+              Add rule
+            </Button>
+          </Unavailable>
+        }
+      />
+      <SectionState error={error} loading={data === null} things="derived rules" onRetry={refresh} />
+      {data?.rules.length === 0 && (
+        <p className="mt-2 text-sm text-text-muted">
+          No derived rule yet. A derived rule computes links at read from a path of stored relations.
+        </p>
+      )}
+      <ul aria-label="Derived rules" className="mt-2 divide-y divide-border">
+        {data?.rules.map((e) => {
+          const path = e.derived?.path ?? [];
+          const skipped = maxPath !== null && path.length > maxPath;
+          return (
+            <li key={e.name} className="flex flex-wrap items-center gap-2 py-2">
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2">
+                  <span className="font-mono text-sm">{e.name}</span>
+                  {e.status !== "accepted" && <Badge text={statusWord(e)} state="neutral" size="sm" />}
+                </div>
+                <div className="text-xs text-text-muted">{pathWords(path)}</div>
+                {e.derived?.project && <div className="text-xs text-text-muted">Facet: {e.derived.project}</div>}
+                {skipped && (
+                  <div className="text-xs text-warn">
+                    Skipped: longer than this deployment's limit of {maxPath} steps
+                  </div>
+                )}
+              </div>
+              <Unavailable reason={registerReason}>
+                <Button
+                  type="secondary"
+                  htmlType="button"
+                  aria-label={`Edit ${e.name}`}
+                  onClick={() => setEditing(e)}
+                  disabled={busy === e.name}
+                >
+                  Edit
+                </Button>
+              </Unavailable>
+              {e.status !== "tombstoned" && (
+                <Unavailable reason={registerReason}>
+                  <Button
+                    type="secondary"
+                    htmlType="button"
+                    aria-label={`Tombstone ${e.name}`}
+                    onClick={() => void retire(e)}
+                    disabled={busy === e.name}
+                  >
+                    Tombstone
+                  </Button>
+                </Unavailable>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+      {editing !== undefined && data && (
+        <DerivedRuleDialog
+          rule={editing}
+          relations={data.relations}
+          maxPath={maxPath}
+          onClose={() => setEditing(undefined)}
+          onSaved={refresh}
         />
       )}
     </Panel>

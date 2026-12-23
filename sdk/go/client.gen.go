@@ -1844,11 +1844,23 @@ type DerivedFromIn = wire.DerivedFromIn
 // DerivedFromOut is a model used by Loom operations.
 type DerivedFromOut = wire.DerivedFromOut
 
+// DerivedIn is a model used by Loom operations.
+type DerivedIn = wire.DerivedIn
+
 // DerivedIntoOut is a model used by Loom operations.
 type DerivedIntoOut = wire.DerivedIntoOut
 
 // DerivedRule is a model used by Loom operations.
 type DerivedRule = wire.DerivedRule
+
+// DerivedStep is a model used by Loom operations.
+type DerivedStep = wire.DerivedStep
+
+// DerivedStepIn is a model used by Loom operations.
+type DerivedStepIn = wire.DerivedStepIn
+
+// DerivedWarning is a model used by Loom operations.
+type DerivedWarning = wire.DerivedWarning
 
 // DiagramNode is a model used by Loom operations.
 type DiagramNode = wire.DiagramNode
@@ -4522,6 +4534,9 @@ type ModeView = wire.ModeView
 
 // ModelCodeRepoRemoveOutput is a model used by Loom operations.
 type ModelCodeRepoRemoveOutput = wire.ModelCodeRepoRemoveOutput
+
+// ModelDerivedRule is a model used by Loom operations.
+type ModelDerivedRule = wire.ModelDerivedRule
 
 // ModelMemoryGetOutput is a model used by Loom operations.
 type ModelMemoryGetOutput = wire.ModelMemoryGetOutput

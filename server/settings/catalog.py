@@ -3262,6 +3262,9 @@ UNRESOLVED_SAMPLES_CEILING: Final = 200
 # knowledge_composite_max_parts's ceiling, so N-1 and N accept the same declarations and a
 # lowered setting never hides a stored one.
 COMPOSITE_PARTS_CEILING: Final = 64
+# The most relation steps a derived rule's path may ever hold: the wire bound of
+# `derived.path` and knowledge_derived_rule_max_path's ceiling.
+DERIVED_PATH_CEILING: Final = 4
 
 
 class KnowledgeSettings(BaseModel):
@@ -4107,6 +4110,12 @@ class KnowledgeSettings(BaseModel):
     # naming this setting.
     knowledge_links_traverse_max_seeds: Annotated[int, LIVE] = Field(
         default=50, ge=1, le=FETCH_ITEMS_CEILING
+    )
+    # The most relation steps a derived rule's path holds, 1 to 4; a longer path is
+    # refused at register with 422 `derived_path_too_long`, and a rule stored longer
+    # before the limit was lowered is skipped at read with warning `rule_too_long`.
+    knowledge_derived_rule_max_path: Annotated[int, LIVE] = Field(
+        default=3, ge=1, le=DERIVED_PATH_CEILING
     )
     # The reference extractors one source profile runs, Loom's defaults it names included,
     # 1 to 512; a profile past it is refused with 422 `extractors_max`.
@@ -10918,6 +10927,11 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # the item's, up to `knowledge_links_traverse_max_nodes` nodes. Priced at the bound
     # bench/link_reads.py holds a 3-hop walk to at p95; not measured at p99. A read of
     # several documents with `links` is priced as "items".
+    # "derived": a read of one document with `links.derived` that walks its rules: the
+    # links read, then each derived rule of the namespace walked step by step, up to 16
+    # rules in waves of 4, each step one alias read and one paged end read with its head,
+    # reach and source kind reads, and a rule that projects a facet one keyed read per
+    # namespace of its ends. Not measured.
     "knowledge.get": {
         "discussion": 50,
         "turns": 60,
@@ -10925,6 +10939,7 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
         "fresh": 5100,
         "links": 300,
         "links_walk": 1000,
+        "derived": 1000,
     },
     # "directory": a folder (`delimiter`): one aggregation over the keys under the prefix,
     # then up to 500 keyed rows and their chunk counts. Not measured.

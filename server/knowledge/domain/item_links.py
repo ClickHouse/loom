@@ -323,7 +323,9 @@ DERIVE_ALIAS_REASONS: Final = frozenset({AliasReason.LOOKUP_FORM, AliasReason.EX
 ALL_ALIAS_REASONS: Final = frozenset(AliasReason)
 # Why an assertion was refused by the relation registry, and why it was invalid: each is
 # counted on the owner's derivation record and the source's sync state, never stored.
-REFUSALS: Final = frozenset({"relation_unknown", "relation_retired", "endpoint_type", "self_link"})
+REFUSALS: Final = frozenset(
+    {"relation_unknown", "relation_retired", "derived_relation", "endpoint_type", "self_link"}
+)
 INVALIDS: Final = frozenset(
     {
         "address_invalid",

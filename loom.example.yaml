@@ -4724,6 +4724,11 @@ settings:
   # naming this setting. [live]
   # knowledge_links_traverse_max_seeds: 50
 
+  # The most relation steps a derived rule's path holds, 1 to 4; a longer path is
+  # refused at register with 422 `derived_path_too_long`, and a rule stored longer
+  # before the limit was lowered is skipped at read with warning `rule_too_long`. [live]
+  # knowledge_derived_rule_max_path: 3
+
   # The reference extractors one source profile runs, Loom's defaults it names included,
   # 1 to 512; a profile past it is refused with 422 `extractors_max`. [live]
   # knowledge_extractors_per_source_max: 64

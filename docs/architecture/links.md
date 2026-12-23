@@ -1538,6 +1538,64 @@ coverage leg `links_expand`; `item_links_read.expand` reads the links.
   `truncated` and `cut` of the same reply without it, and a hit left with neither field
   is still counted.
 
+### Derived rules
+
+A derived rule is a relation computed at read from a path of stored relations, with a
+facet of the linked items to return. It is a `relation_verb` entry whose `derived_json`
+holds its path and facet, registered with `namespace.register_ontology` and `derived`
+([reading an item's links](../features/knowledge.md#reading-an-items-links)).
+`server/knowledge/domain/derived_rules.py` parses and stores it, and
+`server/knowledge/app/links_derived.py` walks it.
+
+- **Registering.** A path has 1 to `knowledge_derived_rule_max_path` steps (default 3,
+  at most 4). Each step names an accepted stored relation of the namespace by any
+  spelling and the way it is followed: `out` along it, `in` against it. An inverse
+  spelling is stored as its relation with the direction flipped, and a step after the
+  first may be `optional`. The refusals, first match: `derived_path_too_long`,
+  `first_step_optional`, then per step `unknown_relation` and `derived_of_derived`, and
+  `unknown_facet` for a `project` that no source of the namespace declares. A rule
+  takes none of the seven relation fields (`derived_relation_fields`). A live name keeps
+  its kind: a stored relation, a seed one included, becomes a rule only once it is
+  tombstoned, and a rule becomes a stored relation the same way
+  (`relation_kind_change`). A rule's name is a spelling no other relation may take, and
+  a link stated under it is refused `derived_relation`, so no link is stored under a
+  rule's name. A rule is written only once every live replica runs migration 382
+  ([rolling upgrades](rolling-upgrades.md), rule 753).
+- **Where a path ends.** At its last step, or before a run of optional steps at its
+  end: `[a, b?]` ends after `a` and after `b`, `[a, b]` after `b` alone.
+- **Walking.** `knowledge.get` with `links.derived` walks, after the links read, the
+  accepted rules of the item's namespace that `links.relations` names, or with none
+  named the first 16 by name, from the item read. Each step reads the links of the items
+  the step before reached, under its one relation and direction, through `node_links`:
+  the end read with the reach, label and authority checks above, so an item the reader
+  may not read is never reached, and no path continues through it or names it. A path
+  never returns to the item read. The first step reads up to the node budget the links
+  read left, `knowledge_links_traverse_max_nodes` less the nodes it served; each later
+  step reads `knowledge_links_hub_degree` links per item, and an item with more is a hub
+  no path continues through. A step from more than 50 items stops the walk. Each item a
+  rule reaches costs one node of the budget, however many paths reach it. Rules run four
+  at a time; each wave splits what is left evenly and takes back what its rules did not
+  use.
+- **The answer.** Each item where a path ends is an edge from the item read under the
+  rule's name, with `derived: true`, `basis: inferred`, `hop` the length of the path,
+  `via` the addresses it passed and `authority` `lead` when a link on the path is a
+  lead. For a rule with a `project` it carries `projected`, up to 32 of the linked
+  item's values of that facet, read by where the item is stored. An item that several
+  paths reach keeps the shortest, the one of strong links at the same length. The items
+  the edges pass are nodes at the first hop they are reached.
+- **Warnings.** `graph.derived_warnings` says why a rule answered fewer links:
+  `relation_retired` (a relation of its path is no longer an accepted stored relation,
+  and nothing is read), `nodes`, `seeds`, `hub`, `rules_capped`, `rule_unreadable` (a
+  stored form this build cannot read) and `rule_too_long` (a path longer than
+  `knowledge_derived_rule_max_path` allows now, stored before the limit was lowered;
+  `namespace.list_ontology` still lists it whole, with the limit in
+  `derived_max_path`). `nodes` and `seeds` also set `truncated`.
+- **Nothing stored.** Each read computes the links again from the links as they stand,
+  so a changed, moved or erased input link or item changes the next answer, and nothing
+  a rule derives needs erasure: `derived_json` holds relation and facet names only.
+  `loom.links.read` times each rule's walk under the label `rule`, and
+  `loom.links.derived_evaluations` counts the walks by outcome.
+
 ### Filters
 
 `linked_to` and `not_linked` on a knowledge search

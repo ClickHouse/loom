@@ -40,6 +40,7 @@ from server.knowledge.domain.item_links import FAILED_ALONE, RETRACT_PAGE_ROWS, 
 from server.knowledge.store.document_facets import (
     FacetsRecord,
     facets_record,
+    field_values,
     item_facets,
     live_facets,
 )
@@ -208,6 +209,36 @@ async def test_a_facets_record_answers_the_newest_record_and_its_count(tmp_path:
         FacetsRecord(1, "current", "d", 0)
     )
     assert await facets_record(ORG, "pub", "kb://docs/none.md", count="x", ch=ch) is None
+
+
+async def test_field_values_answer_each_items_live_values_of_one_field_up_to_per(
+    tmp_path: Path,
+) -> None:
+    ch = item_link_rows.kept(tmp_path)
+    await _seed(
+        ch,
+        "document_facets",
+        [
+            facet(D, "team", "Search", version=1),
+            facet(D, "team", "Billing", version=1),
+            facet(D, "team", "Ads", version=2),
+            facet(D, "team", "Ads", version=3, removed=True),
+            facet(D, "owner", "ada", version=1),
+            facet(E, "team", "Search", version=1),
+            facet(E, "team", "Other", ns="team"),
+            {**facet(E, "team", "Other"), "org": "globex"},
+        ],
+    )
+    uris = [D, E, "kb://docs/none.md"]
+    assert await field_values(ORG, "pub", uris, "team", per=5, ch=ch) == {
+        D: ["Billing", "Search"],
+        E: ["Search"],
+    }
+    assert await field_values(ORG, "pub", uris, "team", per=1, ch=ch) == {
+        D: ["Billing"],
+        E: ["Search"],
+    }
+    assert await field_values(ORG, "pub", [], "team", per=5, ch=ch) == {}
 
 
 async def _source_world(ch: KeptCH) -> None:

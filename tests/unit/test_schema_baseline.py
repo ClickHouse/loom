@@ -467,6 +467,7 @@ def test_the_journal_files() -> None:
         "382_code_registrations_created_at.sql",
         "383_knowledge_composites.sql",
         "384_notion_unshare_gate.sql",
+        "382_namespace_ontology_derived.sql",
     ]
 
 

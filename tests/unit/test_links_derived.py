@@ -1,0 +1,353 @@
+"""`knowledge.get` with `links.derived`: each derived rule of the item's namespace walked
+from the item read, one stored relation per step, through the links read's reach and
+authority checks, within the node cap and the frontier and hub bounds; each end a derived
+edge with the items its path passed and the linked item's facet values."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from typing import Any
+
+import pytest
+
+from server.identity.domain import relations
+from server.identity.domain.relations import RelationDef
+from server.knowledge.api.models_knowledge import KnowledgeGetInput
+from server.knowledge.api.models_links import Graph
+from server.knowledge.app import facet_reads, item_links_read, links_derived
+from server.knowledge.domain.derived_rules import DerivedRule, Step, to_json
+from server.settings import settings
+from tests.fixtures.links.link_world import ORG, LinkWorld
+
+SEED = "docs/change.md"
+ISSUE_1, ISSUE_2 = "docs/issue-1.md", "docs/issue-2.md"
+TEAM = "teams/core.md"
+FIXES, MEMBER_OF = Step("fixes", "out"), Step("member_of", "out")
+
+
+def rule(name: str, *path: Step, project: str = "", status: str = "accepted") -> RelationDef:
+    return RelationDef(name, status=status, derived=to_json(DerivedRule(name, path, project)))
+
+
+class Derived:
+    """A links read with `derived` over a LinkWorld, the namespace's registry holding
+    `defs`, recording each links read a rule makes and each facet read."""
+
+    def __init__(self, world: LinkWorld, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.world, self.monkeypatch = world, monkeypatch
+        self.defs: list[RelationDef] = []
+        self.calls: list[tuple[list[str], list[tuple[str, str]], int]] = []
+        self.in_flight = self.most = 0
+        self.values: dict[tuple[str, str], list[str]] = {}
+        self.value_reads: list[tuple[list[tuple[str, str]], str, int]] = []
+        monkeypatch.setattr(item_links_read, "load_relations", self._relations)
+        monkeypatch.setattr(links_derived, "node_links", self._node_links)
+        monkeypatch.setattr(facet_reads, "values_of", self._values_of)
+
+    async def _relations(self, org: str, namespace: str) -> relations.RelationIndex:
+        return relations.index(self.defs)
+
+    async def _node_links(self, scope: Any, seeds: Any, pairs: Any, terms: Any, want: int) -> Any:
+        self.calls.append(([s.address for s in seeds], list(pairs), want))
+        self.in_flight += 1
+        self.most = max(self.most, self.in_flight)
+        try:
+            await asyncio.sleep(0)
+            return await item_links_read.node_links(scope, seeds, pairs, terms, want)
+        finally:
+            self.in_flight -= 1
+
+    async def _values_of(
+        self, org: str, stored: list[tuple[str, str]], field: str, *, per: int
+    ) -> dict[tuple[str, str], list[str]]:
+        assert org == ORG
+        self.value_reads.append((list(stored), field, per))
+        return {s: self.values[s] for s in stored if s in self.values}
+
+    async def get(self, uri: str = SEED, **links: Any) -> dict[str, Any]:
+        inp = KnowledgeGetInput(
+            org=ORG, namespace="pub", source_uri=uri, links={"derived": True, **links}
+        )
+        graph, _, _, seeded = await item_links_read.read_links(inp, self.world.seed_row(uri))
+        with self.monkeypatch.context() as patch:
+            # A step reads only the links it follows, never a served order of each item's.
+            patch.setattr(item_links_read, "neighbours", _never)
+            await links_derived.add(inp, graph, seeded)
+        return graph.model_dump(mode="json")
+
+
+async def _never(*_: Any, **__: Any) -> Any:
+    raise AssertionError("a derived rule walked through neighbours")
+
+
+@pytest.fixture
+def world(monkeypatch: pytest.MonkeyPatch) -> LinkWorld:
+    """A change that fixes two issues, the first of them a member of a team."""
+    w = LinkWorld()
+    for uri in (SEED, ISSUE_1, ISSUE_2, TEAM):
+        w.doc(uri)
+    w.link(SEED, SEED, ISSUE_1, relation="fixes")
+    w.link(SEED, SEED, ISSUE_2, relation="fixes")
+    w.link(ISSUE_1, ISSUE_1, TEAM, relation="member_of")
+    w.install(monkeypatch)
+    return w
+
+
+@pytest.fixture
+def derived(world: LinkWorld, monkeypatch: pytest.MonkeyPatch) -> Derived:
+    return Derived(world, monkeypatch)
+
+
+def edges(graph: dict[str, Any]) -> dict[tuple[str, str], dict[str, Any]]:
+    """The derived edges by (rule, linked item)."""
+    return {(e["relation"], e["to"]): e for e in graph["edges"] if e.get("derived")}
+
+
+async def test_a_two_step_rule_links_the_item_to_each_end_of_its_path(derived: Derived) -> None:
+    derived.defs = [rule("owned_by", FIXES, MEMBER_OF, project="lead")]
+    derived.values[("pub", TEAM)] = ["ada"]
+
+    graph = await derived.get()
+
+    assert edges(graph) == {
+        ("owned_by", TEAM): {
+            "from": SEED, "to": TEAM, "relation": "owned_by", "direction": "out",
+            "authority": "strong", "basis": "inferred", "asserters": [], "attributes": {},
+            "validity": graph["edges"][-1]["validity"], "hop": 2, "derived": True,
+            "via": [ISSUE_1], "projected": {"lead": ["ada"]},
+        }
+    }  # fmt: skip
+    hops = {n["address"]: n["hop"] for n in graph["nodes"]}
+    assert hops == {SEED: 0, ISSUE_1: 1, ISSUE_2: 1, TEAM: 2}
+    assert len([e for e in graph["edges"] if not e.get("derived")]) == 2
+    assert graph["derived_warnings"] == [] and graph["truncated"] is False
+    assert derived.value_reads == [([("pub", TEAM)], "lead", links_derived.VALUES_PER_END)]
+    # One links read per step, each under the one relation and direction the step names:
+    # the first up to the node budget the links read left, the next up to the hub degree.
+    first, second = derived.calls
+    left = settings.knowledge_links_traverse_max_nodes - 3
+    assert first == ([SEED], [("fixes", "out")], left)
+    assert sorted(second[0]) == [ISSUE_1, ISSUE_2]
+    assert second[1:] == ([("member_of", "out")], settings.knowledge_links_hub_degree)
+
+
+async def test_an_optional_last_step_also_ends_the_path_before_it(derived: Derived) -> None:
+    derived.defs = [rule("touches", FIXES, Step("member_of", "out", optional=True))]
+
+    found = edges(await derived.get())
+
+    assert {k: (e["hop"], e["via"]) for k, e in found.items()} == {
+        ("touches", ISSUE_1): (1, []),
+        ("touches", ISSUE_2): (1, []),
+        ("touches", TEAM): (2, [ISSUE_1]),
+    }
+    assert "projected" not in found[("touches", TEAM)]
+
+
+async def test_an_in_step_follows_the_relation_against_its_direction(
+    world: LinkWorld, derived: Derived
+) -> None:
+    derived.defs = [rule("teammates", MEMBER_OF, Step("member_of", "in"))]
+    world.doc("docs/issue-3.md")
+    world.link("docs/issue-3.md", "docs/issue-3.md", TEAM, relation="member_of")
+
+    found = edges(await derived.get(ISSUE_1))
+
+    # The path never comes back to the item read.
+    assert {k: e["via"] for k, e in found.items()} == {("teammates", "docs/issue-3.md"): [TEAM]}
+
+
+async def test_an_item_the_reader_may_not_read_is_never_passed_or_named(
+    world: LinkWorld, derived: Derived
+) -> None:
+    derived.defs = [rule("owned_by", FIXES, MEMBER_OF)]
+    world.withheld.add(("pub", ISSUE_1))
+
+    graph = await derived.get()
+
+    assert edges(graph) == {} and ISSUE_1 not in repr(graph)
+    assert graph["derived_warnings"] == []
+
+
+async def test_a_lead_is_followed_with_authority_all_and_a_strong_path_preferred(
+    world: LinkWorld, derived: Derived
+) -> None:
+    derived.defs = [rule("owned_by", FIXES, MEMBER_OF)]
+    world.doc("docs/lead.md")
+    world.link(SEED, SEED, "docs/lead.md", relation="fixes", authority="lead")
+    world.link("docs/lead.md", "docs/lead.md", TEAM, relation="member_of")
+    world.doc("teams/other.md")
+    world.link("docs/lead.md", "docs/lead.md", "teams/other.md", relation="member_of")
+
+    assert set(edges(await derived.get())) == {("owned_by", TEAM)}
+
+    found = edges(await derived.get(authority="all"))
+
+    assert {k: (e["authority"], e["via"]) for k, e in found.items()} == {
+        ("owned_by", TEAM): ("strong", [ISSUE_1]),
+        ("owned_by", "teams/other.md"): ("lead", ["docs/lead.md"]),
+    }
+
+
+async def test_an_item_reached_at_two_lengths_keeps_the_shorter_path(
+    world: LinkWorld, derived: Derived
+) -> None:
+    derived.defs = [rule("near", FIXES, Step("references", "out", optional=True))]
+    world.link(ISSUE_1, ISSUE_1, ISSUE_2, relation="references")
+
+    found = edges(await derived.get())
+
+    assert (found[("near", ISSUE_2)]["hop"], found[("near", ISSUE_2)]["via"]) == (1, [])
+
+
+async def test_a_hub_past_the_first_step_is_not_walked_through(
+    world: LinkWorld, derived: Derived, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "knowledge_links_hub_degree", 3)
+    derived.defs = [rule("owned_by", FIXES, MEMBER_OF)]
+    for i in range(3):
+        world.doc(f"teams/t{i}.md")
+        world.link(ISSUE_1, ISSUE_1, f"teams/t{i}.md", relation="member_of")
+    world.link(ISSUE_2, ISSUE_2, TEAM, relation="member_of")
+
+    graph = await derived.get()
+
+    assert {k: e["via"] for k, e in edges(graph).items()} == {("owned_by", TEAM): [ISSUE_2]}
+    assert graph["derived_warnings"] == [{"rule": "owned_by", "reason": "hub", "relation": ""}]
+    assert graph["truncated"] is False
+
+
+async def test_the_item_read_is_never_a_hub_and_a_bounded_middle_is(
+    world: LinkWorld, derived: Derived, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "knowledge_links_hub_degree", 1)
+    derived.defs = [rule("touches", FIXES), rule("owned_by", FIXES, MEMBER_OF)]
+    world.link(ISSUE_2, ISSUE_2, TEAM, relation="member_of")
+    world.doc("teams/t2.md")
+    world.link(ISSUE_2, ISSUE_2, "teams/t2.md", relation="member_of")
+
+    graph = await derived.get()
+
+    found = edges(graph)
+    assert {k for k in found if k[0] == "touches"} == {("touches", ISSUE_1), ("touches", ISSUE_2)}
+    assert found[("owned_by", TEAM)]["via"] == [ISSUE_1] and len(found) == 3
+    assert graph["derived_warnings"] == [{"rule": "owned_by", "reason": "hub", "relation": ""}]
+
+
+async def test_an_item_two_steps_reach_is_charged_once(
+    world: LinkWorld, derived: Derived, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The links read serves three nodes, which leaves three for the rule: the two issues,
+    # one of them reached again at the second step, and the team.
+    monkeypatch.setattr(settings, "knowledge_links_traverse_max_nodes", 6)
+    derived.defs = [rule("near", FIXES, Step("references", "out", optional=True))]
+    world.link(ISSUE_1, ISSUE_1, ISSUE_2, relation="references")
+    world.link(ISSUE_2, ISSUE_2, TEAM, relation="references")
+
+    graph = await derived.get()
+
+    assert set(edges(graph)) == {("near", ISSUE_1), ("near", ISSUE_2), ("near", TEAM)}
+    assert graph["derived_warnings"] == [] and graph["truncated"] is False
+
+
+async def test_the_node_cap_the_links_read_left_bounds_the_rules(
+    derived: Derived, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The links read serves three nodes, which leaves one for the rules.
+    monkeypatch.setattr(settings, "knowledge_links_traverse_max_nodes", 4)
+    derived.defs = [rule("touches", FIXES, Step("member_of", "out", optional=True))]
+
+    graph = await derived.get()
+
+    assert len(edges(graph)) == 1 and len(graph["nodes"]) == 3
+    assert graph["derived_warnings"] == [{"rule": "touches", "reason": "nodes", "relation": ""}]
+    assert graph["truncated"] is True
+    assert derived.calls[0][2] == 1
+
+
+async def test_a_step_past_the_frontier_bound_stops_the_walk(
+    derived: Derived, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(links_derived, "FRONTIER_MAX", 1)
+    derived.defs = [rule("owned_by", FIXES, MEMBER_OF)]
+
+    graph = await derived.get()
+
+    assert edges(graph) == {} and len(derived.calls) == 1
+    assert graph["derived_warnings"] == [{"rule": "owned_by", "reason": "seeds", "relation": ""}]
+    assert graph["truncated"] is True
+
+
+@pytest.mark.parametrize("member_of", [RelationDef("member_of", status="tombstoned"), None])
+async def test_a_rule_over_a_relation_no_longer_stored_reads_nothing(
+    derived: Derived, member_of: RelationDef | None
+) -> None:
+    # Retired, or a derived rule of that name since.
+    derived.defs = [
+        rule("owned_by", FIXES, MEMBER_OF),
+        member_of or rule("member_of", Step("references", "out")),
+    ]
+
+    graph = await derived.get(relations=["owned_by"])
+
+    assert edges(graph) == {} and derived.calls == []
+    assert graph["derived_warnings"] == [
+        {"rule": "owned_by", "reason": "relation_retired", "relation": "member_of"}
+    ]
+    assert graph["truncated"] is False
+
+
+async def test_rules_run_four_at_a_time_and_answer_in_name_order(derived: Derived) -> None:
+    derived.defs = [rule(f"r{i}", FIXES) for i in (5, 3, 0, 4, 1, 2)]
+
+    graph = await derived.get()
+
+    assert [e["relation"] for e in graph["edges"] if e.get("derived")] == [
+        f"r{i}" for i in range(6) for _ in (ISSUE_1, ISSUE_2)
+    ]
+    assert derived.most == links_derived.RULES_AT_ONCE
+    # A node two rules reach is served once.
+    assert sorted(n["address"] for n in graph["nodes"]) == sorted([SEED, ISSUE_1, ISSUE_2])
+
+
+async def test_links_relations_names_the_rules_a_read_walks(derived: Derived) -> None:
+    derived.defs = [rule("owned_by", FIXES, MEMBER_OF), rule("touches", FIXES)]
+
+    named = edges(await derived.get(relations=["Owned by", "fixes"]))
+    stored_only = await derived.get(relations=["fixes"])
+
+    assert set(named) == {("owned_by", TEAM)}
+    assert edges(stored_only) == {} and stored_only["derived_warnings"] == []
+
+
+async def test_an_unlinkable_item_answers_no_warning() -> None:
+    graph = Graph(nodes=[], edges=[])
+    inp = KnowledgeGetInput(org=ORG, namespace="pub", source_uri=SEED, links={"derived": True})
+    await links_derived.add(inp, graph, None)
+    assert graph.derived_warnings == [] and graph.edges == []
+
+
+def test_the_rules_a_read_walks_and_why_others_are_left_out(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(settings, "knowledge_derived_rule_max_path", 2)
+    long = rule("long", FIXES, MEMBER_OF, FIXES)
+    defs = [rule(f"r{i:02d}", FIXES) for i in range(17)]
+    defs += [rule("pending", FIXES, status="pending"), long]
+    defs.append(RelationDef("garbled", derived='{"path":[]}'))
+    ix = relations.index(defs)
+
+    with caplog.at_level(logging.WARNING, logger=links_derived.__name__):
+        rules, warnings = links_derived.rules_for(ix, None)
+
+    names = sorted(["garbled", "long", *(f"r{i:02d}" for i in range(17))])
+    assert [r.name for r in rules] == [n for n in names[:16] if n not in ("garbled", "long")]
+    assert [(w.rule, w.reason) for w in warnings] == [
+        *((n, "rules_capped") for n in names[16:]),
+        ("garbled", "rule_unreadable"),
+        ("long", "rule_too_long"),
+    ]
+    assert "1 derived rules are stored in a form this build cannot read" in caplog.text
+    rules, warnings = links_derived.rules_for(ix, {"r16", "pending", "fixes"})
+    assert [r.name for r in rules] == ["r16"] and warnings == []

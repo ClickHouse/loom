@@ -4271,6 +4271,13 @@
           "type": "integer",
           "description": "The most `derived_from` sources one document write names (knowledge.add, upsert, a bulk_add entry), 1 to 1,000; a write naming more is refused with 422 `derived_from_limit`."
         },
+        "knowledge_derived_rule_max_path": {
+          "default": 3,
+          "maximum": 4,
+          "minimum": 1,
+          "type": "integer",
+          "description": "The most relation steps a derived rule's path holds, 1 to 4; a longer path is refused at register with 422 `derived_path_too_long`, and a rule stored longer before the limit was lowered is skipped at read with warning `rule_too_long`."
+        },
         "knowledge_document_purge_behind_interval_seconds": {
           "default": 30,
           "maximum": 600,

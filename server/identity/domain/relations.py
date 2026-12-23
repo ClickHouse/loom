@@ -8,7 +8,8 @@ entry; one whose relation fields are all at their defaults (a memory verb regist
 under a seed name) takes the seed's fields with its own status, description and
 cardinality. A memory verb's aliases count for declared cardinality, for a closure and for
 the ontology warnings, and a closure also accepts its inverse (`relation_map`); the other
-relation fields apply to links only.
+relation fields apply to links only. An entry with a derived rule (`derived`) names links
+computed at read from a path of stored relations, never links stored under its name.
 
 Pure: `server/identity/app/namespace_ontology.py` reads the rows, and link writers and
 readers call `normalise`, `check_attributes` and `settle_authority` over the index it
@@ -94,6 +95,9 @@ class RelationDef:
     # A memory verb's field like `cardinality`, outside the relation fields: A r B and B r
     # C imply A r C when a closure walk follows the relation.
     transitive: bool = False
+    # The stored rule of a relation computed at read (`derived_rules.to_json`); '' for a
+    # relation links are stored under.
+    derived: str = ""
 
     def has_relation_fields(self) -> bool:
         """Any of the seven relation fields away from its default."""
@@ -106,6 +110,11 @@ class RelationDef:
             or self.attributes
             or self.aliases
         )
+
+    def names_links(self) -> bool:
+        """Whether links are read under its spellings: a relation with relation fields or
+        a derived rule. A memory verb's name yields to those that do."""
+        return bool(self.derived) or self.has_relation_fields()
 
     def spellings(self) -> tuple[tuple[str, bool], ...]:
         """(spelling, is_inverse) for the name, the inverse unless the relation is its own,
@@ -122,7 +131,7 @@ class Refusal:
     # relation_unknown | relation_retired | endpoint_type | self_link | attribute_unknown |
     # attribute_type | attribute_missing | relation_name | relation_endpoint |
     # relation_direction | relation_attribute | relation_attributes_max |
-    # relation_alias_conflict
+    # relation_alias_conflict | derived_relation
     reason: str
     # the request path, such as "aliases[1]"
     field: str = ""
@@ -217,9 +226,10 @@ def check_definition(
     stemmed or long name, or one that another relation spells) keeps registering as it
     did. `attributes_max` None leaves the attribute count unchecked, for a call that keeps
     the stored or seed attributes: a limit lowered since never blocks a retire or an edit
-    of another field."""
+    of another field. A derived rule is checked as a relation with no relation fields: its
+    name, and that no other relation spells it."""
     rel = inherited(rel)
-    if not rel.has_relation_fields():
+    if not rel.names_links():
         return None
     if not NAME_RE.fullmatch(rel.name):
         return Refusal("relation_name", "name", rel.name)
@@ -288,7 +298,7 @@ def _alias_conflict(rel: RelationDef, others: RelationIndex) -> Refusal | None:
         if at == "inverse":
             return Refusal("relation_alias_conflict", f"aliases[{i}]", alias, rel.name)
     for other in others.relations.values():
-        if other.name == rel.name or not other.has_relation_fields():
+        if other.name == rel.name or not other.names_links():
             continue
         for spelling, _inverse in other.spellings():
             if (claimed := fields.get(fold(spelling))) is not None:
@@ -323,6 +333,7 @@ def from_row(row: Mapping[str, Any]) -> RelationDef | None:
         status=str(row.get("status") or "accepted"),
         description=str(row.get("description") or ""),
         transitive=bool(row.get("transitive")),
+        derived=str(row.get("derived_json") or ""),
     )
 
 
@@ -354,8 +365,8 @@ def attributes_json(attributes: Iterable[AttributeDef]) -> str:
 def inherited(entry: RelationDef) -> RelationDef:
     """A namespace entry as the index serves it: one of a seed name with every relation
     field at its default takes the seed's relation fields, keeping its own status,
-    description, cardinality and transitive flag."""
-    if entry.has_relation_fields():
+    description, cardinality and transitive flag. A derived rule is served as stored."""
+    if entry.names_links():
         return entry
     base = seed_entry(entry.name)
     if base is None:
@@ -376,9 +387,10 @@ def index(
     """The seed merged under a namespace's entries. A namespace entry replaces the seed
     entry of its name (`inherited`), and its spellings shadow the seed's; a spelling two
     namespace entries claim (a registration race) is dropped, so links under it are
-    refused until an admin removes one claim. A memory verb, an entry with no relation
-    fields once inherited, spells only its name, and only where no relation with fields
-    spells it, so a memory verb `fixed_by` leaves `fixed_by` the inverse of `fixes`.
+    refused until an admin removes one claim. A derived rule claims its name as a relation
+    does, so no other relation takes it. A memory verb, an entry with no relation fields
+    once inherited, spells only its name, and only where no relation with fields spells
+    it, so a memory verb `fixed_by` leaves `fixed_by` the inverse of `fixes`.
 
     `unreadable` names the entries this build cannot parse (`from_row`). What they say is
     unknown, so each one hides the seed entry of its name, and neither its name nor a
@@ -410,7 +422,7 @@ def _merged(namespace_rows: Sequence[RelationDef], unreadable: Collection[str]) 
     verbs: list[str] = []
     # Seed spellings first, so a namespace spelling replaces them.
     for rel in sorted(relations.values(), key=lambda d: d.origin != "seed"):
-        if not rel.has_relation_fields():
+        if not rel.names_links():
             verbs.append(rel.name)
             continue
         for spelling, inverse in rel.spellings():
@@ -451,11 +463,14 @@ def normalise(
     """A stated link in its stored form. `from_end` and `to_end` are endpoint tokens:
     `item:<kind>`, `item` when the kind is unknown, or `entity:<kind>`. An inverse
     spelling swaps the ends, and so does a forward spelling whose ends fit the
-    relation's direction only reversed."""
+    relation's direction only reversed. A derived rule is computed at read and never
+    stored, so a link under one is refused `derived_relation`."""
     hit = ix.spellings.get(fold(spelling))
     if hit is None:
         return Refusal("relation_unknown", "relation", spelling)
     rel = ix.relations[hit[0]]
+    if rel.derived:
+        return Refusal("derived_relation", "relation", rel.name)
     if rel.status == "tombstoned":
         return Refusal("relation_retired", "relation", rel.name)
     if rel.status != "accepted":

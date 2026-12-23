@@ -79,6 +79,7 @@ from server.knowledge.app import (
     legal_holds,
     lifecycle,
     link_targets,
+    links_derived,
     links_read,
     list_living,
     marks_read,

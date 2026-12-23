@@ -10,10 +10,11 @@ entity end resolves to its records once an answer's links are served, in one
 mentions it (`_with_entities`). Nothing counts a dropped row: no degree, remainder, cut
 or cursor tells that an unreadable link exists. `knowledge.get` with `links` walks its
 item's links, or those of the items it names, hop by hop (`read_links`,
-`read_item_links`), fits the graph to what the reply budget leaves (`answer_graph`,
-`Room`), and retains the proof of each mirrored copy its answer serves, so access that
-ends before it is sent refuses it. A search with `expand` reads those of every hit it
-serves at once, at depth 1 (`expand`).
+`read_item_links`), with `links.derived` adds the links its namespace's derived rules
+compute from the item read (`links_derived`), fits the graph to what the reply budget
+leaves (`answer_graph`, `Room`), and retains the proof of each mirrored copy its answer
+serves, so access that ends before it is sent refuses it. A search with `expand` reads
+those of every hit it serves at once, at depth 1 (`expand`).
 """
 
 from __future__ import annotations
@@ -1825,6 +1826,16 @@ def _walk(
         repeated=repeated,
         item=item,
     )
+
+
+@dataclass(frozen=True, slots=True)
+class Seeded:
+    """Where a links read started, for a read that follows on from it: the reader's
+    scope, the item read and its namespace's relation registry."""
+
+    scope: LinkScope
+    seed: SeedRef
+    ix: RelationIndex
 
 
 async def read_links(

@@ -1,6 +1,7 @@
 """loom.namespace_ontology's statements on clickhouse-local against the production table:
 a written entry reads back whole, the newest version answers, and the cache's snapshot
-keeps every relation verb and the accepted and pending entries of the other kinds."""
+keeps every relation verb, with its derived rule, and the accepted and pending entries of
+the other kinds."""
 
 from __future__ import annotations
 
@@ -42,6 +43,7 @@ def _row(kind: str, name: str, status: str = "accepted", **fields: Any) -> dict[
         "transitive": 0,
         "ever_accepted": 1,
         "entity_spec": "",
+        "derived_json": "",
         **fields,
     }
 
@@ -89,7 +91,7 @@ async def test_the_snapshot_keeps_every_relation_and_accepted_and_pending_types(
         _row("entity_type", "draft", status="pending"),
         _row("relation_verb", "closes", status="pending", description="long text"),
         _row("relation_verb", "backport_of", status="tombstoned", aliases=["backports"]),
-        _row("relation_verb", "works_at", cardinality="one", transitive=1),
+        _row("relation_verb", "works_at", cardinality="one", transitive=1, derived_json="{}"),
         _row("attribute", "pet", status="tombstoned"),
     ):
         await store.insert_entry(row, ch=ch)  # type: ignore[arg-type]
@@ -104,6 +106,8 @@ async def test_the_snapshot_keeps_every_relation_and_accepted_and_pending_types(
     assert rows[2]["aliases"] == ["backports"] and rows[4]["cardinality"] == "one"
     # The cache reads the transitive flag, and no other vocabulary field.
     assert [r["transitive"] for r in rows] == [0, 0, 0, 0, 1]
+    # A link read needs to know a derived rule, which it never reads links under.
+    assert [r["derived_json"] for r in rows] == ["", "", "", "", "{}"]
     assert not {"usage_notes", "code_refs", "ever_accepted"} & set(rows[0])
     accepted = await store.read_entries("acme", "eng", kind=None, status="accepted", ch=ch)  # type: ignore[arg-type]
     assert [r["name"] for r in accepted] == ["service", "backport_of", "closes", "works_at"]

@@ -302,6 +302,40 @@ async def context_facets(
     return out
 
 
+# Each item's live values of one field, by the item-keyed table's key prefix
+# `(org, namespace, source_uri, field)`, the first `per` of an item by value.
+_FIELD_VALUES: Final = (
+    "SELECT source_uri, value "
+    f"FROM {FACET_ITEMS_TABLE} FINAL "
+    "WHERE org = {org:String} AND namespace = {ns:String} "
+    "AND source_uri IN {uris:Array(String)} AND field = {field:String} AND removed = 0 "
+    "ORDER BY source_uri, value LIMIT {per:UInt32} BY source_uri"
+)
+
+
+async def field_values(
+    org: str,
+    namespace: str,
+    uris: Sequence[str],
+    field: str,
+    *,
+    per: int,
+    ch: _CHClient | None = None,
+) -> dict[str, list[str]]:
+    """`source_uri` -> its live values of `field`, sorted, at most `per`, for each of
+    `uris` stored in `namespace` that holds one: one keyed read; none for no URI."""
+    if not uris:
+        return {}
+    rows = await (ch or _default_client()).query_all(
+        _FIELD_VALUES,
+        params={"org": org, "ns": namespace, "uris": sorted(set(uris)), "field": field, "per": per},
+    )
+    out: dict[str, list[str]] = {}
+    for r in rows:
+        out.setdefault(str(r["source_uri"]), []).append(str(r["value"]))
+    return out
+
+
 class MirrorGroup(NamedTuple):
     """The copies of one mirrored source in a mirror that carry one access list, among
     those a count set reads: the list as stored, how many copies carry it and how many

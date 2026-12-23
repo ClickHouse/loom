@@ -1151,6 +1151,22 @@ async def test_get_names_the_link_options_it_does_not_serve(
     assert out.ignored_args == ["links.derived"]
     assert [a.field for a in out.applied] == ["links.depth"]
     assert out.namespaces_unread_count == 1
+    assert "derived_warnings" not in out.graph.model_dump(mode="json")
+
+
+async def test_derived_is_served(world: LinkWorld) -> None:
+    """`links.derived` is served, not named in `ignored_args`: the graph always carries
+    `derived_warnings`, [] when no rule answered fewer links."""
+    from server.knowledge.api.models_knowledge import KnowledgeGetInput, KnowledgeGetOutput
+
+    inp = KnowledgeGetInput(org=ORG, namespace="pub", source_uri=SEED, links={"derived": True})
+    out = KnowledgeGetOutput(found=True, source_uri=SEED)
+
+    await document_reads._links(inp, world.seed_row(SEED), out)
+
+    assert out.ignored_args is None
+    assert out.graph is not None
+    assert out.graph.model_dump(mode="json")["derived_warnings"] == []
 
 
 def test_a_graph_is_measured_as_the_fence_sends_it() -> None:

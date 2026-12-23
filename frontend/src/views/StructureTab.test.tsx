@@ -108,6 +108,8 @@ vi.mock("../api/structure", async (importOriginal) => {
     tryOntology: vi.fn(),
     registerOntologyTerm: vi.fn(async () => ({ registered: true })),
     confirmOntology: vi.fn(),
+    listDerivedRules: vi.fn(async () => ({ rules: [], relations: ["fixes", "parent_of"], maxPath: 3 })),
+    registerDerivedRule: vi.fn(async () => ({ registered: true })),
     listCategories: vi.fn(async () => [{ category_id: "c1", name: "Billing", description: "", item_count: 4 }]),
     registerCategory: vi.fn(async () => ({ category_id: "c2", embedded: true })),
   };
@@ -1772,5 +1774,78 @@ describe("StructureTab team vocabulary", () => {
       await waitFor(() => expect(screen.getByRole("button", { name: "Still accurate: Customer" })).toHaveFocus());
       expect(whatChanged("Customer")).toHaveAttribute("aria-expanded", "true");
     });
+  });
+});
+
+describe("StructureTab derived rules", () => {
+  const rule = (name: string, path: api.DerivedStep[], extra: Partial<OntologyEntry> = {}) =>
+    term("relation_verb", name, { derived: { path, project: "component" }, ...extra });
+  const fixes: api.DerivedStep = { relation: "fixes", direction: "out", optional: false };
+  const parent: api.DerivedStep = { relation: "parent_of", direction: "in", optional: true };
+  const rules = (read: Partial<api.DerivedRulesRead>) =>
+    vi.mocked(api.listDerivedRules).mockResolvedValue({ rules: [], relations: ["fixes"], maxPath: 3, ...read });
+
+  it("lists each rule's path and facet, and says a rule past the limit is skipped", async () => {
+    rules({ rules: [rule("fix_scope", [fixes, parent]), rule("long_way", [fixes, fixes, fixes])], maxPath: 2 });
+    vi.mocked(api.listOntology).mockResolvedValue([rule("fix_scope", [fixes, parent])]);
+    signIn("viewer");
+    render(<StructureTab />);
+    const list = await screen.findByRole("list", { name: "Derived rules" });
+    expect(within(list).getByText("fixes → parent_of (in, optional)")).toBeInTheDocument();
+    expect(within(list).getAllByText("Facet: component")).toHaveLength(2);
+    expect(within(list).getByText("Skipped: longer than this deployment's limit of 2 steps")).toBeInTheDocument();
+    // A rule is not listed again as a term of the vocabulary.
+    expect(screen.getAllByText("fix_scope")).toHaveLength(1);
+    const admin = "Needs admin on team. An admin of it can grant that.";
+    for (const name of ["Add rule", "Edit fix_scope", "Tombstone fix_scope"]) {
+      const control = screen.getByRole("button", { name });
+      expect(control).toHaveAttribute("aria-disabled", "true");
+      expect(control).toHaveAccessibleDescription(admin);
+    }
+  });
+
+  it("says when there is no rule yet, and offers Retry when the read fails", async () => {
+    rules({});
+    signIn("admin");
+    render(<StructureTab />);
+    expect(
+      await screen.findByText(
+        "No derived rule yet. A derived rule computes links at read from a path of stored relations.",
+      ),
+    ).toBeInTheDocument();
+    cleanup();
+    vi.mocked(api.listDerivedRules).mockRejectedValueOnce(new Error("down"));
+    render(<StructureTab />);
+    const failed = (await screen.findByText("Couldn't load derived rules")).closest("[role=alert]") as HTMLElement;
+    await userEvent.click(within(failed).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(api.listDerivedRules).toHaveBeenCalledTimes(3));
+  });
+
+  it("tombstones a rule once confirmed", async () => {
+    const stored = rule("fix_scope", [fixes]);
+    rules({ rules: [stored] });
+    signIn("admin");
+    render(<StructureTab />);
+    await userEvent.click(await screen.findByRole("button", { name: "Tombstone fix_scope" }));
+    expect(confirmAction).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "Tombstone fix_scope?", message: "Reads stop returning its links." }),
+    );
+    await waitFor(() =>
+      expect(api.registerOntologyTerm).toHaveBeenCalledWith(expect.objectContaining(scope), stored, {
+        status: "tombstoned",
+      }),
+    );
+    vi.mocked(confirmAction).mockResolvedValueOnce(false);
+    vi.mocked(api.registerOntologyTerm).mockClear();
+    await userEvent.click(screen.getByRole("button", { name: "Tombstone fix_scope" }));
+    expect(api.registerOntologyTerm).not.toHaveBeenCalled();
+  });
+
+  it("opens the dialog to add a rule", async () => {
+    rules({});
+    signIn("admin");
+    render(<StructureTab />);
+    await userEvent.click(await screen.findByRole("button", { name: "Add rule" }));
+    expect(await screen.findByRole("dialog", { name: "Add derived rule" })).toBeInTheDocument();
   });
 });

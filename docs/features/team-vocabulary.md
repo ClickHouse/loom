@@ -237,6 +237,8 @@ loom audit term 'entity_type/Sales Order' --scope org
 
 In the dashboard, the Audit log takes the term in its address (`?term=entity_type/customer`) and shows it as a **Term** chip that removes the filter. Under a term the page reads the whole history, so the time window is unavailable, and each row reads as the same sentence. A term with no row says so, and in a namespace read when it was last saved and by whom; an org admin's page reads the whole org and names no one namespace's entry. A server a release behind ignores the filter: the page says so, and the list holds every event, not only the term's.
 
+**Derived rules**, below the terms, lists the namespace's [derived rules](knowledge.md#derived-links): relations computed at read from a path of stored relations, each with its path, the facet it returns and its status. A rule whose path is longer than the deployment's limit (`knowledge_derived_rule_max_path`) reads "Skipped: longer than this deployment's limit of N steps": reads skip it until an admin shortens it. An admin adds a rule with **Add rule** and changes one with **Edit**: the name, up to the limit's number of steps, each an accepted relation with its direction and, after the first, whether the path may end before it, and the facet field to return, picked from those the namespace's sources declare. **Tombstone** asks first, then retires the rule, and reads stop returning its links. A rule is not listed among the terms.
+
 ## Following a transitive relation
 
 A relation marked transitive can be followed from an entity in one direction, through the facts recorded in memories (`facts.traverse` with `closure`, [entity graph](entity-graph.md#following-one-transitive-relation)). It walks facts, not code imports: for code dependencies use `code.impact` or `code.callers`.
@@ -310,6 +312,14 @@ The refusals of `namespace.confirm_ontology`:
 `namespace.try_ontology` refuses with 422 `VALIDATION_FAILED` and `try_entry_with_prompt` for an `entry` sent with a `prompt` or a `file_path`, and with `ref_repository_required`, `ref_repository_unknown` or `ref_repository_ambiguous` for the repository of `file_path`, worded for a read, with the path and repository quoted as a ref refusal quotes them. It answers 503 `BACKEND_UNAVAILABLE` with `reason: "vocabulary_unread"` and a 10-second wait when the namespace's vocabulary could not be read, never an empty block.
 
 A write of `usage_notes`, `code_refs`, `transitive` or an entity type's `aliases` while a replica of an earlier build serves answers 503 `OVERLOADED` with `reason: "rollout_incomplete"`, and nothing is written; so does a write of `code_refs` while a replica serves that cannot follow them ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules)).
+
+## Where to use it
+
+- `namespace.register_ontology` ([reference](../reference/operations/namespace.md#namespaceregister_ontology)):
+  in the dashboard, Settings → Structure (**Add term**, a term's dialog, its status
+  buttons, and **Derived rules**); `loom ontology set`, `retire` and `restore`;
+  `loom call namespace.register_ontology`, which also stores a derived rule with
+  `derived`; over MCP, through `loom_op`.
 
 ## Related
 
