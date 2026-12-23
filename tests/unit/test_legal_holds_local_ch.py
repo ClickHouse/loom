@@ -1234,3 +1234,63 @@ def test_a_namespace_erasure_keeps_a_stored_heads_original_that_an_erasable_head
         )
     )
     assert [r["sha"] for r in records] == [_o("f")]
+
+
+# The chunk rows of the two versions of docs://listed and of the one of docs://free.
+_COVERED_CHUNKS = """
+INSERT INTO loom.chunk_terms (org, namespace, term, version_id, chunk_idx, source_uri) VALUES
+  ('acme', 'team', '', 101, 0, 'docs://listed'),
+  ('acme', 'team', '', 102, 0, 'docs://listed'),
+  ('acme', 'team', '', 103, 0, 'docs://free')
+"""
+# The head Postgres holds at docs://listed, as the read of the covered heads answers it.
+_COVERED = ("team", "docs://listed", "plans", _o("k"), "")
+
+
+@pytest.mark.legal_holds  # the erasure's own hold reads, not the suite's stand-ins
+def test_a_head_handed_in_as_covered_is_a_held_document_of_the_scope_with_no_active_hold(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A user's held scope is handed one head as `covered`, at an address ClickHouse
+    lists in two versions. Under an active hold that lists the same address the scope
+    holds the document once. With no active hold the address is a held document of the
+    scope all the same, with its key and the chunk versions stored there, and its
+    namespace is a held namespace: the original the head names and the one the older
+    version stored there names are kept, and the user's other originals of the namespace
+    are the erasable ones. With no head handed in and no active hold the scope is
+    empty."""
+    from server.erasure.domain.held_scope import HeldScope
+    from server.erasure.store import steps_held
+
+    ch, state = _owed_world(tmp_path, monkeypatch)
+    state["published"] = True  # no head is owed: the scope's only heads are handed in
+    asyncio.run(ch.execute(_COVERED_CHUNKS))
+    (key,) = asyncio.run(ch.query_all("SELECT cityHash64('team', 'docs://listed') AS k"))
+
+    def scope(*covered: tuple[str, str, str, str, str]) -> HeldScope:
+        return asyncio.run(
+            steps_held.held_scope(
+                ORG,
+                "user_id",
+                "ana",
+                user_id="ana",
+                spellings=["ana"],
+                covered=covered,
+                ch=ch,  # type: ignore[arg-type]
+            )
+        )
+
+    kept = HeldScope(
+        namespaces=("team",),
+        docs=(("team", "docs://listed", "plans"),),
+        doc_keys=(int(key["k"]),),
+        version_ids=(101, 102),
+        held_uploads=_team("l"),
+        erasable_blobs=_team("f", "m", "t"),
+    )
+    assert scope(_COVERED) == kept  # the hold on the source lists the address too
+    asyncio.run(ch.execute(_HOLD_CHANGES["released"]))
+    assert scope(_COVERED) == kept
+    assert not kept.keeps_object("team", _o("f"))
+    assert all(kept.keeps_object("team", _o(letter)) for letter in "kl")
+    assert scope() == HeldScope(namespaces=())

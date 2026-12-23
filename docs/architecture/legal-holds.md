@@ -470,6 +470,18 @@ whatever its checkpoint names: a step that runs again beside a hold placed since
 run skips a document, and the step writes its `waiting` row. A replay after a restore
 (`loom reconcile`) runs the same steps beside the holds `loom.legal_holds` has then,
 which the reconcile has first brought up to date ([a restore](#a-restore)).
+After a ClickHouse restore the replay also reads, at each of those steps and at its
+record, the heads of its scope that Postgres holds and its erasure covered
+(`steps_held.covered_heads`), by the head's own times and whatever holds are active: for
+a user's scope the heads the user wrote, last committed up to the second the erasure
+completed in or with a text written up to it, and for a namespace's scope or a list's
+the namespaces' heads last committed up to that second, or first committed up to it with
+a text written up to it. It reads them in an org whose record of the holds has a hold
+placed up to that second, of any state and any namespace, and reads none in an org with
+no such hold. Each such head is a held document of the replay, whose restored rows and
+originals stay. The record writes its `waiting` row with the holds that cover it, none
+when no hold does, and the release leg erases the document on its next pass. A head
+whose text was written after that second is none of them.
 After a ClickHouse restore it runs the step `erasure_hold_waits.record` last, and its
 completed row names the step. Every head committed since the restore point is owed to
 ClickHouse again by then, so of the held heads a delivery still owes the step takes

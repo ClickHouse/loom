@@ -745,6 +745,12 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   committed up to the erasure's second. With the holds brought up first, the replay
   keeps the documents of a hold placed after the point and erases those of a hold
   released after it.
+  A document the erasure itself waits on keeps its restored rows and its original and
+  gets its `waiting` row whether its hold is active or released, and the release leg
+  erases it on its first pass after the workers start: the replay reads it from the
+  head Postgres holds, a head of the erasure's scope that the erasure covered by the
+  head's own times, in an org whose record of the holds has a hold placed up to the
+  second the erasure completed in.
   After a ClickHouse restore an erasure's document step (`documents.tombstone`) runs on
   the restored ClickHouse rows alone: it deletes the restored `loom.document_blobs` rows
   of a namespace's scope and, for a user's scope, those of the originals that the user's

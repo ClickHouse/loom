@@ -732,9 +732,11 @@ def _no_legal_holds(request: pytest.FixtureRequest) -> Iterator[None]:
     retirement reads what of its source already waits, and the repository document leg the
     version of the holds. An erasure's document steps and
     its census read the held namespaces of their scope, its status and list the
-    documents it skipped, and a hold's reads the erasures waiting on it. The unit fakes
-    hold no hold, so each read finds none unless a test is marked `legal_holds` and
-    answers it. No `monkeypatch`, as above."""
+    documents it skipped, and a hold's reads the erasures waiting on it. A replay after
+    a ClickHouse restore also reads the heads of its scope that its erasure covered
+    (`steps_held.covered_heads`). The unit fakes
+    hold no hold and no such head, so each read finds none unless a test is marked
+    `legal_holds` and answers it. No `monkeypatch`, as above."""
     from server.erasure.store import hold_waits, steps_held
     from server.knowledge.app import document_removals
     from server.knowledge.store import legal_holds
@@ -756,6 +758,7 @@ def _no_legal_holds(request: pytest.FixtureRequest) -> Iterator[None]:
     waiting_before = document_removals.deferred_uris
     erasure_before = (
         steps_held.scope_holders,
+        steps_held.covered_heads,
         hold_waits.hold_counts,
         hold_waits.waiting_versions,
     )
@@ -789,6 +792,7 @@ def _no_legal_holds(request: pytest.FixtureRequest) -> Iterator[None]:
         legal_holds.holds_versions = _no_counts  # type: ignore[assignment]
         document_removals.deferred_uris = _empty_set  # type: ignore[assignment]
         steps_held.scope_holders = _no_holders  # type: ignore[assignment]
+        steps_held.covered_heads = _none  # type: ignore[assignment]
         hold_waits.hold_counts = _none  # type: ignore[assignment]
         hold_waits.waiting_versions = _no_counts  # type: ignore[assignment]
     yield
@@ -797,6 +801,7 @@ def _no_legal_holds(request: pytest.FixtureRequest) -> Iterator[None]:
     document_removals.deferred_uris = waiting_before
     (
         steps_held.scope_holders,
+        steps_held.covered_heads,
         hold_waits.hold_counts,
         hold_waits.waiting_versions,
     ) = erasure_before

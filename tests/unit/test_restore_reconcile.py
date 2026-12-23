@@ -3359,7 +3359,8 @@ _CHANGED_TABLE = re.compile(r"(?:ALTER TABLE|DELETE FROM|INSERT INTO)\s+(loom\.\
 
 def _holds(monkeypatch: pytest.MonkeyPatch, held: Any = _HELD_DOCS) -> list[dict[str, Any]]:
     """The hold reads of an erasure's steps answer `held`, or raise it when it is an
-    error; hold 1 covers its documents. The record finds no stored row, as after a
+    error; hold 1 covers its documents. The read of the heads an erasure covered answers
+    none. The record finds no stored row, as after a
     ClickHouse restore, and the read of the erasure's waits names every address asked, as
     after a Postgres restore, where no version ClickHouse stores still names the user.
     The wait rows written."""
@@ -3399,8 +3400,12 @@ def _holds(monkeypatch: pytest.MonkeyPatch, held: Any = _HELD_DOCS) -> list[dict
     async def none_named(*_a: Any, **_k: Any) -> set[Any]:
         return set()
 
+    async def none_covered(*_a: Any, **_k: Any) -> list[Any]:
+        return []
+
     monkeypatch.setattr(steps_living_documents, "held_documents_naming_before", none_named)
     monkeypatch.setattr(steps_held, "scope_holders", scope_holders)
+    monkeypatch.setattr(steps_held, "covered_heads", none_covered)
     monkeypatch.setattr(steps_held, "held_scope", held_scope)
     monkeypatch.setattr(steps_held, "exclusion", lambda h: h.exclusion(lambda v: [v]))
     monkeypatch.setattr(saga_steps, "folded_spellings", spellings)
@@ -3930,6 +3935,170 @@ def test_a_clickhouse_replay_passes_its_bound_to_the_read_of_the_owed_held_heads
         "doc://next-second",
         "doc://same-second",
     ]
+
+
+_COVERED = ("legal", "doc://kept", "plans", "", "")  # a head the replayed erasure covered
+
+
+def _covered_heads(
+    monkeypatch: pytest.MonkeyPatch, answer: Any = (_COVERED,)
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """A scope with no active hold, whose read of the heads its erasure covered answers
+    `answer`, or raises it when it is an error. The read of the held scope answers the
+    heads it is handed as `covered` as the scope's held documents, and no hold covers
+    them. The wait rows written, and the calls of the two reads: the scope kind and the
+    bound the read of the covered heads is given, or the heads the held scope is
+    handed."""
+    from server.erasure.store import steps_held
+    from server.knowledge.app import legal_holds
+    from server.knowledge.domain.legal_holds import HeldSet
+
+    written = _holds(monkeypatch)
+    calls: list[dict[str, Any]] = []
+
+    async def scope_holders(*_a: Any, **_k: Any) -> tuple[list[str], dict[str, str]]:
+        return [], {}
+
+    async def covered_heads(
+        _org: str, scope_type: str, _scope: Any, *, before: datetime | None
+    ) -> list[Any]:
+        calls.append({"read": scope_type, "before": before})
+        if isinstance(answer, Exception):
+            raise answer
+        return list(answer)
+
+    async def held_scope(*_a: Any, covered: Any = (), **_k: Any) -> HeldScope:
+        calls.append({"covered": tuple(covered)})
+        return HeldScope(
+            namespaces=tuple(sorted({head[0] for head in covered})),
+            docs=tuple(head[:3] for head in covered),
+            doc_keys=tuple(range(12, 12 + len(covered))),
+        )
+
+    async def no_hold(*_a: Any, **_k: Any) -> HeldSet:
+        return HeldSet(sources={}, docs={})
+
+    monkeypatch.setattr(steps_held, "scope_holders", scope_holders)
+    monkeypatch.setattr(steps_held, "covered_heads", covered_heads)
+    monkeypatch.setattr(steps_held, "held_scope", held_scope)
+    monkeypatch.setattr(legal_holds, "held_set", no_hold)
+    return written, calls
+
+
+def _beside_holds_in_a_clickhouse_replay(scope_type: str) -> set[str]:
+    """The steps a replay of the scope runs beside holds after a ClickHouse restore."""
+    from server.erasure.app.saga_steps import DOCUMENT_STEPS
+
+    wrapped = DOCUMENT_STEPS - {"chunk_vectors.drop"}
+    return {n for n, _ in replay._replayed(scope_type, "clickhouse")} & wrapped
+
+
+@pytest.mark.legal_holds
+@pytest.mark.parametrize("scope_type, scope_value", _HELD_SCOPES)
+def test_a_clickhouse_replay_keeps_and_records_a_head_its_erasure_covered_with_no_active_hold(
+    monkeypatch: pytest.MonkeyPatch, scope_type: str, scope_value: str
+) -> None:
+    """After a ClickHouse restore, in a scope with no active hold, a replay whose read of
+    the heads its erasure covered answers one head runs each document step it runs
+    beside holds under the filter that leaves that head's address out, hands the head
+    to the read of the held scope as `covered`, and its record writes one `waiting` row
+    for the address with an empty hold list. Every other step runs under no filter."""
+    written, calls = _covered_heads(monkeypatch)
+    seen = _filters_seen(monkeypatch)
+    status, _ = _recorded_replay(
+        monkeypatch, "clickhouse", scope_type=scope_type, scope_value=scope_value
+    )
+    assert status == "completed"
+    assert set(seen) == {n for n, _ in replay._replayed(scope_type, "clickhouse")}
+    beside = {name: f for name, f in seen.items() if f is not None}
+    assert set(beside) == _beside_holds_in_a_clickhouse_replay(scope_type)
+    for f in beside.values():
+        assert (f.mode, f.doc_keys) == ("exclude", ((12,),))
+        assert (f.docs, f.namespaces) == ((("legal", "doc://kept"),), ("legal",))
+    # One read of the held scope a step, and the record's.
+    handed = [c["covered"] for c in calls if "covered" in c]
+    assert handed == [(_COVERED,)] * (len(beside) + 1)
+    (row,) = written
+    assert (row["namespace"], row["source_uri"], row["state"]) == ("legal", "doc://kept", "waiting")
+    assert str(row["erasure_id"]) == _open([])["id"] and row["hold_ids"] == []
+    assert row["scope_type"] == scope_type and row["source_name"] == "plans"
+    assert row["user_id"] == ("u" if scope_type == "user_id" else "-")
+
+
+@pytest.mark.legal_holds
+@pytest.mark.parametrize("scope_type, scope_value", _HELD_SCOPES[:2])
+def test_a_clickhouse_replay_whose_covered_heads_cannot_be_read_fails_its_first_document_step(
+    monkeypatch: pytest.MonkeyPatch, scope_type: str, scope_value: str
+) -> None:
+    """A replay after a ClickHouse restore whose read of the heads its erasure covered
+    fails ends at its first document step, before any of that step's statements: the
+    steps before it ran, no document step did, no wait row is written, and the pending
+    row is the one checkpoint, so a run again of the reconcile takes the erasure up."""
+    from server.erasure.app.saga_steps import ErasureStepError
+    from server.knowledge.domain.legal_holds import HoldsUnreadable
+
+    written, _ = _covered_heads(monkeypatch, HoldsUnreadable("TimeoutError"))
+    order: list[str] = []
+    _steps(monkeypatch, order)
+    raised, checkpoints = _recorded_replay(
+        monkeypatch, "clickhouse", scope_type=scope_type, scope_value=scope_value
+    )
+    first = "chunks.supersede"
+    assert isinstance(raised, ErasureStepError) and raised.step == first
+    assert isinstance(raised.cause, HoldsUnreadable) and str(raised) == f"{first}: HoldsUnreadable"
+    ran = [n for n, _ in replay._replayed(scope_type, "clickhouse")]
+    assert order == ran[: ran.index(first)]
+    assert [c.get("status") for c in checkpoints] == ["failed"]
+    assert written == []
+
+
+@pytest.mark.legal_holds
+@pytest.mark.parametrize("scope_type, scope_value", _HELD_SCOPES[:2])
+def test_a_clickhouse_replay_gives_its_bound_to_each_read_of_the_heads_its_erasure_covered(
+    monkeypatch: pytest.MonkeyPatch, scope_type: str, scope_value: str
+) -> None:
+    """Each document step a replay after a ClickHouse restore runs beside holds, and its
+    record, give the read of the heads the erasure covered the replay's bound, the
+    second after the one the erasure completed in. The record of an erasure's own run
+    gives no bound, and a replay after a Postgres restore never calls the read."""
+    from server.erasure.app import saga_steps
+
+    _, calls = _covered_heads(monkeypatch)
+    _filters_seen(monkeypatch)
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    completed = datetime(2026, 1, 2, 9, 30, 15, 250_000)
+    entry = {"scope_type": scope_type, "scope_value": scope_value, "completed_at": completed}
+    status, _ = _recorded_replay(monkeypatch, "clickhouse", **entry)
+    assert status == "completed"
+    kind = "user_id" if scope_type == "user_id" else "namespace"
+    asked = {"read": kind, "before": datetime(2026, 1, 2, 9, 30, 16)}
+    steps = _beside_holds_in_a_clickhouse_replay(scope_type)
+    assert [c for c in calls if "read" in c] == [asked] * (len(steps) + 1)
+
+    calls.clear()
+    record = saga_steps.record_held_waits("o", scope_type, scope_value, erasure_id=_REPLAYED)
+    assert asyncio.run(record) == 1
+    assert [c for c in calls if "read" in c] == [{"read": kind, "before": None}]
+
+    calls.clear()
+    status, _ = _recorded_replay(monkeypatch, "postgres", **entry)
+    assert status == "completed"
+    assert calls == []
+
+
+def test_a_scope_read_by_its_caller_takes_no_bound_of_covered_heads() -> None:
+    """`beside_holds` reads the heads an erasure covered with the scope it reads itself:
+    a caller that hands in a held scope and a bound is refused before the step runs."""
+    from server.erasure.app import saga_steps
+
+    async def run() -> int:
+        raise AssertionError("the step ran")
+
+    step = saga_steps.beside_holds(
+        "o", "namespace", "legal", run, held=_HELD_DOCS, spellings=[], covered_before=_now()
+    )
+    with pytest.raises(TypeError, match="takes no bound"):
+        asyncio.run(step)
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
