@@ -12,9 +12,9 @@ entry, read the plain namespace filter; no reader holds an entry that names an e
 namespace, and an org whose removal entries cannot all be read hides every row that
 carries one, from every reader (docs/architecture/labels.md). A document set of
 `insights.query` holds the document for the reader who holds the removed namespace alone.
-The reads of a conversation turn, a record, a session brief, a skill, a report, a
-working-memory block, a namespace snapshot, the evidence export and the run manifest
-leave such a row out too, and their statements over the labelled table test
+The reads of a conversation turn, a record (now or at a world time), a session brief, a
+skill, a report, a working-memory block, a namespace snapshot, the evidence export and the
+run manifest leave such a row out too, and their statements over the labelled table test
 `reach_removed`; under the plain filter none of those statements names a label column,
 but for the reads that select whole rows (the snapshot and the report queue), which test
 none. The reads of the rows a hypothesis's status is derived from select their removals
@@ -1062,6 +1062,17 @@ _PLANES = {
         _versioned("loom.memory_records"),
         "memory.record.query",
         {"schema_name": _SCHEMA["name"]},
+        lambda out: bool(out["rows"]),
+    ),
+    "record_as_of": _Plane(
+        "loom.memory_record_versions",
+        _write_record,
+        # The history copies each record row written, the seed's among them.
+        _versioned("loom.memory_records"),
+        "memory.record.query",
+        # A world time after the record started: the record that applied is read from the
+        # version history.
+        {"schema_name": _SCHEMA["name"], "as_of": "2100-01-01T00:00:00Z"},
         lambda out: bool(out["rows"]),
     ),
     "brief": _Plane(

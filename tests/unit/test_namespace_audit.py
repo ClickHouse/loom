@@ -1349,7 +1349,7 @@ async def test_the_ledger_summary_counts_a_dashboard_write_but_no_inspector_read
             found = await self.query_all(sql, params)
             return found[0] if found else None
 
-    audit = na.new_audit(_inp(), ch=_Local())
+    audit = await na.new_audit(_inp(), ch=_Local())
     await audit.summary_ledger()
     s = audit.summary
     assert (s.gets, s.searches, s.sets, s.inspector_calls) == (1, 0, 1, 2)
@@ -1502,7 +1502,7 @@ async def test_an_audit_run_twice_still_sees_writes_the_ledger_never_recorded() 
         _ledger_row("worker.entity_extractor", kind="worker"),
     ]
     ch = _LocalCH(["memory", "agent_events", "agent_events_private"], rows)
-    audit = na.new_audit(_inp(window_seconds=3600), ch=ch)
+    audit = await na.new_audit(_inp(window_seconds=3600), ch=ch)
     await na.run_checks(audit, ["telemetry_unavailable"])
     gap = _finding(audit, "telemetry_unavailable")
     assert gap.severity == "warning" and gap.count == 1
@@ -1515,7 +1515,7 @@ async def test_an_audit_run_twice_still_sees_writes_the_ledger_never_recorded() 
     )
     for closer in closers:
         closed = _LocalCH(["memory", "agent_events", "agent_events_private"], [*rows, closer])
-        audit = na.new_audit(_inp(window_seconds=3600), ch=closed)
+        audit = await na.new_audit(_inp(window_seconds=3600), ch=closed)
         await na.run_checks(audit, ["telemetry_unavailable"])
         assert _finding(audit, "telemetry_unavailable").count == 0, closer
 
@@ -1525,7 +1525,7 @@ async def test_an_audit_run_twice_still_sees_writes_the_ledger_never_recorded() 
 async def test_a_workers_revision_of_an_old_row_is_not_an_unrecorded_write() -> None:
     # Created two days ago, relabelled by a sweep ten minutes ago, with no call in the window.
     old = _memory_row("team/fact", minutes_ago=10, created_minutes_ago=2 * 24 * 60)
-    audit = na.new_audit(
+    audit = await na.new_audit(
         _inp(window_seconds=3600),
         ch=_LocalCH(["memory", "agent_events", "agent_events_private"], [old]),
     )
@@ -1565,7 +1565,7 @@ async def test_version_churn_counts_rewrites_and_drops_status_changes() -> None:
         version("u1", "cycle/key", 2, "d", deleted=True),
         version("u1", "cycle/key", 3, "d"),
     ]
-    audit = na.new_audit(_inp(), ch=_LocalCH(["memory_versions"], rows))
+    audit = await na.new_audit(_inp(), ch=_LocalCH(["memory_versions"], rows))
     await audit.version_churn()
     f = _finding(audit, "version_churn")
     assert f.count == 15
@@ -1593,12 +1593,12 @@ async def test_a_hot_short_procedure_is_not_coordination_state() -> None:
         *reads,
     ]
     ch = _LocalCH(["memory", "agent_events", "agent_events_private"], rows)
-    audit = na.new_audit(_inp(window_seconds=3600), ch=ch)
+    audit = await na.new_audit(_inp(window_seconds=3600), ch=ch)
     await audit.coordination_as_memory()
     f = _finding(audit, "coordination_as_memory")
     assert sorted(s["memory_key"] for s in f.samples) == ["lease/y", "state/x"]
     # With no ledger for the window only the key-segment arm runs.
-    audit = na.new_audit(_inp(window_seconds=3600), ch=ch)
+    audit = await na.new_audit(_inp(window_seconds=3600), ch=ch)
     audit.telemetry_gap = True
     await audit.coordination_as_memory()
     gap = _finding(audit, "coordination_as_memory")
@@ -1637,7 +1637,7 @@ async def test_a_held_model_call_is_a_backlog_and_an_empty_row_is_neither() -> N
         "now() - INTERVAL 30 MINUTE, 'high')",
     ]
     ch = _LocalCH(["memory", "memory_embeddings"], rows)
-    audit = na.new_audit(_inp(), ch=ch)
+    audit = await na.new_audit(_inp(), ch=ch)
     await audit.summary_live()
     await audit.index_backlog()
     await audit.unembedded_rows()
@@ -1686,7 +1686,7 @@ async def test_a_copied_row_is_not_an_unrecorded_write() -> None:
         "VALUES ('o', 'ns', 'bot', '-', '-', 'team/fact', 'semantic', 'v', 1, "
         "now() - INTERVAL 10 MINUTE, now() - INTERVAL 10 MINUTE, 'source')"
     )
-    audit = na.new_audit(
+    audit = await na.new_audit(
         _inp(window_seconds=3600),
         ch=_LocalCH(["memory", "agent_events", "agent_events_private"], [copied]),
     )
@@ -1704,7 +1704,7 @@ async def test_a_procedure_read_over_mcp_is_left_out_of_the_object_store_gauge()
         *(_ledger_row("memory.get", arg_key="runbook/restart") for _ in range(25)),
         *(_ledger_row("memory.get", arg_key="team/fact") for _ in range(21)),
     ]
-    audit = na.new_audit(
+    audit = await na.new_audit(
         _inp(window_seconds=3600),
         ch=_LocalCH(["memory", "agent_events", "agent_events_private"], rows),
     )
@@ -1738,7 +1738,7 @@ async def test_a_hooks_reads_of_its_rows_are_left_out_of_the_object_store_gauge(
         # A read of several keys names none, and stays counted.
         _ledger_row("memory.bulk_get"),
     ]
-    audit = na.new_audit(
+    audit = await na.new_audit(
         _inp(window_seconds=3600),
         ch=_LocalCH(["memory", "agent_events", "agent_events_private"], rows),
     )
@@ -1751,7 +1751,7 @@ async def test_a_hooks_reads_of_its_rows_are_left_out_of_the_object_store_gauge(
     exact = _finding(audit, "exact_key_store")
     assert exact.count == 4 and exact.severity == "info" and exact.samples == []
     # Counted, the same reads are an object store: 254 gets beside the typed 30, no search.
-    counted = na.new_audit(
+    counted = await na.new_audit(
         _inp(window_seconds=3600),
         ch=_LocalCH(["memory", "agent_events", "agent_events_private"], rows),
     )
@@ -1873,7 +1873,7 @@ async def test_scan_ceiling_warns_past_the_setting_and_counts_the_rows_past_it(
     assert all(f.code != "namespace_over_scan_ceiling" for f in off.findings)
     # read once per report: switched off mid-report, the check judges the report's ceiling
     monkeypatch.setattr(settings, "namespace_scan_ceiling_rows", 1000)
-    audit = na.new_audit(_inp(), _CH({M_SCAN: {"vector_rows": 1250}}))
+    audit = await na.new_audit(_inp(), _CH({M_SCAN: {"vector_rows": 1250}}))
     monkeypatch.setattr(settings, "namespace_scan_ceiling_rows", 0)
     await na.run_checks(audit, audit.codes(), summary_steps=())
     got = [f for f in audit.findings if f.code == "namespace_over_scan_ceiling"]

@@ -87,13 +87,14 @@ _HOLDERS = """(agent, user_id, session_id, memory_key) IN (
                 AND memory_key IN {keys:Array(String)}/*scope*/
           )/*scope*/"""
 
-# `past_time._LADDER_SQL` with the columns the rule reads and the label columns
-# `ladder_versions` judges each version by. The move marker is cut out of the trace here,
-# so no trace leaves the server; a `memory.amend` correction is flagged.
+# `past_time._LADDER_SQL` with the columns the rule reads and, while the condition reads
+# them (`/*label_columns*/`), the label columns `ladder_versions` judges each version by.
+# The move marker is cut out of the trace here, so no trace leaves the server; a
+# `memory.amend` correction is flagged.
 _LADDER_VERSIONS_SQL = (
     """
         SELECT namespace, agent, user_id, session_id, memory_key,
-               toString(memory_id) AS memory_id, reach_removed, label_set_id,
+               toString(memory_id) AS memory_id/*label_columns*/,
                version, toString(status) AS status,
                toStringCutToZero(content_sha256) AS sha256, actor, memory_type,
                tombstoned_at, invalid_at, expires_at, valid_to, on_expire, superseded_by,
@@ -192,7 +193,7 @@ async def ladder_versions(
     (`label_scope.every_row`). An identity's list ends above the newest version `label`
     leaves out, and the identity reads as cut there: a hidden head leaves it no version,
     and a hidden version below a readable one never lets the version below it stand for
-    its time."""
+    its time. A scope with nothing to leave out selects and judges no label column."""
     out: dict[str, list[Version]] = {k: [] for k in keys}
     if not keys:
         return out, set()
@@ -209,6 +210,7 @@ async def ladder_versions(
         label = await label_scope.scope(org, [namespace])
     sql = _LADDER_VERSIONS_SQL.replace(_SCOPE, scope_and(scope, params))
     sql = label_scope.fill(sql, label, params)
+    judged = label.reads_labels
     listed: dict[KeyId, int] = {}
     cut: set[KeyId] = set()
     # A decision is set aside anew only on a version carrying `memory.set_aside`'s trace
@@ -219,7 +221,9 @@ async def ladder_versions(
         key_id: KeyId = (str(r["agent"]), str(r["user_id"]), str(r["session_id"]), r["memory_key"])
         if key_id in cut:
             continue
-        if listed.get(key_id, 0) >= LADDER_VERSIONS or not label_scope.admits(r, label):
+        if listed.get(key_id, 0) >= LADDER_VERSIONS or (
+            judged and not label_scope.admits(r, label)
+        ):
             cut.add(key_id)
             continue
         listed[key_id] = listed.get(key_id, 0) + 1

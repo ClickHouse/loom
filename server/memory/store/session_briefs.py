@@ -431,10 +431,13 @@ def _branch_join(f: ListFilters, ranges: str, params: dict[str, Any]) -> tuple[s
     )
 
 
-def _state_join(f: ListFilters, ranges: str, params: dict[str, Any]) -> tuple[str, list[str]]:
-    """The join to each brief's newest mark and its predicate: a mark closes the brief only
-    when no older than the head's `created_at`. With no mark the join's defaults ('' and
-    1970) read open, so `join_use_nulls` stays off."""
+def _state_join(
+    f: ListFilters, ranges: str, params: dict[str, Any], namespace: str
+) -> tuple[str, list[str]]:
+    """The join to each brief's newest mark in `namespace` and its predicate: a mark closes
+    the brief only when no older than the head's `created_at`. With no mark the join's
+    defaults ('' and 1970) read open, so `join_use_nulls` stays off."""
+    params["ns"] = namespace
     params["closed"] = int(f.state == "closed")
     return (
         f"""
@@ -460,8 +463,7 @@ def _listing_sql(f: ListFilters, scope: ReadFilters, params: dict[str, Any], nam
     branch_col = ", b.branch_at AS branch_saved_at" if f.branch else ""
     joined = [_branch_join(f, ranges, params)] if f.branch else []
     if f.state != "any":
-        joined.append(_state_join(f, ranges, params))
-        params["ns"] = namespace
+        joined.append(_state_join(f, ranges, params, namespace))
     joins = "".join(sql for sql, _ in joined)
     where += [p for _, preds in joined for p in preds]
     sessions = ", source_sessions" if f.from_session else ""

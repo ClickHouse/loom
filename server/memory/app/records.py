@@ -1230,12 +1230,14 @@ async def _records_by_ids(
 # supersedes or folds and an erasure deletes, so no FINAL; the sort-key prefix (org,
 # namespace, schema_name, '') bounds the read.
 # `/*key*/` names the namespace alone before each record's newest row is taken, and
-# `/*label*/`, the whole label condition, applies to that row (`label_scope.fill`).
+# `/*label*/`, the whole label condition, applies to that row, whose label columns the
+# inner read selects while the condition reads them (`/*label_columns*/`):
+# `label_scope.fill` renders all three.
 _ANONYMOUS_RECORDS = """
 SELECT rid, memory_key, mid, record_json, status, valid_at, valid_to, updated_at
 FROM (
     SELECT toString(record_id) AS rid, memory_key, toString(memory_id) AS mid, record_json,
-           status, valid_at, valid_to, updated_at, namespace, reach_removed, label_set_id
+           status, valid_at, valid_to, updated_at, namespace/*label_columns*/
     FROM loom.memory_records
     WHERE org = {org:String} AND /*key*/ AND schema_name = {schema:String}
       AND memory_key = '' AND record_id IN {ids:Array(UUID)}

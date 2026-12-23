@@ -207,6 +207,14 @@ def _predicate_terms(input: Any, params: dict[str, Any]) -> list[_Term]:
 # bound is chosen, and the whole label condition (`/*label*/`) applies to that row:
 # `_build_record_query_at` fills in the request's own (`label_scope.fill`).
 
+# The places of a record's label columns at the bound, each with what fills it while the
+# condition reads them (`LabelScope.reads_labels`): `s` carries them behind its other
+# columns, and `_ROWS_AT_K` names them. A scope with nothing to leave out selects none.
+_LABELS_AT_K = {
+    "/*s_labels*/": ", reach_removed, label_set_id",
+    "/*row_labels*/": ", s.10 AS reach_removed, s.11 AS label_set_id",
+}
+
 # Each record of a schema as it stood at the record bound `k`: `s` is its newest row at
 # or below the bound. The columns go through a tuple because `argMax` skips a null
 # argument, which would take `valid_to` from an older row than `status`. A record
@@ -214,7 +222,7 @@ def _predicate_terms(input: Any, params: dict[str, Any]) -> list[_Term]:
 _AS_OF_SOURCE = """
     SELECT namespace, memory_key, record_id,
            argMaxIf(tuple(memory_id, record_json, status, valid_at, valid_to, tombstoned_at,
-                          created_at, version, user_id, reach_removed, label_set_id),
+                          created_at, version, user_id/*s_labels*/),
                     version, version <= {k:UInt64}) AS s,
            argMax(cityHash64(record_json), version) AS latest_hash,
            min(version) AS first_version,
@@ -225,12 +233,12 @@ _AS_OF_SOURCE = """
     GROUP BY namespace, memory_key, record_id
     HAVING first_version <= {k:UInt64}"""
 
-# Each record's row at the bound, with its label columns.
+# Each record's row at the bound, with its label columns while the condition reads them.
 _ROWS_AT_K = f"""
     SELECT namespace, memory_key, record_id, s.1 AS memory_id, s.2 AS record_json,
            s.3 AS status, s.4 AS valid_at, s.5 AS valid_to, s.6 AS tombstoned_at,
-           s.7 AS created_at, s.8 AS version, s.9 AS user_id, s.10 AS reach_removed,
-           s.11 AS label_set_id, latest_hash, first_version, next_version, retired_now
+           s.7 AS created_at, s.8 AS version, s.9 AS user_id/*row_labels*/, latest_hash,
+           first_version, next_version, retired_now
     FROM ({_AS_OF_SOURCE})"""
 
 # The label condition applies to the row at the bound: a hidden one is absent.
@@ -296,6 +304,8 @@ def _build_record_query_at(
         source, served = _DECIDERS, _SERVED_AS_OF
         basis = "if(r.valid_at IS NULL, 'first_write', 'stated')"
         params["as_of"] = world
+    for place, columns in _LABELS_AT_K.items():
+        source = source.replace(place, columns if label.reads_labels else "")
     terms = _predicate_terms(input, params)
     fields = ""
     if terms:

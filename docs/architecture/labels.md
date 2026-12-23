@@ -392,7 +392,8 @@ The other labelled tables follow the same placement:
   (`app.past_time.judge`); a holder's version at the bound is judged where it is resolved,
   so another identity's version answers. The change feed judges the two versions a change
   compares and counts only the versions the condition admits. The upstream ladder ends a
-  key's list above its first hidden version, which then reads as cut. Under the Postgres
+  key's list above its first hidden version, which then reads as cut, and selects and
+  judges the label columns only while the condition reads them. Under the Postgres
   authority the heads the ladder is checked against are read by the names alone and judged
   by their label fields (`upstream_reads.pg_head_versions`): an identity whose head is
   hidden reads as cut with no version, never as lagging, even while the history holds only

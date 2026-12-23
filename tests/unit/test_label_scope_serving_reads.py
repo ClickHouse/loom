@@ -32,6 +32,7 @@ from server.knowledge.store import conversations
 from server.knowledge.store import reports as reports_store
 from server.memory.api.models_records import MemoryRecordQueryInput
 from server.memory.app import kind_records, snapshot_rows
+from server.memory.app import records as record_reads
 from server.memory.store import (
     instructions,
     past_time,
@@ -254,7 +255,8 @@ async def test_the_last_acts_leave_out_a_skill_an_older_act_of_which_is_hidden(
 
 async def _selecting(ch: RecordingCH) -> list[str]:
     """The statements of the reads that select the label columns they test: each tests the
-    condition on the versions it resolves, or in Python on every act of a skill."""
+    condition on the versions it resolves, or in Python on every act of a skill and every
+    version of the upstream ladder."""
     closed = session_briefs.ListFilters(owner_prefix="", branch="main", state="closed")
     await session_briefs.listing(ch, ORG, NS, filters=closed, limit=5, scope=WHOLE_NAMESPACE)
     await skills.namespace_acts(ORG, [NS], ch=ch)
@@ -264,10 +266,16 @@ async def _selecting(ch: RecordingCH) -> list[str]:
     await records.decision_record_history(ORG, NS, ["dec:a"], ch=ch)
     await past_time.holders_at(ORG, NS, ["k"], 1, user_id=None, scope=WHOLE_NAMESPACE, ch=ch)
     await instructions.locate_repo_keys(ORG, [NS], "repo:x", scope=WHOLE_NAMESPACE, ch=ch)
+    await upstream_reads.ladder_versions(ORG, NS, ["k"], scope=WHOLE_NAMESPACE, ch=ch)
     label = await label_scope.scope(ORG, [NS])
     built = [records._DEPARTED_STATES, records._DECISION_HISTORY_VERSIONS]
-    built.append(namespace_validate._CHECKS["divergent_status"][2])
-    return [s.sql for s in ch.calls] + [label_scope.fill(sql, label, {}) for sql in built]
+    built += [namespace_validate._CHECKS["divergent_status"][2], record_reads._ANONYMOUS_RECORDS]
+    query = MemoryRecordQueryInput(org=ORG, namespace=NS, schema_name="s")
+    as_of = [
+        record_query._build_record_query_at(query, 1, world, label)[0]
+        for world in (None, datetime(2026, 1, 5, tzinfo=UTC))
+    ]
+    return [s.sql for s in ch.calls] + [label_scope.fill(sql, label, {}) for sql in built] + as_of
 
 
 async def test_a_read_names_no_label_column_under_a_scope_that_hides_nothing() -> None:
@@ -278,7 +286,7 @@ async def test_a_read_names_no_label_column_under_a_scope_that_hides_nothing() -
     ch = RecordingCH(strict=False).on("AND name IN {names:Array(String)}", [act])
     statements = await _selecting(ch)
     await skills.last_acts_but(ORG, [NS], NEVER_DECIDE, every=VOIDING, ch=ch)
-    assert len(statements) == 11 and NAMES in ch.calls[-1].sql
+    assert len(statements) == 15 and NAMES in ch.calls[-1].sql
     for sql in [*statements, ch.calls[-1].sql]:
         assert not LABEL_COLUMN.search(sql), sql
     assert await skills.acts_of(ORG, NS, ["deploy"], ch=ch) == {"deploy": [act]}
