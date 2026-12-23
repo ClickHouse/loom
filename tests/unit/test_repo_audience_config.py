@@ -339,7 +339,7 @@ def test_public_on_a_restricted_entry_serves_none_and_says_so(
     assert cfg.audience_grants == ()
     monkeypatch.setattr(repos, "_config_errors", {})
     repos._publish_config_errors(errors)
-    assert any("public" in m for m in repos.config_errors_for("code-vault"))
+    assert "public" in repos._config_errors["audience_public_restricted:code-vault"]
     check = ac.readiness_check()
     ok, why = check.ok, check.reason
     assert not ok

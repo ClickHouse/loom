@@ -16966,9 +16966,10 @@ in ClickHouse as before.
      does, runs on the rows stored for it, as on N-1; and a command that selects among
      the configured entries leaves the skipped entry out:
      `loom code forget-tier --namespace` for it exits 2 and names no configured entry,
-     where N-1 drops the tier's record, and `forget-tier` with no `--namespace`,
-     `scip-delta`, `entries` and `vector-twin --all-namespaces` run over the entries N
-     reads. N
+     where N-1 drops the tier's record, `forget-tier` with no `--namespace`,
+     `scip-delta` and `entries` run over the entries N reads, and
+     `vector-twin --all-namespaces` runs over the entries of the org N reads, or over
+     the addressed namespace alone where N reads none of the org. N
      starts no clone and no fetch for such a URL, whichever entry holds it (rule 667).
      N-1 reads the entry. For an `https://` URL, its scheme in lower case, whose user
      info is its one fault, a user name, or a user name and a token, that holds no

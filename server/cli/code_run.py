@@ -90,9 +90,7 @@ def _repo_cfg(args: argparse.Namespace) -> Any:
             "or list it under another namespace"
         )
     repos = configured_repos()
-    # Only where no entry holds the namespace: the errors of an entry the loader read
-    # under another org are not why this one is missing, and the `--org` remedy is.
-    if not any(r.namespace == ns for r in repos) and (skipped := config_errors_for(ns)):
+    if skipped := config_errors_for(ns):
         raise SystemExit(
             f"namespace {org}/{ns} is not a configured code repo entry "
             f"(configured: {', '.join(r.namespace for r in repos) or 'none'}). "

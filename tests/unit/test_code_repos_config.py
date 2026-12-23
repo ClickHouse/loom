@@ -543,6 +543,34 @@ def test_the_error_of_an_entry_with_no_namespace_names_its_position_and_keys(
     assert repos.config_errors_for("1") == []
 
 
+# What an entry holds for each error the loader reads it with, by the error's key.
+_READ_WITH_AN_ERROR = {
+    "classification": {"classification": "secret"},
+    "restricted_org_readable": {"classification": "restricted", "org_readable": True},
+    "audience_grants": {"audience_grants": "group:eng"},
+    "audience_public_restricted": {"classification": "restricted", "audience_grants": ["public"]},
+}
+
+
+@pytest.mark.parametrize(("kind", "fields"), _READ_WITH_AN_ERROR.items(), ids=_READ_WITH_AN_ERROR)
+def test_an_error_an_entry_is_read_with_is_no_reason_it_was_skipped(
+    monkeypatch: pytest.MonkeyPatch, kind: str, fields: dict[str, object]
+) -> None:
+    """Fails when `config_errors_for` answers an error the loader read the entry with: a
+    `loom code` command gives what it answers as the reason the namespace has no
+    entry, and this entry is configured."""
+    import json
+
+    from server.code.domain.index import repos
+
+    _unlogged_errors(monkeypatch)
+    entry = {"namespace": "code-read", "repo": "acme/read", **fields}
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps([entry]))
+    assert [r.namespace for r in configured_repos()] == ["code-read"]
+    assert list(repos._config_errors) == [f"{kind}:code-read"]
+    assert repos.config_errors_for("code-read") == []
+
+
 # Entries of the scalar repository that name no remote, by where their token goes: the
 # deployment's token is sent for an entry that names none of its own and no other
 # server's forge.
