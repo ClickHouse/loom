@@ -5749,30 +5749,44 @@ _NODE_NEXT_NATIVE = {**_NODE_NEXT, "moduleSuffixes": [".native", ""]}
     [(_NODE_NEXT_NATIVE, None, True), (_NODE_NEXT, _NODE_NEXT_NATIVE, False)],
     ids=["suffixes-in-the-named-config", "suffixes-beside-it"],
 )
-def test_a_config_extending_a_package_reads_the_options_of_the_config_its_tsconfig_field_names(
+@pytest.mark.parametrize(
+    ("field", "spec", "found"),
+    [
+        ({"tsconfig": "settings.json"}, "@x/settings", "tsconfig.json"),
+        ({"exports": {".": "./settings.json"}}, "@x/settings", "tsconfig.json"),
+        ({"exports": {"./base": "./settings.json"}}, "@x/settings/base", "base.json"),
+        ({"typesVersions": {"*": {"base": ["./settings.json"]}}}, "@x/settings/base", "base.json"),
+    ],
+    ids=["tsconfig-field", "exports", "exports-subpath", "types-versions"],
+)
+def test_a_config_extending_a_package_reads_the_options_of_the_config_the_package_names(
     tmp_path: Path,
+    field: dict[str, Any],
+    spec: str,
+    found: str,
     named: dict[str, Any],
     beside: dict[str, Any] | None,
     moves: bool,
     rewrite: bool,
 ) -> None:
-    """`lib`'s config extends `@x/settings`, installed, whose `package.json` names
-    `settings.json` in its `tsconfig` field, beside a `tsconfig.json`: the compiler reads
-    `settings.json` alone, as `_extended_place` finds it, while a lookup by the entry's path
-    finds `tsconfig.json`. `lib` maps `#feature` to `./src/api.js`, which `src/use.ts`
-    imports: adding `src/api.native.ts` moves the import where `settings.json` sets
-    NodeNext and `[".native", ""]` beside an empty `tsconfig.json`, and not where only
-    `tsconfig.json` sets those suffixes (tsc 5.9.3)."""
-    settings = {"name": "@x/settings", "tsconfig": "settings.json"}
+    """`lib`'s config extends `@x/settings`, or `@x/settings/base`, installed, whose
+    `package.json` names `settings.json` in its `tsconfig` field, in its `exports` for `.`
+    or `./base`, or in its `typesVersions` for `base` under `*`, beside the `tsconfig.json`
+    or `base.json` a lookup by the entry's path finds: the compiler reads `settings.json`
+    alone, as `_extended_place` finds it. `lib` maps `#feature` to `./src/api.js`, which
+    `src/use.ts` imports: adding `src/api.native.ts` moves the import where
+    `settings.json` sets NodeNext and `[".native", ""]` beside an empty config, and not
+    where only the config beside it sets those suffixes (tsc 5.9.3)."""
+    settings = {"name": "@x/settings", **field}
     _write(tmp_path, "node_modules/@x/settings/package.json", json.dumps(settings))
     named_config = json.dumps({"compilerOptions": named})
     _write(tmp_path, "node_modules/@x/settings/settings.json", named_config)
     beside_config = json.dumps({"compilerOptions": beside} if beside else {})
-    _write(tmp_path, "node_modules/@x/settings/tsconfig.json", beside_config)
+    _write(tmp_path, f"node_modules/@x/settings/{found}", beside_config)
     _write(tmp_path, ".gitignore", "node_modules/\n")
     lib = {"name": "@x/lib", "imports": {"#feature": "./src/api.js"}}
     _write(tmp_path, "packages/lib/package.json", json.dumps(lib))
-    _write(tmp_path, "packages/lib/tsconfig.json", json.dumps({"extends": "@x/settings"}))
+    _write(tmp_path, "packages/lib/tsconfig.json", json.dumps({"extends": spec}))
     _write(tmp_path, "packages/lib/src/api.ts", "export const f = 1;\n")
     _write(tmp_path, "packages/lib/src/use.ts", 'import { f } from "#feature";\nexport { f };\n')
     base = _commit(tmp_path, "base")
