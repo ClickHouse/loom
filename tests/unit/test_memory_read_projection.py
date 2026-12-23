@@ -21,6 +21,7 @@ from server.memory.api.models_bulk import MemoryBulkGetInput
 from server.memory.api.models_common import PAST_TIME_ITEM_FIELDS
 from server.memory.api.models_crud import (
     CodeStateOptional,
+    DependenciesOptional,
     MemoryGetInput,
     MemoryGetOutput,
     MemoryListInput,
@@ -77,6 +78,7 @@ _NOT_ON_A_PLAIN_READ = {
     "upstream_changes_more",
     *_UNSCOPED,
     *CodeStateOptional.model_fields,
+    *DependenciesOptional.model_fields,
     *PAST_TIME_ITEM_FIELDS,
     *DECISION_TRUST_FIELDS,
     *DECISION_ROW_EXTRAS,
@@ -179,7 +181,7 @@ def test_a_projected_get_echoes_the_audience_it_was_served_for(always: frozenset
     out = _get_out()
     out._projection = read_projection.resolve(MemoryGetOutput, ["value"], always=always)
     with reach.bound(reach.Reach(org="o", audience=reach.parse_audience("group:g"))):
-        echoed = gates._echoed(OPERATIONS_BY_NAME["memory.get"], out)
+        echoed = gates.echoed(OPERATIONS_BY_NAME["memory.get"], out)
     dumped = echoed.model_dump(mode="json")
     assert dumped["audience"] == "group:g" and dumped["value"] == {"a": 1}
     assert "tags" not in dumped and "audience" not in out.model_dump(mode="json")
