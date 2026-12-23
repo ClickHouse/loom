@@ -344,7 +344,9 @@ class SpeakerReceiptMirror(BaseModel):
 
     code: str  # the mirror's namespace
     choice: Literal["include", "leave"]
-    count: int | None = None  # the person's documents erased there: for a platform admin only
+    # The person's documents erased there, each rewritten, removed, or purged of every
+    # version that named them below a head that no longer does: for a platform admin only.
+    count: int | None = None
 
 
 class ErasureStatusOutput(BaseModel):

@@ -669,6 +669,21 @@ async def matching_by_hash(
     return [u for u, _ in found]
 
 
+async def named_in_any_version(
+    org: str, ns: str, person: HashedPerson, *, limit: int, after: str = ""
+) -> list[str]:
+    """S6a: the addresses of `ns` any stored version of which names the person by email,
+    Slack id or upstream id, whatever its head holds now, by address after `after`."""
+    return await store.named_in_any_version(
+        org,
+        ns,
+        prefix=key_prefix(org),
+        hashes=person.emails | person.slack_ids | person.uids,
+        limit=limit,
+        after=after,
+    )
+
+
 RETAINED_ROWS = 64  # not a setting: rows below a head the saga's rewrite reads an address
 RETAINED_ROW_BYTES = 1_000_000  # not a setting: bytes of one such row it reads
 # not a setting: bytes one read of a page's copies carries, whatever its addresses hold

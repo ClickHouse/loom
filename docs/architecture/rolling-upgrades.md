@@ -16345,6 +16345,37 @@ in ClickHouse as before.
      TTL. `tests/unit/test_tracker_source_add.py` checks N's side; the mixed-version
      gate does not check this rule.
 
+711. **A person erasure reads an included mirror by every stored version**
+     (`367_speaker_mirror_versions_gate.sql`, no statement;
+     `scopes.MIRROR_VERSIONS_MIGRATION`): in each mirror a `speaker` erasure includes,
+     N's saga reads every document any stored version of which names the person by
+     email, Slack id or upstream id, not only those whose head does. It records `erased`
+     one whose head no longer holds the person, or has none, and purges the versions
+     below its head, or every row under a deleted head; the mirror line counts those too,
+     and N's census counts such a document the saga did not record and reopens
+     `speaker.rewrite`. N-1 reads a mirror by its heads alone: it leaves the versions
+     below a head edited or deleted since the preview, and its census counts none of
+     them. So N's confirmation that includes a mirror line answers 503 `OVERLOADED`,
+     reason `rollout_incomplete`, until `machines.fleet_at` says every live replica runs
+     migration 367, which implies 327 (rule 607), erasing nothing; and N stores such a
+     scope with `mirror_versions: true`, a top-level key N-1's parser refuses, as it
+     refuses any key it does not know (rule 695). An N-1 replica that resumes a saga N
+     started fails it before any step, having erased nothing more, and N-1's
+     `erasure.status` and `erasure.list` read the scope as unreadable and show it to an
+     org-wide admin only; N's `loom erasure-re-verify --resume` finishes it, after a
+     rollback once N serves again. A scope with no included mirror holds no such key and
+     runs on either build alike. A scope N-1 stored with an included mirror parses on N:
+     N resumes it reading the mirror by every version from the step it resumes at, and
+     its census, which ends every run, counts what a step N-1 completed left there, so
+     the next resume runs that step again. The fence form of a speaker saga is unchanged,
+     so N-1's fences hold N's sagas as before. A saga a build before 367 completed with a
+     mirror included may have left such versions: once N serves alone,
+     `loom erasure-re-verify --completed-since <time> --resume` counts them and runs the
+     steps that own them again.
+     `tests/unit/test_speaker_prepare_refusals.py`, `tests/unit/test_speaker_scope.py`
+     and `tests/unit/test_speaker_saga_steps.py` check N's side; the mixed-version gate
+     does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

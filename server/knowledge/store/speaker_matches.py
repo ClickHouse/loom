@@ -565,6 +565,52 @@ async def matching_by_hash(
     return [(str(r["source_uri"]), int(r["revision"])) for r in rows]
 
 
+# S6a: the addresses any stored map of which names one of a person's hashed keys by email,
+# Slack id or upstream id: every revision and every unmerged version, the head's and those
+# below it, whatever the head is (live, deleted or gone). What a speaker saga reads an
+# included mirror by, of which a preview lists nothing: a head edited or deleted since the
+# preview still leaves the version that named the person. Only those keys are hashed, and
+# the kind is inside the hashed string, so one list of the person's hashes serves all
+# three. No FINAL: an unmerged older version is a copy until the merge. Read by address
+# after `after`, a page at a time.
+NAMED_IN_ANY_VERSION = """SELECT source_uri FROM loom.discussion_turns
+WHERE org = {org:String} AND namespace = {ns:String} AND source_uri > {after:String}
+  AND hasAny(arrayMap(k -> lower(hex(SHA256(concat({p:String}, k)))),
+                      arrayFilter(k -> startsWith(k, 'email:') OR startsWith(k, 'slack_id:')
+                                       OR startsWith(k, 'uid:'), speaker_keys)),
+             {hashes:Array(String)})
+GROUP BY source_uri
+ORDER BY source_uri LIMIT {limit:UInt32}"""
+
+
+async def named_in_any_version(
+    org: str,
+    ns: str,
+    *,
+    prefix: str,
+    hashes: Collection[str],
+    limit: int,
+    after: str = "",
+    ch: _CHClient | None = None,
+) -> list[str]:
+    """S6a: the addresses of `ns` any stored map of which names one of `hashes` (the
+    person's email, Slack id and upstream id hashes) by address after `after`. `prefix` is
+    `person_hash.key_prefix`. A decision statement: its answer decides which documents a
+    speaker saga purges in a mirror, and what its census counts there."""
+    if not hashes:
+        return []
+    params = {
+        "org": org,
+        "ns": ns,
+        "p": prefix,
+        "hashes": sorted(hashes),
+        "limit": limit,
+        "after": after,
+    }
+    rows = await _client(ch).query_all(NAMED_IN_ANY_VERSION, params, settings=decision_settings())
+    return [str(r["source_uri"]) for r in rows]
+
+
 # S9: the text an address still holds below its head: each `loom.documents` row of a
 # revision below `revs` (no FINAL: an unmerged older row is a copy until the merge) and
 # each chunk of a version below `vers`, the head's `loom.documents` version. An address
@@ -742,6 +788,7 @@ __all__ = [
     "DELETED_CANDIDATE_URIS",
     "LABEL_COUNTS",
     "MATCHING_BY_HASH",
+    "NAMED_IN_ANY_VERSION",
     "NAMESPACES_MATCHING",
     "OWED_MAP_KEYS",
     "PENDING_URIS",
@@ -763,6 +810,7 @@ __all__ = [
     "discussion_namespaces_sql",
     "label_counts",
     "matching_by_hash",
+    "named_in_any_version",
     "namespaces_matching",
     "owed_map_keys",
     "pending_uris",

@@ -312,6 +312,10 @@ class World:
     # The text each address still holds below its head (or with no head at all), which a
     # rewrite adds the replaced head's to and a purge clears.
     copies: dict[tuple[str, str], list[str]] = field(default_factory=dict)
+    # The versions each address stores below its head (or with no head at all), maps
+    # included, which S6a reads with the heads: a rewrite adds the replaced head and a
+    # purge clears them (`below_head` sets one with its copy).
+    versions: dict[tuple[str, str], list[LoadedDoc]] = field(default_factory=dict)
     # Each namespace's live mirror, as the preview's mirror lines name them.
     live_mirrors: dict[str, str] = field(default_factory=dict)
     # The person's code-host logins the code rows name, the namespaces whose history names
@@ -329,6 +333,21 @@ class World:
 
     def head(self, uri: str, ns: str = NS) -> LoadedDoc:
         return self.live[(ns, uri)]
+
+    def below_head(self, *docs: LoadedDoc) -> None:
+        """`docs` stored below their address's head: each a version S6a reads by its map,
+        its text a copy, and a row `version_residue` counts."""
+        for d in docs:
+            at = (d.row.namespace, d.source_uri)
+            self.versions.setdefault(at, []).append(d)
+            self.copies.setdefault(at, []).append(d.text)
+            self.below[at] = self.below.get(at, 0) + 1
+
+    def forget_below(self, ns: str, uri: str) -> None:
+        """A purge of every row below the address's head."""
+        self.below[(ns, uri)] = 0
+        self.copies.pop((ns, uri), None)
+        self.versions.pop((ns, uri), None)
 
     def recorded(self, kind: str, ns: str | None = None) -> dict[str, dict[str, Any]]:
         """key -> value of the items of `kind` the saga recorded (in `ns`)."""
@@ -497,6 +516,22 @@ class World:
             found = matched(ns, person, deleted)
             return sorted(u for u, basis in found.items() if basis in wanted and u > after)[:limit]
 
+        async def named_in_any_version(
+            org: str, ns: str, person: sm.HashedPerson, *, limit: int, after: str = ""
+        ) -> list[str]:
+            w.calls.append(f"named_in_any_version:{ns}")
+            stored = [*w.live.items(), *w.gone.items()]
+            stored += [(at, d) for at, below in w.versions.items() for d in below]
+            strong = ("email", "uid", "slack_id")
+            found = {
+                u
+                for (n, u), d in stored
+                if n == ns
+                and u > after
+                and sm.match_turn_map(person, d.turn_map, d.text, selected=None).basis in strong
+            }
+            return sorted(found)[:limit]
+
         async def no_list(*a: Any, **kw: Any) -> list[Any]:
             return []
 
@@ -543,8 +578,7 @@ class World:
                 }
             )
             w.live[(ns, uri)] = dataclasses.replace(d, row=row, text=r.text, turn_map=r.turn_map)
-            w.below[(ns, uri)] = w.below.get((ns, uri), 0) + 1
-            w.copies.setdefault((ns, uri), []).append(d.text)
+            w.below_head(d)
             w.rewritten.append(uri)
             return Rewritten(
                 True, False, revision, r.turns_removed, r.participants_removed, r.retitled
@@ -562,15 +596,13 @@ class World:
         ) -> PurgeResult:
             w.calls.append("purge_below:" + ",".join(sorted(below)))
             for u in below:
-                w.below[(ns, u)] = 0
-                w.copies.pop((ns, u), None)
+                w.forget_below(ns, u)
             return PurgeResult(done=sorted(below), left=[], statements=1)
 
         async def purge_headless(org: str, ns: str, uris: Sequence[str], **kw: Any) -> PurgeResult:
             w.calls.append("purge_headless:" + ",".join(sorted(uris)))
             for u in uris:
-                w.below[(ns, u)] = 0
-                w.copies.pop((ns, u), None)
+                w.forget_below(ns, u)
             return PurgeResult(done=sorted(uris), left=[], statements=1)
 
         async def retained_copies(
@@ -624,7 +656,7 @@ class World:
             done = sorted(u for u in docs if (ns, u) in w.privacy)
             for u in done:
                 w.gone.pop((ns, u), None)
-                w.copies.pop((ns, u), None)
+                w.forget_below(ns, u)
             return PurgeResult(done=done, left=sorted(set(docs) - set(done)), statements=1)
 
         async def deleted_residue(org: str, ns: str, docs: Mapping[str, str]) -> dict[str, int]:
@@ -766,6 +798,7 @@ class World:
         monkeypatch.setattr(speaker_documents, "running_turns", nothing)
         monkeypatch.setattr(speaker_documents, "wait_turns_end", wait_turns_end)
         monkeypatch.setattr(speaker_documents, "matching_by_hash", matching_by_hash)
+        monkeypatch.setattr(speaker_documents, "named_in_any_version", named_in_any_version)
         monkeypatch.setattr(speaker_documents, "owed_heads", no_list)
         monkeypatch.setattr(speaker_documents, "pending_uris", no_list)
         monkeypatch.setattr(speaker_documents, "load_current", load_current)

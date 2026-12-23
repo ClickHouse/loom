@@ -21,9 +21,13 @@ import pytest
 from server.core.datetimes import naive_utc_now
 from server.core.errors import PreconditionFailedError
 from server.core.listed_names import quoted_name
-from server.erasure.app import hold_waits, saga_steps, speaker_entries, speaker_saga
+from server.erasure.api.erasure import ErasureStatusOutput
+from server.erasure.app import handlers, hold_waits, saga_steps, speaker_entries, speaker_saga
 from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.person_hash import person_hash
+from server.erasure.domain.receipts import HELD_OUTSIDE
+from server.erasure.domain.scope_sentences import SCOPE_SENTENCES, UNATTRIBUTED_CLAUSE
+from server.erasure.domain.scopes import read_speaker_scope
 from server.erasure.store import census, speaker_items
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain.speaker_text import PLACEHOLDER
@@ -1194,3 +1198,142 @@ async def test_a_held_copy_in_an_included_mirror_is_erased_once_its_hold_is_rele
     )
     assert SHIP not in world.head(PLANNING, ns=MIRROR).text
     assert DEMO in world.head(PLANNING, ns=MIRROR).text
+
+
+# ---- an included mirror's versions below the head ----
+
+
+def _mirror_copy_left(world: World, head: str) -> Any:
+    """PLANNING in MIRROR: a version naming Ana below a head without her, live or deleted
+    (the source edited or deleted it after the preview), or with no head left at all; the
+    scope's namespace previewed with nothing listed, MIRROR its live mirror."""
+    said = sw.timed(PLANNING, [("Ana Ruiz", SHIP, 1_000), ("Ben Ode", DEMO, 9_000)], ns=MIRROR)
+    world.below_head(said)
+    if head != "none":
+        left = sw.timed(PLANNING, [("Ben Ode", DEMO, 9_000)], (BEN,), revision=3, ns=MIRROR)
+        world.add(left, deleted=head == "deleted")
+    world.preview()
+    world.live_mirrors = {NS: MIRROR}
+    return said
+
+
+async def _all_but_the_purge(run: speaker_saga.SpeakerRun) -> None:
+    for name, step in speaker_saga.SPEAKER_STEPS:
+        if name != "speaker.purge_versions":
+            await step(run)
+
+
+# Fails when an included mirror is read by its heads alone: a head the source edited or
+# deleted after the preview hides the version below it that still holds the person's
+# words, which the purge, the mirror line and the census then all miss.
+@pytest.mark.parametrize("head", ["live", "deleted", "none"])
+async def test_a_mirror_version_below_a_head_that_left_the_person_is_purged_and_counted(
+    world: World, head: str
+) -> None:
+    _mirror_copy_left(world, head)
+    run = _from_preview(world, mirrors={MIRROR: "include"})
+    await _all_but_the_purge(run)
+    assert world.rewritten == []
+    value: dict[str, Any] = {"rev": 0 if head == "none" else 3, "deleted": head == "deleted"}
+    if head == "deleted":
+        value["doc_id"] = f"d-3-{PLANNING}"
+    assert world.recorded("erased", MIRROR) == {PLANNING: value}
+    # The census passes only once the purge took the version.
+    left = {"loom.documents": 1} if head == "deleted" else {"versions:loom.chunks": 1}
+    assert await speaker_saga.speaker_residue(run) == left
+    await speaker_saga.step_purge_versions(run)
+    purge = {"live": "purge_below", "deleted": "purge_deleted", "none": "purge_headless"}[head]
+    assert f"{purge}:{PLANNING}" in world.calls
+    assert (MIRROR, PLANNING) not in world.versions and (MIRROR, PLANNING) not in world.copies
+    assert ((MIRROR, PLANNING) in world.live) is (head == "live")  # a live head stays
+    assert (MIRROR, PLANNING) not in world.gone  # a deleted one goes whole
+    assert run.detail["mirror_lines"] == {MIRROR: 1}
+    assert run.counts["copies_purged"] == 0  # the scope's counts hold none of the mirror's
+    assert await speaker_saga.speaker_residue(run) == {}
+
+
+# Fails when the census reads an included mirror by its heads alone: a run that stopped
+# before recording the version below would complete with the person's words stored.
+async def test_the_census_counts_a_mirror_version_no_step_recorded_and_reopens_its_step(
+    world: World,
+) -> None:
+    _mirror_copy_left(world, "live")
+    run = _from_preview(world, mirrors={MIRROR: "include"})
+    await speaker_saga.step_suppress(run)
+    residue = await speaker_saga.speaker_residue(run)
+    assert residue == {"loom.discussion_turns": 1}
+    assert census.steps_to_reopen(residue, "speaker") == {"speaker.rewrite"}
+    await speaker_saga.step_rewrite(run)
+    residue = await speaker_saga.speaker_residue(run)
+    assert residue == {"versions:loom.chunks": 1}
+    assert census.steps_to_reopen(residue, "speaker") == {"speaker.purge_versions"}
+    await speaker_saga.step_purge_versions(run)
+    assert await speaker_saga.speaker_residue(run) == {}
+
+
+# Fails when a mirror document the person never spoke in, at its head or below it, is
+# recorded, purged or counted on the line.
+async def test_a_mirror_document_that_never_named_the_person_is_untouched(world: World) -> None:
+    old = sw.timed(STANDUP, [("Ben Ode", DEMO, 9_000)], (BEN,), ns=MIRROR)
+    world.below_head(old)
+    world.add(sw.timed(STANDUP, [("Ben Ode", SHIP, 9_000)], (BEN,), revision=3, ns=MIRROR))
+    _mirror_copy_left(world, "live")
+    run = _from_preview(world, mirrors={MIRROR: "include"})
+    await _all_steps(run)
+    assert set(world.recorded("erased", MIRROR)) == {PLANNING}
+    assert not any(STANDUP in call for call in world.calls)
+    assert world.versions[(MIRROR, STANDUP)] == [old] and world.below[(MIRROR, STANDUP)] == 1
+    assert world.head(STANDUP, ns=MIRROR).row.revision == 3
+    assert run.detail["mirror_lines"] == {MIRROR: 1}
+    assert await speaker_saga.speaker_residue(run) == {}
+
+
+# Fails when a receipt field reads other than what the saga did: the scope's counts, the
+# mirror line's count of every document erased there, a version purged below a head
+# included, and the fixed words.
+async def test_the_receipt_reads_back_every_field_of_a_saga_with_a_mirror(world: World) -> None:
+    world.add(_planning())
+    world.preview(_planning())
+    _mirror_copy_left(world, "live")
+    world.preview(_planning())
+    world.add(sw.meeting(INTERVIEW, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)], ns=MIRROR))
+    req = sw.request(preview_id=sw.PREVIEW_ID, mirrors={MIRROR: "include", OTHER_MIRROR: "leave"})
+    scope = sw.stored(req)
+    detail = json.loads(speaker_saga.registered_detail(None, "scope"))
+    run = sw.run_of(scope, detail=detail)
+    await _all_steps(run)
+    assert await speaker_saga.speaker_residue(run) == {}
+    row = {"detail": json.dumps(run.detail)}
+    out = ErasureStatusOutput(found=True, erasure_id=sw.ERASURE_ID)
+    stored = handlers._detail_of(row)
+    handlers._set_speaker_counts(out, handlers._detail_counts(stored))
+    handlers._set_speaker_receipt(out, read_speaker_scope(scope), stored, None)
+    fields = (*handlers._SPEAKER_COUNTS, "left_out", "matched_ids", "mirror_lines")
+    fields += ("upstream_holders", "held_outside", "unattributed", "scope_sentence")
+    assert out.model_dump(include=set(fields)) == {
+        "documents_rewritten": 1,
+        "turns_removed": 1,
+        "titles_rewritten": 0,
+        "titles_kept": 0,
+        "decisions_purged": 0,
+        "decisions_outside_scope": 0,
+        "found_after_preview": 0,
+        "name_only_not_erased": 0,
+        "deleted_documents_purged": 0,
+        "copies_purged": 0,
+        "already_removed": 0,
+        "code_rows_stripped": 0,
+        "left_out": 0,
+        "matched_ids": [],
+        # INTERVIEW's head rewritten, PLANNING's version below its head purged
+        "mirror_lines": [
+            {"code": MIRROR, "choice": "include", "count": 2},
+            {"code": OTHER_MIRROR, "choice": "leave", "count": None},
+        ],
+        "upstream_holders": ["recording"],
+        "held_outside": list(HELD_OUTSIDE),
+        "unattributed": UNATTRIBUTED_CLAUSE,
+        "scope_sentence": SCOPE_SENTENCES[detail["view"]],
+    }
+    assert world.recorded("document", MIRROR).keys() == {INTERVIEW}
+    assert world.recorded("erased", MIRROR).keys() == {PLANNING}
