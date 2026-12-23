@@ -2386,7 +2386,7 @@ async def test_with_no_router_a_removal_keeping_one_refuses_the_last_live_row_un
     await org_admins.grant("acme", "ann")
     await org_admins.grant("acme", "bob")
     assert await org_admins.admins("acme") == {"ann", "bob"}
-    assert await org_admins.revoke("acme", "ann", keep_one=True) is not None
+    assert await org_admins.revoke("acme", "ann", keep_one=True) is True
     with pytest.raises(PreconditionFailedError) as last:
         await org_admins.revoke("acme", "bob", keep_one=True)
     assert last.value.extra["reason"] == "last_org_admin" and len(admin_table.rows) == 3
@@ -2395,7 +2395,7 @@ async def test_with_no_router_a_removal_keeping_one_refuses_the_last_live_row_un
     assert admin_table.held_at_insert[-1] == {"org-directory:acme"}
     assert all(admin_table.sequential_reads)
     # Without keep_one, the org's last row is revoked.
-    assert await org_admins.revoke("acme", "bob") is not None
+    assert await org_admins.revoke("acme", "bob") is True
     assert await org_admins.admins("acme") == set()
 
 
