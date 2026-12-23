@@ -538,6 +538,8 @@ async def _write_moves(moves: Sequence[Move[LinkRow]], head: str) -> None:
         # a correction holds only for a changed method its class did not carry: the
         # method's text cannot show what changed around it
         corrected = link.state == "changed" and not link.carried
+        # found again: no pass followed what its code calls while it was lost
+        back = link.state in code_change.LOCATED and a["state"] not in code_change.LOCATED
         rows.append(
             store.link_row(
                 a,
@@ -561,6 +563,7 @@ async def _write_moves(moves: Sequence[Move[LinkRow]], head: str) -> None:
                 **anchor_follow.baseline_moved(a, link, head),
                 suggestion=a["suggestion"] if corrected else "",
                 judged_hash=a["judged_hash"] if corrected else "",
+                deps_checked_commit="" if back else a["deps_checked_commit"],
                 # due for the judge (never a file link: `revise` judges definitions), or
                 # for its memory's text to be brought up to where the link now is: a
                 # `moved` link, and a definition's that lands elsewhere with its text

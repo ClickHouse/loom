@@ -77,9 +77,11 @@ async def test_a_function_that_changed_is_recorded_on_the_memories_of_its_caller
 async def test_links_no_pass_computed_are_computed_from_where_they_were_written(
     env, monkeypatch
 ) -> None:
+    from server.code.store.index import symbols
     from server.memory.app import code_link_deps
     from server.memory.store import code_links as store
 
+    monkeypatch.setattr(symbols, "IDS_PAGE", 2)  # the ids of a file are read whole all the same
     c1 = env.commit({RULES: LIMIT, USE: BILLING})
     await _index(links.TRUNK, env, c1, [RULES, USE])
     ids = [
@@ -102,17 +104,49 @@ async def test_links_no_pass_computed_are_computed_from_where_they_were_written(
     assert [[c for _, _, c in await _marks(m)] for m in ids] == [[c2], [c2], []]
 
 
-async def test_a_function_called_from_more_places_than_the_limit_is_not_recorded(
-    env, monkeypatch
-) -> None:
-    from server.settings import settings
-
-    monkeypatch.setattr(settings, "code_symbol_uses_hub_fan_in", 1)
+async def test_a_link_found_again_records_what_changed_while_its_code_was_gone(env) -> None:
     c1 = env.commit({RULES: LIMIT, USE: BILLING})
     await _index(links.TRUNK, env, c1, [RULES, USE])
     memory = await _remember(links.MEM, "apply", "`apply_price` takes any price over one")
     await _pass()
-    c2 = env.commit({RULES: LIMIT.replace("> 1", "> 2")})
-    await _index(links.TRUNK, env, c2, [RULES])
+    await _index(links.TRUNK, env, env.commit({USE: None}), [USE])
+    await _pass()
+    assert (await _link(memory))["state"] == "missing"
+    c3 = env.commit({RULES: LIMIT.replace("> 1", "> 2")})
+    await _index(links.TRUNK, env, c3, [RULES])
+    await _pass()
+    await _index(links.TRUNK, env, env.commit({USE: BILLING}), [USE])
+    await _pass()
+    assert (await _link(memory))["state"] == "fresh"
+    assert [c for _, _, c in await _marks(memory)] == [c3]
+
+
+async def test_what_many_definitions_outside_tests_use_is_not_recorded(env, monkeypatch) -> None:
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "code_symbol_uses_hub_fan_in", 3)
+    most, cart, tests = "src/most.ts", "src/cart.ts", "tests/test_rules.py"
+    constant = "export const MOST = 2;\n"
+    reads = "".join(
+        f"\nexport function cart{i}(n: number) {{\n  return Math.min(n, MOST);\n}}\n"
+        for i in range(3)
+    )
+    calls = "".join(f"\n\ndef test_{i}():\n    assert price_limit({i})\n" for i in range(3))
+    files: dict[str, str | None] = {
+        RULES: LIMIT,
+        USE: BILLING,
+        most: constant,
+        cart: f'import {{ MOST }} from "./most";\n{reads}',
+        tests: f"from src.rules import price_limit\n{calls}",
+    }
+    c1 = env.commit(files)
+    await _index(links.TRUNK, env, c1, list(files))
+    called = await _remember(links.MEM, "apply", "`apply_price` takes any price over one")
+    read = await _remember(links.MEM, "cart", "`cart0` takes a full cart")
+    await _pass()
+    c2 = env.commit({RULES: LIMIT.replace("> 1", "> 2"), most: constant.replace("= 2", "= 3")})
+    await _index(links.TRUNK, env, c2, [RULES, most])
     result = await _pass()
-    assert (await _marks(memory), result.deps_marked, result.deps_hubs) == ([], 0, 1)
+    # two functions and three tests call `price_limit`; three functions read `MOST`
+    assert [c for _, _, c in await _marks(called)] == [c2]
+    assert (await _marks(read), result.deps_marked, result.deps_hubs) == ([], 1, 1)

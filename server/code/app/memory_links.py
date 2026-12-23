@@ -41,8 +41,9 @@ from server.code.domain.index.repos import (
     repo_members,
 )
 from server.code.domain.index.state import StateEntry
+from server.code.domain.index.test_gate import TEST_PATH_PATTERN
 from server.code.store.index import CodeRepo
-from server.code.store.index.edges import CALLER_COUNT_IDS_MAX
+from server.code.store.index.edges import USE_COUNT_IDS_MAX
 from server.code.store.index.files import GLOB_PREFIXES_MAX
 from server.core import governance_journal
 from server.settings import settings
@@ -364,16 +365,16 @@ async def candidates(
 
 
 async def symbol_ids_at(
-    org: str, namespace: str, paths: list[str], names: list[str], *, members: bool = False
+    org: str, namespace: str, places: Sequence[tuple[str, str]], *, members: bool = False
 ) -> dict[tuple[str, str], list[str]]:
     """`SymbolsMixin.ids_at_paths`: (path, qualified name) -> the ids its edges name."""
-    return await CodeRepo().ids_at_paths(org, namespace, paths, names, members=members)
+    return await CodeRepo().ids_at_paths(org, namespace, places, members=members)
 
 
-# not settings: the call sites read of one symbol, and the symbols one statement reads so
-# that none takes another's room
+# not settings: the call sites read of one symbol, and the symbols one statement reads,
+# each with that room of its own
 SITES_PER_SYMBOL = 200
-_SYMBOLS_PER_READ = 10
+_SYMBOLS_PER_READ = 100
 # a name-only match is graded below it (`edges_for_symbols`)
 _RESOLVED = 0.8
 
@@ -404,15 +405,16 @@ async def one_hop(
 
 
 async def utilities(org: str, namespace: str, symbol_ids: Iterable[str]) -> set[str]:
-    """Those of `symbol_ids` called from more than `code_symbol_uses_hub_fan_in` places (0:
-    none is). Counted on the edges: the weekly statistics are off by default."""
-    most = settings.code_symbol_uses_hub_fan_in
-    if not most:
+    """Those of `symbol_ids` that `code_symbol_uses_hub_fan_in` or more definitions outside
+    tests use (0: none is). Counted on the edges: the weekly statistics are off by default
+    and count no reads."""
+    threshold = settings.code_symbol_uses_hub_fan_in
+    if not threshold:
         return set()
     repo, found = CodeRepo(), set[str]()
-    for some in batched(symbol_ids, CALLER_COUNT_IDS_MAX):
-        counts = await repo.caller_counts(org, namespace, {i: i for i in some})
-        found |= {i for i, n in counts.items() if n["call_sites"] > most}
+    for some in batched(symbol_ids, USE_COUNT_IDS_MAX):
+        uses = await repo.use_counts(org, namespace, some, excluded_paths=TEST_PATH_PATTERN)
+        found |= {i for i, n in uses.items() if n >= threshold}
     return found
 
 

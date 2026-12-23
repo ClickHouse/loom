@@ -438,7 +438,7 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await repo.symbol_ids_for_names(ORG, NS, ["f"])
     # The ids a memory link's callees and callers are read by, with the members of a class
-    await repo.ids_at_paths(ORG, NS, ["src/a.py"], ["m::A"], members=tests_flag)
+    await repo.ids_at_paths(ORG, NS, [("src/a.py", "m::A")], members=tests_flag)
     # The member fold's direct members (`::` and Java's `.` arm) and dispatch's read of a
     # JVM base method under both member spellings
     await repo.members_of(ORG, NS, ["m::A"])

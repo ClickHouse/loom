@@ -41,8 +41,8 @@ class PassResult:
     since_walks: int = 0
     since_capped: int = 0
     # callees of linked code (`code_link_deps`): the marks made and those a revert took away,
-    # the changed ones called from too many places to be marked, the symbols with more call
-    # sites than are read, and the versions that did not parse
+    # the ones too many definitions use to be marked, the symbols with more call sites than
+    # are read, and the versions that did not parse
     deps_marked: int = 0
     deps_cleared: int = 0
     deps_hubs: int = 0

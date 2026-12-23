@@ -65,7 +65,7 @@ class LinkRow(FollowRow):
     changed_at: datetime  # when the stale mark was made (`code_change.marked_at`)
     deps_changed: list[ChangedCallee]  # the newest; `deps_more` counts the rest
     deps_more: int
-    deps_checked_commit: str  # the commit the two were computed at; '' for never
+    deps_checked_commit: str  # the commit the two were computed at; '' for not computed
     tombstoned_at: datetime | None
 
 
@@ -507,9 +507,10 @@ async def uncovered(
 async def deps_unchecked(
     org: str, code_namespace: str, *, after: str, limit: int, ch: _CHClient | None = None
 ) -> list[LinkRow]:
-    """The live links at a definition whose changed callees were never computed, or were
-    dropped by a build without their columns: `limit` of them in path order after the path
-    `after`, and the rest of those on the last path, so that a path resumes the read."""
+    """The live links at a definition whose changed callees are not computed: never yet,
+    dropped by a build without their columns, or no longer known. `limit` of them in path
+    order after the path `after`, and the rest of those on the last path, so that a path
+    resumes the read."""
     return _links(
         await (ch or _default_client()).query_all(
             f"SELECT * {_LIVE} AND org = {{org:String}} AND code_namespace = {{cns:String}} "

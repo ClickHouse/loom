@@ -5,6 +5,8 @@ a pass that may read no more resumes, and that a head already computed costs one
 
 from __future__ import annotations
 
+import re
+from collections import Counter
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from itertools import groupby
@@ -27,6 +29,7 @@ from tests.unit.git_repo import git
 from tests.unit.test_anchor_follow_subject import CNS, _Repo, _State
 
 RULES = "pkg/rules.py"
+BOUNDS = "pkg/bounds.py"
 USE = "pkg/use.py"
 ONE = 'def limit(n):\n    """Far."""\n    return n > 1\n'
 TWO = ONE.replace("1", "2")
@@ -43,7 +46,8 @@ async def _defined(commit: str, path: str, name: str) -> Definition:
 
 class _Index(_State):
     """The definitions, edges and state of `loom.code_*` that a pass reads. An edge names
-    the id its callee had when its caller was indexed."""
+    the id its callee had when its caller was indexed, and an id two files share holds the
+    file indexed last, as a merged row does."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -51,16 +55,15 @@ class _Index(_State):
         self.edges: list[dict[str, Any]] = []
         self.reads: list[str] = []
 
-    def holds(self, d: Definition, *, signature: str = "") -> str:
-        symbol_id = f"{d.path}|{d.qualified_name}|{signature}"
-        self.defs[symbol_id] = d
-        return symbol_id
+    def holds(self, d: Definition) -> str:
+        self.defs[d.symbol_id] = d
+        return d.symbol_id
 
-    def calls(self, caller: Definition, callee: Definition, *, signature: str = "") -> None:
+    def calls(self, caller: Definition, callee: Definition) -> None:
         self.edges.append(
             {
                 "from_symbol_id": self.holds(caller),
-                "to_symbol_id": self.holds(callee, signature=signature),
+                "to_symbol_id": self.holds(callee),
                 "path": caller.path,
                 "from_qualified_name": caller.qualified_name,
                 "to_qualified_name": callee.qualified_name,
@@ -90,25 +93,26 @@ class _Index(_State):
         ]
 
     async def ids_at_paths(
-        self, org: str, ns: str, paths: list[str], names: list[str], *, members: bool = False
+        self, org: str, ns: str, places: Sequence[tuple[str, str]], *, members: bool = False
     ) -> dict[tuple[str, str], list[str]]:
         self.reads.append("ids")
         out: dict[tuple[str, str], list[str]] = {}
         for symbol_id, d in self.defs.items():
-            inside = members and any(d.qualified_name.startswith(f"{n}::") for n in names)
-            if d.path in paths and (d.qualified_name in names or inside):
-                out.setdefault((d.path, d.qualified_name), []).append(symbol_id)
+            at = d.path, d.qualified_name
+            if at in places or members and (d.path, at[1].rpartition("::")[0]) in places:
+                out.setdefault(at, []).append(symbol_id)
         return out
 
-    async def caller_counts(
-        self, org: str, ns: str, definitions: dict[str, str]
-    ) -> dict[str, dict[str, int]]:
+    async def use_counts(
+        self, org: str, ns: str, ids: Sequence[str], *, excluded_paths: str
+    ) -> dict[str, int]:
         self.reads.append("counts")
-        return {
-            i: {"call_sites": n}
-            for i in definitions
-            if (n := sum(e["to_symbol_id"] == i for e in self.edges))
+        uses = {
+            (e["to_symbol_id"], e["from_symbol_id"])
+            for e in self.edges
+            if e["to_symbol_id"] in ids and not re.search(excluded_paths, e["path"])
         }
+        return Counter(to for to, _ in uses)
 
     async def parser_definitions(
         self, org: str, ns: str, *, names: Any = None, qualified_names: Any = None
@@ -128,6 +132,7 @@ class _World:
         self.repo, self.index = repo, index
         self.links: list[store.LinkRow] = []
         self.heads: dict[str, dict[str, Any]] = {}
+        self.heads_read: list[str] = []
         self.versions = 256
 
     async def link(
@@ -148,19 +153,17 @@ class _World:
             )
         )
 
-    async def calls(
-        self, commit: str, caller: tuple[str, str], callee: tuple[str, str], **kw: Any
-    ) -> None:
-        self.index.calls(await _defined(commit, *caller), await _defined(commit, *callee), **kw)
+    async def calls(self, commit: str, caller: tuple[str, str], callee: tuple[str, str]) -> None:
+        self.index.calls(await _defined(commit, *caller), await _defined(commit, *callee))
 
-    async def follow(self, head: str) -> PassResult:
+    async def follow(self, head: str, *, errors: int = 0) -> PassResult:
         limits = MirrorLimits(5_000, 200, "5000 changed files", "200 files")
         files = RepoReads("o", CNS, limits=limits, label="test links")
         files.versions_left = self.versions
         result = PassResult()
         self.index.reads.clear()
         await code_link_deps.follow_dependencies("o", CNS, head, files, result)
-        assert result.errors == []
+        assert len(result.errors) == errors, result.errors
         return result
 
     @property
@@ -184,6 +187,7 @@ class _World:
         return [a for a in self.links if a["path"] in paths]
 
     async def memory_heads(self, org: str, ids: Sequence[str]) -> list[dict[str, Any]]:
+        self.heads_read += ids
         return [self.heads[i] for i in ids if i in self.heads]
 
     async def deps_unchecked(
@@ -234,11 +238,15 @@ async def _caller_of_limit(world: _World, **kw: Any) -> str:
 async def test_a_changed_callee_marks_its_callers_link_with_the_commit_that_changed_it(world):
     base = await _caller_of_limit(world)
     await world.link(base, RULES, "limit")  # the changed function's own link names no callee
+    beside = world.repo.commit({USE: f"{CALLER}\n\ndef other(n):\n    return n\n"})
+    await world.follow(beside)
+    await world.link(beside, USE, "other", mid="calls nothing")
     changed = world.repo.commit({RULES: TWO})
     head = world.repo.commit({RULES: f"# how far\n{TWO}"})
     result = await world.follow(head)
     assert (world.marks(0), world.marks(1)) == ([("limit", changed)], [])
     assert (result.deps_marked, world.links[0]["deps_checked_commit"]) == (1, head)
+    assert world.heads_read == ["m"]  # the memory of a link that calls none is not read
     assert world.links[0]["deps_changed"][0]["path"] == RULES
 
 
@@ -317,12 +325,99 @@ async def test_a_callee_is_followed_through_a_rename_of_its_file(world):
     await _caller_of_limit(world)
     first = world.repo.commit({RULES: TWO})
     await world.follow(first)
-    (world.repo.root / RULES).unlink()
-    moved = world.repo.commit({"pkg/bounds.py": THREE, USE: CALLER.replace("rules", "bounds")})
-    await world.calls(moved, (USE, "apply"), ("pkg/bounds.py", "limit"))
+    moved = await _moved(world, THREE)
     await world.follow(moved)
     (mark,) = world.links[0]["deps_changed"]
-    assert (mark["path"], mark["commit"]) == ("pkg/bounds.py", first)
+    assert (mark["path"], mark["commit"]) == (BOUNDS, first)
+
+
+async def _moved(world: _World, text: str) -> str:
+    """The commit that renames the file of `limit`, with `text` in it from then on."""
+    moved = world.repo.commit({RULES: None, BOUNDS: text, USE: CALLER.replace("rules", "bounds")})
+    await world.calls(moved, (USE, "apply"), (BOUNDS, "limit"))
+    return moved
+
+
+@pytest.mark.parametrize(("text", "kept"), [(ONE, False), (THREE, True)], ids=["revert", "edit"])
+async def test_a_mark_goes_with_a_callee_whose_file_is_only_renamed(world, text, kept):
+    await _caller_of_limit(world)
+    first = world.repo.commit({RULES: TWO})
+    await world.follow(first)
+    (made,) = world.links[0]["deps_changed"]
+    result = await world.follow(await _moved(world, TWO))
+    here = {**made, "path": BOUNDS, "name": made["name"].replace("rules", "bounds")}
+    assert (world.links[0]["deps_changed"], result.deps_marked) == ([here], 0)
+    await world.follow(world.repo.commit({BOUNDS: text}))
+    assert world.links[0]["deps_changed"] == ([here] if kept else [])
+
+
+async def test_a_callee_only_renamed_is_no_change(world):
+    await _caller_of_limit(world)
+    result = await world.follow(await _moved(world, ONE))
+    assert (world.marks(), result.deps_marked, result.since_walks) == ([], 0, 0)
+
+
+@pytest.mark.parametrize("computed", [True, False])
+@pytest.mark.parametrize("theirs", ["int n", "char *s"], ids=["other signature", "one signature"])
+async def test_a_static_function_is_not_its_namesake_in_another_file(world, computed, theirs):
+    a, b = "src/a.c", "src/b.c"
+    mine = "static int parse(char *s) { return 1; }\nint run() { return parse(0); }\n"
+    other = f"static int parse({theirs}) {{ return 1; }}\n"
+    base = world.repo.commit({a: mine, b: other})
+    await world.calls(base, (a, "run"), (a, "parse"))
+    world.index.holds(await _defined(base, b, "parse"))
+    await world.follow(base)
+    await world.link(base, a, "run", computed=computed)
+    await world.follow(world.repo.commit({b: other.replace("return 1", "return 2")}))
+    assert world.marks() == []
+    head = world.repo.commit({a: mine.replace("return 1", "return 2")})
+    await world.link(base, a, "run", computed=False, mid="late")
+    await world.follow(head)
+    assert (world.marks(0), world.marks(1)) == ([("parse", head)], [("parse", head)])
+
+
+@pytest.mark.parametrize("computed", [True, False])
+async def test_a_change_beside_a_version_that_does_not_parse_is_recorded(
+    world, monkeypatch, computed
+):
+    monkeypatch.setattr(settings, "code_ingest_max_file_bytes", 1_000)
+    await _caller_of_limit(world, computed=computed)
+    unread = world.repo.commit({RULES: f"{TWO}# {'far ' * 300}\n"})
+    result = await world.follow(unread)
+    # not computed, which is not the same as unchanged
+    assert (world.mark, world.links[0]["deps_checked_commit"]) == (unread, "")
+    assert (world.marks(), result.deps_unparsed) == ([], 1)
+    head = world.repo.commit({RULES: THREE})
+    await world.follow(head)
+    assert (world.marks(), world.links[0]["deps_checked_commit"]) == ([("limit", head)], head)
+
+
+async def test_a_link_whose_anchor_does_not_parse_is_not_computed(world, monkeypatch):
+    base = world.repo.commit({RULES: f"{ONE}# {'far ' * 300}\n", USE: CALLER})
+    await world.calls(base, (USE, "apply"), (RULES, "limit"))
+    await world.follow(base)
+    await world.link(base, USE, "apply")
+    head = world.repo.commit({RULES: TWO})
+    with monkeypatch.context() as patch:
+        patch.setattr(settings, "code_ingest_max_file_bytes", 1_000)
+        await world.follow(head)
+    assert (world.marks(), world.links[0]["deps_checked_commit"]) == ([], "")
+    await world.follow(world.repo.commit({"pkg/other.py": ONE}))
+    assert world.marks() == [("limit", head)]
+
+
+async def test_a_version_that_did_not_parse_once_is_read_again_at_the_next_head(world, monkeypatch):
+    await _caller_of_limit(world)
+    changed = world.repo.commit({RULES: f"{TWO}# {'far ' * 300}\n"})
+    with monkeypatch.context() as patch:
+        patch.setattr(settings, "code_ingest_max_file_bytes", 1_000)
+        await world.follow(changed)
+    await world.follow(world.repo.commit({"pkg/other.py": ONE}))
+    assert world.marks() == [("limit", changed)]
+    # nor does a mark outlive a revert when the version before that does not parse
+    monkeypatch.setattr(settings, "code_ingest_max_file_bytes", 1_000)
+    result = await world.follow(world.repo.commit({RULES: ONE}))
+    assert (world.marks(), result.deps_cleared) == ([], 1)
 
 
 async def test_a_class_is_linked_to_what_its_methods_call_and_not_to_its_own_methods(world):
@@ -339,24 +434,31 @@ async def test_a_class_is_linked_to_what_its_methods_call_and_not_to_its_own_met
 
 
 async def test_a_change_of_signature_is_found_by_the_id_the_edge_names(world):
-    base = world.repo.commit({RULES: ONE, USE: CALLER})
-    await world.calls(base, (USE, "apply"), (RULES, "limit"), signature="(n)")
-    await world.follow(base)
-    await world.link(base, USE, "apply")
-    head = world.repo.commit({RULES: ONE.replace("(n)", "(n, most=1)").replace("> 1", "> most")})
-    world.index.holds(await _defined(head, RULES, "limit"), signature="(n, most=1)")
+    await _caller_of_limit(world)
+    first = world.repo.commit({RULES: ONE.replace("(n)", "(n, least=0)")})
+    await world.follow(first)
+    # neither end of the next range has the id that the edge of the unchanged caller names
+    await world.link(first, USE, "apply", mid="late")
+    head = world.repo.commit({RULES: ONE.replace("(n)", "(n, most=2)")})
     await world.follow(head)
-    assert world.marks() == [("limit", head)]
+    assert (world.marks(0), world.marks(1)) == ([("limit", first)], [("limit", head)])
 
 
 @pytest.mark.parametrize("computed", [True, False])
-async def test_a_function_called_from_everywhere_marks_nothing(world, monkeypatch, computed):
-    monkeypatch.setattr(settings, "code_symbol_uses_hub_fan_in", 2)
-    base = await _caller_of_limit(world, computed=computed)
-    for _ in range(2):
-        await world.calls(base, (USE, "apply"), (RULES, "limit"))
-    result = await world.follow(world.repo.commit({RULES: TWO}))
-    assert world.marks() == [] and result.deps_hubs
+@pytest.mark.parametrize("folder", ["pkg", "tests"])
+async def test_a_function_used_from_everywhere_but_its_tests_marks_nothing(
+    world, monkeypatch, computed, folder
+):
+    monkeypatch.setattr(settings, "code_symbol_uses_hub_fan_in", 3)
+    await _caller_of_limit(world, computed=computed)
+    others = [f"{folder}/use{i}.py" for i in range(2)]
+    more = world.repo.commit(dict.fromkeys(others, CALLER))
+    for other in others:
+        await world.calls(more, (other, "apply"), (RULES, "limit"))
+    head = world.repo.commit({RULES: TWO})
+    result = await world.follow(head)
+    marks = [] if folder == "pkg" else [("limit", head)]
+    assert (world.marks(), bool(result.deps_hubs)) == (marks, not marks)
 
 
 @pytest.mark.parametrize("computed", [True, False])
@@ -373,14 +475,14 @@ async def test_test_code_is_neither_a_callee_nor_a_caller(world, computed):
 
 
 async def test_every_callee_has_room_for_its_callers(world):
-    callees = [f"callee{i:02}" for i in range(30)]
+    callees = [f"callee{i:03}" for i in range(110)]
     world.index.edges = [
         {"to_symbol_id": c, "from_symbol_id": f"{c}-{n}", "path": "a.py"}
         for c in callees
         for n in range(100)
     ]
     edges, full = await memory_links.one_hop("o", CNS, callees, direction="callers")
-    assert (len(edges), full) == (3_000, 0)
+    assert (len(edges), full, world.index.reads) == (11_000, 0, ["edges"] * 2)
     world.index.edges += [{**e, "from_symbol_id": e["from_symbol_id"] + "b"} for e in edges[:101]]
     assert (await memory_links.one_hop("o", CNS, callees, direction="callers"))[1] == 1
 
@@ -480,3 +582,18 @@ async def test_a_rewritten_history_is_named_and_followed_from_its_new_head(world
     result = await world.follow(head)
     assert (world.mark, world.marks()) == (head, [])
     assert [s for s in result.skipped if base[:12] in s] == result.skipped != []
+
+
+async def test_a_range_git_fails_to_read_is_read_by_the_next_pass(world, monkeypatch):
+    base = await _caller_of_limit(world)
+    head = world.repo.commit({RULES: TWO})
+
+    async def unread(*_: str) -> None:
+        return None
+
+    with monkeypatch.context() as patch:
+        patch.setattr(memory_links, "kept_paths", unread)
+        await world.follow(head, errors=1)
+    assert (world.mark, world.marks()) == (base, [])
+    await world.follow(head)
+    assert world.marks() == [("limit", head)]
