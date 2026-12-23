@@ -17182,6 +17182,7 @@ in ClickHouse as before.
      and erases no stored request (rule 14), so run again on N an erasure N-1 completed.
      `tests/unit/test_change_requests.py` checks N's gate and
      `tests/unit/test_schema_baseline.py` the constant against the migration's file name;
+     the mixed-version gate does not check this rule.
 
 738. **A call's ledger row and the audit rows named here keep no hash of a text a secret's
      screen or the `high` tier withholds** (no migration, no statement; the stored forms
@@ -17206,14 +17207,16 @@ in ClickHouse as before.
      stored row or reads a statement the server composes; a run's requirements
      (`run.begin`), what its progress reports it doing, its last action, checks and commits
      (`run.progress`) and a declared intent's summary (`run.intent`), which the run stores
-     masked and the namespace's blacklist can empty; and a question's texts, which the
-     store keeps masked (`question.ask`). It withholds a text that reads as high elsewhere:
-     a conversation's text, a capture's messages, a correction's reason and sources and a
-     set-aside note; and, unread, any such text over 4 KiB. N also leaves an argument named
-     for a SHA-256 out of every call, at any depth, keeps an answer's `content_sha256` on a
-     `skill.get` row alone, digests a caller's `outcome` text where the op declares no
-     fixed words, and keeps no `out_extract_prompt_keys` where it withholds a capture's
-     text or a restricted namespace's redaction left out a text the mark would withhold.
+     masked and the namespace's blacklist can empty; a question's texts, which the store
+     keeps masked (`question.ask`); and the text and reason of a change an agent asks a
+     person for (`memory.suggest_change`), which a request refuses for a `high` memory. It
+     withholds a text that reads as high elsewhere: a conversation's text, a capture's
+     messages, a correction's reason and sources and a set-aside note; and, unread, any
+     such text over 4 KiB. N also leaves an argument named for a SHA-256 out of every call,
+     at any depth, keeps an answer's `content_sha256` on a `skill.get` row alone, digests a
+     caller's `outcome` text where the op declares no fixed words, and keeps no
+     `out_extract_prompt_keys` where it withholds a capture's text or a restricted
+     namespace's redaction left out a text the mark would withhold.
      N's audit subject built from an op's input keeps a marked field, and an argument named
      for a SHA-256 at any depth, as lengths alone; its `memory.set`, `memory.update`,
      `memory.update_by_id`, `memory.bulk_set`, `memory.append_batch` and `memory.revision`

@@ -14,7 +14,7 @@ from server.core.naming import SENTINEL
 from server.memory.api.models_common import version_number
 from server.memory.domain.change_requests import MAX_REASON, encodes
 from server.memory.domain.protection import Action
-from server.operations.base import MCP_HIDDEN
+from server.operations.base import LEDGER_WITHHELD, MCP_HIDDEN
 
 _Value = dict[str, Any] | list[Any] | str | int | float | bool
 _FINGERPRINT = Field(min_length=64, max_length=64, pattern="^[0-9a-f]{64}$")
@@ -38,9 +38,9 @@ class SuggestChangeInput(BaseModel):
     # confidence), `reject` and `expire` (sooner than it does).
     action: Action = "text"
     # The new text, whole, with action `text` alone.
-    value: _Value | None = None
+    value: Annotated[_Value | None, LEDGER_WITHHELD] = None
     # Why, for the person who decides; "" (the default) for none.
-    reason: str = Field(default="", max_length=MAX_REASON)
+    reason: Annotated[str, LEDGER_WITHHELD] = Field(default="", max_length=MAX_REASON)
     # The version you read, from the refusal or a read, as an integer or decimal text; None
     # (the default) for the current one. The person is told when the memory changed since.
     if_version: int | str | None = None

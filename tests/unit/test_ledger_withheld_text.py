@@ -519,6 +519,8 @@ _WITHHELD: list[tuple[str, str, str]] = [
     ("memory.set_from_messages", "last_messages", "high"),
     ("memory.set_from_messages", "messages", "high"),
     ("memory.set_from_messages", "session_values", "always"),
+    ("memory.suggest_change", "reason", "always"),
+    ("memory.suggest_change", "value", "always"),
     ("memory.suggestion_decide", "note", "always"),
     ("memory.touch", "expire_reason", "always"),
     ("memory.update", "reason", "always"),
@@ -654,6 +656,13 @@ _NOT_A_TEXT: dict[str, dict[str, str]] = {
     },
     "memory.apply_everywhere": {"memory_id": _A_KEY, "memory_key": _A_KEY},
     "memory.bulk_set": {"audience": _A_SCOPE},
+    "memory.change_request_decide": {
+        "fingerprint": "the change's id, a digest of a text that a request stores only when"
+        " it neither reads high nor rewrites a high memory, which the card serves",
+        "if_version": _A_KEY,
+        "memory_id": _A_KEY,
+    },
+    "memory.change_requests": {"cursor": _A_KEY},
     "memory.clear": {"confirm_subject": _A_SCOPE},
     "memory.consolidate": {"audience": _A_SCOPE},
     "memory.copy_rule.run": {"rule_id": _A_KEY},
@@ -760,6 +769,7 @@ _NOT_A_TEXT: dict[str, dict[str, str]] = {
         "record_schema": "the field names and types of a record to extract",
         "served_keys": _A_KEY,
     },
+    "memory.suggest_change": {"if_version": _A_KEY, "memory_id": _A_KEY, "memory_key": _A_KEY},
     "memory.suggestion_decide": {"ids": _A_KEY},
     "memory.touch": {"memory_key": _A_KEY, "memory_keys": _A_KEY},
     "memory.unlock": {"memory_key": _A_KEY, "unlocked_by": _A_WHO},
@@ -1229,6 +1239,7 @@ _AUDITED: list[tuple[str, str, dict[str, Any]]] = [
     ("memory.import_curated", "content", {}),
     ("memory.lock", "reason", {"memory_key": "door"}),
     ("memory.move", "value", {"from_key": "a", "to_key": "b"}),
+    ("memory.suggest_change", "value", {"memory_key": "door"}),
     ("memory.user_corrections.undecline", "subject", {}),
     ("namespace.restore", "payload", {"target_namespace": "dst"}),
 ]
