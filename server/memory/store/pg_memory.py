@@ -4742,13 +4742,14 @@ async def key_recheck_heads(
     limit: int,
 ) -> list[dict[str, Any]]:
     """`reads.key_recheck_heads` from the authority: of the live heads of `keys` in
-    `namespace` that `scope` may read, of `agent` and `user_id` where given, at most
-    `limit` of each key, current ones with a recheck time first, each one's key and the
-    fields its recheck state is read from, without its row."""
+    `namespace` that `scope` and the request's label scope may read, of `agent` and
+    `user_id` where given, at most `limit` of each key, current ones with a recheck time
+    first, each one's key and the fields its recheck state is read from, without its row."""
     wanted = sorted({k for k in keys if not pg.unstorable(k)})
     if not wanted or pg.unstorable((org, namespace)):
         return []  # no head holds what Postgres cannot store
-    args: list[Any] = [org, namespace, wanted]
+    args: list[Any] = [org, wanted]
+    in_label = await label_scope.where_pg(args, org=org, targets=[namespace])
     writer = ""
     if agent is not None:
         args.append(agent)
@@ -4766,8 +4767,8 @@ async def key_recheck_heads(
         " row_number() OVER (PARTITION BY memory_key"
         f" ORDER BY NOT ({_RECHECK_CURRENT} AND row->>'recheck_at' IS NOT NULL),"
         " row->>'recheck_at' IS NULL, row->>'recheck_at') AS n"
-        " FROM loom.memory_current WHERE org = $1 AND namespace = $2"
-        " AND memory_key = ANY($3::text[]) AND row->>'tombstoned_at' IS NULL"
+        " FROM loom.memory_current WHERE org = $1 AND memory_key = ANY($2::text[])"
+        f" AND {in_label} AND row->>'tombstoned_at' IS NULL"
         f"{where}) AS h WHERE n <= ${len(args)} ORDER BY memory_key, n",
         *args,
     )

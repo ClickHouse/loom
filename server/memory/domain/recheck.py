@@ -94,11 +94,14 @@ def read_fields(row: Any, now: datetime) -> dict[str, Any]:
 def passage_fields(heads: Sequence[Any], now: datetime) -> dict[str, Any]:
     """What a read of a passage of a key's memory.set chunks serves about its recheck time,
     from the live heads of that key (`reads.key_recheck_heads`): the writers of the key
-    share the chunks, so it is due when one of them is, at the earliest time they hold."""
-    times = [at for head in heads if (at := held(head)["recheck_at"]) is not None]
+    share the chunks, so it is due when one of them is, at the earliest time a current one
+    holds. A head past its expiry or `valid_to` is never due, and its time is not the
+    passage's."""
+    served = [head for head in heads if current(head, now)]
+    times = [at for head in served if (at := held(head)["recheck_at"]) is not None]
     return {
         "recheck_at": min(times, default=None),
-        "recheck_due": any(read_fields(head, now)["recheck_due"] for head in heads),
+        "recheck_due": any(state(head_at, now) == "due" for head_at in times),
     }
 
 

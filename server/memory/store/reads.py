@@ -971,11 +971,12 @@ async def key_recheck_heads(
     user_id: str | None = None,
 ) -> list[dict[str, Any]]:
     """The live head of each of `memory_keys` under every identity of the namespace that
-    `scope` may read, of `agent` and `user_id` where given, at most `RECHECK_HEADS_LIMIT`
-    of each key, current ones with a recheck time first (a head past its expiry or
-    `valid_to` is never due, so it never crowds out one that is): its key and the columns
-    its recheck state is read from. What a passage of a key's memory.set chunks, which
-    every writer of the key shares, is due by. Under Postgres, the authority's heads."""
+    `scope` and the request's label scope may read, of `agent` and `user_id` where given,
+    at most `RECHECK_HEADS_LIMIT` of each key, current ones with a recheck time first (a
+    head past its expiry or `valid_to` is never due, so it never crowds out one that is):
+    its key and the columns its recheck state is read from. What a passage of a key's
+    memory.set chunks, which every writer of the key shares, is due by. Under Postgres, the
+    authority's heads."""
     if not memory_keys:
         return []
     if pg.enabled():
@@ -990,7 +991,6 @@ async def key_recheck_heads(
         )
     params: dict[str, Any] = {
         "org": org,
-        "ns": namespace,
         "keys": sorted(set(memory_keys)),
         "lim": RECHECK_HEADS_LIMIT,
     }
@@ -1001,13 +1001,13 @@ async def key_recheck_heads(
     if user_id is not None:
         params["uid"] = user_id
         writer += " AND user_id = {uid:String}"
+    in_label = await label_scope.where(params, org=org, targets=[namespace])
     return await _default_client().query_all(
         f"""
         SELECT {", ".join(_RECHECK_HEAD_COLUMNS)}
         FROM loom.memory FINAL
-        PREWHERE org = {{org:String}} AND namespace = {{ns:String}}
-             AND memory_key IN {{keys:Array(String)}}{writer}
-        WHERE tombstoned_at IS NULL{scope_and(scope, params)}
+        PREWHERE org = {{org:String}} AND memory_key IN {{keys:Array(String)}}{writer}
+        WHERE {in_label} AND tombstoned_at IS NULL{scope_and(scope, params)}
         ORDER BY memory_key, NOT ({recheck.CURRENT_SQL} AND recheck_at IS NOT NULL),
                  recheck_at IS NULL, recheck_at
         LIMIT {{lim:UInt32}} BY memory_key

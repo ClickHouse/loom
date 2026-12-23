@@ -540,7 +540,9 @@ async def test_a_postgres_passage_read_takes_the_fields_of_the_heads_alone(
     assert "c.row" not in sql and "row," not in sql and "PARTITION BY memory_key" in sql
     current = f"NOT ({pg_memory._RECHECK_CURRENT} AND row->>'recheck_at' IS NOT NULL)"
     assert f"ORDER BY {current}, row->>'recheck_at' IS NULL, row->>'recheck_at')" in sql
-    assert args == ("o", "ns", ["incident"], "a", "u", reads.RECHECK_HEADS_LIMIT)
+    # The namespace comes from the request's label scope (here: no loader, its names alone).
+    assert "namespace = ANY($3::text[])" in sql
+    assert args == ("o", ["incident"], ["ns"], "a", "u", reads.RECHECK_HEADS_LIMIT)
 
 
 @pytest.mark.asyncio
@@ -1600,6 +1602,29 @@ async def test_memory_get_of_a_memory_set_passage_reads_the_heads_of_its_parent_
         noted = degradations.current()
     assert unread.found and not unread.recheck_due
     assert any("recheck_state_unread" in n for n in noted)
+
+
+def test_a_passage_takes_its_time_from_the_heads_still_served() -> None:
+    """Fails when a head past its `valid_to` or expiry, never due, lends a passage its
+    earlier recheck time: the read would answer a time long past beside `recheck_due`
+    false, or a due date earlier than the due head's."""
+    lapsed = {"status": "active", "recheck_at": _NOW - timedelta(days=30)}
+    current = {"status": "active", "recheck_at": _NOW + timedelta(days=9)}
+    heads = [
+        {**lapsed, "valid_to": _NOW - timedelta(days=1)},
+        {**lapsed, "expires_at": _NOW - timedelta(days=1)},
+        current,
+    ]
+    assert recheck.passage_fields(heads, _NOW) == {
+        "recheck_at": current["recheck_at"],
+        "recheck_due": False,
+    }
+    due = {"status": "active", "recheck_at": _NOW - timedelta(days=1)}
+    assert recheck.passage_fields([*heads, due], _NOW) == {
+        "recheck_at": due["recheck_at"],
+        "recheck_due": True,
+    }
+    assert recheck.passage_fields(heads[:2], _NOW) == {"recheck_at": None, "recheck_due": False}
 
 
 def test_a_hit_whose_guidance_was_dropped_still_keeps_the_precedent_check() -> None:
