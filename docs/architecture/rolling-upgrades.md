@@ -405,10 +405,10 @@ in ClickHouse as before.
     `valid_to_written`. `APPLIED_FIELDS` names that answer field as the proof, so the SDKs
     raise `NotAppliedError`. On a dry run N-1 writes nothing either, though the error's
     `stored` reads true, as it does for every op that is not read-only, and the error is
-    not retryable, since `retryable` follows `not stored`. A re-run on N
-    answers such an entry `skipped` (`valid_to_kept`), and a `memory.set` of its key with
-    the `valid_to` ends it. Both builds write the column as `memory.set` does, so a
-    rollback leaves nothing N-1 cannot read.
+    not retryable, since `retryable` follows `not stored`. A re-run on N answers such an
+    entry `skipped` (`valid_to_kept`), and a `memory.set` of its key with the `valid_to`
+    ends it. Both builds write the column as `memory.set` does, so a rollback leaves
+    nothing N-1 cannot read.
     The Python, TypeScript, Ruby, Rust and Go SDKs check every 2xx answer against the
     fields `server/operations/applied_fields.py` names for the op: a field the request
     sent that the answer names in `ignored_args`, or answers without its proof field,
@@ -15920,7 +15920,6 @@ in ClickHouse as before.
      behind. `tests/unit/test_memory_get_if_version.py` and
      `tests/unit/test_live_vectors.py` check N's side; the mixed-version gate does not
      check this rule.
-
 697. **A branch is registered from its entry as the entry reads under its account
      claim** (no migration, no stored form, no wire field): N's `code.repo.add_branch`
      reads what the branch takes from its entry (classification, join rule, token, git
@@ -15992,6 +15991,22 @@ in ClickHouse as before.
      `tests/unit/test_set_access_inheritance.py` and
      `tests/unit/test_inheritance_decide.py` check N's side; the mixed-version gate does
      not check this rule.
+
+698. **A coded copy is clustered only while every process runs the centroids'
+     migration** (`363_vector_centroids.sql`; `ivf.CENTROIDS_MIGRATION`): the migration
+     adds `loom.vector_centroids`, which no earlier build reads or writes. N-1 reads a
+     `method` row of `ivf` as a method it does not serve and scans the namespace,
+     stores its copy rows in the fresh tier (`cid` 0), which every clustered read
+     probes, and has no erasure step for the centroids. So N runs no `ivf` build while
+     a process below migration 363 is live (`instances.read_below`), and refuses a
+     `vector_method_default_documents` of `ivf` then (`setting_gates.FLEET_GATED`):
+     N-1's field holds no `ivf`, so N-1 would ignore the override and keep its own
+     default. A copy row N-1 stored in the fresh tier is read by every clustered read,
+     and the next build's rewrite moves it into its cluster. Before a rollback, stop
+     the last process of N and empty the table
+     ([rollback](../operations/upgrades.md#rollback)): N-1's erasure does not reach it.
+     `tests/unit/test_vector_ivf_build.py` checks N's gate, and the mixed-version gate
+     does not check this rule.
 
 699. **A native source's pause** (`364_source_pause_gate.sql`, no statement;
      `sources.SOURCE_PAUSE_MIGRATION`). N's `knowledge.source.update` takes `paused` for

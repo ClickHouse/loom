@@ -11662,6 +11662,78 @@ def test_an_indexed_namespace_answers_no_other_principal(
     assert nonce not in crossed.text.replace(text, "") and "hnsw" not in crossed.text
 
 
+def test_a_clustered_namespace_answers_no_other_principal(
+    control_plane_url, mint_test_token
+) -> None:
+    """Fails when a namespace read through its coded copy (`ivf`) tells another
+    principal anything: its reader finds the canary through the copy; a caller with no
+    role on it gets the answer a namespace that does not exist gives; and a caller of
+    another org that holds a namespace of the same name gets none of its rows, and its
+    own search is not read through the first org's copy."""
+    from server.core.vectors.index import domain as vi
+    from tests.integration import _vector_index
+
+    org, other_org = unique_org("leak-ivf"), unique_org("leak-ivf-other")
+    ns = f"clustered-{uuid.uuid4().hex[:6]}"
+    nonce = _canary()
+    text = f"{nonce} {nonce} {nonce} ledger of the north vault"
+    at = {"org": org, "namespace": ns}
+    search = {"query": text, "search_mode": "semantic", "namespace_scope": "this", "top_k": 5}
+    owner = mint_test_token(org=org, namespaces=[ns], roles=["admin", "writer"], subject="alice")
+    _in_process.run(lambda: _vector_index.set_method(org, ns, vi.IVF))
+    put = _post(
+        control_plane_url, owner, "knowledge.add", {**at, "source_uri": "doc://v", "content": text}
+    )
+    assert put.status_code == 200, put.text[:300]
+    _in_process.run(lambda: _vector_index.ivf_until_ready(org, ns))
+
+    # Positive control: the namespace's own reader finds the canary through the copy,
+    # once the server's cached state names the copy complete.
+    def through_copy() -> httpx.Response | None:
+        found = _post(control_plane_url, owner, "knowledge.search", {**at, **search})
+        assert found.status_code == 200, found.text[:300]
+        return found if found.json()["vector_methods"] == [vi.IVF] else None
+
+    found = wait_until(
+        through_copy,
+        max_wait=vi.STATE_CACHE_SECONDS + 15,
+        interval=1.0,
+        description="a search through the coded copy",
+    )
+    assert [hit["content"] for hit in found.json()["results"]] == [text]
+
+    # No role on the namespace: the answer of a namespace that does not exist.
+    outsider = mint_test_token(org=org, namespaces=[f"{ns}-b"], roles=["writer"], subject="bob")
+    missing = {"org": org, "namespace": f"{ns}-none"}
+    for body in ({**at, **search}, {**at, **search, "brute_force": True}):
+        refused = _post(control_plane_url, outsider, "knowledge.search", body)
+        absent = _post(control_plane_url, outsider, "knowledge.search", {**body, **missing})
+        assert refused.status_code == absent.status_code == 403, refused.text[:300]
+        assert refused.json()["detail"]["code"] == absent.json()["detail"]["code"]
+        assert "ivf" not in refused.text and "vector_index" not in refused.text
+        assert nonce not in refused.text.replace(text, "")
+
+    # Another org with a namespace of the same name: its own rows, by its own method.
+    there = {"org": other_org, "namespace": ns}
+    stranger = mint_test_token(org=other_org, namespaces=[ns], roles=["writer"], subject="mallory")
+    own = "minutes of the allotment society"
+    put = _post(
+        control_plane_url,
+        stranger,
+        "knowledge.add",
+        {**there, "source_uri": "doc://v", "content": own},
+    )
+    assert put.status_code == 200, put.text[:300]
+    theirs = _post(control_plane_url, stranger, "knowledge.search", {**there, **search})
+    assert theirs.status_code == 200, theirs.text[:300]
+    assert [hit["content"] for hit in theirs.json()["results"]] == [own]
+    assert theirs.json()["vector_methods"] == ["brute_force"]
+    assert theirs.json()["vector_index_skipped"] == []
+    crossed = _post(control_plane_url, stranger, "knowledge.search", {**at, **search})
+    assert crossed.status_code == 403, crossed.text[:300]
+    assert nonce not in crossed.text.replace(text, "") and "ivf" not in crossed.text
+
+
 def test_the_postings_leg_returns_no_row_of_another_scope(
     control_plane_url, mint_test_token
 ) -> None:

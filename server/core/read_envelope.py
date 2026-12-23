@@ -214,9 +214,9 @@ class NextCall(BaseModel):
 class Applied(BaseModel):
     """A request option the read served differently from how it was asked."""
 
-    # The input field.
+    # The input field, or the read parameter derived from the request, that was limited.
     field: str
-    # The value the request sent.
+    # The value the request sent, or the value derived for the read parameter.
     requested: Any
     # The value the read used.
     served: Any
