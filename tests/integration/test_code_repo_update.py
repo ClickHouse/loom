@@ -310,3 +310,112 @@ async def test_an_add_and_a_branch_store_what_an_operator_entry_declares(
     # The marked entry, registered first, is the trunk, not the later one on `main`.
     trunk = repository_trunk(main, configured_repos())
     assert trunk is not None and trunk.namespace == added.namespace
+
+
+async def test_a_writer_whose_clock_trails_the_row_still_changes_it(
+    admin_of: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The reviewer's repro: a writer whose clock reads one below the version it read. Its
+    new version is above the one read, so the change survives a final read rather than
+    answering True over a version the stored one outranks."""
+    from types import SimpleNamespace
+
+    from server.code.api.models_repos import CodeRepoAddInput
+    from server.code.app import repo_admin
+    from server.code.store.index import CodeRepo
+    from server.code.store.index import code_repos as store_module
+
+    org = admin_of
+    added = await repo_admin.handle_code_repo_add(
+        CodeRepoAddInput(org=org, repo="team-a/api", branch="main")
+    )
+    store = CodeRepo()
+    read = await store.code_repo_row(org, added.namespace)
+    assert read is not None and (read["forge"] or "") == ""
+    seen = int(read["version"])
+    monkeypatch.setattr(store_module, "time", SimpleNamespace(time_ns=lambda: seen - 1))
+    assert await store.change_code_repo_fields(read, {"forge": "git"})
+    now = await store.code_repo_row(org, added.namespace)
+    assert now is not None and now["forge"] == "git" and int(now["version"]) > seen
+
+
+async def test_a_change_postgres_cannot_store_records_nothing_in_the_journal(
+    admin_of: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The reviewer's repro: with the journal on, `org_readable` true to false beside a
+    dependency name holding a NUL. The change is refused before `governed_write`, so the
+    journal holds no restriction for an update that never commits."""
+    from server.code.api.models_repos import CodeRepoAddInput
+    from server.code.app import repo_admin
+    from server.code.store.index import CodeRepo
+    from server.core import governance_journal, pg
+    from server.core.errors import ValidationError
+
+    if not pg.enabled():
+        pytest.skip("only the Postgres head refuses text with a NUL")
+    org = admin_of
+    added = await repo_admin.handle_code_repo_add(
+        CodeRepoAddInput(org=org, repo="team-a/api", branch="main", org_readable=True)
+    )
+    recorded: list[Any] = []
+
+    async def record(changes: Any, **_: Any) -> None:
+        recorded.extend(changes)
+
+    monkeypatch.setattr(governance_journal, "outbox_store", lambda: object())
+    monkeypatch.setattr(governance_journal, "record", record)
+    store = CodeRepo()
+    read = await store.code_repo_row(org, added.namespace)
+    assert read is not None and read["org_readable"]
+    with pytest.raises(ValidationError):
+        await store.change_code_repo_fields(
+            read, {"org_readable": 0, "depends_on": ["code-z\x00lib"]}
+        )
+    assert recorded == []
+    now = await store.code_repo_row(org, added.namespace)
+    assert now is not None and now["org_readable"] and int(now["version"]) == int(read["version"])
+
+
+async def test_an_add_over_a_removed_entry_keeps_none_of_its_settings(admin_of: str) -> None:
+    """A removed row keeps its columns under Postgres; the add that reuses its namespace
+    writes the row whole, so every setting it does not give reads as its default (the
+    leak the review names needs a previous build's upsert, which names fewer columns)."""
+    from server.code.api.models_repos import CodeRepoAddInput
+    from server.code.app import repo_admin
+    from server.code.app.index import repo_registry as reg
+    from server.code.store.index import CodeRepo
+
+    org = admin_of
+    added = await repo_admin.handle_code_repo_add(
+        CodeRepoAddInput(
+            org=org,
+            repo="team-a/api",
+            branch="main",
+            org_readable=True,
+            git_extra_branches="release/*",
+            git_fetch_pr_heads=False,
+            trunk=True,
+        )
+    )
+    store = CodeRepo()
+    assert await store.change_code_repo_fields(
+        await store.code_repo_row(org, added.namespace) or {},
+        {"git_dir": "/x/api.git", "scip_checkout_dir": "/x/checkout-api"},
+    )
+    assert await store.deactivate_code_repo(org, added.namespace)
+    await reg.insert_entry(
+        org=org,
+        namespace=added.namespace,
+        repo="team-b/api",
+        branch="main",
+        classification="standard",
+        join_policy="open",
+        github_token="",
+        path_prefixes=[],
+        exclude=[],
+        created_by="ops@x",
+    )
+    row = await store.code_repo_row(org, added.namespace)
+    assert row is not None and row["active"] and row["repo"] == "team-b/api"
+    assert (row["org_readable"], row["git_dir"], row["scip_checkout_dir"]) == (0, "", "")
+    assert (row["git_extra_branches"], row["git_fetch_pr_heads"], row["trunk"]) == ("", 1, 0)

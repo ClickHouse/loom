@@ -209,8 +209,12 @@ class CodeReposMixin(CodeRepoBase):
         row read under the account claim every writer of the whole row holds
         (`account_change`) with sequential reads, every other column as stored; False when
         the namespace holds no row of that version by then (it changed, or was removed,
-        since `row` was read), which writes nothing and records nothing."""
+        since `row` was read), which writes nothing and records nothing. Under Postgres a
+        change the head cannot store is refused before the governance journal reads or
+        records anything, as for a whole row."""
         org, ns = str(row["org"]), str(row["namespace"])
+        if pg.enabled():
+            pg_code_repos.refuse({"org": org, "namespace": ns, **changes})
         return await governance_journal.governed_write(
             "loom.code_repos",
             [{"org": org, "namespace": ns}],
@@ -224,7 +228,9 @@ class CodeReposMixin(CodeRepoBase):
         org, ns, seen = str(row["org"]), str(row["namespace"]), int(row["version"])
         if pg.enabled():
             return await pg_code_repos.change_fields(org, ns, changes, version=seen)
-        now = time.time_ns()
+        # Above the version read, so the new version wins even when this clock trails the
+        # writer of `row`.
+        now = max(time.time_ns(), seen + 1)
         params: dict[str, Any] = {"org": org, "ns": ns, "seen": seen, "v": now, **changes}
         replaced = ", ".join(f"{{{c}:{_param_type(c)}}} AS {c}" for c in changes)
         # Filtered in a subquery: a REPLACE alias is visible to the WHERE of its own SELECT.
