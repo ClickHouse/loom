@@ -3744,6 +3744,8 @@ def test_an_item_s_links_are_followed_page_by_page_on_the_builds_in_turn(
     assert [len(old.calls), len(new.calls)] == [3, 4]
     assert expected[0] == ("kb://tasks/299.md", "strong") and expected[-1][1] == "lead"
     assert ("kb://changes/7.md", "strong") in expected and len(expected) == 301
+
+
 _PROFILE_WITHOUT_EXTRACTORS = "class SourceProfile(ClosedModel):\n    links: list = []\n"
 _PREVIEWED = {"preview": {"sampled": 0, "rules": {"extractors": {"added": ["url_references"]}}}}
 

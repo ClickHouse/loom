@@ -1808,6 +1808,8 @@ def test_list_says_which_upstream_api_is_turned_off_and_what_an_admin_does(
     for sync in ({"status": "failed", "disabled": off}, {"status": "upstream_disabled"}):
         quiet = {"name": "decks", "kind": "gdrive", "sync": sync}
         assert _list_lines(monkeypatch, capsys, quiet) == [""]
+
+
 def test_list_says_what_each_extractor_did_since_its_version_first_ran(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

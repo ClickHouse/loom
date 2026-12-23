@@ -4119,13 +4119,7 @@ def _record_turn(detail: dict[str, Any], turn: TurnResult, now: str) -> None:
         detail["dependency_hold"] = turn.dependency_hold
     else:
         detail.pop("dependency_hold", None)
-    # Each reference extractor's counts since its version first ran: a new version's
-    # label starts at zero, and a label the turn's derives no longer run is dropped.
-    extractors = turn.links.extractor_counts(detail.get("extractor_counts"))
-    if extractors:
-        detail["extractor_counts"] = extractors
-    else:
-        detail.pop("extractor_counts", None)
+    _count_extractors(detail, turn)
     detail.update(turn.kind_state)
     if turn.rederived:
         prior = detail.get(rolling.REDERIVED_KEY)
@@ -4170,6 +4164,17 @@ def _date_first_full(detail: dict[str, Any], turn: TurnResult, now: str) -> None
     walked = turn.kind_state.get("full_listed_at")
     if (turn.full and turn.complete) or (walked and walked != detail.get("full_listed_at")):
         detail.setdefault(FIRST_FULL_KEY, now)
+
+
+def _count_extractors(detail: dict[str, Any], turn: TurnResult) -> None:
+    """Each reference extractor's counts since its version first ran, in the sync state
+    `detail`: a new version's label starts at zero, and a label the turn's derives no
+    longer run is dropped."""
+    extractors = turn.links.extractor_counts(detail.get("extractor_counts"))
+    if extractors:
+        detail["extractor_counts"] = extractors
+    else:
+        detail.pop("extractor_counts", None)
 
 
 def _ok_at(stored: Mapping[str, Any], turn: TurnResult, now: str) -> str:

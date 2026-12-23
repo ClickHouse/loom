@@ -230,6 +230,6 @@ describe("Content", () => {
     vi.mocked(api.listKnowledgeSources).mockRejectedValue(new Error("offline"));
     render(dialog(CALLERS.admin));
     expect(await screen.findByRole("heading", { name: "Link profile" })).toBeInTheDocument();
-    expect(await screen.findByText(/offline|could not/i)).toBeInTheDocument();
+    expect(await screen.findByText(/offline/i)).toBeInTheDocument();
   });
 });

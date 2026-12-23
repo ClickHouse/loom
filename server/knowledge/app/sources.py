@@ -165,7 +165,14 @@ from server.knowledge.app.source_reads_as import (
     refusal,
     target_counts,
 )
-from server.knowledge.domain import failures, kinds, rate_budget, recording_scope, reference_rules, rolling
+from server.knowledge.domain import (
+    failures,
+    kinds,
+    rate_budget,
+    recording_scope,
+    reference_rules,
+    rolling,
+)
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain import source_controls as controls_domain
 from server.knowledge.domain import source_exclusions as exclusions
