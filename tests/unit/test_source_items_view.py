@@ -285,7 +285,9 @@ async def test_each_source_of_private_channels_is_asked_for_its_own_admin(world)
         return s.access == "namespace"
 
     waiting = KnowledgeSourceChannel(id=WAITING, name="seeded-waiting", follow="pending_notice")
-    seen = await source_items_view.read(ORG, NS, [ATTESTED, members], admin=admin, op="op")
+    seen = await source_items_view.read(
+        ORG, NS, [ATTESTED, members], admin=admin, admin_role=_unasked_role, op="op"
+    )
     assert asked == ["chat", "chat-two"]
     attested = seen.view(ATTESTED, [*CHANNELS, waiting])
     assert attested.visibility == {SECRET: "full", QUIET: "full", WAITING: "name_only"}
