@@ -397,6 +397,10 @@ MOVED: dict[str, dict[str, str]] = {
         "server/auth/aliases.py:_rows_in_clickhouse": "pg:server.auth.aliases._rows_in_postgres",
         "server/auth/aliases.py:_rows_in_postgres": "pg:server.auth.aliases._rows_in_postgres",
         "server/auth/reader_identity.py:resolve_reader": "pg:server.auth.pg_sso_links.reader_rows",
+        # The grant map's ClickHouse-only statement (`_TIES_AND_RANKS`), and its Postgres
+        # form, which `_read_in_postgres` sends instead.
+        "server/core/grant_cache.py:<module>": "pg:server.core.grant_cache._read_in_postgres",
+        "server/core/grant_cache.py:_pg_read_sql": "pg:server.core.grant_cache._pg_read_sql",
         "server/erasure/store/census.py:<module>": "classification",
         "server/erasure/store/org_scope.py:<module>": "classification",
         # A user erasure's delete, of the copy's frozen rows too under Postgres.

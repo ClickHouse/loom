@@ -22,9 +22,9 @@ COMPLIANCE_EXPORTS_MIGRATION: Final = 358
 
 # The sections a caller selects. "reads" is not one: `read_rows` alone adds its file, so the
 # one option is "read-audit rows (off: the summary only)".
-Section = Literal["audit", "reads_summary", "erasures"]
+Section = Literal["audit", "reads_summary", "erasures", "canaries"]
 # File order in the pack: every Section, and "reads" after "reads_summary".
-SECTIONS: Final[tuple[str, ...]] = ("audit", "reads_summary", "reads", "erasures")
+SECTIONS: Final[tuple[str, ...]] = ("audit", "reads_summary", "reads", "erasures", "canaries")
 
 # The role a pack is written for, as its manifest names it.
 PackRole = Literal["org_admin", "platform_admin"]
@@ -60,6 +60,7 @@ ROW_BYTES: Final[Mapping[str, int]] = {
     "reads_summary": 160,
     "reads": 420,
     "erasures": 2048,
+    "canaries": 300,
 }
 
 _UNITS: Final = ("KiB", "MiB", "GiB", "TiB")

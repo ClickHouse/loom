@@ -21,7 +21,9 @@ index now by asking the read path's own plan (`vector_index_read.default_search_
 It reports the graphs' loaded bytes the namespace's `build` row records as its own,
 else the block model of the namespace's parts: a row the release before this one wrote
 as failed for the index cache sums every org's graphs. It also reports the default
-method of every vector class (`class_defaults`), which no namespace's rows enter.
+method of every vector class (`class_defaults`), which no namespace's rows enter. Its
+`method` is the set's choice: a namespace whose `method` row says `ivf`, which the set
+does not write, reports `brute_force`, and its `ivf` block holds that method's state.
 
 A set compares the request with the method the row stores, whatever it says: a
 `brute_force` set over a row that holds another value (a method a newer build wrote)
@@ -42,13 +44,14 @@ from server.core.error_summary import error_summary
 from server.core.errors import PreconditionFailedError
 from server.core.naming import is_reserved_name
 from server.core.schema import preflight, vector_index_ddl
-from server.core.vectors.index import budget, classes, methods
+from server.core.vectors.index import budget, classes, methods, thresholds
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.embedding import get_embedder
 from server.identity.app.registration import namespace_retention_days
 from server.knowledge.api.models_vector_search import (
     VectorClassDefault,
+    VectorIvfStatus,
     VectorSearchEstimate,
     VectorSearchReference,
     VectorSearchSetInput,
@@ -56,7 +59,7 @@ from server.knowledge.api.models_vector_search import (
     VectorSearchStatusInput,
     VectorSearchStatusOutput,
 )
-from server.knowledge.app import vector_index_read
+from server.knowledge.app import vector_index_read, vector_ivf_build
 from server.knowledge.domain import vector_method_reference as reference
 from server.knowledge.domain import vector_search_option as rules
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
@@ -231,7 +234,54 @@ async def _status(org: str, namespace: str, index: vi.IndexState) -> dict[str, A
                 fleet_ready=facts.fleet_ready,
             )
         )
+    if index.method == vi.IVF:
+        status["ivf"] = await _ivf(org, namespace, index)
     return status
+
+
+async def _ivf(org: str, namespace: str, index: vi.IndexState) -> VectorIvfStatus:
+    """The clusters of a namespace whose method is `ivf`: its serving generation, as its
+    `generation` row records it, and its build's phase, with a sentence on why it is
+    read as one cluster, why its build failed or what it waits for. A row of another
+    method's build is no phase of it."""
+    rows = await index_state.read_slots(
+        DOCUMENT_INDEX, [methods.GENERATION_SLOT], org=org, namespace=namespace
+    )
+    generation = methods.generation_of(str(rows[0]["value"])) if rows else 0
+    served = rows[0]["detail"] if generation else {}
+    built = index.detail if index.detail.get("method") == vi.IVF else {}
+    phase = index.build if built and index.build != vi.OFF else ""
+    detail = ""
+    if phase == vi.READY and built.get("reason") == vector_ivf_build.ONE_CLUSTER:
+        detail = rules.ONE_CLUSTER_DETAIL.format(
+            rows=f"{thresholds.scan_rows('documents'):,}", setting=thresholds.setting("documents")
+        )
+    elif phase == vi.FAILED and built.get("reason") in rules.IVF_FAILED_DETAIL:
+        read = (
+            rules.IVF_FAILED_SERVING.format(generation=generation)
+            if generation
+            else rules.IVF_FAILED_ONE_CLUSTER
+        )
+        detail = f"{rules.IVF_FAILED_DETAIL[str(built['reason'])]} {read}"
+    elif phase in (vi.CLUSTERING, vi.VERIFYING) and built.get(vector_ivf_build.WAITING):
+        detail = rules.IVF_DELETES_DETAIL.format(n=f"{int(built[vector_ivf_build.WAITING]):,}")
+    # The serving generation's recall, or that of a check under way or failed: a ready
+    # build's is the generation's it served, which a user erasure may have deleted.
+    checked = served or (built if phase != vi.READY else {})
+    return VectorIvfStatus(
+        generation=generation,
+        clusters=int(served["clusters"]) if served.get("clusters") else None,
+        clusters_capped_by=str(served.get(methods.CLUSTERS_CAPPED_BY) or ""),
+        probes=max(settings.vector_ivf_probes, int(served.get("probes") or 0)),
+        codes_multiplier=max(
+            settings.vector_ivf_codes_multiplier, int(served.get("codes_multiplier") or 0)
+        ),
+        fresh_rows=int(served.get("fresh_rows") or 0),
+        checked_recall=checked.get("recall"),
+        checked_recall_strict=checked.get("recall_strict"),
+        phase=phase,
+        detail=detail,
+    )
 
 
 async def _held(org: str, namespace: str) -> vi.IndexState:

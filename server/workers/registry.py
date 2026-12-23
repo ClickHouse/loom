@@ -271,10 +271,23 @@ _WORKERS: tuple[_Worker, ...] = (
         behind_interval="audit_verifier_behind_interval_seconds",
     ),
     _Worker(
+        "governance_journal_drainer",
+        "server.workers.governance_journal_drainer",
+        None,
+        5,
+    ),
+    _Worker(
         "credential_upkeep",
         "server.identity.workers.credential_upkeep",
         None,
         3600,
+    ),
+    # Reads its LIVE switch and interval at each pass; the round runs past the pass.
+    _Worker(
+        "security_canary",
+        "server.insights.workers.security_canary",
+        None,
+        600,
     ),
     _Worker(
         "adoption_telemetry",
@@ -1017,7 +1030,8 @@ _WORKERS: tuple[_Worker, ...] = (
         behind_interval="decision_cascade_behind_interval_seconds",
     ),
     # Builds, verifies and drops the document vector index of each namespace whose
-    # method is `hnsw`; one read of the state table when there is none.
+    # method is `hnsw`, then completes, clusters and checks the coded copy of each whose
+    # method is `ivf`; one read of the state table when there is neither.
     _Worker(
         "knowledge_vector_index",
         "server.knowledge.workers.vector_index",
@@ -1402,6 +1416,7 @@ ORG_FREE_WORKERS: dict[str, str] = {
     "adoption_telemetry": "sends the deployment's adoption counts; writes no org's rows",
     "recalibration": "probes the embedder for one deployment-wide row",
     "audit_verifier": "checks the audit log's hashes; its alarm rows are its own findings",
+    "governance_journal_drainer": "reads every org's outbox rows, in commit order",
     "credential_upkeep": "counts the deployment's overdue credentials; writes no org's rows",
     "retention_reconcile": "sets table TTLs, which delete by age",
     "retention_recalc": "recalculates the expiry parts record, so TTLs delete by age",
@@ -1458,6 +1473,7 @@ ORG_PICKS: dict[str, OrgPicks] = {
         "server.memory.workers.embedding.run_pass",
     ),
     "code_calibration": _picks("server.code.workers.calibration._run"),
+    "security_canary": _picks("server.insights.app.security_canary.takes_org"),
     "knowledge_ingest": _picks(
         ("server.knowledge.store.pg_jobs.due", "server.knowledge.store.ingestions.due"),
         "server.knowledge.workers.ingest.run_pass",
@@ -1651,7 +1667,14 @@ ORG_PICKS: dict[str, OrgPicks] = {
         "server.knowledge.app.scheduled_probes.run_once",
         "server.knowledge.app.scheduled_probes._candidates",
     ),
-    "knowledge_vector_index": _picks("server.core.vectors.index.build.run_once"),
+    # The `ivf` pass checks the orgs of the state the `hnsw` pass read; it reads none.
+    "knowledge_vector_index": _picks(
+        "server.core.vectors.index.build.run_once",
+        (
+            "server.core.vectors.index.build.run_once",
+            "server.knowledge.app.vector_ivf_build.run_once",
+        ),
+    ),
     "knowledge_chunk_terms": _picks("server.knowledge.workers.chunk_terms.run_once"),
     "memory_vector_index": _picks("server.core.vectors.index.build.run_once"),
     "knowledge_source_push": _picks("server.knowledge.workers.source_push.run_pass"),
@@ -1828,6 +1851,9 @@ LEADER_WRITES: dict[str, tuple[str, ...]] = {
     "server.memory.store.pg_journal.trim_redactions": (
         "server.memory.workers.pg_journal_partitions",
     ),
+    "server.core.store.governance_outbox.delete_journalled": (
+        "server.workers.governance_journal_drainer",
+    ),
 }
 
 # The Postgres writes leader-run code sends that LEADER_WRITES leaves out, and why: (a) a
@@ -1835,6 +1861,14 @@ LEADER_WRITES: dict[str, tuple[str, ...]] = {
 # claim of its own orders it against a later writer; (c) DDL whose overlapping passes are
 # harmless. A new leader-only write is fenced, or named here with its reason.
 UNFENCED_LEADER_WRITES: dict[str, str] = {
+    "server.core.governance_journal_store.PostgresStore.append": (
+        "(b) the head row's lock orders it against a later writer, which appends after it "
+        "or finds its ids held"
+    ),
+    "server.core.governance_journal_store.PostgresStore.data_key_for_seal": (
+        "(b) its month's primary key: a later writer's insert does nothing, and every writer "
+        "seals with the key it reads back"
+    ),
     "server.auth.pg_attempts._expire_sql": (
         "(b) each row's lock: an overlapping pass skips the rows this one deletes"
     ),

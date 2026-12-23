@@ -1,11 +1,12 @@
 """The evidence pack's section readers. Each calls the read its section copies in-process,
 as the current caller, so every row is scoped and masked as that read answers it; a reader
-adds no filter of its own but the window. Each row is projected through `ALLOWLIST`: the
-audit rows' keys are listed by hand, so a field `audit.list` gains reaches no pack until it
-is listed here; the receipts and erasure receipts keep their models' fields less the
-dropped hash fields, so a field those models gain reaches every pack, and
-`tests/unit/test_compliance_allowlist.py` refuses any name that reads as a hash, secret or
-content.
+adds no filter of its own but the window. The one exception is `canaries`, which reads the
+deployment's security canary rows from their store, for a platform admin alone. Each row is
+projected through `ALLOWLIST`: the audit and canary rows' keys are listed by hand, so a
+field `audit.list` or the canary store gains reaches no pack until it is listed here; the
+receipts and erasure receipts keep their models' fields less the dropped hash fields, so a
+field those models gain reaches every pack, and `tests/unit/test_compliance_allowlist.py`
+refuses any name that reads as a hash, secret or content.
 """
 
 from __future__ import annotations
@@ -14,24 +15,31 @@ import asyncio
 import re
 from collections.abc import AsyncGenerator, Mapping
 from contextlib import aclosing
+from datetime import datetime
 from typing import Any, Final, Protocol
 
+from server.auth.context import current_auth
+from server.auth.jwt import AuthInfo
 from server.core.ch import get_client
-from server.core.datetimes import as_aware_utc
+from server.core.datetimes import as_aware_utc, iso_utc_ms
 from server.erasure.app import as_caller as erasures
 from server.insights.api.models_reads import ReceiptRow
 from server.insights.app.audit import org_wide_pages, org_wide_scope
 from server.insights.app.reads import reads_scope, receipt_row, whole_second
-from server.insights.domain.compliance import ROW_BYTES, Window
+from server.insights.domain.compliance import ROW_BYTES, PackRole, Window
 from server.insights.store import compliance as store
 from server.insights.store import receipts
+from server.insights.store import security_canary as canary_store
 from server.insights.store.receipts import ReadsScope
+from server.operations.base import Role
+from server.settings import settings
 
 PAGE = 500  # not a setting: rows per receipt or erasure read, the most an erasure.list page
 # not a setting: rows per audit statement. A page reads its month's rows older than its
 # keyset, so a month of m rows costs about m**2 / (2 * AUDIT_PAGE) rows read.
 AUDIT_PAGE = 5_000
 STATUS_READS = 4  # not a setting: erasure.status reads of one page in flight at once
+PAGE_CANARIES = 1000  # not a setting: canary rows per keyset read
 
 # The receipt fields a pack leaves out: a content hash and the digest of the op's input.
 READS_DROPPED: Final = frozenset({"content_sha256", "op_digest"})
@@ -47,6 +55,7 @@ ALLOWLIST: Final[dict[str, frozenset[str]]] = {
     ),
     "reads": frozenset(ReceiptRow.model_fields) - READS_DROPPED,
     "erasures": erasures.STATUS_FIELDS - ERASURE_DROPPED,
+    "canaries": frozenset({"round_id", "check", "result", "detail", "started_at", "ended_at"}),
     **{
         f"erasures.{name}": fields - ERASURE_DROPPED
         for name, fields in erasures.NESTED_FIELDS.items()
@@ -54,6 +63,12 @@ ALLOWLIST: Final[dict[str, frozenset[str]]] = {
 }
 # The nested maps of a name to a count of rows, kept with their integer values only.
 COUNT_MAPS: Final = frozenset(f"erasures.{name}" for name in erasures.COUNT_MAPS)
+
+
+def role_of(auth: AuthInfo | None) -> PackRole:
+    """The role a pack is written for: a platform admin's, or the auth-off single user's,
+    or an org admin's."""
+    return "platform_admin" if auth is None or auth.has_role(Role.PLATFORM_ADMIN) else "org_admin"
 
 
 def _nested(value: Any) -> bool:
@@ -267,9 +282,63 @@ class _Erasures:
             yield [project("erasures", s) for t in found if (s := t.result()) is not None]
 
 
+class _Canaries:
+    """The deployment's security canary rounds started in the window, those of
+    `security_canary_org` whatever org the pack is of, in the table's key order, each page
+    after the previous page's last key: what a platform admin reads of the canary. An org
+    admin's pack holds one empty page, the same in every org admin's pack.
+
+    The rows are read from this server's store, which holds them only on the cell that
+    takes security_canary_org's work, where the rounds run: a pack exported on another
+    cell holds an empty page."""
+
+    name = "canaries"
+
+    @staticmethod
+    def _org() -> str:
+        """The canary org whose rounds the caller reads, as the pack's role says: the
+        platform admin's; '' for an org admin."""
+        if role_of(current_auth()) != "platform_admin":
+            return ""
+        return settings.security_canary_org
+
+    async def estimate(self, org: str, window: Window) -> int:
+        canary_org = self._org()
+        if not canary_org:
+            return 0
+        n = await canary_store.count_between(canary_org, window.since, window.until)
+        return n * ROW_BYTES["canaries"]
+
+    async def pages(self, org: str, window: Window) -> AsyncGenerator[list[dict[str, Any]], None]:
+        canary_org = self._org()
+        if not canary_org:
+            yield []
+            return
+        after: tuple[datetime, str, str] | None = None
+        while True:
+            rows = await canary_store.results_between(
+                canary_org, window.since, window.until, after=after, limit=PAGE_CANARIES
+            )
+            yield [project("canaries", _canary_row(r)) for r in rows]
+            if len(rows) < PAGE_CANARIES:
+                return
+            last = rows[-1]
+            after = (last["started_at"], str(last["round_id"]), str(last["check"]))
+
+
+def _canary_row(row: Mapping[str, Any]) -> dict[str, Any]:
+    """A canary row with its times in the pack's time format, as JSON values."""
+    return {
+        **row,
+        "started_at": iso_utc_ms(row["started_at"]),
+        "ended_at": iso_utc_ms(row["ended_at"]),
+    }
+
+
 READERS: Final[dict[str, SectionReader]] = {
     "audit": _Audit(),
     "reads_summary": _ReadsSummary(),
     "reads": _Reads(),
     "erasures": _Erasures(),
+    "canaries": _Canaries(),
 }

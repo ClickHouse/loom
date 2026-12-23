@@ -212,6 +212,9 @@ the same routes), and the curated `agent.deployment` methods over them.
 | `GET /v1/admin/revocations` | `platform_admin` | The unexpired revocations the caller may read, newest first, at most `limit` (1000 by default); `?subject=` narrows them to one subject's own row, an operator cutoff's, SCIM's, and its org admin removals and org SCIM revocations, `?since=` to those written since (see `loom revoke-token --list`). |
 | `POST /v1/admin/revoke_subject` | `platform_admin` | Revoke every token and sign-in session of a subject, in every org and for good, and list the tokens it made revoked (see `loom revoke-token --subject`). |
 | `GET /v1/admin/schema.status` | `platform_admin` | Report the gap between what migrations expect and what's in CH. |
+| `POST /v1/admin/security_canary.remove` | `platform_admin` | Disable the security canary's principal and erase and delete its namespaces. |
+| `POST /v1/admin/security_canary.results` | `platform_admin` | Read a security canary round: running, finished with each check, or unknown. |
+| `POST /v1/admin/security_canary.run` | `platform_admin` | Start a security canary round, or attach to the one running in the deployment. |
 | `POST /v1/admin/settings.history` | `platform_admin` | The recorded changes of one setting, or of every setting, newest first: who made each, the value before and after. |
 | `POST /v1/admin/settings.list` | `platform_admin` | Every setting with its value in force in this process, its default, where the value came from (override, dashboard, env, env_file, settings_file, inferred, default) and whether it is live; the oldest ClickHouse replica's version against Loom's floor; and the notices that hold while a value is in force. |
 | `POST /v1/admin/settings.set` | `platform_admin` | Install a deployment-wide override of a live setting ({name, value}) or remove it ({name, clear: true}); with `expected`, only while that is the value in force. |

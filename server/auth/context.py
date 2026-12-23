@@ -183,7 +183,9 @@ creator_grant_memo: ContextVar[dict[tuple[str, str, str], Role | None] | None] =
 )
 
 
-async def resolve_my_namespaces(org: str, subject: str | None = None) -> list[str]:
+async def resolve_my_namespaces(
+    org: str, subject: str | None = None, *, shares: list[str] | None = None
+) -> list[str]:
     """Namespaces the caller may access in `org`.
 
     Two modes:
@@ -211,7 +213,9 @@ async def resolve_my_namespaces(org: str, subject: str | None = None) -> list[st
     read it too: the scoped and delegated lists keep it after its trunk, and the flat
     list stays sorted.
 
-    `subject` lets dev mode pass an explicit identity when no JWT is present.
+    `subject` lets dev mode pass an explicit identity when no JWT is present. `shares` are
+    the collections the request reads (`sharing.readable`), for a caller that read them
+    already and filters by them too: the list then holds those, never a second read's.
     """
     from server.auth import sharing
     from server.auth.authz import CachedGate, may_act_in_org
@@ -255,16 +259,17 @@ async def resolve_my_namespaces(org: str, subject: str | None = None) -> list[st
     if pg.enabled():
         # Collections first: their batch reads the subject's map beside the other
         # principals', so a cold map is one wait.
-        shared = await sharing.readable(auth, org)
+        shared = await sharing.readable(auth, org) if shares is None else shares
         if resolved_subject:
             grant_namespaces = await _mapped_grants(org, resolved_subject, gate)
     else:
         # ClickHouse-only keeps its grant read per request by design: a grant made or
-        # revoked in another process shows at the next request, not at a cache drop.
+        # revoked in another process shows at the next request, not at a cache drop. The
+        # spellings it reads come partly from the grant map, which `gate` then reuses.
         if resolved_subject:
-            spellings = await _grant_spellings(org, resolved_subject)
+            spellings = await _grant_spellings(org, resolved_subject, gate)
             grant_namespaces = await _granted_namespaces(org, spellings)
-        shared = await sharing.readable(auth, org)
+        shared = await sharing.readable(auth, org) if shares is None else shares
 
     candidates = jwt_namespaces | grant_namespaces
     if auth is None:
@@ -339,18 +344,29 @@ async def _mapped_grants(org: str, subject: str, gate: CachedGate | None) -> set
     return _granted_from(maps)
 
 
-async def _grant_spellings(org: str, subject: str) -> list[str]:
+async def _grant_spellings(org: str, subject: str, gate: CachedGate | None) -> list[str]:
     """The subjects whose grants count for `subject` in a ClickHouse-only read: the person's
     other spellings too, and a service account's creator's when its row says it inherits
     (the gate's rule, server/auth/service_accounts.py)."""
-    from server.auth.aliases import subject_aliases
     from server.auth.service_accounts import inheriting_creator
 
-    subjects = await subject_aliases(org, subject)
+    subjects = await _person_spellings(org, subject, gate)
     creator = await inheriting_creator(org, subject)
     if creator is not None:
-        subjects = [*subjects, *await subject_aliases(org, creator)]
+        subjects = [*subjects, *await _person_spellings(org, creator, gate)]
     return subjects
+
+
+async def _person_spellings(org: str, subject: str, gate: CachedGate | None) -> list[str]:
+    """`subject`'s spellings whose grants the gate counts (`authz.grant_role_for`): the
+    accounts' ties, then the others its grant map holds, the verified aliases that tie the
+    person among them. The map is read through `gate`, whose checks then reuse it, or
+    directly with auth off."""
+    from server.auth.aliases import subject_aliases
+    from server.core import grant_cache
+
+    found = await (gate.grants(subject) if gate else grant_cache.grant_map(org, subject))
+    return list(dict.fromkeys([*await subject_aliases(org, subject), *found.held]))
 
 
 def _granted_from(maps: Iterable[GrantMap]) -> set[str]:
@@ -381,7 +397,6 @@ async def _delegated_namespaces(auth: AuthInfo, org: str, gate: CachedGate) -> l
     now, inside the token's own claim (all of them under a flat `*` claim).
     Claim order is kept; nothing when the creator's account is disabled.
     Under Postgres the creator's grants are its map, read through `gate`."""
-    from server.auth.aliases import subject_aliases
     from server.auth.delegation import creator_account_active
     from server.core import pg
 
@@ -390,7 +405,7 @@ async def _delegated_namespaces(auth: AuthInfo, org: str, gate: CachedGate) -> l
     if pg.enabled():
         granted = _granted_from([await gate.grants(auth.creator)])
     else:
-        granted = await _granted_namespaces(org, await subject_aliases(org, auth.creator))
+        granted = await _granted_namespaces(org, await _person_spellings(org, auth.creator, gate))
     if "*" in auth.namespaces and not auth.has_ns_roles():
         return sorted(granted)
     return [ns for ns in auth.namespaces if ns in granted]
@@ -624,12 +639,13 @@ class OrgScopeFilter:
         return terms
 
 
-async def rollup_member_namespaces(org: str) -> list[str]:
-    """`resolve_my_namespaces`, sorted, for an org-wide rollup's scope. One that
-    comes back empty because a read failed is the request's answer refused, so
-    it marks the request the server's, as an admin's `*` scope does."""
+async def rollup_member_namespaces(org: str, *, shares: list[str] | None = None) -> list[str]:
+    """`resolve_my_namespaces`, sorted, for an org-wide rollup's scope, with the `shares`
+    the caller read already. One that comes back empty because a read failed is the
+    request's answer refused, so it marks the request the server's, as an admin's `*`
+    scope does."""
     reset()
-    ns_list = sorted(await resolve_my_namespaces(org))
+    ns_list = sorted(await resolve_my_namespaces(org, shares=shares))
     if not ns_list:
         refused_unverified()
     return ns_list

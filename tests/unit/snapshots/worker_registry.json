@@ -40,6 +40,25 @@
   },
   {
    "behind_interval_seconds": null,
+   "deadline_seconds()": 60.0,
+   "due_scope": null,
+   "first_pass_due": null,
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": false,
+   "idle_interval_seconds": null,
+   "interval_seconds": 5,
+   "max_pass_live": null,
+   "max_pass_seconds": null,
+   "name": "governance_journal_drainer",
+   "needs_llm": false,
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.workers.governance_journal_drainer:run_pass"
+   },
+   "sharded": false
+  },
+  {
+   "behind_interval_seconds": null,
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
@@ -54,6 +73,25 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.identity.workers.credential_upkeep:run_pass"
+   },
+   "sharded": false
+  },
+  {
+   "behind_interval_seconds": null,
+   "deadline_seconds()": 900.0,
+   "due_scope": null,
+   "first_pass_due": null,
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": false,
+   "idle_interval_seconds": null,
+   "interval_seconds": 600,
+   "max_pass_live": null,
+   "max_pass_seconds": null,
+   "name": "security_canary",
+   "needs_llm": false,
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.insights.workers.security_canary:run_pass"
    },
    "sharded": false
   },
@@ -1756,6 +1794,25 @@
   },
   {
    "behind_interval_seconds": null,
+   "deadline_seconds()": 60.0,
+   "due_scope": null,
+   "first_pass_due": null,
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": false,
+   "idle_interval_seconds": null,
+   "interval_seconds": 5,
+   "max_pass_live": null,
+   "max_pass_seconds": null,
+   "name": "governance_journal_drainer",
+   "needs_llm": false,
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.workers.governance_journal_drainer:run_pass"
+   },
+   "sharded": false
+  },
+  {
+   "behind_interval_seconds": null,
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
@@ -1770,6 +1827,25 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.identity.workers.credential_upkeep:run_pass"
+   },
+   "sharded": false
+  },
+  {
+   "behind_interval_seconds": null,
+   "deadline_seconds()": 900.0,
+   "due_scope": null,
+   "first_pass_due": null,
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": false,
+   "idle_interval_seconds": null,
+   "interval_seconds": 600,
+   "max_pass_live": null,
+   "max_pass_seconds": null,
+   "name": "security_canary",
+   "needs_llm": false,
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.insights.workers.security_canary:run_pass"
    },
    "sharded": false
   },
@@ -3012,6 +3088,25 @@
   },
   {
    "behind_interval_seconds": null,
+   "deadline_seconds()": 60.0,
+   "due_scope": null,
+   "first_pass_due": null,
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": false,
+   "idle_interval_seconds": null,
+   "interval_seconds": 5,
+   "max_pass_live": null,
+   "max_pass_seconds": null,
+   "name": "governance_journal_drainer",
+   "needs_llm": false,
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.workers.governance_journal_drainer:run_pass"
+   },
+   "sharded": false
+  },
+  {
+   "behind_interval_seconds": null,
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
@@ -3026,6 +3121,25 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.identity.workers.credential_upkeep:run_pass"
+   },
+   "sharded": false
+  },
+  {
+   "behind_interval_seconds": null,
+   "deadline_seconds()": 900.0,
+   "due_scope": null,
+   "first_pass_due": null,
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": false,
+   "idle_interval_seconds": null,
+   "interval_seconds": 600,
+   "max_pass_live": null,
+   "max_pass_seconds": null,
+   "name": "security_canary",
+   "needs_llm": false,
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.insights.workers.security_canary:run_pass"
    },
    "sharded": false
   },
@@ -5051,6 +5165,25 @@
   },
   {
    "behind_interval_seconds": null,
+   "deadline_seconds()": 60.0,
+   "due_scope": null,
+   "first_pass_due": null,
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": false,
+   "idle_interval_seconds": null,
+   "interval_seconds": 5,
+   "max_pass_live": null,
+   "max_pass_seconds": null,
+   "name": "governance_journal_drainer",
+   "needs_llm": false,
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.workers.governance_journal_drainer:run_pass"
+   },
+   "sharded": false
+  },
+  {
+   "behind_interval_seconds": null,
    "deadline_seconds()": 900.0,
    "due_scope": null,
    "first_pass_due": null,
@@ -5065,6 +5198,25 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.identity.workers.credential_upkeep:run_pass"
+   },
+   "sharded": false
+  },
+  {
+   "behind_interval_seconds": null,
+   "deadline_seconds()": 900.0,
+   "due_scope": null,
+   "first_pass_due": null,
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": false,
+   "idle_interval_seconds": null,
+   "interval_seconds": 600,
+   "max_pass_live": null,
+   "max_pass_seconds": null,
+   "name": "security_canary",
+   "needs_llm": false,
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.insights.workers.security_canary:run_pass"
    },
    "sharded": false
   },

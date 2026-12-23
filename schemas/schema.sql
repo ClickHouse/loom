@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 308 tables + 8 views + 29 materialized views.
+-- Counts: 310 tables + 8 views + 29 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (308)
+-- Tables (310)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -7263,6 +7263,23 @@ ORDER BY (org, namespace, ts)
 TTL ts + toIntervalDay(180)
 SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
 
+-- loom.security_canaries
+CREATE TABLE IF NOT EXISTS loom.security_canaries
+(
+    `org` LowCardinality(String),
+    `round_id` String,
+    `check` LowCardinality(String),
+    `result` LowCardinality(String),
+    `detail` String DEFAULT '',
+    `started_at` DateTime64(3),
+    `ended_at` DateTime64(3) DEFAULT now64(3)
+)
+ENGINE = MergeTree
+PARTITION BY toYYYYMM(started_at)
+ORDER BY (org, started_at, round_id, check)
+TTL toDateTime(started_at) + toIntervalDay(400)
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
+
 -- loom.service_accounts
 CREATE TABLE IF NOT EXISTS loom.service_accounts
 (
@@ -7909,6 +7926,25 @@ ENGINE = ReplacingMergeTree(version)
 PARTITION BY org
 ORDER BY (org, subject)
 SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
+
+-- loom.vector_centroids
+CREATE TABLE IF NOT EXISTS loom.vector_centroids
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `vector_class` LowCardinality(String),
+    `scope` String DEFAULT '',
+    `embedding_model` LowCardinality(String),
+    `generation` UInt32,
+    `cid` UInt32,
+    `centroid` Array(Float32) CODEC(NONE),
+    `rows` UInt64,
+    `sample_seed` UInt64 DEFAULT 0,
+    `trained_at` DateTime64(3) DEFAULT now64(3)
+)
+ENGINE = MergeTree
+ORDER BY (org, namespace, vector_class, scope, embedding_model, generation, cid)
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
 
 -- loom.worker_status
 CREATE TABLE IF NOT EXISTS loom.worker_status

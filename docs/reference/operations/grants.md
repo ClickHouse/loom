@@ -173,6 +173,22 @@ The pending requests the caller can decide, newest first.
 | --- | --- | --- |
 | `rows` | `list[_PendingForMeEntry]` | Pending join or elevation requests the caller can decide, newest first; empty for an anonymous caller. |
 
+## `grants.resolve`
+
+For each spelling of a person, the live grant on the namespace it folds onto.
+
+`POST /v1/grants.resolve` · MCP `loom_grants_resolve` · role `admin` · idempotent, no replay · not listed under the MCP `all` toolset · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `subjects` | `list[str]` | required | The people to look up, each a login handle, an email or a service-account `sub`; 1 to 500, each answered in the order sent. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `rows` | `list[_ResolvedGrant]` | One entry per spelling sent, in the order sent, a repeat answered each time it is sent. |
+
 ## `grants.revoke`
 
 Remove a subject's grant on a namespace.

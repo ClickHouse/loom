@@ -9,6 +9,7 @@ plans for any caller as for a platform admin. CI runs the file in its auth-on st
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import io
 import json
@@ -65,11 +66,14 @@ _SHAPES: dict[str, dict[str, str]] = {}
 @pytest.fixture(scope="module", autouse=True)
 def audit_key(control_plane_url: str) -> None:
     """The deployment's audit key, made in this process as the credential upkeep worker's
-    first pass makes it: the server under test runs no workers. Nothing changes once a key
-    is active."""
+    first pass makes it: the server under test runs no workers. `keep=None` blanks no
+    retired key's private part, since this process cannot tell which key the governance
+    journal still signs with. Nothing changes once a key is active. The private part is
+    sealed under `LOOM_SEALING_SECRET`, so this process and the server must share it for
+    the server to sign with the key."""
     from server.core import audit_keys
 
-    _in_process.run(audit_keys.ensure)
+    _in_process.run(functools.partial(audit_keys.ensure, keep=None))
 
 
 @pytest.fixture
@@ -135,13 +139,18 @@ def _rows(raw: bytes) -> list[dict[str, Any]]:
     return [json.loads(line) for line in raw.splitlines()]
 
 
-def test_the_default_plan_names_three_sections_and_its_pack_verifies(
+def test_the_default_plan_names_every_section_and_its_pack_verifies(
     control_plane_url: str, ch_client: Any, tokens: dict[str, str], tmp_path: Path
 ) -> None:
     planned = _plan(control_plane_url, tokens["org_admin"], {"org": ORG, **_window()})
     assert planned.status_code == 200, planned.text
     plan = planned.json()
-    assert [s["section"] for s in plan["sections"]] == ["audit", "reads_summary", "erasures"]
+    assert [s["section"] for s in plan["sections"]] == [
+        "audit",
+        "reads_summary",
+        "erasures",
+        "canaries",
+    ]
     assert plan["role"] == "org_admin" and plan["scope"] == "caller_reach"
     assert plan["stream"]["path"] == "/v1/compliance/pack"
 
@@ -159,9 +168,12 @@ def test_the_default_plan_names_three_sections_and_its_pack_verifies(
             "audit.jsonl",
             "reads_summary.jsonl",
             "erasures.jsonl",
+            "canaries.jsonl",
             "manifest.json",
             "manifest.sig",
         ]
+        # An org admin reads no security canary row.
+        assert z.read("canaries.jsonl") == b""
         manifest_raw = z.read("manifest.json")
     manifest = json.loads(manifest_raw)
     digest = hashlib.sha256(manifest_raw).hexdigest()

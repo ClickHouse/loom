@@ -12,6 +12,20 @@ from server.code.app import repo_admin
 from server.core.errors import ValidationError
 
 
+def _given(*, name_stem: str = "", base_namespace: str = "") -> repo_admin.EntryKeywords:
+    """The keywords a plain add gives `_register` for a standard, open entry of the whole
+    tree with no token."""
+    return repo_admin.EntryKeywords(
+        classification="standard",
+        join_policy="open",
+        github_token="",
+        path_prefixes=[],
+        exclude=[],
+        name_stem=name_stem,
+        base_namespace=base_namespace,
+    )
+
+
 @pytest.mark.asyncio
 async def test_a_name_taken_during_the_probe_writes_nothing(
     monkeypatch: pytest.MonkeyPatch,
@@ -50,7 +64,7 @@ async def test_a_name_taken_during_the_probe_writes_nothing(
     make = AsyncMock()
     monkeypatch.setattr("server.identity.app.registration.grant_self_admin", make)
 
-    async def refusal(**more: Any) -> dict[str, Any]:
+    async def refusal(indexer: str = "local", base_namespace: str = "") -> dict[str, Any]:
         with pytest.raises(ValidationError) as ei:
             await repo_admin._register(
                 org="dev",
@@ -59,13 +73,9 @@ async def test_a_name_taken_during_the_probe_writes_nothing(
                 git_remote="https://github.com/o/x",
                 provider="github",
                 branch="main",
-                classification="standard",
-                join_policy="open",
-                github_token="",
-                path_prefixes=[],
-                exclude=[],
                 remote_head="abc",
-                **more,
+                indexer=indexer,
+                entry=_given(base_namespace=base_namespace),
             )
         return ei.value.to_detail()
 
@@ -145,12 +155,8 @@ async def test_no_claim_is_waited_on_under_the_account_claim(
         git_remote="https://github.com/o/x",
         provider="github",
         branch="main",
-        classification="standard",
-        join_policy="open",
-        github_token="",
-        path_prefixes=[],
-        exclude=[],
         remote_head="abc",
+        entry=_given(),
     )
     # The grant first: a replica that has not loaded the entry still sees the name in use.
     assert events == [
@@ -201,13 +207,8 @@ async def test_a_branch_already_indexed_under_another_name_is_refused_under_its_
             git_remote="https://github.com/o/x",
             provider="github",
             branch="main",
-            classification="standard",
-            join_policy="open",
-            github_token="",
-            path_prefixes=[],
-            exclude=[],
             remote_head="abc",
-            name_stem="right",
+            entry=_given(name_stem="right"),
         )
     assert ei.value.to_detail()["code"] == "REPO_EXISTS"
     assert claims == [repo_admin._branch_claim_key("o/x", "https://github.com/o/x", "main")]
@@ -244,12 +245,8 @@ async def test_a_registry_that_cannot_be_read_stops_the_add_before_the_namespace
             git_remote="https://github.com/o/x",
             provider="github",
             branch="main",
-            classification="standard",
-            join_policy="open",
-            github_token="",
-            path_prefixes=[],
-            exclude=[],
             remote_head="abc",
+            entry=_given(),
         )
     assert len(claims) == 1  # the branch's only
     indexed.assert_not_called()

@@ -3503,15 +3503,18 @@ async def delete_pg_person_aliases_by_user(
     the claim check counts as theirs (`alias_rows.addresses_of`), so another person's alias
     at an email the user typed and no provider vouched for stays. The user's name comes off
     the other rows they entered as an org admin, one version above each, so the row keeps
-    the date of its last writer. Both lower-cased (`folded_spellings`). The caller holds the
-    org's alias lease. Returns the rows deleted and rewritten."""
+    the date of its last writer. Both lower-cased (`folded_spellings`). A deletion moves the
+    org's grants watermark in its transaction, as `alias_rows.write` does: the cached grant
+    maps hold a person's verified aliases. The caller holds the org's alias lease. Returns
+    the rows deleted and rewritten."""
     if pg.unstorable(org):
         return 0
     names = [s for s in spellings if not pg.unstorable(s)]
     wanted, held = set(names), set(addresses)
     gone: list[tuple[str, str]] = []
     entered: list[tuple[str, str]] = []
-    async with pg.transaction() as conn:
+    async with grant_cache.writing() as w:
+        conn = w.conn
         rows = await conn.fetch(
             "SELECT person, address, entered_by FROM loom.person_aliases"
             f" WHERE {_ALIASES_OF} FOR UPDATE",
@@ -3535,6 +3538,8 @@ async def delete_pg_person_aliases_by_user(
             if keys:
                 persons, addrs = zip(*keys, strict=True)
                 await conn.execute(statement, org, list(persons), list(addrs))
+        if gone:
+            w.changing(org)
         await _mark_step(conn, org)
     return len(gone) + len(entered)
 
@@ -4417,13 +4422,28 @@ GOVERNANCE_OUTBOX_REASON = (
     "replay values, never memory content. Actor, user and subject ids, an erasure's scope, "
     "a blacklist pattern and a keep-out entry's person hashes stay plain until the row is "
     "journalled and sealed. "
-    "Nothing journals, seals or drops outbox rows yet, so an erased person's ids stay here "
-    "with no bound; once rows are journalled, they stay for at most the keep period (the "
-    "longest backup interval plus 7 days) after it, when the row's day leaves the outbox."
+    "A row's day leaves the outbox once it ended 8 days ago and the journal holds each of "
+    "its rows, so an erased person's ids stay here for that keep period after the row; "
+    "the journal holds them sealed under a month data key."
+)
+GOVERNANCE_JOURNAL_REASON = (
+    "One signed note per governance record: ids, org-salted person hashes, offsets and "
+    "replay values, never memory content. Actor, user and subject ids, an erasure's scope, "
+    "a blacklist pattern and a keep-out entry's person hashes are sealed under the data key "
+    "of the append's month, so they read only while that key exists. Append-only: nothing "
+    "updates or deletes a record."
 )
 # The Postgres tables that hold none, with the reason.
 PG_NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.governance_outbox": GOVERNANCE_OUTBOX_REASON,
+    "loom.governance_journal": GOVERNANCE_JOURNAL_REASON,
+    "loom.governance_journal_head": (
+        "the governance journal's last sequence number and hash; no tenant data."
+    ),
+    "loom.governance_journal_keys": (
+        "the month data keys that seal person ids inside journal records, each sealed under "
+        "the sealing root; no tenant data."
+    ),
     "loom.memory_refusals": "durable consent fingerprints, no removed plaintext; survives erasure",
     "loom.authority": "the deployment's recorded authority and epoch; no tenant data.",
     "loom.authority_mover_scopes": (

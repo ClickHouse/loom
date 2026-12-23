@@ -1017,11 +1017,15 @@ describe("Health tabs", () => {
     render(<Health />);
     await settle();
     expect(paths()).toEqual(expect.arrayContaining(["/v1/admin/workers.status", "/v1/ops.projection_failures.list"]));
-    const good = /learnings\.quality|ops\.health|memory\.health|consolidations\.list/;
+    const good = /learnings\.quality|memory\.health|consolidations\.list/;
     expect(paths().filter((u) => good.test(u))).toEqual([]);
+    // The workers' governance journal row reads ops.health once; the operation mix waits.
+    const opsHealth = () => paths().filter((u) => u.includes("ops.health")).length;
+    expect(opsHealth()).toBe(1);
     fireEvent.mouseDown(tab("Is it good"));
     await settle();
     expect(paths()).toEqual(expect.arrayContaining(["/v1/learnings.quality", "/v1/consolidations.list"]));
+    expect(opsHealth()).toBe(2);
   });
 
   it("with every worker healthy and no projection failure, Is it working is two one-line all-clears and folded repairs", async () => {

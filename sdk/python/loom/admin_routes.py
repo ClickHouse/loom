@@ -237,6 +237,24 @@ class AdminRoutes:
             "GET", "/v1/admin/schema.status", params=params
         )
 
+    async def security_canary_remove(self, body: dict[str, Any] | None = None) -> Any:
+        """`POST /v1/admin/security_canary.remove` (platform_admin). Disable the security canary's principal and erase and delete its namespaces."""
+        return await self._agent.transport.request_json(
+            "POST", "/v1/admin/security_canary.remove", json=body or {}
+        )
+
+    async def security_canary_results(self, body: dict[str, Any] | None = None) -> Any:
+        """`POST /v1/admin/security_canary.results` (platform_admin). Read a security canary round: running, finished with each check, or unknown."""
+        return await self._agent.transport.request_json(
+            "POST", "/v1/admin/security_canary.results", json=body or {}
+        )
+
+    async def security_canary_run(self, body: dict[str, Any] | None = None) -> Any:
+        """`POST /v1/admin/security_canary.run` (platform_admin). Start a security canary round, or attach to the one running in the deployment."""
+        return await self._agent.transport.request_json(
+            "POST", "/v1/admin/security_canary.run", json=body or {}
+        )
+
     async def settings_history(self, body: dict[str, Any] | None = None) -> Any:
         """`POST /v1/admin/settings.history` (platform_admin). The recorded changes of one setting, or of every setting, newest first: who made each, the value before and after."""
         return await self._agent.transport.request_json(

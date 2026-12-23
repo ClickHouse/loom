@@ -609,6 +609,8 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.decision_purge:delete_embeddings",
             "server.memory.store.decision_purge:delete_heads",
             "server.memory.store.decision_purge:identities_at",
+            "server.memory.store.decision_purge:links_without_rows",
+            "server.memory.store.decision_purge:names_held",
             "server.memory.store.decision_purge:shared_keys",
             "server.memory.store.decision_sources:extractor_namespaces",
             "server.memory.store.decision_sources:kept_edges",
@@ -633,6 +635,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.embeddings:live_embedding_rows_for_key",
             "server.memory.store.embeddings:live_shared_embedding_rows_for_key",
             "server.memory.store.embeddings:status_divergence_sql",
+            "server.memory.store.embeddings:vector_models",
             "server.memory.store.entities:_mirror_rows_for_keys",
             "server.memory.store.entities:find_unentitied_keys",
             "server.memory.store.entities:heal_divergent_entities",
@@ -769,6 +772,28 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.tasks.store.runs:written_keys",
         ),
         _PLAIN,
+    ),
+    # The copy fill and the `ivf` build: they copy, move, count and sample a namespace's
+    # rows whatever a reader may see, and the recall check scores the build, serving no
+    # caller.
+    **dict.fromkeys(
+        (
+            "server.knowledge.store.vector_copy:chunk_rows",
+            "server.knowledge.store.vector_copy:cluster_sizes",
+            "server.knowledge.store.vector_copy:delete_rewritten",
+            "server.knowledge.store.vector_copy:exact_copy_neighbours",
+            "server.knowledge.store.vector_copy:fill_copy",
+            "server.knowledge.store.vector_copy:fill_rows",
+            "server.knowledge.store.vector_copy:fill_uris",
+            "server.knowledge.store.vector_copy:missing_copy",
+            "server.knowledge.store.vector_copy:recall_sample",
+            "server.knowledge.store.vector_copy:recall_vectors",
+            "server.knowledge.store.vector_copy:rewrite_rows",
+            "server.knowledge.store.vector_copy:rewritten_keys",
+            "server.knowledge.store.vector_copy:sample_clusters",
+            "server.knowledge.store.vector_copy:sample_vectors",
+        ),
+        _UPKEEP,
     ),
 }
 

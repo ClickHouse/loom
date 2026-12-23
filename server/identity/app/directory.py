@@ -95,6 +95,13 @@ async def trunk_branches(org: str, trunk: str) -> tuple[tuple[str, ...], tuple[s
     return _split_branches(repos.entry_index(), org, trunk)
 
 
+def branches_of(org: str, trunk: str) -> frozenset[str]:
+    """The namespaces of `trunk`'s branches as this process lists them
+    (`repos.entry_index`), those that take its readers and those that keep their own. No
+    I/O."""
+    return frozenset(cfg.namespace for cfg in repos.entry_index().branches.get((org, trunk), ()))
+
+
 def _split_branches(
     index: repos.EntryIndex, org: str, trunk: str
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
