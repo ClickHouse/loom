@@ -405,10 +405,10 @@ in ClickHouse as before.
     `valid_to_written`. `APPLIED_FIELDS` names that answer field as the proof, so the SDKs
     raise `NotAppliedError`. On a dry run N-1 writes nothing either, though the error's
     `stored` reads true, as it does for every op that is not read-only, and the error is
-    not retryable, since `retryable` follows `not stored`. A re-run on N
-    answers such an entry `skipped` (`valid_to_kept`), and a `memory.set` of its key with
-    the `valid_to` ends it. Both builds write the column as `memory.set` does, so a
-    rollback leaves nothing N-1 cannot read.
+    not retryable, since `retryable` follows `not stored`. A re-run on N answers such an
+    entry `skipped` (`valid_to_kept`), and a `memory.set` of its key with the `valid_to`
+    ends it. Both builds write the column as `memory.set` does, so a rollback leaves
+    nothing N-1 cannot read.
     The Python, TypeScript, Ruby, Rust and Go SDKs check every 2xx answer against the
     fields `server/operations/applied_fields.py` names for the op: a field the request
     sent that the answer names in `ignored_args`, or answers without its proof field,
@@ -11380,10 +11380,12 @@ in ClickHouse as before.
      upgrade the client, then preview again. N reads a scope N-1
      stored, which has no `preview_id` and lists every selected document, as is. N-1
      reads a scope N stored as unreadable: a saga it resumes fails, and N's
-     `loom erasure-re-verify --resume` finishes it, and its `erasure.status` and
-     `erasure.list` show the erasure only to an org-wide admin, so a namespace admin sees
-     an erasure N started only on N until the rollout ends. Each fails closed and names
-     nothing. A rollback leaves the records to their TTL.
+     `loom erasure-re-verify --resume` finishes it, and its `erasure.status` shows the
+     erasure only to an org-wide admin, so a namespace admin reads its status only on N
+     until the rollout ends. Each fails closed and names nothing. N-1's `erasure.list`
+     reads the namespaces without the parser and lists the erasure, as N does, to an
+     admin of a namespace it names whose view reaches them all. A rollback leaves the
+     records to their TTL.
      `tests/unit/test_speaker_scope.py` and `test_speaker_erasure_request.py` check N's
      side; the mixed-version gate does not check this rule
      ([speaker erasure](speaker-erasure.md#rolling-upgrade)).
@@ -15861,7 +15863,152 @@ in ClickHouse as before.
      `tests/integration/test_document_drafts.py` check N's side; the mixed-version gate
      does not check this rule.
 
-694. **An assistant connection's worklist answer that lists rows carries the other kinds
+694. **A document chunk's vector is copied into `loom.chunk_ivf` once every replica runs
+     the table's migration** (`361_chunk_ivf.sql`; `vector_copy.COPY_MIGRATION`): the
+     migration adds the table, which no earlier build reads or writes. N writes a
+     chunk's copy row before its index row and the chunk, and only once
+     `instances.every_live_replica_at` says every live replica of the deployment runs
+     migration 361. N-1's erasure has no step for the table, so while N-1 serves, N
+     writes no copy row and an erasure N-1 runs leaves none behind. A process of N that
+     has seen the gate open, or that writes to a namespace whose copy slot is set or
+     whose copy state cannot be read, answers a chunk write it cannot copy with 503
+     `BACKEND_UNAVAILABLE` and stores nothing, rather than a chunk the copy lacks. A
+     workers child of N, which reads no replica list, reads it for its chunk writes
+     alone, so its read opens no other gate of the process. N's erasure, legal-hold
+     release, purges and retention reach the table from its first row. N's embedding
+     rebuild stages the table (`derive_copy`), so its table list differs from N-1's and
+     each build refuses a rebuild the other planned: change or reset the embedder only
+     once every replica runs N
+     ([provider reconfiguration](provider-reconfiguration.md#activation-and-admission)).
+     Before a rollback, stop the last process of N and empty the table
+     ([rollback](../operations/upgrades.md#rollback)): N-1's erasure does not reach it.
+     `tests/unit/test_chunk_copy_writes.py` checks N's gate, and the mixed-version gate
+     checks that a document N adds beside N-1 has no copy row and that one N adds once
+     N-1 stops has one for each chunk that carries a vector.
+
+695. **A build reads a speaker scope's namespaces as its parser does, and a later build
+     that changes a scope below the parts the list checks bumps its version** (no
+     migration, no stored form): N's `erasure.list`, the identifier counts it shows and
+     `erasure.suppressions_list`'s requesters read a stored speaker scope through
+     `scopes.SPEAKER_SCOPE_NAMESPACES`, the parser's checks of its shape, `v`, top-level
+     keys, namespaces and identifier kinds. A scope that fails them is listed, and its
+     status and requester served, to an org-wide admin alone: one whose view reaches
+     every namespace its `namespaces` key holds (`scopes.SPEAKER_SCOPE_HELD_BY_PATH` in
+     the list, `scopes.SPEAKER_SCOPE_HELD` for the requesters), or, when that key cannot
+     be read, one whose view hides nothing. N-1 read the namespaces whatever else the
+     scope held, so it lists a scope with a key it does not know to an admin of a
+     namespace the scope names, and serves that admin the requester; its status serves
+     the scope to an org-wide admin by role, whatever the view. No build writes such a
+     scope, so both serve the same rows. A later build may add a top-level key or an
+     identifier kind as it is: N refuses the scope whole, as its parser does. A later
+     build that changes what a scope holds below those parts, a `decisions_reach` value,
+     a mirror choice, the form of `preview_id`, of an identifier or of a selection,
+     writes a new `v`, which every earlier build refuses whole: the list's SQL reads
+     none of those parts, and status would refuse the scope where the list still names
+     its namespaces. `tests/unit/test_speaker_scope.py`,
+     `tests/unit/test_erasure_list_authz.py` and
+     `tests/unit/test_erasure_suppressions.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+696. **`memory.get` names the embedding models holding a vector of the row**
+     (`include_embedding_models` in, `embedding_models` out; no migration, no stored
+     form): N answers `embedding_models` on a read that sends `include_embedding_models`,
+     from one keyed read of the row's `loom.memory_embeddings` rows under either
+     authority. N-1 ignores the field, as rule 12 says, names it in `ignored_args` and
+     answers without `embedding_models`; `APPLIED_FIELDS` names the field, so the SDKs
+     raise their not-applied error. Nothing is stored, so a rollback leaves nothing
+     behind. `tests/unit/test_memory_get_if_version.py` and
+     `tests/unit/test_live_vectors.py` check N's side; the mixed-version gate does not
+     check this rule.
+697. **A branch is registered from its entry as the entry reads under its account
+     claim** (no migration, no stored form, no wire field): N's `code.repo.add_branch`
+     reads what the branch takes from its entry (classification, join rule, token, git
+     proxy identity and indexing rules) once the remote has answered, under the entry's
+     account claim, and registers the branch under that claim. It answers `NOT_A_REPO`
+     where the entry was removed or retired while the remote was asked. It answers 503
+     `GRANT_BUSY`, with nothing registered, where the entry's repository, remote, token
+     or git proxy identity changed meanwhile, where another instance took over its index
+     or the stem its branches are named with changed, and where the entry's account
+     claim is not free within the claim wait of 10 seconds. N's `code.repo.set_access`
+     reads the registry before it resolves the namespace and answers 503 `GRANT_BUSY`
+     where that read fails, or where a branch a trunk call lists resolves to no entry.
+     It decides an entry's access by its directory row and its registry row, and by the
+     replica's copy of the entry only for an operator entry with no registry row. On a
+     trunk it reads the registry again under the trunk's claims and answers 503
+     `GRANT_BUSY`, before it writes the trunk, where the trunk has a branch the call did
+     not find. A narrowing of a trunk that N serves tries every branch of the trunk and
+     writes each one that takes the trunk's readers by its two rows, read under its
+     claims: the classification snapshot and the replica's copy of the registry may be
+     older than a change another replica made. A restriction also restricts a branch
+     that holds the value yes and stands standard under a stricter join rule, which that
+     branch keeps. Before it writes the trunk it reads every branch's two rows again and
+     answers 503 `GRANT_BUSY` where one it reaches stands with another access than the
+     one written there. A branch the call would have to open is left as it is and opened
+     only by a call of its own, and one removed while the call ran is passed over. Every
+     write of an access change that N serves holds the trunk's account claim, with the
+     branch's own for a branch: each write of a trunk call, a call on a branch, which
+     decides whether it sets the branch apart by the trunk's rows read under that claim,
+     and a call that has a branch take its trunk's readers, which decides by both
+     entries' rows read under the two claims. A call that stops a branch taking them
+     holds the branch's claim alone. N's refresher decides an undecided branch's value
+     under the trunk's account claim and the branch's, by the two rows of each entry
+     read under them, as an access change reads them. Where the claims of a branch's
+     write stay busy for the claim wait, N answers 503 `GRANT_BUSY`. Where they cannot
+     be taken, or the branch's change does not finish in time, N answers 503
+     `BACKEND_UNAVAILABLE`, with `outcome_unknown` where the change was cut off at a
+     write. Each of these refusals of a trunk call names the trunk alone. An N-1 replica
+     makes none of these reads and gives none of these answers. Each of its writes holds
+     the account claim of the namespace it writes and no other. It reads an entry as
+     restricted where its copy of the entry or the directory row says so. Its narrowing
+     writes the branches its classification snapshot says take the trunk's readers. Its
+     refusal for a branch's claim names the branch, and so does its `NOT_A_REPO` for a
+     branch removed while the call ran. Its `code.repo.add_branch` reads what the branch
+     takes before it asks the remote and holds no claim of the entry: the branch it
+     registers keeps the access its entry had at that read, whatever change of the entry
+     either build served since, and a trunk change that N serves meanwhile does not find
+     it. So the order of a branch add with its entry's access changes and removal holds
+     for a branch added through a replica of build N, and for every branch once every
+     replica runs N. The order of a trunk's narrowing with a change of one of its
+     branches holds where N serves both, and for every change once every replica runs N:
+     a change of a branch that an N-1 replica serves holds no claim of the trunk, so a
+     narrowing does not wait for it. An N-1 replica that holds the decide lease decides
+     a branch's value under the branch's claim alone, so until every replica runs N a
+     yes can be decided beside a restriction of the trunk. The access change, the
+     removal and the registrar of either build hold the entry's account claim, so a
+     branch add N serves is ordered with each of them, whichever build serves it. A
+     branch add cut off at its write leaves every claim it holds to expire, the entry's
+     among them, since the insert may still land with the access it read: for up to 60
+     seconds after the add took the claim, an access change or a removal of that entry
+     by either build, and a branch add from it by N, answers 503 `GRANT_BUSY`. So does
+     an access change N serves on a branch of that entry, where the entry is the trunk,
+     except one that stops the branch taking the trunk's readers. An access change that
+     N serves writes its rows to their end within its claims and, cut off at that write,
+     leaves them to expire the same way, and so does a decision of N's refresher. One
+     that an N-1 replica serves or decides is cut off at its bound and releases its
+     claims while its statement can still land. A call is answered by the build of the
+     replica it reaches. Nothing is stored, so a rollback needs no step.
+     `tests/unit/test_code_repo_self_service.py`,
+     `tests/unit/test_set_access_inheritance.py` and
+     `tests/unit/test_inheritance_decide.py` check N's side; the mixed-version gate does
+     not check this rule.
+
+698. **A coded copy is clustered only while every process runs the centroids'
+     migration** (`363_vector_centroids.sql`; `ivf.CENTROIDS_MIGRATION`): the migration
+     adds `loom.vector_centroids`, which no earlier build reads or writes. N-1 reads a
+     `method` row of `ivf` as a method it does not serve and scans the namespace,
+     stores its copy rows in the fresh tier (`cid` 0), which every clustered read
+     probes, and has no erasure step for the centroids. So N runs no `ivf` build while
+     a process below migration 363 is live (`instances.read_below`), and refuses a
+     `vector_method_default_documents` of `ivf` then (`setting_gates.FLEET_GATED`):
+     N-1's field holds no `ivf`, so N-1 would ignore the override and keep its own
+     default. A copy row N-1 stored in the fresh tier is read by every clustered read,
+     and the next build's rewrite moves it into its cluster. Before a rollback, stop
+     the last process of N and empty the table
+     ([rollback](../operations/upgrades.md#rollback)): N-1's erasure does not reach it.
+     `tests/unit/test_vector_ivf_build.py` checks N's gate, and the mixed-version gate
+     does not check this rule.
+
+699. **An assistant connection's worklist answer that lists rows carries the other kinds
      as counts on N** (no migration, no stored form; `?toolset=assistant` alone): where a
      `namespace.worklist` answer lists rows, N's result keeps the listed kind's entry in
      `kinds` whole and, for each kind it lists no row of, `kind`, `total`, `truncated`,

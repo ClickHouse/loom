@@ -5421,6 +5421,26 @@ fn knowledge_get() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.get:items"
     );
+    assert_eq!(
+        encoded["graph"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:graph"
+    );
+    assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.get:applied"
+    );
+    assert_eq!(
+        encoded["ignored_args"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:ignored_args"
+    );
+    assert_eq!(
+        encoded["namespaces_unread_count"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:namespaces_unread_count"
+    );
 }
 #[test]
 fn knowledge_outline() {
@@ -13009,6 +13029,18 @@ fn grants_list() {
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "grants.list:truncated"
     );
+}
+#[test]
+fn grants_resolve() {
+    let value: clickhouse_loom::GrantsResolveInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"subjects\":[]}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::GrantsResolveOutput =
+        serde_json::from_str("{\"rows\":[]}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
 }
 #[test]
 fn grants_pending_for_me() {
@@ -23471,6 +23503,11 @@ fn knowledge_vector_search_status() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.vector_search_status:class_defaults"
     );
+    assert_eq!(
+        encoded["ivf"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.vector_search_status:ivf"
+    );
 }
 #[test]
 fn knowledge_vector_search_set() {
@@ -23557,6 +23594,11 @@ fn knowledge_vector_search_set() {
         encoded["class_defaults"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.vector_search_set:class_defaults"
+    );
+    assert_eq!(
+        encoded["ivf"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.vector_search_set:ivf"
     );
     assert_eq!(
         encoded["changed"],

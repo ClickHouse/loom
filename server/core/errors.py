@@ -143,6 +143,9 @@ class ValidationError(LoomServerError):
     `reason` `bound_above_cap`, `setting` and `limit` for a `permission_lag_bound_s`
     above the deployment's cap: send a bound within `limit` seconds, or have a platform
     admin raise the setting.
+    `knowledge.get` with `links` answers it with `reason` `relation_unknown` and `field`
+    `links.relations` for a relation the namespace does not register, naming the ones it
+    does; nothing was read.
     `knowledge.suites.publish` answers it with `field` and `case_id` for a case's pin:
     `reason` `pin_outside_namespace` for one that names another namespace, `pin_shape`
     for one without the field its kind names its item by or with one its kind does not
@@ -240,7 +243,9 @@ class ValidationError(LoomServerError):
     `audience_unresolved` and `field` `audience` for an audience that names no group of
     the org with a member, no person of the org, or whose membership could not be read,
     in the same words for each, and for one that is no audience at all: post nothing
-    under it."""
+    under it. `webhook.register` answers it with `reason` `egress_refused` for a URL whose
+    host the outbound host allowlist does not list while `outbound_hosts_mode` is
+    `enforce`."""
 
     code = "VALIDATION_FAILED"
     status_code = 422
@@ -1591,6 +1596,15 @@ class ReadsLlmFreeError(LoomServerError):
     status_code = 409
 
 
+class LLMDisabledError(LoomServerError):
+    """409 — the op needs a server-side LLM, which `LOOM_LLM_PROVIDER=none` turns off.
+    Resending never succeeds; an operator who sets an LLM provider ends it. The LLM
+    client factories raise it, so no client exists under `none`."""
+
+    code = "LLM_DISABLED"
+    status_code = 409
+
+
 class GrantWouldDowngradeError(LoomServerError):
     """409 — `grants.create` asked for a role below the subject's current
     active grant on that namespace. The grants table is a
@@ -1906,6 +1920,9 @@ class BackendUnavailableError(LoomServerError):
     refuses every new login, so the message also says to raise it.
     `knowledge.access.explain` answers it when a grant, an org admin row, an access list, a
     membership or a directory row that decides its answer could not be read: resend the call.
+    `grants.resolve` answers it with `reason: "grant_directory_unread"` and `retryable: true`
+    when the namespace's grants or the account directory that ties a person's spellings could
+    not be read: no spelling was answered as ungranted, so resend the call.
     `namespace.try_ontology` answers it with `reason: "vocabulary_unread"` and a 10 s wait
     when the namespace's team vocabulary could not be read, never an empty block: resend
     the call.
@@ -2441,6 +2458,7 @@ CLASS_BY_CODE: dict[str, tuple[ErrorCategory, bool]] = {
     "EGRESS_REFUSED": ("configuration", False),
     "INTEGRATION_NOT_CONFIGURED": ("configuration", False),
     "MODEL_CALLS_DISABLED": ("configuration", False),
+    "LLM_DISABLED": ("configuration", False),
     "NO_SIGNING_KEY": ("configuration", False),
     # Nothing that must be sealed is stored until an operator sets a sealing root.
     "NO_ROOT_SECRET": ("configuration", False),

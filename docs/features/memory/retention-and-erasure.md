@@ -251,7 +251,7 @@ All off by default (0 = keep forever).
 | A run's own writes           | `LOOM_MEMORY_RUN_COMPLETE_RETAIN` (`keep`, `demote`, `expire`), `LOOM_MEMORY_RUN_COMPLETE_EXPIRE_DAYS` (7) | What `run.complete` does to the run's rows when the call does not say. Pinned, verified, promoted, locked, episodic and reflection rows are always kept.                                                                                                   |
 | A document source            | `knowledge.source.set_retention` (namespace admin)                                                         | Each document past N days after its item's own time (a meeting's start, a file's last change) is removed by the next governance pass and deleted for good within 24 hours, with the decisions mined only from it; no restore ([below](#source-retention)). |
 | A whole namespace            | `retention_days`, `warm_days` on `namespace.register`                                                      | A table TTL (and warm-tier move) for that namespace's rows.                                                                                                                                                                                                |
-| The deployment               | `LOOM_RETENTION_<TABLE>_DAYS`, `LOOM_TIERING_<TABLE>_WARM_DAYS`                                            | A table TTL (and warm-tier move) on `audit_log`, `agent_events`, `memory` with its `memory_versions`, `memory_embeddings`, `conversations`, `chunks`, `documents`.                                                                                         |
+| The deployment               | `LOOM_RETENTION_<TABLE>_DAYS`, `LOOM_TIERING_<TABLE>_WARM_DAYS`                                            | A table TTL (and warm-tier move) on `audit_log`, `agent_events`, `memory` with its `memory_versions`, `memory_embeddings`, `conversations`, `chunks` with the coded copy of its vectors in `chunk_ivf` (no warm tier), `documents`.                        |
 | The usage ledger             | `LOOM_RETENTION_MEMORY_USAGE_EVENTS_DAYS` (0, or at least 31)                                              | One table TTL on `memory_usage_events` for every namespace, which drops whole parts of its monthly partitions: a row stays up to about N + 32 days ([below](#the-usage-ledger)).                                                                           |
 
 The `documents` window counts from `ingested_at`, the time a document's text was written,
@@ -265,8 +265,8 @@ ClickHouse's copy of rows Postgres still serves, so the boot refuses
 `LOOM_RETENTION_MEMORY_DAYS`,
 `LOOM_RETENTION_MEMORY_EMBEDDINGS_DAYS` and `LOOM_RETENTION_DOCUMENTS_DAYS`
 ([storage authority](../../architecture/storage-authority.md)). A namespace's
-`retention_days` leaves `chunks` too, so a document that stays keeps the chunks search
-finds it by; `LOOM_RETENTION_CHUNKS_DAYS` still applies.
+`retention_days` leaves `chunks` and `chunk_ivf` too, so a document that stays keeps the
+chunks search finds it by; `LOOM_RETENTION_CHUNKS_DAYS` still applies.
 
 Under the Postgres authority a memory type's settings are in Postgres. A `memory.set` that
 takes its expiry from its type, as the table's first row says, reads the type there whatever

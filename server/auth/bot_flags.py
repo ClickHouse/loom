@@ -77,8 +77,8 @@ SETTABLE: Final[frozenset[str]] = frozenset(
         "audience_groups",
     }
 )
-# What a grants-only bot calls: it manages grants, and reads nothing.
-GRANT_OPS: Final = frozenset({"grants.list", "grants.create", "grants.revoke"})
+# What a grants-only bot calls: it reads and manages grants, and reads no content.
+GRANT_OPS: Final = frozenset({"grants.list", "grants.resolve", "grants.create", "grants.revoke"})
 # The person erasure's preview, request and export are decisions a grants-only bot never
 # takes. Refused by name, before any namespace is checked, so the answer says nothing of
 # the namespace a call names.
@@ -280,8 +280,9 @@ def refuses(auth: AuthorizationClaims) -> bool:
 def refuses_op(auth: AuthorizationClaims, op: Operation) -> bool:
     """Whether the op gate refuses `auth` calling `op` whatever the call names
     (`refusal` words it): a grants-only bot's call of any op but the grant ops
-    (`GRANT_OPS`), which check the subject and the role themselves
-    (`check_grant_change`)."""
+    (`GRANT_OPS`). `grants.list` and `grants.resolve` read a namespace's grants under the
+    op's own role there; `grants.create` and `grants.revoke` also check the subject and the
+    role themselves (`check_grant_change`)."""
     return refuses(auth) and op.name not in GRANT_OPS
 
 

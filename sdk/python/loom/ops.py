@@ -226,6 +226,7 @@ OpName = Literal[
     "grants.list",
     "grants.list_invites",
     "grants.pending_for_me",
+    "grants.resolve",
     "grants.revoke",
     "grants.share_agent",
     "grants.unshare_agent",
@@ -815,6 +816,7 @@ OP_NAMES: tuple[str, ...] = (
     "grants.list",
     "grants.list_invites",
     "grants.pending_for_me",
+    "grants.resolve",
     "grants.revoke",
     "grants.share_agent",
     "grants.unshare_agent",
@@ -3231,7 +3233,7 @@ OPS: dict[str, OpSpec] = {
         True,
         "viewer",
         "stable",
-        80,
+        150,
         False,
         True,
     ),
@@ -3258,6 +3260,19 @@ OPS: dict[str, OpSpec] = {
         150,
         False,
         True,
+    ),
+    "grants.resolve": OpSpec(
+        "grants.resolve",
+        "GrantsResolveInput",
+        "GrantsResolveBody",
+        "GrantsResolveOutput",
+        True,
+        "admin",
+        "experimental",
+        250,
+        False,
+        False,
+        replays=False,
     ),
     "grants.revoke": OpSpec(
         "grants.revoke",
@@ -8566,6 +8581,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "include_turns": "",
         "items": "items",
         "lines": "",
+        "links": "",
         "machine_authored": "",
         "reply_unit": "",
         "turns_cursor": "",
@@ -8663,6 +8679,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.export_evidence": {"own": "own", "reply_offset": "", "audience": "audience"},
     "memory.demonstrate": {"page": "", "audience": "audience"},
     "memory.for_file": {"include_documents": "", "reply_offset": "", "audience": "audience"},
+    "memory.get": {"include_embedding_models": "", "reply_offset": "", "audience": "audience"},
     "memory.import": {"entries[].valid_to": "valid_to_written"},
     "memory.search": {
         "exclude_tags": "",
@@ -8890,7 +8907,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.evidence": {"reply_offset": "", "audience": "audience"},
     "memory.extraction_status": {"reply_offset": ""},
     "memory.extraction_status_mine": {"reply_offset": ""},
-    "memory.get": {"reply_offset": "", "audience": "audience"},
     "memory.get_by_id": {"reply_offset": "", "audience": "audience"},
     "memory.health": {"reply_offset": "", "audience": "audience"},
     "memory.history": {"reply_offset": "", "audience": "audience"},
@@ -9145,6 +9161,7 @@ MCP_TOOL_OPS: dict[str, str] = {
     "loom_grants_list": "grants.list",
     "loom_grants_list_invites": "grants.list_invites",
     "loom_grants_pending_for_me": "grants.pending_for_me",
+    "loom_grants_resolve": "grants.resolve",
     "loom_grants_revoke": "grants.revoke",
     "loom_grants_share_agent": "grants.share_agent",
     "loom_grants_unshare_agent": "grants.unshare_agent",
@@ -15751,7 +15768,7 @@ class ComplianceExportInput(TypedDict, total=False):
     org: Required[str]
     since: Required[str]  # date-time as ISO-8601 text
     until: Required[str]  # date-time as ISO-8601 text
-    sections: NotRequired[list[Literal["audit", "reads_summary", "erasures"]]]
+    sections: NotRequired[list[Literal["audit", "reads_summary", "erasures", "canaries"]]]
     read_rows: NotRequired[bool]
 
 
@@ -15761,7 +15778,7 @@ class ComplianceExportBody(TypedDict, total=False):
     org: NotRequired[str]
     since: Required[str]  # date-time as ISO-8601 text
     until: Required[str]  # date-time as ISO-8601 text
-    sections: NotRequired[list[Literal["audit", "reads_summary", "erasures"]]]
+    sections: NotRequired[list[Literal["audit", "reads_summary", "erasures", "canaries"]]]
     read_rows: NotRequired[bool]
 
 
@@ -20243,6 +20260,35 @@ class PendingForMeEntry(TypedDict, total=False):
     has_admin: NotRequired[bool]
 
 
+class GrantsResolveInput(TypedDict, total=False):
+    "For each spelling of a person, the live grant on the namespace it folds onto."
+
+    org: Required[str]
+    namespace: Required[str]
+    subjects: Required[list[str]]
+
+
+class GrantsResolveBody(TypedDict, total=False):
+    "For each spelling of a person, the live grant on the namespace it folds onto."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    subjects: Required[list[str]]
+
+
+class GrantsResolveOutput(TypedDict, total=False):
+    rows: Required[list["ResolvedGrant"]]
+
+
+class ResolvedGrant(TypedDict, total=False):
+    asked: Required[str]
+    subject: NotRequired[Optional[str]]
+    role: NotRequired[Optional[Literal["viewer", "writer", "admin"]]]
+    status: NotRequired[Optional[Literal["active", "pending"]]]
+    granted_at: NotRequired[Optional[str]]
+    granted_by: NotRequired[Optional[str]]
+
+
 class GrantsRevokeInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
@@ -22940,6 +22986,7 @@ class KnowledgeGetInput(TypedDict, total=False):
     machine_authored: NotRequired[Literal["demote", "include", "exclude"]]
     draft: NotRequired[Optional[Literal["mine"]]]
     draft_id: NotRequired[Optional[str]]
+    links: NotRequired[Optional["LinksRequest"]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -22964,6 +23011,19 @@ class CharRange(TypedDict, total=False):
 
     start: Required[int]
     end: NotRequired[Optional[int]]
+
+
+class LinksRequest(TypedDict, total=False):
+    "Which of an item's links to read into the answer's `graph`."
+
+    relations: NotRequired[Optional[list[str]]]
+    direction: NotRequired[Literal["out", "in", "both"]]
+    authority: NotRequired[Literal["strong", "all"]]
+    depth: NotRequired[int]
+    limit: NotRequired[Optional[int]]
+    as_of: NotRequired[Optional[str]]
+    derived: NotRequired[bool]
+    cursor: NotRequired[Optional[str]]
 
 
 class KnowledgeGetBody(TypedDict, total=False):
@@ -22992,6 +23052,7 @@ class KnowledgeGetBody(TypedDict, total=False):
     machine_authored: NotRequired[Literal["demote", "include", "exclude"]]
     draft: NotRequired[Optional[Literal["mine"]]]
     draft_id: NotRequired[Optional[str]]
+    links: NotRequired[Optional["LinksRequest"]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -23072,6 +23133,10 @@ class KnowledgeGetOutput(TypedDict, total=False):
     on_hold: NotRequired[Optional[bool]]
     hold_ids: NotRequired[Optional[list[str]]]
     items: NotRequired[Optional[list["FetchItemOut"]]]
+    graph: NotRequired[Optional["Graph"]]
+    applied: NotRequired[list["Applied"]]
+    ignored_args: NotRequired[Optional[list[str]]]
+    namespaces_unread_count: NotRequired[Optional[int]]
 
 
 class TextRange(TypedDict, total=False):
@@ -23262,6 +23327,76 @@ class FetchItemOut(TypedDict, total=False):
     on_hold: NotRequired[Optional[bool]]
     hold_ids: NotRequired[Optional[list[str]]]
     deferred: NotRequired[bool]
+
+
+class Graph(TypedDict, total=False):
+    "An item's links: the item and each item linked to it, and each link once."
+
+    nodes: Required[list["GraphNode"]]
+    edges: Required[list["GraphEdge"]]
+    truncated: NotRequired[bool]
+    cut: NotRequired[Optional["GraphCut"]]
+
+
+class GraphNode(TypedDict, total=False):
+    "One linked item, listed once however many links reach it."
+
+    address: Required[str]
+    title: NotRequired[str]
+    kind: Required[str]
+    namespace: NotRequired[str]
+    source_class: NotRequired[Optional[str]]
+    state: Required[Literal["live", "revised", "gone", "unresolved"]]
+    hop: Required[int]
+    moved_from: NotRequired[Optional[str]]
+    hub: NotRequired[Optional[bool]]
+    degree: NotRequired[Optional[int]]
+    degree_bounded: NotRequired[Optional[bool]]
+    truncated: NotRequired[Optional[bool]]
+    cut: NotRequired[Optional["NodeCut"]]
+
+
+class NodeCut(TypedDict, total=False):
+    "A node whose links were not all served, and the call that serves the rest."
+
+    reason: Required[Literal["limit", "hub"]]
+    remaining: NotRequired[Optional[int]]
+    next: Required["NextCall"]
+
+
+GraphEdge = TypedDict(
+    "GraphEdge",
+    {
+        "from": Required[str],
+        "to": Required[str],
+        "relation": Required[str],
+        "direction": Required[Literal["out", "in"]],
+        "authority": Required[Literal["strong", "lead"]],
+        "basis": Required[Literal["declared", "stated", "inferred", "decided"]],
+        "asserters": Required[list[str]],
+        "attributes": NotRequired[dict[str, str]],
+        "validity": NotRequired["Validity"],
+        "hop": Required[int],
+    },
+    total=False,
+)
+
+
+Validity = TypedDict(
+    "Validity",
+    {
+        "from": NotRequired[Optional[str]],
+        "to": NotRequired[Optional[str]],
+    },
+    total=False,
+)
+
+
+class GraphCut(TypedDict, total=False):
+    "A graph cut short, and the call that serves the rest."
+
+    reason: Required[Literal["nodes", "reply_budget", "transport_ceiling"]]
+    next: Required["NextCall"]
 
 
 class KnowledgeGrepInput(TypedDict, total=False):
@@ -29010,6 +29145,7 @@ class KnowledgeVectorSearchSetOutput(TypedDict, total=False):
     eligible: Required[bool]
     refusal: NotRequired[str]
     class_defaults: NotRequired[list["VectorClassDefault"]]
+    ivf: NotRequired[Optional["VectorIvfStatus"]]
     changed: NotRequired[bool]
 
 
@@ -29040,6 +29176,21 @@ class VectorClassDefault(TypedDict, total=False):
     ]
     method: Required[Literal["exact", "codes_first", "hnsw", "ivf"]]
     exact_tables: NotRequired[list[str]]
+
+
+class VectorIvfStatus(TypedDict, total=False):
+    "The clusters of a namespace whose method is `ivf`, read through its coded copy."
+
+    generation: NotRequired[int]
+    clusters: NotRequired[Optional[int]]
+    clusters_capped_by: NotRequired[str]
+    probes: NotRequired[int]
+    codes_multiplier: NotRequired[int]
+    fresh_rows: NotRequired[int]
+    checked_recall: NotRequired[Optional[float]]
+    checked_recall_strict: NotRequired[Optional[float]]
+    phase: NotRequired[str]
+    detail: NotRequired[str]
 
 
 class KnowledgeVectorSearchStatusInput(TypedDict, total=False):
@@ -29103,6 +29254,7 @@ class KnowledgeVectorSearchStatusOutput(TypedDict, total=False):
     eligible: Required[bool]
     refusal: NotRequired[str]
     class_defaults: NotRequired[list["VectorClassDefault"]]
+    ivf: NotRequired[Optional["VectorIvfStatus"]]
 
 
 class LearningsListInput(TypedDict, total=False):
@@ -30889,6 +31041,7 @@ class MemoryGetOutput(TypedDict, total=False):
     recall_by_agent: NotRequired[list["RecallByAgent"]]
     sensitivity: NotRequired[str]
     shared: NotRequired[Optional[bool]]
+    embedding_models: NotRequired[Optional[list[str]]]
 
 
 class EventRef(TypedDict, total=False):
@@ -32627,6 +32780,7 @@ class MemoryGetInput(TypedDict, total=False):
     follow: NotRequired[bool]
     include_reviews: NotRequired[bool]
     include_shared: NotRequired[bool]
+    include_embedding_models: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -32653,6 +32807,7 @@ class MemoryGetBody(TypedDict, total=False):
     follow: NotRequired[bool]
     include_reviews: NotRequired[bool]
     include_shared: NotRequired[bool]
+    include_embedding_models: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 

@@ -4550,7 +4550,7 @@ export interface ComplianceExportInput {
   /** Window end, exclusive; clamped to now. */
   until: string; // date-time
   /** The sections to export; default every section. */
-  sections?: Array<"audit" | "reads_summary" | "erasures">;
+  sections?: Array<"audit" | "reads_summary" | "erasures" | "canaries">;
   /** Add the read-audit rows file (reads.jsonl) after the summary; default false: the summary only. */
   read_rows?: boolean;
 }
@@ -7758,6 +7758,25 @@ export interface GrantsPendingForMeOutput {
   rows: PendingForMeEntry[];
 }
 
+export interface GrantsResolveInput {
+  org: string;
+  namespace: string;
+  subjects: string[];
+}
+
+export interface ResolvedGrant {
+  asked: string;
+  subject?: string | null;
+  role?: "viewer" | "writer" | "admin" | null;
+  status?: "active" | "pending" | null;
+  granted_at?: string | null;
+  granted_by?: string | null;
+}
+
+export interface GrantsResolveOutput {
+  rows: ResolvedGrant[];
+}
+
 export interface GrantsRevokeInput {
   org: string;
   namespace: string;
@@ -9824,6 +9843,17 @@ export interface CharRange {
   end?: number | null;
 }
 
+export interface LinksRequest {
+  relations?: string[] | null;
+  direction?: "out" | "in" | "both";
+  authority?: "strong" | "all";
+  depth?: number;
+  limit?: number | null;
+  as_of?: string | null;
+  derived?: boolean;
+  cursor?: string | null;
+}
+
 export interface KnowledgeGetInput {
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
@@ -9849,6 +9879,7 @@ export interface KnowledgeGetInput {
   machine_authored?: "demote" | "include" | "exclude";
   draft?: "mine" | null;
   draft_id?: string | null;
+  links?: LinksRequest | null;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -10023,6 +10054,58 @@ export interface FetchItemOut {
   deferred?: boolean;
 }
 
+export interface Graph {
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+  truncated?: boolean;
+  cut?: GraphCut | null;
+}
+
+export interface GraphNode {
+  address: string;
+  title?: string;
+  kind: string;
+  namespace?: string;
+  source_class?: string | null;
+  state: "live" | "revised" | "gone" | "unresolved";
+  hop: number;
+  moved_from?: string | null;
+  hub?: boolean | null;
+  degree?: number | null;
+  degree_bounded?: boolean | null;
+  truncated?: boolean | null;
+  cut?: NodeCut | null;
+}
+
+export interface NodeCut {
+  reason: "limit" | "hub";
+  remaining?: number | null;
+  next: NextCall;
+}
+
+export interface GraphEdge {
+  from: string;
+  to: string;
+  relation: string;
+  direction: "out" | "in";
+  authority: "strong" | "lead";
+  basis: "declared" | "stated" | "inferred" | "decided";
+  asserters: string[];
+  attributes?: Record<string, string>;
+  validity?: Validity;
+  hop: number;
+}
+
+export interface Validity {
+  from?: string | null;
+  to?: string | null;
+}
+
+export interface GraphCut {
+  reason: "nodes" | "reply_budget" | "transport_ceiling";
+  next: NextCall;
+}
+
 export interface KnowledgeGetOutput {
   audience?: string | null;
   namespace?: string | null;
@@ -10094,6 +10177,10 @@ export interface KnowledgeGetOutput {
   on_hold?: boolean | null;
   hold_ids?: string[] | null;
   items?: FetchItemOut[] | null;
+  graph?: Graph | null;
+  applied?: Applied[];
+  ignored_args?: string[] | null;
+  namespaces_unread_count?: number | null;
 }
 
 export interface KnowledgeGrepInput {
@@ -14959,6 +15046,19 @@ export interface VectorClassDefault {
   exact_tables?: string[];
 }
 
+export interface VectorIvfStatus {
+  generation?: number;
+  clusters?: number | null;
+  clusters_capped_by?: string;
+  probes?: number;
+  codes_multiplier?: number;
+  fresh_rows?: number;
+  checked_recall?: number | null;
+  checked_recall_strict?: number | null;
+  phase?: string;
+  detail?: string;
+}
+
 export interface KnowledgeVectorSearchSetOutput {
   method: "brute_force" | "hnsw";
   state: "off" | "building" | "ready" | "failed";
@@ -14983,6 +15083,7 @@ export interface KnowledgeVectorSearchSetOutput {
   eligible: boolean;
   refusal?: string;
   class_defaults?: VectorClassDefault[];
+  ivf?: VectorIvfStatus | null;
   changed?: boolean;
 }
 
@@ -15019,6 +15120,7 @@ export interface KnowledgeVectorSearchStatusOutput {
   eligible: boolean;
   refusal?: string;
   class_defaults?: VectorClassDefault[];
+  ivf?: VectorIvfStatus | null;
 }
 
 export interface LearningsListInput {
@@ -16316,6 +16418,7 @@ export interface MemoryGetOutput {
   recall_by_agent?: RecallByAgent[];
   sensitivity?: string;
   shared?: boolean | null;
+  embedding_models?: string[] | null;
 }
 
 export interface EventRef {
@@ -17580,6 +17683,7 @@ export interface MemoryGetInput {
   follow?: boolean;
   include_reviews?: boolean;
   include_shared?: boolean;
+  include_embedding_models?: boolean;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -26437,6 +26541,7 @@ export type OpName =
   | "grants.list"
   | "grants.list_invites"
   | "grants.pending_for_me"
+  | "grants.resolve"
   | "grants.revoke"
   | "grants.share_agent"
   | "grants.unshare_agent"
@@ -27026,6 +27131,7 @@ export interface OpMap {
   "grants.list": { input: GrantsListInput; output: GrantsListOutput };
   "grants.list_invites": { input: GrantsListInvitesInput; output: GrantsListInvitesOutput };
   "grants.pending_for_me": { input: GrantsPendingForMeInput; output: GrantsPendingForMeOutput };
+  "grants.resolve": { input: GrantsResolveInput; output: GrantsResolveOutput };
   "grants.revoke": { input: GrantsRevokeInput; output: GrantsRevokeOutput };
   "grants.share_agent": { input: GrantsShareAgentInput; output: GrantsShareAgentOutput };
   "grants.unshare_agent": { input: GrantsUnshareAgentInput; output: GrantsUnshareAgentOutput };
@@ -27612,9 +27718,10 @@ export const OPS: readonly OpSpec[] = [
   { name: "grants.cancel_invite", group: "grants", method: "cancelInvite", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "grants.create", group: "grants", method: "create", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 50, audit: true, readOnly: false },
   { name: "grants.invite", group: "grants", method: "invite", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false, replays: false },
-  { name: "grants.list", group: "grants", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
+  { name: "grants.list", group: "grants", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "grants.list_invites", group: "grants", method: "listInvites", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: false },
   { name: "grants.pending_for_me", group: "grants", method: "pendingForMe", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
+  { name: "grants.resolve", group: "grants", method: "resolve", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 250, audit: false, readOnly: false, replays: false },
   { name: "grants.revoke", group: "grants", method: "revoke", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "grants.share_agent", group: "grants", method: "shareAgent", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "grants.unshare_agent", group: "grants", method: "unshareAgent", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
@@ -27660,7 +27767,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.formats", group: "knowledge", method: "formats", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 5500, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "knowledge.gaps.draft", group: "knowledge", method: "gapsDraft", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "knowledge.gaps.list", group: "knowledge", method: "gapsList", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
-  { name: "knowledge.get", group: "knowledge", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: false, readOnly: true, timeFields: ["known_as_of", "revision"], coverageField: "history_coverage", appliedFields: {"chars": "", "draft": "", "draft_id": "", "fresh": "", "include_hidden": "", "include_turns": "", "items": "items", "lines": "", "machine_authored": "", "reply_unit": "", "turns_cursor": "", "reply_offset": "", "audience": "audience"} },
+  { name: "knowledge.get", group: "knowledge", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: false, readOnly: true, timeFields: ["known_as_of", "revision"], coverageField: "history_coverage", appliedFields: {"chars": "", "draft": "", "draft_id": "", "fresh": "", "include_hidden": "", "include_turns": "", "items": "items", "lines": "", "links": "", "machine_authored": "", "reply_unit": "", "turns_cursor": "", "reply_offset": "", "audience": "audience"} },
   { name: "knowledge.grep", group: "knowledge", method: "grep", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: true, appliedFields: {"include_hidden": "", "reply_offset": "", "audience": "audience"} },
   { name: "knowledge.ingest", group: "knowledge", method: "ingest", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: false, appliedFields: {"recheck_hidden": "", "transcription": ""} },
   { name: "knowledge.ingest_cancel", group: "knowledge", method: "ingestCancel", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: false },
@@ -27793,7 +27900,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.extraction_status", group: "memory", method: "extractionStatus", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 80, audit: false, readOnly: true, everyAgent: true, appliedFields: {"reply_offset": ""} },
   { name: "memory.extraction_status_mine", group: "memory", method: "extractionStatusMine", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "memory.for_file", group: "memory", method: "forFile", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"include_documents": "", "reply_offset": "", "audience": "audience"} },
-  { name: "memory.get", group: "memory", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 25, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of", "version"], coverageField: "coverage", appliedFields: {"reply_offset": "", "audience": "audience"} },
+  { name: "memory.get", group: "memory", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 25, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of", "version"], coverageField: "coverage", appliedFields: {"include_embedding_models": "", "reply_offset": "", "audience": "audience"} },
   { name: "memory.get_by_id", group: "memory", method: "getById", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 50, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage", appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "memory.health", group: "memory", method: "health", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 400, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "memory.history", group: "memory", method: "history", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
@@ -28167,6 +28274,7 @@ export const MCP_TOOL_OPS: Readonly<Record<string, OpName>> = {
   "loom_grants_list": "grants.list",
   "loom_grants_list_invites": "grants.list_invites",
   "loom_grants_pending_for_me": "grants.pending_for_me",
+  "loom_grants_resolve": "grants.resolve",
   "loom_grants_revoke": "grants.revoke",
   "loom_grants_share_agent": "grants.share_agent",
   "loom_grants_unshare_agent": "grants.unshare_agent",

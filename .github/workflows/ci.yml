@@ -1211,7 +1211,7 @@ jobs:
           LOOM_PROVIDER_STAGING_LIVE_TEST: "1"
         run: >-
           pytest -q
-          tests/integration/test_provider_cache_live_ch.py
+          tests/integration/test_provider_empty_twins_live_ch.py
           tests/integration/test_provider_coordination_live_ch.py
           tests/integration/test_provider_cleanup_live_ch.py
           tests/integration/test_provider_index_live_ch.py
@@ -1865,6 +1865,7 @@ jobs:
           tests/integration/test_person_indexes_pg.py
           tests/integration/test_person_aliases.py
           tests/integration/test_grant_cache_spellings.py
+          tests/integration/test_grants_resolve.py
           tests/integration/test_upstream_budget_stores.py
           tests/integration/test_revocation_deltas_pg.py
           tests/integration/test_upstream_draw_fleet.py
@@ -1952,6 +1953,8 @@ jobs:
           tests/integration/test_memory_delete_list.py
           tests/integration/test_governance_outbox.py
           tests/integration/test_governance_outbox_pg.py
+          tests/integration/test_governance_journal_pg.py
+          tests/integration/test_governance_journal_outage.py
           tests/integration/test_memory_conflicts.py
           tests/integration/test_restate_flags.py
           tests/integration/test_memory_touch.py
@@ -2189,7 +2192,9 @@ jobs:
           tests/integration/test_vector_index_writes.py
           tests/integration/test_vector_search_option.py
           tests/integration/test_vector_method_slots.py
+          tests/integration/test_ivf_method.py
           tests/integration/test_erasure_chunk_vectors.py
+          tests/integration/test_chunk_ivf_rows.py
           tests/integration/test_chunk_terms_worker_ch.py
           tests/integration/test_instance_transfers_pg.py
           tests/integration/test_code_scip_jobs_pg.py

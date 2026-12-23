@@ -358,7 +358,7 @@ async def test_a_platform_admin_lists_the_audit_key_by_age_and_never_its_private
     from server.core import audit_keys
     from server.core.ch import get_client
 
-    await audit_keys.ensure()
+    await audit_keys.ensure(keep=())
     sealed = await get_client().query_all(
         "SELECT sealed_private FROM loom.audit_keys FINAL WHERE sealed_private != ''"
     )

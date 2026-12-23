@@ -2039,6 +2039,182 @@ def test_a_withheld_private_team_s_issue_is_found_by_no_principal(
         assert private not in r.text
 
 
+def _store_links(
+    ch_client: Any,
+    org: str,
+    links: list[tuple[str, str, str, str]],
+    items: list[tuple[str, str, str, int]],
+) -> None:
+    """Link rows as the link writer stores them: each of `links`, (namespace, owning
+    item, source, target), a strong stated `references` link; and each of `items`,
+    (namespace, stored address, the address links name it by, revision), the lookup alias
+    of its own address."""
+    from server.core.datetimes import naive_utc_now_ms
+    from server.knowledge.domain.item_links import (
+        STATED_ASSERTER,
+        AliasReason,
+        Authority,
+        Basis,
+        ItemRef,
+        LinkAssertion,
+        Writer,
+    )
+    from server.knowledge.store.item_links import alias_row, link_row
+
+    writer = Writer(actor="human:alice", source_class="derived", user_id="alice")
+    now, version = naive_utc_now_ms(), time.time_ns()
+    rows = {
+        "loom.item_links": [
+            link_row(
+                ItemRef(org, ns, owner, 1),
+                LinkAssertion(
+                    "references", source, target, Basis.STATED, Authority.STRONG, STATED_ASSERTER
+                ),
+                writer,
+                asserted_at=now,
+                version=version,
+            )
+            for ns, owner, source, target in links
+        ],
+        "loom.address_aliases": [
+            alias_row(
+                ItemRef(org, ns, uri, revision),
+                writer,
+                alias_address=address,
+                canonical_address=uri,
+                reason=AliasReason.LOOKUP_FORM,
+                asserted_at=now,
+                version=version,
+            )
+            for ns, uri, address, revision in items
+        ],
+    }
+    for table, written in rows.items():
+        ch_client.insert(
+            table,
+            [list(r.values()) for r in written],
+            column_names=list(written[0]),
+            settings={"optimize_on_insert": 0},
+        )
+
+
+def test_a_link_namespace_a_asserts_reaches_no_reader_of_namespace_b(
+    control_plane_url, seed, tokens, mint_test_token, ch_client
+) -> None:
+    """`knowledge.get` with `links`: a link that a document of namespace A, titled with a
+    nonce, asserts toward B's document shows a reader of B no edge, node, degree, cut or
+    cursor, for any authority, as for a token scoped to B whose subject holds a grant on
+    A. A reader of both namespaces is shown the link, so the empty graph is no empty
+    table. The rows go in as the link writer stores them: the link, and the lookup alias
+    of each document's own address."""
+    base, nonce, tag = control_plane_url, _canary(), uuid.uuid4().hex[:6]
+    a_doc, b_doc = f"kb://leak-a-{tag}.md", f"kb://leak-b-{tag}.md"
+    for token, ns, uri, title in (
+        (tokens["a_writer"], seed.ns_a, a_doc, f"Runbook {nonce}"),
+        (tokens["b_writer"], seed.ns_b, b_doc, "Notes"),
+    ):
+        body = {"org": seed.org, "namespace": ns, "source_uri": uri, "title": title}
+        r = _past_own_pace(base, token, "knowledge.add", {**body, "content": f"{title}."})
+        assert r.status_code == 200, r.text[:300]
+    _store_links(
+        ch_client,
+        seed.org,
+        links=[(seed.ns_a, a_doc, a_doc, b_doc)],
+        items=[(seed.ns_a, a_doc, a_doc, 1), (seed.ns_b, b_doc, b_doc, 1)],
+    )
+    asked = {"org": seed.org, "namespace": seed.ns_b, "source_uri": b_doc}
+    for who in ("b_viewer", "b_writer", "b_admin", "b_scoped"):
+        for authority in ("strong", "all"):
+            body = {**asked, "links": {"authority": authority, "limit": 1}}
+            r = _past_own_pace(base, tokens[who], "knowledge.get", body)
+            assert r.status_code == 200, f"{who}: {r.status_code} {r.text[:300]}"
+            graph = r.json()["graph"]
+            assert graph["edges"] == [], (who, graph)
+            (node,) = graph["nodes"]
+            assert node["address"] == b_doc and node["degree"] == 0, (who, node)
+            assert "cut" not in node and "cut" not in graph, (who, graph)
+            assert nonce not in r.text and a_doc not in r.text, who
+    both = mint_test_token(
+        org=seed.org, namespaces=[seed.ns_a, seed.ns_b], roles=["viewer"], subject="erin"
+    )
+    r = _past_own_pace(base, both, "knowledge.get", {**asked, "links": {}})
+    assert r.status_code == 200, r.text[:300]
+    graph = r.json()["graph"]
+    assert [(e["from"], e["to"]) for e in graph["edges"]] == [(a_doc, b_doc)]
+    assert [n["title"] for n in graph["nodes"][1:]] == [f"Runbook {nonce}"]
+
+
+async def test_a_link_toward_a_mirrored_copy_reaches_no_reader_its_list_leaves_out(
+    control_plane_url, mint_test_token, ch_client
+) -> None:
+    """`knowledge.get` with `links`: a document links a mirrored copy, whose access list
+    names one person, and an ordinary document. Every other principal of the namespace (a
+    signed-in person, a viewer and a writer) is shown the ordinary link alone, for any
+    authority: no edge or node names the copy, its title, its mirror or its suffix, and
+    the seed's `degree`, `cut`, `remaining` and `next` count the ordinary link alone. The
+    person the list names is shown both, the copy in the namespace its source is
+    registered in, so the graph without it is no empty read."""
+    from server.knowledge.domain.sources import mirror_uri_suffix
+
+    base, tag = control_plane_url, uuid.uuid4().hex[:6]
+    org, ns = unique_org("leak-link-mirror"), f"team-{tag}"
+    copy = await _two_mirrored_copies(base, org, ns, f"{_canary()} minutes of the harbour board")
+    seed_doc, plain = f"kb://seed-{tag}.md", f"kb://plain-{tag}.md"
+    author = mint_test_token(org=org, namespaces=[ns], roles=["admin", "writer"], subject="alice")
+    for uri in (seed_doc, plain):
+        body = {"org": org, "namespace": ns, "source_uri": uri, "title": "Notes"}
+        r = _past_own_pace(base, author, "knowledge.add", {**body, "content": "Notes."})
+        assert r.status_code == 200, r.text[:300]
+    _store_links(
+        ch_client,
+        org,
+        links=[(ns, seed_doc, seed_doc, target) for target in (copy.public_uri, plain)],
+        items=[
+            (ns, seed_doc, seed_doc, 1),
+            (ns, plain, plain, 1),
+            (copy.mirror, copy.uri, copy.public_uri, 0),
+        ],
+    )
+
+    def person(subject: str) -> str:
+        return mint_test_token(
+            org=org,
+            namespaces=[ns],
+            roles=["viewer"],
+            subject=subject,
+            is_service_account=False,
+            session_id=str(uuid.uuid4()),
+        )
+
+    internal = (copy.mirror, mirror_uri_suffix(copy.source))
+    asked = {"org": org, "namespace": ns, "source_uri": seed_doc}
+    others = {
+        "outsider": person("outsider"),
+        "viewer": mint_test_token(org=org, namespaces=[ns], roles=["viewer"], subject="vera"),
+        "writer": mint_test_token(org=org, namespaces=[ns], roles=["writer"], subject="bob"),
+    }
+    for who, token in others.items():
+        for authority in ("strong", "all"):
+            body = {**asked, "links": {"authority": authority, "limit": 1}}
+            r = _past_own_pace(base, token, "knowledge.get", body)
+            assert r.status_code == 200, f"{who}: {r.status_code} {r.text[:300]}"
+            graph = r.json()["graph"]
+            assert [(e["from"], e["to"]) for e in graph["edges"]] == [(seed_doc, plain)], who
+            node = graph["nodes"][0]
+            assert node["degree"] == 1 and "cut" not in node and "cut" not in graph, (who, graph)
+            leaked = [s for s in (*internal, copy.public_uri, "Mirrored copy") if s in r.text]
+            assert not leaked, (who, leaked)
+    r = _past_own_pace(base, person("source-owner"), "knowledge.get", {**asked, "links": {}})
+    assert r.status_code == 200, r.text[:300]
+    graph = r.json()["graph"]
+    assert sorted((e["from"], e["to"]) for e in graph["edges"]) == sorted(
+        [(seed_doc, copy.public_uri), (seed_doc, plain)]
+    )
+    (shown,) = [n for n in graph["nodes"] if n["address"] == copy.public_uri]
+    assert (shown["namespace"], shown["title"]) == (ns, "Mirrored copy")
+    assert not [s for s in internal if s in r.text]
+
+
 @pytest.mark.parametrize("mode", ["lexical", "hybrid"])
 def test_a_lexical_search_pinned_to_one_user_finds_no_other_users_row(
     control_plane_url, mint_test_token, mode: str
@@ -11484,6 +11660,78 @@ def test_an_indexed_namespace_answers_no_other_principal(
     crossed = _post(control_plane_url, stranger, "knowledge.search", {**at, **search})
     assert crossed.status_code == 403, crossed.text[:300]
     assert nonce not in crossed.text.replace(text, "") and "hnsw" not in crossed.text
+
+
+def test_a_clustered_namespace_answers_no_other_principal(
+    control_plane_url, mint_test_token
+) -> None:
+    """Fails when a namespace read through its coded copy (`ivf`) tells another
+    principal anything: its reader finds the canary through the copy; a caller with no
+    role on it gets the answer a namespace that does not exist gives; and a caller of
+    another org that holds a namespace of the same name gets none of its rows, and its
+    own search is not read through the first org's copy."""
+    from server.core.vectors.index import domain as vi
+    from tests.integration import _vector_index
+
+    org, other_org = unique_org("leak-ivf"), unique_org("leak-ivf-other")
+    ns = f"clustered-{uuid.uuid4().hex[:6]}"
+    nonce = _canary()
+    text = f"{nonce} {nonce} {nonce} ledger of the north vault"
+    at = {"org": org, "namespace": ns}
+    search = {"query": text, "search_mode": "semantic", "namespace_scope": "this", "top_k": 5}
+    owner = mint_test_token(org=org, namespaces=[ns], roles=["admin", "writer"], subject="alice")
+    _in_process.run(lambda: _vector_index.set_method(org, ns, vi.IVF))
+    put = _post(
+        control_plane_url, owner, "knowledge.add", {**at, "source_uri": "doc://v", "content": text}
+    )
+    assert put.status_code == 200, put.text[:300]
+    _in_process.run(lambda: _vector_index.ivf_until_ready(org, ns))
+
+    # Positive control: the namespace's own reader finds the canary through the copy,
+    # once the server's cached state names the copy complete.
+    def through_copy() -> httpx.Response | None:
+        found = _post(control_plane_url, owner, "knowledge.search", {**at, **search})
+        assert found.status_code == 200, found.text[:300]
+        return found if found.json()["vector_methods"] == [vi.IVF] else None
+
+    found = wait_until(
+        through_copy,
+        max_wait=vi.STATE_CACHE_SECONDS + 15,
+        interval=1.0,
+        description="a search through the coded copy",
+    )
+    assert [hit["content"] for hit in found.json()["results"]] == [text]
+
+    # No role on the namespace: the answer of a namespace that does not exist.
+    outsider = mint_test_token(org=org, namespaces=[f"{ns}-b"], roles=["writer"], subject="bob")
+    missing = {"org": org, "namespace": f"{ns}-none"}
+    for body in ({**at, **search}, {**at, **search, "brute_force": True}):
+        refused = _post(control_plane_url, outsider, "knowledge.search", body)
+        absent = _post(control_plane_url, outsider, "knowledge.search", {**body, **missing})
+        assert refused.status_code == absent.status_code == 403, refused.text[:300]
+        assert refused.json()["detail"]["code"] == absent.json()["detail"]["code"]
+        assert "ivf" not in refused.text and "vector_index" not in refused.text
+        assert nonce not in refused.text.replace(text, "")
+
+    # Another org with a namespace of the same name: its own rows, by its own method.
+    there = {"org": other_org, "namespace": ns}
+    stranger = mint_test_token(org=other_org, namespaces=[ns], roles=["writer"], subject="mallory")
+    own = "minutes of the allotment society"
+    put = _post(
+        control_plane_url,
+        stranger,
+        "knowledge.add",
+        {**there, "source_uri": "doc://v", "content": own},
+    )
+    assert put.status_code == 200, put.text[:300]
+    theirs = _post(control_plane_url, stranger, "knowledge.search", {**there, **search})
+    assert theirs.status_code == 200, theirs.text[:300]
+    assert [hit["content"] for hit in theirs.json()["results"]] == [own]
+    assert theirs.json()["vector_methods"] == ["brute_force"]
+    assert theirs.json()["vector_index_skipped"] == []
+    crossed = _post(control_plane_url, stranger, "knowledge.search", {**at, **search})
+    assert crossed.status_code == 403, crossed.text[:300]
+    assert nonce not in crossed.text.replace(text, "") and "ivf" not in crossed.text
 
 
 def test_the_postings_leg_returns_no_row_of_another_scope(

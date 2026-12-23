@@ -82,6 +82,7 @@ CENSUS_OPS: dict[str, Literal["new", "changed"]] = {
             "entity.suggestions",
             "governance.declassify",
             "governance.labelled_list",
+            "grants.resolve",
             "identity.members_in",
             "knowledge.access.explain",
             "knowledge.catalog",

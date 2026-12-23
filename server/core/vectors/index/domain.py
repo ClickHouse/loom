@@ -4,7 +4,7 @@ search and the build agree on, whatever table the index copies.
 A state table holds at most one row per namespace and slot. Each slot has one kind of
 writer, so no writer overwrites another's fact:
 
-- `method`: the namespace's vector search method, `brute_force` or `hnsw`.
+- `method`: the namespace's vector search method, `brute_force`, `hnsw` or `ivf`.
 - `reset`: a request to build the index again from an empty partition; its `detail`
   holds the reason.
 - `build`: what the index build did: `queued`, `building`, `held`, `ready`, `failed`
@@ -14,6 +14,11 @@ writer, so no writer overwrites another's fact:
   setting that queues or holds the build, and `fill_started_at`, when its last fill
   statement started, by ClickHouse's clock. The row is written again each time the
   build is verified, so its `written_at` says when the index was last known whole.
+- `build` of a namespace whose method is `ivf`: what its `ivf` build did, `queued`,
+  `held`, `clustering`, `verifying`, `ready` or `failed`; its `detail` says `method:
+  ivf`. The build's `generation`, `copy` and `table` rows say which centroids reads
+  route by, whether the namespace's coded copy is complete, and the band its copy rows
+  take (`server/knowledge/app/vector_ivf_build.py`).
 - `purge`: a request to drop vector copies whose source rows a writer deleted, which
   the build's next audit answers by building the index again (both indexes: the
   document purge writes it too).
@@ -37,6 +42,7 @@ Pure: no I/O.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable, Hashable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -77,6 +83,20 @@ BUILD: Final = "build"
 PURGE: Final = "purge"
 PURGE_DUE: Final = "purge_due"
 SLOTS: Final = (METHOD, RESET, BUILD, PURGE, PURGE_DUE)
+# A slot `write_slot` may write: an `ivf` build's generation, coded copy and band rows
+# (`methods.slot`), each named as a literal of its statement.
+_WRITABLE_SLOT: Final = re.compile(r"[a-z_]+(/[a-z_]+){0,2}")
+
+
+def writable_slot(slot: str) -> str:
+    """`slot`, as a statement of `write_slot` names it; raises ValueError for a name
+    `methods.slot` does not give, or a slot of the index's own (`SLOTS`), which has its
+    own writer."""
+    if not _WRITABLE_SLOT.fullmatch(slot) or slot in SLOTS:
+        raise ValueError(f"no layered statement writes the slot {slot!r}")
+    return slot
+
+
 # How long the first windowed purge request of a namespace waits before the audit
 # rebuilds: every automatic purge of the window shares that one rebuild. The window, an
 # audit period and a rebuild stay inside the 24 hours a privacy removal's copies may
@@ -91,6 +111,7 @@ PURGE_DUE_BY: Final = timedelta(hours=22)
 
 BRUTE_FORCE: Final = "brute_force"
 HNSW: Final = "hnsw"
+IVF: Final = "ivf"
 
 # What a `build` row says. A `queued` build waits for a free build slot; a `held` one
 # has filled its index and waits for room in the memory budget, then for a slot for its
@@ -101,8 +122,22 @@ HELD: Final = "held"
 READY: Final = "ready"
 FAILED: Final = "failed"
 OFF: Final = "off"
-# Why a build failed, in its `detail`.
+# What an `ivf` build's row says while it trains and fills (`clustering`) and while it
+# checks recall (`verifying`), and what a coded copy's `copy` row says while its fill
+# walks (`backfilling`).
+CLUSTERING: Final = "clustering"
+VERIFYING: Final = "verifying"
+BACKFILLING: Final = "backfilling"
+# Where a `clustering` or `verifying` build is, in its `detail`: training the centroids,
+# copying the rows the copy lacks with their cluster (`PHASE_FILL`), moving the rows of
+# no cluster of the generation into one, checking recall.
+PHASE_TRAIN: Final = "train"
+PHASE_REWRITE: Final = "rewrite"
+PHASE_VERIFY: Final = "verify"
+# Why a build failed, in its `detail`: its recall check stayed below its floor, or an
+# `ivf` build waited too long for ClickHouse to apply the deletes of the rows it moved.
 RECALL_CHECK_FAILED: Final = "recall_check_failed"
+DELETES_UNAPPLIED: Final = "deletes_unapplied"
 # The reason a build of the release before this one gave a build it wrote as failed
 # for the index cache: this release reads such a row as held.
 CACHE_TOO_SMALL: Final = "cache_too_small"
@@ -168,6 +203,8 @@ BUILD_TIMES: Final = (STARTED_AT, DROPPED_AT, READY_AT, AUDITED_AT, QUEUED_AT)
 RESCORING_BOUND_ROWS: Final = 40_000
 # The recall@10 a build must reach on the namespace's own vectors, against the exact scan.
 RECALL_FLOOR: Final = 0.97
+# The recall@10 an `ivf` build must reach before reads route through its clusters.
+RECALL_FLOOR_METHOD: Final = 0.95
 
 # What a candidate read asks for at the default page, and the candidate list the graph
 # keeps while it is searched.

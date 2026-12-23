@@ -1945,13 +1945,14 @@ async def test_a_url_resolving_inward_is_refused_without_naming_the_address(
 ) -> None:
     resolves(monkeypatch, lambda host: [resolves_to])
     monkeypatch.setattr(settings, "memory_webhook_private_hosts", "")
-    refusal = await app.url_refusal(url)
+    refusal, reason = await app.url_refusal(url)
     assert "a private or local address" in refusal and resolves_to not in refusal
+    assert reason == ""
 
 
 @pytest.mark.asyncio
 async def test_a_url_that_does_not_parse_is_refused() -> None:
-    assert await app.url_refusal("https://[::1/x") == "the URL is not valid"
+    assert await app.url_refusal("https://[::1/x") == ("the URL is not valid", "")
     assert (await signed.pinned_target("https://[::1/x"))[0] == "the URL is not valid"
 
 
@@ -1961,12 +1962,12 @@ async def test_http_and_userinfo_are_refused_unless_allowed(
 ) -> None:
     monkeypatch.setattr(signed, "vet_host", _public)
     monkeypatch.setattr(settings, "memory_webhook_allow_http", False)
-    assert await app.url_refusal("http://chat.example/hook")
-    assert await app.url_refusal("ftp://chat.example/hook")
-    assert await app.url_refusal("https://chat.example/hook") == ""
-    assert await app.url_refusal("https://user:pw@chat.example/hook")
+    assert (await app.url_refusal("http://chat.example/hook"))[0]
+    assert (await app.url_refusal("ftp://chat.example/hook"))[0]
+    assert await app.url_refusal("https://chat.example/hook") == ("", "")
+    assert (await app.url_refusal("https://user:pw@chat.example/hook"))[0]
     monkeypatch.setattr(settings, "memory_webhook_allow_http", True)
-    assert await app.url_refusal("http://chat.example/hook") == ""
+    assert await app.url_refusal("http://chat.example/hook") == ("", "")
 
 
 @pytest.mark.asyncio
@@ -1975,11 +1976,94 @@ async def test_an_allowlisted_private_host_is_reached_by_its_name(
 ) -> None:
     resolves(monkeypatch, lambda host: ["127.0.0.1"])
     monkeypatch.setattr(settings, "memory_webhook_private_hosts", "Receiver.Local, 127.0.0.1")
-    assert await app.url_refusal("https://receiver.local:8443/h") == ""
+    assert await app.url_refusal("https://receiver.local:8443/h") == ("", "")
     assert await signed.pinned_target(
         "http://127.0.0.1:9000/h", private_hosts=settings.memory_webhook_private_host_set()
     ) == ("", "http://127.0.0.1:9000/h", "", "")
-    assert await app.url_refusal("https://other.local/h")
+    assert (await app.url_refusal("https://other.local/h"))[0]
+
+
+@pytest.fixture
+def egress_seen(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The hosts told to the egress refusal observers, under enforce with one listed host."""
+    from server.core import hosts
+
+    told: list[str] = []
+    monkeypatch.setattr(hosts, "_observers", [lambda h, c, m: told.append(h)])
+    monkeypatch.setattr(settings, "outbound_hosts_mode", "enforce")
+    monkeypatch.setattr(settings, "outbound_hosts_allowlist", "chat.example")
+    hosts._allow_cache.clear()
+    yield told
+    hosts._allow_cache.clear()
+
+
+@pytest.mark.asyncio
+async def test_an_unlisted_host_under_enforce_is_refused_with_its_reason(
+    monkeypatch: pytest.MonkeyPatch, egress_seen: list[str]
+) -> None:
+    resolves(monkeypatch, lambda host: [PUBLIC])
+    refusal, reason = await app.url_refusal("http://hooks.example.net/h")
+    assert "hooks.example.net is not on the outbound host allowlist" in refusal
+    assert reason == "egress_refused" and egress_seen == ["hooks.example.net"]
+    assert await app.url_refusal("https://chat.example/h") == ("", "")
+    with pytest.raises(ValidationError) as refused:
+        await app.handle_webhook_register(
+            WebhookRegisterInput(
+                org="acme", namespace="chat", url="https://hooks.example.net/h", secret_ref=REF
+            )
+        )
+    assert refused.value.to_detail()["reason"] == "egress_refused"
+
+
+@pytest.mark.asyncio
+async def test_a_host_that_does_not_resolve_is_refused_without_the_egress_reason(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def nowhere(host: str) -> list[str]:
+        raise OSError("no such host")
+
+    resolves(monkeypatch, nowhere)
+    monkeypatch.setattr(settings, "outbound_hosts_mode", "off")
+    with pytest.raises(ValidationError) as refused:
+        await app.handle_webhook_register(
+            WebhookRegisterInput(
+                org="acme", namespace="chat", url="https://hooks.example.net/h", secret_ref=REF
+            )
+        )
+    assert "does not resolve" in str(refused.value) and "reason" not in refused.value.extra
+
+
+@pytest.mark.asyncio
+async def test_the_security_canarys_probe_is_refused_and_leaves_no_egress_host(
+    monkeypatch: pytest.MonkeyPatch, egress_seen: list[str]
+) -> None:
+    from server.auth.context import set_current_auth
+    from server.auth.jwt import AuthInfo
+    from server.insights.domain import security_canary as canary
+    from server.operations.base import Role
+
+    monkeypatch.setattr(settings, "security_canary_org", "acme")
+    hook = WebhookRegisterInput(
+        org="acme", namespace="chat", url="https://hooks.example.net/h", secret_ref=REF
+    )
+    for subject, told in ((canary.SUBJECT, []), ("sa:other-bot", ["hooks.example.net"])):
+        egress_seen.clear()
+        set_current_auth(
+            AuthInfo(
+                subject=subject,
+                org="acme",
+                namespaces=("chat",),
+                roles=(Role.ADMIN,),
+                is_service_account=True,
+            )
+        )
+        try:
+            with pytest.raises(ValidationError) as refused:
+                await app.handle_webhook_register(hook)
+        finally:
+            set_current_auth(None)
+        assert refused.value.to_detail()["reason"] == "egress_refused"
+        assert egress_seen == told
 
 
 @pytest.mark.asyncio
@@ -2015,8 +2099,8 @@ def registered(monkeypatch: pytest.MonkeyPatch, clock: ManualClock) -> list[dict
     async def insert(row: dict[str, Any]) -> None:
         rows[:] = [r for r in rows if r["webhook_id"] != row["webhook_id"]] + [row]
 
-    async def no_refusal(url: str) -> str:
-        return ""
+    async def no_refusal(url: str) -> tuple[str, str]:
+        return "", ""
 
     monkeypatch.setattr(store, "namespace_webhooks", listed)
     monkeypatch.setattr(store, "insert_webhook", insert)

@@ -114,6 +114,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.restore:erased_chunks",
             "server.knowledge.store.restore:live_versions",
             "server.knowledge.store.restore:retired_by_delete",
+            "server.knowledge.store.vector_copy:_from_chunks",
             "server.knowledge.store.vector_index:_copy_revision",
             "server.knowledge.store.vector_index:copy_revisions_rows",
             "server.memory.store.learnings:rule_promoted",
@@ -245,6 +246,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.documents:written_since",
             "server.knowledge.store.mirrors:any_live",
             "server.knowledge.store.retired_purge:delete_chunks",
+            "server.knowledge.store.retired_purge:delete_copies",
             "server.knowledge.store.retired_purge:purgeable_documents",
             "server.knowledge.store.vector_index:_counts",
             "server.knowledge.store.vector_index:batch_end",
@@ -631,6 +633,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.embeddings:live_embedding_rows_for_key",
             "server.memory.store.embeddings:live_shared_embedding_rows_for_key",
             "server.memory.store.embeddings:status_divergence_sql",
+            "server.memory.store.embeddings:vector_models",
             "server.memory.store.entities:_mirror_rows_for_keys",
             "server.memory.store.entities:find_unentitied_keys",
             "server.memory.store.entities:heal_divergent_entities",
@@ -767,6 +770,28 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.tasks.store.runs:written_keys",
         ),
         _PLAIN,
+    ),
+    # The copy fill and the `ivf` build: they copy, move, count and sample a namespace's
+    # rows whatever a reader may see, and the recall check scores the build, serving no
+    # caller.
+    **dict.fromkeys(
+        (
+            "server.knowledge.store.vector_copy:chunk_rows",
+            "server.knowledge.store.vector_copy:cluster_sizes",
+            "server.knowledge.store.vector_copy:delete_rewritten",
+            "server.knowledge.store.vector_copy:exact_copy_neighbours",
+            "server.knowledge.store.vector_copy:fill_copy",
+            "server.knowledge.store.vector_copy:fill_rows",
+            "server.knowledge.store.vector_copy:fill_uris",
+            "server.knowledge.store.vector_copy:missing_copy",
+            "server.knowledge.store.vector_copy:recall_sample",
+            "server.knowledge.store.vector_copy:recall_vectors",
+            "server.knowledge.store.vector_copy:rewrite_rows",
+            "server.knowledge.store.vector_copy:rewritten_keys",
+            "server.knowledge.store.vector_copy:sample_clusters",
+            "server.knowledge.store.vector_copy:sample_vectors",
+        ),
+        _UPKEEP,
     ),
 }
 

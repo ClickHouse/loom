@@ -1085,6 +1085,33 @@ def test_a_binding_consent_that_cannot_be_read_answers_503_before_the_groups_are
     assert bed.outcomes == ["unavailable"] and bed.audit == []
 
 
+def test_a_member_whose_group_consent_tokens_are_revoked_gets_the_one_refusal(
+    bed: Bed, members: Members, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the exchange mints a group-consent token the revocation list refuses on
+    every request: for some 21 minutes after a person approves a consent that binds
+    audiences, their opt-out id is revoked (`consent.approve`), even once that consent is
+    revoked. The answer is the one a person no group consent covers gets, counted
+    `inactive` once their coverage is read: `not_member` or `opted_out` before it, and
+    `audience_not_permitted` while that consent binds audiences."""
+    revoked = {consent.opt_out_id("acme", "helpdesk", p) for p in ("ada", "bob")}
+    monkeypatch.setattr(revocation, "is_revoked", lambda key, **_: key in revoked)
+    emails = ("ada@example.com", "bob@example.com")
+    refused, uncovered = (_member_exchange(bed, _person(bed.key, e)) for e in emails)
+    assert (refused.status_code, refused.json()["reason"]) == (400, "delegation_required")
+    assert "access_token" not in refused.json()
+    assert refused.content == uncovered.content
+    assert bed.outcomes == ["inactive", "not_member"] and bed.audit == []
+    members.opted.add("ada")
+    opted = _member_exchange(bed, _person(bed.key))
+    members.opted.clear()
+    # While the consent that bound audiences is live, its own refusal comes first.
+    members.bound["user:ada"] = replace(bed.consent, audiences=("group:eng",))
+    bound = _member_exchange(bed, _person(bed.key))
+    assert opted.content == bound.content == uncovered.content
+    assert bed.outcomes[-2:] == ["opted_out", "audience_not_permitted"]
+
+
 @pytest.mark.parametrize(
     "over",
     [

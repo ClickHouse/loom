@@ -677,7 +677,9 @@ flushed, so a pass goes past it by at most the calls already in flight
 row judged, the model and the locks available) is followed at once by the next, for up to
 five minutes of a pass, instead of waiting the interval.
 `LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED` resolves at load: off when `LOOM_LLM_PROVIDER` or
-the provider of `LOOM_CONFLICT_RESOLVER_MODEL` is `fake`, else on; an explicit value wins.
+the provider of `LOOM_CONFLICT_RESOLVER_MODEL` is `fake` or `none`, else on; an explicit
+value wins. Over `none` a Models & keys configuration resolves it again by the same rule,
+and the judge stays `LOOM_CONFLICT_RESOLVER_MODEL`, which that configuration does not set.
 Without the model's key (one boot warning), writes are still marked, and the judge never
 takes the fake client that stands in for the key: the pass reads nothing, the worker
 warns once (and logs once when the key is back), and the rows stay owed, so they are
@@ -2732,6 +2734,15 @@ deletes, the step waits what is left of 130 s since the newest fill statement th
 postings worker started in its scope, which the namespace's `terms` row records: a
 statement that read a chunk before `chunks.supersede` ended would otherwise write its
 postings after the delete. With no fill that recent, it does not wait.
+
+The `chunk_ivf.delete` step follows `chunk_terms.erase` in both sagas. It deletes the
+scope's rows of `loom.chunk_ivf`, the coded copy of each chunk's vector, by lightweight
+delete under the legal-hold filter: those of the named namespaces, or, for a user, those
+whose row carries the user's `user_id`, which the copy takes from its chunk, in every
+namespace of the org. A partition of the table holds other namespaces' rows, so the step
+drops none. The census counts the table, so a copy row a write lands after the delete
+fails the saga and its resume runs the step again. A legal hold's release runs it for the
+released documents ([the coded copy](clickhouse.md#the-coded-copy-of-document-vectors)).
 
 The `chunk_vectors.drop` step follows `chunks.supersede` in both sagas. It removes the
 scope's rows of the index table `loom.chunk_vectors` by dropping partitions: those of
