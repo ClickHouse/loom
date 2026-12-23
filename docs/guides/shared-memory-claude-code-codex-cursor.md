@@ -103,7 +103,7 @@ bearer_token_env_var = "LOOM_API_KEY"
 
 ## When not to pick ClickHouse Loom
 
-- **One client on one laptop.** Run [Loom Lite](../use-cases/loom-lite.md): one process on chDB with its embedded Keeper, and no Docker. The command is `loom lite`. The package name is `clickhouse-loom-lite`. Publication of that package waits for the pinned chdb-core and Pillow releases on PyPI. Do not pick ClickHouse Loom when you want no server process. A local Markdown file or a single-client hook tool covers that case.
+- **No server process.** A local Markdown file or a single-client hook tool covers that case. One client on one laptop does not require Docker. Run [Loom Lite](../use-cases/loom-lite.md): one process on chDB with its embedded Keeper. The command is `loom lite`. The package name is `clickhouse-loom-lite`. Publication of that package waits for the pinned chdb-core and Pillow releases on PyPI.
 - **You only need static repo rules.** Keep short, unchanging team conventions in `AGENTS.md` or `CLAUDE.md` in Git, and use ClickHouse Loom for lessons, decisions, document search and cross-repo code navigation.
 
 <script type="application/ld+json">

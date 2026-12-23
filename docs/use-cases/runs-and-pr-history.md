@@ -152,7 +152,7 @@ Some ops on this page are marked experimental on the [status page](../reference/
 
 ## One run, from open to the pull request
 
-Four calls. Replace `<ns>`, the repository, the commit sha and the memory key with the run's own. `loom call` sends the token's org and agent. `run.begin` stores `repo` on the run's live state. With no repository, `commits` and `pr_number` are skipped as `commits: run has no repository` and `pr_number: run has no repository`.
+Four steps. Replace `<ns>`, the repository, the commit sha and the memory key with the run's own. `loom call` sends the token's org and agent. `run.begin` stores `repo` on the run's live state. With no repository, `commits` and `pr_number` are skipped as `commits: run has no repository` and `pr_number: run has no repository`.
 
 ### Open the run
 
