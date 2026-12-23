@@ -258,7 +258,8 @@ def stored_vectors(
     `label` as the leg reads (`vector_leg`). The namespace names, a key's identity and
     the model are columns of the table's order, stable across versions, so they narrow
     the read in `PREWHERE`; the namespace condition and the hash are tested after
-    `FINAL`, as the leg tests them."""
+    `FINAL`, as the leg tests them. A version in the namespace and in a readable shadow of
+    it answers once: both rows hold its text, so either distance is its own."""
     params: dict[str, Any] = {
         "org": org,
         "scope": "private",
@@ -268,20 +269,21 @@ def stored_vectors(
         "held": [(*key, sha) for key, sha in held],
         "leg_limit": len(held),
     }
-    key = label_scope.key_sql(label, params, alias="e")
+    names_key = label_scope.key_sql(label, params, alias="e")
     names = label_scope.namespaces_sql(label, params, alias="e")
     sql = f"""
         SELECT e.agent AS agent, e.user_id AS user_id, e.session_id AS session_id,
                e.memory_key AS memory_key, e.content_sha256 AS sha,
                cosineDistance(e.embedding, {{q:Array(Float32)}}) AS value_distance
         FROM loom.memory_embeddings AS e FINAL
-        PREWHERE e.org = {{org:String}} AND {key}
+        PREWHERE e.org = {{org:String}} AND {names_key}
              AND e.scope = {{scope:String}} AND e.embedding_model = {{model:String}}
              AND (e.agent, e.user_id, e.session_id, e.memory_key)
                  IN {{keys:Array(Tuple(String, String, String, String))}}
         WHERE {names} AND e.embedding_dim > 0 AND e.content_sha256 != ''
           AND (e.agent, e.user_id, e.session_id, e.memory_key, e.content_sha256)
               IN {{held:Array(Tuple(String, String, String, String, String))}}
+        LIMIT 1 BY e.agent, e.user_id, e.session_id, e.memory_key
         LIMIT {{leg_limit:UInt32}}
         """
     return sql, params
@@ -327,7 +329,8 @@ def shared_stored_vectors(
     stored vector, under `label` as the leg reads (`shared_vector_leg`). The namespace
     names, the copies' identity, model and keys narrow the read in `PREWHERE`, a prefix of
     the table's order; the namespace condition and the version are tested after `FINAL`,
-    as the leg tests them. A served copy passed the search's type filter already."""
+    as the leg tests them. A served copy passed the search's type filter already, and
+    answers once."""
     agent, user_id, session_id = SHARED_IDENTITY
     params: dict[str, Any] = {
         "org": org,
@@ -341,19 +344,20 @@ def shared_stored_vectors(
         "pairs": [(key, int(version)) for key, version in pairs],
         "leg_limit": len(pairs),
     }
-    key = label_scope.key_sql(label, params, alias="e")
+    names_key = label_scope.key_sql(label, params, alias="e")
     names = label_scope.namespaces_sql(label, params, alias="e")
     sql = f"""
         SELECT e.agent AS agent, e.user_id AS user_id, e.session_id AS session_id,
                e.memory_key AS memory_key, '' AS sha,
                cosineDistance(e.embedding, {{q:Array(Float32)}}) AS value_distance
         FROM loom.memory_embeddings AS e FINAL
-        PREWHERE e.org = {{org:String}} AND {key}
+        PREWHERE e.org = {{org:String}} AND {names_key}
              AND e.agent = {{agent:String}} AND e.user_id = {{user:String}}
              AND e.session_id = {{session:String}} AND e.scope = {{scope:String}}
              AND e.embedding_model = {{model:String}} AND e.memory_key IN {{keys:Array(String)}}
         WHERE {names} AND e.embedding_dim > 0 AND e.tombstoned_at IS NULL
           AND (e.memory_key, e.version) IN {{pairs:Array(Tuple(String, UInt64))}}
+        LIMIT 1 BY e.memory_key
         LIMIT {{leg_limit:UInt32}}
         """
     return sql, params

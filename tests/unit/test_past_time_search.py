@@ -494,6 +494,54 @@ def test_the_stored_vectors_read_answers_a_text_asked_for_that_has_its_vector() 
     ) == [("same", "s1", 0.0), ("shadowed", "h1", 0.0)]
 
 
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_a_version_in_the_namespace_and_its_shadow_answers_once() -> None:
+    """On clickhouse-local: `same` is in the namespace and in its shadow under a readable
+    label set, with one text; `then` is in the shadow alone and sorts after both. The read
+    answers each of the two once, so `same`'s second row takes no place of the
+    `leg_limit` one per version asked. Fails when the read has no `LIMIT 1 BY`: `same`'s
+    two rows fill the limit, and `then` keeps no similarity."""
+
+    def put(key: str, ns: str) -> str:
+        return (
+            "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id,"
+            " memory_key, memory_type, scope, content_excerpt, embedding, memory_key_embedding,"
+            " embedding_model, embedding_dim, version, valid_at, created_at,"
+            " last_reinforced_at, content_sha256, label_set_id)"
+            f" SELECT 'o', '{ns}', 'a', '-', '-', '{key}', 'semantic', 'private', 'text',"
+            " arrayWithConstant(3072, toFloat32(0.1)), arrayWithConstant(3072, toFloat32(0.1)),"
+            f" 'm', 3072, 1, toDateTime(0), toDateTime(0), toDateTime(0), 'h',"
+            f" {7 if ns == _SHADOW else 0}"
+        )
+
+    setup = [*clickhouse_local.EMBEDDINGS, put("same", "n"), put("same", _SHADOW)]
+    setup.append(put("then", _SHADOW))
+    held = [(("a", "-", "-", key), "h") for key in ("same", "then")]
+    sql, params = store.stored_vectors("o", "m", [0.1] * 3072, held, label=_LABEL)
+    rows = clickhouse_local.run(setup, sql, params)
+    assert sorted(r["memory_key"] for r in rows) == ["same", "then"]
+
+
+async def test_the_stored_vectors_read_takes_the_request_s_label_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The read of a words-only hit's stored vector asks the installed loader for the
+    request's scope of the namespace, as the vector leg does: a removal the request does not
+    hold is bound in its condition. Fails when `_stored_vectors` builds a plain scope of
+    the namespace."""
+    from server.core import label_scope
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld={"ns": ("gone",)})
+
+    label_scope.install(loader)
+    asked = _past_the_vector_legs_limit(monkeypatch, 0.25)
+    with degradations.unit():
+        await past_time.search_at(_asked(), INSTANTS)
+    [params] = asked
+    assert params["ls_u0"] == ["gone"] and params["lk_n"] == ["ns"]
+
+
 async def test_the_stored_vectors_of_a_full_page_are_read_a_form_field_at_a_time() -> None:
     """500 served hits (`SEARCH_TOP_K_MAX`), each a key of 120 characters under a user
     and a session id, with its hash: about 140 KB rendered, past the 128 KiB a ClickHouse
