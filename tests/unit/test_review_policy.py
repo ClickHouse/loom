@@ -832,13 +832,13 @@ async def test_a_covered_writers_own_proposal_reads_no_rule(
     w: Any = SimpleNamespace(
         input=sent.model_copy(update={"proposed": True}), existing=None, restated=False
     )
-    assert await write._review_outcome(w, None) == (False, {})
-    assert read == []
-    w.input = sent
-    assert await write._review_outcome(w, None) == (
-        True,
-        {SCOPE: rp.NamespaceRules(rp.INDEPENDENT)},
-    )
+    with rp.known():
+        assert await write._review_outcome(w, None) is False
+        assert read == []
+        w.input = sent
+        assert await write._review_outcome(w, None) is True
+        # The commit check of the pass takes the rule from here.
+        assert rp.known_rules() == {SCOPE: rp.NamespaceRules(rp.INDEPENDENT)}
     assert w.input.proposed is True
     assert read == [("o", "ns")]
 

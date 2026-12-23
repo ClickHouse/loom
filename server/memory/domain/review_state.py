@@ -230,14 +230,26 @@ def _undoes(w: ReviewRecord, target: ReviewRecord) -> bool:
 
 
 def _withdrawn(records: Sequence[ReviewRecord]) -> set[str]:
-    """The review_ids a withdraw undid (`_undoes`). Another person's withdraw of a record
+    """The review_ids a withdraw undid (`_undoes`): the record it names and, for a person's
+    confirmation, the earlier ones agents made for them of the same content, so that one
+    withdraw leaves nothing of theirs standing there. Another person's withdraw of a record
     undoes nothing."""
     by_id = {r.review_id: r for r in records}
     out: set[str] = set()
     for w in records:
         target = by_id.get(w.withdraws) if w.action == "withdraw" else None
-        if target is not None and _undoes(w, target):
-            out.add(target.review_id)
+        if target is None or not _undoes(w, target):
+            continue
+        out.add(target.review_id)
+        if target.action in PERSON_ACTIONS:
+            out.update(
+                r.review_id
+                for r in records
+                if AS_AGENT in r.fields
+                and r.actor == target.actor
+                and r.sha256_after == target.sha256_after
+                and r.at < w.at
+            )
     return out
 
 
@@ -556,7 +568,9 @@ def stands_at(records: Sequence[ReviewRecord], current_sha256: str) -> bool:
 def attestation_agrees(row: RowFacts, records: Sequence[ReviewRecord], proj: Projection) -> bool:
     """The stored attestation says what `proj` says: both attest or neither, and when both,
     the same folded actor, by the same `via`, with `verified_at` at the projection's
-    second or newer than every record (a standing actor's repeat)."""
+    second or newer than every record (a standing actor's repeat). A person's own
+    attestation is compared with people's own confirmations alone: no record an agent or a
+    service account adds later takes back the time of the person's repeat."""
     stored = trust.attests(row.verified_by, row.verified_sha256, row.current_sha256)
     if stored != bool(proj.actor):
         return False
@@ -569,8 +583,10 @@ def attestation_agrees(row: RowFacts, records: Sequence[ReviewRecord], proj: Pro
         return False
     if at == _second(proj.at):
         return True
-    ordered = _ordered(records)
-    return bool(ordered) and at > max(_second(r.at) for r in ordered)
+    kind = _ordered(records)
+    if proj.persons_own:
+        kind = _own_calls([r for r in kind if r.action in PERSON_ACTIONS])
+    return bool(kind) and at > max(_second(r.at) for r in kind)
 
 
 def own_standing(records: Sequence[ReviewRecord], caller: str) -> ReviewRecord | None:

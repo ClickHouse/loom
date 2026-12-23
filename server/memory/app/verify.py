@@ -3,7 +3,8 @@
 Reinforce with provenance. `memory.pin` protects a fact from conflict
 eviction; `memory.verify` records WHO looked at it and against WHICH content.
 The attestation is bound to the canonical content hash, so a later edit does
-not erase it — it makes it stale, visibly, until someone re-verifies.
+not erase it — it makes it stale, visibly, until someone re-verifies. A person's
+own edit of a text a person verified verifies the new text (`protection.vouched`).
 
 Rules, all enforced here rather than trusted from the body:
 
@@ -44,7 +45,8 @@ Rules, all enforced here rather than trusted from the body:
     (a person), a `process_checked` (a service account) or, for a revoke of a standing
     one, `cleared`, then writes over that head the attestation the records project, which
     names the earliest person other than the writer whose confirmation stands at this
-    content (else the writer).
+    content (else the writer), from the ones people made themselves before those agents
+    made for them.
 """
 
 from __future__ import annotations

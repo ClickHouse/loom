@@ -276,13 +276,16 @@ async def test_content_edited_during_the_wait_is_refused_before_a_record(
 async def test_a_process_check_never_displaces_a_person(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    alice = world.add("confirm", "human:alice", 1)
-    attested = _decision(verified_by="human:alice", verified_sha256=SHA, verified_at=alice.at)
+    world.add("confirm", "human:alice", 1)
+    again = (T0 + timedelta(seconds=5)).replace(tzinfo=None)  # alice's repeat: no record
+    attested = _decision(verified_by="human:alice", verified_sha256=SHA, verified_at=again)
     ch = _wire(monkeypatch, attested)
     set_current_auth(_token("ci-bot", sa=True))
-    await _verify()
+    out = await _verify()
     assert world.actions()[-1] == ("process_checked", "process:ci-bot", "memory.verify")
-    assert _written(ch)["verified_by"] == "human:alice"
+    row = _written(ch)
+    assert (row["verified_by"], row["verified_at"]) == ("human:alice", again)
+    assert out.attestation_kept and row["confirmed_at"] is not None
 
 
 async def test_a_revoke_clears_what_stands(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:

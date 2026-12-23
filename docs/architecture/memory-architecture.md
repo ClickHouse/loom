@@ -2606,7 +2606,8 @@ the names of the fields a correction changed (never text), a reason and a note. 
 fields, which no read serves: `projection` puts the confirmations people made themselves
 before it, and the attestation it projects alone is marked `verified_via` `agent`. The
 person's own confirmation after it is no repeat. A `withdraw` names the record it
-undoes. `server/memory/domain/review_state.py` holds every fold, with no I/O:
+undoes; one of a confirmation also undoes the earlier `as_agent` ones of the same actor
+and content. `server/memory/domain/review_state.py` holds every fold, with no I/O:
 `live_reviews`, `derive_confirmation`, `projection`, `repeat_of`, `adopted`,
 `standing_reject`, `expected_status`, `edge_moves`, `allowed_actions`.
 `server/memory/store/decision_reviews.py` holds every statement, and
@@ -2617,8 +2618,9 @@ undoes. `server/memory/domain/review_state.py` holds every fold, with no I/O:
   the head, write the record, then the projected attestation. A repeat by an actor who
   already stands at the current content writes no record: its `verified_at` moves to the
   first whole second after the newest record, so an event that made the memory stale
-  reads fresh again. A revoke decides from the records, not from the column, whether
-  anything stands.
+  reads fresh again. An agent's or a service account's call over a person's own
+  confirmation moves `confirmed_at` instead and leaves `verified_at`. A revoke decides
+  from the records, not from the column, whether anything stands.
 - **A person's review.** `decision.review` takes the same lease, reads the head, the
   records, the decision's edges, the cited meeting's facts, the caller's verified emails
   and their write and admin roles on the namespace side by side, and decides on the head

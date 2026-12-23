@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -12,14 +12,24 @@ import pytest
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import sha256_value
 from server.memory.api.models_bulk import MemoryBulkSetInput
+from server.memory.api.models_crud import MemorySetInput
 from server.memory.app import bulk_set, provenance
+from server.memory.app.write import handle_memory_set
 from server.memory.domain import protection as p
 from server.memory.domain.decision_schema import PROPOSED_TAG
 from server.memory.domain.record_kinds import SET_ASIDE_TAGS
-from server.memory.store import protection_gate
-from server.memory.store.rows import MemoryRow, build_memory_version_row, identity_key
+from server.memory.domain.review_policy import NamespaceRules
+from server.memory.store import protection_gate, review_gate
+from server.memory.store.rows import (
+    MemoryRow,
+    build_memory_version_row,
+    identity_key,
+    served_now,
+)
+from server.settings import settings
 from tests.unit.bulk_stubs import BatchEmbedder, StubCH, no_delete_in_flight, wire_stubs
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+from tests.unit.memory_store import MemoryStore, wire_memory_store
 
 NOW = naive_utc_now().replace(microsecond=0)
 LATER, SOON, PAST = NOW + timedelta(days=9), NOW + timedelta(days=1), NOW - timedelta(days=1)
@@ -224,6 +234,47 @@ async def test_a_persons_batch_vouches_for_its_text_and_an_extraction_for_none(
     by, text = ("human:ann@acme.com", TEXT) if extracted else ("human:bo@acme.com", OTHER)
     assert (row["verified_by"], row["verified_sha256"]) == (by, sha256_value(text))
     assert row["content_sha256"] == sha256_value(OTHER)
+
+
+@pytest.mark.parametrize(
+    ("end", "sent", "stored"),
+    [
+        (SOON, None, SOON),  # none named: the row's own stays
+        (SOON, LATER, LATER),
+        (LATER, SOON, "expire"),
+        (PAST, None, None),  # past, so reads would hide the text said again
+    ],
+    ids=["kept", "later", "earlier", "ended"],
+)
+async def test_an_agents_restatement_and_the_end_of_a_protected_memory(
+    monkeypatch: pytest.MonkeyPatch, end: datetime, sent: datetime | None, stored: Any
+) -> None:
+    async def people_only(_ch: Any, _org: str, namespaces: Any) -> dict[str, NamespaceRules]:
+        return dict.fromkeys(namespaces, NamespaceRules("", p.PEOPLE))
+
+    store = MemoryStore()
+    wire_memory_store(monkeypatch, store)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda _self: True)
+    monkeypatch.setattr(review_gate, "read", people_only)
+
+    async def write(*, own: bool, **fields: Any) -> dict[str, Any]:
+        monkeypatch.setattr(protection_gate, "_own_call", lambda: own)
+        body = {"agent": "a", "memory_key": "refunds", "value": TEXT, "classify": False}
+        await handle_memory_set(MemorySetInput(org="acme", namespace="team", **body, **fields))
+        head = store.head(memory_key="refunds")
+        assert head is not None
+        return head
+
+    held = await write(own=True, pinned=True, valid_to=end)
+    if stored == "expire":
+        with pytest.raises(p.MemoryProtectedError) as refused:
+            await write(own=False, valid_to=sent)
+        assert refused.value.extra["refused_action"] == "expire"
+        assert store.head(memory_key="refunds") == held
+        return
+    row = await write(own=False, valid_to=sent)
+    assert row["version"] > held["version"] and row["valid_to"] == stored
+    assert served_now(row) and (row["pinned"], row["pinned_by"]) == (1, "")
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

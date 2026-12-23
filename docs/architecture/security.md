@@ -1778,12 +1778,13 @@ and in every scope.
   `confirmed_at` alone, and its `memory.set` of the same text over a protected row keeps the
   row's type, scope and higher confidence and, where the write names neither, its end and
   sensitivity, with the rule on or off: the sensitive retention window ends no such row
-  sooner. A `memory.update` that keeps the text keeps the stored sensitivity too; the
-  sensitivity sweep labels a secret in it. That `memory.set` and that `memory.update`
-  retire no protected row as a duplicate of a near one (`protection.undemoted`). A
-  `memory.bulk_set` entry that repeats the text and changes no pin, expiry, sensitivity,
-  scope or stage writes no row. One that changes any of them is stored as sent, and under
-  the rule the commit refuses the batch when that weakens the row.
+  sooner. An end that has passed is not kept: the row is served again. A `memory.update`
+  that keeps the text keeps the stored sensitivity too; the sensitivity sweep labels a
+  secret in it. That `memory.set` and that `memory.update` retire no protected row as a
+  duplicate of a near one (`protection.undemoted`). A `memory.bulk_set` entry that repeats
+  the text and changes no pin, expiry, sensitivity, scope or stage writes no row. One that
+  changes any of them is stored as sent, and under the rule the commit refuses the batch
+  when that weakens the row.
 - **Who a pin belongs to.** A person's own call that asks for the pin makes an agent's pin
   theirs. A pin a write only carries keeps its maker (`provenance.carried_pin`): a rename
   that keeps the text (`memory.move`), `decision.outcome` and a correction in

@@ -491,7 +491,9 @@ async def on_verify(row: MemoryRow, *, actor: str, revoke: bool, sha: str) -> Ve
             await _insert_records(row, records, [new], sha)
     after = [*records, new] if new is not None else records
     proj = projection(after, current_sha256=sha, head_actor=facts.head_actor)
-    kept = not revoke and bool(mark) and proj.persons_own
+    # A process's check is never a person's own call, on a server without sign-in either.
+    by_agent = bool(mark) or actor.startswith(trust.PROCESS_PREFIX)
+    kept = not revoke and by_agent and proj.persons_own
     if repeat is not None and not kept and proj.actor and repeat.action in kind_of(proj.actor):
         proj = proj._replace(at=next_second(_now(), max(r.at for r in after)))
     says_more = new is not None if revoke else not kept

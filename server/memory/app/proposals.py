@@ -450,7 +450,7 @@ async def decide(
         effects[str(row.memory_id)] = (gone, flagged)
         to_write.append(
             _decided_version(
-                row, decision, actor, reason, flagged=flagged, kind=kind, adopt=adopt, mark=mark
+                row, decision, actor, reason, mark=mark, flagged=flagged, kind=kind, adopt=adopt
             )
         )
         if kind:
@@ -868,14 +868,15 @@ def _decided_version(
     actor: str,
     reason: str,
     *,
+    mark: str,
     flagged: list[str] | None = None,
     kind: str = "",
     adopt: bool = False,
-    mark: str = "",
 ) -> dict[str, Any]:
-    """The version that records `decision` on `row`. `flagged`: the peers an accept
-    flags as conflicting beside it (`_keep_effects`), which land it `conflicted`. `mark`:
-    who the acceptance's attestation says made it (`provenance.hold_mark`).
+    """The version that records `decision` on `row`. `mark`: who the acceptance's
+    attestation says made it (`provenance.hold_mark`), '' for the other decisions.
+    `flagged`: the peers an accept flags as conflicting beside it (`_keep_effects`), which
+    land it `conflicted`.
     `kind`: how an acceptance attests nothing (`_refusal`): it records no verifier.
     `adopt`: the keep is a person's adoption of a capture, so the row drops
     `decision:proposed` and its roles join the user's (`memory_stage.adopted_tags`); a

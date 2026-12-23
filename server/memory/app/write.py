@@ -431,9 +431,9 @@ async def _set_expiry(
     _cfg_task: Any,
     resolved_memory_type: str,
     *,
-    holds: bool = False,
+    held: bool = False,
 ) -> datetime | None:
-    """Phase 3 of memory.set: the expiry the new version row carries. `holds`: an agent's
+    """Phase 3 of memory.set: the expiry the new version row carries. `held`: an agent's
     restatement of a protected row, which sets none the caller did not send."""
     from server.memory.app import conflicts as _cf
     from server.observability.otel import traced
@@ -455,7 +455,7 @@ async def _set_expiry(
         # re-setting an expired key is a fresh write, not a revival of a
         # row the reads already hide.
         expires_at = existing.expires_at
-    elif holds or _lock.refuses(existing, "expire"):
+    elif held or _lock.refuses(existing, "expire"):
         # A read_only lock and a protected row refuse an expiry change, so the type's
         # retention is not applied.
         expires_at = None
@@ -546,7 +546,7 @@ async def _set_prepare_value(w: _SetWrite) -> None:
     # Detected on the decoded value: in the stored JSON a token after a newline loses its
     # word boundary.
     decoded_value = await decoded_text(serialized_value)
-    if w.holds and not input.sensitivity:
+    if w.held and not input.sensitivity:
         effective_sensitivity = existing.sensitivity
     else:
         effective_sensitivity = await resolve_level(input.sensitivity, decoded_value)
@@ -556,7 +556,7 @@ async def _set_prepare_value(w: _SetWrite) -> None:
 
     # A restatement of a held row that leaves its level and end alone starts no window, which
     # would end sooner what a person stands behind.
-    unchanged = w.holds and (effective_sensitivity, expires_at) == (
+    unchanged = w.held and (effective_sensitivity, expires_at) == (
         existing.sensitivity,
         existing.expires_at,
     )
@@ -830,7 +830,9 @@ async def _handle_memory_set(
 
 
 async def _memory_set_phases(input: MemorySetInput) -> MemorySetOutput:
-    """memory.set, as its phases in order (each `_set_*` above says what it does).
+    """memory.set, as its phases in order (each `_set_*` above says what it does). A pass
+    reads the namespace's rules once: what its guard or its review step reads, its commit
+    check takes (`review_policy.known`).
 
     Under the Postgres authority a write whose key's head changed before its commit
     starts over (HeadMoved), reusing its vectors, at most LOOM_PG_ADMISSION_ROUNDS
@@ -882,16 +884,21 @@ async def _pin_maker(input: MemorySetInput) -> str:
 
 def _as_held(input: MemorySetInput, head: MemoryRow) -> MemorySetInput:
     """An agent's restatement of the protected `head`, which weakens nothing it holds: its
-    type, scope, repository and end stay, and its confidence is not lowered. A scope the
-    write names itself stays in it, for the commit to refuse another one."""
+    type, scope, repository and end stay, and its confidence is not lowered. A scope or an
+    end the write names itself stays in it, for the commit to refuse another scope or an
+    earlier end. An end that has passed is not kept, as a past expiry is not (`_set_expiry`):
+    reads would hide the text the write says is true."""
     tags = input.tags
     if not (input._states_scope or fact_scope.is_scoped(tags)):
         plain = (t for t in tags if not t.startswith(fact_scope.SCOPE_TAG_PREFIXES))
         tags = [*fact_scope.scope_tag_subset(head.tags), *plain]
+    valid_to = input.valid_to
+    if valid_to is None and head.valid_to is not None and head.valid_to > naive_utc_now():
+        valid_to = head.valid_to
     return input.model_copy(
         update={
             "memory_type": head.memory_type,
-            "valid_to": head.valid_to,
+            "valid_to": valid_to,
             "tags": tags,
             "confidence": max(input.confidence, head.confidence),
         }
@@ -923,8 +930,8 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
     # Same key, same bytes → a reinforcement. A lock or a pin refuses a changed value before
     # anything is embedded.
     _restated, _pin_refusal = await _guard_existing_row(existing, input, retyped_from, holder)
-    holds = _restated and protection_gate.holds(existing)
-    if holds and existing is not None:
+    held = _restated and protection_gate.holds(existing)
+    if held and existing is not None:
         resolved_memory_type = existing.memory_type  # `_as_held` keeps it
     # A base64, double-encoded or over-cap value is stored as given (a value is a value), and
     # so is a type memory.search leaves out: the answer says so once per line, a dry run
@@ -948,9 +955,9 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
             input = input.model_copy(update={"tags": kept})
             advice.append(fact_scope.KEPT_ADVISORY)
 
-    if holds and existing is not None:
+    if held and existing is not None:
         input = _as_held(input, existing)
-    expires_at = await _set_expiry(input, existing, _cfg_task, resolved_memory_type, holds=holds)
+    expires_at = await _set_expiry(input, existing, _cfg_task, resolved_memory_type, held=held)
 
     w = _SetWrite(
         input=input,
@@ -959,18 +966,16 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
         existing=existing,
         expires_at=expires_at,
         restated=_restated,
-        holds=holds,
+        held=held,
         persons_pin=persons_pin,
         hold_mark=await _pin_maker(input),
         head=head,
         evidence_class=await _evidence_class(input, existing if _restated else None),
         policy=policy,
     )
-    review, rules = await _review_outcome(w, ch)
-    # The commit check of this pass reads the rules no second time.
+    review = await _review_outcome(w, ch)
     try:
-        with review_policy.known(rules):
-            out = await _set_decided(w, ch, _cfg_task, embedder, review=review)
+        out = await _set_decided(w, ch, _cfg_task, embedder, review=review)
     finally:
         if w.inserted:
             # The status of the hypotheses this row's evidence or retype changes, once the
@@ -986,11 +991,10 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
     return out
 
 
-async def _review_outcome(w: _SetWrite, ch: Any) -> tuple[bool, review_policy.ReadRules]:
-    """What the namespace's review rule makes of the write, once a pass: whether it
-    continues as a proposal, and the rule read for it ({} for a write the rule does not
-    cover). Under the rule a covered write is stored as a proposal, as a write that sent
-    `proposed` is; a restatement of the served row is stored as it is. A failed read
+async def _review_outcome(w: _SetWrite, ch: Any) -> bool:
+    """Whether the namespace's review rule makes the write continue as a proposal, asked
+    once a pass. Under the rule a covered write is stored as a proposal, as a write that
+    sent `proposed` is; a restatement of the served row is stored as it is. A failed read
     refuses the write with 503. A write that sent `proposed` itself reads no rule: its
     row is never one the commit check judges."""
     input = w.input
@@ -998,13 +1002,13 @@ async def _review_outcome(w: _SetWrite, ch: Any) -> tuple[bool, review_policy.Re
     if input.proposed or not review_policy.decides(
         writer, input.user_id, input.session_id, dry_run=input.dry_run
     ):
-        return False, {}
+        return False
     rules = await review_gate.rule_of(ch, input.org, input.namespace)
     rule = rules[(input.org, input.namespace)].review
     if not review_policy.proposes(rule, w.existing, w.restated):
-        return False, rules
+        return False
     w.input = input.model_copy(update={"proposed": True})
-    return True, rules
+    return True
 
 
 def _waits_for_review(out: MemorySetOutput) -> bool:

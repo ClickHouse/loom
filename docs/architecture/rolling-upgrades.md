@@ -16202,8 +16202,9 @@ in ClickHouse as before.
        ClickHouse N-1's own pin or verification over an agent's would keep the word
        `agent`, so N writes `agent` once every live process runs the migration
        (`server.core.ifc.HOLD_COLUMNS_MIGRATION`), and `''` until then. N-1 reads a
-       decision's review record that names `as_agent` as the person's own, so the
-       attestation it projects from one protects the decision until N projects it again.
+       decision's review record that names `as_agent` as the person's own, one the
+       person's withdraw undid for N included, so the attestation it projects from one
+       protects the decision until N projects it again.
      - A commit N-1 serves reads no `memory_protection`: it stores an agent's change of a
        protected memory.
      - `changed_at`, `deps_changed`, `deps_more` and `deps_checked_commit` of

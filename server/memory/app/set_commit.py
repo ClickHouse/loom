@@ -313,7 +313,7 @@ class _SetWrite:
     had_existing_row: bool = False
     restated: bool = False
     # An agent's restatement of a protected row: what the row holds stays as it is.
-    holds: bool = False
+    held: bool = False
     # Whether the pin sent is a person's (`protection.pin_mark`), which the one the guard sets
     # for a restatement of a pinned row is not, and who a new pin records as its maker.
     persons_pin: bool = False
@@ -903,7 +903,7 @@ async def _set_conflict_verdict(
         person_attested=_attested(w),
         source_trace=str(w.memory_row.get("source_trace") or ""),
     )
-    if w.holds and conflict_result.verdict != "merge":  # a merge leaves the row as it is
+    if w.held and conflict_result.verdict != "merge":  # a merge leaves the row as it is
         conflict_result = protection.undemoted(conflict_result, w.existing)
     # The rows the verdict was reached against ride the response so the caller can act on
     # the verdict without a second read.

@@ -13,7 +13,7 @@ from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from datetime import timedelta
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from fastapi import HTTPException
 
@@ -1364,23 +1364,30 @@ async def _embed_and_check(
     return embedding, key_embedding, key_text, conflict_result, retired_vec
 
 
-async def _revised_holds(
-    existing: MemoryRow, new_sha: str, *, pipeline: bool
-) -> tuple[dict[str, Any], bool, bool]:
-    """The columns a new text changes of who stands behind it: the attestation a person's own
-    edit writes over a text a person verified, and who made the pin the row keeps, which is no
-    longer the person who pinned a row that expired (`provenance.carried_pin`). And whether a
-    person attested the version's text, by that edit or by the row's attestation, which it
-    carries and which still binds a value it keeps, and whether an agent keeps the text of a
-    row a person stands behind (`protection_gate.holds`)."""
-    holds = {} if pipeline else app_provenance.vouched(existing, new_sha, at=written_now())
-    attested = bool(holds) or memory_stage.person_attested(
+class _Standing(NamedTuple):
+    """Who stands behind a revision's text."""
+
+    # What a new text changes: the attestation a person's own edit writes over a text a person
+    # verified, and who made the pin the row keeps, which is no longer the person who pinned a
+    # row that expired (`provenance.carried_pin`).
+    columns: dict[str, Any]
+    # A person attested the text, by that edit or by the row's attestation, which the version
+    # carries and which still binds a value it keeps.
+    attested: bool
+    # An agent keeps the text of a row a person stands behind (`protection_gate.holds`).
+    held: bool
+
+
+async def _standing_behind(existing: MemoryRow, new_sha: str, *, pipeline: bool) -> _Standing:
+    """Who stands behind the text of the hash `new_sha` once it is written over `existing`."""
+    columns = {} if pipeline else app_provenance.vouched(existing, new_sha, at=written_now())
+    attested = bool(columns) or memory_stage.person_attested(
         existing.verified_by, existing.verified_sha256, new_sha
     )
     if existing.pinned and new_sha != existing.content_sha256:
-        holds["pinned_by"] = await app_provenance.carried_pin(existing)
+        columns["pinned_by"] = await app_provenance.carried_pin(existing)
     held = new_sha == row_content_sha256(existing) and protection_gate.holds(existing)
-    return holds, attested, held
+    return _Standing(columns, attested, held)
 
 
 async def _write_revision(
@@ -1414,14 +1421,14 @@ async def _write_revision(
 
     # Refuse a blacklisted value as memory.set does, so an edit cannot smuggle one in.
     policy = await refuse_blacklisted(input.org, existing.namespace, serialized_value)
-    holds, attested, held = await _revised_holds(existing, new_sha, pipeline=pipeline)
-    pin_asked = await pin_guard.refuse_new_text(existing, new_sha, new_tags, holds, ch=ch)
+    behind = await _standing_behind(existing, new_sha, pipeline=pipeline)
+    pin_asked = await pin_guard.refuse_new_text(existing, new_sha, new_tags, behind.columns, ch=ch)
 
     # The new value meets memory.set's conflict check BEFORE the version is written, so a pinned
     # contradiction never lands; a non-searchable type meets none. It is labelled as memory.set
     # labels one: a value that now holds a high shape is 'high' and is not embedded.
     sensitivity, new_tags = await update_sensitivity(
-        existing, serialized_value, new_tags, held=held
+        existing, serialized_value, new_tags, held=behind.held
     )
     # The list the revision declares, or the row's entities its new value still names.
     declared = input.entities is not None
@@ -1444,8 +1451,8 @@ async def _write_revision(
         op=op,
         probe=not pipeline,
         tags=new_tags,
-        attested=attested,
-        held=held,
+        attested=behind.attested,
+        held=behind.held,
     )
     duplicate_of_id, status_cols = _status_columns(conflict_result)
     # value_json only for dict-shaped values (CH JSON rejects primitives).
@@ -1483,7 +1490,7 @@ async def _write_revision(
             else {}
         ),
         **status_cols,
-        **holds,
+        **behind.columns,
     )
     if not pin_asked:
         await pin_guard.refuse_beside_pin(memory_row, ch=ch, head=existing)
@@ -1555,7 +1562,7 @@ async def _write_revision(
             ch,
             await cfg_task,
             follows,
-            person_attested=attested,
+            person_attested=behind.attested,
             pipeline=pipeline,
             retired_vec=retired_vec,
             landed=conflict_result,

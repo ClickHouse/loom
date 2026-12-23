@@ -117,6 +117,21 @@ def test_confirmations_fold_newest_first_and_withdraws_undo_their_own() -> None:
     assert by([a, b, withdraw(a, B, 3)]) == [B, A]
 
 
+def test_a_persons_withdraw_undoes_what_agents_confirmed_for_them() -> None:
+    """One withdraw is enough where the person confirmed what an agent had confirmed with
+    their token: they stand behind that content no more."""
+    agents = rec("confirm", A, 1, fields=(AS_AGENT,))
+    own = rec("confirm", A, 2)
+    records = [agents, own, withdraw(own, A, 3)]
+    assert state(records) == "unconfirmed" and proj(records) == Projection("", None)
+    assert "withdraw" not in offered(can_write=True, records=records)[0]
+    # Another person's, one of other content and a later one stand.
+    others = rec("confirm", B, 1, fields=(AS_AGENT,))
+    assert by([others, *records]) == [B]
+    assert by([rec("confirm", A, 1, sha=S2, fields=(AS_AGENT,)), *records], sha=S2) == [A]
+    assert by([*records, rec("confirm", A, 4, fields=(AS_AGENT,))]) == [A]
+
+
 def test_a_confirmation_of_earlier_content_is_a_stale_review() -> None:
     c = derive_confirmation([rec("confirm", A, 1)], current_sha256=S2, head_actor=EXTRACTOR)
     assert (c.state, c.stale_review) == ("unconfirmed", True)
@@ -275,8 +290,28 @@ def test_columns_behind_a_withdraw_disagree() -> None:
     p = proj([a, b, w])
     stale = facts(verified_by=A, verified_sha256=S, verified_at=b.at.replace(microsecond=0))
     assert not attestation_agrees(stale, [a, b, w], p)
-    same_second = facts(verified_by=A, verified_sha256=S, verified_at=w.at.replace(microsecond=0))
-    assert not attestation_agrees(same_second, [a, b, w], p)
+    # Later than every confirmation, so the time of A's repeat: no withdraw takes it back.
+    repeated = facts(verified_by=A, verified_sha256=S, verified_at=w.at.replace(microsecond=0))
+    assert attestation_agrees(repeated, [a, b, w], p)
+
+
+def test_no_agents_record_takes_back_the_time_of_a_persons_repeat() -> None:
+    own = rec("confirm", A, 1)
+    repeated = facts(verified_by=A, verified_sha256=S, verified_at=T0 + timedelta(seconds=5))
+    for later in (rec("process_checked", P, 6), rec("confirm", B, 6, fields=(AS_AGENT,))):
+        assert attestation_agrees(repeated, [own, later], proj([own, later]))
+    others = rec("confirm", B, 6)
+    assert not attestation_agrees(repeated, [own, others], proj([own, others]))
+    # An attestation only an agent gave keeps no time against a later record.
+    agents = rec("confirm", A, 1, fields=(AS_AGENT,))
+    check = rec("process_checked", P, 6)
+    marked = facts(
+        verified_by=A,
+        verified_sha256=S,
+        verified_at=T0 + timedelta(seconds=5),
+        verified_via="agent",
+    )
+    assert not attestation_agrees(marked, [agents, check], proj([agents, check]))
 
 
 # adopted
