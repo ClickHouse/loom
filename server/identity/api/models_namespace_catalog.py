@@ -204,7 +204,7 @@ class NamespaceSummaryOutput(AudienceEcho):
 
 # `attribute`: a memory-key attribute (`pet`, `employer`, `pet_name`); with
 # `cardinality` it says whether a subject holds one value or many for it.
-_OntologyKind = Literal["entity_type", "relation_verb", "attribute"]
+OntologyKind = Literal["entity_type", "relation_verb", "attribute"]
 
 
 _OntologyStatus = Literal["accepted", "pending", "tombstoned"]
@@ -247,7 +247,7 @@ class NamespaceRegisterOntologyInput(PerItemInput, AudienceInput):
     org: str
     namespace: str
     # `entity_type`, `relation_verb` or `attribute` (a memory-key attribute).
-    kind: _OntologyKind
+    kind: OntologyKind
     # The name the extractor should prefer; registering it again replaces the entry.
     name: str = Field(min_length=1, max_length=200)
     # Free text on what the name means, at most 4000 characters (a stored description is
@@ -442,7 +442,7 @@ class NamespaceRegisterOntologyOutput(AudienceEcho):
 class NamespaceListOntologyInput(ReplyResume, PerItemInput, AudienceInput):
     org: str
     namespace: str
-    kind: _OntologyKind | None = None  # None = both
+    kind: OntologyKind | None = None  # None = both
     # Only entries with this status; None lists every status.
     status: _OntologyStatus | None = "accepted"
     # Only `seed` or only `namespace` entries; None lists both.

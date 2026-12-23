@@ -8,7 +8,7 @@ from typing import Annotated
 from pydantic import Field
 
 from server.core.read_envelope import AudienceEcho, AudienceInput
-from server.identity.api.models_namespace_catalog import _OntologyKind, _OntologyRef
+from server.identity.api.models_namespace_catalog import OntologyKind, _OntologyRef
 from server.identity.domain.vocabulary import CODE_REFS_MAX
 from server.operations.arguments import PerItemInput
 
@@ -24,7 +24,7 @@ class NamespaceConfirmOntologyInput(PerItemInput, AudienceInput):
     org: str
     namespace: str
     # The entry's kind and name.
-    kind: _OntologyKind
+    kind: OntologyKind
     name: str = Field(min_length=1, max_length=200)
     # Every commit you read a change at (7 to 40 hex each), as `namespace.list_ontology`
     # shows them in the stale refs' `commit`: one per stale ref at most, in any order.

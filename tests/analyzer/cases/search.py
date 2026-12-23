@@ -15,11 +15,13 @@ from server.memory.domain.search_types import SearchQuery
 from tests.analyzer.cases._common import (
     AGENT,
     MODEL,
+    NARROWING,
     NS,
     ORG,
     VEC,
     chunk_cand,
     fact_hit,
+    label_for,
     rows_by_substring,
 )
 from tests.analyzer.corpus import Case, RecordingCH
@@ -40,6 +42,9 @@ def _q(**overrides: Any) -> SearchQuery:
         "query_text": "deploy window friday",
     }
     base.update(overrides)
+    if NARROWING.get() and "label" not in overrides:
+        # A leg driven alone reads the scope the search would have loaded for it.
+        base["label"] = label_for([base["namespace"]])
     return SearchQuery(**base)
 
 

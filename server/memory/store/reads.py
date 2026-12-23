@@ -12,10 +12,11 @@ from operator import itemgetter
 from typing import Any
 from uuid import UUID
 
-from server.core import pg, usage_counters
+from server.core import label_scope, pg, usage_counters
 from server.core.ch import sequential_reads_active
 from server.core.datetimes import as_aware_utc, naive_utc_now
 from server.core.hashing import hash_text, served_content_sha256
+from server.core.label_scope import LabelScope
 from server.core.naming import named
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.retention_stamps import STAMP_COLUMNS
@@ -906,7 +907,8 @@ async def key_heads_across_sessions(
 ) -> list[dict[str, Any]]:
     """The newest version of each of `memory_keys` across the sessions of the identity
     `(org, namespace, agent, user_id)` that `scope` may read, tombstones and every status
-    included: `memory_key`, `deleted`, `head_status`, `head_sha256`, `head_sensitivity`.
+    included: `memory_key`, `deleted`, `head_status`, `head_sha256`, `head_sensitivity`,
+    `head_valid_to`.
     Sequentially consistent, since a write decides on the answer; under Postgres, the
     authority's heads."""
     if not memory_keys:
@@ -930,7 +932,8 @@ async def key_heads_across_sessions(
                argMax(tombstoned_at IS NOT NULL, version) AS deleted,
                argMax(status, version) AS head_status,
                argMax(content_sha256, version) AS head_sha256,
-               argMax(sensitivity, version) AS head_sensitivity
+               argMax(sensitivity, version) AS head_sensitivity,
+               argMax(tuple(valid_to), version).1 AS head_valid_to
         FROM loom.memory
         WHERE org = {{org:String}}
           AND namespace = {{ns:String}}
@@ -1742,12 +1745,13 @@ async def find_related_by_entities(
 
     If source_entities is empty, related_rows is also empty (no query).
     Both statements stay inside `scope`. The scan and the excerpt fetch are not one
-    snapshot: a match whose scanned version is gone before the fetch is left out.
+    snapshot: a match whose scanned version is gone before the fetch is left out. A row
+    the request may not read (`label_scope`) is neither the source nor a match.
     """
     ch = ch or _default_client()
+    label = await label_scope.scope(identity.org, [identity.namespace])
     source_params: dict[str, Any] = {
         "org": identity.org,
-        "ns": identity.namespace,
         "agent": identity.agent,
         "uid": identity.user_id,
         "sid": identity.session_id,
@@ -1759,7 +1763,7 @@ async def find_related_by_entities(
         SELECT entities, sensitivity
         FROM loom.memory FINAL
         WHERE org = {{org:String}}
-          AND namespace = {{ns:String}}
+          AND {label_scope.namespaces_sql(label, source_params)}
           AND agent = {{agent:String}}
           AND user_id = {{uid:String}}
           AND session_id = {{sid:String}}
@@ -1787,7 +1791,6 @@ async def find_related_by_entities(
     # value column of every candidate (66 MB for four hits).
     related_params: dict[str, Any] = {
         "org": identity.org,
-        "ns": identity.namespace,
         "ents": list(dict.fromkeys(n for g in shared for n in g)),
         "groups": shared,
         "key": memory_key,
@@ -1809,7 +1812,7 @@ async def find_related_by_entities(
             arrayCount(g -> hasAny(entities, g), {{groups:Array(Array(String))}}) AS overlap_count
         FROM loom.memory FINAL
         WHERE org = {{org:String}}
-          AND namespace = {{ns:String}}
+          AND {label_scope.namespaces_sql(label, related_params)}
           AND tombstoned_at IS NULL
           -- A 'high' row is readable by key only, not as a neighbour's excerpt.
           AND sensitivity != 'high'
@@ -1825,20 +1828,21 @@ async def find_related_by_entities(
     )
     if not rows or all("content_excerpt" in r for r in rows):
         return (source_entities, rows)
+    # The scanned versions passed the whole condition; their excerpts need the names alone.
+    excerpt_params: dict[str, Any] = {
+        "org": identity.org,
+        "pairs": [(str(r["memory_id"]), int(r["version"])) for r in rows],
+    }
     excerpts = await ch.query_all(
-        """
+        f"""
         SELECT memory_id, version, substring(value_preview, 1, 1200) AS content_excerpt
         FROM loom.memory
-        WHERE org = {org:String}
-          AND namespace = {ns:String}
-          AND (memory_id, version) IN {pairs:Array(Tuple(UUID, UInt64))}
+        WHERE org = {{org:String}}
+          AND {label_scope.key_sql(label, excerpt_params)}
+          AND (memory_id, version) IN {{pairs:Array(Tuple(UUID, UInt64))}}
         LIMIT 1 BY memory_id, version
         """,
-        params={
-            "org": identity.org,
-            "ns": identity.namespace,
-            "pairs": [(str(r["memory_id"]), int(r["version"])) for r in rows],
-        },
+        params=excerpt_params,
     )
     by_pair = {(str(e["memory_id"]), int(e["version"])): e["content_excerpt"] for e in excerpts}
     # A hit whose version the fetch did not return was merged away under a newer version
@@ -1916,19 +1920,10 @@ def _identity_where(identity: Identity, where: list[str], params: dict[str, Any]
         params["sid"] = identity.session_id
 
 
-# The keys of the namespace with a pinned version, found without FINAL (whose exact mode
-# widens the pinned index to every key range a kept granule overlaps). A key whose newest
-# version is pinned has one, so FINAL over these keys keeps the same rows.
-_KEYS_WITH_A_PINNED_VERSION = """(agent, user_id, session_id, memory_key) IN (
-    SELECT agent, user_id, session_id, memory_key
-    FROM loom.memory
-    WHERE org = {org:String} AND namespace = {ns:String} AND pinned = 1
-)"""
-
-
 def _content_where(
     where: list[str],
     params: dict[str, Any],
+    label: LabelScope,
     *,
     memory_type: str | None,
     pinned_only: bool,
@@ -1941,14 +1936,23 @@ def _content_where(
 ) -> None:
     """The content filters `list_by_namespace` and `count_by_namespace` share, added to
     `where` and `params`, so a page and its count match the same rows. `pinned_only` reads
-    the statement's `org` and `ns` parameters, and its statement ends with
+    the statement's `org` parameter and the names of `label`, and its statement ends with
     `PINNED_KEYS_CAP`."""
     if memory_type is not None:
         where.append("memory_type = {mt:String}")
         params["mt"] = memory_type
     if pinned_only:
         where.append("pinned = 1")
-        where.append(_KEYS_WITH_A_PINNED_VERSION)
+        # The keys with a pinned version, found without FINAL (whose exact mode widens the
+        # pinned index to every key range a kept granule overlaps), so by the names alone:
+        # a key whose newest version is pinned has one, and FINAL over these keys keeps the
+        # same rows.
+        where.append(
+            "(agent, user_id, session_id, memory_key) IN ("
+            " SELECT agent, user_id, session_id, memory_key FROM loom.memory"
+            f" WHERE org = {{org:String}} AND {label_scope.key_sql(label, params)}"
+            " AND pinned = 1)"
+        )
     if conflicted_only:
         where.append("status = 'conflicted'")
     if undecided_only:
@@ -2037,19 +2041,20 @@ async def list_by_namespace(
     # Wildcard `"*"` on any identity-tuple axis drops that axis from WHERE
     # (the dashboard's "everything in this namespace" view); exact-match
     # is the default so agent reads stay isolated to their own slice.
-    where = [
-        "org = {org:String}",
-        "namespace = {ns:String}",
-        "status != 'rejected'",
-    ]
-    if not include_tombstoned:
-        where.append("tombstoned_at IS NULL")
     params: dict[str, Any] = {
         "org": identity.org,
         "ns": identity.namespace,
         "limit": int(limit),
         "offset": int(offset),
     }
+    label = await label_scope.scope(identity.org, [identity.namespace])
+    where = [
+        "org = {org:String}",
+        label_scope.namespaces_sql(label, params),
+        "status != 'rejected'",
+    ]
+    if not include_tombstoned:
+        where.append("tombstoned_at IS NULL")
     if exclude_high_sensitivity:
         # Recency reads (startup pack) are casual retrieval; a 'high' row is
         # reachable by key only.
@@ -2079,6 +2084,7 @@ async def list_by_namespace(
     _content_where(
         where,
         params,
+        label,
         memory_type=memory_type,
         pinned_only=pinned_only,
         conflicted_only=conflicted_only,
@@ -2118,7 +2124,7 @@ async def list_by_namespace(
     if preview:
         # Locate, then read — see _locate_then_preview.
         return await _locate_then_preview(
-            ch, identity, where=where, order_clause=order_clause, params=params, tail=tail
+            ch, label, where=where, order_clause=order_clause, params=params, tail=tail
         )
     rows = await ch.query_all(
         f"""
@@ -2144,7 +2150,7 @@ async def list_by_namespace(
 
 async def _locate_then_preview(
     ch: _CHClient,
-    identity: Identity,
+    label: LabelScope,
     *,
     where: list[str],
     order_clause: str,
@@ -2184,16 +2190,18 @@ async def _locate_then_preview(
     if not located:
         return []
     pairs = [(str(r["memory_id"]), int(r["version"])) for r in located]
+    # The located versions passed the whole condition; their previews need the names alone.
+    fetch_params: dict[str, Any] = {"org": params["org"], "pairs": pairs}
     previews = await ch.query_all(
-        """
+        f"""
         SELECT memory_id, version, value_preview
         FROM loom.memory
-        WHERE org = {org:String}
-          AND namespace = {ns:String}
-          AND (memory_id, version) IN {pairs:Array(Tuple(UUID, UInt64))}
+        WHERE org = {{org:String}}
+          AND {label_scope.key_sql(label, fetch_params)}
+          AND (memory_id, version) IN {{pairs:Array(Tuple(UUID, UInt64))}}
         LIMIT 1 BY memory_id, version
         """,
-        params={"org": identity.org, "ns": identity.namespace, "pairs": pairs},
+        params=fetch_params,
     )
     by_pair = {(str(p["memory_id"]), int(p["version"])): p["value_preview"] for p in previews}
     out: list[MemoryRow] = []
@@ -2324,13 +2332,13 @@ async def live_keys(
 ) -> list[dict[str, Any]]:
     """The identity and key of every live row of the namespace, as one statement reads
     them: the rows memory.list serves with every identity at "*" and superseded and
-    duplicate rows included (a proposed row, on trial, is not). At most `limit` + 1, so a
-    caller can tell it was cut."""
+    duplicate rows included (a proposed row, on trial, is not), under the same label scope.
+    At most `limit` + 1, so a caller can tell it was cut."""
     ch = ch or _default_client()
-    params: dict[str, Any] = {"org": org, "ns": namespace, "limit": int(limit) + 1}
+    params: dict[str, Any] = {"org": org, "limit": int(limit) + 1}
     where = [
         "org = {org:String}",
-        "namespace = {ns:String}",
+        await label_scope.where(params, org=org, targets=[namespace]),
         "tombstoned_at IS NULL",
         "status != 'proposed'",
         *scope_where(scope, params),
@@ -2395,17 +2403,18 @@ async def count_by_namespace(
     `list_by_namespace` exactly; keep the two in sync.
     """
     ch = ch or _default_client()
-    where = [
-        "org = {org:String}",
-        "namespace = {ns:String}",
-        "status != 'rejected'",
-    ]
-    if not include_tombstoned:
-        where.append("tombstoned_at IS NULL")
     params: dict[str, Any] = {
         "org": identity.org,
         "ns": identity.namespace,
     }
+    label = await label_scope.scope(identity.org, [identity.namespace])
+    where = [
+        "org = {org:String}",
+        label_scope.namespaces_sql(label, params),
+        "status != 'rejected'",
+    ]
+    if not include_tombstoned:
+        where.append("tombstoned_at IS NULL")
     if not include_duplicates:
         where.append("status != 'duplicate'")  # as list_by_namespace
     if not include_superseded:
@@ -2417,6 +2426,7 @@ async def count_by_namespace(
     _content_where(
         where,
         params,
+        label,
         memory_type=memory_type,
         pinned_only=pinned_only,
         conflicted_only=conflicted_only,
@@ -2496,11 +2506,11 @@ async def live_tally(
     """The namespace's memory rows inside `scope` (`SERVED_ROWS`), and the newest write
     among them."""
     ch = ch or _default_client()
-    params: dict[str, Any] = {"org": org, "ns": namespace}
+    params: dict[str, Any] = {"org": org}
+    names = await label_scope.where(params, org=org, targets=[namespace])
     row = await ch.query_one(
         "SELECT count() AS n, if(n = 0, NULL, max(updated_at)) AS latest FROM loom.memory FINAL "
-        f"WHERE org = {{org:String}} AND namespace = {{ns:String}} AND {SERVED_ROWS}"
-        + scope_and(scope, params),
+        f"WHERE org = {{org:String}} AND {names} AND {SERVED_ROWS}" + scope_and(scope, params),
         params,
     )
     return (int(row["n"]), row["latest"]) if row else (0, None)
@@ -2510,10 +2520,12 @@ async def live_row_count(org: str, namespace: str, *, ch: _CHClient | None = Non
     """How many memory rows of the namespace are not tombstoned, served or not (unlike
     `live_tally`), with no read scope."""
     ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org}
+    names = await label_scope.where(params, org=org, targets=[namespace])
     row = await ch.query_one(
         "SELECT count() AS n FROM loom.memory FINAL "
-        "WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL",
-        {"org": org, "ns": namespace},
+        f"WHERE org = {{org:String}} AND {names} AND tombstoned_at IS NULL",
+        params,
     )
     return int((row or {}).get("n") or 0)
 
@@ -2540,11 +2552,12 @@ async def identity_tally(
     counts, and the `limit` that carry the most rows."""
     ch = ch or _default_client()
     # The total rides on the listed rows, so at least one is read.
-    params: dict[str, Any] = {"org": org, "ns": namespace, "lim": max(1, limit)}
+    params: dict[str, Any] = {"org": org, "lim": max(1, limit)}
+    names = await label_scope.where(params, org=org, targets=[namespace])
     rows = await ch.query_all(
         f"SELECT {column} AS name, count() AS n, count() OVER () AS total "
         "FROM loom.memory FINAL "
-        f"WHERE org = {{org:String}} AND namespace = {{ns:String}} AND {SERVED_ROWS} "
+        f"WHERE org = {{org:String}} AND {names} AND {SERVED_ROWS} "
         f"AND {_NAMED[column]}{scope_and(scope, params)} "
         f"GROUP BY {column} ORDER BY n DESC, name LIMIT {{lim:UInt32}}",
         params,

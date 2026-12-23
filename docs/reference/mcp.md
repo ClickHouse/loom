@@ -556,7 +556,8 @@ Every registry operation not in `_MCP_HIDDEN_OPS` is a tool:
 - **Input schema.** The op's Pydantic input model without the fields the
   server fills itself (`org`, `agent`, `user_id`, `session_id`, `consumer`),
   `audience`, the dashboard-only fields (`_HIDDEN_OP_PROPS` in
-  `server/transport/mcp_schemas.py`) and every field marked `MCP_HIDDEN`;
+  `server/transport/mcp_schemas.py`) and every field marked `MCP_HIDDEN`, a nested
+  model's too;
   `namespace` stays as an optional property. Hidden fields stay accepted by
   name: the continuation fields `reply_offset`, `reply_item_offset` and
   `reply_set` appear only inside a cut reply's rendered `next`
@@ -781,10 +782,13 @@ that is audited or needs more than the viewer role, and `assistant.ask`, which i
 idempotent) answers `UNKNOWN_OP` with an `error` that names the read-only connection and
 `?toolset=core+context`, with `did_you_mean`, `ops` and `hint`, and nothing runs. A
 direct `tools/call` of such an op's tool by name gets the same refusal at the same point,
-before the call's namespace screen, so the answer is the same whatever org or namespace
-the call names: the read-only rule binds the connection, whatever the token's role. HTTP
-has no toolset and serves each op by role. `readonly` keeps its own rule: every op that
-is not hidden stays callable by tool name there.
+before the call's namespace screen or anything else of the call runs, so the answer is
+the same whatever org or namespace the call names. The read-only rule binds the
+connection for every token: any role, a bot's own token, a trusted bot acting for a
+person and a bot holding a person's delegation. An op kept off MCP answers
+`OP_NOT_ON_MCP` on both paths instead. Each refusal is a ledger row of the op with its
+code. HTTP has no toolset and serves each op by role. `readonly` keeps its own rule:
+every op that is not hidden stays callable by tool name there.
 
 `core+context` and `coding+context` list the other roster's tools, and `loom_fetch` and
 `loom_query` with their fixed sets, and their `loom_search` lists the fixed set followed by
@@ -866,6 +870,7 @@ does.
 | `fresh`              | yes    | Also each document as its source holds it now, stored nowhere.                                  |
 | `revision`           | yes    | The document at this published revision.                                                        |
 | `fields`             | yes    | Only these answer fields.                                                                       |
+| `links`              | yes    | The document's links in `graph`, by relation and direction, a page at a time.                   |
 | `reply_chars`        | hidden | At most this many characters in the reply.                                                      |
 | `reply_offset`       | hidden | Sent only by a `cut.next`.                                                                      |
 | `reply_item_offset`  | hidden | Sent only by a `cut.next`.                                                                      |

@@ -986,7 +986,7 @@ async def test_a_request_that_reads_the_whole_namespace_reads_the_decision_rows(
     assert [r["memory_key"] for r in read.served] == ["design/spill"]
     assert reads[:2] == ["grant", "links"]  # the trunk's grant first, then the read
     (stmt,) = ch.statements("whole_only")
-    assert stmt.params["org"] == "acme" and stmt.params["ns"] == "code-widgets"
+    assert stmt.params["org"] == "acme" and stmt.params["ls_t0"] == "code-widgets"
     assert not {"scope_uid", "scope_sid"} & set(stmt.params)
 
 
