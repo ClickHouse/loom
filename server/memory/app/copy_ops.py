@@ -100,6 +100,7 @@ def copied_memory_row(
     proposed: bool = False,
     origin: str | None = None,
     label: Mapping[str, Any] | None = None,
+    user_id: str = "-",
 ) -> dict[str, Any]:
     """The loom.memory row memory.copy_to / memory.cross_promote write: every persisted
     column through the builder, so a copy keeps the source's `sensitivity`, validity
@@ -111,7 +112,8 @@ def copied_memory_row(
     server writes (`copied_trace`). A set-aside decision's trace takes memory.set_aside's
     prefix (`set_aside_marked`), which tells the upstream rule to read its state. `label`:
     the label columns the copy stores (`labels.label_columns`); without it the copy stores
-    none, whatever the source's columns hold."""
+    none, whatever the source's columns hold. `user_id`: the user the copy is filed under,
+    the person of its label's person entry, '-' for a label with none."""
     from server.memory.store import build_memory_version_row, uuid_or_none
 
     stamp = now or naive_utc_now()
@@ -142,7 +144,7 @@ def copied_memory_row(
         last_reinforced_at=stamp,
         cross_promoted_from_memory_id=uuid_or_none(from_memory_id),
         cross_promoted_from_namespace=from_namespace,
-        **{**_COPY_RESETS, **review, **(label or label_scope.head_defaults())},
+        **{**_COPY_RESETS, "user_id": user_id, **review, **(label or label_scope.head_defaults())},
     )
 
 
@@ -315,6 +317,7 @@ async def copy_one(
             "trigger": trigger,
             "executed_as": origin,
             "authorized_by": trust.subject_of(actor),
+            **labels.audit_fields(label, ()),
         },
         request_id=memory_id,
     )
@@ -425,6 +428,7 @@ async def handle_memory_cross_promote(
             "memory_key": target_key,
             "memory_type": src.memory_type,
             "rationale": _audit.digest(input.rationale) if input.rationale else "",
+            **labels.audit_fields(label, ()),
         },
         request_id=target_memory_id,
     )
@@ -552,6 +556,7 @@ async def handle_memory_copy_to(
             "memory_key": target_key,
             "memory_type": src.memory_type,
             "rationale": _audit.digest(input.rationale) if input.rationale else "",
+            **labels.audit_fields(label, ()),
         },
         request_id=target_memory_id,
     )
@@ -579,26 +584,47 @@ async def _shared_label(org: str, src: MemoryRow, namespace: str, op: str) -> La
 
 
 async def _shared_row(
-    src: MemoryRow, label: LabelSet | None, **row: Any
+    src: MemoryRow,
+    label: LabelSet | None,
+    *,
+    org: str,
+    namespace: str,
+    agent: str,
+    memory_key: str,
+    actor: str,
+    **fields: Any,
 ) -> tuple[dict[str, Any], list[MemoryRow]]:
-    """The row `copied_memory_row` builds of `row` for a copy the caller asked for, stored
-    in its namespace's derived shadow with its label columns when `label` names a
-    namespace, with its label's removals otherwise; and the live versions of its key
-    under the other name, which the write supersedes once the row is in. A labelled
-    label's set and removal entries are written first (`labels.record_write`)."""
+    """The row `copied_memory_row` builds of `src` and `fields` for a copy into `namespace`
+    the caller asked for, stored in the namespace's derived shadow with its label columns
+    when `label` names a namespace, with its label's removals otherwise. A label that
+    holds a person's entry files the copy under that person, as every labelled write is
+    (`labels.person_user`). Also the live versions of its key under the other name, which
+    the write supersedes once the row is in. A labelled label's set and removal entries
+    are written first (`labels.record_write`)."""
     import server.memory.store as memory_repo
 
-    target = str(row["namespace"])
-    stored = labels.store_namespace(target, label) if label is not None else target
-    columns = labels.label_columns(label) if label is not None else None
-    if label is not None and labels.carries_label(label):
-        await labels.record_write(str(row["org"]), target, label, actor=str(row["actor"]))
+    stored, columns, user = namespace, None, "-"
+    if label is not None:
+        stored, columns = labels.store_namespace(namespace, label), labels.label_columns(label)
+        user = await labels.person_user(org, label, "-") or "-"
+        if labels.carries_label(label):
+            await labels.record_write(org, namespace, label, actor=actor)
     identity = memory_repo.Identity(
-        org=str(row["org"]), namespace=target, agent=str(row["agent"]), user_id="-", session_id="-"
+        org=org, namespace=namespace, agent=agent, user_id=user, session_id="-"
     )
-    pair = await labels.key_pair(identity, str(row["memory_key"]), scope=request_scope())
-    built = copied_memory_row(src, **{**row, "namespace": stored}, label=columns)
-    return built, list(pair.others(built))
+    pair = await labels.key_pair(identity, memory_key, scope=request_scope())
+    row = copied_memory_row(
+        src,
+        org=org,
+        namespace=stored,
+        agent=agent,
+        memory_key=memory_key,
+        actor=actor,
+        label=columns,
+        user_id=user,
+        **fields,
+    )
+    return row, list(pair.others(row))
 
 
 def _resolve_subject_local() -> str:

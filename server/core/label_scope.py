@@ -429,17 +429,6 @@ def newly_lapsed(
     return out
 
 
-def removal_share(scope: LabelScope, namespace: str, rows: int) -> float | None:
-    """The share of `namespace`'s `rows` the request's lapsed removals leave readable, from
-    the summary's estimate (`est_hidden`); None when no entry of `namespace` is unheld,
-    which is also the answer under an unread summary (`summary_unread`): its predicate
-    still applies, and no estimate describes it. It plans a read and never decides what
-    is served."""
-    if not scope.unheld.get(namespace):
-        return None
-    return max(0.0, 1.0 - scope.est_hidden.get(namespace, 0) / max(rows, 1))
-
-
 @dataclass(frozen=True, slots=True)
 class AdmitContext:
     """What a request holds to read a label: the entries `<namespace>#<incarnation>` of the
@@ -504,17 +493,14 @@ class LabelScope:
     gate authorized, sorted, or None for an org-wide read. `unheld` maps a target to the
     lapsed entries its rows may carry that the request does not hold; `summary_unread`
     says the removals could not be read, so a row carrying any entry the request does not
-    hold (`allowed`) is left out. `est_hidden` maps a target to the rows its unheld entries
-    hide, as the summary estimates them, for planning only. `shadows` maps a target's
-    shadow to the label sets the request may read there, and `withhold` to those its
-    caller reads and its audience does not, which a coverage count reports and no read
-    serves. `org`, `admit` and `caller_admit` (the caller's without the audience, set only
-    under one) let a shadow term past `SHADOW_IDS_BOUND_MAX` ids apply the same rule in
-    SQL."""
+    hold (`allowed`) is left out. `shadows` maps a target's shadow to the label sets the
+    request may read there, and `withhold` to those its caller reads and its audience does
+    not, which a coverage count reports and no read serves. `org`, `admit` and
+    `caller_admit` (the caller's without the audience, set only under one) let a shadow
+    term past `SHADOW_IDS_BOUND_MAX` ids apply the same rule in SQL."""
 
     targets: tuple[str, ...] | None
     unheld: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
-    est_hidden: Mapping[str, int] = field(default_factory=dict)
     summary_unread: bool = False
     shadows: Mapping[str, tuple[int, ...]] = field(default_factory=dict)
     allowed: frozenset[str] = frozenset()

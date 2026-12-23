@@ -406,50 +406,49 @@ of its label and the holder of every removal it carries. `memory.copy_to` and
 destination, under its writer rules and the destination's facts as its `memory.set` reads
 them. A person's own reach stands in for what it reads where the destination does not
 label people's writes, so a person's copy there leaves the source namespace itself out;
-every other copy, a bot's among them, names it. A labelled copy is stored in the
-destination's shadow after its label set and removal entries are written, and supersedes
-the key's live version under the other name; a copy whose label cannot be stored is
-refused with the label rule's reason (`label_too_wide`, `derived_from_mirror`), the copy
-rule's refused item for a run.
+every other copy, a bot's among them, names it. A copy whose label holds a person's entry
+is that person's row, filed under the person as any such write is. A labelled copy is
+stored in the destination's shadow after its label set and removal entries are written,
+and supersedes the key's live version under the other name; a copy whose label cannot be
+stored is refused with the label rule's reason (`label_too_wide`, `derived_from_mirror`),
+the copy rule's refused item for a run.
 
 ### The removal summary
 
 `label_removals` holds, per entry, `est_rows`, a planning estimate of the head rows that
 carry it, and `cleared`, set once a verifying count found no row carrying it. A head's
 chunks, embeddings and fields go with it, so the estimate counts them only for an entry no
-head carries. Neither decides a read: the
-predicate applies every lapsed entry, cleared or not. A request's scope carries each
-target's estimate of the rows its predicate hides (`LabelScope.est_hidden`), and
-`label_scope.removal_share` turns it into the share of a target's rows a read keeps, for
-planning only.
+head carries. Neither decides a read: the predicate applies every lapsed entry, cleared or
+not. A dry run reports the estimates.
 
 The `label_upkeep` worker keeps the estimates. Each pass reads, per org, the entries due a
 count, the oldest count first and at most `RECOUNT_ENTRIES_PER_PASS` (500): those no count
-has estimated yet and those last counted a day ago or more, cleared ones included. For each
-target one statement counts the rows of the target and its shadow that carry each entry,
-over every table that carries `reach_removed`, head rows apart from dependent ones, with
-`FINAL` on a `ReplacingMergeTree` table and `max_execution_time` 120 (`COUNT_SECONDS`) for
-the whole count; memory heads and working-memory blocks are counted in Postgres under its
-memory authority. A target is started only with room left in the pass for its count and
-its daily read. Each counted entry is written back whole by a waited insert: cleared with
-no row, live with its count otherwise. A cleared entry rows carry again is re-opened, and
-once a day per target the entries its rows carry and the summary lacks are added with
-their counts; each is counted in `loom.labels.summary_repaired`. An added entry moves the
-org's removal watermark, as a write's new entry does, since no process holds it yet. A
-count that fails or times out, or a read of what a target's rows carry that meets
-`CARRIED_MAX` (10,000) entries, leaves the target's entries as they were, and an org whose
-due entries cannot be read is left for the next pass; the pass goes on with the next
-target or org. Before it writes, the recount asks the erasure ledger for an erasure
-unfinished since it read the entries that may reach the target, and leaves such a target
-as it was: the erasure deletes its entries, and the write would bring them back. A target
-left as it was rests for an hour in the worker's process: the due read leaves its entries
-out, so they take no other entry's place and no pass time. A pass starts at the org the
-last one did not finish (the pass's resume cursor), so an org whose counts outlast a pass
-keeps no later org from its count. The recount moves `counted_at` at every count, so an erasure replay does not date the
-summary's writes by it: each entry is written with the rows that carry it, which date
-the write. `label_upkeep.rebuild_target` recounts every entry of one target and every
-one its rows carry; a read at its bound, the summary's or the rows', refuses rather than
-recount a part.
+has estimated yet and those last counted a day ago or more, cleared ones included. For
+each target one statement counts the rows of the target and its shadow that carry each
+entry, over every table that carries `reach_removed`, head rows apart from dependent ones,
+with `FINAL` on a `ReplacingMergeTree` table and `max_execution_time` 120
+(`COUNT_SECONDS`) for the whole count; memory heads and working-memory blocks are counted
+in Postgres under its memory authority. A target is started only with room left in the
+pass for its count and its daily read. Each counted entry is written back whole by a
+waited insert: cleared with no row, live with its count otherwise. A cleared entry rows
+carry again is re-opened, and once a day per target the entries its rows carry and the
+summary lacks are added with their counts; each is counted in
+`loom.labels.summary_repaired`. An added entry moves the org's removal watermark, as a
+write's new entry does, since no process holds it yet. A count that fails or times out, or
+a read of what a target's rows carry that meets `CARRIED_MAX` (10,000) entries, leaves the
+target's entries as they were, and an org whose due entries cannot be read is left for the
+next pass; the pass goes on with the next target or org. Before it writes, the recount
+asks the erasure ledger for an erasure unfinished since it read the entries that may reach
+the target, and leaves such a target as it was: the erasure deletes its entries, and the
+write would bring them back. A target left as it was rests for an hour in the worker's
+process: the due read leaves its entries out, so they take no other entry's place and no
+pass time. A pass starts at the org the last one did not finish (the pass's resume
+cursor), so an org whose counts outlast a pass keeps no later org from its count. The
+recount moves `counted_at` at every count, so an erasure replay does not date the
+summary's writes by it: each entry is written with the rows that carry it, which date the
+write. `label_upkeep.rebuild_target` recounts every entry of one target and every one its
+rows carry; a read at its bound, the summary's or the rows', refuses rather than recount a
+part.
 
 ## Computing a write's label
 

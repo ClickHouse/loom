@@ -8,7 +8,6 @@ import logging
 import math
 import re
 import uuid
-from dataclasses import replace
 from datetime import datetime
 from typing import Any, Literal, TypedDict
 
@@ -549,7 +548,7 @@ async def _list_counts(
     label = await label_scope.scope(identity.org, [identity.namespace])
     filters = (
         scope,  # a frozen dataclass: its repr is its scope, user and session
-        replace(label, est_hidden={}),  # the rows the counts read; no estimate
+        label,  # the rows the counts may read
         input.agent,
         input.user_id,
         input.session_id,

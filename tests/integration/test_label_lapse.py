@@ -120,11 +120,18 @@ def _vectors(ch_client: Any, org: str, namespace: str) -> int:
 
 
 def _world(
-    base: str, mint: Any, ch_client: Any, *, parent: bool = False, collection: bool = False
+    base: str,
+    mint: Any,
+    ch_client: Any,
+    *,
+    parent: bool = False,
+    collection: bool = False,
+    warm: tuple[str, ...] = (),
 ) -> World:
     """`n` granted to everyone (through a parent granted to everyone with `parent`), a
     memory of `n`, and a bot's memory in `t` derived from it; with `collection`, `t` is a
-    collection everyone in the org writes."""
+    collection everyone in the org writes. Each process of `warm` reads `t` before the
+    bot's write, so the removal summary it holds lacks the write's entry."""
     needs_sign_in(base)
     _skip_under_postgres(base)
     org, tag = unique_org("label-lapse-grant"), uuid.uuid4().hex[:6]
@@ -148,6 +155,10 @@ def _world(
     source = {**_at(org, n), "memory_key": "src", "value": _TEXT, "labels": []}
     ok(base, owner, "memory.set", source)
     writer = mint(org=org, namespaces=[t, n], roles=["writer"], subject=f"bot-{tag}")
+    lacking = mint(org=org, namespaces=[t], roles=["viewer"], subject=f"reader-{tag}")
+    for process in warm:
+        r = post(process, lacking, "memory.list", _at(org, t))
+        assert r.status_code == 200 and not r.json().get("entries"), r.text[:300]
     derived = {**_at(org, t), "memory_key": _KEY, "value": _TEXT}
     written = ok(base, writer, "memory.set", {**derived, "derived_from": [f"memory:{n}/src"]})
     [entry] = _stored(ch_client, org, t)
@@ -161,7 +172,7 @@ def _world(
         owner_subject=owner_subject,
         owner=owner,
         writer=writer,
-        lacking=mint(org=org, namespaces=[t], roles=["viewer"], subject=f"reader-{tag}"),
+        lacking=lacking,
         holding=mint(org=org, namespaces=[t, n], roles=["viewer"], subject=owner_subject),
         entry=entry,
         memory_id=str(written["memory_id"]),
@@ -335,17 +346,20 @@ def test_a_public_grant_on_the_place_hides_the_rows_written_from_a_collection_ev
 def test_every_replica_hides_the_rows_within_a_poll(
     control_plane_url: str, mint_test_token: Any, ch_client: Any
 ) -> None:
-    """Three processes over one store: a revoke on one hides the row on each of them
-    within a watermark poll. Fails when a replica that did not take the revoke keeps
-    serving the row."""
-    w = _world(control_plane_url, mint_test_token, ch_client)
+    """Three processes over one store, each of which read `t` before the bot's write, so
+    the removal summary each holds lacks the write's entry: a revoke on another process
+    right after the write hides the row on each of them within a watermark poll. Fails
+    when a process that did not take the revoke, or that has not read the new entry yet,
+    keeps serving the row."""
+    needs_sign_in(control_plane_url)
+    _skip_under_postgres(control_plane_url)
     env = {"LOOM_AUTH_REQUIRED": "true"}
     with (
         loom_server("label-lapse-b", env) as b,
         loom_server("label-lapse-c", env) as c,
     ):
         replicas = (control_plane_url, b, c)
-        assert all(w.listed(w.lacking, base=r) for r in replicas)
+        w = _world(control_plane_url, mint_test_token, ch_client, warm=replicas)
         _revoke(w, base=b)
         for r in replicas:
             wait_until(

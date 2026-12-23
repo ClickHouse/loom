@@ -575,6 +575,13 @@ async def test_a_new_match_is_written_as_the_owners_proposal(one: Any) -> None:
         "trigger": "request",
         "executed_as": "copy_rule:runbooks@3",
         "authorized_by": "alice",
+        # The copy's label, as a write's audit row carries it: a workload's write.
+        "writer_rule": "bot",
+        "writer_kind": "workload",
+        "label_checked": True,
+        "label_unchecked_reason": "",
+        "declaration": "",
+        "derived_from_run": "",
     }
 
 

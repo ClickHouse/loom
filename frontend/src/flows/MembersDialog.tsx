@@ -115,7 +115,7 @@ async function previewWithheld(org: string, namespace: string, subject: string):
 
 /** How many rows of a place the confirm names: its estimate, a lower bound while one of the
  *  place's entries is not counted yet, or none at all before any count. The noun is "row" for
- *  one row either way. */
+ *  one row either way, and the sentence after it is singular too. */
 function rowsWords(p: Withheld["places"][number]): string {
   const noun = p.rows === 1 ? "row" : "rows";
   if (p.counted) return `About ${fmtInt(p.rows)} ${noun}`;
@@ -125,10 +125,10 @@ function rowsWords(p: Withheld["places"][number]): string {
 /** The sentences Remove's confirm adds for what a revoke withholds, each after a space. */
 function withheldWords(w: Withheld | null, name: string): string {
   if (w === null) return " The rows this hides could not be counted.";
-  const lines = w.places.map(
-    (p) =>
-      ` ${rowsWords(p)} in ${p.title} ${p.rows === 1 ? "was" : "were"} written from ${name}; after this only people who can still read ${name} see them.`,
-  );
+  const lines = w.places.map((p) => {
+    const [verb, pronoun] = p.rows === 1 ? ["was", "it"] : ["were", "them"];
+    return ` ${rowsWords(p)} in ${p.title} ${verb} written from ${name}; after this only people who can still read ${name} see ${pronoun}.`;
+  });
   if (w.truncated) lines.push(" The same holds in more places.");
   return lines.join("");
 }

@@ -108,6 +108,13 @@ def test_an_audit_row_alone_fails_too() -> None:
     assert grade == FAIL and "bot:y" in detail
 
 
+def test_the_audit_read_takes_the_copies_too() -> None:
+    """Fails when the audit rows of a copy, which carry its label's writer rule as a
+    `memory.set` row does, are left out: a bot that only copies would pass the check."""
+    for op in ("memory.set", "knowledge.upsert", "memory.copy_to", "memory.cross_promote"):
+        assert f"'{op}'" in doctor_rollback._AUDIT_WRITERS
+
+
 def test_writers_outside_the_quiet_period_pass_and_are_listed() -> None:
     ch = FakeCH(ledger=[{"org": "acme", "writer": "bot:x", "last_ms": NOW_MS - 3_600_000}])
     lines = _lines(BETWEEN, ch, quiet_s=600)

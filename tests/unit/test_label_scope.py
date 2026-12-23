@@ -317,17 +317,3 @@ def test_the_public_reaches_a_working_namespace_through_its_whole_default_label(
     assert not label_scope.grant_facts(
         "w", [], replace(both, working_for=frozenset())
     ).public_reachable
-
-
-def test_removal_share_is_none_without_a_predicate() -> None:
-    plain = LabelScope(targets=("t",), est_hidden={"t": 40})
-    assert label_scope.removal_share(plain, "t", 100) is None
-
-
-def test_removal_share_is_the_estimated_unhidden_share() -> None:
-    scope = LabelScope(targets=("t",), unheld={"t": ("n#0:everyone",)}, est_hidden={"t": 40})
-    assert label_scope.removal_share(scope, "t", 100) == pytest.approx(0.6)
-    assert label_scope.removal_share(scope, "t", 10) == 0.0
-    assert label_scope.removal_share(scope, "t", 0) == 0.0
-    unknown = LabelScope(targets=("t",), unheld={"t": ("n#0:everyone",)})
-    assert label_scope.removal_share(unknown, "t", 100) == 1.0

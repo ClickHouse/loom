@@ -637,7 +637,8 @@ async def label_for_copy(
     What a reader of the row needs beside it always travels: the source's default label
     and everything `src` carries. Raises 422 `label_too_wide` or `derived_from_mirror` for a
     label that cannot be stored, 503 `derivation_pending` when the label state cannot be
-    read, and 503 `rollout_incomplete` until every build stores what the label needs."""
+    read, and 503 `rollout_incomplete` until every build stores what the label needs. The
+    writer rule and kind go on the call's ledger row, as `label_for_write` puts them."""
     p = shared_by.principal if shared_by is not None else None
     by_person = shared_by if p is not None and p.rule == "person" else None
     source = naming.target_of(str(src.namespace))
@@ -669,6 +670,7 @@ async def label_for_copy(
         out.reach_removed and not await namespace_labels.removals_ready()
     ):
         raise run_reads.rollout_incomplete()
+    request_work.note_writer(out.writer_rule, out.writer_kind)
     return out
 
 

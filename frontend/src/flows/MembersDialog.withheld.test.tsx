@@ -83,7 +83,9 @@ describe("MembersDialog and the rows a revoke withholds", () => {
     });
     render(dialog());
     const message = await removeMessage(`Stop sharing with everyone in ${ORG}`);
-    expect(message).toContain("About 1 row in Team notes was written from Handbook;");
+    expect(message).toContain(
+      "About 1 row in Team notes was written from Handbook; after this only people who can still read Handbook see it.",
+    );
     expect(message).toContain("The same holds in more places.");
   });
 
@@ -102,7 +104,9 @@ describe("MembersDialog and the rows a revoke withholds", () => {
     const message = await removeMessage(`Stop sharing with everyone in ${ORG}`);
     expect(message).toContain("At least 3 rows in Team notes were written from Handbook;");
     expect(message).toContain("Some rows in ops-notes were written from Handbook;");
-    expect(message).toContain("At least 1 row in lab-notes was written from Handbook;");
+    expect(message).toContain(
+      "At least 1 row in lab-notes was written from Handbook; after this only people who can still read Handbook see it.",
+    );
   });
 
   it("keeps Stop sharing busy while the count runs, and frees it when the confirm is dismissed", async () => {

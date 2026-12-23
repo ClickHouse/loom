@@ -25,8 +25,7 @@ request's reach holds now (`shadow_sets`). A read of the removals that fails, or
 fails serves no shadow row. Whether an entry's rule still holds is decided from the org's
 grants to everyone and to the public, its collection tree, its org-readable code and the
 label state (`primitives`), each read as its own cache keeps it, so a revoke, a move or a
-setting change hides the rows in place within a grant poll. The scope also carries each
-target's estimate of the rows its predicate hides (`est_hidden`).
+setting change hides the rows in place within a grant poll.
 
 A change that would lapse removals is previewed before it is made (`lapse_preview`,
 `newly_lapsing`): the entries whose rule holds now and would not after it, with their
@@ -523,7 +522,6 @@ async def _scope(
     p = await primitives(org, {*of_target, *(r.namespace for e in of_target.values() for r in e)})
     reach: dict[str, bool] = {}
     unheld: dict[str, tuple[str, ...]] = {}
-    est_hidden: dict[str, int] = {}
     for target, entries in of_target.items():
         facts = label_scope.grant_facts(target, {r.namespace for r in entries}, p)
         gone = label_scope.lapsed(entries, facts)
@@ -543,10 +541,7 @@ async def _scope(
             left_out.add(r.entry)
         if left_out:
             unheld[target] = tuple(sorted(left_out))
-            # A cleared entry still hides any row that carries it, but its estimate is 0.
-            if hidden := sum(r.est_rows for r in entries if r.entry in left_out and not r.cleared):
-                est_hidden[target] = hidden
-    return LabelScope(targets=targets, unheld=unheld, est_hidden=est_hidden)
+    return LabelScope(targets=targets, unheld=unheld)
 
 
 async def removal_holders(org: str, targets: Iterable[str]) -> set[tuple[str, int]]:

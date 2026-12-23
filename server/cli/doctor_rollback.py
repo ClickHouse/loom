@@ -52,7 +52,7 @@ LIMIT 100"""
 _AUDIT_WRITERS = """
 SELECT org, actor AS writer, toUnixTimestamp64Milli(max(ts)) AS last_ms
 FROM loom.audit_log
-WHERE event_type IN ('memory.set', 'knowledge.upsert')
+WHERE event_type IN ('memory.set', 'knowledge.upsert', 'memory.copy_to', 'memory.cross_promote')
   AND ts >= now64(3) - toIntervalSecond({window:UInt32})
   AND JSONExtractString(subject, 'writer_rule') = 'bot'
 GROUP BY org, actor

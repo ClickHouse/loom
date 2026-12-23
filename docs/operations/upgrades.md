@@ -701,17 +701,18 @@ ordinary namespace.
 
 ## Removals that lapse on a grant to the public
 
-A release decides whether a removal lapsed from the grants to the public too
-([lapsed removals](../architecture/labels.md#lapsed-removals)): once the public reaches a
-target (a `public` grant on it, or on every namespace of a working namespace's default
-label), its rows' `everyone` and `org_readable` removals lapse, and a `public` removal
-holds while its namespace keeps the grant. A replica of the previous build reads no grant
-to the public: it serves those rows as before the grant, and hides every row that carries
-a `public` removal from a reader who cannot read the collection the removal names. During
-a rolling upgrade the two builds answer such a row differently until every replica runs
-the new one; the lapses both builds share (`everyone` revoked, a move, a narrowed default
-label, an erased namespace) apply on every replica. `grants.revoke` with `dry_run` is refused by a replica of the
-previous build, which names the field it does not know, so a dry run never revokes.
+A release decides whether a removal lapsed from the grants to the public too ([lapsed
+removals](../architecture/labels.md#lapsed-removals)): once the public reaches a target (a
+`public` grant on it, or on every namespace of a working namespace's default label), its
+rows' `everyone` and `org_readable` removals lapse, and a `public` removal holds while its
+namespace keeps the grant. A replica of the previous build reads no grant to the public:
+it serves those rows as before the grant, and hides every row that carries a `public`
+removal from a reader who cannot read the collection the removal names. During a rolling
+upgrade the two builds answer such a row differently until every replica runs the new one;
+the lapses both builds share (`everyone` revoked, a move, a narrowed default label, an
+erased namespace) apply on every replica. `grants.revoke` with `dry_run` is refused by a
+replica of the previous build, which names the field it does not know, so a dry run never
+revokes.
 
 The same facts change what a labelled write stores on the new build. A write that read a
 collection granted to the public stores a `public` removal of it in place of a label
@@ -720,16 +721,16 @@ as a label entry in place of an `everyone` removal. Until every replica runs the
 build, a replica of the previous one hides a row carrying such a `public` removal from
 every reader of the target who cannot read the collection the removal names.
 
-The new build labels every copy, and stores a copy whose label names a namespace in the
-destination's derived shadow ([the copy's label](../architecture/copy-rules.md#the-copys-label)).
-A copy rule's run on a replica of the previous build reads the destination under its own
-name only. It does not see a copy in the shadow, and proposes the same source a second
-time, in the destination itself and with the source's label columns as stored, which a
-reader of the destination need not hold. Like every copy a rule makes, that proposal is
-served to no reader until a review accepts it, and runs of the new build leave it as it
-is. A source a rule proposes twice during the upgrade has one proposal of each kind:
-accepting the one in the destination itself serves the source's content to every reader
-of the destination.
+The new build labels every copy ([the copy's
+label](../architecture/copy-rules.md#the-copys-label)) and stores a copy whose label names
+a namespace in the destination's derived shadow. A copy rule's run on a replica of the
+previous build reads the destination under its own name only. It does not see a copy in
+the shadow, and proposes the same source a second time, in the destination itself and with
+the source's label columns as stored, which a reader of the destination need not hold.
+Like every copy a rule makes, that proposal is served to no reader until a review accepts
+it, and runs of the new build leave it as it is. A source a rule proposes twice during the
+upgrade has one proposal of each kind: accepting the one in the destination itself serves
+the source's content to every reader of the destination.
 
 ## The speaker erasure request
 
@@ -2320,7 +2321,8 @@ Follow its lines:
 
 - `rollback_bot_writers` fails while a bot wrote within `--quiet-s` seconds (default 600;
   at least the longest write a bot runs). Stop the named bots' writing jobs, wait, and run
-  the check again.
+  the check again. A copy rule's copy is labelled as a workload's write, so the line also
+  names whoever ran a copy rule: save its rules with `enabled: false` too.
 - `rollback_registered_writers` warns with every registered bot that can write and both
   ways to stop it: stop the jobs that use it, which needs nothing undone, or `loom bot
 disable`, which revokes its tokens, so the bot is re-created after the roll-forward with
@@ -2331,10 +2333,10 @@ disable`, which revokes its tokens, so the bot is re-created after the roll-forw
   removal entries or a namespace default label exists. Declassify or erase that state
   first, or roll forward instead.
 
-Ledger rows for private namespaces may be absent; the audit rows of `memory.set` and
-`knowledge.upsert` cover those writes, and the registered-bot warning lists every bot that
-could still write. On a build at or above the reading release, labelled rows stay hidden
-from every read until the roll-forward.
+Ledger rows for private namespaces may be absent; the audit rows of `memory.set`,
+`knowledge.upsert`, `memory.copy_to` and `memory.cross_promote` cover those writes, and
+the registered-bot warning lists every bot that could still write. On a build at or above
+the reading release, labelled rows stay hidden from every read until the roll-forward.
 
 ### Downgrading an installer install
 

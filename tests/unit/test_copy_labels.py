@@ -4,7 +4,7 @@ on, so a removal the source carries stays in the copy's label or in its removals
 a caller asks for (`memory.copy_to`, `memory.cross_promote`) is labelled as the caller's
 write: a person's leaves the source namespace itself out where the target does not label
 people's writes, as its `memory.set` would, and every other copy names it. It is stored
-as a labelled write is.
+as a labelled write is: a copy whose label holds a person's entry is that person's row.
 
 The world: `t`'s default label is `k`; a row of `t` is copied into `u`; `n` is granted to
 everyone in the org."""
@@ -18,7 +18,7 @@ import pytest
 
 from server.auth import namespace_labels, personal_namespace
 from server.auth.namespace_labels import NamespaceLabelFacts
-from server.core import ch, label_scope
+from server.core import ch, label_scope, request_work
 from server.core.errors import LabelTooWideError
 from server.core.label_scope import GrantFacts
 from server.core.naming import shadow_of
@@ -158,8 +158,12 @@ async def test_a_persons_copy_leaves_the_source_namespace_out(world: Any) -> Non
 async def test_a_bot_copy_names_the_source_namespace(world: Any) -> None:
     """Fails when a bot's copy of a row of `t` into `u` leaves `t` out: `u`'s readers who
     cannot read `t` would be served what the same bot's `memory.set` after reading the
-    row, and a copy rule's copy of it, label `t`."""
-    label = await labels.label_for_copy(ORG, _row(), "u", shared_by=_caller(_BOT))
+    row, and a copy rule's copy of it, label `t`; or when the call's ledger row does not
+    name the bot rule, which a rollback check reads."""
+    bag = request_work.RequestWork()
+    with request_work.bind(bag):
+        label = await labels.label_for_copy(ORG, _row(), "u", shared_by=_caller(_BOT))
+    assert (bag.writer_rule, bag.writer_kind) == ("bot", "registered_bot")
     assert (label.entries, label.writer_rule, label.writer_kind) == (
         ("k#0", "t#0"),
         "bot",
@@ -189,27 +193,29 @@ async def test_a_persons_copy_into_a_target_that_labels_peoples_writes_names_the
     assert label.entries == ("k#0",)
 
 
-async def test_a_labelled_copy_a_caller_asks_for_is_stored_in_the_shadow(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Fails when a caller's copy that names a namespace is stored in the destination
-    itself, before its label entries are written, or leaves the key's live version under
-    the other name live beside it."""
-    recorded: list[tuple[str, LabelSet]] = []
+@pytest.fixture
+def stored(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
+    """`_shared_row`'s writes and reads: the label state it records, and the identity it
+    reads the key's versions at, whose live version under the other name it supersedes."""
     other = SimpleNamespace(namespace="u", memory_key="k2")
+    seen: dict[str, list[Any]] = {"recorded": [], "read_at": [], "live": [other]}
 
     async def record_write(org: str, target: str, label: LabelSet, *, actor: str) -> None:
-        recorded.append((target, label))
+        seen["recorded"].append((target, label))
 
     async def key_pair(identity: Any, key: str, **_: Any) -> Pair[Any]:
-        assert (identity.namespace, identity.agent, key) == ("u", "-", "k2")
+        seen["read_at"].append((identity.namespace, identity.agent, identity.user_id, key))
         return Pair(served=other, hidden=(), live=(other,))
 
     monkeypatch.setattr(labels, "record_write", record_write)
     monkeypatch.setattr(labels, "key_pair", key_pair)
     monkeypatch.setattr(copy_ops, "request_scope", lambda: None)
-    src = _every_column_row()
-    fields = {
+    return seen
+
+
+def _fields(src: Any) -> dict[str, Any]:
+    """The fields of a copy of `src` into `u` at the key `k2`."""
+    return {
         "org": src.org,
         "namespace": "u",
         "agent": "-",
@@ -221,14 +227,39 @@ async def test_a_labelled_copy_a_caller_asks_for_is_stored_in_the_shadow(
         "from_namespace": src.namespace,
         "actor": "human:carol",
     }
+
+
+async def test_a_labelled_copy_a_caller_asks_for_is_stored_in_the_shadow(
+    stored: dict[str, list[Any]],
+) -> None:
+    """Fails when a caller's copy that names a namespace is stored in the destination
+    itself, before its label entries are written, or leaves the key's live version under
+    the other name live beside it."""
+    src = _every_column_row()
     label = LabelSet(("k#0",), (), "person", "person")
-    row, superseded = await copy_ops._shared_row(src, label, **fields)
+    row, superseded = await copy_ops._shared_row(src, label, **_fields(src))
     assert (row["namespace"], row["input_namespaces"]) == (shadow_of("u"), ["k#0"])
-    assert recorded == [("u", label)] and superseded == [other]
+    assert stored["recorded"] == [("u", label)] and superseded == stored["live"]
+    assert (row["user_id"], stored["read_at"]) == ("-", [("u", "-", "-", "k2")])
     # An unlabelled copy is stored in the destination, and writes no label state.
-    row, superseded = await copy_ops._shared_row(src, None, **fields)
+    row, superseded = await copy_ops._shared_row(src, None, **_fields(src))
     assert (row["namespace"], row["input_namespaces"]) == ("u", [])
-    assert len(recorded) == 1 and superseded == []
+    assert len(stored["recorded"]) == 1 and superseded == []
+
+
+async def test_a_bot_copy_of_a_persons_row_is_filed_under_the_person(
+    world: Any, stored: dict[str, list[Any]]
+) -> None:
+    """A bot's copy of a row it read for one person carries the person's entry. Fails when
+    that copy is filed under no user: a write that carries a person entry is that person's
+    row, and the person's erasure deletes the rows filed under them."""
+    read = _row(input_namespaces=[f"user:p/{_BOT.family}"])
+    label = await labels.label_for_copy(ORG, read, "u", shared_by=_caller(_BOT))
+    assert (label.entries, label.person) == (("k#0", "t#0", f"user:p/{_BOT.family}"), "p")
+    src = _every_column_row()
+    row, _ = await copy_ops._shared_row(src, label, **_fields(src))
+    assert (row["namespace"], row["user_id"]) == (shadow_of("u"), "p")
+    assert stored["read_at"] == [("u", "-", "p", "k2")]
 
 
 async def test_a_label_too_wide_copy_is_refused_by_its_reason(
