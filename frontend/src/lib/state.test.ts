@@ -1003,6 +1003,8 @@ describe("savePick: a pick only platform reach opens stays in the browser", () =
 });
 
 describe("losing the platform admin role", () => {
+  afterEach(() => useStore.setState({ whoami: null, myNamespaces: null, reachedNamespaces: [] }));
+
   it("drops only the reached rows, keeping a grant list_mine later named on the same namespace", () => {
     const own = { namespace: "own", role: "admin", status: "active" } as never;
     const grant = { namespace: "group-b", role: "writer", status: "active" } as never;
@@ -1014,7 +1016,6 @@ describe("losing the platform admin role", () => {
     useStore.getState().setMyNamespaces([own, grant]);
     useStore.getState().setWhoami({ ...who, roles: ["ADMIN"] });
     expect(useStore.getState()).toMatchObject({ myNamespaces: [own, grant], reachedNamespaces: [] });
-    useStore.setState({ whoami: null, myNamespaces: null });
   });
 
   it("keeps what list_mine said beside its rows when it drops the reached ones", () => {
@@ -1032,6 +1033,5 @@ describe("losing the platform admin role", () => {
     const after = useStore.getState().myNamespaces as MineRows | null;
     const names = after?.map((r) => r.namespace);
     expect([names, after?.token_roles_read, after?.completes_registration]).toEqual([["own"], false, completes]);
-    useStore.setState({ whoami: null, myNamespaces: null });
   });
 });
