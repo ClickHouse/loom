@@ -535,9 +535,9 @@ async def _bulk_verdicts(
 def _apply_verdicts(
     state: _BulkWriteState, emb_idx_of: list[int], verdicts: dict[int, ConflictResult]
 ) -> BulkVerdictPlan:
-    """Replay the batch now that the verdicts are known (a row an earlier entry's landed
-    pin or a lock refuses, or one its key already holds, is dropped), fold the verdicts into the
-    rows that land or that a verdict keeps out, then write every entry's result."""
+    """Replay the batch now that the verdicts are known (a row a pin or a lock refuses over
+    what its key holds by then, or one its key already holds, is dropped), fold the verdicts
+    into the rows that land or that a verdict keeps out, then write every entry's result."""
     built = [s for s in state.steps if s.repeats is None]  # one per row, in row order
     for i, step in enumerate(built):
         step.verdict = verdicts.get(i)

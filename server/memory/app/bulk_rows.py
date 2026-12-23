@@ -121,6 +121,7 @@ class _Held:
     """What a key holds at one point of the batch: the stored row, or the row of the
     built `step` that landed last."""
 
+    row: MemoryRow | dict[str, Any] | None = None
     sha: str = ""
     pinned: bool = False
     pinned_by: str = ""
@@ -387,6 +388,19 @@ def _refuse_pinned(state: _BulkWriteState, memory_key: str, blocker_id: str) -> 
     )
 
 
+def _pin_blocker(own_id: str, sha: str, held: _Held, holder: PinnedHolder | None) -> str | None:
+    """The id of the pinned row that refuses the text `sha` of an entry that does not pin,
+    over what its key holds, as memory.set's 409 names it: the key's own row (`own_id`), else
+    the `holder` of the key and scope. None when neither refuses: the text of the writer's
+    own pinned row passes whatever other row is pinned."""
+    restated = held.sha == sha
+    if held.pinned:
+        return None if restated else own_id
+    if holder is None or not pin_guard.refuses(holder, sha, held.row if restated else None):
+        return None
+    return pin_guard.blocker_id(holder)
+
+
 class _LockView:
     """Attribute view of a lookup row for `lock.refuses`."""
 
@@ -505,22 +519,19 @@ def _bulk_skip_gate(
     # since entries default pinned=False).
     # A lock is the same kind of invariant: memory.set 423s a value change to a read_only
     # key; a batch skips just that entry, surfaced in `skipped_locked`.
-    # Only the stored pin and lock refuse here; the batch's own are settled in `settle_steps`.
+    # Only the stored lock and pin refuse here; the batch's own are settled in `settle_steps`,
+    # as is any pin once an earlier entry built a row of the key: that row may pin the
+    # entry's text, or replace the text the key served.
     if not restated and _bulk_locked(state, entry.memory_key, "value"):
         _refuse_locked(state, entry.memory_key)
         return True
-    # A pinning write may replace a pinned value, and the text of the writer's own pinned
-    # row passes whatever other row is pinned, as on memory.set.
-    if not getattr(entry, "pinned", False):
-        if state.existing_pinned.get(entry.memory_key):
-            if not restated:
-                blocker = state.existing_ids.get(entry.memory_key, "")
-                _refuse_pinned(state, entry.memory_key, blocker)
-                return True
-        elif holder is not None and pin_guard.refuses(
-            holder, entry_sha, state.existing_rows.get(entry.memory_key) if restated else None
-        ):
-            _refuse_pinned(state, entry.memory_key, pin_guard.blocker_id(holder))
+    # A pinning write may replace a pinned value, as on memory.set.
+    if latest is None and not getattr(entry, "pinned", False):
+        own_id = state.existing_ids.get(entry.memory_key, "")
+        stored = _stored_held(state, entry.memory_key)
+        blocker = _pin_blocker(own_id, entry_sha, stored, holder)
+        if blocker is not None:
+            _refuse_pinned(state, entry.memory_key, blocker)
             return True
     # Restated too: the stored hash again over a row its key does not serve is new served text.
     return _refuse_checks_required(state, entry.memory_key, entry_sha)
@@ -555,6 +566,7 @@ def _stored_held(state: _BulkWriteState, memory_key: str) -> _Held:
     """What the store holds under `memory_key`, before the batch."""
     live = state.existing_rows.get(memory_key)
     return _Held(
+        row=live,
         sha=state.existing_sha.get(memory_key, ""),
         pinned=bool(state.existing_pinned.get(memory_key)),
         pinned_by=str(getattr(live, "pinned_by", "") or ""),
@@ -569,6 +581,7 @@ def _held_by(step: _Step) -> _Held:
     """What a key holds once the row of `step` lands."""
     row = step.row
     return _Held(
+        row=row,
         sha=str(row["content_sha256"]),
         pinned=bool(row["pinned"]),
         pinned_by=str(row.get("pinned_by") or ""),
@@ -723,9 +736,14 @@ def _settle_step(
     sets_ttl = getattr(step.entry, "ttl_seconds", None) is not None
     if same_bytes and not sets_ttl and level == held.level and bool(row["pinned"]) == held.pinned:
         return StepOutcome.UNCHANGED
-    if held.pinned and not same_bytes and not row["pinned"]:
-        return StepOutcome.PINNED
     sha, expires_at = str(row["content_sha256"]), row.get("expires_at")
+    if not row["pinned"]:
+        scope_id = fact_scope.scope_id(row.get("tags") or (), str(row.get("session_id") or ""))
+        holder = state.pinned_holders.get((str(row["memory_key"]), scope_id))
+        blocker = _pin_blocker(str(row["memory_id"]), sha, held, holder)
+        if blocker is not None:
+            step.result.pinned_blocker_id = blocker
+            return StepOutcome.PINNED
     if _changes_locked_expiry(state, step.entry, sha, expires_at):
         return StepOutcome.LOCKED
     target = verdict_target(step.verdict)
@@ -745,6 +763,7 @@ def _settle_repeat(step: _Step, src: _Step, held: _Held, rewritten: set[str]) ->
     if held.step is src:
         return StepOutcome.UNCHANGED  # src's row landed, maybe by an earlier repeat of it
     if src.outcome in (StepOutcome.PINNED, StepOutcome.LOCKED):
+        step.result.pinned_blocker_id = src.result.pinned_blocker_id
         return src.outcome  # refused again, as the same memory.set would be
     if src.outcome is not StepOutcome.KEPT_OUT:
         return StepOutcome.UNCHANGED
@@ -816,7 +835,6 @@ def write_step_results(state: _BulkWriteState, plan: BulkVerdictPlan) -> None:
             state.skipped_unchanged += 1
         elif step.outcome is StepOutcome.PINNED:
             res.conflict_verdict = PINNED
-            res.pinned_blocker_id = str(row["memory_id"])
             state.skipped_pinned.append(res.memory_key)
         elif step.outcome is StepOutcome.LOCKED:
             res.conflict_verdict = LOCKED

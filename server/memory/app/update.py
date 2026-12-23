@@ -1391,14 +1391,13 @@ async def _write_revision(
 
     # Refuse a blacklisted value as memory.set does, so an edit cannot smuggle one in.
     policy = await refuse_blacklisted(input.org, existing.namespace, serialized_value)
+    pin_asked = await pin_guard.refuse_new_text(existing, new_sha, new_tags, ch=ch)
 
-    # The new value meets the namespace the way a memory.set value does — same semantic
-    # conflict check, same verdicts — and it runs BEFORE the version is written so a pinned
-    # contradiction never lands. check_on_commit excludes the row's own key, so the row's
-    # earlier versions are never their own peer. Skipped for non-searchable types (no
-    # embedding to compare) and when the flag is off.
-    # The new value is labelled as memory.set labels one, never below the row's own
-    # label: a value that now holds a high shape is 'high' and is not embedded.
+    # The new value meets the conflict check a memory.set value does BEFORE the version is
+    # written, so a pinned contradiction never lands. check_on_commit excludes the row's own key,
+    # so its earlier versions are never its peers. Skipped for non-searchable types (no embedding
+    # to compare) and when the flag is off. The value is labelled as memory.set labels one, never
+    # below the row's own label: one that now holds a high shape is 'high' and is not embedded.
     sensitivity, new_tags = await update_sensitivity(existing, serialized_value, new_tags)
     # The list the revision declares, or the row's entities its new value still names.
     declared = input.entities is not None
@@ -1463,7 +1462,8 @@ async def _write_revision(
         ),
         **status_cols,
     )
-    await pin_guard.refuse_beside_pin(memory_row, ch=ch, head=existing)
+    if not pin_asked:
+        await pin_guard.refuse_beside_pin(memory_row, ch=ch, head=existing)
     mark = await same_key_mark(
         conflict_result,
         org=input.org,

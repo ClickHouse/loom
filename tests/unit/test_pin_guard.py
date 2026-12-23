@@ -21,11 +21,13 @@ from server.identity.domain.read_scope import (
     ReadFilters,
     bind_request_read_filters,
 )
+from server.memory.api.models_bulk import MemoryBulkSetInput
 from server.memory.api.models_crud import MemorySetInput
-from server.memory.app import pin_guard
-from server.memory.app.bulk_rows import _bulk_skip_gate, _BulkWriteState
+from server.memory.app import blacklist_guard, pin_guard
+from server.memory.app.bulk_rows import _bulk_build_rows, _bulk_skip_gate, _BulkWriteState
+from server.memory.app.bulk_set import _apply_verdicts
 from server.memory.app.write import _guard_existing_row
-from server.memory.domain.conflicts import pinned_peer_text
+from server.memory.domain.conflicts import ConflictResult, pinned_peer_text
 from server.memory.store import MemoryRow, conflict_candidates, pg_memory
 from server.memory.store.conflict_candidates import PinnedHolder, pinned_key_holders
 from server.memory.store.rows import (
@@ -38,6 +40,7 @@ from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 _KEY = "release-cut"
 _PINNED = "release branches are cut on Tuesdays"
 _OTHER = "release branches are cut on Fridays"
+_THIRD = "release branches are cut on Mondays"
 _REMOVED = "finance#0:default_label"
 _PAST = naive_utc_now() - timedelta(days=1)
 _WRITER = Identity(org="o", namespace="n", agent="second", user_id="alice", session_id="s-2")
@@ -172,16 +175,20 @@ async def test_a_change_of_tags_over_a_row_no_read_serves_passes(unserved: dict[
 
 
 @pytest.mark.pinned_holders
-@pytest.mark.parametrize("unserved", [{"expires_at": _PAST}, {"status": "duplicate"}])
-async def test_a_version_that_serves_its_text_again_is_refused(
-    monkeypatch: pytest.MonkeyPatch, unserved: dict[str, Any]
+@pytest.mark.parametrize(
+    "held",
+    [{"expires_at": _PAST}, {"status": "duplicate"}, {"tags": ["scope:session"]}],
+    ids=["expired", "duplicate", "of-another-scope"],
+)
+async def test_a_version_that_brings_its_text_beside_the_pin_is_refused(
+    monkeypatch: pytest.MonkeyPatch, held: dict[str, Any]
 ) -> None:
     async def holders(*_: Any) -> dict[tuple[str, str], PinnedHolder]:
         return {(_KEY, "everywhere"): _holder()}
 
     monkeypatch.setattr(conflict_candidates, "pinned_key_holders", holders)
     with pytest.raises(HTTPException) as refused:
-        await pin_guard.refuse_beside_pin(_version(_OTHER), ch=None, head=_head(_OTHER, **unserved))
+        await pin_guard.refuse_beside_pin(_version(_OTHER), ch=None, head=_head(_OTHER, **held))
     assert refused.value.detail["pinned_blocker_id"] == "pin-1"
 
 
@@ -220,6 +227,68 @@ def test_bulk_entry_beside_another_agents_pin_is_skipped() -> None:
     assert (result.version, result.conflict_verdict) == (0, "pinned")
     assert result.pinned_blocker_id == "pin-1"
     assert skipped(_PINNED) is None and skipped(_OTHER, pinned=True) is None
+
+
+async def _batch(
+    monkeypatch: pytest.MonkeyPatch,
+    *entries: dict[str, Any],
+    stored: MemoryRow | None = None,
+    verdicts: dict[int, ConflictResult] | None = None,
+) -> _BulkWriteState:
+    """The settled state of a memory.bulk_set of `entries` for one key, beside `_holder()` and
+    over the writer's own `stored` row."""
+
+    async def no_match(**_: Any) -> None:
+        return None
+
+    monkeypatch.setattr(blacklist_guard, "find_match", no_match)
+    batch = MemoryBulkSetInput(
+        **_WRITER.model_dump(),
+        entries=[{"memory_key": _KEY, "memory_type": "semantic", **e} for e in entries],
+    )
+    state = _BulkWriteState(pinned_holders={(_KEY, "everywhere"): _holder()})
+    if stored is not None:
+        state.existing_rows = {_KEY: stored}
+        state.existing_ids = {_KEY: stored.memory_id}
+        state.existing_sha = {_KEY: stored.content_sha256}
+        state.existing_pinned = {_KEY: bool(stored.pinned)}
+    await _bulk_build_rows(batch, state, {})
+    _apply_verdicts(state, [], verdicts or {})
+    return state
+
+
+@pytest.mark.parametrize("stored", [None, _head(_THIRD, pinned=True)], ids=["new", "over-a-pin"])
+async def test_a_text_an_earlier_entry_pinned_is_unchanged_in_a_later_one(
+    monkeypatch: pytest.MonkeyPatch, stored: MemoryRow | None
+) -> None:
+    state = await _batch(
+        monkeypatch, {"value": _OTHER, "pinned": True}, {"value": _OTHER}, stored=stored
+    )
+    assert (state.skipped_pinned, state.skipped_unchanged) == ([], 1)
+    assert [row["pinned"] for row in state.memory_rows] == [1]
+
+
+async def test_a_batch_entry_meets_the_pin_over_what_landed_before_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The pinning entry is refused, so the same text after it has no pin of its own.
+    rejected = ConflictResult(verdict="rejected", peers=[])
+    kept_out = await _batch(
+        monkeypatch,
+        {"value": _OTHER, "pinned": True},
+        {"value": _OTHER},
+        {"value": _OTHER},
+        verdicts={0: rejected},
+    )
+    # The row's own text stood beside the pin until the first entry replaced it.
+    replaced = await _batch(
+        monkeypatch, {"value": _PINNED}, {"value": _OTHER}, stored=_head(_OTHER)
+    )
+    for state, refused in ((kept_out, 2), (replaced, 1)):
+        assert state.skipped_pinned == [_KEY] * refused
+        assert {r.pinned_blocker_id for r in state.results[-refused:]} == {"pin-1"}
+    assert kept_out.memory_rows == []
+    assert [row["content_sha256"] for row in replaced.memory_rows] == [sha256_value(_PINNED)]
 
 
 # ---- the holder of a key and scope, in both stores -----------------------------------
