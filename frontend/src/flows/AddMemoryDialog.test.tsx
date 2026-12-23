@@ -31,10 +31,10 @@ import { AddMemoryDialog } from "./AddMemoryDialog";
 
 const identity = { org: "acme", namespace: "team", agent: "loom-ui" };
 
-async function mount({ isPrivate = false } = {}) {
+async function mount({ isPrivate = false, namespace = identity.namespace } = {}) {
   const onAdded = vi.fn();
   const onOpenChange = vi.fn();
-  render(<AddMemoryDialog open onOpenChange={onOpenChange} identity={identity} onAdded={onAdded} />);
+  render(<AddMemoryDialog open onOpenChange={onOpenChange} identity={{ ...identity, namespace }} onAdded={onAdded} />);
   const user = userEvent.setup();
   await user.type(screen.getByLabelText("Key (lower_snake_case)"), "coffee_pref");
   await user.type(screen.getByLabelText("Value"), "oat milk");
@@ -43,8 +43,8 @@ async function mount({ isPrivate = false } = {}) {
   return { onAdded, onOpenChange, user };
 }
 
-const signedIn = (private_notes: { available: boolean; why: string; fix: string } | null) =>
-  useStore.setState({ whoami: { authenticated: true, subject: "o@example.com", private_notes } });
+const signedIn = (private_notes: { available: boolean; why: string; fix: string } | null, subject = "o@example.com") =>
+  useStore.setState({ whoami: { authenticated: true, subject, private_notes } });
 const AVAILABLE = { available: true, why: "", fix: "" };
 
 describe("AddMemoryDialog", () => {
@@ -139,9 +139,32 @@ describe("AddMemoryDialog", () => {
       expect(vi.mocked(toastCommitted).mock.calls).toEqual([[pending]]);
     });
 
+    // Fails when a note in a namespace named after its owner, where none is marked private, is
+    // reported as one the team can read.
+    it("is done in the person's own namespace, named as they are", async () => {
+      signedIn(AVAILABLE, "ana");
+      vi.mocked(setMemory).mockRejectedValue(pending);
+      const { onOpenChange } = await mount({ isPrivate: true, namespace: "ana" });
+      await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+      expect(vi.mocked(toastCommitted).mock.calls).toEqual([[pending]]);
+      expect(getMemory).not.toHaveBeenCalled();
+    });
+
+    // Fails when the person is sent to the team's memory, which has no badge, to look for one.
+    it("is looked for on the page when the team holds another memory under the key", async () => {
+      const { onOpenChange } = await save({ found: true, value: "tea" });
+      await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+      expect(vi.mocked(toastCommitted).mock.calls).toEqual([
+        [
+          pending,
+          "Loom saved the note but did not confirm that it is private. team holds another memory under coffee_pref: look on the Memories page for yours, with the Private badge.",
+        ],
+      ]);
+    });
+
     it.each([
       ["no row yet", { found: false }],
-      ["another memory under the key", { found: true, value: "tea" }],
+      ["an earlier text of the note", { found: true, value: "tea", private: true, namespace: "home" }],
       ["a failed read", new Error("Failed to fetch")],
     ])("is not confirmed on %s", async (_, row) => {
       const { onOpenChange } = await save(row);

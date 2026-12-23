@@ -587,7 +587,8 @@ interface OwnNotes {
   total: number;
   home: string;
   unread: boolean;
-  /** What was asked, the rows and their versions as text: the same text is the same notes. */
+  /** What was asked, the total and the versions of `rows`, as text: a change to a note past
+   *  `rows` leaves it as it was. */
   seen: string;
 }
 const NO_NOTES: OwnNotes = { rows: [], total: 0, home: "", unread: false, seen: "" };
@@ -663,6 +664,8 @@ export function useMemoryListRead({
   // write or a filter made them another read's.
   const notesFor = useRef<unknown[]>([]);
   const hasNotes = useRef(false);
+  // Every note, read past the ones a first page carries, and the `seen` it was read for.
+  const [all, setAll] = useState<{ of: string; rows: MemoryListEntry[] } | null>(null);
   // The namespace's total from browsed reads (the first and every refresh): a filter's count
   // is not it.
   const [browsedTotal, setBrowsedTotal] = useState<number | undefined>(undefined);
@@ -686,6 +689,7 @@ export function useMemoryListRead({
         setEntries(null);
         setBrowsedTotal(undefined);
         setFirstNotes(NO_NOTES);
+        setAll(null);
       } else {
         setRefreshing(true);
       }
@@ -718,6 +722,7 @@ export function useMemoryListRead({
       let knownVersion = "";
       let hiddenProfiles = 0;
       const notesKey = [identity, memoriesVersion, showDeleted, filter];
+      const notesOwed = () => notesKey.some((k, i) => k !== notesFor.current[i]);
       const request = listRequest(filter, showDeleted);
       const notesUnread = () => setFirstNotes((prev) => (prev.unread ? prev : { ...prev, unread: true }));
       // Every first page carries the notes, an unchanged one too. Rows that say the same keep
@@ -745,11 +750,12 @@ export function useMemoryListRead({
           const paged = !showDeleted && !filtered;
           const lim = showDeleted ? 500 : filtered ? 1000 : readSize;
           const off = paged ? readPage * readSize : 0;
-          // Asked again at each refresh until it answers.
-          if (off > 0 && notesKey.some((k, i) => k !== notesFor.current[i])) {
+          // Asked again at each refresh until one answers, after which the reads still on their
+          // way say nothing.
+          if (off > 0 && notesOwed()) {
             void listMemories(identity, 1, asked).then(
-              (r) => live() && takeNotes(r),
-              () => live() && notesUnread(),
+              (r) => live() && notesOwed() && takeNotes(r),
+              () => live() && notesOwed() && notesUnread(),
             );
           }
           const r = await listMemories(identity, lim, {
@@ -860,7 +866,6 @@ export function useMemoryListRead({
             // memories yet".
             setLoadError({ text: humanizeError(e, { read: true }), requestId: errorRequestId(e) });
             setEntries([]);
-            setFirstNotes(NO_NOTES);
           }
         }
       };
@@ -877,11 +882,9 @@ export function useMemoryListRead({
     void fetchOnceRef.current(false);
   }, 8000);
 
-  // The namespace whose notes were asked for past the ones a first page carries, and those of
-  // `firstNotes` once read to their end.
+  // The namespace whose notes were asked for past the ones a first page carries.
   const scopeKey = `${identity.org}/${identity.namespace}`;
   const [allFor, setAllFor] = useState("");
-  const [all, setAll] = useState<{ of: string; rows: MemoryListEntry[] } | null>(null);
   const showAllNotes = useCallback(() => setAllFor(scopeKey), [scopeKey]);
   const moreNotes = firstNotes.total > firstNotes.rows.length;
   const allRead = all?.of === firstNotes.seen;
@@ -908,19 +911,23 @@ export function useMemoryListRead({
         if (!live()) return;
         toastError("Not all of your private notes were read", e, { read: true });
       }
+      setAll(null);
       setAllFor("");
     },
     // By what they say: a read that cannot tell leaves the notes as they are. A filter's
-    // change reaches `seen` with the read it starts.
-    [allFor, scopeKey, firstNotes.seen],
+    // change reaches `seen` with the read it starts. A write here may be of a note `seen`
+    // does not tell of; the rows on screen stay until the new ones land.
+    [allFor, scopeKey, firstNotes.seen, memoriesVersion],
   );
+  // No note shows without the rows it stands among: before their first read, or once it failed.
+  const hasRows = entries !== null && (entries.length > 0 || loadError === null);
   // The full read is the later one, so its count is the one shown.
-  const notes = moreNotes && allRead ? { ...firstNotes, rows: all.rows, total: all.rows.length } : firstNotes;
+  const everyNote = moreNotes && allRead ? { ...firstNotes, rows: all.rows, total: all.rows.length } : firstNotes;
+  const notes = hasRows ? everyNote : NO_NOTES;
 
   const retry = () => {
     setLoadError(null);
     setEntries(null);
-    notesFor.current = []; // the failed read dropped them
     void fetchOnceRef.current(true);
   };
 

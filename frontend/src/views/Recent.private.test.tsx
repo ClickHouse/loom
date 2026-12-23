@@ -53,8 +53,8 @@ interface Asked {
 let unread = false;
 /** A server that finds no strong match among the team's rows, once set. */
 let abstain = false;
-/** The calls the server fails. */
-let fails: (q: Asked) => boolean = () => false;
+/** The calls the server fails, at once or when the promise says. */
+let fails: (q: Asked) => boolean | Promise<boolean> = () => false;
 /** What a page of the person's own namespace says of its version, and what it waits for. */
 let home: { version?: string; ready: Promise<void> };
 
@@ -100,7 +100,7 @@ function serve(team: MemoryListEntry[], notes: MemoryListEntry[], pageCap = 1000
     const q = { op: url.replace("/v1/", ""), ...JSON.parse(String(init?.body ?? "{}")) } as Asked;
     asked.push(q);
     if (q.namespace === HOME) await home.ready;
-    if (fails(q)) return Response.json({ detail: { code: "INTERNAL_ERROR" } }, { status: 500 });
+    if (await fails(q)) return Response.json({ detail: { code: "INTERNAL_ERROR" } }, { status: 500 });
     return Response.json(answer(q));
   });
   return asked;
@@ -260,10 +260,54 @@ describe("Memories with private notes", () => {
     expect(screen.queryByText(UNREAD)).toBeNull();
   });
 
+  // Fails when a page whose first read failed comes back at a refresh without its notes.
+  it("shows a later page's note once a refresh reads the page that failed", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    serve(many(60), [note("new_note", 5), note("my_note", 555)]);
+    render(<Recent />);
+    await screen.findByText("new_note");
+    fails = (q) => q.offset === 50;
+    await nextPage();
+    await screen.findByRole("button", { name: "Retry" });
+    expect(keys()).toEqual([]);
+
+    fails = () => false;
+    await vi.advanceTimersByTimeAsync(8000);
+    await screen.findByText("my_note");
+    expect(keys()).not.toContain("new_note");
+    expect(within(toolbar()).getByText("60 memories, 2 private to you")).toBeInTheDocument();
+  });
+
+  it("says nothing of a read of the notes that failed after a later one answered", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const notes = [note("my_note", 555)];
+    const asked = serve(many(60), notes);
+    render(<Recent />);
+    await waitFor(() => expect(keys()).toHaveLength(50));
+    await nextPage();
+    await screen.findByText("my_note");
+
+    let answer = (_failed: boolean) => {};
+    const first = new Promise<boolean>((resolve) => (answer = resolve));
+    fails = (q) => q.limit === 1 && first;
+    notes[0] = note("my_note", 555, { value: "the new text", version_text: "2" });
+    useStore.getState().bumpMemoriesVersion();
+    await waitFor(() => expect(asked.filter((q) => q.limit === 1)).toHaveLength(1));
+    fails = () => false;
+    await vi.advanceTimersByTimeAsync(8000);
+    await screen.findByText("the new text");
+
+    answer(true);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(screen.queryByText(UNREAD)).toBeNull();
+  });
+
   const SIXTY = Array.from({ length: 60 }, (_, i) => note(`note_${i}`, 100 + i));
 
   it("reads the notes past the 50 of a first page when asked", async () => {
-    const asked = serve(many(2), SIXTY);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const notes = [...SIXTY];
+    const asked = serve(many(2), notes);
     render(<Recent />);
     await waitFor(() => expect(keys()).toHaveLength(52));
     expect(within(toolbar()).getByText("2 memories, 60 private to you")).toBeInTheDocument();
@@ -277,16 +321,21 @@ describe("Memories with private notes", () => {
 
     // A read that cannot tell, and the next one that can, leave them all and read none again.
     unread = true;
-    useStore.getState().bumpMemoriesVersion();
+    await vi.advanceTimersByTimeAsync(8000);
     await screen.findByText(UNREAD);
     unread = false;
-    useStore.getState().bumpMemoriesVersion();
+    await vi.advanceTimersByTimeAsync(8000);
     await waitFor(() => expect(screen.queryByText(UNREAD)).toBeNull());
     expect(screen.getByText("note_59")).toBeInTheDocument();
     // The page filters them by agent itself.
     await userEvent.type(screen.getByLabelText("Search memories"), "agent:bot");
     expect(await within(toolbar()).findByText("2 matches, 60 private to you")).toBeInTheDocument();
     expect(asked.filter((q) => q.private_to)).toHaveLength(1);
+
+    // A write here may be of a note past the 50, which no first page tells of.
+    notes[55] = note("note_55", 155, { value: "the new text", version_text: "2" });
+    useStore.getState().bumpMemoriesVersion();
+    expect(await screen.findByText("the new text")).toBeInTheDocument();
   });
 
   it("says that it reads the notes, and that a read stopped before their end", async () => {
@@ -307,6 +356,12 @@ describe("Memories with private notes", () => {
     home.version = "1";
     await userEvent.click(all);
     expect(await screen.findByText("note_59")).toBeInTheDocument();
+
+    // After a write, a read stopped before the end leaves no note that may have changed.
+    home.version = undefined;
+    useStore.getState().bumpMemoriesVersion();
+    await screen.findByRole("button", { name: "Show all your private notes" });
+    expect(keys()).toHaveLength(52);
   });
 
   // The server filters no note by agent: those past the first 50 may be another agent's.

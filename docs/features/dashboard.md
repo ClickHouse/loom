@@ -1095,7 +1095,8 @@ and what to do. If a save asked for a private note and its answer does not say t
 kept private, the dialog stays open as an error that names the namespace the note is in, with
 **Open** to delete it there. When the save is done but its answer cannot say where the note is,
 the page looks for it: a note it cannot find yet is reported as not confirmed private, with
-**Open** to check for the badge.
+**Open** to check for the badge. When the team holds another memory under the key, the report
+says to look for the note and its badge on the Memories page.
 
 On a team's Memories page the person's private notes about that team stand among its memories
 at their dates, each with a **Private** badge. Only their owner is sent them.

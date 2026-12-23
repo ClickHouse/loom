@@ -41,8 +41,10 @@ const EXPIRY_OPTIONS: Array<{ label: string; ttlSeconds: number | null }> = [
 // What the server's refusal of a private save ends with: a step for an agent, not for the person.
 const FOR_AGENTS = " Do not save it to the team instead; tell the user.";
 
-const UNCONFIRMED =
-  "Loom saved the note but did not confirm that it is private. Open it and check for the Private badge.";
+const NOT_CONFIRMED = "Loom saved the note but did not confirm that it is private.";
+const UNCONFIRMED = `${NOT_CONFIRMED} Open it and check for the Private badge.`;
+const hiddenByTeam = (team: string, key: string) =>
+  `${NOT_CONFIRMED} ${team} holds another memory under ${key}: look on the Memories page for yours, with the Private badge.`;
 
 /** The line for a failed save. A private note that was refused has the server's own words,
  *  which name what is missing and the step (commands in backticks). */
@@ -57,10 +59,8 @@ export function AddMemoryDialog({ open, onOpenChange, identity, onAdded, reason 
   const [tagsInput, setTagsInput] = useState("");
   const [expiryIdx, setExpiryIdx] = useState(0);
   const [isPrivate, setIsPrivate] = useState(false);
-  const canBePrivate = privateSwitch(
-    useStore((s) => s.whoami),
-    identity.namespace,
-  );
+  const whoami = useStore((s) => s.whoami);
+  const canBePrivate = privateSwitch(whoami, identity.namespace);
   const inspect = useStore((s) => s.inspect);
   // Where a note saved as private is when the server did not keep it private.
   const [exposedIn, setExposedIn] = useState<string | null>(null);
@@ -139,14 +139,17 @@ export function AddMemoryDialog({ open, onOpenChange, identity, onAdded, reason 
         setBusy(false);
         return;
       }
-      if (!isPrivate || isOwnPlace(identity.namespace)) toastCommitted(e);
+      if (!isPrivate || isOwnPlace(identity.namespace, whoami?.subject)) toastCommitted(e);
       else {
         // This error does not say where the note is, and a server a release behind saves it to
-        // the team. Another text under the key is another memory.
+        // the team. Another text under the key is another memory, and one of the team's hides
+        // the note from a read by key.
         const row = await getMemory(writer, key).catch(() => null);
-        const note = row?.found && row.value === text ? row : null;
-        if (note && !note.private) return showExposed(note.namespace);
-        if (note) toastCommitted(e);
+        const ofTeam = row?.found && !row.private;
+        const same = row?.found && row.value === text;
+        if (ofTeam && same) return showExposed(row.namespace);
+        if (same) toastCommitted(e);
+        else if (ofTeam) toastCommitted(e, hiddenByTeam(identity.namespace, key));
         else {
           const run = () => inspect(key, { agent: DASHBOARD_AGENT, namespace: identity.namespace });
           toastCommitted(e, UNCONFIRMED, { action: { label: "Open", run } });
