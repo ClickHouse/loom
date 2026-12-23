@@ -13,8 +13,8 @@ commands under server/cli/ run on an operator's machine, not in a server process
   class; the other target builders pass their own pin on; each function that builds a
   target took the pin, once, from `registrations.pin` or `checklist.reach`, which vet its
   host (`vet_host_addresses`), and returns on a refused pin before building it; and the
-  builders, the target class and `Pinned` are only called, never passed as a value. No
-  other module reaches the engine's private names.
+  builders, the target class, `Pinned` and `replace` are only called, never passed as a
+  value. No other module reaches the engine's private names.
 - A module that opens a boto3 client guards it (`guard_boto_client`); the model provider
   that takes only credentials from boto3 sends through the model client.
 - The two senders of other libraries, which
@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parents[2]
+_Fn = ast.FunctionDef | ast.AsyncFunctionDef
 
 _FACTORIES = {"server/clients/_http.py", "server/core/hosts.py"}
 _CLIENTS = {"AsyncClient", "Client"}
@@ -125,7 +126,7 @@ def _called(node: ast.AST) -> set[str]:
     return {n for sub in ast.walk(node) if isinstance(sub, ast.Call) if (n := _call_name(sub))}
 
 
-def _functions(tree: ast.Module) -> Iterator[tuple[str | None, ast.AST]]:
+def _functions(tree: ast.Module) -> Iterator[tuple[str | None, _Fn]]:
     """(class name or None, function) for every function, methods with their class."""
     for node in tree.body:
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
@@ -195,9 +196,9 @@ def _reads_attr(node: ast.AST, name: str, attr: str) -> bool:
     )
 
 
-def _params(fn: ast.AST, cls: str) -> list[str]:
+def _params(fn: _Fn, cls: str) -> list[str]:
     """The parameters of `fn` annotated `cls`."""
-    a = fn.args  # type: ignore[attr-defined]
+    a = fn.args
     return [
         p.arg
         for p in (*a.posonlyargs, *a.args, *a.kwonlyargs)
@@ -241,7 +242,7 @@ def test_a_pinned_send_is_made_only_where_its_host_was_vetted() -> None:
     for name, tree in _modules():
         for cls, fn in _functions(tree):
             if _sets_sni(fn):
-                where = f"{cls}.{fn.name}" if cls else fn.name  # type: ignore[attr-defined]
+                where = f"{cls}.{fn.name}" if cls else fn.name
                 if name not in _LIVE_PINNED:
                     assert _called(fn) & _VETTERS, f"{name}::{where} pins an unvetted host"
                 pinning.setdefault(name, []).append(where)
@@ -313,10 +314,10 @@ def _path(block: list[ast.stmt], node: ast.AST) -> list[tuple[list[ast.stmt], in
     return []
 
 
-def _refused_before(fn: ast.AST, call: ast.Call, name: str, attr: str | None, after: int) -> bool:
+def _refused_before(fn: _Fn, call: ast.Call, name: str, attr: str | None, after: int) -> bool:
     """Whether an `if` that refuses pin `name` and ends in a return or raise runs before
     `call` on its way through `fn`'s blocks, after the line the pin is bound on."""
-    for block, i in _path(fn.body, call):  # type: ignore[attr-defined]
+    for block, i in _path(fn.body, call):
         for stmt in block[:i]:
             if (
                 isinstance(stmt, ast.If)
@@ -328,7 +329,7 @@ def _refused_before(fn: ast.AST, call: ast.Call, name: str, attr: str | None, af
     return False
 
 
-def _bindings(fn: ast.AST, name: str) -> int:
+def _bindings(fn: _Fn, name: str) -> int:
     """How many times `fn`, nested scopes included, binds `name`: an assignment or loop
     target, a parameter, or an exception's name."""
     return sum(
@@ -344,13 +345,13 @@ def _live_target_faults(tree: ast.Module, rule: _LiveRule) -> list[str]:
     a live vetter, takes it again, or builds before refusing it; a target made outside the
     target maker; a builder call outside any function; a pin made, or a pin's host or
     address or a target's pin or base replaced; a class that extends the target class; and a
-    builder, the target class or `Pinned` passed as a value, which the checks above would not
-    follow."""
+    builder, the target class, `Pinned` or `replace` passed as a value, by name or as an
+    attribute, which the checks above would not follow."""
     target_class, target_maker, builders = rule.target_class, rule.target_maker, rule.builders
     faults = []
     in_functions = set()
     for _cls, fn in _functions(tree):
-        fname = fn.name  # type: ignore[attr-defined]
+        fname = fn.name
         in_functions |= {id(c) for c in ast.walk(fn) if isinstance(c, ast.Call)}
         if fname in builders:
             continue
@@ -369,7 +370,7 @@ def _live_target_faults(tree: ast.Module, rule: _LiveRule) -> list[str]:
     in_maker = {
         id(c)
         for _cls, fn in _functions(tree)
-        if fn.name == target_maker  # type: ignore[attr-defined]
+        if fn.name == target_maker
         for c in ast.walk(fn)
         if isinstance(c, ast.Call)
     }
@@ -391,14 +392,20 @@ def _live_target_faults(tree: ast.Module, rule: _LiveRule) -> list[str]:
             for b in node.bases
         ):
             faults.append(f"line {node.lineno} extends {target_class}")
-    called = {id(c.func) for c in ast.walk(tree) if isinstance(c, ast.Call)}
+    call_funcs = {id(c.func) for c in ast.walk(tree) if isinstance(c, ast.Call)}
     typed = _annotation_nodes(tree)
+    only_called = {target_class, "Pinned", "replace", *builders}
     for node in sorted(
-        (n for n in ast.walk(tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)),
+        (n for n in ast.walk(tree) if isinstance(n, ast.Name | ast.Attribute)),
         key=lambda n: n.lineno,
     ):
-        if node.id in {target_class, "Pinned", *builders} and id(node) not in called | typed:
-            faults.append(f"line {node.lineno} passes {node.id} as a value")
+        named = node.id if isinstance(node, ast.Name) else node.attr
+        if (
+            named in only_called
+            and isinstance(node.ctx, ast.Load)
+            and id(node) not in call_funcs | typed
+        ):
+            faults.append(f"line {node.lineno} passes {named} as a value")
     return faults
 
 
@@ -437,7 +444,7 @@ def _arg(call: ast.Call, index: int, keyword: str) -> ast.expr | None:
     return next((k.value for k in call.keywords if k.arg == keyword), None)
 
 
-def _value_of(fn: ast.AST, e: ast.expr) -> ast.expr:
+def _value_of(fn: _Fn, e: ast.expr) -> ast.expr:
     """`e`, or, when `e` is a name `fn` binds once by assignment, the value assigned."""
     if isinstance(e, ast.Name) and _bindings(fn, e.id) == 1:
         for sub in ast.walk(fn):
@@ -459,7 +466,7 @@ def _live_builder_faults(tree: ast.Module, rule: _LiveRule) -> list[str]:
     faults = [] if shaped else [f"no class {target_class} holds a base and a pin"]
     found = set()
     for _cls, fn in _functions(tree):
-        fname = fn.name  # type: ignore[attr-defined]
+        fname = fn.name
         if fname not in builders:
             continue
         found.add(fname)
@@ -501,7 +508,7 @@ def test_a_live_engine_builds_a_pinned_target_only_where_it_vetted_the_pin() -> 
         assert any(
             _call_name(c) in rule.builders
             for _cls, fn in _functions(tree)
-            if fn.name not in rule.builders  # type: ignore[attr-defined]
+            if fn.name not in rule.builders
             for c in ast.walk(fn)
             if isinstance(c, ast.Call)
         ), f"{name}: no function builds a pinned target"
@@ -595,7 +602,7 @@ def test_the_private_reach_check_finds_a_planted_importer() -> None:
 # from an unvetted pin, behind a test that refuses nothing, before its refusal, from a pin
 # taken again or shadowed, made outside its maker, or at module level; a pin made, or a
 # target's pin and base swapped, named or forwarded; a class extending the target's; and a
-# builder and the target class passed to `functools.partial`.
+# builder, the target class and `replace` passed as a value, by name or as an attribute.
 _PLANTED_ENGINE = """
 async def by_header(client, target: _Target):
     await client.get(target.base, extensions={"sni_hostname": target.headers["Host"]})
@@ -666,6 +673,15 @@ async def partial_build(row, opts, secret):
 
 def partial_target(row, pin):
     return functools.partial(_Target, f"https://{row.host}", {})(pin)
+
+async def moved(row, opts, other):
+    pin = await registrations.pin(row)
+    if pin.refusal:
+        return None
+    return functools.partial(replace, base=other)(_row_target(row, opts, pin, ""))
+
+def swap(targets):
+    return list(map(dataclasses.replace, targets))
 """
 
 
@@ -690,6 +706,8 @@ def test_the_live_rule_finds_a_planted_engine_s_faults() -> None:
         "line 61 extends _Target",
         "line 66 passes _row_target as a value",
         "line 70 passes _Target as a value",
+        "line 76 passes replace as a value",
+        "line 79 passes replace as a value",
     ]
 
 
@@ -803,7 +821,7 @@ def test_every_boto3_client_is_guarded() -> None:
 def test_the_senders_of_other_libraries_check_before_they_send() -> None:
     trees = dict(_modules())
     for name, (cls, fn_name) in _OTHER_SENDERS.items():
-        fns = [fn for c, fn in _functions(trees[name]) if c == cls and fn.name == fn_name]  # type: ignore[attr-defined]
+        fns = [fn for c, fn in _functions(trees[name]) if c == cls and fn.name == fn_name]
         assert fns, f"{name} has no {fn_name}"
         assert "egress_check" in _called(fns[0]), f"{name}::{fn_name} sends unchecked"
 
