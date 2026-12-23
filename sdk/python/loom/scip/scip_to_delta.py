@@ -150,6 +150,8 @@ class _TsContext:
         # {package: the directories the index defines its own files in}, read
         # index-wide before any window is cut (`_ts_prepass`)
         self.indexed: dict[str, set[str]] = {}
+        # every package a document refers to, defined in the index or not
+        self.named: set[str] = set()
 
 
 _TS: _TsContext | None = None
@@ -353,24 +355,29 @@ def _ts_symbol_file(symbol: str) -> str | None:
     return f"{pkg_dir}/{found[1]}" if pkg_dir else found[1]
 
 
-def _ts_note_package_dirs(doc: Any, indexed: dict[str, set[str]]) -> None:
-    """Note the directory of each package `doc` defines symbols of its own file in: the
-    document's path less the symbol's path inside the package."""
+def _ts_note_package_dirs(doc: Any, indexed: dict[str, set[str]], named: set[str]) -> None:
+    """Note each package `doc` refers to, and the directory of each package it defines
+    symbols of its own file in: the document's path less the symbol's path inside the
+    package."""
     rel = doc.relative_path
     for occ in doc.occurrences:
-        if not occ.symbol_roles & 0x1:
-            continue
         found = _ts_symbol_package_file(occ.symbol)
         if found is None:
+            continue
+        named.add(found[0])
+        if not occ.symbol_roles & 0x1:
             continue
         if rel == found[1] or rel.endswith("/" + found[1]):
             indexed.setdefault(found[0], set()).add(rel[: len(rel) - len(found[1])].rstrip("/"))
 
 
-def _ts_checkout_mismatch(indexed: dict[str, set[str]], workspace: dict[str, list[str]]) -> str:
+def _ts_checkout_mismatch(
+    indexed: dict[str, set[str]], named: set[str], workspace: dict[str, list[str]]
+) -> str:
     """Why the checkout cannot convert the index: the first package the index defines
     files of that the workspace does not declare exactly once, at the index's own
-    directory; '' when every package maps. A symbol of a missing package would read as
+    directory, or the first package it only refers to that the workspace declares more
+    than once; '' when every package maps. A symbol of a missing package would read as
     an external, and one of a moved or doubled package would land in another directory."""
     for name in sorted(indexed):
         at = sorted(indexed[name])
@@ -381,6 +388,14 @@ def _ts_checkout_mismatch(indexed: dict[str, set[str]], workspace: dict[str, lis
                 f"package {name} is at {', '.join(d or '.' for d in at)} in the index and "
                 f"at {where} in the checkout's workspace map: pass --source-root the "
                 "checkout the index was built from"
+            )
+    for name in sorted(named - indexed.keys()):
+        found = workspace.get(name, [])
+        if len(found) > 1:
+            return (
+                f"package {name} is referred to in the index and at "
+                f"{', '.join(d or '.' for d in found)} in the checkout's workspace map: "
+                "pass --source-root the checkout the index was built from"
             )
     return ""
 
@@ -553,7 +568,7 @@ def _ts_prepass(data: bytes, scip_pb2: Any, ctx: _TsContext, skips: _Skips) -> N
     for doc in _stream_documents(data, scip_pb2, skips=skips):
         if doc.relative_path.startswith("node_modules/") or "/node_modules/" in doc.relative_path:
             continue
-        _ts_note_package_dirs(doc, ctx.indexed)
+        _ts_note_package_dirs(doc, ctx.indexed, ctx.named)
         lines = ctx.src.lines(doc.relative_path)
         for occ in doc.occurrences:
             if not occ.symbol_roles & 0x1 or occ.symbol.startswith("local "):
@@ -1716,7 +1731,7 @@ def _prepare_locked(
         workspace = _ts_workspace_dirs(src.root if src.available else None)
         _TS = _TsContext({name: dirs[0] for name, dirs in workspace.items()}, src)
         _ts_prepass(data, scip_pb2, _TS, skips)
-        refusal = _ts_checkout_mismatch(_TS.indexed, workspace) if whole_checkout else ""
+        refusal = _ts_checkout_mismatch(_TS.indexed, _TS.named, workspace) if whole_checkout else ""
         if refusal:
             # every package the index names maps to its own directory, or nothing converts
             _TS = None

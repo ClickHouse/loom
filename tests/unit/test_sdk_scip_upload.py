@@ -312,6 +312,40 @@ def test_a_checkout_that_does_not_map_every_package_once_is_refused(
     assert code == 2 and package in err and server.parts == []
 
 
+@pytest.mark.parametrize("window", [["a/src/index.ts"], None])
+def test_a_doubled_package_the_index_only_calls_into_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    window: list[str] | None,
+) -> None:
+    """An index of member `a` alone defines nothing of b and calls b's `f`; with only b's
+    package.json copied to aa/, the call would land on `aa.src.index::f`. A package the
+    index refers to that the checkout declares twice refuses the conversion like a
+    defined one, and `loom scip-upload` exits 2 with nothing sent."""
+    from tests.unit.test_scip_ts_kind_prepass import _checkout
+    from tests.unit.test_scip_ts_kind_prepass import _index as ts_index
+
+    root = tmp_path / "ts"
+    root.mkdir()
+    _checkout(root)
+    index = ts_index(root, "window.scip", members="a")
+    whole = tmp_path / "intact.json"
+    write_delta_file(index, whole, commit=SHA, producer="scip-typescript", changed_files=window)
+    assert json.loads(whole.read_text())["files"]
+    _copy_b_to_aa(root)
+    out = tmp_path / "d.json"
+    package = "package b is referred to in the index and at aa, b in the checkout"
+    with pytest.raises(ValueError, match=re.escape(package)):
+        write_delta_file(index, out, commit=SHA, producer="scip-typescript", changed_files=window)
+    assert not out.exists()
+    server = _wired(monkeypatch, tmp_path, _Server(APPLIED))
+    argv = [*_args(index)]
+    argv[argv.index("clang")] = "typescript"
+    code, _out, err = _cli(capsys, *argv)
+    assert code == 2 and package in err and server.parts == []
+
+
 def test_the_server_tier_still_converts_a_checkout_without_one_package(
     tmp_path: Path,
 ) -> None:
