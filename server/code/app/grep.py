@@ -60,7 +60,7 @@ from server.code.app.spans import (
 )
 from server.code.domain import deadline as code_deadline
 from server.code.domain.extract.chunker import continuation_prefixes
-from server.code.domain.search_scope import SearchScope
+from server.code.domain.search_scope import SearchScope, check_regex
 from server.code.domain.symbol_body import retained_source_lines
 from server.code.domain.units import estimate_json_tokens
 from server.code.store.index import CodeRepo
@@ -141,13 +141,7 @@ async def _code_grep(
         )
         return not_covered
     repo = CodeRepo()
-
-    # RE2, as ClickHouse's match() reads it, and case-folded the way the SQL step's `(?i)` is
-    line_re = (
-        compile_caller_regex(pattern, case_sensitive=input.case_sensitive)
-        if input.regex and isinstance(pattern, str)
-        else None
-    )
+    line_re = _line_matcher(input)
 
     # rg -g / -t style file filters; unset = no SQL added
     scope = _scope_of(input)
@@ -194,6 +188,21 @@ async def _code_grep(
         offset=offset,
         page_limit=page_limit,
     )
+
+
+def _line_matcher(input: CodeGrepInput) -> Any:
+    """The compiled regex each line of mode matches is searched with; None for a literal.
+    Files, message and a continuation search no line with it, so they take the kept verdict
+    (`check_regex`), which a presence call asks once for each namespace. A continuation
+    whose pool row is gone runs the grep again without its cursor, and compiles there."""
+    pattern = input.pattern
+    if not (input.regex and isinstance(pattern, str)):
+        return None
+    if input.mode != "matches" or input.cursor:
+        check_regex(pattern, input.case_sensitive)
+        return None
+    # RE2, as ClickHouse's match() reads it, and case-folded the way the SQL step's `(?i)` is
+    return compile_caller_regex(pattern, case_sensitive=input.case_sensitive)
 
 
 async def _fetch_grep_chunks(
@@ -1802,7 +1811,7 @@ async def _grep_files(
         # a regex-shaped literal that names no file: once more as a regex; a non-empty literal
         # answer is untouched
         if not files and not input.regex and isinstance(pattern, str) and mg.regex_shaped(pattern):
-            if mg.compile_fallback(pattern, case_sensitive=input.case_sensitive) is None:
+            if not mg.reads_as_regex(pattern, case_sensitive=input.case_sensitive):
                 note = mg.REGEX_INVALID_NOTE
             elif _second_scan_allowed(budget, "regex retry"):
                 files, total = await _bounded_scan(

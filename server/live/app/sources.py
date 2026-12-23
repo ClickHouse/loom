@@ -392,10 +392,12 @@ def _merged(
     input: LiveSourceAddInput, sent: AbstractSet[str], old: SourceRow | None, a: EngineAdapter
 ) -> LiveSourceAddInput:
     """The add a re-add asks for: the fields it sent over the head's stored ones, then the
-    engine's default for a field still unset."""
+    engine's default for a field still unset. A sent field goes in as the input holds it:
+    its nested models were validated with the body and pass as they are, where their dump
+    would be validated again."""
     merged = {
         **(input_of(old, a) if old is not None else {}),
-        **input.model_dump(include=set(sent) - {"engine"}),
+        **{f: getattr(input, f) for f in sent - {"engine"}},
         "org": input.org,
         "namespace": input.namespace,
         "name": input.name,
