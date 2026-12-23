@@ -13350,7 +13350,7 @@ export interface KnowledgeSourceRemoveOutput {
   name: string;
   documents_pending?: number;
   documents_on_hold?: number;
-  /** What the call does to a worker source's stored copies: `kept`, `retiring`, `expiring` or `none`; '' for any other source. */
+  /** What the call does to the source's stored copies: a worker source's `kept`, `retiring`, `expiring` or `none`; `withheld_after_acl_bound` for the pause of a mirr */
   copies?: string;
   documents_withheld?: boolean;
   change_id?: string;
@@ -13578,7 +13578,7 @@ export interface KnowledgeSourceSyncNowOutput {
   enabled?: boolean;
   /** The earliest time the request worker starts this source's sync pass, ISO UTC; empty when the request waits for the sync worker's next round (a source that is no */
   starts_after?: string;
-  /** What the call does to a worker source's stored copies: `kept`, `retiring`, `expiring` or `none`; '' for any other source. */
+  /** What the call does to the source's stored copies: a worker source's `kept`, `retiring`, `expiring` or `none`; `withheld_after_acl_bound` for the pause of a mirr */
   copies?: string;
   /** With `retry`: the items of each class asked for that get one more try, counted when the request was recorded. A class asked for while a retry request for anothe */
   requeued?: Record<string, number> | null;
@@ -13733,7 +13733,7 @@ export interface KnowledgeSourceUpdateOutput {
   /** The document item types (metadata `source_item_type`, '' for a kind's plain documents) the stored `author_tags` choice covers; None when `kind_options` is. */
   author_tag_types?: string[] | null;
   probe?: KnowledgeSourceProbe;
-  /** What the call does to a worker source's stored copies: `kept`, `retiring`, `expiring` or `none`; '' for any other source. */
+  /** What the call does to the source's stored copies: a worker source's `kept`, `retiring`, `expiring` or `none`; `withheld_after_acl_bound` for the pause of a mirr */
   copies?: string;
   /** With `copies` `expiring`: when the paused source's copies stop being served unless it is resumed and verified first, ISO UTC; '' otherwise. */
   copies_withheld_at?: string;

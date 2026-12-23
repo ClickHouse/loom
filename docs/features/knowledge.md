@@ -3512,7 +3512,7 @@ source's token, since an erasure must not miss a person's messages for a pause. 
 update's audit row with `paused`, and the governance journal records each as the field
 `sync_paused`. A pause answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`) while a
 process of an earlier build still serves ([rolling upgrades](../architecture/rolling-upgrades.md),
-rule 701).
+rule 703).
 
 ```bash
 loom knowledge source update --namespace docs --name handbook --pause

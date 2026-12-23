@@ -16055,7 +16055,7 @@ in ClickHouse as before.
      `tests/unit/test_mcp_lean_results.py` check N's side; the mixed-version gate does not
      check this rule.
 
-703. **A native source's pause** (`365_source_pause_gate.sql`, no statement;
+703. **A native source's pause** (`364_source_pause_gate.sql`, no statement;
      `sources.SOURCE_PAUSE_MIGRATION`). N's `knowledge.source.update` takes `paused` for
      a native source from a namespace admin and keeps it as `paused: true` in the row's
      `options_json`, beside the crawl selectors for a crawl source. While it holds, N
@@ -16077,7 +16077,7 @@ in ClickHouse as before.
      reads its stored copies as before; a paused crawl source stays unsynced until an
      update of its crawl options on N-1 rewrites them. An operator who needs a source held
      across a rollback removes it or revokes its credential first. The governance journal
-     records a pause and a resume as the field `sync_paused` from migration 365; N-1
+     records a pause and a resume as the field `sync_paused` from migration 364; N-1
      knows no such field, so its rewrite that drops a pause after a rollback writes no
      record of the resume. `tests/unit/test_source_pause.py` checks the gate; the
      mixed-version gate does not check this rule.
