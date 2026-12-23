@@ -746,7 +746,7 @@ async def _open_run(
     # budget belongs to its session, so it is kept only while the session is.
     prior = existing or {}
     if _hook_began(prior):
-        # The run stays in its plugin's session, whatever an agent's begin names.
+        # The plugin still ends this run: an agent's begin keeps the environment that says so.
         input = input.model_copy(update={"environment": prior["environment"]})
     prior_session = str(prior.get("session_id") or SENTINEL)
     session_id = input.session_id if names_session(input.session_id) else prior_session
@@ -853,13 +853,19 @@ async def _credit_used(
     """Label the memories the report names (`run_feedback.record_report`), what a failed
     run used and what misled it charged, never what it merely recalled.
     With `memories_delivered`, a used key the client never put in front of the model earns
-    nothing: the agent cannot have relied on it. At most `room` more used keys that resolve
-    are credited: the run's row holds no more than one report may name."""
+    nothing: the agent cannot have relied on it. One the run's row holds as used or
+    misleading still goes through: it earns nothing more, but may have been judged since.
+    At most `room` more used keys that resolve are credited: the run's row holds no more
+    than one report may name."""
     used = list(dict.fromkeys(k.strip() for k in input.memories_used if k and k.strip()))
+    stored = _parse_metadata(existing.get("metadata"))
+    used_before = set(existing.get("memories_used") or [])
+    misled_before = set(_key_list(stored, MISLED))
     undelivered = 0
     if input.memories_delivered is not None:
         delivered = {k.strip() for k in input.memories_delivered if k and k.strip()}
-        kept = [k for k in used if k in delivered]
+        reportable = delivered | used_before | misled_before
+        kept = [k for k in used if k in reportable]
         undelivered, used = len(used) - len(kept), kept
     if not (used or input.memories_misled or input.memories_likely_used):
         return _UsageCredit(undelivered=undelivered)
@@ -870,7 +876,6 @@ async def _credit_used(
         scope = request_scope()
     except (AuthInsufficientError, IdentityIncompleteError):
         return _UsageCredit(undelivered=undelivered)
-    stored = _parse_metadata(existing.get("metadata"))
     counts = await run_feedback.record_report(
         run_feedback.ReportRun(
             org=input.org,
@@ -880,8 +885,8 @@ async def _credit_used(
             outcome=outcome,
             weight=int(input.weight),
             scope=scope,
-            used_keys=set(existing.get("memories_used") or []),
-            misled_keys=set(_key_list(stored, MISLED)),
+            used_keys=used_before,
+            misled_keys=misled_before,
             likely_keys=set(_key_list(stored, LIKELY_USED)),
         ),
         used=used,

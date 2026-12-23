@@ -1147,10 +1147,11 @@ These lists travel on `run.complete`:
   field is not listed over MCP: an agent knows what it used.
 - **`memories_delivered`** — optional: the keys the client put in front of the model.
   When it is set, a `memories_used` key outside it earns nothing and `undelivered` in
-  the response counts those keys. A client that trims recalled memories to fit a prompt
-  sends the keys it kept; `[]` credits nothing. It holds at most 500 keys, as
-  `memories_used` does, so a client whose prompt showed more sends only the used keys
-  among the delivered ones, as the Python SDK's `RunScope` does.
+  the response counts those keys, except one the run already holds as used or misleading:
+  its credit stands. A client that trims recalled memories to fit a prompt sends the keys
+  it kept; `[]` credits nothing. It holds at most 500 keys, as `memories_used` does, so a
+  client whose prompt showed more sends only the used keys among the delivered ones, as
+  the Python SDK's `RunScope` does.
 - **`recalled_keys`** — the keys Loom's tools served during the run (the Claude Code
   and Codex plugins stash them from `loom_search` and `memory.get` results and send them
   at session end). They are recorded for `run.get` and never credited.

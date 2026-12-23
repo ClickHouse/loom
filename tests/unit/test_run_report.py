@@ -285,6 +285,27 @@ def test_a_key_the_row_holds_joins_misled_once_memory_outcome_judged_it(ledger, 
         assert run.misled == ["b", "a"]
 
 
+def test_a_delivered_list_leaves_out_none_of_what_the_run_already_reported(ledger) -> None:
+    """`memories_delivered` bounds what a call may credit: a key an earlier call reported as
+    used or misleading is not left out, and still joins `misled` once it is judged so. One the
+    row holds as likely used has yet to earn its `used`."""
+    ch = ledger()
+    _complete("mcp", memories_used=["a"], memories_misled=["b"], memories_likely_used=["c"])
+    report = {"memories_used": ["a", "b", "c", "d"], "memories_delivered": []}
+    before, held = list(ch.events), dict(ch.row)
+    assert _complete("mcp", **report).undelivered == 2
+    assert ch.events == before and ch.row == held
+    ch.events += [
+        {"memory_id": "id-a", "event_type": label, "event_count": 1, "run_id": "r1"}
+        for label in ("harm", "misled")
+    ]
+    before = list(ch.events)
+    assert _complete(**report).undelivered == 2
+    assert ch.events == before
+    run = h._row_to_model(ch.row)
+    assert (run.memories_used, run.misled, run.likely_used) == (["a"], ["b", "a"], ["c"])
+
+
 def test_an_agents_report_adds_keys_and_the_hooks_close_keeps_them(ledger) -> None:
     ch = ledger(goal="fix CI")
     before = dict(ch.row)

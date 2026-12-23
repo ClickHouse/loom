@@ -152,7 +152,7 @@ Close the run when the task ends; a later call keeps that close's status and add
 | `memories_misled` | `list[str]` | *(computed)* | memory_keys that sent the agent the wrong way. |
 | `memories_likely_used` | `list[str]` | *(computed)* | memory_keys the session's client judges were used, from what it saw of the session. |
 | `used_versions` | `list[int \| str]` | *(computed)* | The version of each `memories_used` key, in the same order, as memory.ask answered it in `memory_key_versions`; decimal text (a memory version is above 2^53, which a JSON number rounds in some clients) or an integer; 0 for unknown. |
-| `memories_delivered` | `list[str] \| None` | `None` | The memory_keys the client put in front of the model (after any prompt cap); when set, only memories_used keys in it earn credit, the rest are counted in `undelivered`. |
+| `memories_delivered` | `list[str] \| None` | `None` | The memory_keys the client put in front of the model (after any prompt cap); when set, only memories_used keys in it earn credit, and the rest that the run does not already hold as used or misleading are counted in `undelivered`. |
 | `recalled_keys` | `list[str]` | *(computed)* | The memory keys the session's Loom tools SERVED (the plugin's PostToolUse hook stashes them from loom_search / memory.get results and hands them over at SessionEnd). |
 | `outcome` | `Literal['', 'positive', 'negative', 'none']` | `''` | Outcome applied to memories_used. "" derives from status: completed → positive, failed → negative, cancelled → none. |
 | `weight` | `int` | `1` | Event count each usage, evidence or harm event for `memories_used` carries (1–100). |
