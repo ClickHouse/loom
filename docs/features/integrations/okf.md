@@ -312,11 +312,12 @@ id and the target left out the chunk of one, the line names both:
 A chunk left out gets no vector, no row and no link. Each run sends it again, until
 the file the import names leaves the bundle or `--no-evidence` leaves the evidence out.
 
-The target finds the refused items of a call with a few reads for each one, so a call
-answers more slowly the more of its items are refused, and one where many are can pass
-the import's request timeout of 60 seconds: the import then counts every item of that
-call as failed and exits 1. Take the files that hold the deleted text out of the source
-(a call that answers names them), which also ends the cost.
+The target reads a call by halves to find each refused item, so a call answers more
+slowly the more of its items are refused, and one where many are can pass the import's
+request timeout of 60 seconds: the import then counts every item of that call as failed
+and exits 1. A call that never answers names no file. Import with `--no-evidence`, or
+take the evidence files that hold the deleted text out of the bundle, which also ends
+the cost.
 
 ### Links that left the bundle
 

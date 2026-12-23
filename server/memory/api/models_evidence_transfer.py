@@ -135,10 +135,10 @@ class MemoryImportEvidenceOutput(BaseModel):
     # too long alone, which must be shortened.
     unchecked: int = 0
     # Chunks left out because they hold a text a previous deletion refuses, each as
-    # `session_id:chunk_index`, as in `edited`, and also counted in `skipped`; the id names
-    # a session and an index, not a text, so two sent chunks can share one. An id is
-    # listed once for each chunk left out.
+    # `session_id:chunk_index` and counted in `skipped`; two sent chunks can share an id,
+    # which is listed once for each one left out.
     forgotten_chunks: list[str] = Field(default_factory=list)
     # Digests left out because they hold a text a previous deletion refuses, each as its
-    # `session_id`; each is also counted in `skipped`.
+    # `session_id` and counted in `skipped`; two sent digests can share a session id, which
+    # is listed once for each one left out.
     forgotten_digests: list[str] = Field(default_factory=list)
