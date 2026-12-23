@@ -13,7 +13,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { READ_LOOKUPS_PER_SESSION, READ_LOOKUP_TIMEOUT_MS, heldLine } from "../lib/file-context.mjs";
 import { PAUSE_MS, noteCall, recallCounts } from "../lib/recall-gate.mjs";
-import { cachePathFor } from "../lib/repo-scope.mjs";
+import { cachePathFor, writeCache } from "../lib/repo-scope.mjs";
 import { appendLog } from "../lib/session-log.mjs";
 import { addShown, shown } from "../lib/shown-records.mjs";
 import { sessionStatePath } from "../lib/tmp-state.mjs";
@@ -322,19 +322,30 @@ test("a read that renews the repository entry first still notes its miss in time
   }
 });
 
-test("a read whose time local git used up asks nothing and is no miss of the server's", async () => {
+test("a read whose time local git all but used up asks nothing and is no miss of the server's", {
+  skip: process.platform === "win32",
+}, async () => {
   const box = sandbox();
   const srv = await loom();
-  // Each call ends within its own bound; together they pass what a read leaves its request.
+  // Each call ends within its own bound; together they leave the request too little for an answer.
   const bin = path.join(box.tmp, "bin");
   fs.mkdirSync(bin);
-  const slow = 'case "$*" in *--show-toplevel) sleep 1.2 ;; remote) sleep 0.6 ;; esac';
+  const slow = 'case "$*" in *--show-toplevel) sleep 1 ;; remote) sleep 0.55 ;; esac';
   fs.writeFileSync(path.join(bin, "git"), `#!/bin/sh\n${slow}\nPATH="$REAL_PATH" exec git "$@"\n`, { mode: 0o755 });
   const slowGit = { PATH: `${bin}${path.delimiter}${process.env.PATH}`, REAL_PATH: process.env.PATH };
+  const slowRead = (f) => hook(box, srv.url, "PostToolUse", read(box, f), HOOK, slowGit);
   try {
-    for (const f of ["src/a.py", "src/b.py"]) {
-      assert.equal((await hook(box, srv.url, "PostToolUse", read(box, f), HOOK, slowGit)).context, "");
-    }
+    assert.equal((await slowRead("src/a.py")).context, "");
+    // An earlier hook's repository lookup went unanswered: still no miss of this read's.
+    const unanswered = {
+      ts: Date.now(),
+      indexed: false,
+      unresolved: true,
+      by: "test",
+      boundMs: READ_LOOKUP_TIMEOUT_MS,
+    };
+    writeCache(box.dir, unanswered, box.tmp, { serverUrl: srv.url, token: TOKEN });
+    assert.equal((await slowRead("src/b.py")).context, "");
     assert.deepEqual([srv.asked, counts(box).calls, counts(box).pauses], [[], 0, []]);
     const next = await hook(box, srv.url, "PostToolUse", read(box, "src/a.py"));
     assert.ok(next.context.includes(RENDERED), "the file stays unseen: its next read asks");

@@ -582,8 +582,9 @@ answer, no hook of the session asks for memory for 10 minutes. The next one
 then asks: an answer ends the count, and one more unanswered call starts the
 next pause. A call is what one hook asks at one event, so the three files of
 one read are one call, answered when one of them was. An HTTP error is an
-answer. A request the hook did not send (no token, off the record, a read
-whose time local git or an answered repository lookup used up) is no call.
+answer. A request the hook did not send is no call: no token, off the record,
+or a read left with less than 250 ms after local git and an answered
+repository lookup.
 Two calls that run side by side can both miss, and an answer that arrives
 during a pause ends it. The hooks that count are the session start (its
 pack), the prompt recall, the subagent recall and the file context; the

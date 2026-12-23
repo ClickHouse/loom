@@ -195,11 +195,12 @@ const INTENT = planeEnabled("ledger") && runLedgerEnabled();
 const TOKENS = Number(process.env.LOOM_FILE_CONTEXT_TOKENS || 300);
 const TTL_MS = Number(process.env.LOOM_FILE_CONTEXT_TTL_MIN || 30) * 60 * 1000;
 const DOCS = docSettings();
-// A read's result is held for its lookups: stdin, git and the renewal of a
-// lapsed repository entry each have a bound of their own, which together can
-// pass this, and the request gets what they leave. Started as a hook of its
-// own, the script ends its process by this whatever hangs; in the launcher its
-// answer is waited for no longer (its row in WAITED, loom-record.mjs).
+// A read's result is held for its lookups. Counted from when its payload is
+// read, git and the renewal of a lapsed repository entry each have a bound of
+// their own, which together can pass this, and the request gets what they
+// leave. Started as a hook of its own, the script ends its process by this
+// whatever hangs; in the launcher its answer is waited for no longer (its row
+// in WAITED, loom-record.mjs).
 const READ_EXIT_MS = 2 * READ_LOOKUP_TIMEOUT_MS;
 const NO_DOCUMENTS = { documents: [], edits: "", notice: [], systemMessage: "" };
 // What a read leaves of READ_EXIT_MS after its request and its last checkout git
@@ -207,6 +208,9 @@ const NO_DOCUMENTS = { documents: [], edits: "", notice: [], systemMessage: "" }
 // comparison has.
 const READ_MARGIN_MS = 250;
 const CHECKOUT_EDIT_MS = 1000;
+// A read with less than this left for its request asks nothing: a server that
+// is up may need longer to answer.
+const READ_LEAST_MS = 250;
 
 /** Mark `keys` seen and `records` (unheld's) held, and add to the session's `reads`, on
  *  the state as it is now: another hook of the session may have written it
@@ -302,14 +306,16 @@ function diskPath(abs) {
  *  runs the code index it comes from. Under Claude Code only a shell read,
  *  search or issue search the code hook judges looks the checkout up before a
  *  shell command, so a session that works through other shell commands lets
- *  the shared entry lapse, and with it the team namespace of this request. The lookup has READ_LOOKUP_TIMEOUT_MS for its first request and
- *  what is left of it, half a second at least, for its second, ahead of the
- *  request's own bound. A read's request has what the lookup leaves of
- *  READ_EXIT_MS: one it cuts short leaves the file unseen, and the next read
- *  asks with the renewed entry. */
+ *  the shared entry lapse, and with it the team namespace of this request. The
+ *  lookup has READ_LOOKUP_TIMEOUT_MS for its first request and what is left of
+ *  it, half a second at least, for its second, ahead of the request's own
+ *  bound. A read's request has what the lookup leaves of READ_EXIT_MS: one it
+ *  cuts short leaves the file unseen, and the next read asks with the renewed
+ *  entry. True when the server left this lookup unanswered. */
 async function renewRepoEntry(root) {
-  if (!CODE || !root || readCache(root)) return;
-  await resolveIndexedRepo(root, { consumer: "claude-code-file-context", timeoutMs: READ_LOOKUP_TIMEOUT_MS });
+  if (!CODE || !root || readCache(root)) return false;
+  const bound = { consumer: "claude-code-file-context", timeoutMs: READ_LOOKUP_TIMEOUT_MS };
+  return Boolean((await resolveIndexedRepo(root, bound)).unresolved);
 }
 
 /** The documents fields of the session's `memory.for_file` requests: none,
@@ -500,7 +506,7 @@ async function memoryAfterRead(payload, token, { wait, files, started, checkout 
 
   try {
     const scope = checkout.scope();
-    await renewRepoEntry(root);
+    const renewalMissed = await renewRepoEntry(root);
     // An empty answer is also an answer for this session, unless the request
     // may have lacked a repository id (repoLookupUnanswered). Read where the
     // request's ids are: another hook's repository lookup can be answered while
@@ -515,9 +521,9 @@ async function memoryAfterRead(payload, token, { wait, files, started, checkout 
     // pause; above 0, which postBoundedResult reads as no bound given.
     const deadline = started + READ_EXIT_MS - READ_MARGIN_MS;
     const leftMs = deadline - Date.now();
-    // Local git, or a renewal the server did answer, used the time up: nothing
-    // is asked, so no miss of the server's is counted.
-    if (leftMs <= 0 && emptyCounts) return;
+    // Local git, or a renewal the server did answer, used the time up, or
+    // nearly: nothing is asked, so no miss of the server's is counted.
+    if (leftMs < READ_LEAST_MS && !renewalMissed) return;
     const timeoutMs = Math.max(1, Math.min(READ_LOOKUP_TIMEOUT_MS, leftMs));
     const bound = { token, serverUrl: resolveServerUrl(), timeoutMs };
     const answers = await Promise.all(
