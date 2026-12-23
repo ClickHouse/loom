@@ -111,6 +111,8 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   hookCheckout,
+  hookLine,
+  okBody,
   pathUnder,
   planeEnabled,
   postBoundedResult,
@@ -309,13 +311,22 @@ function diskPath(abs) {
  *  the shared entry lapse, and with it the team namespace of this request. The
  *  lookup has READ_LOOKUP_TIMEOUT_MS for its first request and what is left of
  *  it, half a second at least, for its second, ahead of the request's own
- *  bound. A read's request has what the lookup leaves of READ_EXIT_MS: one it
- *  cuts short leaves the file unseen, and the next read asks with the renewed
- *  entry. True when the server left this lookup unanswered. */
-async function renewRepoEntry(root) {
-  if (!CODE || !root || readCache(root)) return false;
-  const bound = { consumer: "claude-code-file-context", timeoutMs: READ_LOOKUP_TIMEOUT_MS };
-  return Boolean((await resolveIndexedRepo(root, bound)).unresolved);
+ *  bound. A read, which has `leftMs` for both, gives the lookup no more than
+ *  that and the request what the lookup leaves: one it cuts short leaves the
+ *  file unseen, and the next read asks with the renewed entry. True when the
+ *  server left this lookup unanswered: an HTTP error is an answer, though the
+ *  entry is unresolved after it too. */
+async function renewRepoEntry(root, leftMs = READ_LOOKUP_TIMEOUT_MS) {
+  if (!CODE || !root || leftMs < READ_LEAST_MS || readCache(root)) return false;
+  const ends = [];
+  const post = async (...call) => {
+    const res = await postBoundedResult(...call);
+    ends.push(res);
+    return okBody(res);
+  };
+  const timeoutMs = Math.min(READ_LOOKUP_TIMEOUT_MS, leftMs);
+  const { unresolved } = await resolveIndexedRepo(root, { consumer: "claude-code-file-context", timeoutMs, post });
+  return Boolean(unresolved) && answeredCall(...ends) === false;
 }
 
 /** The documents fields of the session's `memory.for_file` requests: none,
@@ -506,7 +517,11 @@ async function memoryAfterRead(payload, token, { wait, files, started, checkout 
 
   try {
     const scope = checkout.scope();
-    const renewalMissed = await renewRepoEntry(root);
+    // The requests' line headers ask git: asked here, so that their time counts.
+    hookLine(payload);
+    // Over before the process ends, so that a miss is noted and counts towards the pause.
+    const deadline = started + READ_EXIT_MS - READ_MARGIN_MS;
+    const renewalMissed = await renewRepoEntry(root, deadline - Date.now());
     // An empty answer is also an answer for this session, unless the request
     // may have lacked a repository id (repoLookupUnanswered). Read where the
     // request's ids are: another hook's repository lookup can be answered while
@@ -517,15 +532,13 @@ async function memoryAfterRead(payload, token, { wait, files, started, checkout 
     const documents = documentsAsked(sessionId);
     const ends = [];
     const ask = { scope, tokenBudget: TOKENS, entry, repoIds, documents, post: postBoundedResult, ends };
-    // Over before the process ends, so that a miss is noted and counts towards the
-    // pause; above 0, which postBoundedResult reads as no bound given.
-    const deadline = started + READ_EXIT_MS - READ_MARGIN_MS;
     const leftMs = deadline - Date.now();
-    // Local git, or a renewal the server did answer, used the time up, or
-    // nearly: nothing is asked, so no miss of the server's is counted.
-    if (leftMs < READ_LEAST_MS && !renewalMissed) return;
-    const timeoutMs = Math.max(1, Math.min(READ_LOOKUP_TIMEOUT_MS, leftMs));
-    const bound = { token, serverUrl: resolveServerUrl(), timeoutMs };
+    if (leftMs < READ_LEAST_MS) {
+      // Time that local git, or a renewal the server did answer, used up is no miss of the server's.
+      if (renewalMissed) noteCall(sessionId, { kind: "file", answered: false });
+      return;
+    }
+    const bound = { token, serverUrl: resolveServerUrl(), timeoutMs: Math.min(READ_LOOKUP_TIMEOUT_MS, leftMs) };
     const answers = await Promise.all(
       unseen.map(({ rel }) => {
         const headers = recallHeaders(payload, { trigger: "file", cause: rel });
@@ -725,7 +738,7 @@ async function answer(wait) {
   if (!ENABLED) return undefined;
   // The blocks and the prompt's records go with the compacted context: every
   // file is unseen again and no record is held, nor any section or edit line,
-  // and the files' anchored symbols go too. The session's counts stay.
+  // and the files' anchored symbols go too. The session's count of reads stays.
   const { held, ...state } = readSessionState(STATE, payload.session_id);
   if (held || Object.keys(state.seen || {}).length)
     writeSessionState(STATE, payload.session_id, { ...state, seen: {} });

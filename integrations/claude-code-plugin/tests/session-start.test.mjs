@@ -1554,7 +1554,9 @@ test("a paused compaction start prints the primer without stored text", async (t
   assert.doesNotMatch(paused.out, /Deploys go out|move the parser|loom-recalled-data/);
   assert.ok(paused.out.includes(SWITCHES_LINE), "the primer's other lines");
   assert.deepEqual(vocabulary(), kept, "the session's vocabulary stays");
-  // A new session has its own log.
+  // A new session has its own log, and its pack names each remote of the checkout.
+  const upstream = "git@github.com:acme/y.git";
+  execFileSync("git", ["remote", "add", "upstream", upstream], { cwd: dir });
   const fresh = await startSession(loom.url, dir, home, {
     env: PLUGIN,
     payload: { session_id: "s2" },
@@ -1566,7 +1568,8 @@ test("a paused compaction start prints the primer without stored text", async (t
     "x-loom-run-id": run,
     "x-loom-repo-ids": repos,
   } = loom.headers["context.pack"];
-  assert.deepEqual([trigger, run, repos], ["session_start", "cc-s2", XY_REPO]);
+  assert.deepEqual([trigger, run], ["session_start", "cc-s2"]);
+  assert.deepEqual(repos.split(",").sort(), [XY_REPO, `repo:${repoIdentity(upstream).id}`].sort());
 });
 
 test("the primer's pack, as every request of the hook, names the session's repository and the hook's client", async (t) => {

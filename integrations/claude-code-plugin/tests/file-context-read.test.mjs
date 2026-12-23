@@ -315,25 +315,70 @@ test("a read that renews the repository entry first still notes its miss in time
     assert.deepEqual([calls, pauses.length], [2, 1]);
     const sent = srv.urls.length;
     await renewingRead("docs/c.md");
-    assert.deepEqual([srv.asked, srv.urls.length], [["src/a.py", "src/b.py"], sent], "a paused read sends nothing");
+    assert.equal(srv.urls.length, sent, "a paused read sends nothing");
   } finally {
     srv.close();
     box.done();
   }
 });
 
-test("a read whose time local git all but used up asks nothing and is no miss of the server's", {
-  skip: process.platform === "win32",
-}, async () => {
+/** The environment in which each git call that matches a pattern of `slow` (a
+ *  shell `case`) first sleeps for its seconds. */
+function slowGit(box, slow) {
+  const bin = path.join(box.tmp, "bin");
+  fs.mkdirSync(bin);
+  const cases = Object.entries(slow).map(([pattern, seconds]) => `${pattern}) sleep ${seconds} ;;`);
+  const script = `#!/bin/sh\ncase "$*" in ${cases.join(" ")} esac\nPATH="$REAL_PATH" exec git "$@"\n`;
+  fs.writeFileSync(path.join(bin, "git"), script, { mode: 0o755 });
+  return { PATH: `${bin}${path.delimiter}${process.env.PATH}`, REAL_PATH: process.env.PATH };
+}
+// Node does not start the slow `git`, a shell script, on Windows.
+const SLOW_GIT = { skip: process.platform === "win32" };
+
+test("a miss is noted in time when git is slow to name the request's branch", SLOW_GIT, async () => {
+  const box = sandbox();
+  const srv = await loom("hang");
+  const remote = ["remote", "add", "origin", "https://git.example/o/x.git"];
+  execFileSync("git", remote, { cwd: box.dir });
+  // The two calls that name the branch for the request's headers.
+  const env = slowGit(box, { "symbolic-ref*": 0.55, "*symref:short*": 0.55 });
+  const slowRead = (f) => hook(box, srv.url, "PostToolUse", read(box, f), HOOK, env);
+  const asked = { serverUrl: srv.url, token: TOKEN };
+  try {
+    writeCache(box.dir, { ts: Date.now(), indexed: false }, box.tmp, asked);
+    await slowRead("src/a.py");
+    assert.deepEqual([srv.urls, counts(box).calls], [["/v1/memory.for_file"], 1]);
+    // With no entry the first request is the repository lookup's.
+    fs.rmSync(cachePathFor(box.dir, box.tmp, asked));
+    await slowRead("src/b.py");
+    assert.equal(srv.urls[1], "/v1/code.repos");
+    assert.deepEqual([counts(box).calls, counts(box).pauses.length], [2, 1]);
+  } finally {
+    srv.close();
+    box.done();
+  }
+});
+
+test("an error from the repository lookup is no miss when git uses up the rest of the time", SLOW_GIT, async () => {
+  const box = sandbox();
+  const srv = await loom("error");
+  // The second call is the lookup's own, after its bound is set.
+  const env = { LOOM_CODE_REPO: "o/x", ...slowGit(box, { "*--show-toplevel": 0.6, "*--abbrev-ref*": 1 }) };
+  try {
+    await hook(box, srv.url, "PostToolUse", read(box, "src/a.py"), HOOK, env);
+    assert.deepEqual([srv.urls, counts(box).calls], [["/v1/code.repos"], 0]);
+  } finally {
+    srv.close();
+    box.done();
+  }
+});
+
+test("a read whose time local git all but used up asks nothing and is no miss of the server's", SLOW_GIT, async () => {
   const box = sandbox();
   const srv = await loom();
   // Each call ends within its own bound; together they leave the request too little for an answer.
-  const bin = path.join(box.tmp, "bin");
-  fs.mkdirSync(bin);
-  const slow = 'case "$*" in *--show-toplevel) sleep 1 ;; remote) sleep 0.55 ;; esac';
-  fs.writeFileSync(path.join(bin, "git"), `#!/bin/sh\n${slow}\nPATH="$REAL_PATH" exec git "$@"\n`, { mode: 0o755 });
-  const slowGit = { PATH: `${bin}${path.delimiter}${process.env.PATH}`, REAL_PATH: process.env.PATH };
-  const slowRead = (f) => hook(box, srv.url, "PostToolUse", read(box, f), HOOK, slowGit);
+  const env = slowGit(box, { "*--show-toplevel": 1, remote: 0.55 });
+  const slowRead = (f) => hook(box, srv.url, "PostToolUse", read(box, f), HOOK, env);
   try {
     assert.equal((await slowRead("src/a.py")).context, "");
     // An earlier hook's repository lookup went unanswered: still no miss of this read's.

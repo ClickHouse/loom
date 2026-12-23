@@ -583,8 +583,9 @@ then asks: an answer ends the count, and one more unanswered call starts the
 next pause. A call is what one hook asks at one event, so the three files of
 one read are one call, answered when one of them was. An HTTP error is an
 answer. A request the hook did not send is no call: no token, off the record,
-or a read left with less than 250 ms after local git and an answered
-repository lookup.
+or a read that local git, or a repository lookup the server did answer, left
+with less than 250 ms. A read whose repository lookup got no answer, and left
+too little time to ask about the file, is an unanswered call.
 Two calls that run side by side can both miss, and an answer that arrives
 during a pause ends it. The hooks that count are the session start (its
 pack), the prompt recall, the subagent recall and the file context; the
@@ -1264,10 +1265,10 @@ in.
   namespace comes from it and under Claude Code only a shell read, search or
   issue search the code hook judges looks the checkout up before a shell
   command: 1 s for its first request and what is left of it, 0.5 s at
-  least, for its second, ahead of the request's own bound. A
-  read's request then has what is left of the read's 2 s, less 0.25 s: one
-  it cuts short leaves the file unseen, and its next read asks with the
-  renewed lookup.
+  least, for its second, ahead of the request's own bound. On a read the
+  lookup, and then the request, has at most what is left of the read's 2 s,
+  less 0.25 s, and with under 0.25 s of that left it is not sent: the file
+  stays unseen, and its next read asks with the renewed lookup.
   A read's lookups are bounded: at most three files per call, asked side by
   side and given up after 1 s (the result is held no longer than 2 s
   whatever hangs: the script ends its process by then, and the launcher
