@@ -748,6 +748,19 @@ async def path_commits(
         return {}
 
 
+async def ranked_commit(org: str, namespace: str, sha: str, head: str) -> gitrepo.CommitRef | None:
+    """`sha` with its rank in `head`'s first-parent log; None without a mirror or when git
+    cannot tell."""
+    cfg = repo_for_namespace(org, namespace)
+    if cfg is None:
+        return None
+    try:
+        return await gitrepo.ranked_commit(cfg.git_dir, sha, head)
+    except gitrepo.GitError as e:
+        log.warning("code anchors: commit %s in %s unread: %s", sha, namespace, e)
+        return None
+
+
 async def index_states(
     pairs: Sequence[tuple[str, str]], keys: Sequence[str]
 ) -> dict[tuple[str, str], dict[str, StateEntry]]:

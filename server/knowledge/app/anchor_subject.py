@@ -18,7 +18,7 @@ from typing import Any, Protocol, cast
 
 from server.code.app import anchor_follow
 from server.code.app.anchor_reads import Cursor, MirrorLimits, RepoReads
-from server.code.app.anchor_since import told_commits
+from server.code.app.anchor_since import Told, told_commits
 from server.code.app.index.gitrepo import CommitRef
 from server.code.domain.anchor import Link, cited_fingerprint
 from server.code.domain.anchor_rows import FileRead, Move
@@ -191,10 +191,11 @@ class DocumentAnchors:
         told = await told_commits(self.files, moved, head)  # git reads, before any claim
         at = naive_utc_now_ms()
         edits = []
-        for m, ref in zip(moved, told, strict=True):
+        for m, t in zip(moved, told, strict=True):
             assert m.link is not None
-            edits.append(await self._moved(m.row, m.link, ref, head, at))
-        await self.write_edits(edits, rank={ref.sha: ref.rank for ref in told if ref})
+            edits.append(await self._moved(m.row, m.link, t, head, at))
+        rank = {ref.sha: ref.rank for t in told if t for ref in (t.first, t.latest)}
+        await self.write_edits(edits, rank=rank)
 
     async def write_edits(self, edits: Sequence[Edit], *, rank: Mapping[str, int]) -> None:
         """Write `edits` one claim wave of documents at a time: under the wave's claims the
@@ -298,12 +299,12 @@ class DocumentAnchors:
         self,
         r: AnchorRow,
         link: Link,
-        ref: CommitRef | None,
+        told: Told | None,
         head: str,
         at: datetime,
     ) -> Edit:
         """The rows a move writes (the memory subject's arithmetic) and the part its new
-        state raises, which names `ref`. A docstring-only or members-only change is never
+        state raises, which names `told`. A docstring-only or members-only change is never
         `changed`: its baselines advance quietly and the row reads `fresh`, or `moved`
         when the definition left its anchored place, which raises as any move."""
         quiet = link.state == "changed" and await self._quiet_change(r, link)
@@ -346,7 +347,10 @@ class DocumentAnchors:
             }
         new = anchor_row(r, version=version_after(r["version"], at), **fields)
         writes = (tombstones([r], at, actor=marks.WORKER_ACTOR) if relinked else []) + [new]
-        return Edit(r, writes, self.part_change(r, new, ref))
+        change = self.part_change(r, new, told.latest if told else None)
+        if change is not None and told is not None:
+            change = replace(change, first_commit=told.first.sha)
+        return Edit(r, writes, change)
 
     async def _quiet_change(self, r: AnchorRow, link: Link) -> bool:
         """A `changed` that raises nothing: only a docstring changed, or only members of a
@@ -452,6 +456,8 @@ class DocumentAnchors:
         at: datetime,
     ) -> Mark | None:
         ordered = marks.opening_order(changes, rank)
+        # not the first of `ordered`: the part that changed last may also have changed first
+        firsts = [c.first_commit for c in changes if c.first_commit and c.state != "returned"]
         sec = doc.sections.get(section_key) if section_key != DOCUMENT_KEY else None
         return marks.raise_parts(
             before,
@@ -466,6 +472,7 @@ class DocumentAnchors:
             mark_id=marks.episode_id(
                 self.org, key[0], key[1], section_key, "code", marks.opened_by(ordered[0])
             ),
+            first_commit=max(firsts, key=rank.__getitem__, default=""),
         )
 
     def _count(self, before: Mark | None, after: Mark) -> None:

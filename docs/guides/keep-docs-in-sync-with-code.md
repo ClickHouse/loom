@@ -59,7 +59,7 @@ When a commit updates code referenced by a section, every `knowledge.search` and
 | Field                | What it tells the agent or reader                                                                                                                      |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `code_state`         | Worst state across the section's anchors: `fresh`, `moved`, `changed`, `unresolved`, `missing`, or `unknown` when the repository could not be checked. |
-| `code_changed_since` | The commit that moved the section out of `fresh`.                                                                                                      |
+| `code_changed_since` | The newest commit that changed or removed the section's code.                                                                                          |
 | `code_rev`           | The commit the worst anchor was last anchored at.                                                                                                      |
 | `code_moved`         | Anchors whose target code moved to another path or symbol name.                                                                                        |
 | `stale_anchors`      | Per-anchor details including `declared`, `channel`, `state`, `change_kind` (`signature` or `body`), commits, author and current `place`.               |

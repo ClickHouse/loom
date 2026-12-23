@@ -110,6 +110,21 @@ def test_a_merge_counts_on_its_first_parent(wt: Path) -> None:
     assert found["a.py"].parent == trunk  # the first of its two
 
 
+def test_a_commit_is_ranked_as_the_log_of_its_paths_ranks_it(wt: Path) -> None:
+    """Also a merge, and with commits of a merged branch after it, which are no steps."""
+    base = _commit(wt, {"a.py": "1\n"})
+    _git(wt, "checkout", "-q", "-b", "topic")
+    _commit(wt, {"a.py": "2\n"}, author="bob")
+    _git(wt, "checkout", "-q", "main")
+    edited = _commit(wt, {"b.py": "1\n"}, author="ada")
+    _git(wt, "merge", "-q", "--no-ff", "-m", "merge topic", "topic", author="cyd")
+    head = _commit(wt, {"c.py": "1\n"})
+    found = _newest(wt, base, head, ["a.py", "b.py"])
+    assert (found["b.py"].sha, found["b.py"].rank) == (edited, 2)
+    for ref in found.values():
+        assert asyncio.run(gitrepo.ranked_commit(str(wt / ".git"), ref.sha, head)) == ref
+
+
 def test_a_path_git_would_quote_finds_its_commit(wt: Path) -> None:
     """A quote, a backslash or a tab in a name is C-quoted in git's line output; the
     names are read NUL-separated, as written."""

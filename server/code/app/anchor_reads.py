@@ -100,8 +100,10 @@ class RepoReads:
         # ranges `turnover` did not read whole: they changed more files than its limit
         self.wide_ranges = 0
         # versions `anchor_since` may still read this pass to find the commit of a change,
-        # the walks it made over several commits, and those a bound cut
+        # those it read (a commit, the paths read there), the walks it made over several
+        # commits, and those a bound cut
         self.versions_left = _VERSIONS_PER_PASS
+        self.versions_walked: set[tuple[str, tuple[str, ...]]] = set()
         self.since_walks = 0
         self.since_capped = 0
 
@@ -479,6 +481,13 @@ class RepoReads:
             found = await code.path_commits(self.org, self.cns, base, head, asked)
             known.update({p: found.get(p, []) for p in asked})
         return {p: refs for p in paths if (refs := known[p])}
+
+    async def ranked_commit(self, sha: str, head: str) -> CommitRef | None:
+        """`sha` as `path_commits` gives it, whatever paths it changed; None when git
+        cannot tell."""
+        return await self._once(
+            ("commit", sha, head), lambda: code.ranked_commit(self.org, self.cns, sha, head)
+        )
 
     async def last_commits(
         self, base: str, head: str, paths: Sequence[str]

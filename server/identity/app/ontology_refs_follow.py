@@ -188,8 +188,9 @@ class OntologyRefs:
         signatures = await self._signatures(moved)
         at = naive_utc_now_ms()
         writes: list[RefRow] = []
-        for m, ref in zip(moved, told, strict=True):
+        for m, t in zip(moved, told, strict=True):
             assert m.link is not None
+            ref = t.latest if t else None  # a confirmation is checked against it
             writes += await self._moved(m.row, m.link, ref, signatures, head, at)
         await store.insert(writes)
 

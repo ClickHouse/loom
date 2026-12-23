@@ -18,6 +18,7 @@ import pytest
 from server.code.app import anchor_since, memory_links
 from server.code.app.anchor_reads import RepoReads
 from server.code.app.anchor_since import Asked, Found, change_commits, removed_plainly, told_commits
+from server.code.app.index.gitrepo import GitTimedOut
 from server.code.domain.anchor import cited_fingerprint
 from server.code.domain.anchor_rows import FileRead, FollowRow
 from tests.unit.git_repo import git
@@ -157,20 +158,64 @@ async def test_an_unresolved_link_whose_code_was_deleted_becomes_missing(repo: _
     assert (now["state"], now["changed_since"], now["checked_commit"]) == ("missing", c1, c0)
 
 
-async def test_code_that_came_back_changed_names_the_commit_it_came_back_at(repo: _Repo) -> None:
-    c0, c1 = repo.commit(_a(ROWS)), repo.commit(_a())
-    c2, head = repo.commit(_a(EDITED)), repo.commit(_a(EDITED, UNLIKE))
-    row: Any = {
-        **await _anchor(c0, A, "fetch_rows"),
-        "state": "missing",
-        "changed_since": c1,
-    }
-    now = await _passed(row, c1, head)
-    assert (now["state"], now["changed_since"]) == ("changed", c2)
+@pytest.mark.parametrize("edited_before", [False, True])
+async def test_code_that_came_back_changed_names_the_commit_it_came_back_at(
+    repo: _Repo, edited_before: bool
+) -> None:
+    """Also when it came back with the edited text it was last read with."""
+    c0 = checked = repo.commit(_a(ROWS))
+    row = await _anchor(c0, A, "fetch_rows")
+    if edited_before:
+        checked = repo.commit(_a(EDITED))
+        row["checked_hash"] = (await _anchor(checked, A, "fetch_rows"))["body_hash"]
+    gone, back = repo.commit(_a()), repo.commit(_a(EDITED))
+    head = repo.commit(_a(EDITED, UNLIKE))
+    lost: Any = {**row, "state": "missing", "changed_since": gone, "checked_commit": checked}
+    now = await _passed(lost, gone, head)
+    assert (now["state"], now["changed_since"]) == ("changed", back)
+
+
+async def test_a_carried_method_names_the_commit_that_renamed_its_class(repo: _Repo) -> None:
+    """Its own text is the same before and after: what it left is its old name."""
+    reader = (
+        'class Reader:\n    """Reads rows."""\n\n    def get(self, n):\n'
+        "        out = list(range(n))\n        return sorted(out)\n\n"
+        "    def close(self):\n        self.conn.close()\n\n"
+        "    def size(self):\n        return len(self.rows)\n"
+    )
+    loader = reader.replace("Reader", "Loader").replace("Reads rows", "Loads every row")
+    commits = [repo.commit(_a(*v)) for v in [(reader,), (reader, "X = 1\n"), (loader,)]]
+    head = repo.commit(_a(loader, UNLIKE))
+    row, files = await _anchor(commits[0], A, "get"), _files()
+    subject = _Anchors(row)
+    await anchor_follow.follow(subject, "o", CNS, commits[0], head, files, _Result())
+    (move,) = subject.written
+    assert move.link is not None and move.link.carried
+    assert (move.link.state, move.link.changed_since) == ("changed", commits[2])
+    (told,) = await told_commits(files, [move], head)
+    assert told is not None and told.latest.sha == commits[2]
+
+
+@pytest.mark.parametrize("beside", [(), (UNLIKE,)])
+async def test_a_removal_put_back_and_made_again_in_a_later_pass_names_the_later_one(
+    repo: _Repo, beside: tuple[str, ...]
+) -> None:
+    """The first pass keeps where the name left the file: a later pass reads it again once
+    the name was there since."""
+    c0, c1 = repo.commit(_a(ROWS)), repo.commit(_a(UNLIKE))
+    first = await _passed(await _anchor(c0, A, "fetch_rows"), c0, c1)
+    assert (first["state"], first["changed_since"]) == ("unresolved", c1)
+    repo.commit(_a(ROWS, *beside))
+    c3 = repo.commit(_a(*beside))
+    now = await _passed(first, c1, c3)
+    assert (now["state"], now["changed_since"]) == ("missing", c3)
 
 
 class _FileAnchors(_Anchors):
-    """File links whose subject cites `fetch_rows`."""
+    """File links whose subject cites `fetch_rows`, told apart by their version."""
+
+    def key_of(self, row: FollowRow) -> tuple[str, ...]:
+        return row["path"], str(row["version"])
 
     async def file_reads(
         self, org: str, cns: str, rows: Any, head: str, files: RepoReads
@@ -234,6 +279,69 @@ async def test_a_version_that_does_not_parse_names_the_newest_commit(
     assert await _named(repo, *versions) == ("changed", 3)
 
 
+@pytest.mark.parametrize("why", ["bound", "unparsed"])
+async def test_a_removal_that_cannot_be_told_names_the_newest_commit_on_the_file(
+    monkeypatch: pytest.MonkeyPatch, repo: _Repo, why: str
+) -> None:
+    names_at, broken = memory_links.names_at, "BROKEN = 1\n"
+
+    async def some_parse(org: str, cns: str, commit: str, path: str) -> Any:
+        file = await memory_links.parsed(org, cns, commit, path)
+        if file and broken.strip() in file.lines:
+            raise memory_links.ParseFailed(path, "too deep")
+        return await names_at(org, cns, commit, path)
+
+    if why == "bound":
+        monkeypatch.setattr(anchor_follow, "_MAX_EDITS", 0)
+    else:
+        monkeypatch.setattr(memory_links, "names_at", some_parse)
+    versions = [_a(ROWS), _a(broken), _a(), {"pkg/z.py": "Z = 1\n"}]
+    assert await _named(repo, *versions) == ("missing", 2)
+
+
+async def test_a_history_git_does_not_read_in_time_names_the_head(
+    monkeypatch: pytest.MonkeyPatch, repo: _Repo
+) -> None:
+    """The recheck keeps its answer: only the commit is not found."""
+
+    async def timed_out(self: RepoReads, ancestor: str, descendant: str) -> bool:
+        raise GitTimedOut("git merge-base --is-ancestor timed out")
+
+    monkeypatch.setattr(RepoReads, "is_ancestor", timed_out)
+    assert await _named(repo, _a(ROWS), _a(EDITED), _a(EDITED, UNLIKE)) == ("changed", 2)
+
+
+@pytest.mark.parametrize(("of_file", "walked"), [(False, 2), (True, 1)])
+async def test_a_version_two_links_share_is_charged_once(
+    repo: _Repo, of_file: bool, walked: int
+) -> None:
+    """Three versions of one file serve both links' walks. A file link's read asks the
+    store too, so each of its versions is charged."""
+    both = ROWS.replace("(n)", "(n, m)"), KEEP.replace("return 0", "return 1")
+    versions = [(KEEP, ROWS), both, (*both, "X = 1\n"), (*both, "Y = 1\n")]
+    commits = [repo.commit({A: "\n\n".join(v)}) for v in versions]
+    files = _files()
+    files.versions_left = 3
+    rows: list[Any] = [await _anchor(commits[0], A, name) for name in ("fetch_rows", "keep")]
+    if of_file:
+        there = await files.at(commits[0], A)
+        assert there is not None
+        cited = cited_fingerprint(there.lines, ["fetch_rows"])
+        rows = [
+            {
+                **r,
+                **{"version": n, "qualified_name": "", "anchored_name": ""},
+                **{"body_hash": cited, "checked_hash": cited},
+            }
+            for n, r in enumerate(rows)
+        ]
+    subject = (_FileAnchors if of_file else _Anchors)(*rows)
+    await anchor_follow.follow(subject, "o", CNS, commits[0], commits[-1], files, _Result())
+    named = [r["changed_since"] for r in subject.rows]
+    assert named == [commits[1], commits[1] if walked == 2 else commits[-1]]
+    assert (files.since_walks, files.since_capped, files.versions_left) == (walked, 2 - walked, 0)
+
+
 @pytest.mark.parametrize(("versions", "left"), [(2, 256), (32, 2)])
 async def test_the_versions_a_walk_reads_are_bounded(
     monkeypatch: pytest.MonkeyPatch, repo: _Repo, versions: int, left: int
@@ -251,11 +359,11 @@ async def test_a_base_outside_the_history_names_the_head(repo: _Repo) -> None:
     git(repo.root, "checkout", "-q", "--orphan", "rewritten")
     head = repo.commit(_a(EDITED))
 
-    async def never(commit: str) -> bool:
+    async def never(commit: str) -> Any:
         raise AssertionError("read")
 
-    asked = [Asked((A,), base, never) for base in ("", c0)]
-    assert await change_commits(_files(), asked, head) == [Found(head, "")] * 2
+    asked = [Asked((A,), base, frozenset(), None, False, never) for base in ("", c0)]
+    assert await change_commits(_files(), asked, head) == [Found("", "")] * 2
 
 
 async def test_a_second_pass_reads_no_git_for_a_removal(
@@ -287,9 +395,10 @@ async def test_a_move_is_told_of_the_commit_that_made_its_state(repo: _Repo) -> 
     await anchor_follow.follow(subject, "o", CNS, c0, c2, files, _Result())
     (changed,) = await told_commits(files, subject.written, c2)
     author = git(repo.root, "log", "-1", "--format=%an", c1).strip()
-    assert changed is not None and (changed.sha, changed.author, changed.rank) == (c1, author, 1)
+    assert changed is not None and changed.first == changed.latest
+    assert (changed.latest.sha, changed.latest.author, changed.latest.rank) == (c1, author, 1)
     subject = _Anchors(await _anchor(c2, A, "fetch_rows"))
     await anchor_follow.follow(subject, "o", CNS, c2, moved_at, files, _Result())
     assert [m.link.state for m in subject.written if m.link] == ["moved"]
     (moved,) = await told_commits(files, subject.written, moved_at)
-    assert moved is not None and moved.sha == moved_at
+    assert moved is not None and moved.first.sha == moved.latest.sha == moved_at

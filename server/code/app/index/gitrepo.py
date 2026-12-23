@@ -1719,6 +1719,24 @@ async def path_commits(
     return out
 
 
+async def ranked_commit(git_dir: str, sha: str, head: str) -> CommitRef | None:
+    """`sha`, a first-parent commit of `head`'s history, with the rank `path_commits` gives
+    it: the number of first-parent steps back from `head`."""
+    line = await _git(
+        git_dir,
+        "log",
+        "-1",
+        f"--format={_COMMIT_FORMAT}",
+        "--end-of-options",
+        _object_id(sha),
+        "--",
+    )
+    rng = f"{_object_id(sha)}..{_object_id(head)}"
+    rank = int(await run(git_dir, "rev-list", "--first-parent", "--count", rng))
+    ref = _commit_ref(line.strip())
+    return replace(ref, rank=rank) if ref else None
+
+
 async def first_commits(git_dir: str, head: str, paths: Sequence[str]) -> dict[str, CommitRef]:
     """path -> the newest first-parent commit reachable from `head` that added it: the
     start of the path's current life. A deleted and re-added path dates from the re-add,

@@ -318,10 +318,14 @@ commit that changed or removed its code, which `server/code/app/anchor_since.py`
 the first-parent history of the range (`change_commits`; a removed definition's comes from
 `anchor_follow._last_in_place`). The same module settles an anchor whose only doubt is new
 definitions in its file that are not close to it: `removed_plainly` asks whether the
-removing commit left anything there that could be its new form. A document's part and a
-vocabulary ref's `last_change_commit` name that commit too (`told_commits`). A part or ref
-that enters no such state (a move, a return, a further edit) names the newest commit since
-its last check that changed its file.
+removing commit left anything there that could be its new form.
+
+Code changed more than once in a range has two commits (`told_commits`). A document part's
+`first_commit` is the one its anchor's `changed_since` names. Its `latest_commit`, and a
+vocabulary ref's `last_change_commit`, is the newest that changed the code: a confirmation
+is checked against it, so nobody confirms a change they were not shown. A part or ref that
+enters no such state (a move, a return, a further edit) names the newest commit since its
+last check that changed its file.
 
 ### The subject
 
@@ -422,10 +426,13 @@ and `doc_anchors_checked`; vocabulary refs under `ontology_code_refs` and
 files parsed at a commit, ranges, ancestry, the files a range touched, and the
 successors a search found, so the chunks of a `retry_unparsed` diff a commit they share
 once. It also holds how many versions of files the pass may still parse to find the commit
-of a change (256; one change takes 32 at most, and a change of one commit none). A pass
-makes its own, so no cache crosses passes or subjects. The caches of the commit at which a
-name left its file, and of whether that commit left anything it may have become, are
-shared: they hold facts of the repository's history alone.
+of a change (256; one change takes 32 at most, and a change of one commit none). Changes in
+one file share its versions, so each is counted once; a file anchor's are counted for each
+anchor, as its subject may ask its store at every version. A pass makes its own, so no
+cache crosses passes or subjects. The caches of the commit at which a name left its file,
+and of whether that commit left anything it may have become, are shared: they hold facts
+of the repository's history alone. The first is read again when a commit since may have
+put the name back.
 
 Its mirror searches are bounded by the subject's `MirrorLimits`: how many files a range
 may change for the mirror to be searched, and how many files may name a lost name for

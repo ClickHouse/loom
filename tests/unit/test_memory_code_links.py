@@ -5305,12 +5305,13 @@ async def test_a_remembered_anchor_counts_only_in_the_history_it_came_from(monke
     removed = anchor_since.Found("c2", "c1", "pkg/a.py")
     assert await anchor_follow._last_in_place(first, link, "c0", "c2", "fetch_rows") == removed
 
-    # the same history again: the remembered answer, without reading git
-    async def unread(*args):
-        raise AssertionError("read again")
+    # the same history again: the remembered answer, once nothing since put the name back
+    async def edits_since(base, head, path, name):
+        assert base == "c2", "the whole range read again"
+        return []
 
     again = files_over(gone_at_c2, {"c0", "c1", "c2"})
-    monkeypatch.setattr(again, "edits_of", unread)
+    monkeypatch.setattr(again, "edits_of", edits_since)
     assert await anchor_follow._last_in_place(again, link, "c0", "c2", "fetch_rows") == removed
     # a force-push kept c1 but replaced c2: c3 edits the code, c4 removes it
     rewritten = {

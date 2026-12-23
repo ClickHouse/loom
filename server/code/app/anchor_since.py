@@ -24,58 +24,93 @@ _MAX_VERSIONS = 32
 _MAX_NAMES = 8
 
 
+# one text of code: its name inside its module ('' for a file link's lines), its fingerprint
+type Text = tuple[str, str]
+
+
 @dataclass(frozen=True, slots=True)
 class Asked:
     """Code last read at `base` whose text at a later head is another, or gone."""
 
     paths: tuple[str, ...]  # the names its file had over the range (`file_names`)
     base: str
-    # whether the known text is there at a commit; None when a version does not parse
-    holds: Callable[[str], Awaitable[bool | None]]
+    known: frozenset[Text]  # the texts it was last read with, none of them `now`
+    now: Text | None  # its text at the head; None when its file is gone
+    was_lost: bool  # not found when last read: it is asked where it came back
+    # its texts at a commit, none when it is not there; None when a version does not parse
+    read: Callable[[str], Awaitable[set[Text] | None]]
+    # `read` only parses `paths`, so another walk over them has paid for its versions
+    shared: bool = True
 
 
 @dataclass(frozen=True, slots=True)
 class Found:
-    commit: str
+    commit: str  # '' when the history cannot tell
     parent: str  # the version before it, '' when unknown
     path: str = ""  # a removed definition's file at `parent`
+    latest: str = ""  # the newest that changed the code, '' for `commit`
+
+
+_UNTOLD = Found("", "")
 
 
 async def change_commits(files: RepoReads, asked: Sequence[Asked], head: str) -> list[Found]:
     """For each of `asked`, the commit of `base..head` its code left the known text at for
     good: the only one that changed its files, else the oldest after the newest version
-    that held the text. The newest commit when a version does not parse or there are more
-    than a walk may read; `head` when the history cannot be read."""
+    that held the text, with the newest that changed the code. The newest commit on its
+    files when a version does not parse or there are more than a walk may read; none when
+    the history cannot be read."""
     refs = await _commits(files, ((a.base, p) for a in asked for p in a.paths), head)
-    return [await _left_at(files, a, refs.get(a.base, {}), head) for a in asked]
+    return [await _left_at(files, a, _merged(refs, a.base, a.paths)) for a in asked]
 
 
-async def _left_at(
-    files: RepoReads, a: Asked, refs: dict[str, list[CommitRef]], head: str
-) -> Found:
-    unique = {ref.sha: ref for p in a.paths for ref in refs.get(p, ())}
-    mine = sorted(unique.values(), key=lambda ref: ref.rank)
+async def _left_at(files: RepoReads, a: Asked, mine: list[CommitRef]) -> Found:
     if not mine:
-        return Found(head, "")
+        return _UNTOLD
+    newest = mine[0].sha
     if len(mine) == 1:
-        return Found(mine[0].sha, a.base)
-    if len(mine) > min(_MAX_VERSIONS, files.versions_left):
+        return Found(newest, a.base)
+    paid = files.versions_walked if a.shared else set()
+    unpaid = {ref.sha for ref in mine if (ref.sha, a.paths) not in paid}
+    if len(mine) > _MAX_VERSIONS or len(unpaid) > files.versions_left:
         files.since_capped += 1
-        return Found(mine[0].sha, "")
+        return Found(newest, "")
     files.since_walks += 1
-    left = mine[0].sha
+    left, latest = newest, ""
     for ref in mine:
-        files.versions_left -= 1
+        if ref.sha in unpaid:
+            files.versions_left -= 1
+            files.versions_walked.add((ref.sha, a.paths))
         try:
-            held = await a.holds(ref.sha)
+            there = await a.read(ref.sha)
         except GitError:
-            return Found(head, "")
-        if held is None:
-            return Found(mine[0].sha, "")
-        if held:
-            return Found(left, ref.sha)
+            return _UNTOLD
+        if there is None:
+            return Found(newest, "")
+        if a.now not in there:
+            latest = latest or left
+        if there & a.known or (a.was_lost and not there):
+            return Found(left, ref.sha, latest=latest)
         left = ref.sha
-    return Found(left, a.base)
+    return Found(left, a.base, latest=latest)
+
+
+async def newest_commit(files: RepoReads, base: str, old: str, now: str, head: str) -> Found:
+    """The newest commit of `base..head` on the file `old` at `base`, `now` at `head` (''
+    when it is gone); none when the history cannot be read."""
+    (names,) = await file_names(files, [(base, old, now)], head)
+    refs = await _commits(files, ((base, name) for name in names), head)
+    mine = _merged(refs, base, names)
+    return Found(mine[0].sha, "") if mine else _UNTOLD
+
+
+def _merged(
+    refs: dict[str, dict[str, list[CommitRef]]], base: str, paths: Iterable[str]
+) -> list[CommitRef]:
+    """The commits of `refs` since `base` on any of `paths`, each once, newest first."""
+    on_path = refs.get(base, {})
+    unique = {ref.sha: ref for p in paths for ref in on_path.get(p, ())}
+    return sorted(unique.values(), key=lambda ref: ref.rank)
 
 
 async def _commits(
@@ -89,8 +124,17 @@ async def _commits(
     return {
         base: await files.path_commits(base, head, sorted(some))
         for base, some in paths.items()
-        if base and await files.is_ancestor(base, head)
+        if await _in_history(files, base, head)
     }
+
+
+async def _in_history(files: RepoReads, base: str, head: str) -> bool:
+    """`base` is in `head`'s history. False when git cannot tell: the recheck has its
+    answer already, and only the commit it names is asked."""
+    try:
+        return bool(base) and await files.is_ancestor(base, head)
+    except GitError:
+        return False
 
 
 async def file_names(
@@ -161,12 +205,21 @@ async def removed_plainly(files: RepoReads, local: str, at: Found) -> bool:
     return plain
 
 
+@dataclass(frozen=True, slots=True)
+class Told:
+    """The commits a reader of a move is told of."""
+
+    first: CommitRef  # the one that put its code in the state it enters
+    latest: CommitRef  # the newest that changed its code: who confirms has read this one
+
+
 async def told_commits[R: FollowRow](
     files: RepoReads, moves: Sequence[Move[R]], head: str
-) -> list[CommitRef | None]:
-    """The commit a reader of each move is told of: the one that put its code in the state
-    it enters, else (a move, a return, a further edit) the newest since its last check
-    that changed its file, under its new path or its old one. None when git cannot tell."""
+) -> list[Told | None]:
+    """The commits each move's reader is told of: for one that enters a stale state those
+    the engine found, else (a move, a return, a further edit) for both the newest since its
+    last check that changed its file, under its new path or its old one. None when git
+    cannot tell."""
     paths: dict[str, set[str]] = defaultdict(set)
     ends = []
     for m in moves:
@@ -174,13 +227,20 @@ async def told_commits[R: FollowRow](
         ends.append((now, was))
         paths[m.row["checked_commit"]] |= {now, was} - {""}
     refs = {b: await files.path_commits(b, head, sorted(some)) for b, some in paths.items()}
-    out = []
+    out: list[Told | None] = []
     for m, (now, was) in zip(moves, ends, strict=True):
         known = refs[m.row["checked_commit"]]
         here, there = known.get(now, []), known.get(was, [])
-        entered = m.link.changed_since if m.link and m.link.state != m.row["state"] else ""
-        ref = next((c for c in (*here, *there) if c.sha == entered), None)
-        if ref is None and entered not in ("", head):
-            ref = CommitRef(entered, author="", time=0)  # it changed neither path: a name between
-        out.append(ref or next(iter(here or there), None))
+        on_file = {c.sha: c for c in (*here, *there)}
+        told = None
+        if m.latest and m.link and m.link.state != m.row["state"]:
+            # one on neither path (the file had a name between) or past those kept of it
+            # is looked up
+            first, latest = [
+                on_file.get(sha) or await files.ranked_commit(sha, head)
+                for sha in (m.link.changed_since, m.latest)
+            ]
+            told = Told(first, latest) if first and latest else None
+        newest = next(iter(here or there), None)
+        out.append(told or (Told(newest, newest) if newest else None))
     return out

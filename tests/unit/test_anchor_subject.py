@@ -181,9 +181,9 @@ def _subject(world: dict[str, Any]) -> DocumentAnchors:
     return world["subject"]  # type: ignore[no-any-return]
 
 
-async def _move(world: dict[str, Any], row: AnchorRow, link: Link) -> WavePlan:
+async def _move(world: dict[str, Any], row: AnchorRow, link: Link, *, latest: str = "") -> WavePlan:
     world["stored"][DOC] = [row]
-    await _subject(world).write_moves(ORG, CNS, [Move(row, link)], HEAD)
+    await _subject(world).write_moves(ORG, CNS, [Move(row, link, latest)], HEAD)
     (wave,) = world["waves"]
     return wave  # type: ignore[no-any-return]
 
@@ -262,15 +262,16 @@ async def test_change_kind_comes_from_the_signature_prints(world: dict[str, Any]
 
 
 @pytest.mark.parametrize(
-    ("change", "row", "newest_first"),
+    ("change", "row", "latest", "newest_first"),
     [
         # the follow named the commit that changed the code: a later one changed only
         # other lines of its file
-        ({"changed_since": "c" * 40}, {}, [("e" * 40, "bob"), ("c" * 40, "ada")]),
+        ({"changed_since": "c" * 40}, {}, "c" * 40, [("e" * 40, "bob"), ("c" * 40, "ada")]),
         # changed again since it was marked: the newest one on its file
         (
             {"changed_since": BASE, "checked_hash": "body-2"},
             {"state": "changed", "changed_since": BASE, "checked_hash": "body-1"},
+            "",
             [("c" * 40, "ada"), ("e" * 40, "bob")],
         ),
     ],
@@ -279,12 +280,13 @@ async def test_the_part_names_the_commit_and_author_that_changed_its_code(
     world: dict[str, Any],
     change: dict[str, Any],
     row: dict[str, Any],
+    latest: str,
     newest_first: list[tuple[str, str]],
 ) -> None:
     world["files"].commits["src/billing.py"] = [
         CommitRef(sha, author, time=1, rank=n) for n, (sha, author) in enumerate(newest_first)
     ]
-    wave = await _move(world, _row(**row), _changed(**change))
+    wave = await _move(world, _row(**row), _changed(**change), latest=latest)
     (t,) = wave.marks.transitions
     (part,) = t.after.parts
     assert (part["first_commit"], part["latest_author"]) == ("c" * 40, "ada")
