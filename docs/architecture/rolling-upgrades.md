@@ -16688,7 +16688,11 @@ in ClickHouse as before.
      every run, counts what a step N-1 completed left there, so the next resume runs
      that step again. When N-1 then runs `speaker.purge_versions` of such a saga, it
      purges the documents N recorded `erased` there but leaves them out of the mirror
-     line's count, which a platform admin alone reads. The fence form of a speaker saga
+     line's count, which a platform admin alone reads. N-1's release runner judges a
+     held mirror document N recorded `erased` by every match: once its hold is released
+     while N-1 serves, a head that names the person by a name alone is rewritten, or
+     removed for good when deleted, as is a deleted head written since the hold, where N
+     keeps the head and purges only the rows below it. The fence form of a speaker saga
      is unchanged, so N-1's fences hold N's sagas as before. A saga a build before 370
      completed with a mirror included may have left such versions: once N serves alone,
      `loom erasure-re-verify --completed-since <time> --resume` counts them and runs the

@@ -1663,6 +1663,8 @@ async def test_a_mirror_head_naming_the_person_by_name_alone_has_the_version_bel
     assert set(world.recorded("erased", MIRROR)) == {PLANNING}
     assert (MIRROR, PLANNING) not in world.versions
     assert world.head(PLANNING, ns=MIRROR).text == head.text
+    assert run.detail["mirror_lines"] == {MIRROR: 1}
+    assert await speaker_saga.speaker_residue(run) == {}
 
 
 # Fails when a mirror document whose deleted head names the person by a name alone is
@@ -1689,8 +1691,6 @@ async def test_a_deleted_mirror_head_naming_the_person_by_name_alone_is_kept(
     assert world.recorded("erased", MIRROR) == {PLANNING: {"rev": 3, "deleted": False}}
     assert world.gone[(MIRROR, PLANNING)] == head and (MIRROR, PLANNING) not in world.privacy
     assert (MIRROR, PLANNING) not in world.versions
-    assert run.detail["mirror_lines"] == {MIRROR: 1}
-    assert await speaker_saga.speaker_residue(run) == {}
     assert run.detail["mirror_lines"] == {MIRROR: 1}
     assert await speaker_saga.speaker_residue(run) == {}
 
@@ -1727,3 +1727,53 @@ async def test_a_held_mirror_document_that_left_the_person_is_purged_below_its_h
     assert f"purge_below:{PLANNING}" in world.calls
     assert (MIRROR, PLANNING) not in world.copies and (MIRROR, PLANNING) not in world.versions
     assert DEMO in world.head(PLANNING, ns=MIRROR).text
+
+
+# Fails when the release of a held mirror document whose head names the person by a name
+# alone erases that head, rewriting a live one or removing a deleted one for good: the
+# saga keeps it, since another person may share the name, and the release judges it as
+# the saga does, purging only the version below that names them by email.
+@pytest.mark.parametrize("head", ["live", "deleted"])
+async def test_a_held_mirror_head_naming_the_person_by_name_alone_is_kept_on_release(
+    world: World, monkeypatch: pytest.MonkeyPatch, head: str
+) -> None:
+    said = sw.timed(PLANNING, [("Ana Ruiz", SHIP, 1_000), ("Ben Ode", DEMO, 9_000)], ns=MIRROR)
+    world.below_head(said)
+    named = sw.timed(
+        PLANNING,
+        [("Ana Ruiz", SHIP, 1_000), ("Ben Ode", DEMO, 9_000)],
+        (Participant("Ana Ruiz", "", ""), BEN),
+        revision=3,
+        ns=MIRROR,
+    )
+    world.add(named, deleted=head == "deleted")
+    world.preview()
+    world.live_mirrors = {NS: MIRROR}
+    scope = sw.stored(
+        sw.request(preview_id=sw.PREVIEW_ID, names=["Ana Ruiz"], mirrors={MIRROR: "include"})
+    )
+    run = sw.run_of(scope)
+    await _all_but_the_purge(run)
+    assert world.recorded("erased", MIRROR) == {PLANNING: {"rev": 3, "deleted": False}}
+    world.holds[(MIRROR, PLANNING)] = (7,)
+    await speaker_saga.step_purge_versions(run)
+    home = speaker_entries.entry_id_of(sw.ERASURE_ID, NS)
+    [wait] = world.waits
+    assert world.copies[(MIRROR, PLANNING)] == [said.text]
+
+    async def entry(org: str, ns: str, entry_id: str) -> sm.SuppressionEntry | None:
+        return sw.entry_of(scope) if (ns, entry_id) == (NS, home) else None
+
+    monkeypatch.setattr(speaker_entries, "entry", entry)
+    del world.holds[(MIRROR, PLANNING)]
+    rows = world.rows([PLANNING], wait["suppression_entry"])
+    await speaker_saga.erase_released(
+        sw.ORG, MIRROR, [PLANNING], erasure_id=sw.ERASURE_ID, rows=rows
+    )
+    assert world.rewritten == []
+    if head == "live":
+        assert world.head(PLANNING, ns=MIRROR).text == named.text
+    else:
+        assert world.gone[(MIRROR, PLANNING)] == named
+    assert (MIRROR, PLANNING) not in world.privacy
+    assert (MIRROR, PLANNING) not in world.copies and (MIRROR, PLANNING) not in world.versions

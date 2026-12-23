@@ -243,8 +243,8 @@ async def test_a_deleted_document_is_removed_for_good_unless_a_hold_defers_it(
 
 # Fails when the release leaves a held deleted document's rows below a deleted head
 # written at its address since that does not name the person: during the hold, or between
-# the release's read and its removal, which the removal leaves (`moved`) and a later try
-# never acted on. Below any deleted head but one that holds the person, or the one an
+# the release's read and its removal, which the removal leaves (`moved`) waiting for the
+# next try to judge. Below any deleted head but one that holds the person, or the one an
 # `erased` record names, the rows go and the head stays.
 @pytest.mark.parametrize("written", ["during the hold", "at the removal"])
 async def test_a_held_deleted_document_below_a_deleted_head_written_since_is_purged(
@@ -258,9 +258,26 @@ async def test_a_held_deleted_document_below_a_deleted_head_written_since_is_pur
         world.add(again, deleted=True)
     else:
         sw.written_at_removal(world, monkeypatch, again, deleted=True)
+        # The document written as the removal ran was never judged: it waits one try.
+        assert await _release(world, PLANNING) == [PLANNING]
+        assert world.gone[(NS, PLANNING)] == again and (NS, PLANNING) in world.versions
     assert await _release(world, PLANNING) == []
     assert world.gone[(NS, PLANNING)] == again and (NS, PLANNING) not in world.privacy
     assert (NS, PLANNING) not in world.versions and world.below[(NS, PLANNING)] == 0
+
+
+# Fails when the release keeps a held deleted document whose head names the person in its
+# title alone: `speaker.rewrite` removes such a head for good, since its plan writes a
+# neutral title and a new live revision would undelete it, so the release removes it too.
+async def test_a_held_deleted_document_titled_by_the_person_is_removed_for_good(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _entry(monkeypatch, sw.entry_of(_scope(names=["Ana Ruiz"], retitle_later=True)))
+    titled = sw.meeting(PLANNING, [("Ben Ode", DEMO)], (BEN,), title="1:1 Ana Ruiz")
+    world.add(titled, deleted=True)
+    assert await _release(world, PLANNING) == []
+    assert world.privacy[(NS, PLANNING)] == titled.row.doc_id
+    assert f"purge_deleted:{PLANNING}" in world.calls and (NS, PLANNING) not in world.gone
 
 
 def _guarded(
@@ -300,8 +317,7 @@ async def test_document_residue_flags_a_returned_turn_and_a_row_below_the_head(
     clean = sw.meeting(STANDUP, [("Ben Ode", DEMO)], participants=(BEN,))
     world.add(back, clean)
     removed = {PLANNING: frozenset(sm.removed_turn_keys(back.turn_map, back.text, (1,)))}
-    assert await speaker_saga.document_residue(ORG, NS, se, [PLANNING, STANDUP], removed) == {
-        PLANNING
-    }
+    residue = speaker_saga.document_residue
+    assert await residue(ORG, NS, se, [PLANNING, STANDUP], removed, mirror=False) == {PLANNING}
     world.below[(NS, STANDUP)] = 1
-    assert await speaker_saga.document_residue(ORG, NS, se, [STANDUP], {}) == {STANDUP}
+    assert await residue(ORG, NS, se, [STANDUP], {}, mirror=False) == {STANDUP}

@@ -255,7 +255,7 @@ namespace; a document whose head no longer holds them, or that has no head, is r
 `erased` (with `deleted` under a deleted head), and `speaker.purge_versions` purges the
 versions below its head, or every row under a deleted head or none. A head, live or
 deleted, that names the person by a name alone is kept, since another person may share
-the name, and only the versions below it go. The mirror's line
+the name, and only the versions below it go, at a hold's release too. The mirror's line
 counts each document the saga rewrote, removed or purged that way once, by its address,
 though a head written since may record it again under another kind. A document no stored
 version of which names the person by those keys is not read. The confirmation's stale check
@@ -835,13 +835,16 @@ waits on the entry of the namespace it mirrors, and that entry's decision reach 
 included mirrors as the saga's does. On release the runner
 (`hold_waits.RELEASE_RUNNERS["speaker"]`, `speaker_saga.erase_released`) reads the
 entry, a mirror's from the namespace it mirrors (`mirrors.home_of`), and, for each
-document no other hold keeps, purges the decisions that quote the person, rewrites a
-live head and purges the versions below it. A deleted head that holds the person, or the
-deleted document an `erased` record names, is removed for good with every version. Below
-any other deleted head every row is purged and the head stays, as below a live one: a
-document written at the address since, during the hold or after the release loaded it,
-is not the one held. Every row of a document recorded `erased` with no head left is
-purged. The keys of the decisions it finds are written on the wait row (`decision_keys`)
+document no other hold keeps, judges its head as the saga's `plan_document` does, so a
+mirror's head that names the person by a name alone holds nothing of them. It purges the
+decisions that quote the person, rewrites a live head that holds them and purges the
+versions below every live head. A deleted head that holds the person, by a turn, a
+participant or a title to neutralize, or the deleted document an `erased` record names,
+is removed for good with every version. Below any other deleted head every row is purged
+and the head stays, as below a live one: a document written at the address during the
+hold is not the one held. A document written there after the release loaded it waits for
+the next try, which judges it. Every row of a document recorded `erased` with no head
+left is purged. The keys of the decisions it finds are written on the wait row (`decision_keys`)
 before the purge, which deletes their heads first: a key the purge leaves unconfirmed is
 found by no later read, so each pass purges the keys its row names as well as those it
 finds, and the document keeps its text and waits until every one is confirmed. A

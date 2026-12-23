@@ -2381,6 +2381,24 @@ def _release_retitle(se: SuppressionEntry, d: LoadedDoc) -> datetime | None:
     return speaker_text.neutral_title_time(d.turn_map, d.row.ingested_at)
 
 
+_NO_MATCH = DocMatch(turn_ids=(), labels=(), basis="", participants=(), turn_hashes=())
+
+
+def _release_plan(
+    se: SuppressionEntry, d: LoadedDoc, *, mirror: bool
+) -> tuple[DocMatch, datetime | None]:
+    """What the release changes in a head: the person's turns and participants, and the
+    time of a neutral title (None: the title stays). Judged as `plan_document` judges a
+    document the preview did not list: in an included mirror, which the preview never
+    lists, a match by a name alone is none, since another person may share the name."""
+    m = match_turn_map(
+        se.person, d.turn_map, d.text, selected=se.selected_for(address_sha256(d.source_uri))
+    )
+    if mirror and m.basis == "name_only":
+        return _NO_MATCH, None
+    return m, _release_retitle(se, d)
+
+
 async def erase_released(
     org: str,
     namespace: str,
@@ -2389,11 +2407,12 @@ async def erase_released(
     erasure_id: str,
     rows: Sequence[dict[str, Any]],
 ) -> None:
-    """The speaker erasure of documents a released hold kept: their decisions that quote
-    the person purged, the live heads rewritten, the deleted ones removed for good, the
-    versions below purged, and every row of a document the saga recorded `erased` whose
-    head is deleted or gone. ReleaseLeft for those still held, conflicted twice, leaky,
-    still holding the person, or with a decision not confirmed purged. Decision
+    """The speaker erasure of documents a released hold kept, each head judged as the saga
+    judges it (`_release_plan`): their decisions that quote the person purged, the live
+    heads rewritten, the deleted ones removed for good, the versions below purged, and
+    every row of a document the saga recorded `erased` whose head is deleted or gone.
+    ReleaseLeft for those still held, written again as their removal ran, conflicted twice,
+    leaky, still holding the person, or with a decision not confirmed purged. Decision
     statements: a short read reports a document erased with the person still stored."""
     with decision_reads():
         await _erase_released(org, namespace, docs, erasure_id=erasure_id, rows=rows)
@@ -2411,7 +2430,9 @@ async def _erase_released(
     if not entry_id:
         return
     # A mirror holds no entry: its copies are erased by the namespace's it mirrors.
-    se = await speaker_entries.entry(org, await mirrors.home_of(org, namespace), entry_id)
+    home = await mirrors.home_of(org, namespace)
+    mirror = home != namespace
+    se = await speaker_entries.entry(org, home, entry_id)
     if se is None:
         # A namespace erasure removed the entry with the namespace's documents. The keys
         # the rows name may lie in other namespaces of the entry's reach: they still go.
@@ -2438,10 +2459,7 @@ async def _erase_released(
         for uri, d in loaded.items():
             if uri in left:
                 continue
-            m = match_turn_map(
-                se.person, d.turn_map, d.text, selected=se.selected_for(address_sha256(uri))
-            )
-            retitle_at = _release_retitle(se, d)
+            m, retitle_at = _release_plan(se, d, mirror=mirror)
             if not await _release_decisions(org, namespace, se, erasure_id, row_of.get(uri), d, m):
                 left.add(uri)
                 continue
@@ -2457,14 +2475,22 @@ async def _erase_released(
                     actor=speaker_text.SPEAKER_ERASURE_ACTOR,
                 )
                 if r.conflict:
-                    r = await _release_again(org, namespace, uri, se, erasure_id)
+                    r = await _release_again(org, namespace, uri, se, erasure_id, mirror=mirror)
                 if r.conflict or r.leaked:
                     left.add(uri)
                     continue
             clean.append(uri)
         free = {u: d for u, d in tomb.items() if u not in left}
         left |= await _release_deleted(
-            org, namespace, se, free, held=held, erasure_id=erasure_id, row_of=row_of, erased=erased
+            org,
+            namespace,
+            se,
+            free,
+            held=held,
+            erasure_id=erasure_id,
+            row_of=row_of,
+            erased=erased,
+            mirror=mirror,
         )
         for uri in page:
             if uri in loaded or uri in tomb or uri in left:
@@ -2485,7 +2511,9 @@ async def _erase_released(
         org, namespace, below, pass_id=erasure_id, actor=speaker_text.SPEAKER_ERASURE_ACTOR
     )
     left |= set(res.left)
-    left |= await document_residue(org, namespace, se, [u for u in clean if u not in left], removed)
+    left |= await document_residue(
+        org, namespace, se, [u for u in clean if u not in left], removed, mirror=mirror
+    )
     left |= await _release_headless(org, namespace, headless, erasure_id=erasure_id)
     if left:
         raise hold_waits.ReleaseLeft(sorted(left))
@@ -2501,25 +2529,27 @@ async def _release_deleted(
     erasure_id: str,
     row_of: Mapping[str, dict[str, Any]],
     erased: Mapping[str, str],
+    mirror: bool,
 ) -> set[str]:
     """The deleted heads of a release page, each of a document that held the person when
-    it was held (its wait row says so): their decisions purged, then a head that holds the
-    person, or the deleted document an `erased` record names (`_erased_targets`), removed
-    for good with every version. Below any other deleted head every row is purged and the
-    head stays, as below a live one: a document written at the address since, during the
-    hold or after this page was loaded, is not the one held. Answers the addresses left: a
-    decision not confirmed gone, a hold the removal found, rows a purge left."""
+    it was held (its wait row says so): their decisions purged, then a head the person is
+    to be erased from as `_remove_deleted` judges it (`_release_plan`: their turns, a
+    participant, or a title to neutralize), or the deleted document an `erased` record
+    names (`_erased_targets`), removed for good with every version. Below any other deleted
+    head every row is purged and the head stays, as below a live one: in a mirror one that
+    names the person by a name alone, or one written at the address during the hold, which
+    is not the document held. Answers the addresses left: a decision not confirmed gone, a
+    hold the removal found, a document written at the address after this page was loaded
+    (the next try judges it), rows a purge left."""
     left: set[str] = set()
     gone: dict[str, str] = {}
     below: dict[str, int] = {}
     for uri, d in tomb.items():
-        m = match_turn_map(
-            se.person, d.turn_map, d.text, selected=se.selected_for(address_sha256(uri))
-        )
+        m, retitle_at = _release_plan(se, d, mirror=mirror)
         recorded = json.loads(erased.get(uri) or "{}")
         if not await _release_decisions(org, namespace, se, erasure_id, row_of.get(uri), d, m):
             left.add(uri)
-        elif m.turn_ids or m.participants:
+        elif m.turn_ids or m.participants or retitle_at is not None:
             gone[uri] = d.row.doc_id
         elif recorded.get("deleted") and str(recorded.get("doc_id") or "") == d.row.doc_id:
             gone[uri] = d.row.doc_id
@@ -2529,11 +2559,10 @@ async def _release_deleted(
         removal = await speaker_documents.remove_deleted(
             org, namespace, gone, erasure_id=erasure_id, held=held
         )
-        # A hold the removal found keeps the document restorable: it waits on. Below a
-        # document written at the address since the page was loaded only the rows go.
-        left |= set(removal.deferred)
-        below.update(await speaker_documents.version_heads(org, namespace, removal.moved))
-        gone = {u: doc_id for u, doc_id in gone.items() if u not in left and u not in below}
+        # A hold the removal found keeps the document restorable, and a document written at
+        # the address since the page was loaded may hold the person: both wait on.
+        left |= set(removal.deferred) | set(removal.moved)
+        gone = {u: doc_id for u, doc_id in gone.items() if u not in left}
     if gone:
         res = await speaker_documents.purge_deleted(
             org, namespace, gone, erasure_id=erasure_id, actor=speaker_text.SPEAKER_ERASURE_ACTOR
@@ -2568,15 +2597,12 @@ async def _release_headless(
 
 
 async def _release_again(
-    org: str, namespace: str, uri: str, se: SuppressionEntry, erasure_id: str
+    org: str, namespace: str, uri: str, se: SuppressionEntry, erasure_id: str, *, mirror: bool
 ) -> Rewritten:
     fresh = (await speaker_documents.load_current(org, namespace, [uri])).get(uri)
     if fresh is None:
         return Rewritten(False, False, 0, 0, 0, False)
-    m = match_turn_map(
-        se.person, fresh.turn_map, fresh.text, selected=se.selected_for(address_sha256(uri))
-    )
-    retitle_at = _release_retitle(se, fresh)
+    m, retitle_at = _release_plan(se, fresh, mirror=mirror)
     if not (m.turn_ids or m.participants or retitle_at is not None):
         return Rewritten(False, False, fresh.row.revision, 0, 0, False)
     return await speaker_documents.rewrite_document(
@@ -2644,17 +2670,18 @@ async def document_residue(
     se: SuppressionEntry,
     uris: Sequence[str],
     removed: Mapping[str, frozenset[str]],
+    *,
+    mirror: bool,
 ) -> set[str]:
-    """The addresses of `uris` whose head still holds the person (a turn, a participant,
-    a title, or a removed turn's hash), or a row below its head."""
+    """The addresses of `uris` whose head still holds the person as the release judges it
+    (`_release_plan`: a turn, a participant, a title), or a removed turn's hash, or a row
+    below its head."""
     out: set[str] = set()
     for page in _pages(list(uris)):
         loaded = await speaker_documents.load_current(org, namespace, page)
         for uri, d in loaded.items():
-            m = match_turn_map(
-                se.person, d.turn_map, d.text, selected=se.selected_for(address_sha256(uri))
-            )
-            if m.turn_ids or m.participants or _release_retitle(se, d) is not None:
+            m, retitle_at = _release_plan(se, d, mirror=mirror)
+            if m.turn_ids or m.participants or retitle_at is not None:
                 out.add(uri)
                 continue
             gone = removed.get(uri, frozenset())
