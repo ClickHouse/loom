@@ -793,7 +793,9 @@ other namespaces' keys and payloads). `blacklist.add` stays on MCP for a namespa
 pattern, and a call with `scope` `org` or `global` answers `OP_NOT_ON_MCP` naming the
 field (`Operation.person_fields`): such a pattern refuses writes, and its sweep tombstones
 rows, in namespaces the session does not work in. `org.retention`, `org.model_calls` and
-`extraction_policy.get` stay callable: each reads one setting. The cost is that an org
+`extraction_policy.get` stay callable: each reads one setting.
+`delegation.admin_consent.list` stays callable too: it lists the org's group consents cut
+to the admin's view, and granting or ending one is hidden. The cost is that an org
 admin's agent shows nothing of the org's sign-in connection, issuers, domains, accounts or
 projection failures and changes none of these settings, and the admin uses the dashboard,
 `loom call`, `loom guardrails` or the SDK. Every op that declares the `org_admin` or
