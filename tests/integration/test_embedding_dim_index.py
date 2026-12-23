@@ -39,6 +39,8 @@ pytestmark = [
 ROOT = Path(__file__).resolve().parents[2]
 FILE = "173_memory_embeddings_dim_index.sql"
 WAITED = "an earlier run started"
+# A row's key from `numbers()`: the kind's letter and the number, seven digits.
+_KEY = "concat('{kind}', leftPad(toString(number), 7, '0'))"
 
 # find_embedding_stubs in a process whose settings name the copy's database; its
 # statements carry argv[1] in log_comment.
@@ -103,7 +105,7 @@ def _seed(ch: Any, db: str, *, embedded: int, stubs: int, prefix: str, months_ag
         f"INSERT INTO {db}.memory_embeddings (org, namespace, agent, user_id, session_id, "
         "memory_key, memory_type, scope, embedding_model, embedding_dim, created_at) "
         f"SELECT 'itest-dim', 'ns', 'agent', '-', '-', "
-        f"concat('{prefix}', leftPad(toString(number), 7, '0')), 'fact', 'shared', 'm', "
+        f"{_KEY.format(kind=prefix)}, 'fact', 'shared', 'm', "
         f"if(number < {embedded}, 768, 0), toStartOfMonth(now()) - INTERVAL {months_ago} MONTH "
         f"FROM numbers({embedded + stubs})"
     )
@@ -117,14 +119,14 @@ def _seed_backlog(ch: Any, db: str, *, filled: int, waiting: int) -> None:
         f"INSERT INTO {db}.memory_embeddings (org, namespace, agent, user_id, session_id, "
         "memory_key, memory_type, scope, embedding_model, embedding_dim, created_at, version) "
         "SELECT 'itest-dim', 'ns', 'agent', '-', '-', "
-        "concat('k', leftPad(toString(number), 7, '0')), 'fact', 'shared', 'm', 0, now(), "
+        f"{_KEY.format(kind='k')}, 'fact', 'shared', 'm', 0, now(), "
         f"number + 1 FROM numbers({filled + waiting})"
     )
     ch.command(
         f"INSERT INTO {db}.memory_embeddings (org, namespace, agent, user_id, session_id, "
         "memory_key, memory_type, scope, embedding_model, embedding_dim, created_at, version) "
         "SELECT 'itest-dim', 'ns', 'agent', '-', '-', "
-        "concat('k', leftPad(toString(number), 7, '0')), 'fact', 'shared', 'm', 768, now(), "
+        f"{_KEY.format(kind='k')}, 'fact', 'shared', 'm', 768, now(), "
         f"number + 2 FROM numbers({waiting}, {filled})"
     )
 
@@ -290,14 +292,14 @@ def test_past_the_key_cap_the_stub_read_skips_rows_older_than_every_stub(
         f"INSERT INTO {db}.memory_embeddings (org, namespace, agent, user_id, session_id, "
         "memory_key, memory_type, scope, embedding_model, embedding_dim, created_at, version) "
         "SELECT 'itest-dim', 'populated', 'agent', '-', '-', "
-        "concat('p', leftPad(toString(number), 7, '0')), 'fact', 'shared', 'm', 768, now(), 0 "
+        f"{_KEY.format(kind='p')}, 'fact', 'shared', 'm', 768, now(), 0 "
         f"FROM numbers({populated})"
     )
     ch_client.command(
         f"INSERT INTO {db}.memory_embeddings (org, namespace, agent, user_id, session_id, "
         "memory_key, memory_type, scope, embedding_model, embedding_dim, created_at, version) "
         "SELECT 'itest-dim', 'busy', 'agent', '-', '-', "
-        "concat('q', leftPad(toString(number), 7, '0')), 'fact', 'shared', 'm', 768, now(), "
+        f"{_KEY.format(kind='q')}, 'fact', 'shared', 'm', 768, now(), "
         f"1000000000 + number FROM numbers({populated})"
     )
     ch_client.command(f"SYSTEM STOP MERGES {db}.memory_embeddings")
@@ -330,7 +332,7 @@ def test_held_stubs_take_no_part_in_the_stub_reads_key_cap_or_floor(
         f"INSERT INTO {db}.memory_embeddings (org, namespace, agent, user_id, session_id, "
         "memory_key, memory_type, scope, embedding_model, embedding_dim, created_at, version) "
         "SELECT 'itest-dim', 'populated', 'agent', '-', '-', "
-        "concat('p', leftPad(toString(number), 7, '0')), 'fact', 'shared', 'm', 768, now(), "
+        f"{_KEY.format(kind='p')}, 'fact', 'shared', 'm', 768, now(), "
         f"100000 + number FROM numbers({populated})"
     )
     ch_client.command(f"SYSTEM STOP MERGES {db}.memory_embeddings")
@@ -339,7 +341,7 @@ def test_held_stubs_take_no_part_in_the_stub_reads_key_cap_or_floor(
         "memory_key, memory_type, scope, embedding_model, embedding_dim, created_at, version, "
         "embed_retry_at) "
         "SELECT 'itest-dim', 'refused', 'agent', '-', '-', "
-        "concat('h', leftPad(toString(number), 7, '0')), 'fact', 'shared', 'm', 0, now(), "
+        f"{_KEY.format(kind='h')}, 'fact', 'shared', 'm', 0, now(), "
         "number + 1, now64(3) + INTERVAL 1 HOUR FROM numbers(12000)"
     )
     ch_client.command(
@@ -369,7 +371,7 @@ def test_a_held_stub_is_read_once_its_retry_time_passes_with_the_condition_cache
         f"INSERT INTO {db}.memory_embeddings (org, namespace, agent, user_id, session_id, "
         "memory_key, memory_type, scope, embedding_model, embedding_dim, created_at, version) "
         "SELECT 'itest-dim', 'ns', 'agent', '-', '-', "
-        "concat('f', leftPad(toString(number), 7, '0')), 'fact', 'shared', 'm', 768, now(), "
+        f"{_KEY.format(kind='f')}, 'fact', 'shared', 'm', 768, now(), "
         "1000 + number FROM numbers(50000)"
     )
     ch_client.command(
