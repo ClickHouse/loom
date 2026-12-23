@@ -28,7 +28,7 @@ TABLE: Final = "loom.entity_pairs"
 STATE_TABLE: Final = "loom.code_index_state"
 STATE_KEY: Final = "entity_resolution:cursor"
 PAIRS_READ_MAX: Final = 2_000  # not a setting: the pairs one read of known pairs binds
-DECISIONS_READ_MAX: Final = 1_000  # not a setting: the decisions one resolution reads
+DECISIONS_READ_MAX: Final = 1_000  # not a setting: the decisions one page of a read serves
 FORMS_READ_MAX: Final = 1_000  # not a setting: the addresses one suggestion probe serves
 
 # Every column of a pair row, as `pair_row` builds it.
@@ -67,6 +67,10 @@ _PAIR: Final = (
 )
 _SCOPE: Final = "org = {org:String} AND namespace = {ns:String} AND kind = {kind:String}"
 _OPEN: Final = "decision_id = '' AND state = 'open'"
+# A row that holds its pair shut: a decision in force, or a decided or dropped suggestion.
+_SHUT: Final = (
+    "((decision_id = '' AND state != 'open') OR (decision_id != '' AND revoked_at IS NULL))"
+)
 
 
 # Of each of `pairs`, its suggestion row and one decision in force, if it has them: the
@@ -78,25 +82,37 @@ PAIR_ROWS: Final = (
     "ORDER BY left_address, right_address, decision_id "
     "LIMIT 2 BY left_address, right_address LIMIT {n:UInt32}"
 )
-# A page of the open suggestion rows naming one of `{ends}`, by ends, past the pair
-# `({al}, {ar})`: the left branch on the sort key, the right on `idx_right` leaving out what
-# the left one served.
 _PAST: Final = "(left_address, right_address) > ({al:String}, {ar:String})"
-OPEN_NAMING: Final = (
-    f"SELECT * FROM (SELECT {_PAIR} FROM {TABLE} FINAL WHERE {_SCOPE} AND {_OPEN} "
-    f"AND left_address IN {{ends:Array(String)}} AND {_PAST} "
-    "UNION ALL "
-    f"SELECT {_PAIR} FROM {TABLE} FINAL WHERE {_SCOPE} AND {_OPEN} "
-    "AND right_address IN {ends:Array(String)} AND left_address NOT IN {ends:Array(String)} "
-    f"AND {_PAST}) "
-    "ORDER BY left_address, right_address LIMIT {n:UInt32}"
-)
+
+
+def _naming(columns: str, where: str) -> str:
+    """A page of the rows matching `where` naming one of `{ends}`, by ends, past the pair
+    `({al}, {ar})`: the left branch on the sort key, the right on `idx_right` leaving out
+    what the left one served."""
+    return (
+        f"SELECT * FROM (SELECT {columns} FROM {TABLE} FINAL WHERE {_SCOPE} AND {where} "
+        f"AND left_address IN {{ends:Array(String)}} AND {_PAST} "
+        "UNION ALL "
+        f"SELECT {columns} FROM {TABLE} FINAL WHERE {_SCOPE} AND {where} "
+        "AND right_address IN {ends:Array(String)} AND left_address NOT IN {ends:Array(String)} "
+        f"AND {_PAST}) "
+        "ORDER BY left_address, right_address LIMIT {n:UInt32}"
+    )
+
+
+OPEN_NAMING: Final = _naming(_PAIR, _OPEN)
+# Each pair once: a pair with a dropped suggestion and a decision is one shut pair.
+SHUT_NAMING: Final = _naming("DISTINCT left_address, right_address", _SHUT)
+# A page of the unrevoked decisions among `{ends}`, in sort key order past the decision
+# `({dn}, {dl}, {dr}, {dd})`.
 DECISIONS_AMONG: Final = (
     f"SELECT {_PAIR} FROM {TABLE} FINAL "
     "WHERE org = {org:String} AND namespace IN {nss:Array(String)} AND kind = {kind:String} "
     "AND decision_id != '' AND revoked_at IS NULL "
     "AND left_address IN {ends:Array(String)} AND right_address IN {ends:Array(String)} "
-    f"LIMIT {DECISIONS_READ_MAX}"
+    "AND (namespace, left_address, right_address, decision_id) "
+    "> ({dn:String}, {dl:String}, {dr:String}, {dd:String}) "
+    "ORDER BY namespace, left_address, right_address, decision_id LIMIT {n:UInt32}"
 )
 _FORMS_WHERE: Final = (
     "org = {org:String} AND namespace IN {nss:Array(String)} AND kind IN {kinds:Array(String)} "
@@ -268,27 +284,26 @@ async def rows_of_pairs(
     return out
 
 
-async def open_naming(
+async def _by_ends(
+    statement: str,
     org: str,
     namespace: str,
     kind: str,
     ends: Sequence[str],
-    *,
     per_end: int,
-    ch: _CHClient | None = None,
-) -> list[PairRow]:
-    """Every open suggestion row naming one of `ends` in the namespace's kind, by ends:
-    per form field's worth of ends, pages of `per_end` rows an end, each read on from the
-    last pair the one before served, so no row is cut. The namespace's open cap bounds
-    them."""
+    ch: _CHClient | None,
+) -> list[Mapping[str, Any]]:
+    """Every row a `_naming` statement serves for `ends`: per form field's worth of ends,
+    pages of `per_end` rows an end, each read on from the last pair the one before
+    served, so no row is cut."""
     client = ch or _default_client()
-    out: list[PairRow] = []
+    out: list[Mapping[str, Any]] = []
     for part in ch_params.chunks(sorted(set(ends))):
         n = per_end * len(part)
         al = ar = ""
         while True:
             rows = await client.query_all(
-                OPEN_NAMING,
+                statement,
                 params={
                     "org": org,
                     "ns": namespace,
@@ -299,11 +314,42 @@ async def open_naming(
                     "n": n,
                 },
             )
-            out += map(_row, rows)
+            out += rows
             if len(rows) < n:
                 break
             al, ar = str(rows[-1]["left_address"]), str(rows[-1]["right_address"])
     return out
+
+
+async def open_naming(
+    org: str,
+    namespace: str,
+    kind: str,
+    ends: Sequence[str],
+    *,
+    per_end: int,
+    ch: _CHClient | None = None,
+) -> list[PairRow]:
+    """Every open suggestion row naming one of `ends` in the namespace's kind, read by
+    ends in pages (`_by_ends`). The namespace's open cap bounds them."""
+    return [_row(r) for r in await _by_ends(OPEN_NAMING, org, namespace, kind, ends, per_end, ch)]
+
+
+async def shut_naming(
+    org: str,
+    namespace: str,
+    kind: str,
+    ends: Sequence[str],
+    *,
+    per_end: int,
+    ch: _CHClient | None = None,
+) -> set[tuple[str, str]]:
+    """The pairs naming one of `ends` in the namespace's kind that a decision in force,
+    or a decided or dropped suggestion, holds shut, as `pair_ends` keys, read by ends in
+    pages (`_by_ends`). A dropped suggestion is kept DROPPED_KEEP_DAYS, so they are
+    bounded."""
+    rows = await _by_ends(SHUT_NAMING, org, namespace, kind, ends, per_end, ch)
+    return {(str(r["left_address"]), str(r["right_address"])) for r in rows}
 
 
 def _group_widths(group: tuple[str, Sequence[str]]) -> tuple[int, int]:
@@ -322,22 +368,30 @@ async def decisions_among(
 ) -> list[PairRow]:
     """The unrevoked decisions of the kind between two ends of one of `groups`, each a
     namespace and the addresses whose decisions there are asked, each decision once: one
-    read per form field's worth of groups. A read may also serve a decision between the
-    ends of two groups it binds."""
+    read per form field's worth of groups, in pages of DECISIONS_READ_MAX, each read on
+    from the last decision the one before served, so none is cut. A read may also serve
+    a decision between the ends of two groups it binds."""
     client = ch or _default_client()
     out: dict[tuple[str, str, str, str], PairRow] = {}
     for part in ch_params.chunks_multi(groups, widths=_group_widths):
-        rows = await client.query_all(
-            DECISIONS_AMONG,
-            params={
-                "org": org,
-                "nss": sorted({namespace for namespace, _ in part}),
-                "kind": kind,
-                "ends": sorted({e for _, ends in part for e in ends}),
-            },
-        )
-        for d in map(_row, rows):
-            out[(d.namespace, d.left, d.right, d.decision_id)] = d
+        scope = {
+            "org": org,
+            "nss": sorted({namespace for namespace, _ in part}),
+            "kind": kind,
+            "ends": sorted({e for _, ends in part for e in ends}),
+            "n": DECISIONS_READ_MAX,
+        }
+        last = ("", "", "", "")
+        while True:
+            dn, dl, dr, dd = last
+            rows = await client.query_all(
+                DECISIONS_AMONG, params={**scope, "dn": dn, "dl": dl, "dr": dr, "dd": dd}
+            )
+            for d in map(_row, rows):
+                last = (d.namespace, d.left, d.right, d.decision_id)
+                out[last] = d
+            if len(rows) < DECISIONS_READ_MAX:
+                break
     return list(out.values())
 
 

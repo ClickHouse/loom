@@ -1,8 +1,9 @@
 """The entity suggestion pass and its worker: a pass writes each planned pair once with
-its evidence, under the pass's own actor, a pair both its records plan naming the keys of
-both; a rerun of the same window writes nothing; a decided or dropped pair stays shut until
-its drop ages out, every version of it then deleted, and takes no place in its mention's
-open set; the open suggestions are capped; the watermark is written last and only when it
+its evidence, under the pass's own actor, a pair naming the same keys whichever of its
+records changed; a rerun of the same window writes nothing; a decided or dropped pair stays
+shut until its drop ages out, every version of it then deleted, and takes no place in its
+mention's open set, the next candidates planned instead; the open suggestions are capped;
+the watermark is written last and only when it
 moved, at the last row a window read, so rows that share one version are all read; the
 walk leaves out refused orgs, resumes past the last namespace it finished, stops behind
 at its deadline, passes a namespace that fails and starts again once done; nothing is
@@ -211,6 +212,17 @@ class World:
                 if (r.left in asked or r.right in asked) and not r.decision_id and r.state == "open"
             ]
 
+        async def shut_naming(
+            org: str, ns: str, kind: str, ends: Sequence[str], *, per_end: int, **kw: Any
+        ) -> set[tuple[str, str]]:
+            asked = set(ends)
+            return {
+                r.ends
+                for r in self.rows(ns)
+                if (r.left in asked or r.right in asked)
+                and (r.state != "open" if not r.decision_id else r.revoked_at is None)
+            }
+
         async def open_total(org: str, ns: str, **kw: Any) -> int:
             return len([r for r in self.rows(ns) if not r.decision_id and r.state == "open"])
 
@@ -255,6 +267,7 @@ class World:
             (pairs_store, "insert", insert),
             (pairs_store, "rows_of_pairs", rows_of_pairs),
             (pairs_store, "open_naming", open_naming),
+            (pairs_store, "shut_naming", shut_naming),
             (pairs_store, "open_total", open_total),
             (pairs_store, "oldest_open", oldest_open),
             (pairs_store, "expired_dropped", expired_dropped),
@@ -461,12 +474,43 @@ async def test_a_shut_pair_planned_again_takes_no_place_in_its_mentions_open_set
     }
 
 
-async def test_a_pair_both_its_records_plan_is_written_once_with_the_keys_of_both(
+async def test_a_mention_whose_best_pairs_are_shut_opens_the_next_best(world: World) -> None:
+    """A mention's best candidates whose pairs drops hold take none of its places: with no
+    open row to fill them, the next best open in their stead, up to the limit."""
+    mention = "entity:service/billing api"
+    world.records += [_record(f"billing-{c}", "Billing API", version=1) for c in "abcdef"]
+    for r in world.records[:2]:
+        world.versions.append(
+            pairs_store.pair_row(
+                ORG,
+                "eng",
+                PairEvidence("service", *pair_ends(mention, r.address), "mention_record", 1.0),
+                co_mentions=0,
+                opened_at=T0,
+                version=time.time_ns(),
+                actor=ACTOR,
+                source_class="derived",
+                state="dropped",
+                reason="over_cap",
+            )
+        )
+    world.mentions.append(("eng", mention, 5))
+    world.marks["eng"] = pairs_store.Watermark(records=(1, "service", "billing-f"))
+    done = await _pass(world)
+    assert (done.opened, done.outranked) == (4, 0)
+    assert {r.right: r.state for r in world.suggestions().values()} == {
+        "entity:service/billing-a": "dropped",
+        "entity:service/billing-b": "dropped",
+        **{f"entity:service/billing-{c}": "open" for c in "cdef"},
+    }
+
+
+async def test_a_pair_names_the_same_keys_whichever_of_its_records_changed(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Two records of one window that share two reused keys each plan their pair, each
-    keeping the holders its own side ranks first: the pair is opened once, in one row
-    that names both keys."""
+    """Two records that share two reused keys each plan their pair, each keeping the
+    holders its own side ranks first: the pair is opened once, naming both keys, and a
+    pass where only one of them changed plans it alike and writes nothing."""
     monkeypatch.setattr(settings, "knowledge_entity_name_candidates_max", 1)
     phone = "phone:9a1b"
     a = _record("a1", match=[EMAIL, phone], version=1)
@@ -478,6 +522,12 @@ async def test_a_pair_both_its_records_plan_is_written_once_with_the_keys_of_bot
     assert got[pair_ends(a.address, b.address)].shared_keys == ("email", "phone")
     assert got[pair_ends(a.address, c.address)].shared_keys == ("phone",)
     assert done.opened == len(got) == len(world.versions) == 2
+    for changed in (a, b):
+        world.records.remove(changed)
+        world.records.append(dataclasses.replace(changed, version=changed.version + 10))
+        done = await _pass(world)
+        assert (done.records, done.opened, done.refreshed) == (1, 0, 0)
+    assert len(world.versions) == 2
 
 
 async def test_a_dropped_pair_ages_out_whole_then_may_open_again(world: World) -> None:
@@ -747,7 +797,7 @@ async def test_a_transient_error_is_retried_then_the_namespace_skipped(
 
     noted: list[str] = []
     monkeypatch.setattr(sp, "namespace_pass", flaky)
-    monkeypatch.setattr(sp, "_BACKOFF_S", 0.0)
+    monkeypatch.setattr(sp, "_BACKOFF_SECONDS", 0.0)
     monkeypatch.setattr(sp.pass_context, "note_failure", lambda e, what="": noted.append(what))
     got = await sp.run(None, deadline=time.monotonic() + 60)  # type: ignore[arg-type]
     assert len(tries) == 3 and noted == ["entity_resolution.namespace"]
@@ -804,14 +854,16 @@ async def test_the_worker_waits_for_the_fleet_and_writes_nothing(
 
 
 def test_every_read_by_ends_takes_two_index_branches_and_no_or_across_the_ends() -> None:
-    flat = " ".join(pairs_store.OPEN_NAMING.split())
-    assert flat.count("UNION ALL") == 1
-    assert "left_address IN {ends:Array(String)}" in flat
-    assert "right_address IN {ends:Array(String)} AND left_address NOT IN" in flat
-    assert flat.startswith("SELECT * FROM (") and flat.endswith("LIMIT {n:UInt32}")
+    for sql in (pairs_store.OPEN_NAMING, pairs_store.SHUT_NAMING):
+        flat = " ".join(sql.split())
+        assert flat.count("UNION ALL") == 1
+        assert "left_address IN {ends:Array(String)}" in flat
+        assert "right_address IN {ends:Array(String)} AND left_address NOT IN" in flat
+        assert flat.startswith("SELECT * FROM (") and flat.endswith("LIMIT {n:UInt32}")
     for sql in (
         pairs_store.PAIR_ROWS,
         pairs_store.OPEN_NAMING,
+        pairs_store.SHUT_NAMING,
         pairs_store.OPEN_SUGGESTION_FORMS,
         pairs_store.DECISIONS_AMONG,
     ):

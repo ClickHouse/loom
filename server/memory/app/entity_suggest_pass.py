@@ -6,14 +6,15 @@ since its watermark and the records written since, and plans pairs
 (`server.memory.domain.entity_suggest`): a name-only mention with the records its value
 names best, and a changed record with its name twins and the holders of a key it shares
 without being one identity. A pair already decided, dropped or under a decision is left
-and takes no place in its mention's open set; an open pair with the same evidence is left
-as it is, and one with new evidence gets a new version that keeps when it opened. The open
-suggestions of a namespace are capped, the oldest dropped past it, and a suggestion
-dropped more than DROPPED_KEEP_DAYS ago is deleted, so its pair may open again. The
-watermark, the position of the last mention and record read, is written last: a pass cut
-before it plans the same window again, and writes the same rows. A window reads no row
-newer than SETTLE_S, which may still land behind one it read, and plans its records and
-mentions a pool read at a time, off the event loop.
+and takes no place in its mention's open set: a mention's candidates are ranked past such
+pairs. An open pair with the same evidence is left as it is, and one with new evidence
+gets a new version that keeps when it opened. The open suggestions of a namespace are
+capped, the oldest dropped past it, and a suggestion dropped more than DROPPED_KEEP_DAYS
+ago is deleted, so its pair may open again. The watermark, the position of the last
+mention and record read, is written last: a pass cut before it plans the same window
+again, and writes the same rows. A window reads no row newer than SETTLE_SECONDS, which
+may still land behind one it read, and plans its records and mentions a pool read at a
+time, off the event loop.
 """
 
 from __future__ import annotations
@@ -35,7 +36,7 @@ from server.core.errors import BackendUnavailableError
 from server.core.repo_base import _CHClient
 from server.identity.app import namespace_ontology
 from server.knowledge.app import entity_link_reads
-from server.knowledge.domain.addresses import key
+from server.knowledge.domain.addresses import canonical, key
 from server.knowledge.domain.item_links import passing
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.entity_kinds import EntityRecord, EntitySpec, parse_address
@@ -46,7 +47,7 @@ from server.memory.domain.entity_suggest import (
     OPEN_PER_END_MAX,
     PAIRS_PER_PASS_MAX,
     POOL_MAX,
-    SETTLE_S,
+    SETTLE_SECONDS,
     PairEvidence,
     PairRow,
     keep_open,
@@ -67,7 +68,7 @@ log = logging.getLogger(__name__)
 
 _SOURCE_CLASS: Final = "derived"
 _ATTEMPTS: Final = 3  # not a setting: tries of one namespace on a transient store error
-_BACKOFF_S: Final = 1.0
+_BACKOFF_SECONDS: Final = 1.0
 
 
 @dataclass
@@ -163,10 +164,10 @@ async def _attempted(
         try:
             return await namespace_pass(ch, org, namespace)
         except BackendUnavailableError as e:
-            if attempt == _ATTEMPTS or time.monotonic() + _BACKOFF_S * attempt >= deadline:
+            if attempt == _ATTEMPTS or time.monotonic() + _BACKOFF_SECONDS * attempt >= deadline:
                 _skipped(org, namespace, e)
                 return None
-            await asyncio.sleep(_BACKOFF_S * attempt)
+            await asyncio.sleep(_BACKOFF_SECONDS * attempt)
         # PassStopped and a cancel are BaseExceptions: they still end the pass.
         except Exception as e:  # noqa: BLE001 — one namespace's failure must not stop the walk
             _skipped(org, namespace, e)
@@ -199,7 +200,7 @@ async def namespace_pass(ch: _CHClient, org: str, namespace: str) -> NamespaceOu
     with pipeline_actor(ACTOR):
         actor = writer_actor()
         w = await entity_pairs.read_watermark(org, namespace, ch=ch)
-        upto = time.time_ns() - SETTLE_S * 1_000_000_000
+        upto = time.time_ns() - SETTLE_SECONDS * 1_000_000_000
         with sequential_reads():
             forms = await entity_link_reads.mention_forms_since(
                 org, namespace, w.links, upto=upto, limit=PAIRS_PER_PASS_MAX, ch=ch
@@ -238,15 +239,17 @@ def _plan_mentions(
     kind: str,
     spec: EntitySpec,
     pools: Sequence[Sequence[EntityRecord]],
+    shut: Collection[tuple[str, str]],
     limit: int,
 ) -> list[PairEvidence]:
-    """The pairs of a batch of `mentions`, each with its own pool; the compared names of
-    the batch's records are worked out once and let go with the batch."""
+    """The pairs of a batch of `mentions`, each with its own pool, past the `shut` pairs;
+    the compared names of the batch's records are worked out once and let go with the
+    batch."""
     forms = FormCache()
     return [
         e
         for a, pool in zip(mentions, pools, strict=True)
-        for e in plan_mention(a, kind, spec, pool, limit=limit, forms=forms)
+        for e in plan_mention(a, kind, spec, pool, limit=limit, shut=shut, forms=forms)
     ]
 
 
@@ -259,8 +262,10 @@ async def _mention_plans(
 ) -> dict[str, _Plan]:
     """kind -> the pairs of the name-only mentions among `addresses`: those of a kind of
     the namespace that no alias row and no record key there answers. One alias read,
-    then per kind one key read and one pool read per NAME_QUERIES_MAX mentions, each
-    scored off the event loop and let go."""
+    then per kind one key read, and per NAME_QUERIES_MAX mentions one pool read and one
+    read of the pairs naming them that are held shut, which the scoring passes over so
+    they take none of a mention's places; each batch scored off the event loop and let
+    go."""
     refs = {}
     for a in addresses:
         ref = parse_address(a)
@@ -302,8 +307,11 @@ async def _mention_plans(
                 pool=POOL_MAX,
                 ch=ch,
             )
+            shut = await entity_pairs.shut_naming(
+                org, namespace, kind, [canonical(a) for a in batch], per_end=OPEN_PER_END_MAX, ch=ch
+            )
             planned += await asyncio.to_thread(
-                _plan_mentions, batch, kind, kinds[kind], pools, limit
+                _plan_mentions, batch, kind, kinds[kind], pools, shut, limit
             )
             pass_context.check_stop()  # the scoring ran on past a lost lease
         out[kind] = _Plan(kind, planned)
@@ -408,7 +416,9 @@ async def _rows(
         )
         suggestions = {r.ends: r for r in stored if not r.decision_id}
         # A decision, or a decided or kept dropped suggestion, holds the pair shut: it
-        # takes no place in its mention's open set, so it outranks no open row.
+        # takes no place in its mention's open set, so it outranks no open row. Planning
+        # passed over the mention pairs shut then; this also leaves out record pairs and a
+        # pair shut since.
         shut = {r.ends for r in stored if r.decision_id or r.state != "open"}
         free = [e for e in planned if e.ends not in shut]
         existing = await entity_pairs.open_naming(

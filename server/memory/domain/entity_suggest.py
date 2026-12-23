@@ -15,8 +15,8 @@ Pure: no I/O.
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from collections.abc import Collection, Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Final, Literal
 
@@ -44,7 +44,7 @@ DROPPED_KEEP_DAYS: Final = 90
 # not a setting: a clock margin, how far a row's version may trail when it becomes
 # visible (a slow insert, a replica behind); a window reads no newer row, which waits
 # for the next pass
-SETTLE_S: Final = 120
+SETTLE_SECONDS: Final = 120
 
 # The actor of every suggestion row the pass writes.
 ACTOR: Final = "process:entity-resolution"
@@ -156,14 +156,19 @@ def plan_mention(
     pool: Sequence[EntityRecord],
     *,
     limit: int,
+    shut: Collection[tuple[str, str]] = (),
     forms: FormCache | None = None,
 ) -> list[PairEvidence]:
     """The pairs of the name-only `mention` (`entity:<kind>/<value>`): the records of
     `pool` whose names score at least the kind's floor against the value, best first, at
-    most `limit`. The mention end is the mention's own address."""
+    most `limit`. A record whose pair with the mention is in `shut` (`pair_ends` keys a
+    decision or a decided or dropped suggestion holds) is passed over before the cut, so
+    it takes none of the places. The mention end is the mention's own address."""
     ref = parse_address(mention)
     if ref is None:
         return []
+    if shut:
+        pool = [r for r in pool if pair_ends(mention, r.address) not in shut]
     found = candidates([ref.key], pool, limit=limit, floor=spec.suggest_min_score, forms=forms)
     return [
         _pair(
@@ -193,7 +198,9 @@ def plan_record(
     kind's floor with no match key in common (best first, at most `limit`), and for each
     of its match keys whose holders (`key_holders`, the record among them) are not one
     identity, each other holder, those of the record's own origin first, then by name
-    score, at most `limit` a key. A pair found both ways names every shared key."""
+    score, at most `limit` a key. A pair names every match key both its records hold
+    whose holders are not one identity, so it states the same keys whichever record
+    planned it."""
     cache = forms or FormCache()
     own = set(record.match_keys)
     shares = {
@@ -218,7 +225,8 @@ def plan_record(
             c.score,
             person_keys=(*record.person_keys, *c.record.person_keys),
         )
-    shared: dict[str, set[str]] = defaultdict(set)
+    # the record's match keys whose holders are not one identity
+    unjoined: set[str] = set()
     others: dict[str, EntityRecord] = {}
     for mk in record.match_keys:
         holders = list(key_holders.get(mk, ()))
@@ -226,6 +234,7 @@ def plan_record(
             holders.append(record)
         if verified_join(holders):
             continue
+        unjoined.add(mk)
         rest = [h for h in holders if h.address != record.address]
         rest.sort(
             key=lambda h: (
@@ -234,40 +243,27 @@ def plan_record(
                 h.address,
             )
         )
-        for h in rest[:limit]:
-            shared[h.address].add(mk.partition(":")[0])
-            others[h.address] = h
-    for address, names in shared.items():
-        h = others[address]
+        others |= {h.address: h for h in rest[:limit]}
+    for address, h in others.items():
         found[address] = _pair(
             kind,
             record.address,
             h,
             "record_record",
             cache.score(record, h),
-            sorted(names),
+            [mk.partition(":")[0] for mk in unjoined.intersection(h.match_keys)],
             (*record.person_keys, *h.person_keys),
         )
     return sorted(found.values(), key=lambda e: e.ends)
 
 
 def merged(planned: Iterable[PairEvidence]) -> list[PairEvidence]:
-    """`planned` with each pair once, in the order first planned. Two records of one
-    window each plan their pair with the holders their own side keeps of a key, so a pair
-    planned twice names the shared and person keys of both, and the better name score."""
+    """`planned` with each pair once, as first planned: both records of a pair in one
+    window can plan it, with the same evidence, since it is a function of the two
+    records."""
     out: dict[tuple[str, str], PairEvidence] = {}
     for e in planned:
-        had = out.get(e.ends)
-        out[e.ends] = (
-            e
-            if had is None
-            else replace(
-                had,
-                name_score=max(had.name_score, e.name_score),
-                shared_keys=tuple(sorted({*had.shared_keys, *e.shared_keys})),
-                person_keys=tuple(sorted({*had.person_keys, *e.person_keys})),
-            )
-        )
+        out.setdefault(e.ends, e)
     return list(out.values())
 
 
@@ -275,8 +271,10 @@ def keep_open(
     existing_open: Sequence[PairRow], planned: Sequence[PairEvidence], *, limit: int
 ) -> tuple[list[PairEvidence], list[PairRow]]:
     """For each mention of `planned`, the open set is its best `limit` pairs of those
-    planned and those already open, by name score and then the record's address. Returns
-    the planned pairs in it, and the open rows outranked out of it, to drop."""
+    planned and those already open, by name score and then the record's address, a
+    planned pair ranked by its new evidence. Returns the planned pairs in it, and the
+    open rows out of it, to drop: an open row is outranked, or its pair planned again
+    ranks past the set."""
     by_mention: dict[str, list[PairEvidence]] = defaultdict(list)
     for e in planned:
         if e.pair_kind == "mention_record" and e.mention:
@@ -288,19 +286,21 @@ def keep_open(
     write: list[PairEvidence] = [e for e in planned if e.pair_kind != "mention_record"]
     drop: list[PairRow] = []
     for mention, plans in by_mention.items():
-        ranked: dict[str, tuple[float, PairEvidence | PairRow]] = {}
-        for row in open_by_end.get(mention, ()):
-            other = row.right if row.left == mention else row.left
-            ranked[other] = (row.name_score, row)
+        held = {r.right if r.left == mention else r.left: r for r in open_by_end.get(mention, ())}
+        # the record end -> (score, the planned evidence, the open row)
+        ranked: dict[str, tuple[float, PairEvidence | None, PairRow | None]] = {
+            other: (row.name_score, None, row) for other, row in held.items()
+        }
         for e in plans:
-            ranked[e.other(mention)] = (e.name_score, e)
+            other = e.other(mention)
+            ranked[other] = (e.name_score, e, held.get(other))
         order = sorted(ranked.items(), key=lambda kv: (-kv[1][0], kv[0]))
-        for i, (_, (_, item)) in enumerate(order):
-            if isinstance(item, PairEvidence):
-                if i < limit:
-                    write.append(item)
-            elif i >= limit:
-                drop.append(item)
+        for i, (_, (_, evidence, open_row)) in enumerate(order):
+            if i < limit:
+                if evidence is not None:
+                    write.append(evidence)
+            elif open_row is not None:
+                drop.append(open_row)
     return write, drop
 
 

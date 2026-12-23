@@ -14,8 +14,8 @@ a tie within one namespace is broken by the kind's tie rule (the mentioning item
 then recency) and never across namespaces, a name-only mention is `suggested` only where
 the caller reads an open suggestion, no decision or suggestion is read before the fleet
 runs their migration, each link counts once, a recent identity write makes the alias
-and decision reads sequential, and the decision, suggestion and facet reads cut their lists
-to a form field."""
+and decision reads sequential, the decision, suggestion and facet reads cut their lists
+to a form field, and the decision read pages on so no decision is cut."""
 
 from __future__ import annotations
 
@@ -802,6 +802,50 @@ async def test_the_decision_read_binds_whole_groups_a_form_field_at_a_time() -> 
     got = await pairs_store.decisions_among("acme", "service", groups, ch=ch)  # type: ignore[arg-type]
     assert len(ch.calls) > 2 and _fits_a_field(ch.calls)
     assert sorted(d.decision_id for d in got) == [d["decision_id"] for d in stored]
+
+
+async def test_the_decision_read_pages_past_a_full_page_and_cuts_none() -> None:
+    """More decisions among the records one read binds than a page serves are read page
+    by page in sort key order, each read on from the last decision the one before
+    served, so a `different` past the first page still keeps its records apart."""
+    ends = [f"entity:service/s{i:02}" for i in range(50)]
+    stored = [
+        pairs_store.pair_row(
+            "acme",
+            "eng",
+            PairEvidence("service", left, right, "record_record", 0.0),
+            co_mentions=0,
+            opened_at=T0,
+            version=1,
+            actor="human:dana@example.com",
+            source_class="direct",
+            state="different",
+        )
+        | {"decision_id": f"d{i:02}{j:02}"}
+        for i, left in enumerate(ends)
+        for j, right in enumerate(ends[i + 1 :])
+    ]
+
+    def at(d: dict[str, Any]) -> tuple[str, str, str, str]:
+        return (d["namespace"], d["left_address"], d["right_address"], d["decision_id"])
+
+    def among(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        past = (params["dn"], params["dl"], params["dr"], params["dd"])
+        return sorted((d for d in stored if at(d) > past), key=at)[: params["n"]]
+
+    ch = RecordingCH().on("decision_id != ''", among)
+    got = await pairs_store.decisions_among("acme", "service", [("eng", ends)], ch=ch)  # type: ignore[arg-type]
+    assert len(stored) > pairs_store.DECISIONS_READ_MAX
+    assert {(d.namespace, d.left, d.right, d.decision_id) for d in got} == set(map(at, stored))
+    last = at(sorted(stored, key=at)[pairs_store.DECISIONS_READ_MAX - 1])
+    assert [tuple(c.params[k] for k in ("dn", "dl", "dr", "dd")) for c in ch.calls] == [
+        ("", "", "", ""),
+        last,
+    ]
+    flat = " ".join(pairs_store.DECISIONS_AMONG.split())
+    assert flat.endswith(
+        "ORDER BY namespace, left_address, right_address, decision_id LIMIT {n:UInt32}"
+    )
 
 
 async def test_the_suggestion_and_facet_reads_cut_their_lists_to_a_form_field() -> None:

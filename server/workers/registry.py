@@ -655,7 +655,7 @@ _WORKERS: tuple[_Worker, ...] = (
         "server.memory.workers.entity_resolution",
         None,
         "knowledge_entity_resolution_interval_s",
-        behind_interval="knowledge_entity_resolution_behind_interval_s",
+        behind_interval="knowledge_entity_resolution_behind_interval_seconds",
         max_pass_attr="MAX_PASS_SECONDS",
     ),
     _Worker(

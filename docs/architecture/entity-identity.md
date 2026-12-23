@@ -317,8 +317,8 @@ stopped, leaving out the orgs the registry refuses; past the last namespace it s
 pass starts no namespace with less than a minute left of its 240-second deadline, so a long walk
 ends behind, its outcome recorded, and the next pass goes on from there. A pass that ends behind,
 or leaves a namespace a full window, is followed by the next after
-`LOOM_KNOWLEDGE_ENTITY_RESOLUTION_BEHIND_INTERVAL_S` (default 15) rather than the interval, so a
-large catalogue write is planned a window at a time without waiting an interval per window.
+`LOOM_KNOWLEDGE_ENTITY_RESOLUTION_BEHIND_INTERVAL_SECONDS` (default 15) rather than the interval,
+so a large catalogue write is planned a window at a time without waiting an interval per window.
 
 A namespace's pass reads from its watermark, a `code_index_state` row
 (`entity_resolution:cursor`) holding where it stopped: the `(version, address)` of the last
@@ -333,19 +333,24 @@ windows read with sequential consistency:
    namespace answers is skipped. Each other address is a name-only mention: its blocking read
    (`by_name_keys`) serves up to 500 records, one statement per 200 mentions, and the scorer
    keeps the best `LOOM_KNOWLEDGE_ENTITY_NAME_CANDIDATES_MAX` (default 4) at or above the kind's
-   `suggest_min_score`. A record files each name under its blocking keys and its words, and the
-   read takes the mention's alike, a word being a run of letters and digits as the scorer splits
-   names, so "Lovelace,Ada" finds "Ada Lovelace".
+   `suggest_min_score`, passing over each record whose pair with the mention a decision or a
+   decided or dropped suggestion holds, so such a pair takes none of the mention's places; the
+   pairs so held are read by the mentions' addresses, one statement per 200 mentions. A record
+   files each name under its blocking keys and its words, and the read takes the mention's
+   alike, a word being a run of letters and digits as the scorer splits names, so "Lovelace,Ada"
+   finds "Ada Lovelace".
 2. **Records.** The records written since the watermark, at most 2,000 a pass. A record pairs
    with each record whose names score at or above the floor and that shares no match key with
    it, and with the other holders of each match key it shares without one identity (a reused
    key, or more than 8 holders): those of its own origin first, then by name score. Per 200
    records one statement reads their name pools and one the holders of their match keys.
-3. **Filter.** A pair planned from both its records is one pair naming the keys each side
-   shares. A pair a decision holds, or whose suggestion was decided or dropped, is left, and
-   takes no place in its mention's open set. An open suggestion with the same evidence is left
-   as it is; new evidence writes a new version that keeps when it opened. The planned pairs'
-   rows are read by both ends, the sort key, so no bound cuts a decided pair out of the read.
+3. **Filter.** A pair planned from both its records is written once: it names every match key
+   both records hold whose holders are not one identity, so its evidence is the same whichever
+   record planned it. A pair a decision holds, or whose suggestion was decided or dropped, is
+   left, and takes no place in its mention's open set. An open suggestion with the same evidence
+   is left as it is; new evidence writes a new version that keeps when it opened. The planned
+   pairs' rows are read by both ends, the sort key, so no bound cuts a decided pair out of the
+   read.
 4. **Evidence.** Each pair carries its name score, the match key names it shares, and the items
    that mention both ends, counted up to 1,000: a record end is named by its address and the
    live aliases it owns, one count per 500 pairs.
@@ -358,7 +363,7 @@ Each pool is scored off the event loop, a batch of 200 at a time, each record's 
 worked out once a batch, and all of it let go before the next batch is read.
 
 A mention keeps its best open suggestions among those no decision or drop holds; one a better
-candidate outranks is dropped. The open suggestions of a namespace are capped at
+candidate outranks, or whose new evidence ranks it out, is dropped. The open suggestions of a namespace are capped at
 `LOOM_KNOWLEDGE_ENTITY_SUGGESTIONS_MAX` (default 10,000): past it the oldest are dropped and
 counted, at most 2,000 a pass, so a lowered cap drains over passes. A dropped suggestion keeps its
 pair from opening again for 90 days; then the pass deletes every version of it, and new evidence

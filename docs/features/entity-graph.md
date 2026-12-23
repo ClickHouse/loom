@@ -840,12 +840,12 @@ identity, as suggestions for a namespace admin; the mention's outcome is then `s
 deterministic, and a pair is never derived from two other pairs
 ([the suggestion pass](../architecture/entity-identity.md#the-suggestion-pass)).
 
-| Setting                                              | Default | What it bounds                                                                            |
-| ---------------------------------------------------- | ------- | ----------------------------------------------------------------------------------------- |
-| `LOOM_KNOWLEDGE_ENTITY_NAME_CANDIDATES_MAX`          | 4       | Suggestions one name-only mention keeps open, best name score first.                      |
-| `LOOM_KNOWLEDGE_ENTITY_SUGGESTIONS_MAX`              | 10,000  | Open suggestions a namespace keeps; past it the oldest are dropped.                       |
-| `LOOM_KNOWLEDGE_ENTITY_RESOLUTION_INTERVAL_S`        | 300     | Seconds between suggestion passes.                                                        |
-| `LOOM_KNOWLEDGE_ENTITY_RESOLUTION_BEHIND_INTERVAL_S` | 15      | Seconds before the next pass when one left a namespace a full window, or ran out of time. |
+| Setting                                                    | Default | What it bounds                                                                            |
+| ---------------------------------------------------------- | ------- | ----------------------------------------------------------------------------------------- |
+| `LOOM_KNOWLEDGE_ENTITY_NAME_CANDIDATES_MAX`                | 4       | Suggestions one name-only mention keeps open, best name score first.                      |
+| `LOOM_KNOWLEDGE_ENTITY_SUGGESTIONS_MAX`                    | 10,000  | Open suggestions a namespace keeps; past it the oldest are dropped.                       |
+| `LOOM_KNOWLEDGE_ENTITY_RESOLUTION_INTERVAL_S`              | 300     | Seconds between suggestion passes.                                                        |
+| `LOOM_KNOWLEDGE_ENTITY_RESOLUTION_BEHIND_INTERVAL_SECONDS` | 15      | Seconds before the next pass when one left a namespace a full window, or ran out of time. |
 
 Limits:
 

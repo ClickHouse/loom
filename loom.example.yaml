@@ -4692,7 +4692,7 @@ settings:
 
   # Seconds the entity suggestion pass waits, instead of its interval, after a pass that
   # left a namespace a full window or stopped at its deadline (1 to 300). [restart]
-  # knowledge_entity_resolution_behind_interval_s: 15
+  # knowledge_entity_resolution_behind_interval_seconds: 15
 
   # The most hops one links read walks, 1 to 4; a deeper `depth` is read at this one and
   # named in `applied`. [live]

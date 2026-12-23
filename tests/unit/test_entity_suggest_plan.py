@@ -1,8 +1,9 @@
 """What the entity suggestion pass plans: a name-only mention gets at most `limit` pairs,
-records that share a name without a key pair once, holders of a key that are one identity
-pair never while a reused or crowded key pairs its holders, same origin first; a pair both
-its records plan is one pair naming the keys of both; nothing chains; the open set of a
-mention keeps its best; the cap drops the excess."""
+past those a decision or a drop holds; records that share a name without a key pair once,
+holders of a key that are one identity pair never while a reused or crowded key pairs its
+holders, same origin first; a pair names the same keys whichever of its records plans it,
+and is kept once; nothing chains; the open set of a mention keeps its best, and drops an
+open pair its new evidence ranks out; the cap drops the excess."""
 
 from __future__ import annotations
 
@@ -23,6 +24,7 @@ from server.memory.domain.entity_kinds import (
 )
 from server.memory.domain.entity_score import name_score
 from server.memory.domain.entity_suggest import (
+    PairEvidence,
     PairRow,
     keep_open,
     merged,
@@ -81,6 +83,16 @@ def test_a_name_only_mention_gets_at_most_limit_pairs() -> None:
     assert [p.other(p.mention) for p in pairs] == [f"entity:service/billing-{c}" for c in "abcd"]
 
 
+def test_a_mention_plans_past_its_shut_pairs() -> None:
+    """A record whose pair with the mention a decision or a drop holds takes none of the
+    mention's places: the next best are planned in its stead."""
+    mention = "entity:service/billing api"
+    pool = [_record(f"billing-{c}", "Billing API") for c in "abcdef"]
+    shut = {pair_ends(mention, r.address) for r in pool[:2]}
+    pairs = plan_mention(mention, "service", SPEC, pool, limit=4, shut=shut)
+    assert [p.other(p.mention) for p in pairs] == [f"entity:service/billing-{c}" for c in "cdef"]
+
+
 def test_name_twins_with_no_shared_key_pair_once() -> None:
     a, b = _record("billing", "Billing API"), _record("billing-v2", "billing-api")
     pairs = plan_record(a, "service", SPEC, [a, b], {}, limit=4)
@@ -123,24 +135,41 @@ def test_a_different_between_two_holders_is_no_identity() -> None:
     assert not verified_join(holders, apart)
 
 
-def test_a_pair_both_its_records_plan_names_the_keys_of_both_once() -> None:
-    """Each record keeps the holders it ranks first of a key, so the two records of a
-    pair can each plan it with other keys: merged, the pair names every one, once."""
+def test_a_pair_names_the_same_keys_whichever_record_plans_it() -> None:
+    """Each record keeps the holders it ranks first of a key, but a pair names every key
+    both its records hold whose holders are not one identity: the two records plan it
+    alike, so a pass where only one of them changed states what both would, and the
+    pair is kept once."""
     me = _record("a1", match=[EMAIL, PHONE], person=["pk-1"])
     other = _record("c3", match=[EMAIL, PHONE], person=["pk-2"])
     third = _record("b2", match=[PHONE])
     holders = {EMAIL: [me, other], PHONE: [me, third, other]}
-    planned = [
-        p for r in (me, third, other) for p in plan_record(r, "service", SPEC, [], holders, limit=1)
-    ]
-    assert [p.shared_keys for p in planned if p.ends == pair_ends(me.address, other.address)] == [
-        ("email",),
-        ("email", "phone"),
-    ]
+    by_side = {
+        r.key: plan_record(r, "service", SPEC, [], holders, limit=1) for r in (me, third, other)
+    }
+    pair = pair_ends(me.address, other.address)
+    [mine] = [p for p in by_side["a1"] if p.ends == pair]
+    assert [p for p in by_side["c3"] if p.ends == pair] == [mine]
+    planned = [p for plans in by_side.values() for p in plans]
     assert [(p.ends, p.shared_keys, p.person_keys) for p in merged(planned)] == [
         (pair_ends(me.address, third.address), ("phone",), ("pk-1",)),
-        (pair_ends(me.address, other.address), ("email", "phone"), ("pk-1", "pk-2")),
+        (pair, ("email", "phone"), ("pk-1", "pk-2")),
     ]
+
+
+def test_a_pair_leaves_out_a_key_its_records_hold_as_one_identity() -> None:
+    me = _record("a1", origin="stream:chat", match=[EMAIL, PHONE])
+    other = _record("c3", origin="stream:code-host", match=[EMAIL, PHONE])
+    reused = _record("b2", origin="stream:chat", match=[PHONE])
+    holders = {EMAIL: [me, other], PHONE: [me, reused, other]}
+    assert verified_join(holders[EMAIL]) and not verified_join(holders[PHONE])
+    for side, end in ((me, other), (other, me)):
+        [pair] = [
+            p
+            for p in plan_record(side, "service", SPEC, [], holders, limit=4)
+            if p.other(side.address) == end.address
+        ]
+        assert pair.shared_keys == ("phone",)
 
 
 def test_suggestions_never_chain() -> None:
@@ -192,6 +221,22 @@ def test_the_open_set_of_a_mention_keeps_its_best() -> None:
     assert write == planned and drop == [weak]
     write, drop = keep_open([weak, strong], planned, limit=3)
     assert write == planned and drop == []
+
+
+def test_an_open_pair_planned_again_past_the_set_is_dropped() -> None:
+    """A pair planned again ranks by its new evidence: past the mention's open set, its
+    open row is dropped, so the mention never holds more than `limit` open."""
+    mention = "entity:service/billing api"
+    stale = _open(mention, "entity:service/x", 0.95)  # its record out of the pool since
+    held = _open(mention, "entity:service/p", 0.8)
+
+    def planned(record: str, score: float) -> PairEvidence:
+        ends = pair_ends(mention, record)
+        return PairEvidence("service", *ends, "mention_record", score, mention=mention)
+
+    q, p = planned("entity:service/q", 0.85), planned("entity:service/p", 0.8)
+    write, drop = keep_open([stale, held], [q, p], limit=2)
+    assert write == [q] and drop == [held]
 
 
 def test_the_cap_names_the_excess() -> None:

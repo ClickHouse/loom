@@ -4285,7 +4285,7 @@
           "type": "integer",
           "description": "Suggestions a name-only entity mention gets at most, 1 to 10, best name score first."
         },
-        "knowledge_entity_resolution_behind_interval_s": {
+        "knowledge_entity_resolution_behind_interval_seconds": {
           "default": 15,
           "maximum": 300,
           "minimum": 1,

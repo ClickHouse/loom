@@ -70,7 +70,7 @@ def writable(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(entity_read, "fleet_at_cached", opened)
     monkeypatch.setattr(item_links_write, "links_open", opened)
     monkeypatch.setattr(keyed_hash, "_label_keys", {})
-    monkeypatch.setattr(entity_suggest_pass, "SETTLE_S", 0)
+    monkeypatch.setattr(entity_suggest_pass, "SETTLE_SECONDS", 0)
     keyed_hash.set_entity_key(b"k" * keyed_hash.ENTITY_KEY_BYTES)
     yield
 
