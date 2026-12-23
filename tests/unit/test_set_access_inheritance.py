@@ -1233,8 +1233,7 @@ async def test_a_value_write_keeps_a_branch_its_directory_row_alone_restricts(
 ) -> None:
     """Fails when a change of the value writes an operator entry's registry row standard
     over a directory row that alone restricts the branch: that row is then the newer of
-    the two, and the registrar, which follows a standard registry row newer than the
-    directory row, widens the branch with no `confirm`. A restriction of the trunk writes
+    the two, which the registrar follows. A restriction of the trunk writes
     the branch's directory row and fails before its registry row. Sent again, it finds
     the branch classified otherwise than the trunk it read, leaves it and restricts the
     trunk. The value is then turned off, and on again through a confirmed preview: each

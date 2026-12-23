@@ -2119,7 +2119,9 @@ async def test_a_branch_of_an_entry_restricted_by_its_directory_row_is_restricte
     plane, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The entry's own classification says standard and it is public, but its
-    directory row restricts it: the new branch is restricted and not open."""
+    directory row restricts it: the new branch is restricted and not open. Fails also
+    when the branch, restricted by the snapshot while its trunk's two rows stand
+    standard, is stored taking the trunk's readers."""
     from server.auth.directory import ClassificationUnavailable
     from server.core.errors import BackendUnavailableError
     from server.identity.app import namespace_classification as nc
@@ -2788,10 +2790,9 @@ async def test_a_branch_is_open_to_join_only_where_both_of_its_entry_s_rows_are(
     the rule a join of the entry reads: a branch open beside it would be joined without
     the approval the entry asks for, and one closed beside it would refuse the join
     request the entry takes. An entry keeps no `closed` of its registry row, so a
-    registry row closed over a directory row by approval gives a branch by approval."""
-    from server.identity.app import namespace_classification as nc
-
-    nc.reset()  # this process's classification snapshot outlives a test
+    registry row closed over a directory row by approval gives a branch by approval.
+    Fails also when a branch registered by approval beside a trunk that stands open by
+    its directory row is stored taking the trunk's readers."""
     added_as = "approval" if of_registry_row == "closed" else of_registry_row
     await admin.handle_code_repo_add(
         CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", join_policy=added_as)
@@ -2827,9 +2828,6 @@ async def test_a_branch_of_an_entry_closed_by_its_registry_row_alone_is_closed(
     the entry alone the branch is joined by approval. With no directory row to hold the
     rule a join reads, the registry row read with the entry does. The entry is one added
     from the page, or an operator's under its maintainer's access row."""
-    from server.identity.app import namespace_classification as nc
-
-    nc.reset()  # this process's classification snapshot outlives a test
     if configured:
         source = "code-clickhouse"
         access = {

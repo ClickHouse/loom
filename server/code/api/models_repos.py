@@ -609,11 +609,12 @@ class CodeRepoSetAccessOutput(BaseModel):
     # The repository's GitHub owner/name.
     repo: str
     # The entry's classification after this call (lower-cased): as written by an access
-    # change, and as it stands by its two rows for a call that changes no access.
+    # change, and as it stands by its two rows (with neither row, as configured) for a
+    # call that changes no access.
     classification: str
     # The entry's join policy after this call (lower-cased): as written by an access
-    # change, and the directory row's (with no directory row, the registry row's) for a
-    # call that changes no access.
+    # change, and the directory row's (with no directory row, the registry row's; with
+    # neither row, as configured) for a call that changes no access.
     join_policy: str
     # The entry's classification before this call: `restricted` when its directory row or
     # its registry row said so (an operator entry with no registry row: as configured).

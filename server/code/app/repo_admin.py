@@ -1982,8 +1982,9 @@ async def _directory_row(ch: Any, org: str, namespace: str) -> dict[str, Any] | 
 
 async def _rows(ch: Any, cfg: Any) -> tuple[dict[str, Any] | None, dict[str, Any] | None] | None:
     """`cfg`'s directory row and its live registry row (`reg.live_row`), read in that
-    order under the caller's claims, as `_standing` takes them; None for an entry removed
-    since this process listed it, which `reg.live_row` refuses as NOT_A_REPO."""
+    order under the caller's claims or the caller's `sequential_reads()`, as `_standing`
+    takes them; None for an entry removed since this process listed it, which
+    `reg.live_row` refuses as NOT_A_REPO."""
     row = await _directory_row(ch, cfg.org, cfg.namespace)
     try:
         return row, await reg.live_row(cfg, ch)
