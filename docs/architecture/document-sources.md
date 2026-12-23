@@ -4103,47 +4103,76 @@ removal goes on, and a job it left open stalls after seven days.
 
 **The preview.** After its live legs, a source's turn runs the archive leg
 (`server/knowledge/app/archive_leg.py`) on the source's oldest `previewing` job, with the
-turn's own channel statuses (`source_sync_slack._ArchiveSide`), so the live legs write
-first and a copy they hold wins. The leg first settles the source's jobs no leg drives
-again: a cancelled preview or run ends `cancelled`, a stalled import ends `failed`
-(`job_stalled`), and a stalled undo gets back the ended state it started from. It waits,
-with the job paused (`screen_unavailable`), until every replica runs the secret screen. It
-then reads the export's member list and `users.json`; an export of another workspace ends
-`refused` (`archive_wrong_workspace`) with no channel's day file read, and an export this
-does not read (no `channels.json`, a list or day file that is no JSON list, a broken ZIP)
-ends `refused` with `archive_unreadable` and its reason, while stored parts that are gone
-end it `failed` (`archive_parts_missing`). Each channel of `channels.json` is admitted by
-the turn's statuses: one the source does not read live now (not held, or followed and
-waiting for its notice) is `not_read_live` with its `live_status`, one the turn could not
-settle `state_unreadable`, a private, shared, deleted or archived one, or one without the
-app, its status. Those, the channels the request leaves out (`outside_request`) and every
-direct, group and multi-person conversation (`conversation_not_read`) are counted as day
-files from the member list and never read. An admitted channel's day files are read once
-for its thread index, which records each thread's root day apart from its reply days and
-keeps only the threads that cross days, then once more for its documents: each thread
-whole at its root's day, with its replies from other days, and each day's messages outside
-any thread as the channel-day. A thread at or after the channel's read floor, and every
-channel-day on the floor's UTC day or later, are `live_window`; a reply whose root the
-export lacks is `root_not_in_archive`; an address with a copy is `exists_live` or
-`already_imported`. Each remaining document goes through live sync's rules with nothing
-recorded: the exclusion list (`excluded`), the bound on one item's messages
-(`too_large`), the opt-out reaction (`opted_out`, a thread whole or a day's message),
-retention (`retention`, by the message for a thread) and the source's rules (`rule`), then
-the source's refuse policy on its render (`secret_refused`) and the room the source's
-document bound and the org's documents limit leave (`source_full`). A name a rule
-compares that cannot be looked up pauses the job (`participants_unreadable`). Messages
-count as live sync writes them, so the figures add up: `messages` is the messages skipped
-plus those planned, and `not_read` the day files never read. The leg saves its counts and
-position on the job row at most every 10 seconds and at each stop, and a channel's index
-on the job's `index` row, so a later turn resumes without reading a day file twice for its
-index; `days_read` of `days_total` shows its progress before any message is counted. The
-preview ends `previewed` with `preview_sha256`, a hash of the request and its counts, and
-an expiry 24 hours later, while the job holds its parts. A leg failing five turns in a row
-ends `failed` (`leg_failed`), and a cancel stops it at the next day file with its counts
-kept. A turn that cannot settle the status of the channel a stopped walk stands in pauses
-the job there (`state_unreadable`), and a channel whose status changed otherwise starts
-the preview over. A new pause asks for one more turn, so an error that passes costs a
-request gap.
+turn's own channel statuses (`source_sync_slack._ArchiveSide`). The live legs write first,
+so a copy they hold wins.
+
+The leg first settles the source's jobs no leg drives again:
+
+- a cancelled preview or run ends `cancelled`;
+- a stalled import ends `failed` (`job_stalled`);
+- a stalled undo gets back the ended state it started from.
+
+The job then waits, paused (`screen_unavailable`), until every replica runs the secret
+screen. A walk that stopped in a channel the turn cannot settle pauses there
+(`state_unreadable`) before the export is opened.
+
+The leg reads the export's member list and `users.json` before anything else:
+
+- an export of another workspace ends `refused` (`archive_wrong_workspace`), with no
+  channel's day file read;
+- an export this does not read (no `channels.json`, a list or day file that is no JSON
+  list, a broken ZIP) ends `refused` with `archive_unreadable` and its reason;
+- stored parts that are gone end the job `failed` (`archive_parts_missing`).
+
+Each of these endings logs one warning with its code and reason.
+
+Each channel of `channels.json` is admitted by the turn's statuses:
+
+- one the source does not read live now (not held, or followed and waiting for its
+  notice) is `not_read_live`, with its `live_status`;
+- one the turn could not settle is `state_unreadable`;
+- a private, shared, deleted or archived one, or one without the app, takes its status.
+
+Those, the channels the request leaves out (`outside_request`) and every direct, group and
+multi-person conversation (`conversation_not_read`) are counted as day files from the
+member list and never read.
+
+An admitted channel's day files are read twice. The first pass builds its thread index:
+each thread's root day apart from its reply days, keeping only the threads that cross
+days. The second plans its documents: each thread whole at its root's day, and each day's
+messages outside any thread as the channel-day. A day's threads take their replies from
+other days through the index, each other day file read once for all of them.
+
+Each planned document meets, in order:
+
+- the floor: a thread at or after the channel's read floor, and any message of the
+  floor's UTC day or later outside a thread, is `live_window`;
+- the held address: a copy there is `exists_live` or `already_imported`;
+- live sync's rules, with nothing recorded: the exclusion list (`excluded`), the bound on
+  one item's messages (`too_large`), the opt-out reaction (`opted_out`, a thread whole or
+  a day's message), retention (`retention`, by the message for a thread) and the source's
+  rules (`rule`);
+- the source's refuse policy on its render (`secret_refused`);
+- the room the source's document bound and the org's documents limit leave
+  (`source_full`), the org's count read once a leg.
+
+A reply whose root the export lacks is `root_not_in_archive`. A name a rule compares that
+cannot be looked up pauses the job (`participants_unreadable`). Messages count as live
+sync writes them, so the figures add up: `messages` is the messages skipped plus those
+planned, and `not_read` the day files never read.
+
+The leg saves its counts and position on the job row at most every 10 seconds and at each
+stop. A channel's index goes on the job's `index` row, so a later turn resumes without
+reading a day file twice for its index; the leg encodes and decodes that row in a worker
+thread. `days_read` of `days_total` shows the progress before any message is counted.
+
+The preview ends `previewed` with `preview_sha256`, a hash of the request and its counts,
+and an expiry 24 hours later, while the job holds its parts. Other endings and stops:
+
+- a leg failing five turns in a row ends the job `failed` (`leg_failed`);
+- a cancel stops it at the next day file, its counts kept;
+- a channel whose status changed since the walk stopped in it starts the preview over;
+- a new pause asks for one more turn, so an error that passes costs a request gap.
 
 One leg runs in a process at a time, whichever sync lanes or request worker turns ask, so
 a process holds one leg's memory at most: two upload parts, one day file and its parse

@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import logging
 import zipfile
 from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
@@ -389,6 +390,21 @@ async def test_a_root_at_the_floor_and_a_message_earlier_on_its_day_are_live_syn
     assert {i.uri for i in w.turn.judged} == {RANDOM_DAY2}
 
 
+async def test_a_message_of_a_later_utc_day_than_its_file_counts_under_its_own_verdict(
+    w: World,
+) -> None:
+    # Day files cut at another midnight than UTC's: day 1's file holds a message of the
+    # floor's UTC day, which is live sync's, not outside the request.
+    day1 = [_msg(_at(DAY1, 9), "kickoff"), _msg(_at(DAY2, 10), "late")]
+    job = w.job(_zip({"channels.json": _channels(), "users.json": _users(TEAM), D1: day1}))
+    w.turn.floors[DESIGN] = _at(DAY2, 8)
+    await _leg(w)
+
+    counts = w.counts(job)
+    assert counts.skipped == {"live_window": 1} and counts.documents == 1
+    assert [m["text"] for i in w.turn.judged for m in i.messages] == ["kickoff"]
+
+
 async def test_a_reply_whose_root_the_export_lacks_is_counted_alone(w: World) -> None:
     fake = _fake()
     gone = ts_of(_at(DAY1, 23))
@@ -473,6 +489,27 @@ async def test_a_day_file_past_the_member_bound_is_counted_unread(w: World) -> N
     thread = next(i for i in w.turn.judged if i.uri == THREAD)
     assert [m["text"] for m in thread.messages] == ["the plan", "same day"]
     assert (counts.messages, counts.documents) == (4, 3)
+
+
+async def test_a_day_file_too_large_to_keep_is_read_once_for_every_thread_of_a_day(
+    w: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Two threads of day 1 reply on day 3, whose file the parsed files cannot keep:
+    # planning day 1 reads it once for both.
+    monkeypatch.setattr(archive_leg, "REPLY_CACHE_BYTES", 0)
+    fake = _fake()
+    second = ts_of(_at(DAY1, 12))
+    root = _msg(_at(DAY1, 12), "the other plan", thread_ts=second, reply_count=1)
+    fake.messages[DESIGN].append(root)
+    fake.threads[(DESIGN, second)] = [root, _msg(_at(DAY3, 10), "also", BEN, thread_ts=second)]
+    w.job(build_export(fake))
+    await _leg(w)
+
+    # Day 3's file for the index, once for day 1's threads, and for its own day.
+    assert w.read.count(D3) == 3
+    planned = {item.uri: [m["text"] for m in item.messages] for item in w.turn.judged}
+    assert planned[THREAD] == ["the plan", "same day", "later"]
+    assert planned[thread_address(TEAM, DESIGN, second)] == ["the other plan", "also"]
 
 
 # ---- stops, checkpoints and resumes -----------------------------------------------------
@@ -570,16 +607,19 @@ async def test_a_resumed_channel_the_turn_could_not_settle_pauses_the_job_unadva
     stopped = w.row(job)
     w.turn.stop_after, w.turn.asked, w.turn.continues = None, 0, False
     w.turn.skips[DESIGN] = "state_unreadable"
+    w.read.clear()
+    blobs = len(w.uploads.reads)
     await _leg(w)
     await _leg(w)
 
     # One error on the channel the walk stands in costs no progress: the job waits there,
-    # asks for one turn, and writes the pause once.
+    # asks for one turn, writes the pause once, and opens no export to find it out.
     row = w.row(job)
     assert (row.state, row.paused_reason) == ("previewing", "state_unreadable")
     assert (row.counts, row.checkpoint) == (stopped.counts, stopped.checkpoint)
     assert (w.turn.asked, w.turn.continues) == (1, True)
     assert [k for k, j in w.jobs.inserts if j == job.job_id].count("job") == 2
+    assert w.read == [] and len(w.uploads.reads) == blobs
     del w.turn.skips[DESIGN]
     await _leg(w)
     assert (w.row(job).state, w.row(job).paused_reason) == ("previewed", "")
@@ -640,14 +680,25 @@ async def test_an_export_split_evenly_between_two_workspaces_is_refused(w: World
     ],
 )
 async def test_an_export_this_does_not_read_is_refused_with_its_reason(
-    w: World, members: dict[str, Any], reason: str
+    w: World, members: dict[str, Any], reason: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     job = w.job(_zip(members))
-    await _leg(w)
+    with caplog.at_level(logging.WARNING, logger=archive_leg.__name__):
+        await _leg(w)
 
     row = w.row(job)
     assert (row.state, row.error) == ("refused", "archive_unreadable")
     assert w.counts(job).extra["error_reason"] == reason
+    assert _warnings(caplog) == [f"job {job.job_id} refused: archive_unreadable {reason}"]
+
+
+def _warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
+    """The leg's warnings, from the job id on."""
+    return [
+        r.getMessage().split(": ", 1)[1]
+        for r in caplog.records
+        if r.name == archive_leg.__name__ and r.levelno == logging.WARNING
+    ]
 
 
 async def test_a_list_past_the_member_bound_refuses_the_export(w: World) -> None:
@@ -660,14 +711,18 @@ async def test_a_list_past_the_member_bound_refuses_the_export(w: World) -> None
     assert w.counts(job).extra["error_reason"] == "list_too_large"
 
 
-async def test_stored_parts_that_are_gone_fail_the_job(w: World) -> None:
+async def test_stored_parts_that_are_gone_fail_the_job(
+    w: World, caplog: pytest.LogCaptureFixture
+) -> None:
     job = w.job()
     del w.uploads.originals[(ORG, NS, job.part_sha256[1])]
-    await _leg(w)
+    with caplog.at_level(logging.WARNING, logger=archive_leg.__name__):
+        await _leg(w)
 
     row = w.row(job)
     assert (row.state, row.error) == ("failed", "archive_parts_missing")
     assert w.counts(job).extra["error_reason"] == "part_not_found"
+    assert _warnings(caplog) == [f"job {job.job_id} failed: archive_parts_missing part_not_found"]
 
 
 # ---- pauses, failures and cancels -------------------------------------------------------

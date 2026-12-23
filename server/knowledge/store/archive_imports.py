@@ -12,6 +12,7 @@ returns a job's 'index' row, which only the sync worker reads and writes, by its
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
@@ -192,17 +193,20 @@ async def insert_decision(row: DecisionRow, *, ch: _CHClient | None = None) -> N
 async def insert_index(
     job: JobRow, body: Mapping[str, Any], *, at: datetime, ch: _CHClient | None = None
 ) -> None:
-    """The job's index row (`index_row`), so a later turn goes on from where it left."""
+    """The job's index row (`index_row`), so a later turn goes on from where it left. Its
+    body is encoded in a worker thread: it can hold a thread index of many MB."""
     client = ch or _default_client()
-    stored = index_row(job, body, at=at, version=await _version(job, "index", client))
+    version = await _version(job, "index", client)
+    stored = await asyncio.to_thread(index_row, job, body, at=at, version=version)
     await client.insert(TABLE, [stored], settings={"async_insert": 0})
 
 
 async def index_of(
     org: str, namespace: str, source: str, job_id: str, *, ch: _CHClient | None = None
 ) -> dict[str, Any] | None:
-    """The job's index row as `insert_index` wrote it; None when it has none. Read as the
-    job reads are: a turn on another replica wrote it, and it decides where a walk resumes."""
+    """The job's index row as `insert_index` wrote it, parsed in a worker thread; None when
+    it has none. Read as the job reads are: a turn on another replica wrote it, and it
+    decides where a walk resumes."""
     client = ch or _default_client()
     with sequential_reads():
         rows = await client.query_all(
@@ -211,7 +215,7 @@ async def index_of(
             params={"org": org, "ns": namespace, "src": source, "job": job_id},
             settings=decision_settings(),
         )
-    return json_object(str(rows[0]["checkpoint"])) if rows else None
+    return await asyncio.to_thread(json_object, str(rows[0]["checkpoint"])) if rows else None
 
 
 async def cancel_requested(

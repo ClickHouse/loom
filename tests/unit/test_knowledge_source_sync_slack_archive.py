@@ -15,6 +15,7 @@ import time
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -36,6 +37,7 @@ from server.knowledge.app import (
     source_sync_slack,
 )
 from server.knowledge.app import sources as source_ops
+from server.knowledge.app.archive_parts import ArchiveMember, ArchiveReader
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.archive_jobs import JobRow, new_job_id
 from server.knowledge.domain.slack import Person
@@ -70,6 +72,8 @@ DAY = T0.replace(hour=12)  # after the channels' read_from: live sync's
 OLD = datetime(2026, 3, 1, 9, tzinfo=UTC)  # long before the read floor
 LINKS = [f"https://acme.slack.com/archives/{c}" for c in (DESIGN, LEADERSHIP)]
 REACTION = "no_entry_sign"
+ENG = "C0000ENG1"
+FOLLOW = {"type": "follow", "include": ["eng-*"]}
 CLOUD = "AKIA" + "Q7" * 8  # a cloud access key id the secret screen finds
 
 
@@ -318,6 +322,35 @@ def test_a_channel_the_turn_found_stopped_is_skipped_for_its_status(
     assert counts.by_channel[DESIGN].documents == 1
 
 
+def test_a_followed_channel_waiting_for_its_notice_is_not_read_live_with_its_status(
+    world: _World, docs: _Docs, leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The follow item resolves the channel this turn, and it waits for its notice: the
+    # turn does not read it live, so the import reads none of its day files.
+    world.slack.channel(ENG, "eng-api")
+    world.slack.messages[ENG] = [_msg(OLD, "plans"), _msg(OLD + timedelta(days=1), "more")]
+    src = _added(world, links=None, items=[FOLLOW], members_notified=False)
+    read: list[str] = []
+    real = ArchiveReader.read_json
+
+    async def read_json(self: ArchiveReader, m: ArchiveMember, parse: Any) -> Any:
+        read.append(m.name)
+        return await real(self, m, parse)
+
+    monkeypatch.setattr(ArchiveReader, "read_json", read_json)
+    row, counts = _preview(world, leg, src, monkeypatch)
+
+    eng = counts.by_channel[ENG]
+    assert row.state == "previewed"
+    assert (eng.reason, eng.live_status, eng.days, eng.messages) == (
+        "not_read_live",
+        "pending_notice",
+        2,
+        0,
+    )
+    assert read and not [name for name in read if name.startswith("eng-api/")]
+
+
 def test_a_channel_the_turn_could_not_settle_is_unreadable_and_the_rest_go_on(
     world: _World, docs: _Docs, leg: Leg, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -539,10 +572,10 @@ def test_a_turn_reads_the_org_s_room_only_for_a_job_and_inside_the_leg(
     src = _added(world, links=LINKS)
     world.slack.messages[DESIGN] = [_msg(OLD, "kickoff")]
 
-    async def unreadable(org: str, turn: Any) -> int | None:
+    async def unreadable(org: str, unit: str, *, read: bool = False) -> int | None:
         raise ConnectionError("the org's limit is not readable")
 
-    monkeypatch.setattr(source_sync, "_org_room", unreadable)
+    monkeypatch.setattr(org_quota, "room", unreadable)
     # No job: nothing of the leg's is read, and the live turn ends as it would.
     assert _turn(world, src, monkeypatch).status == "ok"
     # A job: the failed read is one failed turn of the job, never of the live turn.
@@ -557,20 +590,24 @@ def test_a_turn_reads_the_org_s_room_only_for_a_job_and_inside_the_leg(
 def test_a_preview_plans_no_more_documents_than_the_org_s_room_takes(
     world: _World, docs: _Docs, leg: Leg, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Three old days to plan and room for two in the org: the third is held back as the
-    # run would hold it, and the org's room is read once.
+    # Three old days to plan and room for two in a counted org this process never saw at
+    # its limit: the leg reads the org's count anyway, once, and holds the third day back
+    # as the run would.
     src = _added(world, links=LINKS)
     world.slack.messages[DESIGN] = [_msg(OLD + timedelta(days=d), f"day {d}") for d in range(3)]
-    reads: list[str] = []
+    reads: list[tuple[str, str]] = []
 
-    async def room(org: str, unit: str) -> int:
-        reads.append(org)
-        return 2
+    async def counted(org: str, unit: str) -> int:
+        reads.append((org, unit))
+        return 8
 
-    monkeypatch.setattr(org_quota, "room", room)
+    monkeypatch.setattr(org_quota, "pg", SimpleNamespace(enabled=lambda: True))
+    monkeypatch.setattr(org_quota, "limit", lambda org, unit: 10)
+    monkeypatch.setattr(org_quota, "counted_usage", counted)
+    monkeypatch.setattr(org_quota, "_hints", {})
     row, counts = _preview(world, leg, src, monkeypatch)
 
-    assert row.state == "previewed" and reads == [ORG]
+    assert row.state == "previewed" and reads == [(ORG, org_quota.DOCUMENTS)]
     assert (counts.documents, counts.skipped, counts.messages) == (2, {"source_full": 1}, 3)
 
 

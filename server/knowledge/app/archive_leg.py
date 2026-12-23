@@ -10,20 +10,21 @@ counted from the member list as day files never read, and a direct, group or
 multi-person conversation always is. An admitted channel is read twice: an index pass
 over its day files, in day order, records each thread's root day and reply days, keeping
 at the channel's end only the threads that cross days; an item pass then plans each
-thread whole at its root's day, gathering replies from other days through the index,
-and each day's messages outside any thread as its channel-day. Every planned document
-goes through the floor rule (the floor's whole UTC day is live sync's), the held-address
-rule (any stored copy wins) and the turn's judge, which applies live sync's rules with no
-side effect.
+thread whole at its root's day, gathering replies from other days through the index
+(each other day file read once for all the threads of a day), and each day's messages
+outside any thread as its channel-day. Every planned document goes through the floor
+rule (the floor's whole UTC day is live sync's), the held-address rule (any stored copy
+wins) and the turn's judge, which applies live sync's rules with no side effect.
 
 The walk checkpoints on the job row: its counts and position at most every
 `CHECKPOINT_S` and at every stop, and the channel's index on the job's index row at each
 stop in the index pass and before the first save of its item pass, so no turn reads a
 channel's day files twice for its index. A leg stops at its pass's leg time and asks for
-the next turn; a cancel stops it at a member boundary, its counts kept. A turn that cannot
-settle the channel the walk stopped in pauses the job there, unadvanced, and a channel whose
-status changed otherwise starts the preview over. The preview ends `previewed` with its
-hash and an expiry `ARCHIVE_PREVIEW_TTL` away, during which the job holds its parts.
+the next turn; a cancel stops it at a member boundary, its counts kept. A turn that
+cannot settle the channel the walk stopped in pauses the job there, unadvanced, before
+it opens the export, and a channel whose status changed otherwise starts the preview
+over. The preview ends `previewed` with its hash and an expiry `ARCHIVE_PREVIEW_TTL`
+away, during which the job holds its parts.
 
 One leg runs in a process at a time (`ARCHIVE_LEGS_PER_PROCESS`), whichever sync lanes
 or request worker turns ask, so the process holds one leg's memory at most: two upload
@@ -38,7 +39,7 @@ import asyncio
 import json
 import logging
 import time
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime
@@ -302,6 +303,7 @@ async def _run_job(turn: ArchiveTurn, view: JobView) -> None:
         return
     walk: _Walk | None = None
     try:
+        _settled_or_pause(turn, job)
         walk = await _open(turn, job)
         if walk is not None:
             await walk.run()
@@ -334,6 +336,15 @@ async def _run_job(turn: ArchiveTurn, view: JobView) -> None:
     )
 
 
+def _settled_or_pause(turn: ArchiveTurn, job: _Job) -> None:
+    """ArchivePaused when this turn could not settle the channel the walk stopped in: the
+    job waits there, unadvanced, and the export is not opened for a walk that cannot go
+    on."""
+    at = json_object(job.row.checkpoint).get("channel")
+    if isinstance(at, str) and at and turn.admission(at) == "state_unreadable":
+        raise ArchivePaused("state_unreadable")
+
+
 async def _open(turn: ArchiveTurn, job: _Job) -> _Walk | None:
     """The export opened, its lists read and its workspace checked, before any channel's
     day file is read; None once a foreign workspace's export ended the job refused."""
@@ -347,12 +358,6 @@ async def _open(turn: ArchiveTurn, job: _Job) -> _Walk | None:
     users = await _list(reader, plan.users_json, parse_users, "no_users_json")
     team = archive_team(users)
     if team != turn.team_id:  # '' on a tie matches no source
-        log.warning(
-            "archive import %s/%s: job %s refused: archive_wrong_workspace",
-            row.namespace,
-            row.source_name,
-            row.job_id,
-        )
         await job.end("refused", error="archive_wrong_workspace", team_id=team)
         return None
     channels = await _list(reader, plan.channels_json, parse_channels, "no_channels_json")
@@ -403,10 +408,21 @@ class _Job:
         error_reason: str = "",
         **changes: Any,
     ) -> None:
-        """The job's final row; a reason code goes in its counts, read back by `view`."""
+        """The job's final row; a reason code goes in its counts, read back by `view`. An
+        end on an error logs one warning with its code and reason code."""
         final = counts if counts is not None else ArchiveCounts.from_json(self.row.counts)
         if error_reason:
             final.extra["error_reason"] = error_reason
+        if error:
+            log.warning(
+                "archive import %s/%s: job %s %s: %s %s",
+                self.row.namespace,
+                self.row.source_name,
+                self.row.job_id,
+                state,
+                error,
+                error_reason or "-",
+            )
         at = _now()
         await self.write(
             at=at, state=state, error=error, ended_at=at, counts=final.to_json(), **changes
@@ -545,10 +561,10 @@ class _Walk:
         for channel in channels[start:]:
             resumed = channel.channel_id == at
             reason = self._reason(channel.channel_id)
-            if reason == "state_unreadable" and resumed:
-                raise ArchivePaused(reason)  # an unsettled answer: a later turn reads it again
+            # A resumed channel's figures so far were counted under another answer; one the
+            # turn could not settle paused the job before the export was opened.
             if reason and resumed:
-                raise _Restart  # its figures so far were counted under another answer
+                raise _Restart
             if reason:
                 self._skip(channel, reason)
             elif not await self._channel(channel, resumed=resumed):
@@ -587,17 +603,22 @@ class _Walk:
             stored = await self._stored_index(cid)
             if stored is None:
                 raise _Restart  # the item pass needs the channel's whole index
-            self.index, self.index_saved = index_from_json(stored.get("index")), cid
+            self.index, self.index_saved = stored[0], cid
             return await self._items(cid, days, str(self.cp.get("member") or ""))
         if not await self._index_pass(cid, days, resumed=resumed):
             return False
         return await self._items(cid, days, "")
 
-    async def _stored_index(self, cid: str) -> dict[str, Any] | None:
-        """The job's index row when it is the channel's."""
+    async def _stored_index(self, cid: str) -> tuple[dict[str, ThreadSpan], str] | None:
+        """The job's index row when it is the channel's: its index and the member it
+        reached. The index is decoded in a worker thread, as a day file is parsed: at an
+        index stop it holds every thread seen."""
         row = self.job.row
         stored = await archive_imports.index_of(row.org, row.namespace, row.source_name, row.job_id)
-        return stored if stored is not None and stored.get("channel") == cid else None
+        if stored is None or stored.get("channel") != cid:
+            return None
+        index = await asyncio.to_thread(index_from_json, stored.get("index"))
+        return index, str(stored.get("member") or "")
 
     async def _index_pass(self, cid: str, days: _Days, *, resumed: bool) -> bool:
         """Each day file of the channel read once for its thread index, from where the
@@ -605,10 +626,7 @@ class _Walk:
         day still finds its root's day. False at a stop."""
         self.index, self.index_saved, after = {}, "", ""
         if resumed and (stored := await self._stored_index(cid)) is not None:
-            self.index, after = (
-                index_from_json(stored.get("index")),
-                str(stored.get("member") or ""),
-            )
+            self.index, after = stored
         names = [name for _, name in days]
         start = names.index(after) + 1 if after in names else 0
         for day, name in days[start:]:
@@ -624,7 +642,8 @@ class _Walk:
         return True
 
     async def _save_index(self, cid: str, member: str) -> None:
-        body = {"channel": cid, "member": member, "index": index_to_json(self.index)}
+        index = await asyncio.to_thread(index_to_json, self.index)  # off the loop, as decoded
+        body = {"channel": cid, "member": member, "index": index}
         await archive_imports.insert_index(self.job.row, body, at=_now())
         self.index_saved = cid if self.cp.get("phase") == "items" else ""
 
@@ -651,12 +670,11 @@ class _Walk:
         floor = self.turn.floor(cid)
         since, until = self.job.row.since, self.job.row.until
         messages = parsed.messages
-        for root in roots_of(messages):
+        roots = roots_of(messages)
+        elsewhere = await self._replies_elsewhere(roots, day)
+        for root in roots:
             ts = str(root["ts"])
-            replies = parsed.replies.get(ts, [])
-            if (span := self.index.get(ts)) is not None:
-                replies = replies + await self._replies_elsewhere(ts, span, day)
-            thread = thread_messages(root, replies)
+            thread = thread_messages(root, [*parsed.replies.get(ts, ()), *elsewhere.get(ts, ())])
             if not thread:
                 continue
             self.counts.threads += 1
@@ -669,21 +687,34 @@ class _Walk:
         if day_in_window(day, floor):
             self._add(cid, "live_window", len(flat))
             return
-        keep = [m for m in flat if plan_message(m, floor=floor, since=since, until=until) is None]
-        self._add(cid, "outside_request", len(flat) - len(keep))
-        if keep:
+        # Each message left out under its own verdict: one whose UTC day is later than its
+        # file's can be live sync's.
+        verdicts = [(m, plan_message(m, floor=floor, since=since, until=until)) for m in flat]
+        for why, n in Counter(why for _, why in verdicts if why).items():
+            self._add(cid, why, n)
+        if keep := tuple(m for m, why in verdicts if why is None):
             uri = day_address(self.team, cid, day)
-            await self._item(cid, ArchiveItem(uri, "day", day, "", tuple(keep)), None)
+            await self._item(cid, ArchiveItem(uri, "day", day, "", keep), None)
 
     async def _replies_elsewhere(
-        self, ts: str, span: ThreadSpan, day: date
-    ) -> list[Mapping[str, Any]]:
-        """The replies to the thread on the other days the index records for it."""
-        found: list[Mapping[str, Any]] = []
-        for other in span.reply_days:
+        self, roots: Sequence[Mapping[str, Any]], day: date
+    ) -> dict[str, list[Mapping[str, Any]]]:
+        """The replies, by thread ts, that the threads rooted on `day` have on the other
+        days the index records for them. Each such day file is read once for all of them,
+        so one too large to keep among the parsed files is not parsed once a thread."""
+        wanted: dict[date, list[str]] = {}
+        for root in roots:
+            ts = str(root["ts"])
+            if (span := self.index.get(ts)) is not None:
+                for other in span.reply_days:
+                    if other != day:
+                        wanted.setdefault(other, []).append(ts)
+        found: dict[str, list[Mapping[str, Any]]] = {}
+        for other in sorted(wanted):
             name = self.by_day.get(other)
-            if other != day and name and (parsed := await self._day(name)) is not None:
-                found += parsed.replies.get(ts, ())
+            if name and (parsed := await self._day(name)) is not None:
+                for ts in wanted[other]:
+                    found.setdefault(ts, []).extend(parsed.replies.get(ts, ()))
         return found
 
     async def _item(self, cid: str, item: ArchiveItem, reason: SkipReason | None) -> None:

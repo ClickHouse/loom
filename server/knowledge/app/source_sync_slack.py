@@ -87,7 +87,7 @@ from typing import Any, Literal, TypedDict
 from server.auth.machines import fleet_at_cached
 from server.clients import slack
 from server.code.app.index.pass_budget import PassBudget
-from server.core import governance_journal, ifc, leases
+from server.core import governance_journal, ifc, leases, org_quota
 from server.core.ch import query_tag, sequential_reads
 from server.core.datetimes import as_aware_utc, parse_iso_aware, utc_now
 from server.core.errors import ChecksRequiredError, ValidationError
@@ -3856,6 +3856,9 @@ class _ArchiveSide:
     src: KnowledgeSource
     team_id: str
     copies: dict[str, str] | None = None  # address -> the import job of its copy, '' live
+    # The org's documents room, read when the leg first asks for room; None: no limit.
+    org_room: int | None = None
+    org_read: bool = False
     budget: PassBudget = field(init=False)  # set by start_leg, under the leg slot
 
     def admission(self, channel_id: str) -> SkipReason | None:
@@ -3893,9 +3896,12 @@ class _ArchiveSide:
         room = self.t.result.room
         if not isinstance(room, int) or room - planned <= 0:
             return False
-        # The org's limit, read at most once a turn (`TurnResult.org_room`).
-        org_room = await sync._org_room(self.src.org, self.t.result)
-        return org_room is None or org_room - planned > 0
+        if not self.org_read:
+            # Read whether or not this process saw the org at its limit: a preview writes
+            # nothing, so no refused write would tell it. Once a leg, after the live legs.
+            self.org_room = await org_quota.room(self.src.org, org_quota.DOCUMENTS, read=True)
+            self.org_read = True
+        return self.org_room is None or self.org_room - planned > 0
 
     def start_leg(self) -> bool:
         left = self.t.run.leg_s  # what the pass's earlier legs left: read under the slot
@@ -4008,7 +4014,9 @@ class _ArchiveSide:
     ) -> bool:
         """Whether the policy this turn's writes screen under refuses the render, rendered
         and scanned off the event loop as a write's screen is."""
-        policy = screening.turn_policy() or screening.policy_for(None)
+        policy = screening.turn_policy() or screening.policy_for(
+            self.t.gate.controls, source_name=self.src.name
+        )
         if policy.policy != "refuse":
             return False  # a masked or held value is still written
         return await asyncio.to_thread(self._render_refused, policy, cid, item, kept)
