@@ -327,6 +327,9 @@ export interface MemoryListEntry extends FactScopeFields {
   /** The repositories whose instruction files carry this memory, or whose review declined
    *  its line; absent when there is none and from a server a release behind. */
   instruction_refs?: InstructionRef[];
+  /** The worst state of the code this memory is linked to; absent when it has none the
+   *  caller may read, when the links could not be read, and on a list of another time. */
+  code_state?: string;
 }
 
 /** One repository's instruction-file state of a memory: `present` while a line on its
@@ -931,6 +934,9 @@ export interface MemoryDetail extends FactScopeFields, DecisionTrustFields {
   resolved_from?: string;
   /** The code the memory is linked to; `symbol` is "" for a file link. */
   code?: CodeLink[];
+  /** One sentence naming the code that its linked code calls or reads and that changed, names
+   *  in backticks; absent when none did and while linked code is itself marked. */
+  dependencies_note?: string;
   /** The upstreams this memory rests on that changed after it was written or last
    *  confirmed, newest first (at most 10); absent when none changed. */
   upstream_changes?: UpstreamChange[];
@@ -1034,6 +1040,8 @@ export interface CodeLink {
   /** The path and symbol the memory was written against, when the code is now at another; "" otherwise. */
   was_path?: string;
   was_symbol?: string;
+  /** Somebody said the memory is still true after this state was recorded: it marks nothing. */
+  confirmed?: boolean;
 }
 
 /** One PR, issue or branch a memory names (`memory.get`'s `events`; the generated `EventRef`). */

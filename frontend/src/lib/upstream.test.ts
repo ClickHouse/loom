@@ -272,6 +272,13 @@ describe("upstream words", () => {
     expect(U.stillTrueDone(1, { moved: ["u2"] })).toBe(
       "Now rests on u2; marked still true; the note from its changed upstream is settled.",
     );
+    // With other marks on the row, the same press clears them.
+    expect(U.stillTrueLine(1, "This signs the memory.")).toBe(
+      "This signs the memory. It also settles the note from its changed upstream.",
+    );
+    expect(U.stillTrueDone(1, { cleared: "the code mark is cleared" })).toBe(
+      "Marked still true; the code mark is cleared, and the note from its changed upstream is settled.",
+    );
     expect(U.editLine([change()])).toBe(
       "This memory rests on assumption/pg (revised 12 Dec). Saving a change settles that note too.",
     );

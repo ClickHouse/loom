@@ -192,9 +192,7 @@ describe("MemoryInspector whole-row settles of upstream notes", () => {
     expect(vi.mocked(linkEdge).mock.invocationCallOrder[0]).toBeLessThan(
       vi.mocked(api.verifyMemory).mock.invocationCallOrder[0],
     );
-    await waitFor(() =>
-      expect(toast).toHaveBeenCalledWith(U.stillTrueDone(1, { outOfDate: false, moved: ["assumption/x2"] }), "ok"),
-    );
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(U.stillTrueDone(1, { moved: ["assumption/x2"] }), "ok"));
     expect(U.rememberRow).toHaveBeenCalledWith("m-1", hitRow, Date.parse("2026-12-14T08:00:00Z"));
   });
 

@@ -347,24 +347,21 @@ export const changedUpstreams = (changes: UpstreamChange[], more = 0) =>
 export const repointBox = (successor: string, up: string, others: number) =>
   `Rest on ${successor} instead of ${up}${others > 0 ? ` (also settles ${rows(others)} of other writers at this key)` : ""}`;
 export const stopsWatching = (up: string) => `${up} will not change again; this memory stops being watched for it.`;
-/** The Still true confirm's line for `n` changed upstreams, after `outOfDate`, the
- *  out-of-date message, when the row is out of date too. */
-export function stillTrueLine(n: number, outOfDate?: string): string {
+/** The Still true confirm's line for `n` changed upstreams, after `signs`, the message for
+ *  the other marks on the row, when it has one. */
+export function stillTrueLine(n: number, signs?: string): string {
   const notes =
     n === 1 ? "the note from its changed upstream" : `the notes from all ${n.toLocaleString()} changed upstreams`;
-  return outOfDate
-    ? `${outOfDate} It also settles ${notes}.`
-    : `This signs the text as verified by you and settles ${notes}.`;
+  return signs ? `${signs} It also settles ${notes}.` : `This signs the text as verified by you and settles ${notes}.`;
 }
-/** Still true's done line: what it settled, after the re-points it made first. */
-export function stillTrueDone(n: number, opts: { outOfDate?: boolean; moved?: string[] } = {}): string {
+/** Still true's done line: what it settled, after the re-points it made first (`moved`) and
+ *  the other marks it `cleared` (`clearedMarks`). */
+export function stillTrueDone(n: number, opts: { cleared?: string; moved?: string[] } = {}): string {
   const notes =
     n === 1
       ? "the note from its changed upstream is settled"
       : `the notes from ${n.toLocaleString()} changed upstreams are settled`;
-  const done = opts.outOfDate
-    ? `marked still true; the out-of-date label is cleared, and ${notes}`
-    : `marked still true; ${notes}`;
+  const done = `marked still true; ${opts.cleared ? `${opts.cleared}, and ` : ""}${notes}`;
   return opts.moved?.length ? `${nowRestsOn(opts.moved)}; ${done}.` : `${capital(done)}.`;
 }
 /** The line above Save: "This memory rests on B (revised 3 Dec). Saving a change settles

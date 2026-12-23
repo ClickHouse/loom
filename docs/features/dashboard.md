@@ -1172,6 +1172,32 @@ In the header search, the Recall tab and **Why this result**, an out-of-date hit
 use names the event as well, such as "Suggested use: recheck source · Out of date: PR #4127
 merged {day}", in place of the bare reason "event recheck needed".
 
+### Memories whose code changed
+
+A memory [linked to code](../concepts/memory.md#memories-linked-to-code) carries one badge on
+its card in Memories, for the worst state of that code: **Code changed**, **Possibly renamed**
+(the code was not found again) or **Code removed**. A card has no badge when the code is
+current or only moved, when the links could not be read, on a list of another time, and from
+a server a release behind.
+
+The drawer says it above **Linked code**, with the code in the worst state, its file and the
+commit: "Code changed: `refresh_token` in `src/auth.py`, commit 9b5c03f, and 2 more under
+Linked code." When the linked code stands and code it calls or reads changed, the line names
+that code instead: "Code it relies on changed: `apply_pricing_rules` in `billing/rules.py`,
+commit 9b5c03f. Read it before you rely on this note." No card shows a badge for that.
+
+- **Still true** beside the line does what it does for
+  [an out-of-date memory](#out-of-date-memories), also on a memory already verified. Its
+  question says that it signs the memory "against the code as it is now", and the drawer then
+  reads "Marked still true; the code mark is cleared." The line and the card's badge go, and
+  **Linked code** keeps the code's state with "Still true, confirmed" beside it. **Verify**
+  clears the mark too. A later change of the code
+  [marks the memory again](memory/history-and-provenance.md#still-true).
+- With an out-of-date event on the same memory, the one **Still true** beside the event
+  clears both marks.
+- A decision that offers **Confirm** reads "Confirm also clears this." under the line and has
+  no **Still true**. While its reviews could not be read, the line stands alone.
+
 ### Upstream changes
 
 A memory that rests on another (a `depends_on` or `derived_from` link) has an upstream note
