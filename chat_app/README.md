@@ -147,11 +147,11 @@ docker rm -f chat-app-pg
 The fake Loom's stream and its refusal of a turn key already answered or running come
 from `tests/fixtures/streams/` (`ok` and `duplicate`), one file per stream of the
 assistant's contract snapshot (`tests/unit/snapshots/assistant_contract.json` at the
-repository root), which `tests/test_contract_fixtures.py` holds them to. Any other error
-a test sets for one question is the test's own. After a snapshot change, write the files
-again instead of editing them:
+repository root), which `tests/test_contract_fixtures.py` and Loom's unit suite hold them
+to. Any other error a test sets for one question is the test's own. After a snapshot
+change, write the files again from the repository root, in Loom's own virtualenv, instead
+of editing them:
 
 ```bash
-LOOM_UPDATE_CHAT_FIXTURES=1 chat_app/.venv/bin/python -m pytest -q \
-  chat_app/tests/test_contract_fixtures.py
+LOOM_UPDATE_CHAT_FIXTURES=1 .venv/bin/python -m pytest tests/unit/test_chat_app_stream_fixtures.py
 ```
