@@ -768,12 +768,12 @@ def test_a_pinned_token_cannot_save_or_unsave_vs_saved_message(
 
         assert [(user, content) for user, content, _saved, _live in rows] == [(V, said)], rows
         key = (seed.org, seed.ns, (seed.conversation_id, "a", msg["message_id"]))
-        heads = _in_process.run(lambda: pg_conversation_states.read_by_keys([key]))
-        rows = [
-            (heads[key].user_id, content, heads[key].is_saved, heads[key].tombstoned_at is None)
-            for _user, content, _saved, _live in rows
-            if key in heads
-        ]
+        head = _in_process.run(lambda: pg_conversation_states.read_by_keys([key])).get(key)
+        rows = (
+            []
+            if head is None
+            else [(head.user_id, said, head.is_saved, head.tombstoned_at is None)]
+        )
     assert rows == [(V, said, True, True)], rows
 
 
@@ -1251,7 +1251,8 @@ def _v_ledgers(ch: Any, seed: _Seed, tags: dict[str, str]) -> dict[str, list[tup
 
         head = _in_process.run(lambda: pg_threads.fetch_head(seed.org, seed.ns, tags["thread"]))
         ledgers["thread"] = [] if head is None else [(head.user_id, head.title, head.metadata)]
-        # And an offload is its Postgres head, whose bytes ClickHouse keeps under another key.
+        # And an offload is its Postgres head, whose bytes are kept apart: a document-bucket
+        # object, or a ClickHouse row under another key.
         blob = _in_process.run(lambda: pg_context_offloads.read(seed.org, seed.ns, tags["blob"]))
         ledgers["blob"] = (
             []

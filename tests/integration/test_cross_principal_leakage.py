@@ -7689,9 +7689,7 @@ def test_set_access_inheritance_answers_a_caller_without_rights_as_an_unknown_na
             for body in ({"dry_run": True}, {"preview_sha256": "0" * 64}):
                 hidden, unknown = call(token, branch, **body), call(token, ghost, **body)
                 assert hidden.status_code == unknown.status_code, (who, body, hidden.text[:300])
-                # The branch's name, which the refusal echoes, starts with the trunk's.
-                echoed = hidden.text.replace(branch, ghost)
-                assert echoed == unknown.text, (who, body)
+                assert hidden.text.replace(branch, ghost) == unknown.text, (who, body)
         assert _in_process.run(stored) == inheritance.NO
     finally:
         _in_process.run(unregister)
