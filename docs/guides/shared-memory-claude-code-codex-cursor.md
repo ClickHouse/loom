@@ -13,6 +13,17 @@ ClickHouse Loom is a self-hosted context plane for coding agents that lets Claud
 
 Run one ClickHouse Loom server on your own machine, Docker host or Kubernetes cluster, and point each editor or CLI client at the same MCP endpoint with a namespace-scoped token. A lesson saved from Claude Code is immediately searchable from Codex and Cursor, stays anchored to the functions, classes and files in ClickHouse Loom's code index, and is flagged (`moved`, `changed` with commit, or `missing`) when the underlying code changes.
 
+## What each setup shares
+
+Instruction files, one shared `AGENTS.md`, a hosted MCP memory server and ClickHouse Loom answer different questions. The code-change row for a store that only keeps text is the short form of [how stale lessons are handled after a refactor](../use-cases/memory-linked-to-code.md#how-stale-lessons-are-handled-after-a-refactor). Which file each client loads is in [where each client reads it](../features/integrations/agent-instructions.md#where-each-client-reads-it).
+
+|                            | Native per-client files                                                    | Shared `AGENTS.md` alone                                                                                                                  | Plain hosted MCP memory server                           | ClickHouse Loom                                                                                   |
+| -------------------------- | -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| What is shared             | Each client's own file: `CLAUDE.md`, `.cursor/rules/*.mdc`, or `AGENTS.md` | One `AGENTS.md` in the checkout                                                                                                           | Notes stored on that server                              | One namespace and the repository's code index                                                     |
+| Who reads it               | A session of that client                                                   | Codex without the plugin reads it. Claude Code reads it when no `CLAUDE.md` with text replaces it, or through `@AGENTS.md` in `CLAUDE.md` | Each client pointed at that server                       | Each client pointed at `<loom>/mcp` with a Bearer token for that namespace                        |
+| After indexed code changes | The file stays until a person edits it                                     | The file stays until a person edits it                                                                                                    | A store that only keeps the text still returns that text | A linked lesson is flagged `changed`, `moved` or `missing`                                        |
+| Where it runs              | Git                                                                        | Git                                                                                                                                       | The host that serves it                                  | A ClickHouse Loom server you run, including [Loom Lite](../use-cases/loom-lite.md) with no Docker |
+
 ## Client capability matrix
 
 | Client      | Config or install path                                                                         | Streamable HTTP MCP                             | Hook capture support                                                                                                                                              | Shared namespace token |
@@ -33,6 +44,57 @@ Run one ClickHouse Loom server on your own machine, Docker host or Kubernetes cl
    - Or follow the unified [connect a coding agent](../getting-started/connect-a-coding-agent.md) guide.
 4. **Index the shared repositories.** Once indexed, any lesson saved with the repository tag or code namespace is linked to its code symbols by the `memory_code_links` worker (on by default), so every connected client sees the same freshness state when a commit changes or deletes that code ([memory linked to code](../use-cases/memory-linked-to-code.md)).
 
+## Minimal MCP config
+
+The three files below name one Streamable HTTP MCP URL, `https://<loom>/mcp?toolset=coding`, and one Bearer token scoped to the shared namespace. A coding client uses `?toolset=coding` ([choosing a toolset](../features/integrations/mcp-clients.md#choosing-a-toolset)). Mint the token and export it as `LOOM_API_KEY`:
+
+```bash
+loom mint-token --subject <name> --org <org> --namespaces <ns> --roles writer
+```
+
+A single-user server on the same machine takes the call with no token ([MCP clients](../features/integrations/mcp-clients.md)).
+
+### Claude Code
+
+`<repo>/.mcp.json`. Claude Code expands `${LOOM_API_KEY}` at launch ([Claude Code without the plugin](../features/integrations/mcp-clients.md#claude-code-without-the-plugin)).
+
+```json
+{
+  "mcpServers": {
+    "loom": {
+      "type": "http",
+      "url": "https://<loom>/mcp?toolset=coding",
+      "headers": { "Authorization": "Bearer ${LOOM_API_KEY}" }
+    }
+  }
+}
+```
+
+### Codex
+
+`~/.codex/config.toml`. Codex reads `LOOM_API_KEY` from the environment. `loom install` also writes `output_token_limit = 25000` for `loom_code_read`, `loom_code_rename_plan` and `loom_op`. Without those tables Codex cuts the replies ([Codex: the server](../features/integrations/codex.md#the-server)).
+
+```toml
+[mcp_servers.loom]
+url = "https://<loom>/mcp?toolset=coding"
+bearer_token_env_var = "LOOM_API_KEY"
+```
+
+### Cursor
+
+`~/.cursor/mcp.json`. The entry is `url` and `headers`, with no `type` field. A tracked file uses `${env:LOOM_API_KEY}`. A file that stays off Git can hold `Bearer <token>` in the header ([MCP tools](../features/integrations/cursor.md#mcp-tools)).
+
+```json
+{
+  "mcpServers": {
+    "loom": {
+      "url": "https://<loom>/mcp?toolset=coding",
+      "headers": { "Authorization": "Bearer ${env:LOOM_API_KEY}" }
+    }
+  }
+}
+```
+
 ## Verify shared memory in 3 steps
 
 1. **Save a lesson from Claude Code.** Inside an indexed repository, save a memory that names a specific function or file path (using `loom_memory_set` or `memory.set`) into your shared namespace.
@@ -41,7 +103,7 @@ Run one ClickHouse Loom server on your own machine, Docker host or Kubernetes cl
 
 ## When not to pick ClickHouse Loom
 
-- **You only use one client on one laptop and do not want Docker.** A local Markdown or single-client hook tool is lighter to run.
+- **One client on one laptop.** Run [Loom Lite](../use-cases/loom-lite.md): one process on chDB with its embedded Keeper, and no Docker. The command is `loom lite`. The package name is `clickhouse-loom-lite`. Publication of that package waits for the pinned chdb-core and Pillow releases on PyPI. Do not pick ClickHouse Loom when you want no server process. A local Markdown file or a single-client hook tool covers that case.
 - **You only need static repo rules.** Keep short, unchanging team conventions in `AGENTS.md` or `CLAUDE.md` in Git, and use ClickHouse Loom for lessons, decisions, document search and cross-repo code navigation.
 
 <script type="application/ld+json">

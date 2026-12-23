@@ -150,6 +150,64 @@ Some ops on this page are marked experimental on the [status page](../reference/
 | Link to merged PRs and code | Links runs and commits to `pr_number`, lists runs for a PR via `run.active`, and renders PR decision blocks via `decision.pr_block`.                                                          | Generic trace tags only; no built-in repository code index or PR-history queries.                           | Native commit and PR graph, with no structured link back to the agent run or memories behind it.                       |
 | How they work together      | Emits OpenTelemetry and supports Langfuse and ClickStack as optional sinks while acting as the memory and run-to-PR ledger.                                                                   | Best paired alongside Loom for per-token latency, prompt debugging, and model-level evals.                  | Source of truth for code diffs and merge approvals; Loom indexes PR history when `LOOM_CODE_PR_HISTORY_ENABLED` is on. |
 
+## One run, from open to the pull request
+
+Four calls. Replace `<ns>`, the repository, the commit sha and the memory key with the run's own. `loom call` sends the token's org and agent. `run.begin` stores `repo` on the run's live state. With no repository, `commits` and `pr_number` are skipped as `commits: run has no repository` and `pr_number: run has no repository`.
+
+### Open the run
+
+`run.begin` stores the goal and, while the run has no repository yet, `repo` and `branch`. The answer's `run_id` is the id the later calls send.
+
+```bash
+loom call run.begin --namespace <ns> \
+  goal="Fix the retry budget" \
+  repo=github.com/acme/api \
+  branch=fix-retry
+```
+
+### Report the commit and the pull request
+
+`run.progress` takes up to 50 `commits` and the pull request the run opened, `pr_number`. `sha` is 40 or 64 hex digits. Both land in `loom.code_run_links`.
+
+```bash
+loom call run.progress --namespace <ns> \
+  run_id=<run_id> \
+  commits:='[{"sha":"0123456789abcdef0123456789abcdef01234567","branch":"fix-retry","subject":"Cap the retry budget"}]' \
+  pr_number:=42
+```
+
+### Close the run
+
+`run.complete` once. `status` is `completed`, `failed` or `cancelled`. `memories_used` is the memory keys the run relied on.
+
+```bash
+loom call run.complete --namespace <ns> \
+  run_id=<run_id> \
+  status=completed \
+  memories_used:='["billing/retry-on-503"]'
+```
+
+### Read the run and the pull request
+
+`run.active` with `pr_number` needs exactly one entry in `repos`. A value of 0 for `closed_within_seconds` lists active runs only, so a closed run needs a window. 2592000 seconds is 30 days, the longest such window. `run.get` returns the run row, including `run.memories_used`, and the commits and pull requests under `code`. `decision.pr_block` renders decisions recorded for the linked runs. With none recorded, `block` is empty. `loom pr decisions` prints that block. The default writes nothing. `--apply` writes it.
+
+```bash
+loom call run.active --namespace <ns> \
+  repos:='["github.com/acme/api"]' \
+  pr_number:=42 \
+  closed_within_seconds:=2592000
+
+loom call run.get --namespace <ns> run_id=<run_id>
+
+loom call decision.pr_block --namespace <ns> \
+  repo=github.com/acme/api \
+  pr_number:=42
+
+loom pr decisions 42 --repo github.com/acme/api
+```
+
+`LOOM_CODE_PR_HISTORY_ENABLED` is off by default. An explicit `pr_number` is still stored. The setting turns on merged pull request history, which resolves a commit that is still pending. The field tables are in [`run`](../reference/operations/run.md) and [`decision.pr_block`](../reference/operations/decision.md#decisionpr_block).
+
 ## FAQ
 
 ### How do I keep a history of coding agent runs linked to merged PRs?

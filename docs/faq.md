@@ -66,6 +66,22 @@ When one developer on one machine does not want a server, when the memory lives 
         "@type": "Answer",
         "text": "Index the repository. Save the lesson with its repo tag, or in the repository's code namespace. After the index and the memory_code_links worker process a commit on the indexed trunk, a lesson on a code read carries code_state: fresh, moved, changed, unresolved or missing. For changed, unresolved or missing, use_guidance.next_step is recheck_source, and changed_since names the commit when one is known. Call namespace.validate and read the code_links_stale findings. The namespace policy code_change_policy is retire_removed (the default), flag or revise. None of them rewrites the memory. An uncommitted edit is not in the index."
       }
+    },
+    {
+      "@type": "Question",
+      "name": "How can Claude Code, Codex and Cursor share the same memory and context on one repo?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Point Claude Code, Codex and Cursor at one self-hosted ClickHouse Loom server. Each client uses the same Streamable HTTP MCP endpoint, the server's /mcp path, with a Bearer token scoped to the shared namespace. They then read one code index of that repository. A lesson saved with the repository's tag, or in its code namespace, comes back flagged changed, moved or missing when the code it names changes."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "How do I keep a history of coding agent runs and the pull requests they made?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Open the task with run.begin. Report the commit and the pull request number with run.progress (commits, pr_number). Close the run once with run.complete, naming the memory keys it relied on in memories_used. Those commits and the pull request are stored in loom.code_run_links. run.active with one repository in repos and that pr_number lists the linked runs, including closed ones when closed_within_seconds is set. run.get reads one run. decision.pr_block renders the decisions of the linked runs, and loom pr decisions prints the same block. Merged pull request history is off until LOOM_CODE_PR_HISTORY_ENABLED is on."
+      }
     }
   ]
 }
@@ -92,6 +108,14 @@ saves in the repository's code namespace, or with that repository's tag in a nam
 the next agent can read, comes back when the next agent looks up the definition. A token
 narrowed to one user or one session reads no such lessons
 ([memory linked to code](use-cases/memory-linked-to-code.md)).
+
+### How can Claude Code, Codex and Cursor share the same memory and context on one repo?
+
+Point Claude Code, Codex and Cursor at one self-hosted ClickHouse Loom server. Each client uses the same Streamable HTTP MCP endpoint, `<loom>/mcp`, with a Bearer token scoped to the shared namespace. They then read one code index of that repository. A lesson saved with the repository's tag, or in its code namespace, comes back flagged `changed`, `moved` or `missing` when the code it names changes. [Shared memory for Claude Code, Codex and Cursor](guides/shared-memory-claude-code-codex-cursor.md).
+
+### How do I keep a history of coding agent runs and the pull requests they made?
+
+Open the task with `run.begin`. Report the commit and the pull request number with `run.progress` (`commits`, `pr_number`). Close the run once with `run.complete`, naming the memory keys it relied on in `memories_used`. Those commits and the pull request are stored in `loom.code_run_links`. `run.active` with one repository in `repos` and that `pr_number` lists the linked runs, including closed ones when `closed_within_seconds` is set. `run.get` reads one run. `decision.pr_block` renders the decisions of the linked runs, and `loom pr decisions` prints the same block. Merged pull request history is off until `LOOM_CODE_PR_HISTORY_ENABLED` is on. [Agent session and run history linked to pull requests](use-cases/runs-and-pr-history.md).
 
 ### Does Loom index my codebase?
 
