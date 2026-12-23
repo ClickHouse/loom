@@ -5822,6 +5822,81 @@ def test_an_import_through_a_scope_link_reads_the_package_s_path_as_a_file_besid
     assert out.returncode == 0, out.stderr
 
 
+@pytest.mark.parametrize(
+    ("entry", "link", "ends"),
+    [
+        ("../../../lib", "packages/lib/native.ts", ("../../ext/a.ts", "../../ext/b.ts")),
+        ("../../../../links/lib", "links/lib", ("../vendor/lib", "../packages/lib")),
+        ("../../../hop/../lib", "packages/hop", ("../vendor/sub", "hop2")),
+        ("../../../../other/lib", "other", ("vendor", None)),
+    ],
+    ids=["in-the-package", "past-the-entry", "climbed-out-of", "on-the-way"],
+)
+def test_an_import_through_a_link_under_a_suffix_directory_moves_by_a_link_on_its_way(
+    tmp_path: Path, entry: str, link: str, ends: tuple[str, str | None]
+) -> None:
+    """`@x/lib` lies in `packages/lib` and holds `index.ts`, `node_modules/@x/lib` is a
+    link to it, and `packages/node_modules/@x/lib` a copy of it. `app`'s `src/use.ts`
+    imports it under Node10 and `["/native", ""]` through `app`'s `node_modules/@x/lib`, a
+    link with the target `entry`, so through that link the compiler tries `native.ts`
+    before the package's fields, and passes over the copy (tsc 5.9.3). The window
+    retargets the link `link` from the first of `ends` to the second, or deletes it where a
+    directory takes its place, so the import takes:
+
+    - `ext/a.ts` at the base and `ext/b.ts` at the head through a link `native.ts` in the
+      package;
+    - `vendor/lib/native.ts` at the base and `index.ts` at the head through `links/lib`,
+      which the entry leads to, or through `packages/hop`, which its target climbs out of
+      (`hop/../lib`);
+    - `vendor/lib/native.ts` at the base and `other/lib/index.ts` at the head through
+      `other`, on the way to the directory the entry leads to in place of the package.
+
+    Each moves the import."""
+    _write(tmp_path, ".gitignore", "node_modules/\n")
+    _write(tmp_path, "packages/lib/package.json", json.dumps({"name": "@x/lib"}))
+    _write(tmp_path, "packages/lib/index.ts", "export const f = 1;\n")
+    for rel in (
+        "ext/a.ts",
+        "ext/b.ts",
+        "vendor/lib/native.ts",
+        "vendor/sub/a.ts",
+        "packages/hop2/a.ts",
+    ):
+        _write(tmp_path, rel, "export const f = 2;\n")
+    _write(tmp_path, "packages/app/package.json", json.dumps({"name": "@x/app"}))
+    options = {
+        "module": "CommonJS",
+        "moduleResolution": "Node10",
+        "moduleSuffixes": ["/native", ""],
+    }
+    config = {"compilerOptions": options, "include": ["src"]}
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps(config))
+    use = 'import { f } from "@x/lib";\nexport { f };\n'
+    _write(tmp_path, "packages/app/src/use.ts", use)
+    (tmp_path / "node_modules/@x").mkdir(parents=True)
+    (tmp_path / "node_modules/@x/lib").symlink_to("../../packages/lib")
+    _write(tmp_path, "packages/node_modules/@x/lib/package.json", json.dumps({"name": "@x/lib"}))
+    _write(tmp_path, "packages/node_modules/@x/lib/index.ts", "export const f = 4;\n")
+    (tmp_path / "packages/app/node_modules/@x").mkdir(parents=True)
+    (tmp_path / "packages/app/node_modules/@x/lib").symlink_to(entry)
+    at, (before, after) = tmp_path / link, ends
+    at.parent.mkdir(parents=True, exist_ok=True)
+    at.symlink_to(before)
+    base = _commit(tmp_path, "base")
+    at.unlink()
+    if after:
+        at.symlink_to(after)
+    else:
+        _write(tmp_path, f"{link}/lib/index.ts", "export const f = 3;\n")
+    _commit(tmp_path, "head")
+    changed, deleted = ([link], []) if after else ([], [link])
+    moved = _MOD.sources_moved_for(tmp_path, base, changed, deleted, ["packages/app"], paths=False)
+    assert moved == (True, frozenset())
+    listed_as = "--changed-file-list" if after else "--deleted-file-list"
+    out = _run("has-config", tmp_path, link, "--base", base, "packages/app", listed_as=listed_as)
+    assert out.returncode == 0, out.stderr
+
+
 @pytest.mark.parametrize("deletes", [False, True], ids=["added", "deleted"])
 @pytest.mark.parametrize("unknown", [False, True], ids=["node10", "suffixes-unknown"])
 @pytest.mark.parametrize("holds", [False, True], ids=["no-entry", "other-entry"])

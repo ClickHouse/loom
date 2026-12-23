@@ -48,6 +48,7 @@ import argparse
 import bisect
 import contextlib
 import importlib
+import itertools
 import json
 import os
 import re
@@ -3089,33 +3090,43 @@ def _resolution_moved(
     unknown: set[Path],
     own_at: _OwnAt,
 ) -> bool:
-    """Whether a window that adds or deletes `touched` and relinks `relinked` moves an
-    import the compiler resolves to an entry of one of `packages` with no alias, each with
-    the keys of the entries it resolves so, or None for each, by the files it can take for
-    each entry and the directories a pattern target's entries lie in, at the base or the
-    head (`scip_ts_paths.resolution_candidates`, of the module `rewrite`, the package's
-    own path read at each `<nm>/<name>` where the window can move a file it takes,
-    `_OwnAt.moving`): a file it can take, under any condition, the importing file's or
-    another's, a declaration beside the file a target names, or where `typesVersions`
-    sends it, under each module suffix of a config that takes the package (`suffixes`,
-    `_suffixed`), is one the base lacks or holds and the checkout does not, or a link the
-    window changes lies on the way to it; or the window adds or deletes a module below
-    such a directory, or below a package a config whose suffixes are unknown takes
-    (`unknown`), or one whose path, or that of a link it changes, starts with that
-    package's own path at a `node_modules` (`_OwnAt.opened`) less its extension, as the
-    compiler joins a suffix to that as text (`_extensionless`; for `packages/lib` a module
-    in `packages/lib2/` counts too, which rebuilds more, never less), or below a directory
-    a link in one of those directories and packages leads to or at the file such a link
-    leads to (`_linked_below`), walked only where the window adds or deletes a module and
-    none of them is the checkout's root, which holds every module. The rewrite's one
-    target per export (`package_sources`) leaves out the others a consumer can take."""
+    """Whether a window moves an import the compiler resolves to an entry of one of
+    `packages` with no alias.
+
+    The window adds or deletes `touched` and relinks `relinked`. Each package comes with
+    the keys of the entries it resolves so, or None for each. The check reads the files the
+    compiler can take for each entry and the directories a pattern target's entries lie
+    in, at the base or the head (`scip_ts_paths.resolution_candidates`, of the module
+    `rewrite`), the package's own path at each `<nm>/<name>` where the window can move a
+    file it takes (`_OwnAt.moving`). The import moves where:
+
+    - a file it can take is one the base lacks, or holds and the checkout does not: under
+      any condition, the importing file's or another's, a declaration beside the file a
+      target names, or where `typesVersions` sends it, under each module suffix of a config
+      that takes the package (`suffixes`, `_suffixed`);
+    - a link the window changes lies on the way to such a file;
+    - the window adds or deletes a module below such a directory, or below a package a
+      config whose suffixes are unknown takes (`unknown`);
+    - the path of a module the window adds or deletes, or of a link it changes, starts with
+      such a package's own path at a `node_modules` (`_OwnAt.opened`) less its extension,
+      as the compiler joins a suffix to that as text (`_extensionless`; for `packages/lib`
+      a module in `packages/lib2/` counts too, which rebuilds more, never less);
+    - the window adds or deletes a module below a directory a link in one of those
+      directories and packages leads to, or at the file such a link leads to
+      (`_linked_below`), walked only where none of them is the checkout's root, which
+      holds every module.
+
+    The rewrite's one target per export (`package_sources`) leaves out the others a
+    consumer can take."""
     files: list[Path] = []
     roots: list[Path] = []
     # the paths of the packages of unknown suffixes as the compiler joins one to them as
     # text, each less its extension (`_extensionless`)
     beside: list[str] = []
     for (name, pkg_dir, data), keys in packages:
-        at = own_at.moving(name, pkg_dir, suffixes[pkg_dir])
+        # `_own_paths` reads the paths in node_modules for `.` alone
+        own = keys is None or "." in keys
+        at = own_at.moving(name, pkg_dir, suffixes[pkg_dir]) if own else []
         got, below = rewrite.resolution_candidates(pkg_dir, data, at_base, keys, reached_at=at)
         files += _suffixed(got, suffixes[pkg_dir])
         roots += below
@@ -3278,20 +3289,27 @@ class _Links:
 
 class _OwnAt:
     """Where a window can move a file the compiler tries for a package's own path
-    (`scip_ts_paths._own_paths`, of the module `rewrite`). It tries `<nm>/<name>` as a
-    file, a module suffix and an extension joined to it as text, in each `node_modules` on
-    its way up from the importing file, whether that one lists the name, or leads it to
-    the package, or not, and follows the links on the way: through a nearer
-    `node_modules/@x` linked to `vendor/`, `@x/lib` takes `vendor/lib.ts` before the
-    package (tsc 5.9.3). So the check reads it in each `node_modules` the `links` read
-    (`_Links.modules`), or beside the package's directory where they read none. Such a
-    file lies in the directory of `<nm>/<name>`, `<nm>/@x` for `@x/lib`, and the window
-    moves it only where that directory lists a name it takes, the window adds or deletes
-    one below the directory, or changes a link on the way to it or in it, or it cannot be
-    listed (`_near`); under a suffix that holds a `/` it lies below `<nm>/<name>`, and so
-    below its real path (`_inside`). Each directory is read once a window, so a real
-    `node_modules/@x`, which holds the links pnpm writes and no module, costs one read,
-    not one for each package and form."""
+    (`scip_ts_paths._own_paths`, of the module `rewrite`).
+
+    The compiler tries `<nm>/<name>` as a file, a module suffix and an extension joined to
+    it as text, in each `node_modules` on its way up from the importing file, whether that
+    one lists the name, or leads it to the package, or not, and follows the links on the
+    way: through a nearer `node_modules/@x` linked to `vendor/`, `@x/lib` takes
+    `vendor/lib.ts` before the package (tsc 5.9.3). So the check reads it in each
+    `node_modules` the `links` read (`_Links.modules`), or beside the package's directory
+    where they read none. Such a file lies in the directory of `<nm>/<name>`, `<nm>/@x`
+    for `@x/lib`, and the window moves it only where (`_near`):
+
+    - that directory lists a name it takes;
+    - the window adds or deletes one below the directory;
+    - the window changes a link on the way to the directory or in it;
+    - the directory cannot be listed.
+
+    Under a suffix that holds a `/` such a file lies below `<nm>/<name>`, and so below its
+    real path, where the window moves it by its name (`_inside`). Each directory is read
+    once a window, so a real `node_modules/@x`, which holds the links pnpm writes and no
+    module, costs one read, not one for each package and form; where the window changes a
+    link, each link in it is read at most once more, for where it leads (`_straight`)."""
 
     def __init__(
         self,
@@ -3300,8 +3318,8 @@ class _OwnAt:
         links: _Links,
         window: tuple[_FilesAtBase, frozenset[str], frozenset[str]],
     ) -> None:
-        self.root, self.links = root, links
-        self.as_file, self.exts = rewrite.as_file, rewrite.RESOLVED_EXTS
+        self.root, self.rewrite, self.links = root, rewrite, links
+        self.exts = rewrite.RESOLVED_EXTS
         self.at_base, self.touched, self.relinked = window
         self.below = _directories(self.touched)
         # each directory with the names a file there can move by, None for any, and those
@@ -3312,17 +3330,27 @@ class _OwnAt:
         self.scopes: dict[str, tuple[list[str], list[str]]] = {}
         # each last part of a name, under some suffixes, with the names its files take
         self.tried: dict[tuple[str, frozenset[str]], dict[str, frozenset[str] | None]] = {}
+        # each package, under some suffixes, with the paths `moving` gives for it
+        self.entries: dict[tuple[str, Path, frozenset[str]], list[Path]] = {}
+        # each real path below a scope's entry with the names a file there can move by,
+        # None for any (`_moved_in`), and each scope's real path
+        self.moved: dict[str, frozenset[str] | None] = {}
+        self.real: dict[str, str] = {}
 
     def moving(self, name: str, pkg_dir: Path, suffixes: Collection[str]) -> list[Path]:
         """The paths `<nm>/<name>` of the package named `name` in `pkg_dir` where the
         window can move a file the compiler tries for its own path under the module
-        suffixes `suffixes` (`_moves`). A suffix that holds a `/` puts such a file below a
-        name with no extension, so each directory is read for it, not only those `_open`
-        keeps."""
-        leaf, every, opened = self._scopes(name, pkg_dir)
-        tried = self._tried(leaf, suffixes)
-        scopes = every if any(below is not None for below in tried.values()) else opened
-        return [Path(scope, leaf) for scope in scopes if self._moves(scope, tried)]
+        suffixes `suffixes` (`_moves`), read once. A suffix that holds a `/` puts such a
+        file below a name with no extension, so each directory is read for it, not only
+        those `_open` keeps."""
+        key = (name, pkg_dir, frozenset(suffixes))
+        if (found := self.entries.get(key)) is None:
+            leaf, every, opened = self._scopes(name, pkg_dir)
+            tried = self._tried(leaf, suffixes)
+            scopes = every if any(below is not None for below in tried.values()) else opened
+            found = [Path(scope, leaf) for scope in scopes if self._moves(scope, tried)]
+            self.entries[key] = found
+        return list(found)
 
     def opened(self, name: str, pkg_dir: Path) -> list[Path]:
         """The paths `<nm>/<name>` of the package named `name` in `pkg_dir` whose directory
@@ -3355,7 +3383,7 @@ class _OwnAt:
         key = (leaf, frozenset(suffixes))
         if (found := self.tried.get(key)) is None:
             found = self.tried[key] = {}
-            for path in _suffixed(self.as_file(Path(), leaf), suffixes):
+            for path in _suffixed(self.rewrite.as_file(Path(), leaf), suffixes):
                 first, *rest = path.parts
                 below = found.get(first, frozenset())
                 found[first] = None if not rest or below is None else below | {rest[0]}
@@ -3375,18 +3403,63 @@ class _OwnAt:
 
     def _inside(self, path: str, names: frozenset[str]) -> bool:
         """Whether the window can move a file at one of `names` in the directory `path` a
-        scope lists, `<nm>/@x/lib` under `/native`, or below one. Such a file lies below
-        the real path of `path` at both ends but where a link the window changes lies on
-        the way to `path` or below it (`_reads_through`), so it can move only there, or
-        where that real path lists one of `names`, cannot be listed, or holds a path the
-        window adds or deletes."""
-        if self.relinked and _reads_through(self.root, self.relinked, [Path(path)]):
-            return True
+        scope lists, `<nm>/@x/lib` under `/native`, or below one.
+
+        Such a file lies below the real path of `path` at both ends but where a link the
+        window changes lies on the way to it, so it can move only where:
+
+        - such a link lies on the way to the scope or in it (`_near`, read before);
+        - such a link lies past `path`, no link straight to that real path (`_straight`),
+          or below it (`_reads_through`);
+        - such a link lies on the way to that real path (`_moved_in`);
+        - that real path cannot be listed;
+        - that real path lists one of `names`;
+        - the window adds, deletes or relinks a path at one of `names` in that real path,
+          or below one (`_moved_in`)."""
         real = self.links.real.get(path) or os.path.realpath(path)
+        if self.relinked and not self._straight(path, real):
+            if _reads_through(self.root, self.relinked, [Path(path)]):
+                return True
         listed = _listed(real, self.links.held)
-        if listed is None or os.path.relpath(real, self.root) in self.below:
-            return True
-        return not names.isdisjoint(listed)
+        moved = self._moved_in(real)
+        return listed is None or moved is None or not names.isdisjoint(listed | moved)
+
+    def _straight(self, path: str, real: str) -> bool:
+        """Whether `path` is a link straight to its real path `real`, so the walk past it
+        reads `real` alone, as pnpm's `packages/<p>/node_modules/@x/lib` lead to
+        `packages/lib`.
+
+        - Its target, joined to the real path of its directory, is `real`.
+        - Its target climbs (`..`) only at its start: after a name, the walk climbs from
+          where a link at that name leads."""
+        try:
+            target = os.readlink(path)
+        except OSError:
+            return False
+        named = itertools.dropwhile(lambda part: part in ("/", ".."), PurePosixPath(target).parts)
+        scope = os.path.dirname(path)
+        if (directory := self.real.get(scope)) is None:
+            directory = self.real[scope] = os.path.realpath(scope)
+        return ".." not in named and os.path.normpath(os.path.join(directory, target)) == real
+
+    def _moved_in(self, real: str) -> frozenset[str] | None:
+        """The names a file in the directory `real` can move by, read once.
+
+        - The first name below `real` of each path the window adds, deletes or relinks
+          there.
+        - None, for any name, where a link the window changes lies on the way to `real`."""
+        if real in self.moved:
+            return self.moved[real]
+        at = os.path.relpath(real, self.root)
+        start = _prefix(at)
+        found: frozenset[str] | None = None
+        if not any(at == p or at.startswith(_prefix(p)) for p in self.relinked):
+            window = [*self.relinked, *(self.touched if at in self.below else ())]
+            found = frozenset(
+                p[len(start) :].partition("/")[0] for p in window if p.startswith(start)
+            )
+        self.moved[real] = found
+        return found
 
     def _open(self, scope: str) -> bool:
         """Whether the window can move a file in the directory `scope` under a suffix that
@@ -3399,11 +3472,14 @@ class _OwnAt:
 
     def _near(self, scope: str) -> frozenset[str] | None:
         """The names a file the compiler tries in the directory `scope` can move by, read
-        once: those it lists, and the first below it of each path the window adds or
-        deletes below it by any name it has (`_FilesAtBase._names`), its real path among
-        them, as the base holds a file the head does not list only where the window
-        deletes it; None where any can, as where it cannot be listed or a link the window
-        changes lies on the way to it or in it (`_reads_through`)."""
+        once.
+
+        - The names `scope` lists.
+        - The first name below `scope` of each path the window adds or deletes below it,
+          by any name `scope` has (`_FilesAtBase._names`), its real path among them: the
+          base holds a file the head does not list only where the window deletes it.
+        - None, for any name, where `scope` cannot be listed, or a link the window changes
+          lies on the way to it or in it (`_reads_through`)."""
         if scope in self.near:
             return self.near[scope]
         listed = _listed(scope, self.links.held)
