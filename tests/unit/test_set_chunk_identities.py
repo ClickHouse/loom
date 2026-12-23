@@ -138,3 +138,36 @@ async def test_a_copy_s_heads_name_the_chunks_another_agent_s_rows_hold(
     monkeypatch.setattr(memory_repo, "served_key_rows", served)
     monkeypatch.setattr(memory_repo, "set_chunk_count", reach)
     assert await copy_heads_chunks(("o", "n", "a", "u", "-", "k"), None) == written
+
+
+@pytest.mark.skipif(
+    __import__("tests.unit.clickhouse_local", fromlist=["CLICKHOUSE"]).CLICKHOUSE is None,
+    reason="clickhouse binary not installed",
+)
+async def test_the_key_s_chunk_reach_of_any_writer_counts_another_agent_s_rows() -> None:
+    """On clickhouse-local: the key's rows 0 to 5 are agent b's, of user u, and row 7 is
+    stamped '-'. Agent a's own count finds none of them; the count of any writer reaches
+    past row 7, and another user's row 9 counts for neither."""
+    import json
+
+    from server.memory.domain.set_chunk_session import set_chunk_session_id
+    from server.memory.store.redaction import set_chunk_count
+    from tests.unit import clickhouse_local
+
+    def chunk(index: int, agent: str = "b", user_id: str = "u") -> str:
+        row = {"org": "o", "namespace": "n", "agent": agent, "user_id": user_id}
+        row |= {"session_id": set_chunk_session_id("k"), "parent_memory_key": "k"}
+        row |= {"chunk_index": index, "content_sha256": f"{index:064d}", "content": "x"}
+        row |= {"embedding": [0.0] * 3072}  # the column's codec declares the dimensions
+        cols = ", ".join(row)
+        return (
+            f"INSERT INTO loom.memory_chunks ({cols}) SELECT {cols} "
+            f"FROM format(JSONEachRow, $${json.dumps(row)}$$)"
+        )
+
+    rows = [chunk(i) for i in range(6)] + [chunk(7, user_id="-"), chunk(9, user_id="v")]
+    setup = ["SET enable_quantized_codec = 1", clickhouse_local.ddl("memory_chunks")]
+    ch = clickhouse_local.LocalCH(*setup, *rows)
+    assert await set_chunk_count("o", "n", "a", "u", "k", ch=ch) == 0
+    assert await set_chunk_count("o", "n", "b", "u", "k", ch=ch) == 6
+    assert await set_chunk_count("o", "n", "a", "u", "k", any_writer=True, ch=ch) == 8

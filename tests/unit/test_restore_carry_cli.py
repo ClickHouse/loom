@@ -7942,7 +7942,9 @@ def test_an_unhashed_tombstone_is_matched_to_a_refusal_of_its_own_identity(
     k12, a duplicate the writer deleted, and k13, a move's redirect a reject kept and the
     writer deleted, keep the live canonical's id below too, are no move, and are read; k14,
     a rejected row that named another moved to a live row, is a move, and is not.
-    Agent a's k8 was swept, which the delete read reads whatever its hash."""
+    Agent a's k8 was swept, which the delete read reads whatever its hash. Agent a's k16,
+    of k1's text, was withdrawn, which refuses no text: it is not read."""
+    from server.memory.domain.delete_marks import WITHDRAW_VERSION_TRACE
     from server.memory.domain.redaction_lineage import REDACTED_VALUE
     from server.memory.store.sql import SERVED_VALUE
     from tests.unit import clickhouse_local
@@ -7983,6 +7985,7 @@ def test_an_unhashed_tombstone_is_matched_to_a_refusal_of_its_own_identity(
         version("a", "k7", marker, "", **scrubbed, duplicate_of="d", status="duplicate"),
         version("a", "k8", marker, "", **scrubbed, expire_reason="blacklist.sweep:pid-1"),
         version("a", "k15", marker, "", **scrubbed, duplicate_of=duplicated),
+        version("a", "k16", "deleted", source_trace=f"{WITHDRAW_VERSION_TRACE}3"),
     ]
 
     def below(key: str, **more: str) -> str:

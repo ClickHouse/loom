@@ -1415,11 +1415,12 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   undo it: the file holds none, and the copy serves a version withdrawn after the backup
   again. List them before stopping the deployment (Lite: before step 1 of [restoring
   Lite](#restoring-lite)): `audit.list` with `event_type` `memory.delete_version` and
-  `since` the backup's start names each call, and with `event_type` `memory.restore` each
-  restore since. Once the deployment serves, withdraw again each version a row sets
-  `withdraw_version` for that no later restore brought back; one withdrawn after that
-  read is not listed. It also names each erasure but a session's that the store completed and whose request is
-  older than the ledger it reads, with its scope and its latest completion, by its
+  `since` the backup's start names each call, and a row that sets `withdraw_version` a
+  withdrawal; `memory.get` of each such key says whether the store serves its value
+  again. Once the deployment serves, withdraw again each listed version whose value the
+  store's head did not hold; one withdrawn after that read is not listed. It also names each erasure but a
+  session's that the store completed and whose request is older than the ledger it
+  reads, with its scope and its latest completion, by its
   `erasure.completed` receipt, which a saga writes before its completed row (a build
   before migration 371 wrote it best effort after), or by its ledger row in the day before
   the ledger's TTL drops it. A delete is told by the hash of the value its refusal holds,
@@ -1586,10 +1587,8 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   in the restored copy each entry the copy lacks, a dry run unless `--apply`. Every entry
   but an erasure is checked against the copy whatever its time: a write lands a while
   after it draws its time, and a step writes only what the copy does not hold. A carried
-  delete, redaction or erasure writes under its op's governed path, and with a governance
-  journal store configured hands the outbox its record first, which a backup from before
-  the removal lacks: a refused record fails the entry before it writes. An erasure
-  is run again when it completed from four times the write limit
+  delete, redaction or erasure writes under its op's governed path. An erasure is run
+  again when it completed from four times the write limit
   (`LOOM_CH_TIMEOUT_WRITE_S`) and 60 seconds, the bound on two clocks' skew, before
   `--point` on, to the second: its completion is stamped on the clock of the process that
   ran it, before its governance and audit receipts and its completed row are written. `--point` is the time the
