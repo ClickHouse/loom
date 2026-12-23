@@ -85,6 +85,7 @@ Each helper is narrow, typed and has its own test. A helper builds the input or 
 | `tests/unit/code_bundle_fakes.py`     | `World`, `FakeRepo` and `install(...)`: `code.read` with `prefix` over made-up index rows, mirror blobs and call sites                                                                                  |
 | `tests/unit/join_fake.py`             | `wire_join(...)` and `directory_row(...)`: `namespace.join` over a fake directory row, admin list and grant lookup, with the rows it writes                                                             |
 | `tests/unit/sdk_signin_header.py`     | `assert_refusal(...)`, `Op` and `blocking_get(...)`: the SDK's refusal of a sign-in token, an op that keeps each header, one blocking request                                                           |
+| `tests/unit/served_routes.py`         | `flattened(...)` and `route_bodies()`: every route the server serves, each included router's own in its place, and each non-op route's declared body                                                    |
 | `tests/knowledge_factory_example.py`  | `comparable(...)`: an example result without the values that differ between runs                                                                                                                        |
 | `tests/knowledge_factory_scripted.py` | `ScriptedLoom`: a scripted server for the knowledge factory example, with `run(...)` and `cleanup(...)` of its two commands                                                                             |
 

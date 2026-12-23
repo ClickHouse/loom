@@ -10,6 +10,7 @@ from __future__ import annotations
 import importlib
 import re
 from pathlib import Path
+from typing import get_args, get_origin
 
 import pytest
 from pydantic import BaseModel
@@ -20,11 +21,15 @@ from server.identity.api import models_grants
 from server.insights.api import models_audit
 from server.knowledge.api import models_conversations as conversations
 from server.knowledge.api import models_knowledge as knowledge
+from server.knowledge.api import models_query_history as query_history
+from server.live.api import models_sources as live_sources
 from server.memory.api import models_conflicts as conflicts
+from server.memory.api import models_crud as crud
+from server.memory.api import models_stewardship as stewardship
 from server.operations import read_projection
 from server.operations.registry import ALL_OPERATIONS
 from server.tasks.api import models_run as run
-from tests.unit.test_op_input_error_bound import _route_bodies
+from tests.unit.served_routes import route_bodies
 
 _SERVER = Path(__file__).resolve().parents[2] / "server"
 
@@ -134,15 +139,22 @@ UNPROJECTED: dict[str, str] = {
     ),
 }
 
-# The lists that take `fields`, by input, each with the row its page holds.
+# The lists that take `fields` and page rows that extend `ProjectedRow`, by input, each
+# with its row (`test_every_list_of_projected_rows_is_named`). `task.list` takes `fields`
+# too, over tasks it serves as plain objects.
 PROJECTED: dict[str, type[BaseModel]] = {
     "AuditListInput": models_audit.AuditListRow,
     "RunListInput": run.RunRow,
     "ConversationThreadsInput": conversations.ConversationThreadSummary,
+    "ConversationListSavedMessagesInput": conversations._SavedMessageHit,
     "ConflictsListInput": conflicts._ConflictRow,
     "GrantsListInput": models_grants._GrantEntry,
     "CodeReposInput": code.CodeRepoSummary,
     "KnowledgeListInput": knowledge._KnowledgeListEntry,
+    "LiveSourceListInput": live_sources.LiveSourceRow,
+    "MemoryListInput": crud._MemoryListEntry,
+    "QueryHistoryListInput": query_history.QueryHistorySource,
+    "StewardshipListInput": stewardship.StewardshipItem,
 }
 
 
@@ -164,7 +176,7 @@ def _list_inputs() -> dict[str, type[BaseModel]]:
                 # A name is the census's key: two models of one name would share a reason.
                 assert name not in out, f"two list inputs named {name}"
                 out[name] = value
-    for body in _route_bodies().values():
+    for body in route_bodies().values():
         model = body.annotation
         if (
             isinstance(model, type)
@@ -172,9 +184,9 @@ def _list_inputs() -> dict[str, type[BaseModel]]:
             and pat.fullmatch(model.__name__)
         ):
             # A body from a wire model module was found above, as this same model.
-            assert out.setdefault(model.__name__, model) is model, (
-                f"two list inputs named {model.__name__}"
-            )
+            name = model.__name__
+            assert out.get(name, model) is model, f"two list inputs named {name}"
+            out[name] = model
     return out
 
 
@@ -228,6 +240,32 @@ def test_project_rows_stamps_the_page_and_leaves_it_alone_when_unset() -> None:
         read_projection.project_rows(
             rows, models_grants._GrantEntry, ["nope"], always=frozenset({"subject"})
         )
+
+
+def _projected_rows(output: type[BaseModel]) -> set[type]:
+    """The rows that extend `ProjectedRow` an op's output lists."""
+    rows: set[type] = set()
+    for field in output.model_fields.values():
+        if get_origin(field.annotation) is list:
+            (row,) = get_args(field.annotation)
+            if isinstance(row, type) and issubclass(row, read_projection.ProjectedRow):
+                rows.add(row)
+    return rows
+
+
+def test_every_list_of_projected_rows_is_named() -> None:
+    """Fails when a list that takes `fields` and pages rows that extend `ProjectedRow` is
+    left out of PROJECTED, so that no test reads its row."""
+    inputs = _list_inputs()
+    paged = {
+        name
+        for name, model in inputs.items()
+        if "fields" in model.model_fields
+        and any(
+            _projected_rows(op.output_model) for op in ALL_OPERATIONS if op.input_model is model
+        )
+    }
+    assert paged == set(PROJECTED), sorted(paged ^ set(PROJECTED))
 
 
 def test_each_projected_input_takes_fields() -> None:
