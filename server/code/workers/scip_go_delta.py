@@ -116,6 +116,7 @@ from server.code.app.index.entry_lock import (
     check_unmoved,
     claim_tier_rows,
     give_pass_apply_up,
+    pass_move_detail,
 )
 from server.code.app.index.gitrepo import (
     UNQUOTED_PATHS,
@@ -128,7 +129,7 @@ from server.code.app.index.output_mask import Unmasked
 from server.code.app.index.sandbox import tool_mounts
 from server.code.app.index.tier_health import error_text, note_unavailable
 from server.code.app.index.untrusted_files import FileRefused
-from server.code.domain.index.compiler_tiers import owns_path
+from server.code.domain.index.compiler_tiers import owns_path, pass_moved
 from server.code.domain.index.state import REVISION_MARK, SCIP_STALE_PREFIX
 from server.code.domain.index.tier_health import (
     REFUSAL_HELD,
@@ -823,12 +824,13 @@ async def _owe_after_move(
 
 async def _uploaded(repo: CodeRepo, cfg: RepoConfig, read: Watermark) -> tuple[bool, bool]:
     """Whether an upload's batch wrote the watermark `_run_repo` read (`read_watermark`: its
-    detail names the batch, which no native write of a commit gives it), and whether a Go
-    file's fast-tier row is newer than that batch's. A Go upload sends a batch per module
+    detail names the batch, which no native write of a commit gives it, as a native move
+    names its own apply, `pass_moved`), and whether a Go file's fast-tier row is newer
+    than that batch's. A Go upload sends a batch per module
     it builds, and a batch marks only the files whose rows it read (`code_scip_apply`), so
     a file of a module it did not build, written after it, can hold a change no build
     compiled, which no window from the watermark's commit lists."""
-    if not (read.commit and read.detail):
+    if not (read.commit and read.detail) or pass_moved(read.detail):
         return False, False
     key = (cfg.org, cfg.namespace, WATERMARK, PRODUCER)
     return True, bool(await repo.paths_written_after(*key, limit=1))
@@ -1006,16 +1008,21 @@ async def _move_watermark(
     built keeps it, and the next pass runs every module from it. A pass that applied
     nothing claims the tier's rows before it reads the marks (`claim_tier_rows`); one that
     applied gives up the key its apply named once the watermark moved
-    (`give_pass_apply_up`)."""
+    (`give_pass_apply_up`), and the watermark's row names that apply beside `target`
+    (`pass_move_detail`): a pass that stops before the give-up leaves a key the next claim
+    reads as moved, and gives up with no mark. The detail names no batch, so the next pass
+    reads the move as a native one (`_uploaded`, `restamp_current`)."""
     from server.code.app.index.scip_delta import mark_uncovered
 
-    await claim_tier_rows(repo, cfg.org, cfg.namespace)
-    await mark_uncovered(repo, cfg.org, cfg.namespace, PRODUCER, target, until=stamp)
+    org, ns = cfg.org, cfg.namespace
+    await claim_tier_rows(repo, org, ns)
+    await mark_uncovered(repo, org, ns, PRODUCER, target, until=stamp)
     if set(owed) - set(kept):
         await _keep_owed(repo, cfg, kept, both := sorted({*kept, *owed}))
         kept = both
-    await repo.set_state(cfg.org, cfg.namespace, WATERMARK, target, updated_at=stamp, past=past)
-    await give_pass_apply_up(repo, cfg.org, cfg.namespace)
+    detail = pass_move_detail(org, ns)
+    await repo.set_state(org, ns, WATERMARK, target, detail=detail, updated_at=stamp, past=past)
+    await give_pass_apply_up(repo, org, ns)
     await _keep_owed(repo, cfg, kept, owed)
 
 

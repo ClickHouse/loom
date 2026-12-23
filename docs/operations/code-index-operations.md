@@ -3479,9 +3479,11 @@ too when the key names such a batch, or a native pass's apply whose move did not
 names its own apply under the key too, before its first row (`pass:` and its commit),
 but for an apply of the commit its watermark holds, and its move gives the key up. The
 move names the apply beside its commit in the watermark's row, as a batch's move names
-the batch (a Go pass's names none), so a pass that stops once its move landed, before it
-gave the key up, leaves nothing to mark: its files read current, and the next claim, a
-pass's that finds its tier current included, gives the key up. When
+the batch, so a pass that stops once its move landed, before it gave the key up, leaves
+nothing to mark: its files read current, and the next claim, a pass's that finds its
+tier current included, gives the key up. A Go pass reads a watermark so named as a
+native move's, not an upload's: it runs the window from it, and a pass that finds the
+tier current there can restamp it. When
 its move does not follow (the file-rows fence held, a failed write, a stopped process),
 the next claim, or a batch, marks the same files at that commit and gives the key up, and
 the pass goes on: a file its own window applies is built again and its mark ended, and

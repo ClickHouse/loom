@@ -400,7 +400,7 @@ async def test_first_run_is_full_over_every_module_and_applies_each_delta(monkey
     assert sorted(applied) == ["lib/a.go", "svc/a.go"]
     assert res.modules_skipped == ["code-go: experiments/broken: go mod download failed: x"]
     repo.set_state.assert_any_await(
-        "org", "code-go", "scip_commit_go", "b" * 40, updated_at=ANY, past=ANY
+        "org", "code-go", "scip_commit_go", "b" * 40, detail="", updated_at=ANY, past=ANY
     )
     # the module that would not build fails the tier's record; the pass is no error
     _org, _ns, key, value = repo.set_state.await_args.args[:4]
@@ -437,7 +437,7 @@ async def test_a_window_runs_only_the_modules_it_touched(monkeypatch, tmp_path: 
     assert harness_calls == [("a" * 40, ["svc"])]
     assert res.deltas_applied == 1 and res.modules_indexed == 0 and not res.errors
     repo.set_state.assert_any_await(
-        "org", "code-go", "scip_commit_go", "b" * 40, updated_at=ANY, past=ANY
+        "org", "code-go", "scip_commit_go", "b" * 40, detail="", updated_at=ANY, past=ANY
     )
 
 
@@ -470,7 +470,7 @@ async def test_no_go_change_in_window_advances_the_watermark_without_the_harness
         res = await w.run_pass()
     assert res.deltas_applied == 0 and not res.errors
     repo.set_state.assert_any_await(
-        "org", "code-go", "scip_commit_go", "b" * 40, updated_at=ANY, past=ANY
+        "org", "code-go", "scip_commit_go", "b" * 40, detail="", updated_at=ANY, past=ANY
     )
 
 
@@ -3124,10 +3124,12 @@ _B, _T = "b" * 40, "t" * 40
         (_B, "batch-1", ["a/x.go"], (True, True)),
         (_B, "batch-1", [], (True, False)),
         (_B, "", ["a/x.go"], (False, False)),  # a native write
+        # a native pass's move names its apply, no batch (`entry_lock.pass_move_detail`)
+        (_B, '{"batch":"pass:' + _B + '","digest":""}', ["a/x.go"], (False, False)),
         ("", "base unknown", ["a/x.go"], (False, False)),  # cleared
         ("", "", ["a/x.go"], (False, False)),  # no row
     ],
-    ids=["upload-written-after", "upload", "native", "cleared", "none"],
+    ids=["upload-written-after", "upload", "native", "native-move", "cleared", "none"],
 )
 async def test_only_a_batch_s_watermark_reads_as_an_upload_s(
     commit: str, detail: str, rows: list[str], facts: tuple[bool, bool]

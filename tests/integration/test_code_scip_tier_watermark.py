@@ -3129,6 +3129,110 @@ async def test_a_pass_that_stops_once_its_move_landed_leaves_its_files_current(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stop", ["none", "after-the-move", "at-the-move", "in-the-apply"])
+async def test_a_go_pass_that_stops_once_its_move_landed_leaves_its_files_current(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, stop: str
+) -> None:
+    """At `a` the Go file of module `cmd` calls `oldTarget`, `b` changes the call to
+    `newTarget`, and the fast tier indexed the file at `b`. A Go pass from `a` applies
+    `b`'s edges under the key its apply named and stops: after its move wrote the
+    watermark at `b`, before it gave the key up; at that write; or in its apply, after its
+    rows and before its marks. Two passes then find the tier current at the commit the
+    watermark holds. A move that landed names the apply beside `b` in the watermark's row,
+    so the file reads current from there, the first claim gives the key up and marks
+    nothing, and a pass at `c` builds the window from `b`, as after a native move with no
+    upload. An apply whose move did not land leaves `b`'s rows under `a`'s watermark, the
+    branch back at `a`: the claim marks the file stale at `b`."""
+    from server.code.app.index import gitrepo
+    from server.code.app.index import scip_delta as delta_module
+    from server.code.app.index.entry_lock import tier_rows
+
+    key = go_worker.WATERMARK
+    git_dir, c, blobs = _history(tmp_path, [GO], reverted=True)
+    org, ns = unique_org("scip-go-stopped-move"), "code-go-stopped-move"
+    cfg = _entry(monkeypatch, org, ns, git_dir, scip_producer="go")
+    repo = await _repo()
+
+    def calling(target: str) -> ScipFile:
+        calls = [ScipSymbol(qualified_name=target, line_start=1, line_end=2)]
+        return ScipFile(path=GO, symbols=calls)
+
+    _fast_tier_writes(ch_client, org, ns, [GO], _ago(180), c["a"], blobs["a"])
+    first = ScipDelta(commit=c["a"], files=[calling("oldTarget")])
+    await apply_delta(repo, org, ns, first, tier="go")
+    await _tiers_ran(repo, org, ns, _ago(120), [key], monkeypatch, commit=c["a"])
+    _fast_tier_writes(ch_client, org, ns, [GO], _ago(60), c["b"], blobs["b"])
+    windows = {(c["a"], c["b"]): [GO], (c["b"], c["c"]): [GO]}
+    builds: list[tuple[str, str, list[str]]] = []
+
+    async def harness(co: Path, base: str, head: str, out: Path, modules: list[str], cfg_: Any):
+        builds.append((base, head, list(modules)))
+        target = "newTarget" if head == c["b"] else "oldTarget"
+        delta = {"delta_version": 1, "commit": head, "files": [calling(target).model_dump()]}
+        await asyncio.to_thread((out / "cmd.json").write_text, json.dumps(delta))
+        return Unmasked(b"done cmd\n")
+
+    async def changed(co: Path, base: str, head: str, *, deleted_only: bool = False) -> list[str]:
+        return [] if deleted_only else windows.get((base, head), [])
+
+    monkeypatch.setattr(go_worker, "_resolve_paths", lambda cfg: (tmp_path, tmp_path, None))
+    monkeypatch.setattr(go_worker, "git", AsyncMock())
+    monkeypatch.setattr(go_worker, "_run_harness", harness)
+    monkeypatch.setattr(go_worker, "_module_dirs", AsyncMock(return_value=["cmd"]))
+    monkeypatch.setattr(go_worker, "_workspace_dirs", AsyncMock(return_value=[]))
+    monkeypatch.setattr(go_worker, "_changed_paths", changed)
+
+    async def native_pass(head: str) -> None:
+        await repo.set_state(org, ns, "git_head", head)
+        with monkeypatch.context() as patch:
+            patch.setattr(gitrepo, "head_sha", AsyncMock(return_value=head))
+            async with tier_rows(key, org, ns):  # as `run_tier` runs each entry
+                await go_worker._run_repo(repo, cfg, go_worker.CodeScipGoDeltaResult())
+
+    write = repo.set_state
+
+    async def set_state(o: str, n: str, state_key: str, *args: Any, **kw: Any) -> int:
+        if state_key == key:
+            raise _Stopped(f"stopped at the write of {key}")
+        return await write(o, n, state_key, *args, **kw)
+
+    with monkeypatch.context() as patch:
+        if stop == "after-the-move":
+            patch.setattr(go_worker, "give_pass_apply_up", AsyncMock(side_effect=_Stopped()))
+        elif stop == "at-the-move":
+            patch.setattr(repo, "set_state", set_state)
+        elif stop == "in-the-apply":
+            patch.setattr(delta_module, "_mark_stale", AsyncMock(side_effect=_Stopped()))
+        with pytest.raises(_Stopped) if stop != "none" else contextlib.nullcontext():
+            await native_pass(c["b"])
+    landed = stop in ("none", "after-the-move")
+    held = c["b"] if landed else c["a"]
+    assert await repo.get_state(org, ns, key) == held
+    applying = "" if stop == "none" else f"pass:{c['b']}"
+    assert await repo.get_state(org, ns, f"{key}_applying") == applying
+    # before any pass recovers it: a landed move vouches for the apply's rows
+    stale = set() if landed else {GO}
+    assert await repo.scip_stale_paths(org, ns, [GO]) == stale
+    if not landed:  # the branch goes back to the watermark's commit, as the fast tier reads
+        _fast_tier_writes(ch_client, org, ns, [GO], _ago(30), c["a"], blobs["a"])
+    for _ in range(2):
+        await native_pass(held)
+    assert builds == [(c["a"], c["b"], ["cmd"])]
+    assert await repo.get_state(org, ns, key) == held
+    assert await repo.get_state(org, ns, f"{key}_applying") == ""
+    assert await repo.scip_stale_marks(org, ns, "go") == stale
+    assert await repo.scip_stale_marks(org, ns, "go", value=c["b"]) == stale
+    assert await repo.scip_stale_paths(org, ns, [GO]) == stale
+    assert await repo.scip_stale_sample(org, ns) == stale
+    if landed:  # `c` puts back `a`'s call: a window from `b`, not a full run
+        _fast_tier_writes(ch_client, org, ns, [GO], _ago(20), c["c"], blobs["c"])
+        await native_pass(c["c"])
+        assert builds[1:] == [(c["b"], c["c"], ["cmd"])]
+        assert await repo.get_state(org, ns, key) == c["c"]
+        assert await repo.scip_stale_paths(org, ns, [GO]) == set()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("read", ["works", "fails"])
 @pytest.mark.parametrize("before", [True, False], ids=["before-the-stamp", "after"])
 @pytest.mark.parametrize("tier", ["go", "typescript", "python"])

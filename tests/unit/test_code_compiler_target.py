@@ -148,6 +148,8 @@ async def test_a_current_pass_claims_first_when_an_apply_did_not_move(
 
 _BATCH = {"detail": "batch-1"}  # a batch's watermark: its detail names the batch
 _MOVED = {"value": "u" * 40}
+# a native pass's move names its apply (`entry_lock.pass_move_detail`), no batch
+_PASS = {"detail": '{"batch":"pass:' + "t" * 40 + '","digest":""}'}
 
 
 @pytest.mark.asyncio
@@ -162,9 +164,10 @@ _MOVED = {"value": "u" * 40}
         (True, False, None, "go", False),  # it was cleared since
         (True, False, _BATCH, "go", False),  # a Go batch vouches for its modules only
         (True, False, _BATCH, "typescript", True),  # a batch's, its id kept
+        (True, False, _PASS, "go", True),  # a Go pass's move vouches for every module
     ],
     ids=["target-rows", "nothing-stale", "another-commit", "not-forward", "moved", "gone"]
-    + ["go-batch", "batch"],
+    + ["go-batch", "batch", "go-pass"],
 )
 async def test_a_current_pass_restamps_only_rows_its_target_holds(
     monkeypatch: pytest.MonkeyPatch,

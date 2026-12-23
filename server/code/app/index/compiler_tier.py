@@ -51,7 +51,7 @@ from server.code.app.index.sandbox import JobOptions, data_limited, run_job, san
 from server.code.app.index.scip_delta import DELTA_VERSIONS
 from server.code.app.index.untrusted_files import FileRefused
 from server.code.domain.index import tier_health as tier_health_rules
-from server.code.domain.index.compiler_tiers import CLOCK_MARGIN, watermark_key_for
+from server.code.domain.index.compiler_tiers import CLOCK_MARGIN, pass_moved, watermark_key_for
 from server.code.domain.index.repos import checkout_for, externally_indexed, token_refusal
 from server.code.domain.index.tier_health import REFUSAL_HELD
 from server.code.store.index import pg_scip_jobs
@@ -900,7 +900,8 @@ async def restamp_current(
     moves it, reads current from a later pass on. A newer row of another commit, from
     a fast tier on another host whose mirror is ahead of this one, keeps them all stale.
     A watermark whose stamp is not before `stamp`, or that a Go batch wrote (its detail
-    names the batch, which vouches only for the modules it holds), stays as it is, and so
+    names the batch, which vouches only for the modules it holds; a Go pass's move names
+    its apply, `pass_moved`, and vouches for every module), stays as it is, and so
     does one an uploaded batch waits to move (`pending_scip_producers`): it may have
     applied the edges of its commit to files whose rows the restamp would read current.
     It claims the tier's rows only when it finds no such batch (`claim_tier_rows`, as a
@@ -935,7 +936,8 @@ async def restamp_current(
         if not _landed_by(past + 1, read_at):
             return
         stamped, detail = entry.get("updated_at"), str(entry.get("detail") or "")
-        if stamped is None or stamped >= stamp or (producer == "go" and detail):
+        batch = producer == "go" and detail and not pass_moved(detail)
+        if stamped is None or stamped >= stamp or batch:
             return
         if not await repo.paths_written_after(*key, limit=1):
             return

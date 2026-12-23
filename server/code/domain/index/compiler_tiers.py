@@ -134,6 +134,14 @@ def moved_bases_of(detail: object) -> tuple[str, str]:
     return str(held.get("base") or ""), str(held.get("past_base") or "")
 
 
+def pass_moved(detail: object) -> bool:
+    """Whether a native pass's move wrote `detail` beside its commit: it names the apply
+    the pass named under its tier's `applying_key` (`PASS_APPLY`,
+    `entry_lock.pass_move_detail`), no batch, so the watermark vouches for every file of
+    the tier as one whose move named none does."""
+    return moved_detail_of(detail)[0].startswith(PASS_APPLY)
+
+
 def moved_by(entry: Mapping[str, Any] | None, commit: str, batch_id: str, digest: str) -> bool:
     """Whether the watermark row `entry` records the move of the attempt of `batch_id` that
     read the parts of `digest`, at `commit` (`moved_detail`)."""
