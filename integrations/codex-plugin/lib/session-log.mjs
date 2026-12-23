@@ -14,13 +14,13 @@ import { parseLines } from "./transcript.mjs";
  *  parses in under 2 ms. */
 export const SESSION_LOG_MAX = 256 * 1024;
 
-const logPath = (kind, sessionId, tmp) => sessionStatePath(kind, sessionId, { ext: ".jsonl", tmp });
+const logPath = (kind, sessionId) => sessionStatePath(kind, sessionId, { ext: ".jsonl" });
 const lineOf = (entry) => `${JSON.stringify(entry)}\n`;
 
 /** Add `entry` as one line; false when it could not, or the log is full. */
-export function appendLog(kind, sessionId, entry, { max = SESSION_LOG_MAX, tmp } = {}) {
+export function appendLog(kind, sessionId, entry, { max = SESSION_LOG_MAX } = {}) {
   if (!sessionId) return false;
-  const file = logPath(kind, sessionId, tmp);
+  const file = logPath(kind, sessionId);
   try {
     if ((fs.lstatSync(file, { throwIfNoEntry: false })?.size ?? 0) >= max) return false;
     writePrivateFile(file, lineOf(entry), { append: true });
@@ -31,10 +31,10 @@ export function appendLog(kind, sessionId, entry, { max = SESSION_LOG_MAX, tmp }
 }
 
 /** Every line that parses as an object, oldest first. */
-export function readLog(kind, sessionId, { tmp } = {}) {
+export function readLog(kind, sessionId) {
   if (!sessionId) return [];
   try {
-    const entries = parseLines(readPrivateFile(logPath(kind, sessionId, tmp)));
+    const entries = parseLines(readPrivateFile(logPath(kind, sessionId)));
     return entries.filter((e) => e && typeof e === "object" && !Array.isArray(e));
   } catch {
     return [];
@@ -42,10 +42,10 @@ export function readLog(kind, sessionId, { tmp } = {}) {
 }
 
 /** Replace the log by one entry; false when it could not. */
-export function restartLog(kind, sessionId, entry, { tmp } = {}) {
+export function restartLog(kind, sessionId, entry) {
   if (!sessionId) return false;
   try {
-    writePrivateFile(logPath(kind, sessionId, tmp), lineOf(entry));
+    writePrivateFile(logPath(kind, sessionId), lineOf(entry));
     return true;
   } catch {
     return false;

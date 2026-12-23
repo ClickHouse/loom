@@ -205,12 +205,11 @@ function sectionsFor(historyPass, firstDone) {
 }
 
 /** The prompt's recall, or null where its gates keep it from running. {res, refused,
- *  whole, text}: the pack's answer (null when none came), whether the server refused its
- *  token for good (refusedToken), the citations of the records it gives whole
- *  (renderRecall's), and the text to print. `vocabulary`: the session holds a match file,
- *  so the pack is asked for the server's vocabulary decision less `seen`. `wait`: the
- *  launcher's signal (answer). */
-async function recall(payload, prompt, token, { cwd, scopeOf, bound, vocabulary, seen, wait }) {
+ *  cites, whole, text}: the pack's answer (null when none came), whether the server refused
+ *  its token for good (refusedToken), the citations of the records it adds and of those it
+ *  gives whole (renderRecall's), and the text to print. `vocabulary`: the session holds a
+ *  match file, so the pack is asked for the server's vocabulary decision less `seen`. */
+async function recall(payload, prompt, token, { cwd, scopeOf, bound, vocabulary, seen }) {
   // A prompt that names a definition is the code index's to answer, where the code
   // plane runs: by the pointers when they are on, else by the agent's own lookup.
   const lookup = MODE === "first" && planeEnabled("code") ? codeLookup(prompt, token) : null;
@@ -267,13 +266,11 @@ async function recall(payload, prompt, token, { cwd, scopeOf, bound, vocabulary,
   const res = okBody(sent);
   const refused = refusedToken(sent);
   const accepted = acceptedSections(res, MIN_CONF);
-  if (!accepted.size) return { res, refused, whole: [], text: "" };
+  if (!accepted.size) return { res, refused, cites: [], whole: [], text: "" };
 
   // The commits the pack lists that HEAD has, asked of git together and beside
   // the event's other scripts: the prompt waits a second for them at most.
   const held = await heldCommits(res, cwd);
-  // The launcher stopped waiting: the answer is never printed, so nothing was shown.
-  if (wait?.aborted) return { res, refused, whole: [], text: "" };
   const before = shown(payload.session_id, payload.agent_id);
   const {
     text,
@@ -285,14 +282,7 @@ async function recall(payload, prompt, token, { cwd, scopeOf, bound, vocabulary,
     defer: fileHookDefers(res, prompt, cwd, scope, asksMemory),
     accepted,
   });
-  addShown(
-    payload.session_id,
-    payload.agent_id,
-    after.filter((cite) => !before.includes(cite)),
-  );
-  // A record given whole here is not printed again at a read of its file.
-  if (FILE_HOOK) holdPromptRecords(payload.session_id, whole);
-  return { res, refused, whole, text };
+  return { res, refused, cites: after.filter((cite) => !before.includes(cite)), whole, text };
 }
 
 /** The prompt's context. `wait`: the launcher's signal (loom-record), aborted once it no
@@ -319,31 +309,37 @@ async function answer(wait) {
   const scopeOf = () => (scope ??= resolveScope(cwd));
   const bound = recallBoundMs();
   const ran = ENABLED
-    ? await recall(payload, prompt, token, { cwd, scopeOf, bound, vocabulary: Boolean(match), seen, wait })
+    ? await recall(payload, prompt, token, { cwd, scopeOf, bound, vocabulary: Boolean(match), seen })
     : null;
-  const recallText = ran?.text || "";
-  if (!match) return recallText ? recallPayload(recallText) : undefined;
-  const { block, seenIds, forget } = await promptVocabulary({
-    local: localVocabulary(match, sentQuery(prompt), seen),
-    res: ran?.res,
-    refused: ran?.refused,
-    // A definition stands in for its term's line only where it was given whole: one left
-    // to the file hook or cut gave its key, not its text.
-    held: ran ? new Set([...readHeld(session, agentKey), ...ran.whole]) : undefined,
-    isStub: () => match.stub === true,
-    // A recall the server did not answer spent the prompt's bound: no second request.
-    ask: ran && !ran.res ? null : () => askVocabulary(scopeOf(), sentQuery(prompt), seen, token, bound),
-  });
-  if (forget) forgetVocabulary(session);
-  // An answer the launcher no longer waits for is never printed: its terms are not told,
-  // nor its records given.
-  if (!wait?.aborted) {
-    addSeen(session, agentKey, seenIds);
+  const vocab = match
+    ? await promptVocabulary({
+        local: localVocabulary(match, sentQuery(prompt), seen),
+        res: ran?.res,
+        refused: ran?.refused,
+        // A definition stands in for its term's line only where it was given whole: one left
+        // to the file hook or cut gave its key, not its text.
+        held: ran ? new Set([...readHeld(session, agentKey), ...ran.whole]) : undefined,
+        isStub: () => match.stub === true,
+        // A recall the server did not answer spent the prompt's bound: no second request.
+        ask: ran && !ran.res ? null : () => askVocabulary(scopeOf(), sentQuery(prompt), seen, token, bound),
+      })
+    : null;
+  if (vocab?.forget) forgetVocabulary(session);
+  // An answer the launcher no longer waits for is never printed: its records are not shown,
+  // nor its terms told. Checked after the last await: either request can outlast the wait.
+  if (wait?.aborted) return undefined;
+  if (ran) {
+    addShown(session, payload.agent_id, ran.cites);
+    // A record given whole here is not printed again at a read of its file.
+    if (FILE_HOOK) holdPromptRecords(session, ran.whole);
+  }
+  if (vocab) {
+    addSeen(session, agentKey, vocab.seenIds);
     // `forget` has just removed the match and paths files: nothing reads what was given
     // whole before the next start clears it.
-    if (ran && !forget) addHeld(session, agentKey, ran.whole);
+    if (ran && !vocab.forget) addHeld(session, agentKey, ran.whole);
   }
-  const text = [block ? vocabularyContext(block.text) : "", recallText].filter(Boolean).join("\n\n");
+  const text = [vocab?.block ? vocabularyContext(vocab.block.text) : "", ran?.text || ""].filter(Boolean).join("\n\n");
   return text ? recallPayload(text) : undefined;
 }
 

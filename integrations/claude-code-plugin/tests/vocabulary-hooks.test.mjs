@@ -389,24 +389,32 @@ for (const [name, answer] of [
   });
 }
 
-test("a prompt's terms and records are not held when the launcher stopped waiting for its answer", async (t) => {
-  // The recall's pack, which gives a definition whole, comes after the launcher's 50 ms:
-  // nothing is printed.
-  let answered = false;
-  const box = await fixture(t, async () => {
-    await sleep(400);
-    answered = true;
-    return pack({ lines: [definition("customer: a paying account (definition)")], cites: [BY] });
+// The recall's pack gives a definition whole. A match file with the terms asks no more; a
+// stub, with no vocabulary decision in the pack, also asks namespace.try_ontology.
+for (const [late, res, lateUrl, waitMs] of [
+  ["its recall's pack", { vocabulary_manifest: MANIFEST }, "/v1/context.pack", 50],
+  ["the try after its recall's pack", null, "/v1/namespace.try_ontology", 500],
+]) {
+  test(`a prompt's terms and records are not held when the launcher stopped waiting for ${late}`, async (t) => {
+    const answered = [];
+    const box = await fixture(t, async (url) => {
+      if (url === lateUrl) await sleep(waitMs + 350);
+      answered.push(url);
+      return url === "/v1/context.pack"
+        ? pack({ lines: [definition("customer: a paying account (definition)")], cites: [BY] })
+        : { matched: [{ id: CUSTOMER_ID }], text: `${HEAD}\n- customer — from try`, entries: 3 };
+    });
+    box.started(res);
+    const payload = { cwd: box.tmp, session_id: "session", prompt: "why is the customer count off?" };
+    const driver = lateLauncher(box.tmp, PROMPT_HOOK, payload, waitMs);
+    assert.deepEqual(await box.start(driver, [], {}), { code: 0, out: "[null]", err: "" });
+    assert.equal(answered.at(-1), lateUrl, "it came while the hook still ran");
+    assert.equal(box.has("shown-records", ".jsonl"), false);
+    assert.equal(box.has("file-context"), false);
+    assert.deepEqual(box.seen(), []);
+    assert.equal(box.has("vocabulary-held"), false);
   });
-  box.started({ vocabulary_manifest: MANIFEST });
-  const payload = { cwd: box.tmp, session_id: "session", prompt: "why is the customer count off?" };
-  const driver = lateLauncher(box.tmp, PROMPT_HOOK, payload);
-  assert.deepEqual(await box.start(driver, [], {}), { code: 0, out: "[null]", err: "" });
-  assert.ok(answered, "the pack came while the hook still ran");
-  assert.equal(box.has("shown-records", ".jsonl"), false);
-  assert.deepEqual(box.seen(), []);
-  assert.equal(box.has("vocabulary-held"), false);
-});
+}
 
 test("LOOM_VOCABULARY=off tells no term and sends no vocabulary field", async (t) => {
   const box = await fixture(t, () => pack(), { LOOM_VOCABULARY: "off" });

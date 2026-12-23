@@ -5,15 +5,15 @@ import { pathToFileURL } from "node:url";
 
 const CLIENT = new URL("../lib/loom-client.mjs", import.meta.url).href;
 
-/** Write a script to `dir` that runs `hook` on `payload` as loom-record does, waits 50 ms
+/** Write a script to `dir` that runs `hook` on `payload` as loom-record does, waits `waitMs`
  *  for its answer, and prints the answers it got as JSON; its path. */
-export function lateLauncher(dir, hook, payload) {
+export function lateLauncher(dir, hook, payload, waitMs = 50) {
   const file = path.join(dir, "driver.mjs");
   const args = [JSON.stringify(payload), [pathToFileURL(hook).href]].map((v) => JSON.stringify(v)).join(", ");
   fs.writeFileSync(
     file,
     `import { runHooksTogether } from ${JSON.stringify(CLIENT)};
-     process.stdout.write(JSON.stringify(await runHooksTogether(${args}, undefined, [50])));\n`,
+     process.stdout.write(JSON.stringify(await runHooksTogether(${args}, undefined, [${waitMs}])));\n`,
   );
   return file;
 }
