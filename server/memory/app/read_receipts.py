@@ -1311,6 +1311,13 @@ records_write_check: Final = records_receipts(
 )
 
 
+def resting_items(input: Any, out: Any) -> list[Item]:
+    """decision.record: each document its answer names as resting on a decision the call
+    changed (`resting_documents`, by title), under the namespace that holds it. The
+    listing reads no revision, so none is recorded (version 0)."""
+    return [Item(DOCUMENT, d.namespace, d.source_uri, 0) for d in out.resting_documents]
+
+
 def pr_block_items(input: Any, out: Any) -> list[Item]:
     """decision.pr_block: each decision its block prints. A decision is read from its
     record, which holds no version of the row, so none is recorded."""

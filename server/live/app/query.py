@@ -874,16 +874,15 @@ def _served_legs(
     """The legs the answer served from, for its read receipts, each with its call's place
     in the request (`_Done.at`): the leg of each call whose answer holds what it read
     (`done`, the calls the planner filled in), less one the reply budget refused
-    (`reply_budget_too_small`). A call that answers none of its rows
-    drops its leg: a reduction whose rows could not be stored (`unavailable: budget`),
-    whose handle was gone (`not_found: handle_not_found`) or whose statement stopped. A
-    call whose reply carries its first `inline` rows, the rest stored in a handle for its
-    `next`, keeps every row its leg read: the handle holds them for this caller alone, and
-    a page read or a reduction of it runs no leg and writes no receipt. A cut whose rows
-    could not be stored keeps its first `inline` rows alone (`_first_rows`), as a reply
-    cut of `search.query`'s live list does; a reduction's groups stand for every row its
-    leg read. A leg that answered nothing writes no receipt either
-    (`live_receipt_items`)."""
+    (`reply_budget_too_small`). A call that answers none of its rows drops its leg: a
+    reduction whose rows could not be stored (`unavailable: budget`), whose handle was
+    gone (`not_found: handle_not_found`) or whose statement stopped. A call whose reply
+    carries its first `inline` rows, the rest stored in a handle for its `next`, keeps
+    every row its leg read: the handle holds them for this caller alone, and a page read
+    or a reduction of it runs no leg and writes no receipt. A cut whose rows could not be
+    stored keeps its first `inline` rows alone (`_first_rows`), as a reply cut of
+    `search.query`'s live list does; a reduction's groups stand for every row its leg
+    read. A leg that answered nothing writes no receipt either (`live_receipt_items`)."""
     filled = {d.at: d for d in done if d.refusal is None}
     served: list[LegResult] = []
     for at, leg in legs:

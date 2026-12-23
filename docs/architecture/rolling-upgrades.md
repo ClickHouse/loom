@@ -16725,21 +16725,22 @@ in ClickHouse as before.
      digest and N's pages; the mixed-version gate does not check this rule.
 
 724. **Receipts of the history, grep, live, code, decision, run, timeline, related and
-     inspect reads and of a write's conflict check** (rows of `loom.read_receipts` and
-     `loom.read_receipts_private`; migration 371 holds no statement): N writes a
-     `memory` receipt for each version `memory.history` lists, each event, related row
-     and listed row of `memory.timeline`, `memory.related` and `memory.inspect`, each
-     decision `decision.pr_block`, `code.why`, `code.catch_up` and `code.review_brief`
-     print and `run.get` lists, filing those of `run.get` and `decision.pr_block` under
-     the run the call is made in rather than the run their `run_id` names, and each
-     close row the conflict check of `memory.set`, `memory.pin`, `memory.bulk_set` and
-     `memory.set_from_messages` serves as `peers`; a `document` receipt for each
-     document a `knowledge.grep` line was served from; `live_op` and `live_item`
-     receipts for the legs `live.query` served, counting every row of a call whose rest
-     a cut stored in a handle; and a `code_unit` receipt for each unit of code
-     `code.search`, `code.symbol`, `code.edit_context`, `code.trace` and `code.ask`
-     serve or cite ([read receipts](read-receipts.md#kinds)). N-1 writes none of those
-     rows. Over MCP both builds label `memory.history`, `memory.timeline`,
+     inspect reads, of a write's conflict check and of a decision's resting documents**
+     (rows of `loom.read_receipts` and `loom.read_receipts_private`; migration 371 holds
+     no statement): N writes a `memory` receipt for each version `memory.history` lists,
+     each event, related row and listed row of `memory.timeline`, `memory.related` and
+     `memory.inspect`, each decision `decision.pr_block`, `code.why`, `code.catch_up`
+     and `code.review_brief` print and `run.get` lists, filing those of `run.get` and
+     `decision.pr_block` under the run the call is made in rather than the run their
+     `run_id` names, and each close row the conflict check of `memory.set`,
+     `memory.pin`, `memory.bulk_set` and `memory.set_from_messages` serves as `peers`; a
+     `document` receipt for each document a `knowledge.grep` line was served from and
+     each document `decision.record` names as resting on the decision it changed;
+     `live_op` and `live_item` receipts for the legs `live.query` served, counting every
+     row of a call whose rest a cut stored in a handle; and a `code_unit` receipt for
+     each unit of code `code.search`, `code.symbol`, `code.edit_context`, `code.trace`
+     and `code.ask` serve or cite ([read receipts](read-receipts.md#kinds)). N-1 writes
+     none of those rows. Over MCP both builds label `memory.history`, `memory.timeline`,
      `memory.related` and `decision.pr_block` with the session's run and stamp it into
      the writes, through their `run_id` field (`takes_run`); N also labels
      `knowledge.grep`, `live.query`, `memory.inspect`, `run.get` and the eight code

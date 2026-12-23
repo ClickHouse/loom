@@ -563,3 +563,29 @@ async def test_the_rationale_rows_are_receipted_in_the_trunk_at_the_version_read
     assert receipt_fakes.receipts_of(written) == [
         receipt_fakes.receipt(MEMORY, "code-trunk", "design/a", 3)
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_run_decision_recorded_in_another_namespace_is_receipted_where_it_is_held(
+    wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch, written: list[list[dict[str, Any]]]
+) -> None:
+    """A run in `team` that recorded a decision in `shared`: the brief cites it as a run
+    row in the run's namespace, and its one receipt names `shared`, which holds the row,
+    at the version its record was read with. Fails when the run row adds a receipt in
+    `team`, which holds no such key."""
+    wired["links"] = [_link(7, "team", "r1")]
+    wired["reads"].heads = [_head("team", "r1")]
+
+    async def _decisions(org: str, ns: str, run_ids: list[str], *, per_run: int) -> Any:
+        return {"r1": [_decision("deploy/order", "shared", "r1", version=4)]}
+
+    monkeypatch.setattr(linked_runs, "decisions_for_runs", _decisions)
+    brief = CodeReviewBriefInput(org=ORG, namespace=NS, pr_number=7, tier="standard")
+    out = await OP.handler(brief)
+    await after_write.drain()
+    cited = out.sections["rationale"]["run_rows"]
+    assert [(r["namespace"], r["memory_key"]) for r in cited] == [("team", "deploy/order")]
+    assert sorted(receipt_fakes.receipts_of(written)) == [
+        receipt_fakes.receipt(MEMORY, NS, "design/a", 0),
+        receipt_fakes.receipt(MEMORY, "shared", "deploy/order", 4),
+    ]

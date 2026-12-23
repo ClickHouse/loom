@@ -28,7 +28,7 @@ DIRECTORY = (
 )
 OTHER_RECORD = (
     "a record of a kind the receipt store does not model (a task, run, question, "
-    "conversation, structured record, tracker item, report, correction, dataset, "
+    "conversation, structured record, tracker item, report, correction, dataset, digest, "
     "working-memory block or session brief)"
 )
 CODE_HISTORY = (
@@ -87,15 +87,13 @@ _ASSISTANT_OPS: Final = ("assistant.ask",)
 # memory.append_batch stores episodic rows, which carry no embedding, so its write runs no
 # conflict check and serves no peers to receipt.
 _WRITE_OPS: Final = (
-    "context.offload", "decision.outcome", "decision.record", "entity.decide",
-    "experiment.record", "hypothesis.record", "knowledge.add", "knowledge.bulk_add",
-    "knowledge.dataset_approve", "knowledge.delete", "knowledge.draft_decide",
-    "knowledge.update_metadata", "knowledge.upsert", "memory.append_batch",
-    "memory.consolidate", "memory.import_curated", "memory.move", "memory.record.write",
-    "memory.set_aside", "namespace.guide_set", "observe.record", "procedure.evolve",
-    "procedure.fork", "procedure.revise", "question.answer", "question.ask",
-    "requirement.record", "run.intent", "session.brief_save", "skill.decide", "skill.fork",
-    "skill.save", "stewardship.review",
+    "context.offload", "entity.decide", "experiment.record", "hypothesis.record", "knowledge.add",
+    "knowledge.bulk_add", "knowledge.dataset_approve", "knowledge.delete", "knowledge.draft_decide",
+    "knowledge.update_metadata", "knowledge.upsert", "memory.append_batch", "memory.consolidate",
+    "memory.import_curated", "memory.move", "memory.record.write", "memory.set_aside",
+    "namespace.guide_set", "observe.record", "procedure.evolve", "procedure.fork",
+    "procedure.revise", "question.answer", "question.ask", "requirement.record", "run.intent",
+    "session.brief_save", "skill.decide", "skill.fork", "skill.save", "stewardship.review",
 )  # fmt: skip
 
 _CONFIG_OPS: Final = (
@@ -125,7 +123,7 @@ _OTHER_RECORD_OPS: Final = (
     "knowledge.corrections.apply", "knowledge.corrections.cancel",
     "knowledge.corrections.checkpoint", "knowledge.corrections.close", "knowledge.corrections.get",
     "knowledge.corrections.list", "knowledge.corrections.open", "knowledge.dataset_get",
-    "knowledge.reports.get", "knowledge.reports.list", "memory.record.conflicts",
+    "knowledge.reports.get", "knowledge.reports.list", "memory.digests", "memory.record.conflicts",
     "memory.record.history", "memory.record.query", "run.active", "run.list", "session.brief_list",
     "task.accept", "task.block", "task.cancel", "task.claim", "task.complete", "task.create",
     "task.defer", "task.fail", "task.get", "task.heartbeat", "task.history", "task.list",
@@ -147,8 +145,8 @@ _DERIVED_OPS: Final = (
     "code.draft_targets", "code.map", "code.path_guards", "code.pr_check", "code.rename_plan",
     "code.setting_facts", "code.test_gate", "code.test_home", "code.tests_for", "code.verify",
     "code.verify_citations", "insights.query", "knowledge.citations.check", "memory.aggregate",
-    "memory.digests", "memory.instructions_plan", "memory.outline", "namespace.try_ontology",
-    "namespace.tune", "namespace.validate", "skill.check",
+    "memory.outline", "namespace.try_ontology", "namespace.tune", "namespace.validate",
+    "skill.check",
 )  # fmt: skip
 
 _GRAPH_OPS: Final = (
@@ -187,10 +185,10 @@ _DATASET_QUERY_OPS: Final = ("knowledge.query",)
 
 _LATER_OPS: Final = (
     "code.callees", "code.callers", "code.context_pack", "code.enclosing", "code.examples",
-    "code.files", "code.grep", "code.impact", "code.outline", "code.read", "decision.precedents",
-    "knowledge.covering", "knowledge.outline", "knowledge.source.live", "knowledge.synthesize",
-    "memory.demonstrate", "memory.recall", "procedure.locate", "profile.render",
-    "profile.structured", "session.brief_get",
+    "code.files", "code.grep", "code.impact", "code.outline", "code.read", "decision.outcome",
+    "decision.precedents", "knowledge.covering", "knowledge.outline", "knowledge.source.live",
+    "knowledge.synthesize", "memory.demonstrate", "memory.instructions_plan", "memory.recall",
+    "procedure.locate", "profile.render", "profile.structured", "session.brief_get",
 )  # fmt: skip
 
 NO_RECEIPT: Final[dict[str, str]] = _named_once(

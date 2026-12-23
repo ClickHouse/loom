@@ -118,15 +118,16 @@ def catch_up_items(input: Any, out: Any) -> list[Item]:
 
 def brief_items(input: Any, out: Any) -> list[Item]:
     """code.review_brief: the rationale's rows, in the trunk it read them from
-    (`_rationale_namespace`) at the version that read noted, its run rows, the decisions
-    of the reading order's steps, and those of the PR's linked runs. A stored section
+    (`_rationale_namespace`) at the version that read noted, the decisions of the reading
+    order's steps, and those of the PR's linked runs (`runs`), each in the namespace that
+    holds it. A run row (`run_rows`) cites one of those decisions under its run's
+    namespace, which need not hold it, so its receipt is the run's. A stored section
     holds no version, so its rows' versions are not recorded."""
     rationale = out.sections.get(RATIONALE) or {}
     trunk = out._rationale_namespace
     pairs = [(trunk, str(row.get("memory_key") or "")) for row in rationale.get("rows") or ()]
     steps = (out.sections.get("symbols") or {}).get("steps") or ()
-    refs = [*(rationale.get("run_rows") or ())]
-    refs += [ref for step in steps for ref in step.get("decisions") or ()]
+    refs = [ref for step in steps for ref in step.get("decisions") or ()]
     return keyed_items([*pairs, *_refs(refs)]) + run_decision_items(out.runs)
 
 

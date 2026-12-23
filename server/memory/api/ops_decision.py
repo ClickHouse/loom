@@ -24,7 +24,7 @@ from server.memory.app.decision import (
 )
 from server.memory.app.decision_review import handle_decision_review, review_audit_subject
 from server.memory.app.pr_block import handle_decision_pr_block
-from server.memory.app.read_receipts import pr_block_items, records_receipts
+from server.memory.app.read_receipts import pr_block_items, records_receipts, resting_items
 from server.memory.app.review_queue import handle_decision_review_queue
 from server.memory.domain.read_receipts import RECEIPT_COVERAGE_MIGRATION
 from server.operations.base import Operation, Role
@@ -35,7 +35,10 @@ decision_record = Operation(
     maturity="experimental",
     input_model=DecisionRecordInput,
     output_model=DecisionRecordOutput,
-    handler=handle_decision_record,
+    # The write has landed when its receipts are built, so it queues them (`writes`).
+    handler=records_receipts(resting_items, required_from=RECEIPT_COVERAGE_MIGRATION, writes=True)(
+        handle_decision_record
+    ),
     # Same category+scenario → supersedes; the record plane is versioned.
     idempotent=True,
     required_role=Role.WRITER,

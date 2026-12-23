@@ -63,12 +63,14 @@ STORE = "crs-" + "0" * 24
 # When a redacted row was redacted: any time, since a note reads only that it is set.
 _REDACTED_AT = datetime(2026, 1, 1, tzinfo=UTC)
 
-# The receipted writes: their receipts are the close rows their conflict check served.
+# The receipted writes: their receipts are what their answer names beside the write, the
+# close rows their conflict check served or the documents resting on a decision.
 _WRITES = {
     "memory.set",
     "memory.pin",
     "memory.bulk_set",
     "memory.set_from_messages",
+    "decision.record",
 }
 # Every op whose answer is receipted.
 RECEIPTED = {
@@ -2811,6 +2813,11 @@ def _record_answers(
         MemorySetFromMessagesOutput,
     )
     from server.memory.api.models_crud import MemorySetInput, MemorySetOutput
+    from server.memory.api.models_decision import (
+        DecisionRecordInput,
+        DecisionRecordOutput,
+        RestingDocumentOut,
+    )
     from server.memory.api.models_graph import MemoryRelatedInput, MemoryRelatedOutput
     from server.memory.api.models_inspect import MemoryInspectInput, MemoryInspectOutput
     from server.memory.api.models_pr_block import DecisionPrBlockInput, DecisionPrBlockOutput
@@ -2941,6 +2948,20 @@ def _record_answers(
             [_receipt(MEMORY, "n", "k", 7)],
         ),
         "memory.set": (write, MemorySetOutput(version=1, peers=[peer]), _no_note, unrecorded),
+        # A document resting on the decision the call changed, named by title: its listing
+        # reads no revision.
+        "decision.record": (
+            DecisionRecordInput(**ident, category="c", scenario="s", reasoning="r", outcome="o"),
+            DecisionRecordOutput(
+                memory_key="k",
+                record_id="i",
+                resting_documents=[
+                    RestingDocumentOut(namespace="d", source_uri="doc://a", title="A")
+                ],
+            ),
+            _no_note,
+            [_receipt(DOCUMENT, "d", "doc://a", 0)],
+        ),
         "memory.pin": (write, MemorySetOutput(version=1, peers=[peer]), _no_note, unrecorded),
         "memory.bulk_set": (
             MemoryBulkSetInput(**ident, entries=entries),

@@ -42,9 +42,10 @@ CODE_UNIT = "code_unit"
 # process runs it, since an older one serves those reads with no receipt committed.
 RECEIPT_COMMIT_MIGRATION: Final = 340  # not a setting: the number of the gate migration
 # The migration of the release that receipts the history, grep, live, code, decision,
-# timeline, related and inspect reads and a write's conflict check: an older process
-# serves them with no receipt, so `audit_reads_required` waits on their receipts only once
-# every live process runs it (`records_receipts`' `required_from`).
+# `run.get`, timeline, related and inspect reads, a write's conflict check and a
+# decision's resting documents: an older process serves them with no receipt, so
+# `audit_reads_required` waits on their receipts only once every live process runs it
+# (`records_receipts`' `required_from`).
 RECEIPT_COVERAGE_MIGRATION: Final = 371  # not a setting: the number of the gate migration
 # A locator past this many characters is kept as its digest (`sha256:<hex>`).
 # not a setting: bounds one key, alike on every deployment
