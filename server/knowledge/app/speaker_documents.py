@@ -22,6 +22,7 @@ from typing import Any, Literal
 
 from server.auth.context import current_auth_var
 from server.clients import slack
+from server.core import label_scope
 from server.core.background import bounded_gather
 from server.core.ch import sequential_reads
 from server.core.pg_lease import PublicationPending
@@ -236,7 +237,10 @@ def _parsed_map(text: str, item_time: datetime | None) -> TurnMap | None:
     return drive_export_turn_map(text, item_time=item_time) or paragraph_turn_map(text)
 
 
-async def _loaded(org: str, ns: str, rows: Sequence[DocumentRow]) -> dict[str, LoadedDoc]:
+async def loaded(org: str, ns: str, rows: Sequence[DocumentRow]) -> dict[str, LoadedDoc]:
+    """Each discussion document of `rows`, heads already read, with its turn map: the
+    stored one at its revision, else one read from the text (a Meet export's markers, or
+    `<label>: ` paragraphs); a document with neither is left out. One statement."""
     maps = await discussion_reads.turn_maps(org, ns, [(r.source_uri, r.revision) for r in rows])
     out: dict[str, LoadedDoc] = {}
     for row in rows:
@@ -273,7 +277,7 @@ async def load_current(org: str, ns: str, uris: Sequence[str]) -> dict[str, Load
     if not uris:
         return {}
     rows = await documents_store.get_many_by_uris(org, ns, list(uris), own_write=True)
-    return await _loaded(org, ns, rows)
+    return await loaded(org, ns, rows)
 
 
 async def load_deleted(org: str, ns: str, uris: Sequence[str]) -> dict[str, LoadedDoc]:
@@ -282,7 +286,7 @@ async def load_deleted(org: str, ns: str, uris: Sequence[str]) -> dict[str, Load
     if not uris:
         return {}
     rows = await documents_store.get_many_by_uris(org, ns, list(uris), include_superseded=True)
-    return await _loaded(org, ns, [r for r in rows if r.superseded_at is not None])
+    return await loaded(org, ns, [r for r in rows if r.superseded_at is not None])
 
 
 @dataclass(frozen=True, slots=True)
@@ -1074,28 +1078,33 @@ async def derived_heads(org: str, ns: str, uris: Sequence[str]) -> dict[str, Doc
 
 @dataclass(frozen=True, slots=True)
 class ServedHead:
-    """A live head as a read of its namespace serves it."""
+    """A live head as a read of its namespace serves it to the caller."""
 
     row: DocumentRow  # its stored text in `row.content`: what the person is matched in
-    served: str  # the text `knowledge.get` serves: the passages its original hid left out
-    # A copy every read withholds while its source's connection is unverified: no text
-    # is served.
+    # A head the read withholds: a copy every read withholds while its source's connection
+    # is unverified, or a row the caller's label scope leaves out. No text is served.
     withheld: bool = False
 
+    def served(self, op: str) -> str:
+        """The text a read of `op` serves: the stored one without the passages its
+        original hid (`hidden_reads.served`); '' for a withheld head."""
+        if self.withheld:
+            return ""
+        r = self.row
+        return hidden_reads.served(r.content, r.hidden_json, r.hidden_visible, op=op).text
 
-async def served_heads(org: str, ns: str, uris: Sequence[str], *, op: str) -> dict[str, ServedHead]:
-    """`derived_heads` as a read of `op` serves them to its caller: a copy every read
-    withholds (`copy_freshness`) is `withheld`, with no text served, and each other one
-    carries the text served without the passages its original hid
-    (`hidden_reads.served`)."""
+
+async def served_heads(org: str, ns: str, uris: Sequence[str]) -> dict[str, ServedHead]:
+    """`derived_heads` as a read of `ns` serves them to its caller: a copy every read
+    withholds (`copy_freshness`) and a row the caller's label scope leaves out
+    (`label_scope.admits`, as `knowledge.get` asks it) are `withheld`."""
     heads = await derived_heads(org, ns, uris)
+    if not heads:
+        return {}
     served = set(await copy_freshness.served(org, ns, sorted(heads)))
+    label = await label_scope.scope(org, [ns])
     return {
-        u: ServedHead(
-            h, hidden_reads.served(h.content, h.hidden_json, h.hidden_visible, op=op).text
-        )
-        if u in served
-        else ServedHead(h, "", withheld=True)
+        u: ServedHead(h, withheld=u not in served or not label_scope.admits(h, label))
         for u, h in heads.items()
     }
 

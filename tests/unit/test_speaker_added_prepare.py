@@ -63,7 +63,12 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         texts = w.texts  # type: ignore[attr-defined]
         return {
             u: SimpleNamespace(
-                content=texts[(ns, u)], revision=2, tags=[], hidden_json="", hidden_visible=[]
+                namespace=ns,
+                content=texts[(ns, u)],
+                revision=2,
+                tags=[],
+                hidden_json="",
+                hidden_visible=[],
             )
             for u in uris
             if (ns, u) in texts

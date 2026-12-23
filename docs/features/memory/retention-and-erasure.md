@@ -1295,24 +1295,24 @@ namespaces checked, only the documents left out or with names deselected, and th
 preview's `preview_sha256`, which the server checks against the preview's record. A
 preview by `upstream_ids` alone names nothing an erasure takes: the builders refuse it
 before anything is sent, and the dashboard offers no **Continue**, since the
-change-history rows and mirror copies it lists are for review only. The
-body never grows with the person's documents, and no count of them refuses a request or
-stops an erasure: the saga reads every list a page at a time. A person's words that
-changed in a selected document or an added row since the preview, or a preview Loom no longer confirms
-(more than 89 days old, or taken by an earlier release), answer `PRECONDITION_FAILED`
+change-history rows and mirror copies it lists are for review only. The body never grows
+with the person's documents, and no count of them refuses a request or stops an erasure:
+the saga reads every list a page at a time. A person's words that changed in a selected
+document or an added row since the preview, or a preview Loom no longer confirms (more
+than 89 days old, or taken by an earlier release), answer `PRECONDITION_FAILED`
 `preview_stale`: preview again. A request with no `preview_id`, built by a dashboard tab
-loaded before an upgrade or an earlier CLI or SDK, answers `preview_stale` too: reload the
-dashboard, or upgrade the CLI or SDK, then preview again. A `preview_turns` key is ignored
-and named in `ignored_args`. The request answers `in_progress`; follow it with `erasure.status`, which
-counts the documents rewritten, turns removed, titles rewritten and kept, decisions
-deleted, documents found after the preview, name-only documents not erased and deleted
-documents purged, and the derived rows erased and scrubbed by kind
+loaded before an upgrade or an earlier CLI or SDK, answers `preview_stale` too: reload
+the dashboard, or upgrade the CLI or SDK, then preview again. A `preview_turns` key is
+ignored and named in `ignored_args`. The request answers `in_progress`; follow it with
+`erasure.status`, which counts the documents rewritten, turns removed, titles rewritten
+and kept, decisions deleted, documents found after the preview, name-only documents not
+erased and deleted documents purged, and the derived rows erased and scrubbed by kind
 (`derived_erased`, `derived_scrubbed`) and those left outside its reach
 (`derived_outside_scope`). A held derived document is erased at its hold's release and
 counted then, in namespaces you administer, where `held_derived` lists those still
 waiting. Every preview and receipt carries `derived_line` and every receipt
-`held_sentence`, the same words for every person
-([derived rows](../../architecture/speaker-erasure.md#derived-rows)).
+`held_sentence`, the same words for every person ([derived
+rows](../../architecture/speaker-erasure.md#derived-rows)).
 
 A legal hold wins: a held document keeps the person's turns, searchable, until the hold
 is released, and the release erases them; `waiting_on_holds` counts its turns. Decisions
@@ -1452,11 +1452,11 @@ after the confirmation.
 The receipt lists each added row you can read with its outcome, in the same words in the
 CLI and the dashboard, and the source that holds a synced one upstream, counts those
 erased by kind, and names the repository documents to follow up. A completed person
-erasure's **Details** offers **Preview again** beside its added rows, within 89 days of its
-request: the preview carries the erasure's added rows and the rows it left out, and names
-none in a namespace you do not read. How the rows are
-recorded and erased:
-[rows added from the identifier search](../../architecture/speaker-erasure.md#rows-added-from-the-identifier-search).
+erasure's **Details** offers **Preview again** beside its added rows, within 89 days of
+its request: the preview carries the erasure's added rows and the rows it left out, and
+names none in a namespace you do not read. How the rows are recorded and erased: [rows
+added from the identifier
+search](../../architecture/speaker-erasure.md#rows-added-from-the-identifier-search).
 
 #### Words kept out after erasures
 

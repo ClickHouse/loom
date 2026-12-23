@@ -637,27 +637,32 @@ that may not list the org, `namespace.list_mine`.
 Each key is read again (`speaker_added.Resolver`): a document in its page's namespace, a
 memory id in the one namespace holding it that the caller reads
 (`id_namespace.namespaces_for_ids`), a mirror, code store or derived shadow answered as
-none. A copy that every read of its namespace withholds while its source's connection is
-unverified (`copy_freshness`) is read as missing too
-(`speaker_documents.served_heads`). A memory's head is read current from the memory authority under the caller's label
-scope (`id_namespace.heads_by_ids`), the Postgres head under the Postgres memory
-authority. A key the caller cannot read and one that does not exist get the same answer,
-`missing`, so the call confirms no id. Each line of the row's current text is matched
-against the hashes of the person's forms (`keep_out.form_hashes`: an email or a mention
-in any case, a login as written); a row with no matching line is `no_match`. A line's
-kind is that of the person's form it holds (`keep_out.form_kinds`): `@` and a login or a
-chat member id is an identifier, not a display name. A high-sensitivity memory is matched
-by its key alone and listed without its value. The answer lists the record's added rows
-500 at a time (`added_next` reads the next page), each one in a namespace the current
-caller reads, with the lines that name the person read from its current text now, each
-with how it writes the person (`kind`: `identifier`, `display_name` or `name`, which a
+none. A document is read as `knowledge.get` serves it to the caller
+(`speaker_documents.served_heads`): a copy that every read of its namespace withholds
+while its source's connection is unverified (`copy_freshness`), and a row the caller's
+label scope leaves out, such as one carrying a removal the caller does not hold
+(`label_scope.admits`, [labels](labels.md)), are read as missing. A memory's head is read
+current from the memory authority under the caller's label scope
+(`id_namespace.heads_by_ids`), the Postgres head under the Postgres memory authority. A
+key the caller cannot read and one that does not exist get the same answer, `missing`, so
+the call confirms no id. Each line of the row's current text is matched against the
+hashes of the person's forms (`keep_out.form_hashes`: an email or a mention in any case,
+a login as written); a row with no matching line is `no_match`. A line's kind is that of
+the person's form it holds (`keep_out.form_kinds`): `@` and a login or a chat member id
+is an identifier, not a display name. A high-sensitivity memory is matched by its key
+alone and listed without its value. The answer lists the record's added rows 500 at a
+time (`added_next` reads the next page), each one in a namespace the current caller
+reads, with the lines that name the person read from its current text now, each with how
+it writes the person (`kind`: `identifier`, `display_name` or `name`, which a
 repository's kept head shows), and the count of recorded lines no longer in it. The lines
 come from the text a read serves the caller, numbered as `knowledge.get` numbers them: a
 line inside a passage the original file hid is matched and erased with the row, but never
-listed, and is not counted as gone. A recorded copy that every read withholds now is
-listed with none of its lines and none counted gone, its text unread. A row whose namespace
-the caller no longer reads, or never did, is left out of the list, its text unread, whoever
-added it.
+listed, and is not counted as gone. A recorded row that a read withholds from the caller
+now, a copy or a row its label scope leaves out, is listed with none of its lines and
+none counted gone, its text unread. Rows are read 20 documents at a time, each text
+reduced to the lines shown and the line hashes before the next page is read. A row whose
+namespace the caller no longer reads, or never did, is left out of the list, its text
+unread, whoever added it.
 
 A labelled row is answered `missing` as well. It is stored in its target's derived shadow
 and served under the target's name to a reader of every namespace it was derived from
@@ -704,12 +709,13 @@ reached past the scope are.
 
 The request leaves a row with `added_left_out` (NS/ADDRESS or NS/memory_id); every other
 recorded row is changed as its label says. A leave-out only narrows, so it is not hashed;
-one that names no recorded row is refused 422 `preview_mismatch`. `prepare` reads each kept
-`erased_whole` or `matched_item` row's current text again and refuses 409
+one that names no recorded row is refused 422 `preview_mismatch`. `prepare` reads each
+kept `erased_whole` or `matched_item` row's current text again and refuses 409
 `preview_stale`, naming it in `added_rows`, when a line the preview showed is no longer
-in it; a row deleted since refuses nothing. A namespace the preview did not search where
-a kept row needs an entry (the person's item, or a synced document erased whole) counts
-toward `erasure_keep_out_max_entries`, and at the limit `prepare` refuses 409
+in it; a row deleted since, or one a read withholds from the confirming caller, refuses
+nothing. A namespace the preview did not search where a kept row needs an entry (the
+person's item, or a synced document erased whole) counts toward
+`erasure_keep_out_max_entries`, and at the limit `prepare` refuses 409
 `suppressions_full` naming it; an erased memory or upload needs no entry.
 
 `prepare` keeps the hash of the rows the erasure changes in the stored scope
@@ -718,12 +724,13 @@ the erasure's id with the rest of the record, once: the person row is copied las
 resume or a replay that finds it copies nothing again. A call with `preview_id` may add
 rows to the record after the confirmation, so the first copy stops the saga with
 `preview_stale` before anything is erased, copying no person row, when the rows the
-erasure changes no longer hash as `prepare` checked them. Its entry in a namespace the preview searched gains the
-addresses of the synced documents erased whole and the person's form hashes; an entry in
-a namespace it did not search is limited to the added addresses and the person's items
-there, so it keeps nothing else out ([suppression](#suppression)). The step and the census
-wait for the sync turns of the namespaces holding a row the erasure changes as for the
-scope's own, since a turn running there read the entries before the limited one existed.
+erasure changes no longer hash as `prepare` checked them. Its entry in a namespace the
+preview searched gains the addresses of the synced documents erased whole and the
+person's form hashes; an entry in a namespace it did not search is limited to the added
+addresses and the person's items there, so it keeps nothing else out
+([suppression](#suppression)). The step and the census wait for the sync turns of each
+namespace that gets a limited entry as for the scope's own, since a turn running there
+read the entries before the limited one existed.
 
 `speaker.added` (after `speaker.derived`) records each kept row's outcome as an `added`
 item before its write, then: a memory's head is tombstoned as the memory authority holds
@@ -738,27 +745,27 @@ recorded `held` with the outcome its release applies (`released`) and waits: the
 item through the rewrite's own wait row, a repository's document through a wait row of
 scope type `speaker_added_below`, whose release runner purges below its head, and any
 other one through a wait row of scope type `speaker_added`, whose release runner erases
-it with every version. The wait row's scope type carries what its release does: a hold may
-outlast the saga's items, which expire 90 days after the request. A row the saga recorded keeps its outcome on a resume or a replay
-and only has its writes done again, each one idempotent, unless a hold covers it now: a
-hold placed after its outcome was recorded and before the writes finished turns it
-`held`, with that outcome as `released`, and its wait row is written, since a removal
-defers a held document and a purge below a head reads no hold. A document recorded
-`held` that no hold covers any longer and that is still there is judged again, since its
-hold was released before its wait row could run. The receipt lists each row the reader
-can read with its outcome (`erased`, `units_removed`, `head_kept`, `held`,
-`already_removed`; a held one, once its release ran, the outcome that release applied) and
-the outcome's fixed words (`added_rows.outcome_words`; a `head_clear` row's are its
-label's, since its current text stays), which the dashboard and the CLI print as they
-are, the source that holds a synced document upstream and `FOLLOW_UP_LINE` beside a
-repository's kept head, and counts the rows erased by kind in `added_erased`, a released
-one only when its release erased it.
-The receipt has no separate list of the copies held upstream: each erased synced row names
-its source on its own line, where the reader reads the row. `added:<table>` census keys
-count what the recorded outcomes left: the versions below a kept or clear head, never its
-head, no held document, and the versions holding text and the live head of each memory
-erased or found already removed. The census reads each page's memories in one statement
-for every key (`derived_rows.memory_left_by_keys`).
+it with every version. The wait row's scope type carries what its release does: a hold
+may outlast the saga's items, which expire 90 days after the request. A row the saga
+recorded keeps its outcome on a resume or a replay and only has its writes done again,
+each one idempotent, unless a hold covers it now: a hold placed after its outcome was
+recorded and before the writes finished turns it `held`, with that outcome as `released`,
+and its wait row is written, since a removal defers a held document and a purge below a
+head reads no hold. A document recorded `held` that no hold covers any longer and that is
+still there is judged again, since its hold was released before its wait row could run.
+The receipt lists each row the reader can read with its outcome (`erased`,
+`units_removed`, `head_kept`, `held`, `already_removed`; a held one, once its release
+ran, the outcome that release applied) and the outcome's fixed words
+(`added_rows.outcome_words`; a `head_clear` row's are its label's, since its current text
+stays), which the dashboard and the CLI print as they are, the source that holds a synced
+document upstream and `FOLLOW_UP_LINE` beside a repository's kept head, and counts the
+rows erased by kind in `added_erased`, a released one only when its release erased it.
+The receipt has no separate list of the copies held upstream: each erased synced row
+names its source on its own line, where the reader reads the row. `added:<table>` census
+keys count what the recorded outcomes left: the versions below a kept or clear head,
+never its head, no held document, and the versions holding text and the live head of each
+memory erased or found already removed. The census reads each page's memories in one
+statement for every key (`derived_rows.memory_left_by_keys`).
 
 Preview again of a completed erasure, within 89 days of its request, sends
 `from_erasure` with the erasure's namespaces: the preview of the namespaces sent carries

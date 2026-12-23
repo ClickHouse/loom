@@ -9,7 +9,8 @@ keys its caller sent: a carried row the caller does not read is never named.
 
 A defect these fail on: a forged or stale line listed, a line of a passage the original
 hid listed or numbered otherwise than knowledge.get numbers it, a withheld copy read or
-listed, an unreadable key told apart from a missing one, a carried key of a namespace the
+listed, a row carrying a removal the caller does not hold read or listed, a matched head
+read twice, an unreadable key told apart from a missing one, a carried key of a namespace the
 caller does not read named, a memory id of a mirror or code store left unanswered, a
 continuation with other identifiers or namespaces accepted, a row listed to a caller who
 no longer reads its namespace, a withheld copy's lines counted gone, a first call's added
@@ -27,6 +28,7 @@ from typing import Any
 import pytest
 
 from server.auth import authz
+from server.core import label_scope
 from server.core.datetimes import naive_utc_now
 from server.core.errors import ValidationError
 from server.erasure.api.models_speaker import (
@@ -83,6 +85,11 @@ TEXTS[(NS, "drive://eng/hidden")] = HIDDEN_TEXT
 COPY = "source-doc:0b6f5a4e-2d1c-4f7a-9e3b-5c8d7a6f1e21/plan"
 TEXTS[(NS, COPY)] = f"owner: {EMAIL}"
 WITHHELD: set[str] = set()
+# A row of the namespace carrying a removal (labels.md): served only to a caller who holds
+# it, as knowledge.get serves it.
+REMOVED = "drive://eng/removed"
+ENTRY = "finance#0:default_label"
+TEXTS[(NS, REMOVED)] = f"owner: {EMAIL}"
 
 
 @pytest.fixture
@@ -99,11 +106,13 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     async def derived_heads(org: str, ns: str, uris: Sequence[str]) -> dict[str, Any]:
         return {
             u: SimpleNamespace(
+                namespace=ns,
                 content=TEXTS[(ns, u)],
                 revision=3,
                 tags=["source:drive"],
                 hidden_json=HIDDEN.get((ns, u), ""),
                 hidden_visible=[],
+                reach_removed=[ENTRY] if u == REMOVED else [],
             )
             for u in uris
             if (ns, u) in TEXTS
@@ -138,13 +147,17 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         )
         return {i: head for i in ids if (ns, i) == (NS, MEMORY)}
 
-    async def load_current(org: str, ns: str, uris: Sequence[str]) -> dict[str, Any]:
+    async def loaded(org: str, ns: str, rows: Sequence[Any]) -> dict[str, Any]:
         return {}
+
+    async def load_current(org: str, ns: str, uris: Sequence[str]) -> dict[str, Any]:
+        raise AssertionError("a matched head is read once: its turn map comes from that row")
 
     monkeypatch.setattr(speaker_items, "write_preview", write_preview)
     monkeypatch.setattr(authz, "row_reach", row_reach)
     monkeypatch.setattr(docs, "derived_heads", derived_heads)
     monkeypatch.setattr(copy_freshness, "served", served)
+    monkeypatch.setattr(docs, "loaded", loaded)
     monkeypatch.setattr(docs, "load_current", load_current)
     monkeypatch.setattr(legal_holds, "held_set", held_set)
     monkeypatch.setattr(legal_holds, "held_documents", held_documents)
@@ -271,6 +284,33 @@ async def test_a_copy_every_read_withholds_is_answered_missing_and_never_listed(
     [row] = (await speaker_preview.speaker_preview(_input(), caller=None)).added_rows
     # Its stored text is not read: no line is listed or counted gone.
     assert (row.key, row.lines, row.lines_gone) == (COPY, [], 0)
+
+
+async def test_a_row_carrying_a_removal_the_caller_does_not_hold_is_answered_missing(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A row of the namespace whose removal the caller does not hold is left out of every
+    read the caller makes, as knowledge.get leaves it out: it answers as a missing one, so
+    the call tells nothing of it, and once recorded by a caller who held the removal it
+    is listed to this one with none of its text and no line counted gone."""
+
+    async def unheld(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=targets, unheld={NS: (ENTRY,)})
+
+    page = AddedRowsPage(namespace=NS, documents=[REMOVED])
+    monkeypatch.setattr(label_scope, "_loader", unheld)
+    out = await speaker_preview.speaker_preview(_input(added_rows=[page]), caller=None)
+    assert out.added_rows == []
+    assert [(u.key, u.reason) for u in out.added_unrecorded] == [(REMOVED, "missing")]
+    # Recorded by a caller who holds the removal, then listed to one who does not.
+    monkeypatch.setattr(label_scope, "_loader", None)
+    [held] = (
+        await speaker_preview.speaker_preview(_input(added_rows=[page]), caller=None)
+    ).added_rows
+    assert (held.key, [x.line for x in held.lines]) == (REMOVED, [1])
+    monkeypatch.setattr(label_scope, "_loader", unheld)
+    [row] = (await speaker_preview.speaker_preview(_input(), caller=None)).added_rows
+    assert (row.key, row.lines, row.lines_gone) == (REMOVED, [], 0)
 
 
 async def test_the_added_rows_are_listed_a_page_at_a_time(
@@ -454,7 +494,10 @@ async def test_documents_are_read_a_page_at_a_time(
 
     monkeypatch.setattr(docs, "derived_heads", derived_heads)
     monkeypatch.setattr(speaker_added, "PAGE", 1)
-    out = await speaker_preview.speaker_preview(_input(added_rows=PAGES[:1]), caller=None)
-    assert [r.key for r in out.added_rows] == ["drive://eng/sheet"]
-    # One page's read to resolve each key, then the listing's read of the row recorded.
-    assert read == [1, 1, 1]
+    page = AddedRowsPage(
+        namespace=NS, documents=["drive://eng/sheet", "drive://eng/plain", "drive://eng/hidden"]
+    )
+    out = await speaker_preview.speaker_preview(_input(added_rows=[page]), caller=None)
+    assert [r.key for r in out.added_rows] == ["drive://eng/hidden", "drive://eng/sheet"]
+    # One page's read to resolve each key, then one for each of the two rows listed.
+    assert read == [1, 1, 1, 1, 1]

@@ -692,9 +692,7 @@ async def step_suppress(run: SpeakerRun) -> int:
     await _copy_preview(run)
     added, forms = await speaker_added.entry_parts(run)
     written = 0
-    # A namespace the preview did not search gets an entry only where a kept added row
-    # needs one, and that entry applies only at the addresses it holds.
-    limited = [ns for ns in run.scope.added_namespaces if ns in added]
+    limited = _limited(run, added)
     for ns in [*run.scope.namespaces, *limited]:
         part = added.get(ns, speaker_added.EntryPart())
         entry_id = speaker_entries.entry_id_of(run.erasure_id, ns)
@@ -731,14 +729,21 @@ async def step_suppress(run: SpeakerRun) -> int:
     if "suppressed_at" not in run.detail:
         run.detail["suppressed_at"] = _iso_now()
         await run.save()
-    await _wait_for_turns(run)
+    await _wait_for_turns(run, limited)
     return written
 
 
-async def _wait_for_turns(run: SpeakerRun) -> None:
-    """Wait for the sync turns running now in the scope's namespaces and in those holding
-    an added row the erasure changes, whose limited entries a running turn has not read."""
-    namespaces = [*run.scope.namespaces, *run.scope.added_namespaces]
+def _limited(run: SpeakerRun, added: Collection[str]) -> list[str]:
+    """The namespaces the preview did not search that get an entry: those where a kept
+    added row needs one (`added`, from `speaker_added.entry_parts`). Each entry applies
+    only at the addresses it holds."""
+    return [ns for ns in run.scope.added_namespaces if ns in added]
+
+
+async def _wait_for_turns(run: SpeakerRun, limited: Iterable[str]) -> None:
+    """Wait for the sync turns running now in the scope's namespaces and in `limited`
+    (`_limited`), whose entries a running turn read before they existed."""
+    namespaces = [*run.scope.namespaces, *limited]
     running = await speaker_documents.running_turns(run.org, namespaces)
     await speaker_documents.wait_turns_end(
         running, deadline=time.monotonic() + turn_wait_max_s(), poll_s=TURN_WAIT_POLL_S
@@ -1640,7 +1645,10 @@ async def step_verify(run: SpeakerRun, holder: dict[str, Any]) -> int:
         left = (suppressed + timedelta(seconds=SETTLE_S) - naive_utc_now()).total_seconds()
         if left > 0:
             await asyncio.sleep(left)
-    await _wait_for_turns(run)
+    from server.erasure.app import speaker_added  # it imports this module
+
+    added = (await speaker_added.entry_parts(run))[0] if run.scope.added_namespaces else {}
+    await _wait_for_turns(run, _limited(run, added))
     per_table = await speaker_residue(run)
     holder["per_table"] = per_table
     holder["count"] = sum(per_table.values())
