@@ -26880,6 +26880,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     withheld_n1: NotRequired[Optional[int]]
     profile: NotRequired[Optional["SourceProfile"]]
     profile_version: NotRequired[Optional[int]]
+    derivation: NotRequired[Optional["KnowledgeSourceDerivation"]]
 
 
 class KnowledgeSourceSync(TypedDict, total=False):
@@ -27208,6 +27209,18 @@ class SourceDecisions(TypedDict, total=False):
     frozen: NotRequired[int]
 
 
+class KnowledgeSourceDerivation(TypedDict, total=False):
+    "The source's re-derivation of its stored items: current, a backfill after a"
+
+    profile_version: NotRequired[int]
+    state: NotRequired[Literal["current", "backfill", "catch_up", "cancelled"]]
+    done: NotRequired[int]
+    total: NotRequired[int]
+    unprocessed: NotRequired[dict[str, int]]
+    started_at: NotRequired[str]
+    finished_at: NotRequired[str]
+
+
 class KnowledgeSourceListInput(TypedDict, total=False):
     "A namespace's document sources, each with its sync state and who reads its copies."
 
@@ -27314,6 +27327,7 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     access_stale: NotRequired[Optional[int]]
     withheld_n1: NotRequired[Optional[int]]
     extractors: NotRequired[list["SourceExtractor"]]
+    derivation: NotRequired[Optional["KnowledgeSourceDerivation"]]
 
 
 class SourceExtractor(TypedDict, total=False):
@@ -27883,6 +27897,7 @@ class KnowledgeSourceUpdateInput(TypedDict, total=False):
     dry_run: NotRequired[bool]
     preview_sha256: NotRequired[str]
     recheck_after_s: NotRequired[Optional[int]]
+    derivation: NotRequired[Optional[Literal["cancel", "resume"]]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -27961,6 +27976,7 @@ class KnowledgeSourceUpdateBody(TypedDict, total=False):
     dry_run: NotRequired[bool]
     preview_sha256: NotRequired[str]
     recheck_after_s: NotRequired[Optional[int]]
+    derivation: NotRequired[Optional[Literal["cancel", "resume"]]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -27997,6 +28013,7 @@ class KnowledgeSourceUpdateOutput(TypedDict, total=False):
     preview_sha256: NotRequired[str]
     profile: NotRequired[Optional["ProfileAnswer"]]
     preview: NotRequired[Optional["ProfilePreview"]]
+    derivation: NotRequired[Optional["KnowledgeSourceDerivation"]]
 
 
 class ReadsAsLabel(TypedDict, total=False):
@@ -28018,6 +28035,7 @@ class ProfilePreview(TypedDict, total=False):
     totals: NotRequired[dict[str, int]]
     rules: NotRequired[dict[str, "RuleChanges"]]
     truncated: NotRequired[bool]
+    backfill: NotRequired[Optional["PreviewBackfill"]]
 
 
 class PreviewItem(TypedDict, total=False):
@@ -28080,6 +28098,13 @@ class RuleChanges(TypedDict, total=False):
     added: NotRequired[list[str]]
     removed: NotRequired[list[str]]
     changed: NotRequired[list[str]]
+
+
+class PreviewBackfill(TypedDict, total=False):
+    "What an apply of the change would re-derive."
+
+    items: NotRequired[int]
+    classes: NotRequired[list[str]]
 
 
 class KnowledgeSourceWorkerClaimInput(TypedDict, total=False):
@@ -31141,6 +31166,8 @@ class MemoryAskOutput(TypedDict, total=False):
 
 
 class MemorySearchHit(TypedDict, total=False):
+    private: NotRequired[bool]
+    private_to: NotRequired[str]
     kind_state: NotRequired[Optional["KindState"]]
     origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
     confirmation: NotRequired[Optional["Confirmation"]]
@@ -31504,6 +31531,8 @@ class MemoryBulkGetOutput(TypedDict, total=False):
 
 class MemoryGetOutput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
+    private: NotRequired[bool]
+    private_to: NotRequired[str]
     kind_state: NotRequired[Optional["KindState"]]
     origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
     confirmation: NotRequired[Optional["Confirmation"]]
@@ -31539,6 +31568,7 @@ class MemoryGetOutput(TypedDict, total=False):
     withheld: NotRequired[Optional[Literal["refused"]]]
     found: Required[bool]
     next: NotRequired[str]
+    namespace: NotRequired[str]
     coverage: NotRequired[Optional["Coverage"]]
     unchanged: NotRequired[bool]
     memory_id: NotRequired[str]
@@ -33333,6 +33363,8 @@ class MemoryForFileOutput(TypedDict, total=False):
 
 
 class MemoryForFileHit(TypedDict, total=False):
+    private: NotRequired[bool]
+    private_to: NotRequired[str]
     kind_state: NotRequired[Optional["KindState"]]
     origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
     confirmation: NotRequired[Optional["Confirmation"]]
@@ -34619,6 +34651,7 @@ class MemoryListInput(TypedDict, total=False):
     cursor: NotRequired[Optional[str]]
     tags: NotRequired[list[str]]
     tags_every: NotRequired[bool]
+    private_to: NotRequired[str]
     contains: NotRequired[Optional[str]]
     marker: NotRequired[str]
     instruction_state: NotRequired[Literal["", "present", "declined"]]
@@ -34664,6 +34697,7 @@ class MemoryListBody(TypedDict, total=False):
     cursor: NotRequired[Optional[str]]
     tags: NotRequired[list[str]]
     tags_every: NotRequired[bool]
+    private_to: NotRequired[str]
     contains: NotRequired[Optional[str]]
     marker: NotRequired[str]
     instruction_state: NotRequired[Literal["", "present", "declined"]]
@@ -34690,9 +34724,14 @@ class MemoryListOutput(TypedDict, total=False):
     coverage: NotRequired[Optional["Coverage"]]
     next_cursor: NotRequired[Optional[str]]
     degraded: NotRequired[list[str]]
+    private_entries: NotRequired[list["MemoryListEntry"]]
+    private_total: NotRequired[int]
+    private_namespace: NotRequired[str]
 
 
 class MemoryListEntry(TypedDict, total=False):
+    private: NotRequired[bool]
+    private_to: NotRequired[str]
     kind_state: NotRequired[Optional["KindState"]]
     origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
     confirmation: NotRequired[Optional["Confirmation"]]
@@ -36233,6 +36272,7 @@ class MemorySearchOutput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     results: Required[list["MemorySearchHit"]]
     taken_up_results: NotRequired[list["MemorySearchHit"]]
+    private_results: NotRequired[list["MemorySearchHit"]]
     coverage: NotRequired[Optional["Coverage"]]
     code_note: NotRequired[str]
     reader_block: NotRequired[str]

@@ -562,6 +562,11 @@ never replayed, which are cut the same way and name no `next`. An answer that ca
 own `cut` (`knowledge.catalog`) keeps its `reason`, and its `dropped` and `clipped` add the
 reply budget's.
 
+The caller's own [private notes](../architecture/security.md#private-notes) in a
+`memory.search`, `memory.list` or `search.query` answer take only the room the rest of the
+reply leaves. A reply with no room for all of them is not cut for it: it holds those that fit,
+and `degraded` names `private_notes_unread` when it has room for that too.
+
 A reply that does not fit with one item kept, whole or clipped, or its text through its
 first non-blank character, and a `whole` reply over its budget, is refused
 `422 VALIDATION_FAILED` with `detail.reason` `reply_budget_too_small`. Whitespace is never

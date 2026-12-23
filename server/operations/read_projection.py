@@ -5,13 +5,13 @@ take `fields: [...]` name the output fields to keep. The handler resolves the na
 the fields the op serves once, before any read (`resolve_names`; an unknown name is a 422
 with reason `unknown_field`, never a silent drop), stores the set on the response model's
 private `_projection`, and the model's wrap serializer keeps only those keys plus the ones
-every reader relies on (`found` / `unchanged`, and `resolved_from`, `next` and `audience`
-when set, on a get row; `memory_key`, `sensitivity`, `said_by`, `stage`, `kind_state`,
-`instruction_refs`, `protected`, the scope fields and the code state on a list entry; the
-address, what says which answer it is, the span, the class and `audience` on a document
-read). Unset, `_projection` is None and the payload is byte-identical to what every
-existing client sees. The search ops' `fields` names hit fields, which the transport
-projects once the receipts of the whole hits are committed
+every reader relies on (`found` / `unchanged`, and `resolved_from`, `next`, `audience` and
+what marks a private note when set, on a get row; `memory_key`, `sensitivity`, `said_by`,
+`stage`, `kind_state`, `instruction_refs`, `protected`, the scope fields, what marks a
+private note and the code state on a list entry; the address, what says which answer it is,
+the span, the class and `audience` on a document read). Unset, `_projection` is None and the
+payload is byte-identical to what every existing client sees. The search ops' `fields` names
+hit fields, which the transport projects once the receipts of the whole hits are committed
 (`server.transport.reply_shaping`).
 """
 
@@ -29,7 +29,19 @@ from server.core.errors import ValidationError
 # parent) says so whatever the projection; it is absent on every other answer. `next` too:
 # a miss that names how to read the key says so; it is absent on every other answer.
 # `audience` too: the audience a content read was served for, absent when none was sent.
-GET_ALWAYS: frozenset[str] = frozenset({"found", "unchanged", "resolved_from", "next", "audience"})
+# `private`, `private_to` and `namespace` too: only a private note has them.
+GET_ALWAYS: frozenset[str] = frozenset(
+    {
+        "found",
+        "unchanged",
+        "resolved_from",
+        "next",
+        "audience",
+        "private",
+        "private_to",
+        "namespace",
+    }
+)
 # An answer for another time (`memory.get` and each `memory.bulk_get` entry) also keeps
 # what says how to read it: the verdict, the coverage, `withheld` (why a `value` answer
 # has no text) and `since` (`deleted` on a served text whose key was deleted after it).
@@ -55,6 +67,8 @@ LIST_ENTRY_ALWAYS: frozenset[str] = frozenset(
         "fact_scope_ended",
         "code_state",
         "changed_since",
+        "private",
+        "private_to",
     }
 )
 
