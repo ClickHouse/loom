@@ -16623,10 +16623,11 @@ in ClickHouse as before.
      N-1 does not apply stays stale until a delta applies it. N-1 drops an entry naming
      no module of its checkout and owes no module in its place, so the files that entry's
      module left marked `unbuilt:` read stale on both builds until a delta applies each,
-     or until N runs a module it owes in that entry's place (above), from the entry's
-     base or in full, whose build ends the marks, as it does where an N pass read the
-     entry, or took it under its claim, before an N-1 pass dropped it; a file N's window
-     hands on or deletes is the window's run's, as above.
+     or until a module an N pass owes in that entry's place (above), having read the
+     entry, or found it written after its read, before an N-1 pass dropped it, runs on N
+     from the entry's base or in full, in that pass or from the key it wrote, whose build
+     ends the marks, but for a file N's window hands on or deletes, which the window's
+     run applies or retires.
      N's harness builds a module whose own `go.mod` or `go.sum` a window changed, a module or
      workspace file it reads that the checkout tracks as a link counting as changed where
      the window changed a path the link's read passes, or where that read leaves the
@@ -16814,27 +16815,27 @@ in ClickHouse as before.
      upload, which the key holds beside the ID, then clears the watermark and the key, so
      the next pass indexes in full; an N batch that finds the key so, or naming a batch
      still pending with every part in, marks them before it names itself, and gives the
-     key up once it is recorded applied. An N batch
-     whose parts differ from those the key names it with (the key's detail holds their
-     digest), as an upload sent again under the same ID leaves it, marks the files the
-     earlier attempt wrote the same way before it names itself again. A key that names a
-     batch whose record is another tier's producer's, an upload sent under the ID since,
-     reads as expired, unless the tier's watermark records the move of the attempt the key
-     names: that attempt owes nothing, and the claim gives the key up. An N batch's move
-     writes its ID and the digest of its parts as the watermark's detail, a JSON object,
-     where N-1 writes the ID alone: N reads a key whose attempt's digest the watermark does
-     not hold as unmoved, so after an N-1 move of a batch an N attempt named, its files read
-     stale until a claim gives the key up. An N batch whose commit the entry's mirror reads
-     an ancestor of the commit its tier's watermark holds, or of the later commit an N late
-     batch's move kept in that detail, leaves each file whose compiler rows' newest
-     versions, a retirement's included, were written at a commit the batch's does not
-     contain and that later commit does, marked stale at its commit, and the marks of the
-     files that build added, and moves the watermark back to its commit, keeping the later
-     commit, where N-1 applies every file and ends those marks, and writes
-     the ID alone, so a batch of that commit that applies after an N-1 move reads as not
-     late. Of the files such an N batch writes that no later build wrote, it marks stale at
-     its commit each one whose bytes the window from its commit to the later one changed,
-     and with `window:` and that window each other one a change of a `build_input` file in
+     key up once it is recorded applied. An N batch whose parts differ from those the key
+     names it with (the key's detail holds their digest), as an upload sent again under
+     the same ID leaves it, marks the files the earlier attempt wrote the same way before
+     it names itself again. A key that names a batch whose record is another tier's
+     producer's, an upload sent under the ID since, reads as expired, unless the tier's
+     watermark records the move of the attempt the key names: that attempt owes nothing,
+     and the claim gives the key up. An N batch's move writes its ID and the digest of
+     its parts as the watermark's detail, a JSON object, where N-1 writes the ID alone: N
+     reads a key whose attempt's digest the watermark does not hold as unmoved, so after
+     an N-1 move of a batch an N attempt named, its files read stale until a claim gives
+     the key up. An N batch whose commit the entry's mirror reads an ancestor of the
+     commit its tier's watermark holds, or of the later commit an N late batch's move
+     kept in that detail, leaves each file whose compiler rows' newest versions, a
+     retirement's included, were written at a commit the batch's does not contain and
+     that later commit does, marked stale at its commit, and the marks of the files that
+     build added, and moves the watermark back to its commit, keeping the later commit,
+     where N-1 applies every file and ends those marks, and writes the ID alone, so a
+     batch of that commit that applies after an N-1 move reads as not late. Of the files
+     such an N batch writes that no later build wrote, it marks stale at its commit each
+     one whose bytes the window from its commit to the later one changed, and with
+     `window:` and that window each other one a change of a `build_input` file in
      it, or for TypeScript any path it added or deleted or link it changed where the later
      commit holds a `package.json`, can reach, where N-1 marks
      none. N records in the move's detail the base the batch's build ran from (`base`),
