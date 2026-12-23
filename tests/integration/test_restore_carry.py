@@ -1041,6 +1041,71 @@ async def test_a_delete_of_a_value_stored_with_a_null_field_is_carried(
     assert statuses == ["would issue", "issued", "skipped: deleted in the copy"]
 
 
+async def test_a_delete_of_a_memory_a_person_protects_is_carried(
+    control_plane_url: str,
+    mint_test_token: Any,
+    store: Any,
+    ch_client: Any,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A delete of a memory a person pinned, in a namespace whose `memory_protection` lets
+    only a person's own call change it, is carried: the store admitted it, a person's own
+    call or one before the rule, and the record proves it. The apply is a command, no
+    person's call, which a server that requires sign-in judges by the rule; it deletes the
+    copy's head as the store did."""
+    from server.cli import restore_carry
+    from server.core import instances
+    from server.knowledge.store import connected_accounts
+    from server.memory.domain import protection
+    from server.memory.domain.provenance import cli_actor, pipeline_actor
+    from server.memory.store import protection_gate
+    from tests.integration._resources import protect_from_agents
+
+    async def no_worker_ran(ch: Any = None) -> int:
+        return 0
+
+    async def none_live(ch: Any, **_: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(connected_accounts, "restore_workers_recent", no_worker_ran)
+    monkeypatch.setattr(instances, "read_live", none_live)
+    o = _Org(control_plane_url, mint_test_token)
+    key = f"pinned-{uuid.uuid4().hex[:8]}"
+    k = {"agent": "a", "user_id": "u", "memory_key": key}
+    point = datetime.now(UTC).replace(microsecond=0)
+    await asyncio.sleep(1.1)  # the backup starts after the point's second
+    body = {**k, "value": "Refunds take five days.", "memory_type": "semantic", "pinned": True}
+    await o.call("memory.set", body)
+    backup = {t: _rows(ch_client, o.org, t) for t in _TABLES}
+    assert (await o.call("memory.delete", k))["tombstoned"]
+    ended = datetime.now(UTC)
+    _proved(monkeypatch, datetime.now(UTC) - timedelta(days=30))
+    record = tmp_path / "carry.jsonl"
+    assert await restore_carry.export(store, record, orgs={o.org}) == 0
+
+    for t, rows in backup.items():
+        _put_back(ch_client, o.org, t, rows.result_rows, rows.column_names)
+    protect_from_agents(ch_client, o.org, o.ns)
+    [head] = _rows(ch_client, o.org, "memory").named_results()
+    assert protection.is_protected(head), head
+    # A server that requires sign-in, where no command is a person's own call.
+    monkeypatch.setattr(protection_gate, "judges", lambda: not protection.exempt_now())
+    statuses = []
+    for apply in (False, True):
+        with pipeline_actor(cli_actor("restore-carry")):
+            rc = await restore_carry.apply_record(
+                record, point, apply=apply, ch=store, backup_end=ended, orgs={o.org}
+            )
+        out = capsys.readouterr().out
+        assert rc == 0, out
+        (line,) = [x for x in out.splitlines() if f"memory_delete {o.org}/{o.ns} " in x]
+        statuses.append(line.split(": ", 1)[1])
+        assert await o.served("u", key) is not apply, out
+    assert statuses == ["would issue", "issued"]
+
+
 async def test_a_delete_carried_over_a_head_the_store_redacted_leaves_none_of_its_text(
     control_plane_url: str,
     mint_test_token: Any,

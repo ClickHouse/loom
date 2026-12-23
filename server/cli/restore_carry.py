@@ -2370,6 +2370,7 @@ async def apply_record(
 async def _apply_run(path: Path, run: _Apply, checkpoints_after_point: bool) -> int:
     """`apply_record` once nothing refuses it."""
     from server.code.app.index import repo_registry
+    from server.memory.domain import protection
 
     # An erasure checks the code registry, which only a server's boot reads otherwise, and
     # so does the redaction of a version the copy lacks, in the dry run too: the key's live
@@ -2413,7 +2414,11 @@ async def _apply_run(path: Path, run: _Apply, checkpoints_after_point: bool) -> 
             file=sys.stderr,
         )
         return 2
-    failed = await _steps(path, run)
+    # The store admitted each removal the record carries, judged by the namespace's
+    # protection then: a command is no person's own call, and would be refused a memory a
+    # person protects.
+    with protection.exempt("restore"):
+        failed = await _steps(path, run)
     if run.unkept:  # before a failed run's end: a run again may find no rows left to say it
         print(
             f"loom restore-carry: {len(run.unkept)} deletes are carried without their "

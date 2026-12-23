@@ -1843,8 +1843,9 @@ and in every scope.
   by a store function, for one of seven causes: what a stored review record says
   (`review_record`), the label of a secret the sensitivity sweep's detector reads
   (`sensitivity`), an erasure and its replay after a restore, a redaction, a memory's own
-  expiry (`retention`), the import of an exported instance (`restore`) and the removal of
-  a source (`source_purge`).
+  expiry (`retention`), the import of an exported instance and `loom restore-carry apply`,
+  which makes again each removal the store made after a backup (`restore`), and the
+  removal of a source (`source_purge`).
 - **Every writing op has a class.** `protection.ROUTES` names what the rule does in each op
   that can change a memory (`checked`, `skips_and_counts`, `exempt`) and lists the modules
   that skip or are exempt. `tests/unit/test_memory_protection_routes.py` fails for an op
