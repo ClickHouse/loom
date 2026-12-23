@@ -865,10 +865,11 @@ async def _reconcile(
             return 1
     if store == "postgres":
         await _source_requests(after, apply=True, ch=ch, steps=steps)
-        if not await _purged_heads(ch, apply=True, steps=steps):
-            return 1
-    if store == "postgres" and not await _copy_refusals_back(
-        [*erasures, *still_open], point, steps
+    # Each fails the run: the heads of purged documents deleted, then the refusal rows
+    # copied back.
+    if store == "postgres" and not (
+        await _purged_heads(ch, apply=True, steps=steps)
+        and await _copy_refusals_back([*erasures, *still_open], point, steps)
     ):
         return 1
     # Before the erasures: a replay runs beside the legal holds the restored store holds.
