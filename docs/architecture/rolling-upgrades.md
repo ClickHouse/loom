@@ -15590,7 +15590,7 @@ in ClickHouse as before.
      `tests/unit/test_codex_run.py` and `tests/unit/test_mcp_initialize_meta.py` check
      N's side; the mixed-version gate does not check this rule.
 
-681. **A source's recheck age** (`356_source_recheck_age_gate.sql`, no statement;
+682. **A source's recheck age** (`356_source_recheck_age_gate.sql`, no statement;
      `sources.RECHECK_AGE_MIGRATION`). N keeps `recheck_after_s` in the `options_json`
      of a mirrored native source with a shared or connected credential, and every read
      on N asks the source live before it serves a copy whose source's listing is older,
