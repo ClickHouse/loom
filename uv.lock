@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.12"
 resolution-markers = [
     "python_full_version >= '3.15'",
@@ -2886,7 +2886,7 @@ requires-dist = [
     { name = "olefile", marker = "extra == 'mic'" },
     { name = "olefile", marker = "extra == 'tests'" },
     { name = "packaging", marker = "extra == 'tests'" },
-    { name = "psutil", marker = "(sys_platform == 'darwin' or sys_platform == 'linux') and extra == 'tests'" },
+    { name = "psutil", marker = "(sys_platform == 'darwin' and extra == 'tests') or (sys_platform == 'linux' and extra == 'tests')" },
     { name = "pyarrow", marker = "extra == 'test-arrow'" },
     { name = "pytest", marker = "extra == 'tests'" },
     { name = "pytest-cov", marker = "extra == 'tests'" },
