@@ -1098,6 +1098,10 @@ The links are read where the code is:
 - `namespace.validate` lists memories whose code changed, was not found again or is
   gone, in the repositories the caller may read, and the edits that bring a memory's
   text up to a rename its link followed.
+- `memory.verify` says that a memory is still true and clears its `changed`, `unresolved`
+  and `missing` marks: every read, the ranking and `namespace.validate` then take those
+  links as `fresh`, until the code changes again
+  ([still true](../features/memory/history-and-provenance.md#still-true)).
 - A memory that calls a PR or issue unfinished ("until #4127 lands") is out of date once
   the item merges or closes after the text was written, until its writer rewrites it or
   keeps it with `memory.verify`, and so is one that calls work on a branch unfinished once a

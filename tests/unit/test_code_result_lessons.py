@@ -8,6 +8,7 @@ import ast
 import asyncio
 import json
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -29,7 +30,7 @@ from server.code.api.models_search import CodeSearchInput, CodeSearchOutput
 from server.code.app import result_lessons, search_memo
 from server.code.domain.units import CodeUnit
 from server.memory.app import code_plane_reads, for_file, path_lessons
-from server.memory.domain import trust
+from server.memory.domain import code_change, trust
 from server.memory.domain.use_guidance import guidance_for_row
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
@@ -426,6 +427,82 @@ def test_a_lesson_for_a_source_window_names_only_the_moved_code_in_it() -> None:
     lesson = path_lessons._source_lesson(pinned, "a.py", spans)
     assert lesson is not None and lesson["code_state"] == "unresolved"
     assert "code_moved" not in lesson
+
+
+@pytest.mark.parametrize("state", ["unresolved", "missing"])
+def test_a_pinned_row_whose_code_is_gone_reads_fresh_once_somebody_said_it_holds(
+    state: str,
+) -> None:
+    marked = datetime(2026, 9, 11, 12)
+    lost = _moved_link(state=state, changed_at=marked, checked_at=marked)
+    spans = path_lessons.SourceSpans({}, {"a.py": {"a" * 40}}, {"a.py": [(10, 20)]})
+    for said, shown in ((None, "unresolved"), (marked, "fresh")):
+        links = code_change.standing([lost], said, None)
+        listed = links[0]["state"]
+        hit = _hit("rule/gone", state=listed)
+        hit |= {"pinned": True, "source_links": links, "use_guidance": _guided(listed)}
+        lesson = path_lessons._source_lesson(hit, "a.py", spans)
+        assert lesson is not None and lesson["code_state"] == shown
+    assert lesson["use_guidance"] == _guided("fresh")
+
+
+async def test_a_file_is_read_first_for_a_lesson_that_is_current_or_still_true(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    marked, sha = datetime(2026, 9, 11, 12), "b" * 64
+    head = {
+        "namespace": "mem-home",
+        "user_id": "-",
+        "sha": sha,
+        "tags": [],
+        "files": [],
+        "confirmed_at": None,
+        "verified_by": "",
+        "verified_at": None,
+        "verified_sha256": "",
+    }
+    attested = {"verified_by": "human:ana", "verified_at": marked, "verified_sha256": sha}
+    heads = {
+        "fresh": head,
+        "moved": head,
+        "changed": head,
+        "confirmed": head | {"confirmed_at": marked},
+        "attested": head | attested,
+        "rewritten": head | {"confirmed_at": marked, "sha": "c" * 64},
+    }
+    links = [
+        _moved_link(
+            path=f"{name}.py",
+            mid=name,
+            namespace="mem-home",
+            qualified_name=f"{name}::load_rows",
+            inputs_hash=path_lessons.inputs_now("acme", head),
+            state=name if name in ("fresh", "moved") else "changed",
+            changed_at=marked,
+            checked_at=marked,
+        )
+        for name in heads
+    ]
+
+    async def linked(*_: Any, **kw: Any) -> list[dict[str, Any]]:
+        return links
+
+    async def found(org: str, candidates: list[tuple[str, str]], **kw: Any) -> Any:
+        return [heads[mid] | {"mid": mid} for _, mid in candidates]
+
+    monkeypatch.setattr(path_lessons.code_links, "path_hint_links", linked)
+    monkeypatch.setattr(path_lessons.code_links, "path_hint_heads", found)
+    paths = [f"{name}.py" for name in heads]
+    first = await path_lessons.paths_with_matched_links(
+        "acme",
+        ["mem-home"],
+        "code-repo",
+        paths,
+        {path: {"load_rows"} for path in paths},
+        path_lessons.SourceSpans({}, {path: {"a" * 40} for path in paths}),
+        timeout_s=5,
+    )
+    assert first == {"fresh.py", "moved.py", "confirmed.py", "attested.py"}
 
 
 async def _left_out(paths: list[str]) -> int:

@@ -308,8 +308,8 @@ class MemoryRejectInput(_Identity):
 
     # The memory to mark `rejected`, matched on org, namespace, agent, user and key.
     memory_key: str
-    # Stored as the row's `rejection_reason`; empty stores none.
-    rejection_reason: str = ""
+    # Stored as the row's `rejection_reason`, at most 512 characters; empty stores none.
+    rejection_reason: str = Field(default="", max_length=512)
 
 
 class MemoryRejectOutput(BaseModel):

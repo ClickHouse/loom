@@ -2,10 +2,11 @@
 # Python compiler-tier pass: scip-python over the checkout, converted +
 # uploaded through the same code.scip_ingest path as the C++ tier.
 #
-# Unlike scip-clang there is no per-TU delta mode — scip-python re-indexes
-# the whole python surface (~2min on the ClickHouse corpus) — so this pass
-# runs the full index and lets the converter's --changed-files filter bound
-# the UPLOAD to the window's changed .py files. Watermark: scip_commit_py
+# A delta with a base indexes the window's changed .py files and the files
+# they import, directly or through other files: a scip-pyrightconfig.json
+# (pyright_window.py) includes only the changed files, and the converter's
+# --changed-files filter bounds the upload to them. A first run (no base)
+# indexes the whole tree. Watermark: scip_commit_py
 # (producer-scoped on apply; never touches the C++ scip_commit).
 #
 # Usage: run_python_delta.sh <checkout> <loom_url>
@@ -170,11 +171,22 @@ if [[ ! -f pyrightconfig.json ]]; then
 JSONEOF
 fi
 
+# scip-python reads scip-pyrightconfig.json before pyrightconfig.json. A window
+# config a killed pass left behind would narrow this pass, even a full one, to
+# that pass's window, so it is removed before indexing; this pass's own is
+# removed when the pass ends.
+# shellcheck disable=SC2016 # $PYTHON and $HARNESS_DIR expand when the exit hook runs
+on_exit '"$PYTHON" "$HARNESS_DIR/pyright_window.py" clear '"$(printf %q "$CHECKOUT")"
+"$PYTHON" "$HARNESS_DIR/pyright_window.py" clear "$CHECKOUT"
+
 if [[ -n "$BASE" && ! -s "$WORK/changed.txt" ]]; then
   # nothing to read from an index: a zero-byte file is an empty Index, and
   # the delta carries only the window's deletions
   : >"$WORK/index.scip"
 else
+  if [[ -n "$BASE" ]]; then
+    "$PYTHON" "$HARNESS_DIR/pyright_window.py" write "$CHECKOUT" "$WORK/changed.txt"
+  fi
   # scip-python's output also goes to a log: out of memory, node prints its message above a
   # native stack trace longer than the tier's record keeps, so the harness ends with a fixed
   # line that names the heap.
