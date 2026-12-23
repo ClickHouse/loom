@@ -23,6 +23,7 @@ from server.memory.app.extract import ExtractedFact
 from server.memory.app.extract.dates import apply_message_timestamps
 from server.memory.app.extract.handler import _message_dict
 from server.memory.app.extract.turns import _format_messages
+from server.memory.store import MemoryRow
 
 
 def test_message_timestamp_parses_and_rides_as_minutes() -> None:
@@ -296,7 +297,6 @@ def _compared(
         }
         for f in extracted
     ]
-    no_end = {"expires_at": None, "valid_to": None}
 
     class _Embedder:
         async def embed_many(self, texts: list[str]) -> list[list[float]]:
@@ -304,8 +304,21 @@ def _compared(
 
     async def _nearest(identity: Any, text: str, k: int, **kw: Any) -> list[Any]:
         return [
-            SimpleNamespace(
-                value=text, tombstoned_at=None, status="active", tags=[], session_id="-", **no_end
+            MemoryRow(
+                memory_id="m",
+                org="o",
+                namespace="n",
+                agent="a",
+                user_id="-",
+                session_id="-",
+                memory_key="stored",
+                memory_type="semantic",
+                value=text,
+                confidence=1.0,
+                version=1,
+                pinned=False,
+                created_at=datetime(2024, 9, 1),
+                expires_at=None,
             )
         ]
 
