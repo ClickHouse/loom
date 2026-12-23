@@ -23,8 +23,9 @@ from server.code.app.repos import known_readable_namespaces, repo_slug
 from server.code.domain.index.repos import (
     default_code_namespace,
     derived_once,
-    is_trunk,
     repo_for_namespace,
+    repo_members,
+    repository_trunk,
 )
 from server.code.domain.scope import current_code_scope
 from server.core import limiter_errors, request_work
@@ -52,7 +53,7 @@ class CodeSource:
     other: bool = False  # the checkout is known to be another repository
     # The checkout is known and is no repository the caller is told of; never beside a scope.
     unindexed: bool = False
-    branch: str = ""  # of a default only: the branch it indexes, "" for a trunk
+    branch: str = ""  # of a default only: the branch it indexes, "" for its repository's trunk
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,7 +63,7 @@ class ReadableRepo:
     repo: str  # owner/name
     namespace: str  # its trunk's, or the first branch's the caller reads
     tag: str  # `repo:<id>`, "" where its entry has no id
-    branch: str  # the one `namespace` indexes, "" for a trunk
+    branch: str  # the one `namespace` indexes, "" for the repository's trunk
 
 
 @dataclass(frozen=True, slots=True)
@@ -244,9 +245,12 @@ def _repo_name(org: str, namespace: str) -> str:
 
 
 def _branch(org: str, namespace: str) -> str:
-    """The branch `namespace` indexes, "" for a trunk and for no repository."""
+    """The branch `namespace` indexes, "" for its repository's trunk and for no repository.
+    One on `main` is not always that trunk: the operator may have marked another."""
     cfg = repo_for_namespace(org, namespace)
-    return cfg.git_branch if cfg is not None and not is_trunk(cfg) else ""
+    if cfg is None or repository_trunk(cfg, repo_members(org, cfg.repo)) == cfg:
+        return ""
+    return cfg.git_branch
 
 
 def _default(org: str) -> str:

@@ -482,9 +482,10 @@ What a client gets with and without a plugin is in
   user-wide one, and `namespaces` lists up to 20. On a toolset other than `assistant`
   whose listing has code tools, the startup instructions say which repository answers,
   or that none is bound and up to three the caller can read, each with its namespace and
-  its `repo:` tag. Where the namespace indexes another branch than `main`, `master` or the
-  entry the operator marked `trunk`, they name the branch too, and so does each answer
-  from a default. They say nothing of a repository to a caller with no token, no readable
+  its `repo:` tag. Where the namespace does not index the
+  [repository's trunk](../architecture/branch-inheritance.md#the-trunk) (the entry the
+  operator marked `trunk`, else the one on `main` or `master`), they name the branch too,
+  and so does each answer from a default. They say nothing of a repository to a caller with no token, no readable
   repository or a suspended org, nor where the deployment has a default, which each
   answer names. What a caller can read is looked up within the rate limit of
   `code.repos` and kept for 60 seconds, and authorization still runs on every call. An

@@ -131,6 +131,26 @@ def test_the_branches_of_one_repository_are_one_named_by_the_trunk() -> None:
     assert _resolve(auth=_reads("code-app-next")) == branch
 
 
+@pytest.mark.parametrize(
+    ("trunk", "main"),
+    [
+        ({"git_branch": "develop", "trunk": True}, {}),
+        ({"git_branch": "master"}, {"source": "registry"}),
+    ],
+    ids=["one marked", "the operator's beside one added from the page"],
+)
+def test_main_is_named_where_another_entry_is_the_repositorys_trunk(
+    monkeypatch: pytest.MonkeyPatch, trunk: dict[str, object], main: dict[str, object]
+) -> None:
+    """Else an agent in a checkout of that trunk takes `main`'s lines for its own."""
+    ns = "code-app-trunk"
+    entries = _entry(ns, "acme/app", **trunk), _entry(APP, "acme/app", git_branch="main", **main)
+    configure_repositories(monkeypatch, *entries)
+    named = CodeSource(APP, "only_readable", "acme/app", branch="main")
+    assert _resolve(auth=_reads(APP)) == _resolve(auth=_reads(APP, ns)) == named
+    assert _resolve(auth=_reads(ns)) == CodeSource(ns, "only_readable", "acme/app")
+
+
 def test_a_branch_fetched_from_a_mirror_or_named_another_way_is_no_second_repository(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
