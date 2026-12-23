@@ -6761,11 +6761,20 @@ export interface GrantsRevokeInput {
   org: string;
   namespace: string;
   subject: string;
+  dry_run?: boolean;
+}
+
+export interface WithheldTarget {
+  namespace: string;
+  rows: number;
 }
 
 export interface GrantsRevokeOutput {
   revoked: boolean;
   revoked_at?: string | null;
+  dry_run?: boolean;
+  withheld?: WithheldTarget[];
+  withheld_truncated?: boolean;
 }
 
 export interface GrantsShareAgentInput {
@@ -25028,7 +25037,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "grants.list", group: "grants", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 80, audit: false, readOnly: true },
   { name: "grants.list_invites", group: "grants", method: "listInvites", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: false },
   { name: "grants.pending_for_me", group: "grants", method: "pendingForMe", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true },
-  { name: "grants.revoke", group: "grants", method: "revoke", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
+  { name: "grants.revoke", group: "grants", method: "revoke", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false, appliedFields: {"dry_run": "dry_run"} },
   { name: "grants.share_agent", group: "grants", method: "shareAgent", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "grants.unshare_agent", group: "grants", method: "unshareAgent", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "help.get", group: "help", method: "get", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 20, audit: false, readOnly: true },

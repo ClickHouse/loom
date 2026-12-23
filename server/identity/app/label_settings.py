@@ -233,17 +233,13 @@ async def _preview(
         losing = sorted([*losing, me])
     groups_losing = [g for g, gone in zip(groups, groups_lost, strict=True) if gone]
     admins = [p for p in losing if persons[p] >= Role.ADMIN]
-    dropped = set(old.default_label) - set(new.default_label)
-    lapsing = [
-        r
-        for r in (await namespace_labels.removals_now(org, namespace) if dropped else ())
-        if r.rule == "default_label" and r.namespace in dropped and not r.cleared
-    ]
+    change = label_scope.GrantChange("default_label", namespace, default_label=new.default_label)
+    lapsing = (await namespace_labels.newly_lapsing(org, change)).get(namespace, [])
     counts = {
         "grant_holders": len(persons),
         "persons_losing": len(losing),
         "groups_losing": len(groups_losing),
-        "rows_withheld": sum(r.est_rows for r in lapsing),
+        "rows_withheld": sum(r.est_rows for r in lapsing if not r.cleared),
         "admins_losing": admins[:ADMINS_NAMED_MAX],
         "admins_losing_total": len(admins),
         "caller_keeps": me not in losing,

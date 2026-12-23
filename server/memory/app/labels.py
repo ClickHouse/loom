@@ -530,30 +530,35 @@ async def _item_entries(ctx: WriteContext, refs: Sequence[EvidenceRef]) -> tuple
         return ()
     gate = asyncio.Semaphore(_ITEM_READS)
 
-    async def one(ref: EvidenceRef) -> tuple[str, Sequence[str], Sequence[str]] | None:
+    async def one(ref: EvidenceRef) -> tuple[str, tuple[str, ...]] | None:
         async with gate:
             return await _item(ctx, ref)
 
     found = [f for f in await asyncio.gather(*(one(r) for r in refs)) if f is not None]
     if not found:
         return ()
-    carried = {e for _, labelled, _ in found for e in labelled}
-    carried |= {r.rpartition(":")[0] for _, _, removed in found for r in removed}
+    carried = {e for _, passed in found for e in passed}
     served = await run_reads.entries_of(
         ctx.org,
-        {naming.target_of(ns) for ns, _, _ in found},
+        {naming.target_of(ns) for ns, _ in found},
         bot=run_reads.working_bot(ctx.principal),
     )
     return tuple(sorted(carried | {entry_text(e) for e in served}))
 
 
-async def _item(
-    ctx: WriteContext, ref: EvidenceRef
-) -> tuple[str, Sequence[str], Sequence[str]] | None:
-    """One item as the writer reads it (its namespace, label entries and removals), or
-    None when it may not read it or it is missing. Raises `LabelStateUnavailable` when the
-    writer's reach on the item's namespace could not be verified: an item it may have read
-    is never left out of the label."""
+def evidence_of(row: Any) -> tuple[str, ...]:
+    """What a stored row (a mapping or an object with the label columns) passes on to a
+    write built from it, beside its namespace's own entries: every entry of its label and
+    the holder (`<namespace>#<incarnation>`) of every removal it carries, lapsed or not."""
+    entries, removed = rules.row_label(row)
+    return tuple(sorted({*entries, *(r.rpartition(":")[0] for r in removed)}))
+
+
+async def _item(ctx: WriteContext, ref: EvidenceRef) -> tuple[str, tuple[str, ...]] | None:
+    """One item as the writer reads it (its namespace, and what it passes on:
+    `evidence_of`), or None when it may not read it or it is missing. Raises
+    `LabelStateUnavailable` when the writer's reach on the item's namespace could not be
+    verified: an item it may have read is never left out of the label."""
     from server.auth import authz
 
     allowed = await authz.row_reach(ctx.org, ref.namespace, Role.VIEWER)
@@ -576,7 +581,7 @@ async def _item(
         row = await document_reads.readable_head(ctx.org, ref.namespace, ref.key)
     if row is None:
         return None
-    return str(row.namespace), list(row.input_namespaces), list(row.reach_removed)
+    return str(row.namespace), evidence_of(row)
 
 
 async def target_facts(
@@ -589,19 +594,61 @@ async def target_facts(
     people's writes (`person_reads`, as the caller read it)."""
     if not names:
         return TargetFacts(ctx.target, label_person_writes=person_reads)
-    gf = await namespace_labels.grant_facts(ctx.org, ctx.target, names)
+    return dataclasses.replace(
+        await _grant_target_facts(ctx.org, ctx.target, names),
+        personal_collection=await _personal_collection(ctx, names),
+        label_person_writes=person_reads,
+    )
+
+
+async def _grant_target_facts(org: str, target: str, names: Collection[str]) -> TargetFacts:
+    """What the grants and label settings hold now for `target` over `names`: its default
+    label, whether the public reaches it, those of `names` granted to the public and to
+    everyone in the org (with the removal rule each takes), and the access mirrors among
+    them."""
+    gf = await namespace_labels.grant_facts(org, target, names)
     everyone: dict[str, RemovalRule] = {n: "everyone" for n in gf.granted_everyone}
     everyone.update(dict.fromkeys(gf.org_readable, "org_readable"))
     return TargetFacts(
-        namespace=ctx.target,
+        namespace=target,
         default_label=gf.default_label,
         public_reachable=gf.public_reachable,
         granted_public=gf.granted_public,
         granted_everyone=everyone,
         mirrors=frozenset(n for n in names if naming.is_mirror_name(n)),
-        personal_collection=await _personal_collection(ctx, names),
-        label_person_writes=person_reads,
     )
+
+
+async def label_for_copy(org: str, src: Any, target: str) -> LabelSet:
+    """The label of a copy of the stored row `src` into `target`, as a workload's write
+    citing it: the entries of `src`'s namespace (with its default label's) and everything
+    `src` carries (`evidence_of`), under the removal rules that hold for `target` now. So
+    a removal `src` carries, lapsed or not, stays in the copy's label or in its removals.
+    Raises 422 `label_too_wide` or `derived_from_mirror` for a label that cannot be
+    stored, 503 `derivation_pending` when the label state cannot be read, and 503
+    `rollout_incomplete` until every build stores what the label needs."""
+    try:
+        served = await run_reads.entries_of(org, {naming.target_of(str(src.namespace))})
+        items = tuple(sorted({*evidence_of(src), *(entry_text(e) for e in served)}))
+        names = {ns_of(e) for e in items if not rules.is_person_entry(e)}
+        facts = await _grant_target_facts(org, target, names)
+    except LabelStateUnavailable as e:
+        raise DerivationPendingError(DERIVATION_PENDING_TEXT) from e
+    limit = int(settings.write_label_max_namespaces)
+    out = rules.compute(
+        Evidence(derived_from=items, derived_from_given=True),
+        facts,
+        "bot",
+        "workload",
+        max_namespaces=limit,
+    )
+    if isinstance(out, Refusal):
+        raise _refused(out, limit)
+    if (out.entries and not await namespace_labels.label_writes_ready()) or (
+        out.reach_removed and not await namespace_labels.removals_ready()
+    ):
+        raise run_reads.rollout_incomplete()
+    return out
 
 
 async def _personal_collection(ctx: WriteContext, names: Collection[str]) -> str:

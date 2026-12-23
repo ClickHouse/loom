@@ -178,11 +178,15 @@ Remove a subject's grant on a namespace.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `subject` | `str` | required | Whose grant to revoke: a login handle, an email or a service-account `sub`; the person's row under each verified spelling goes, and a pending request is rejected. |
+| `dry_run` | `bool` | `False` | Report the rows the revoke would hide from readers outside the namespace's remaining grants, per place the caller reads, and change nothing. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `revoked` | `bool` | True when any of the subject's grant rows was found and revoked; false when it had none. |
 | `revoked_at` | `datetime \| None` | When the revoke was written (UTC); None when nothing was revoked. |
+| `dry_run` | `bool` | True for a dry run's answer: nothing was revoked. |
+| `withheld` | `list[WithheldTarget]` | A dry run of a revoke of `everyone` or `public`: each place the caller reads whose rows would be withheld, with their estimated count; empty for another subject. |
+| `withheld_truncated` | `bool` | True when `withheld` was cut at its first 200 places. |
 
 ## `grants.share_agent`
 

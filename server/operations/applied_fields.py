@@ -77,6 +77,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # directions, trimmed per parent, with no chains, and names `closure` in
     # `ignored_args`.
     "facts.traverse": {"closure": ""},
+    # A server a release behind revokes the grant a dry run asks it to count for, and
+    # answers without `dry_run`.
+    "grants.revoke": {"dry_run": "dry_run"},
     # A namespace's rules, the protected prefixes among them; a server that stores them
     # answers them in `document_rules`. A server that does not keep the `link_suggestions`
     # switch names it in `ignored_args`; nothing else in the answer tells. A server a

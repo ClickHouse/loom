@@ -8326,6 +8326,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "facts.path": {"audience": "audience"},
     "facts.related": {"audience": "audience"},
     "facts.traverse": {"closure": "", "audience": "audience"},
+    "grants.revoke": {"dry_run": "dry_run"},
     "hypothesis.record": {"audience": "audience"},
     "inbox.list": {"audience": "audience"},
     "inbox.register": {"audience": "audience"},
@@ -17947,17 +17948,27 @@ class GrantsRevokeInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
     subject: Required[str]
+    dry_run: NotRequired[bool]
 
 
 class GrantsRevokeBody(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
     subject: Required[str]
+    dry_run: NotRequired[bool]
 
 
 class GrantsRevokeOutput(TypedDict, total=False):
     revoked: Required[bool]
     revoked_at: NotRequired[Optional[str]]
+    dry_run: NotRequired[bool]
+    withheld: NotRequired[list["WithheldTarget"]]
+    withheld_truncated: NotRequired[bool]
+
+
+class WithheldTarget(TypedDict, total=False):
+    namespace: Required[str]
+    rows: Required[int]
 
 
 class GrantsShareAgentInput(TypedDict, total=False):

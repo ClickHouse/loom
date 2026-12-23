@@ -16,7 +16,7 @@ from contextlib import nullcontext
 from datetime import datetime
 from typing import Any
 
-from server.core import org_registry
+from server.core import naming, org_registry
 from server.core.ch import caller_shaped, sequential_reads
 from server.core.repo_base import _CHClient, _default_client
 from server.identity.domain.read_scope import ReadFilters, scope_where
@@ -319,7 +319,8 @@ async def copies(
     lineage names the source namespace. `pending` counts the undecided ones. `stopped`
     counts the accepted ones whose source memory is not in `candidate_ids`, the ids one
     evaluation selected, and `stopped_rows` lists the first `listed` of them by key as
-    `(memory_key, memory_id, source memory id)`. Sequentially consistent: a run's bound
+    `(memory_key, memory_id, source memory id)`. A labelled copy is stored in the
+    namespace's shadow, so both names are read. Sequentially consistent: a run's bound
     is judged from `pending`. ClickHouse's rows under either authority."""
     with sequential_reads():
         row = await (ch or _default_client()).query_one(
@@ -336,7 +337,7 @@ async def copies(
                        status NOT IN ('proposed', 'rejected')
                            AND NOT has({{candidates:Array(String)}}, source_id) AS gone
                 FROM loom.memory FINAL
-                WHERE {_AT}
+                WHERE org = {{org:String}} AND namespace IN ({{ns:String}}, {{shadow:String}})
                   AND agent = '-' AND user_id = '-' AND session_id = '-'
                   AND tombstoned_at IS NULL
                   AND startsWith({TRACE_BODY_SQL}, {{trace:String}})
@@ -346,6 +347,7 @@ async def copies(
             params={
                 "org": org,
                 "ns": namespace,
+                "shadow": naming.shadow_of(namespace),
                 "trace": copy_rule_trace(rule_id),
                 "source": from_namespace,
                 "candidates": list(candidate_ids),

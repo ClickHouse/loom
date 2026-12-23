@@ -55,6 +55,7 @@ class Labels:
     # what each principal reads, by its audience's wire name
     reach: dict[str, set[str]] = field(default_factory=dict)
     removals: list[Removal] = field(default_factory=list)
+    incarnations: dict[str, int] = field(default_factory=dict)
     group_roles: dict[tuple[str, str], Role] = field(default_factory=dict)
 
 
@@ -74,8 +75,14 @@ def labels(monkeypatch: pytest.MonkeyPatch) -> Labels:
         w.puts.append((ns, set_by, new))
         w.stored[ns] = new
 
-    async def removals_now(org: str, target: str) -> tuple[Removal, ...]:
-        return tuple(r for r in w.removals if r.target == target)
+    async def entries_of(org: str, targets: Any) -> tuple[Removal, ...]:
+        return tuple(r for r in w.removals if r.target in set(targets))
+
+    async def primitives(org: str, names: Any) -> label_scope.Primitives:
+        return label_scope.Primitives(
+            incarnations=w.incarnations,
+            default_label={n: f.default_label for n, f in w.stored.items()},
+        )
 
     real_fleet = machines.fleet_at
 
@@ -109,7 +116,8 @@ def labels(monkeypatch: pytest.MonkeyPatch) -> Labels:
     monkeypatch.setattr(namespace_labels, "stored_settings", stored_settings)
     monkeypatch.setattr(namespace_labels, "facts", facts)
     monkeypatch.setattr(namespace_labels, "put_settings", put_settings)
-    monkeypatch.setattr(namespace_labels, "removals_now", removals_now)
+    monkeypatch.setattr(namespace_labels, "entries_of", entries_of)
+    monkeypatch.setattr(namespace_labels, "primitives", primitives)
     monkeypatch.setattr(machines, "fleet_at", fleet_at)
     monkeypatch.setattr(machines, "get", get_bot)
     monkeypatch.setattr(authz, "row_reach", row_reach)
@@ -310,6 +318,7 @@ async def test_a_namespace_registered_by_the_call_counts_its_caller_alone(
 
 async def test_a_namespace_taken_out_counts_the_rows_it_withholds(labels: Labels) -> None:
     labels.stored["t"] = NamespaceLabelFacts(default_label=("k", "m"))
+    labels.incarnations["k"] = 2
     labels.removals = [
         Removal("t", "k", 2, "default_label", est_rows=340),
         Removal("t", "k", 1, "default_label", est_rows=9, cleared=True),

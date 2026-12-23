@@ -9,14 +9,14 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from server.auth import bot_flags
+from server.auth import bot_flags, namespace_labels
 from server.auth.context import current_auth
 from server.auth.grant_claims import admins_change, grant_change, group_change
-from server.core import grant_cache, pg, pg_grants, pg_registry
+from server.core import grant_cache, label_scope, pg, pg_grants, pg_registry
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.errors import GrantBusyError, ValidationError
 from server.core.listed_names import quoted_name
-from server.core.principals import PUBLIC, is_public
+from server.core.principals import EVERYONE, PUBLIC, is_public
 from server.identity.api.models_grants import (
     GrantsApproveInput,
     GrantsApproveOutput,
@@ -28,6 +28,7 @@ from server.identity.api.models_grants import (
     GrantsPendingForMeOutput,
     GrantsRevokeInput,
     GrantsRevokeOutput,
+    WithheldTarget,
     _GrantEntry,
     _PendingForMeEntry,
 )
@@ -579,6 +580,8 @@ async def revoke_grant(
         admins = sum(_active_admin(row) for _, row in rows)
         if admins:
             await _refuse_last_admin(input, also_going=admins - 1)
+    if input.dry_run:
+        return await _revoke_preview(input, held=bool(rows))
     revoked_at = None
     taken: list[str] = []
     try:
@@ -599,6 +602,23 @@ async def revoke_grant(
     if revoked_at is None:
         return GrantsRevokeOutput(revoked=False)
     return GrantsRevokeOutput(revoked=True, revoked_at=revoked_at)
+
+
+async def _revoke_preview(input: GrantsRevokeInput, *, held: bool) -> GrantsRevokeOutput:
+    """A dry run's answer, after every refusal the revoke itself makes: the rows a revoke
+    of `everyone` or `public` would withhold, per place the caller reads; nothing for
+    another subject, whose grant no removal rests on, or for a grant not `held`."""
+    subject = input.subject.strip().lower()
+    if subject not in (EVERYONE, PUBLIC) or not held:
+        return GrantsRevokeOutput(revoked=False, dry_run=True)
+    change = label_scope.GrantChange("revoke", input.namespace, subject=subject)
+    withheld, cut = await namespace_labels.lapse_preview(input.org, change)
+    return GrantsRevokeOutput(
+        revoked=False,
+        dry_run=True,
+        withheld=[WithheldTarget(namespace=t, rows=n) for t, n in withheld],
+        withheld_truncated=cut,
+    )
 
 
 async def _invitation_gone(org: str, email: str) -> None:

@@ -699,6 +699,20 @@ holds its writes until it reads `enforced`
 below migration 332 once a labelled row is stored: a build before it reads a shadow as an
 ordinary namespace.
 
+## Removals that lapse on a grant to the public
+
+A release decides whether a removal lapsed from the grants to the public too
+([lapsed removals](../architecture/labels.md#lapsed-removals)): once the public reaches a
+target (a `public` grant on it, or on every namespace of a working namespace's default
+label), its rows' `everyone` and `org_readable` removals lapse, and a `public` removal
+holds while its namespace keeps the grant. A replica of the previous build reads no grant
+to the public: it serves those rows as before the grant, and hides every row that carries
+a `public` removal from a reader outside its namespace. During a rolling upgrade the two
+builds answer such a row differently until every replica runs the new one; the lapses both
+builds share (`everyone` revoked, a move, a narrowed default label, an erased namespace)
+apply on every replica. `grants.revoke` with `dry_run` is refused by a replica of the
+previous build, which names the field it does not know, so a dry run never revokes.
+
 ## The speaker erasure request
 
 `erasure.request` with `scope_type` `speaker` (the speaker erasure) changes in a later minor

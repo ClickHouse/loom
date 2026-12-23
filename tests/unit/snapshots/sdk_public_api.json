@@ -3687,7 +3687,8 @@
           "max_pages"
         ],
         "revoke": [
-          "subject"
+          "subject",
+          "dry_run"
         ]
       }
     },

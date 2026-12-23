@@ -23,6 +23,7 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
+from server.core.naming import shadow_of
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.app import copy_rules
@@ -30,6 +31,7 @@ from server.memory.app.copy_ops import copied_memory_row
 from server.memory.domain.copy_outcome import Outcome
 from server.memory.domain.copy_rules import MAX_CANDIDATES, MAX_PENDING
 from server.memory.domain.delete_marks import caller_trace, copy_rule_trace, set_aside_trace
+from server.memory.domain.labels import LabelSet
 from server.memory.store.pg_memory import AdmissionContendedError
 from tests.unit.clickhouse_local import LocalCH, ddl
 from tests.unit.principals import ORG, acting_as, principal
@@ -450,7 +452,14 @@ def one(monkeypatch: pytest.MonkeyPatch) -> Any:
     import server.memory.store as memory_repo
     from server.memory.app import copy_ops
 
-    state = SimpleNamespace(source=_memory("a"), head=None, inserts=[], audits=[], checked=[])
+    state = SimpleNamespace(
+        source=_memory("a"),
+        head=None,
+        inserts=[],
+        audits=[],
+        checked=[],
+        label=LabelSet((), (), "bot", "workload"),
+    )
 
     async def get_by_key(identity: Any, key: str, **named: Any) -> Any:
         assert (identity.namespace, identity.agent, key) == (SOURCE, "writer", "a")
@@ -458,9 +467,14 @@ def one(monkeypatch: pytest.MonkeyPatch) -> Any:
         return state.source
 
     async def heads(keys: list[Any], **named: Any) -> dict[Any, Any]:
-        assert keys == [(ORG, TEAM, "-", "-", "-", "a")]
+        # The copy's identity under the destination and under its shadow.
+        assert keys == [(ORG, n, "-", "-", "-", "a") for n in (TEAM, shadow_of(TEAM))]
         assert (named["sequential"], named["include_tombstoned"]) == (True, True)
         return {} if state.head is None else {keys[0]: state.head}
+
+    async def label_for_copy(org: str, src: Any, target: str) -> LabelSet:
+        assert (org, src.memory_key, target) == (ORG, "a", TEAM)
+        return state.label
 
     async def insert(rows: list[Any], read: list[Any], **named: Any) -> int:
         state.inserts.append((rows[0], read[0], {k: v for k, v in named.items() if k != "ch"}))
@@ -478,6 +492,7 @@ def one(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(memory_repo, "insert_versions_over_heads", insert)
     monkeypatch.setattr("server.memory.app.blacklist_guard.enforce_on_insert", enforce)
     monkeypatch.setattr("server.observability.audit.emit", emit)
+    monkeypatch.setattr("server.memory.app.labels.label_for_copy", label_for_copy)
 
     async def copy() -> Outcome:
         with acting_as(ALICE):

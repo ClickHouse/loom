@@ -3021,6 +3021,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         "facts.traverse",
         &[("closure", ""), ("audience", "audience")],
     ),
+    ("grants.revoke", &[("dry_run", "dry_run")]),
     ("hypothesis.record", &[("audience", "audience")]),
     ("inbox.list", &[("audience", "audience")]),
     ("inbox.register", &[("audience", "audience")]),
@@ -41607,10 +41608,23 @@ impl GrantsPendingForMeInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct WithheldTarget {
+    pub namespace: String,
+    pub rows: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct GrantsRevokeOutput {
     pub revoked: bool,
     #[serde(default = "default_grants_revoke_output_revoked_at")]
     pub revoked_at: Option<String>,
+    #[serde(default = "default_grants_revoke_output_dry_run")]
+    pub dry_run: bool,
+    #[serde(default = "default_grants_revoke_output_withheld")]
+    pub withheld: Vec<WithheldTarget>,
+    #[serde(default = "default_grants_revoke_output_withheld_truncated")]
+    pub withheld_truncated: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -41629,6 +41643,12 @@ pub struct GrantsRevokeInput {
     )]
     pub namespace: Option<String>,
     pub subject: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub dry_run: Option<bool>,
 }
 impl GrantsRevokeInput {
     pub fn new(subject: impl Into<String>) -> Self {
@@ -41636,6 +41656,7 @@ impl GrantsRevokeInput {
             org: None,
             namespace: None,
             subject: subject.into(),
+            dry_run: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -41644,6 +41665,10 @@ impl GrantsRevokeInput {
     }
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn dry_run(mut self, dry_run: bool) -> Self {
+        self.dry_run = Some(dry_run);
         self
     }
     pub async fn send(
@@ -126304,6 +126329,15 @@ fn default_pending_for_me_entry_has_admin() -> bool {
 }
 fn default_grants_revoke_output_revoked_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_grants_revoke_output_dry_run() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_grants_revoke_output_withheld() -> Vec<WithheldTarget> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_grants_revoke_output_withheld_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_grants_unshare_agent_output_revoked_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")

@@ -22,7 +22,15 @@ entries whose rule lapsed and which the caller does not hold, from one cached re
 `loom.label_removals`, and the label sets of each target's shadow every entry of which the
 request's reach holds now (`shadow_sets`). A read of the removals that fails, or that meets
 `label_removals_max`, hides every row that carries a removal; a read of the label sets that
-fails serves no shadow row.
+fails serves no shadow row. Whether an entry's rule still holds is decided from the org's
+grants to everyone and to the public, its collection tree, its org-readable code and the
+label state (`primitives`), each read as its own cache keeps it, so a revoke, a move or a
+setting change hides the rows in place within a grant poll. The scope also carries each
+target's estimate of the rows its predicate hides (`est_hidden`).
+
+A change that would lapse removals is previewed before it is made (`lapse_preview`,
+`newly_lapsing`): the entries whose rule holds now and would not after it, with their
+estimated rows, per target the caller reads.
 
 A labelled write waits for every live build to run the label-write migration
 (`label_writes_ready`), and a write whose label drops a namespace for every reader of its
@@ -44,9 +52,17 @@ from server.auth.reach import Reach
 from server.core import ch, grant_cache, label_scope, naming, pg, request_work, set_ids
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError
-from server.core.label_scope import AdmitContext, GrantFacts, LabelScope, Removal, RemovalRule
+from server.core.label_scope import (
+    AdmitContext,
+    GrantChange,
+    GrantFacts,
+    LabelScope,
+    Primitives,
+    Removal,
+    RemovalRule,
+)
 from server.core.logging_config import log_value
-from server.core.principals import EVERYONE
+from server.core.principals import EVERYONE, PUBLIC
 from server.core.ttl_cache import TtlCache
 from server.settings import settings
 
@@ -114,6 +130,11 @@ class LabelWithheld(reach.AudienceWithheld):
 class _OrgState:
     facts: Mapping[str, NamespaceLabelFacts]
     labelled: frozenset[str]  # the namespaces whose settings carry a default label
+    # What the lapse rule reads of them (`label_scope.Primitives`): the incarnations above
+    # 0, the default labels and the working namespaces.
+    incarnations: Mapping[str, int]
+    default_labels: Mapping[str, tuple[str, ...]]
+    working: frozenset[str]
 
 
 async def facts(org: str, names: Iterable[str]) -> Mapping[str, NamespaceLabelFacts]:
@@ -309,22 +330,11 @@ async def stored_settings(org: str, namespace: str) -> NamespaceLabelFacts:
     return (await _load(org)).facts.get(namespace, _DEFAULT)
 
 
-async def removals_now(org: str, target: str) -> tuple[Removal, ...]:
-    """`target`'s removal entries as stored now, cleared ones included, read past this
-    process's copy. Raises `LabelStateUnavailable` when the summary cannot be read or the
-    org holds more than `label_removals_max`."""
-    return tuple(r for r in await _removals(org, fresh=True) if r.target == target)
-
-
-async def _removals(org: str, *, fresh: bool = False) -> tuple[Removal, ...]:
-    """The org's removal summary, cleared entries included: this process's copy, or with
-    `fresh` the stored one. Raises `LabelStateUnavailable` when it cannot be read or is
-    past `label_removals_max`."""
+async def _removals(org: str) -> tuple[Removal, ...]:
+    """The org's removal summary as this process holds it, cleared entries included.
+    Raises `LabelStateUnavailable` when it cannot be read or is past `label_removals_max`."""
     try:
-        if fresh:
-            removals = await _load_removals(org)
-        else:
-            removals = await grant_cache.org_value(REMOVALS, org, _load_removals)
+        removals = await grant_cache.org_value(REMOVALS, org, _load_removals)
     except Exception as e:
         raise LabelStateUnavailable() from e
     if removals is None:
@@ -413,6 +423,11 @@ def _state_of(
     return _OrgState(
         facts=MappingProxyType(out),
         labelled=frozenset(name for name, f in out.items() if f.default_label),
+        incarnations=MappingProxyType({n: f.incarnation for n, f in out.items() if f.incarnation}),
+        default_labels=MappingProxyType(
+            {n: f.default_label for n, f in out.items() if f.default_label}
+        ),
+        working=frozenset(name for name, f in out.items() if f.working_for),
     )
 
 
@@ -503,10 +518,14 @@ async def _scope(
     for r in removals:
         if targets is None or r.target in targets:
             of_target.setdefault(r.target, []).append(r)
+    if not of_target:
+        return LabelScope(targets=targets)
+    p = await primitives(org, {*of_target, *(r.namespace for e in of_target.values() for r in e)})
     reach: dict[str, bool] = {}
     unheld: dict[str, tuple[str, ...]] = {}
+    est_hidden: dict[str, int] = {}
     for target, entries in of_target.items():
-        facts = await grant_facts(org, target, {r.namespace for r in entries})
+        facts = label_scope.grant_facts(target, {r.namespace for r in entries}, p)
         gone = label_scope.lapsed(entries, facts)
         left_out = set()
         for r in entries:
@@ -524,7 +543,10 @@ async def _scope(
             left_out.add(r.entry)
         if left_out:
             unheld[target] = tuple(sorted(left_out))
-    return LabelScope(targets=targets, unheld=unheld)
+            # A cleared entry still hides any row that carries it, but its estimate is 0.
+            if hidden := sum(r.est_rows for r in entries if r.entry in left_out and not r.cleared):
+                est_hidden[target] = hidden
+    return LabelScope(targets=targets, unheld=unheld, est_hidden=est_hidden)
 
 
 async def removal_holders(org: str, targets: Iterable[str]) -> set[tuple[str, int]]:
@@ -735,36 +757,164 @@ async def _person_context(org: str, auth: AuthInfo, bound: Reach | None) -> tupl
 
 
 async def grant_facts(org: str, target: str, names: Iterable[str]) -> GrantFacts:
-    """What holds now for `target`'s removals of `names`: its default label, the names'
-    incarnations, those of them granted to everyone in the org, and which of those are
-    org-readable code (`org_readable`). Nothing reaches a
-    target as the public, and no name is granted to the public: Loom serves no public
-    reader of a labelled table. Raises `LabelStateUnavailable` when the label state cannot
-    be read, and the grant cache's error when a grant cannot."""
-    wanted = sorted(set(names))
-    known = await facts(org, [target, *wanted])
-    everyone, code = await _everyone_granted(org, wanted)
-    return GrantFacts(
-        target=target,
-        default_label=frozenset(known[target].default_label),
-        incarnations=MappingProxyType({n: known[n].incarnation for n in wanted}),
-        granted_everyone=everyone | code,
-        org_readable=code,
+    """What holds now for `target`'s removals of `names` (`label_scope.grant_facts` over
+    the org's `primitives`). Raises `LabelStateUnavailable` when the label state cannot be
+    read, and the grant cache's error when a grant cannot."""
+    wanted = set(names)
+    return label_scope.grant_facts(target, wanted, await primitives(org, {target, *wanted}))
+
+
+async def primitives(org: str, names: Iterable[str]) -> Primitives:
+    """The org facts the lapse rule reads for `names`, from values cached until a change
+    moves their watermark: the label state (incarnations, default labels, working
+    namespaces), the collection tree and the grants to everyone and to the public. A
+    collection's grant counts once it is in the tree. Raises `LabelStateUnavailable` when
+    the label state cannot be read, and the grant cache's error when a grant cannot."""
+    from server.auth import authz, sharing
+    from server.auth.directory import directory
+
+    state = await _state(org)
+    wanted = set(names)
+    # The public reaches a working namespace through its default label's namespaces.
+    wanted.update(n for w in wanted & state.working for n in state.default_labels.get(w, ()))
+    tree = await sharing.tree(org)
+    everyone = await grant_cache.grant_map(org, EVERYONE)
+    public = await grant_cache.grant_map(org, PUBLIC)
+    code = frozenset(n for n in wanted if directory().code_entry(org, n) is not None)
+    return Primitives(
+        incarnations=state.incarnations,
+        everyone_direct=_granted(everyone, tree.parent),
+        public_direct=_granted(public, tree.parent),
+        parent=MappingProxyType(tree.parent),
+        depth=sharing.MAX_DEPTH,
+        code=code,
+        org_readable=frozenset(
+            [n for n in code if await authz.is_org_readable_code_namespace(org, n)]
+        ),
+        default_label=state.default_labels,
+        working_for=state.working,
     )
 
 
-async def _everyone_granted(
-    org: str, names: Sequence[str]
-) -> tuple[frozenset[str], frozenset[str]]:
-    """Those of `names` every member of the org reads: the collections the tree grants to
-    everyone, and the org-readable code."""
-    from server.auth import authz, sharing
+def _granted(grants: grant_cache.GrantMap, collections: Mapping[str, str]) -> frozenset[str]:
+    """The collections of the tree `grants` holds a live grant on."""
+    return frozenset(ns for ns, rank in grants.ranks.items() if rank and ns in collections)
 
-    collections: set[str] = set()
-    if any(sharing.is_collection(n) for n in names):
-        collections = await sharing.audience_collections(org, [EVERYONE])
-    code = [n for n in names if await authz.is_org_readable_code_namespace(org, n)]
-    return frozenset(n for n in names if n in collections) - set(code), frozenset(code)
+
+# The summary entries one dry run reads, at most; a read that reaches it refuses rather
+# than count too few.
+# not a setting: a statement bound, far above the entries `label_removals_max` lets an org hold
+ENTRIES_READ_MAX: Final = 100_000
+# The statements that read the entries whose target, or whose removed namespace, is one of
+# the names asked.
+_ENTRIES_SQL: Final = {
+    column: f"""
+SELECT namespace, removed_namespace, incarnation, rule, est_rows, cleared
+FROM loom.label_removals FINAL
+WHERE org = {{org:String}} AND {column} IN {{names:Array(String)}}
+LIMIT {{cap:UInt32}}
+"""
+    for column in ("namespace", "removed_namespace")
+}
+_ENTRIES_PG: Final = {
+    column: f"""
+SELECT namespace, removed_namespace, incarnation, rule, est_rows, cleared
+FROM loom.label_removals
+WHERE org = $1 AND {column} = ANY($2::text[])
+LIMIT $3
+"""
+    for column in ("namespace", "removed_namespace")
+}
+
+
+async def entries_of(org: str, targets: Iterable[str]) -> tuple[Removal, ...]:
+    """The removal entries of `targets`, read past this process's copy."""
+    return await _entries(org, "namespace", targets)
+
+
+async def entries_naming(org: str, names: Iterable[str]) -> tuple[Removal, ...]:
+    """The removal entries, of any target, that drop one of `names`, read past this
+    process's copy."""
+    return await _entries(org, "removed_namespace", names)
+
+
+async def _entries(
+    org: str, column: Literal["namespace", "removed_namespace"], names: Iterable[str]
+) -> tuple[Removal, ...]:
+    """Raises `LabelStateUnavailable` when the read fails or meets `ENTRIES_READ_MAX`."""
+    wanted = sorted(set(names))
+    if not wanted:
+        return ()
+    try:
+        if pg.enabled():
+            rows = await pg.fetch_rows(_ENTRIES_PG[column], org, wanted, ENTRIES_READ_MAX)
+        else:
+            with ch.query_tag("labels.entries"):
+                rows = await ch.get_client().query_all(
+                    _ENTRIES_SQL[column],
+                    {"org": org, "names": wanted, "cap": ENTRIES_READ_MAX},
+                    settings={**_READ_SETTINGS, **ch.decision_settings()},
+                )
+    except Exception as e:
+        raise LabelStateUnavailable() from e
+    if len(rows) >= ENTRIES_READ_MAX:
+        raise LabelStateUnavailable()
+    return tuple(_removal(r) for r in rows)
+
+
+async def newly_lapsing(org: str, change: GrantChange) -> dict[str, list[Removal]]:
+    """The removal entries `change` would lapse, by target, cleared ones included: those
+    that drop a namespace the change reaches (with every collection below it for a change
+    of `everyone` or a move), and those of a target the change lets the public reach or
+    whose default label it sets. Raises `LabelStateUnavailable` when the label state
+    cannot be read."""
+    from server.auth import sharing
+
+    n = change.namespace
+    names: set[str] = set()
+    targets: set[str] = set()
+    if change.kind == "default_label":
+        targets = {n}
+    elif (change.kind, change.subject) == ("grant", PUBLIC) or (
+        change.kind == "audience" and change.audience_public
+    ):
+        # The public reaching a namespace reaches each working namespace labelled with it.
+        state = await _state(org)
+        targets = {n, *(w for w in state.working if n in state.default_labels.get(w, ()))}
+    if change.kind == "move" or (change.kind, change.subject) == ("revoke", EVERYONE):
+        names = (await sharing.tree(org)).with_descendants({n})
+    elif change.kind in ("revoke", "audience", "org_readable"):
+        names = {n}
+    found = {*(await entries_naming(org, names)), *(await entries_of(org, targets))}
+    if not found:
+        return {}
+    before = await primitives(org, {*(r.namespace for r in found), *(r.target for r in found)})
+    return label_scope.newly_lapsed(found, before, label_scope.with_change(before, change))
+
+
+# The targets one dry run lists, at most.
+# not a setting: a reply page bound
+LAPSE_PREVIEW_TARGETS_MAX: Final = 200
+
+
+async def lapse_preview(org: str, change: GrantChange) -> tuple[list[tuple[str, int]], bool]:
+    """The rows `change` would hide, estimated per target from the summary, as
+    `(target, rows)` sorted by target, and whether the list was cut at
+    `LAPSE_PREVIEW_TARGETS_MAX`. A target is listed only when it holds rows and the
+    caller reads it: one the gate refuses or cannot verify leaves no trace, its name, its
+    count or its absence."""
+    from server.auth import authz
+    from server.operations.base import Role
+
+    newly = await newly_lapsing(org, change)
+    out: list[tuple[str, int]] = []
+    for target in sorted(newly):
+        rows = sum(r.est_rows for r in newly[target] if not r.cleared)
+        if rows and await authz.row_reach(org, target, Role.VIEWER) is True:
+            out.append((target, rows))
+            if len(out) > LAPSE_PREVIEW_TARGETS_MAX:
+                break
+    return out[:LAPSE_PREVIEW_TARGETS_MAX], len(out) > LAPSE_PREVIEW_TARGETS_MAX
 
 
 _REMOVALS_SQL: Final = """
@@ -804,14 +954,15 @@ async def _load_removals(org: str) -> tuple[Removal, ...] | None:
             settings.label_removals_max,
         )
         return None
-    return tuple(
-        Removal(
-            target=str(r["namespace"]),
-            namespace=str(r["removed_namespace"]),
-            incarnation=int(r["incarnation"]),
-            rule=cast("RemovalRule", str(r["rule"])),
-            est_rows=int(r.get("est_rows") or 0),
-            cleared=bool(r.get("cleared")),
-        )
-        for r in rows
+    return tuple(_removal(r) for r in rows)
+
+
+def _removal(row: Mapping[str, Any]) -> Removal:
+    return Removal(
+        target=str(row["namespace"]),
+        namespace=str(row["removed_namespace"]),
+        incarnation=int(row["incarnation"]),
+        rule=cast("RemovalRule", str(row["rule"])),
+        est_rows=int(row.get("est_rows") or 0),
+        cleared=bool(row.get("cleared")),
     )

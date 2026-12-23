@@ -6137,6 +6137,9 @@ type WebhookRemoveOutput = wire.WebhookRemoveOutput
 // WhyPr is a model used by Loom operations.
 type WhyPr = wire.WhyPr
 
+// WithheldTarget is a model used by Loom operations.
+type WithheldTarget = wire.WithheldTarget
+
 // WordView is a model used by Loom operations.
 type WordView = wire.WordView
 
@@ -14996,6 +14999,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"facts.path":                             {{"audience", "audience"}},
 	"facts.related":                          {{"audience", "audience"}},
 	"facts.traverse":                         {{"closure", ""}, {"audience", "audience"}},
+	"grants.revoke":                          {{"dry_run", "dry_run"}},
 	"hypothesis.record":                      {{"audience", "audience"}},
 	"inbox.list":                             {{"audience", "audience"}},
 	"inbox.register":                         {{"audience", "audience"}},

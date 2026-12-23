@@ -1,0 +1,188 @@
+"""The recount of the label removal summary (`server/memory/workers/label_upkeep.py`,
+`server/memory/store/label_removals.py`): each entry due a count is counted over every
+table whose rows carry it and written back whole, cleared only at no row; a failed count
+leaves the target's entries as they were; a cleared entry rows carry again, and one rows
+carry that the summary lacks, are repaired and counted.
+
+The summary's `est_rows` and `cleared` decide no read: the predicate applies every lapsed
+entry, cleared or not (tests/unit/test_label_lapse.py)."""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+from datetime import timedelta
+from typing import Any
+
+import pytest
+
+from server.core.datetimes import naive_utc_now
+from server.memory.store import label_removals as store
+from server.memory.store import label_sets
+from server.memory.workers import label_upkeep
+from tests.unit.ch_fake import RecordingCH
+from tests.unit.schema_ddl import column_names, engine
+
+ORG = "acme"
+WAITED = {"insert_quorum": "auto", "insert_quorum_parallel": 0, "async_insert": 0}
+
+
+@dataclass
+class _CH(RecordingCH):
+    """A recording client that keeps the settings each statement was sent with."""
+
+    sent: list[tuple[str, dict[str, Any] | None]] = field(default_factory=list)
+
+    async def query_all(self, sql: str, params: Any = None, **kw: Any) -> Any:
+        self.sent.append((sql, kw.get("settings")))
+        return await super().query_all(sql, params, **kw)
+
+    async def insert(self, table: str, rows: Any, settings: Any = None, **kw: Any) -> None:
+        self.sent.append((table, settings))
+        await super().insert(table, rows, settings, **kw)
+
+
+def _entry(**over: Any) -> dict[str, Any]:
+    row = {
+        "namespace": "t",
+        "removed_namespace": "n",
+        "incarnation": 0,
+        "rule": "everyone",
+        "est_rows": 0,
+        "cleared": 0,
+        "counted_at": naive_utc_now(),
+        "actor": "sa:writer",
+    }
+    return {**row, **over}
+
+
+def _counts(table: str, n: int) -> Any:
+    """Answer a count of `table` with `n` rows for every entry asked."""
+
+    def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [{"entry": e, "n": n} for e in params["entries"]] if table in sql else []
+
+    return answer
+
+
+def _world(monkeypatch: pytest.MonkeyPatch, *candidates: dict[str, Any], carried: int = 0) -> _CH:
+    repaired: list[int] = []
+    monkeypatch.setattr(label_upkeep, "record_label_summary_repaired", repaired.append)
+    ch = _CH(strict=False)
+    ch.repaired = repaired  # type: ignore[attr-defined]
+    ch.on("ORDER BY counted_at", list(candidates))
+    ch.on("AND namespace = {target:String}", list(candidates))
+    ch.on("SELECT entry, count() AS n", _counts("loom.memory FINAL", carried))
+    ch.install(monkeypatch)
+    return ch
+
+
+async def test_an_entry_rows_carry_is_never_cleared(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when an entry whose estimate was lowered to 0 is cleared while a row still
+    carries it, twice over: its estimate is repaired to the count instead."""
+    for _ in range(2):
+        ch = _world(monkeypatch, _entry(est_rows=0), carried=1)
+        out = await label_upkeep.recount_pass(ORG)
+        [written] = ch.inserted("label_removals")
+        assert (written["est_rows"], written["cleared"]) == (1, 0)
+        assert (out["entries"], out["cleared"], out["repaired"]) == (1, 0, 0)
+
+
+async def test_an_entry_no_row_carries_is_cleared(monkeypatch: pytest.MonkeyPatch) -> None:
+    ch = _world(monkeypatch, _entry(est_rows=5), carried=0)
+    out = await label_upkeep.recount_pass(ORG)
+    [written] = ch.inserted("label_removals")
+    assert (written["est_rows"], written["cleared"], written["actor"]) == (0, 1, "sa:writer")
+    assert out["cleared"] == 1
+
+
+async def test_a_failed_count_leaves_the_entries(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a count that timed out writes anything for its target, or stops the
+    pass before the next target."""
+    ch = _world(monkeypatch, _entry(namespace="t1"), _entry(namespace="t2"))
+
+    def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        if params["t"] == "t1":
+            raise TimeoutError("Code: 159. Timeout exceeded")
+        return [{"entry": e, "n": 2} for e in params["entries"]] if "loom.memory " in sql else []
+
+    ch._routes[-1].answer = answer
+    with caplog.at_level(logging.WARNING):
+        out = await label_upkeep.recount_pass(ORG)
+    assert [r["namespace"] for r in ch.inserted("label_removals")] == ["t2"]
+    assert out["stopped"] == 1
+    assert "label summary recount of t1 stopped; entries left as they were" in caplog.text
+
+
+async def test_a_cleared_entry_carried_again_is_reopened(monkeypatch: pytest.MonkeyPatch) -> None:
+    old = naive_utc_now() - timedelta(days=2)
+    ch = _world(monkeypatch, _entry(cleared=1, counted_at=old), carried=3)
+    out = await label_upkeep.recount_pass(ORG)
+    [written] = ch.inserted("label_removals")
+    assert (written["est_rows"], written["cleared"]) == (3, 0)
+    assert out["repaired"] == 1 and ch.repaired == [1]  # type: ignore[attr-defined]
+
+
+async def test_an_entry_rows_carry_and_the_summary_lacks_is_added(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    old = naive_utc_now() - timedelta(days=2)
+    ch = _world(monkeypatch, _entry(est_rows=4, counted_at=old), carried=2)
+    ch._routes.insert(
+        0,
+        type(ch._routes[0])(
+            "SELECT DISTINCT entry",
+            lambda sql, _: (
+                [{"entry": "n#0:everyone"}, {"entry": "m#3:public"}, {"entry": "x"}]
+                if "loom.memory\n" in sql
+                else []
+            ),
+            None,
+        ),
+    )
+    out = await label_upkeep.recount_pass(ORG)
+    written = {
+        (r["removed_namespace"], r["incarnation"], r["rule"]): r
+        for r in ch.inserted("label_removals")
+    }
+    assert set(written) == {("n", 0, "everyone"), ("m", 3, "public")}
+    added = written["m", 3, "public"]
+    assert (added["est_rows"], added["cleared"], added["actor"]) == (2, 0, label_upkeep.ACTOR)
+    assert out["repaired"] == 1 and ch.repaired == [1]  # type: ignore[attr-defined]
+
+
+async def test_the_reads_and_the_write_take_their_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a written entry is not a waited insert, or a count may run unbounded or
+    read a replica behind."""
+    ch = _world(monkeypatch, _entry(), carried=1)
+    await label_upkeep.recount_pass(ORG)
+    sent = dict(ch.sent)
+    assert sent[store.REMOVALS] == WAITED
+    counts = [s for sql, s in ch.sent if "count() AS n" in sql]
+    assert counts and all(
+        s and s["max_execution_time"] == 120 and s["select_sequential_consistency"] == 1
+        for s in counts
+    )
+
+
+async def test_a_written_entry_carries_every_column(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the summary gains a column a writer's row does not set, the recount's
+    or a labelled write's: a re-insert would land its default over the value the entry
+    held."""
+    entry = store.SummaryEntry("t", "n", 0, "everyone", 1, False, naive_utc_now(), "sa:x")
+    assert set(store.row_of(ORG, entry)) == set(store.COLUMNS)
+    assert set(store.COLUMNS) == set(column_names("label_removals")) - {"version"}
+    ch = RecordingCH().install(monkeypatch)
+    await label_sets.insert_removals(ORG, "t", [(("n", 0, "everyone"), 3)], actor="sa:x")
+    [row] = ch.inserted("label_removals")
+    assert set(row) == set(store.COLUMNS)
+
+
+@pytest.mark.parametrize("table", sorted(store.counted_tables()))
+def test_a_count_reads_final_exactly_on_a_replacing_table(table: str) -> None:
+    """Fails when a count leaves FINAL off a ReplacingMergeTree table (it would count old
+    versions, and never clear) or sets it on a MergeTree one."""
+    replacing = engine(table.removeprefix("loom.")) == "ReplacingMergeTree"
+    assert (f"{table} FINAL" in store._count_sql(table)) is replacing

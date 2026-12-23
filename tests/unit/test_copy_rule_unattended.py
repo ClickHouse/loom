@@ -41,6 +41,7 @@ from server.memory.domain.copy_rules import (
     RUN_SUBJECT_KEPT,
     RUN_SUBJECT_WITHHELD,
 )
+from server.memory.domain.labels import LabelSet
 from server.settings import settings
 from tests.unit.principals import ORG, acting_as, principal
 from tests.unit.test_copy_rule_preview import H1, NOW, SOURCE, TEAM, _memory, _rule, mid, run
@@ -172,6 +173,9 @@ async def test_the_run_function_reads_no_request_state(
     async def nothing(*_: Any, **__: Any) -> None:
         return None
 
+    async def unlabelled(*_: Any) -> LabelSet:
+        return LabelSet((), (), "bot", "workload")
+
     async def emit(**named: Any) -> str:
         audits.append(named)
         return ""
@@ -183,6 +187,7 @@ async def test_the_run_function_reads_no_request_state(
     monkeypatch.setattr("server.memory.app.embed_queue.queue_written", nothing)
     monkeypatch.setattr("server.observability.audit.emit", emit)
     monkeypatch.setattr(copy_rules, "copy_one", copy_ops.copy_one)
+    monkeypatch.setattr("server.memory.app.labels.label_for_copy", unlabelled)
     world.read = [_memory("a")]
 
     done = await unattended(world)

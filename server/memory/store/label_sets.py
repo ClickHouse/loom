@@ -13,6 +13,7 @@ from collections.abc import Sequence
 from typing import Any, Final
 
 from server.core import ch
+from server.core.datetimes import naive_utc_now
 
 SETS: Final = "loom.label_sets"
 REMOVALS: Final = "loom.label_removals"
@@ -71,7 +72,9 @@ async def removal_entries(
 async def insert_removals(
     org: str, target: str, entries: Sequence[tuple[RemovalKey, int]], *, actor: str
 ) -> None:
-    """Store removal entries of `target`, each live with the estimate it already held."""
+    """Store removal entries of `target`, each live with the estimate it already held and
+    due a count (`label_removals`), every column set."""
+    now = naive_utc_now()
     rows: list[dict[str, Any]] = [
         {
             "org": org,
@@ -80,6 +83,7 @@ async def insert_removals(
             "incarnation": incarnation,
             "rule": rule,
             "est_rows": est_rows,
+            "counted_at": now,
             "cleared": 0,
             "actor": actor,
         }

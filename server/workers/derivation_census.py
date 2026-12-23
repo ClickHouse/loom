@@ -92,9 +92,13 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
         ),
         "namespace_reminder": ("no_content", "writes reminder tasks"),
         "copy_rule_runs": (
-            "skips_shadow",
-            "copies a rule's source rows, read in the source namespace and never in its "
-            "derived shadow",
+            "union",
+            "copies a rule's source rows, read in the source namespace, each labelled from "
+            "the row it copies: its namespace, its label and the removals it carries",
+        ),
+        "label_upkeep": (
+            "no_content",
+            "recounts the label removal summary, an estimate beside the rows",
         ),
         "keeper_sweep": ("no_content", _SWEEP),
         "org_directory_sync": ("no_content", _DIRECTORY),

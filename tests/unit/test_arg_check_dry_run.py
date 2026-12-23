@@ -17,7 +17,7 @@ from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import arg_check
 from tests.unit.nesting_transports import IDENT, probe, wire
 
-_REVOKE = OPERATIONS_BY_NAME["grants.revoke"]
+_GRANT = OPERATIONS_BY_NAME["grants.create"]
 _SET = OPERATIONS_BY_NAME["memory.set"]
 
 
@@ -43,14 +43,14 @@ def env(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return _run
 
     ops = {
-        "revoke": probe("test.dry_revoke", _REVOKE.input_model, _Ran, _handler("revoke")),
+        "grant": probe("test.dry_grant", _GRANT.input_model, _Ran, _handler("grant")),
         "set": probe("test.dry_set", _SET.input_model, _Ran, _handler("set")),
         # idempotent, at the viewer floor and writing nothing: read-only
         "read": replace(
             probe("test.dry_read", _Read, _Ran, _handler("read"), writes=False), idempotent=True
         ),
     }
-    assert ops["read"].read_only and not ops["revoke"].read_only
+    assert ops["read"].read_only and not ops["grant"].read_only
     return {"ops": ops, "ran": ran, "wired": wire(monkeypatch, list(ops.values()))}
 
 
@@ -68,8 +68,8 @@ def _message(op_name: str, keys: list[str]) -> str:
 def test_a_write_without_the_field_refuses_the_key_and_runs_nothing(
     env: dict[str, Any], extra: dict[str, Any]
 ) -> None:
-    op = env["ops"]["revoke"]
-    body = {"org": "o", "namespace": "n", "subject": "bob", **extra}
+    op = env["ops"]["grant"]
+    body = {"org": "o", "namespace": "n", "subject": "bob", "role": "viewer", **extra}
     keys = sorted(extra)
     over_http = env["wired"].post(op, body, "dry-http")
     over_mcp = env["wired"].call(op, body, "dry-mcp")
@@ -83,19 +83,20 @@ def test_a_write_without_the_field_refuses_the_key_and_runs_nothing(
 
 def test_the_registered_op_refuses_before_validation() -> None:
     refused = arg_check.named_argument_error(
-        _REVOKE, {"org": "o", "namespace": "n", "subject": "bob", "dry_run": True}
+        _GRANT, {"org": "o", "namespace": "n", "subject": "bob", "role": "viewer", "dry_run": True}
     )
     assert refused is not None
     assert refused.error_detail() == {
         "code": "UNKNOWN_ARGUMENT",
-        "message": _message("grants.revoke", ["dry_run"]),
+        "message": _message("grants.create", ["dry_run"]),
         "ignored_args": ["dry_run"],
     }
 
 
 def test_the_refusal_names_every_unknown_key_in_ignored_args(env: dict[str, Any]) -> None:
-    op = env["ops"]["revoke"]
-    body = {"org": "o", "namespace": "n", "subject": "bob", "dry_run": True, "stray": 1}
+    op = env["ops"]["grant"]
+    body = {"org": "o", "namespace": "n", "subject": "bob", "role": "viewer", "dry_run": True}
+    body["stray"] = 1
     over_http = env["wired"].post(op, body)
     assert over_http.status_code == 422
     detail = over_http.json()["detail"]
