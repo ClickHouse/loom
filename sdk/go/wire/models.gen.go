@@ -2335,6 +2335,9 @@ type CodeCompilerTier struct {
 type CodeContextPackInput struct {
 	Audience         Optional[string] `json:"audience,omitempty"`
 	ReplyChars       Optional[int64]  `json:"reply_chars,omitempty"`
+	ReplyOffset      Optional[int64]  `json:"reply_offset,omitempty"`
+	ReplyItemOffset  Optional[int64]  `json:"reply_item_offset,omitempty"`
+	ReplySet         Optional[string] `json:"reply_set,omitempty"`
 	IncludeLessons   *bool            `json:"include_lessons,omitempty"`
 	LessonNamespaces *[]string        `json:"lesson_namespaces,omitempty"`
 	Org              *string          `json:"org,omitempty"`
@@ -2346,6 +2349,7 @@ type CodeContextPackInput struct {
 	Task             *string          `json:"task,omitempty"`
 	TokenBudget      *int64           `json:"token_budget,omitempty"`
 	Sections         *[]string        `json:"sections,omitempty"`
+	Page             *string          `json:"page,omitempty"`
 	IncludePerItem   json.RawMessage  `json:"include_per_item,omitempty"`
 }
 

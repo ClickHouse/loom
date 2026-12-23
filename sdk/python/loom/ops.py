@@ -8431,6 +8431,7 @@ PAST_TIME_OPS: dict[str, tuple[tuple[str, ...], str]] = {
 APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "audit.list": {"document": "", "document_day": "", "document_source": "", "reply_offset": ""},
     "code.bisect_candidates": {"page": "", "audience": "audience"},
+    "code.context_pack": {"page": "", "reply_offset": "", "audience": "audience"},
     "code.review_brief": {"order": "", "reply_offset": "", "audience": "audience"},
     "code.repo.set_documents": {
         "auto_anchor_exclude": "",
@@ -8727,7 +8728,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "code.callers": {"reply_offset": "", "audience": "audience"},
     "code.catch_up": {"reply_offset": "", "audience": "audience"},
     "code.changed_paths": {"reply_offset": "", "audience": "audience"},
-    "code.context_pack": {"audience": "audience"},
     "code.context_packs": {"reply_offset": "", "audience": "audience"},
     "code.conventions": {"reply_offset": "", "audience": "audience"},
     "code.coverage": {"reply_offset": ""},
@@ -11599,6 +11599,9 @@ class CodeChangedPathsOutput(TypedDict, total=False):
 class CodeContextPackInput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
+    reply_offset: NotRequired[Optional[int]]
+    reply_item_offset: NotRequired[Optional[int]]
+    reply_set: NotRequired[Optional[str]]
     include_lessons: NotRequired[bool]
     lesson_namespaces: NotRequired[list[str]]
     org: NotRequired[str]
@@ -11612,12 +11615,16 @@ class CodeContextPackInput(TypedDict, total=False):
     sections: NotRequired[
         list[Literal["symbols", "co_change", "tests", "reviews", "prs", "qa", "files"]]
     ]
+    page: NotRequired[str]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeContextPackBody(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
+    reply_offset: NotRequired[Optional[int]]
+    reply_item_offset: NotRequired[Optional[int]]
+    reply_set: NotRequired[Optional[str]]
     include_lessons: NotRequired[bool]
     lesson_namespaces: NotRequired[list[str]]
     org: NotRequired[str]
@@ -11631,6 +11638,7 @@ class CodeContextPackBody(TypedDict, total=False):
     sections: NotRequired[
         list[Literal["symbols", "co_change", "tests", "reviews", "prs", "qa", "files"]]
     ]
+    page: NotRequired[str]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 

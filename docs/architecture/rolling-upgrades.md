@@ -15315,7 +15315,10 @@ in ClickHouse as before.
      mirrors and through the same helper. `namespace.register` and `namespace.restore`
      refuse the form, and N's org-wide scopes and exports leave it out; N's namespace
      erasure also erases the name with `~derived` after it. N-1 admits the form as any
-     other name. The migration refuses to run while any namespace of the form is
+     other name. N's analyst event views leave the form out too (`naming.not_reserved_sql`):
+     their text changes, so the analyst entity version is 12, and N-1, at version 11, never
+     puts its own views back over N's (rule 108); after a rollback the entities stay at
+     version 12. The migration refuses to run while any namespace of the form is
      registered or holds live rows in ClickHouse (`prechecks.no_shadow_names`), naming up
      to ten with their tables as rule 51 does and counting the rest; the operator clears
      it with N-1, as rule 51 says. No build registers such a name, since a new name never
@@ -15324,9 +15327,9 @@ in ClickHouse as before.
      default, to the head, dependent and history tables: N-1 writes version rows without
      them and carries them on `memory` and `documents` (`rmt_carry`), and no build writes a
      label yet, so nothing is lost ([labels](labels.md#rolling-upgrades)).
-     `tests/unit/test_naming_shadows.py` checks N's side, and the mixed-version gate checks
-     that a labelled memory and document keep their label through a version write by each
-     build.
+     `tests/unit/test_naming_shadows.py` and `tests/unit/test_analysis_boundary.py` check
+     N's side, and the mixed-version gate checks that a labelled memory and document keep
+     their label through a version write by each build.
 
 672. **A private chat channel in a source's answer, per viewer** (no migration; no stored
      shape; wire change on `knowledge.source.list`, `.inspect` and `.update`). N shows a
@@ -15727,7 +15730,22 @@ in ClickHouse as before.
      the source's mining off before rolling back. `tests/unit/test_slack_mining_notice.py`
      checks the gate; the mixed-version gate does not check this rule.
 
-688. **An org admin change and an org's default retention say whether the call changed
+688. **A cut task briefing replays from its parked hits** (no migration; wire change;
+     `search_pages.store_page`). N cuts a `code.context_pack` reply over its budget by
+     its `context`, then its `lessons`, and names a `cut.next` that replays the call from
+     a position (`reply_offset`, `reply_item_offset`, `reply_set`); N-1 cuts it with no
+     `next`. A cut of a task briefing parks the hits of the briefing's search, their keys
+     and line spans with no text, as a version 5 page marked as the op's, and every
+     replay sends its handle in `page`, from which N builds the briefing again with no
+     search. No search or op page reads version 5, so N's and N-1's searches and the op
+     pages of rule 656 answer the handle as expired. N-1 names `page` and the replay
+     fields in `ignored_args` and answers the whole briefing again from a new search,
+     which its own cut serves with no `next`; the SDKs raise `NotAppliedError`. Nothing
+     stored needs undoing: the pages expire with `search_page_ttl_s`.
+     `tests/unit/test_task_briefing_pages.py` and `tests/unit/test_reply_shapes.py`
+     check N's side; the mixed-version gate does not check this rule.
+
+689. **An org admin change and an org's default retention say whether the call changed
      anything** (no migration; no stored form but keys of an audit row's subject; wire
      change on `org.admin.add`, `org.admin.remove`, `org.set_retention` and
      `org.retention`). N answers `changed` on the first three: false when the account

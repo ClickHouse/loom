@@ -223,7 +223,7 @@ from server.code.app.symbol import (
 from server.code.app.symbol_history import handle_code_symbol_history
 from server.code.app.why import handle_code_why
 from server.operations.base import Operation, Role
-from server.operations.reply_shape import ReplyShape
+from server.operations.reply_shape import OFFSET, ReplyShape
 
 OPERATIONS: list[Operation] = [
     Operation(
@@ -549,9 +549,17 @@ OPERATIONS: list[Operation] = [
         handler=result_lessons.WithLessons(handle_code_context_pack, result_lessons.pack_paths),
         idempotent=True,
         required_role=Role.VIEWER,
-        # Cut where the reply is largest, with no continuation: a task's pack is built
-        # around a `code.search`, which may ask a model, as a replay would again.
-        reply_shape=ReplyShape(kind="items", narrow=("token_budget", "sections")),
+        # The pack's text, then its lessons, continued by replaying the call. A task's
+        # briefing is built around a `code.search`, which may ask a model: a cut parks the
+        # search's hits (`reply_budget.PINNERS`), and each replay builds the briefing from
+        # them with no search.
+        reply_shape=ReplyShape(
+            kind="items",
+            paths=("lessons",),
+            lead=("context",),
+            narrow=("token_budget", "sections"),
+            resume=OFFSET,
+        ),
     ),
     Operation(
         name="code.examples",
