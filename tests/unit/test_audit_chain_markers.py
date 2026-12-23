@@ -181,17 +181,18 @@ def _receipt_deletes(extra: dict[str, str] | None = None) -> dict[str, bool]:
     modules alone (each in place of the module of `server/` of its name), read with the
     constants and functions they reach and no more.
 
-    Only a module's top-level statements are read: its constants (an assignment to one
-    name), its functions and the methods of its classes, with nothing under an `if`, `try`
-    or `with` and no nested class. A name is followed only as a bare name, the module's own
-    or one `from M import C` brings in, or as `A.<name>` where `import M as A` or
-    `from P import A` makes `A` a module, and every import is read as absolute. A receipt
-    table is named only by a `loom.read_receipts*` literal or a module constant that holds
-    one, built from one, imported, or re-exported (`from M import C` read as M's C). A
-    function deletes when its literals, or a module constant it names, hold a DELETE
-    statement or a bare "DELETE" command, or when it calls a function that deletes, found
-    by adding callers until a pass adds none: a delete passes to another function only
-    through a call to a name followed that way."""
+    Only a module's top-level definitions are read: its constants (each name a top-level
+    `=` or annotated `=` binds, not by unpacking), its functions and the methods of its
+    classes, with nothing under an `if`, `try` or `with` and no nested class; imports are
+    read wherever they stand, into one table for the whole module. A name is followed only
+    as a bare name, the module's own or one `from M import C` brings in, or as `A.<name>`
+    where `import M as A` or `from P import A` makes `A` a module, and every import is read
+    as absolute. A receipt table is named only by a `loom.read_receipts*` literal or a
+    module constant that holds one, built from one, imported, or re-exported
+    (`from M import C` read as M's C). A function deletes when its literals, or a module
+    constant it names, hold a DELETE statement or a bare "DELETE" command, or when it calls
+    a function that deletes, found by adding callers until a pass adds none: a delete
+    passes to another function only through a call to a name followed that way."""
     extra = extra or {}
     modules: dict[str, _Module | None] = {}
 
@@ -272,11 +273,11 @@ def test_every_receipt_delete_names_a_marker_writer() -> None:
     `_receipt_deletes` traces them, names a marker writer (`mark_erased`, or the `mark` a
     store delete takes), or is a site `MARKED_SITES` or `OTHER_DELETES` names, so a new or
     changed receipt delete cannot skip the markers. The scan reads only a module's
-    top-level constants, functions and class methods, follows a name only as a bare name
-    or `<module alias>.<name>`, spreads a delete only through a call to such a name, reads
-    imports as absolute, and finds a receipt table only in a literal or a module constant.
-    The verifier still reports a receipt deleted with no marker by code the scan does not
-    reach."""
+    top-level constants, functions and the methods of its top-level classes, follows a
+    name only as a bare name or `<module alias>.<name>`, spreads a delete only through a
+    call to such a name, reads imports as absolute, and finds a receipt table only in a
+    literal or a module constant. The verifier still reports a receipt deleted with no
+    marker by code the scan does not reach."""
     found = _receipt_deletes()
     unmarked = {name for name, marks in found.items() if not marks}
     assert unmarked == set(MARKED_SITES) | set(OTHER_DELETES)
