@@ -3564,7 +3564,9 @@ watermark. It also marks each file it does not list of a module whose `go.mod` o
 or below it, or in that of one of the `go.work` files of the batch's commit, where any
 `go.mod` or `go.sum` changed, as a `go.work` can use a module outside its directory, whose
 bytes a manifest change leaves as they were (where the namespace holds more than 4,000
-`go.mod` files, which the read of its layout stops at, every file below the `go.work`):
+`go.mod` files, which the read of its layout stops at, every file below the `go.work`,
+and each file below a changed `go.mod` or `go.sum` with no module the read holds between
+them, as a module the read left out can hold it):
 the changed manifests are those whose row the fast tier wrote after the time the watermark
 holds to, and those the window from the watermark's commit to the batch's changes, read
 in the entry's mirror where it holds both commits, the checksum files included, of which

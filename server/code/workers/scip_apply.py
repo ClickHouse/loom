@@ -1001,7 +1001,9 @@ async def _mark_unbuilt_modules(
     read of the module layout stopped at its cap (`go_named_dirs`), nor is a file whose
     newest build read each changed manifest that reaches it as the batch's commit holds it,
     as another module's batch of that commit does (`_built_at`), a link read through to the
-    file it leads to. A mark in force stands, but
+    file it leads to. Where that read stopped at its cap, a changed `go.mod` or `go.sum` in a
+    directory between a file and the nearest module the read holds marks the file too, as
+    a module the read left out can be there. A mark in force stands, but
     a `REVISION_MARK`, which a later move ends once the file's row ties to its commit
     (`end_tied_marks`), takes the mark at the batch's commit. The module layout is the tree
     of the batch's commit where a mirror here holds it, a module or workspace the fast
@@ -1112,7 +1114,10 @@ def _reaching(
     workspace-wide, and a `go.work` can use a module outside its directory (`use ../b`),
     which no `go.work` read here tells from one it does not use. Where `cut`, the read of
     `modules` stopped at its cap (`go_named_dirs`), and for a file no module holds, which
-    module holds a file is not known, and the file's own directories stand for its module's.
+    module holds a file is not known, and the file's own directories stand for its module's;
+    where `cut`, a `go.mod` or `go.sum` in each of them up to the nearest of `modules`
+    reaches it too, as a module the read left out can hold it, and a change of its `go.sum`
+    alone adds no directory to `modules`, as one of its `go.mod` does (`_mark_unbuilt_modules`).
     A file costs its depth, whatever the number of manifests, and the files of a module
     share the sets of those that reach them. Below a workspace the changed module files
     are one set every module shares, their own among them, kept apart from the set of the
@@ -1149,8 +1154,11 @@ def _reaching(
             if module is not None:
                 got |= changed.intersection(posixpath.join(module, n) for n in _MODULE_FILES)
             below = False
+            owner = cut  # a directory up to the module the read holds can be the file's module
             for d in _dirs_up(start):
-                got |= changed.intersection(posixpath.join(d, n) for n in _WORKSPACE_FILES)
+                names = (*_WORKSPACE_FILES, *_MODULE_FILES) if owner else _WORKSPACE_FILES
+                got |= changed.intersection(posixpath.join(d, n) for n in names)
+                owner = owner and d != module
                 below = below or d in works
             if not below:
                 hits = (frozenset(got),) if got else ()

@@ -783,6 +783,22 @@ def test_a_workspace_file_reaches_the_files_of_the_modules_in_its_directory_or_b
     assert scip_apply._reached_by(files, ["go.work"], modules) == files
 
 
+def test_a_cut_layout_reads_a_go_sum_up_to_the_nearest_module_the_read_holds() -> None:
+    """Where the read of the layout stopped at its cap, `z/go.mod` can be one it left out: a
+    change of `z/go.sum` reaches `z/s.go` and `z/p/t.go`, below it with no module the read
+    holds between them, and not `z/k/u.go`, of the module `z/k` the read holds, nor
+    `y/v.go` or `main.go`. Read whole, the layout shows `z` is no module, and the change
+    reaches none. The root's `go.sum` reaches the files of the root module either way."""
+    modules = {"", "z/k", "y"}
+    files = {"z/s.go", "z/p/t.go", "z/k/u.go", "y/v.go", "main.go"}
+    reached = scip_apply._reached_by
+    assert reached(files, ["z/go.sum"], modules, cut=True) == {"z/s.go", "z/p/t.go"}
+    assert reached(files, ["z/go.sum"], modules) == set()
+    root = {"main.go", "z/s.go", "z/p/t.go"}
+    assert reached(files, ["go.sum"], modules, cut=True) == reached(files, ["go.sum"], modules)
+    assert reached(files, ["go.sum"], modules) == root
+
+
 def test_a_module_file_change_in_a_workspace_reaches_every_module_below_the_workspace() -> None:
     """In workspace mode the go command runs MVS over the requirements of every module the
     `go.work` uses and applies their `replace` directives workspace-wide, so a change to
@@ -1193,6 +1209,35 @@ async def test_a_go_batch_marks_no_file_of_a_module_above_a_changed_go_work(
     marked = ["svc/m/y.go", *(["svc/x.go"] if cut else [])]
     marks = {f"scip_stale:go:{p}": C for p in sorted(marked)}
     assert repo.writes == [("marks", marks), ("scip_commit_go", C)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("root", [False, True], ids=["no-root-module", "root-module"])
+@pytest.mark.parametrize("others", [3997, 3998], ids=["layout-read", "layout-cut"])
+async def test_a_go_batch_marks_the_files_of_a_module_whose_go_sum_alone_its_window_changed(
+    monkeypatch: pytest.MonkeyPatch, others: int, root: bool
+) -> None:
+    """The window from the watermark's commit changes `b/y.go` and `z/go.sum`, with no
+    workspace, and the upload sends `b`'s batch alone. `z/s.go`, which the batch does not
+    list, is marked: the checksums of its module moved, of which the fast tier keeps no
+    row, so only the window names them. Where the namespace holds more `go.mod` files than
+    the read of its layout returns, `z/go.mod` among those left out, the read does not show
+    that `z` is a module, and each directory from the file's own up to the nearest module
+    the read holds can be its module's: the batch marks it too. `m0000/f.go`, of a module
+    the read holds, is not marked, nor is `main.go` of the root module."""
+
+    async def window(org: str, ns: str, held: str, commit: str, names: Any) -> list[str]:
+        assert (held, commit) == (E, C)
+        return ["z/go.sum"]
+
+    monkeypatch.setattr(scip_delta, "window_files_named", window)
+    monkeypatch.setattr(scip_delta, "go_links_changed", AsyncMock(return_value=set()))
+    rows = {"b/y.go", "z/s.go", "m0000/f.go", "main.go"}
+    repo = _Behind([_module_b()], rows=rows, written=["b/y.go"])
+    modules = ["b/go.mod", *(f"m{i:04}/go.mod" for i in range(others)), "z/go.mod"]
+    repo.modules = ["go.mod" if root else "a/go.mod", *modules]  # 4,000 or 4,001
+    assert not (await _run(monkeypatch, repo)).errors
+    assert repo.writes == [("marks", {"scip_stale:go:z/s.go": C}), ("scip_commit_go", C)]
 
 
 @pytest.mark.asyncio
