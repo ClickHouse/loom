@@ -2,36 +2,38 @@
 count of the rows of a target that carry each entry, and the counted entries written back
 (docs/architecture/labels.md).
 
-A count is the verifying read of an entry. It reads every table whose rows carry
-`reach_removed`, under the target and its shadow, and `FINAL` on a ReplacingMergeTree
-table, so an older version of a row is not counted. Under the Postgres memory authority
-memory heads and working-memory blocks are counted in Postgres, which holds them, and the
-summary is read and written there. A written entry is a waited insert, as `label_sets`
-writes it.
+A count is the verifying read of an entry. One statement reads every table whose rows
+carry `reach_removed`, under the target and its shadow, and `FINAL` on a
+ReplacingMergeTree table, so an older version of a row is not counted. Under the Postgres
+memory authority memory heads and working-memory blocks are counted in Postgres, which
+holds them, and the summary is read and written there. A written entry is a waited
+insert, as `label_sets` writes it.
 """
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+import dataclasses
+from collections.abc import Collection, Iterable, Sequence
 from datetime import datetime
 from typing import Any, Final
 
 from server.core import ch, naming, pg
-from server.core.datetimes import naive_utc_now
-from server.core.label_scope import DEPENDENT_TABLES, LABELLED_TABLES
+from server.core.label_scope import DEPENDENT_TABLES, LABELLED_TABLES, SummaryEntry, summary_entry
 from server.memory.store.label_sets import REMOVALS
 
 # not a setting: the entries one pass counts per org, the oldest count first
 RECOUNT_ENTRIES_PER_PASS: Final = 500
 # not a setting: the distinct entries the rows of one target are read for
 CARRIED_MAX: Final = 10_000
-# A count reads one array column within the target's key range; one that takes longer
-# leaves its entries as they were.
+# The most one statement of a count, or of the read of what a target's rows carry, runs:
+# it reads one array column within the target's key range; one that takes longer leaves
+# its entries as they were.
+# not a setting: the worker starts a target only with room for both statements
+COUNT_SECONDS: Final = 120
 _COUNT_SETTINGS: Final = {
     "select_sequential_consistency": 1,
     "use_query_condition_cache": 0,
-    "max_execution_time": 120,
+    "max_execution_time": COUNT_SECONDS,
 }
 _READ_SETTINGS: Final = {"select_sequential_consistency": 1, "use_query_condition_cache": 0}
 # A waited insert, as `label_sets` writes the summary.
@@ -54,37 +56,9 @@ COLUMNS: Final = (
 )
 
 
-@dataclass(frozen=True, slots=True)
-class SummaryEntry:
-    """One stored summary entry: rows of `target` carry `entry` (`est_rows` estimated at
-    `counted_at`), and `cleared` once a count found none."""
-
-    target: str
-    namespace: str
-    incarnation: int
-    rule: str
-    est_rows: int
-    cleared: bool
-    counted_at: datetime
-    actor: str
-
-    @property
-    def entry(self) -> str:
-        return f"{self.namespace}#{self.incarnation}:{self.rule}"
-
-
 def counted(entry: SummaryEntry, rows: int, *, now: datetime) -> SummaryEntry:
     """`entry` as a count of `rows` leaves it: cleared at none, live with the count else."""
-    return SummaryEntry(
-        entry.target,
-        entry.namespace,
-        entry.incarnation,
-        entry.rule,
-        rows,
-        rows == 0,
-        now,
-        entry.actor,
-    )
+    return dataclasses.replace(entry, est_rows=rows, cleared=rows == 0, counted_at=now)
 
 
 def row_of(org: str, entry: SummaryEntry) -> dict[str, Any]:
@@ -126,18 +100,6 @@ FROM loom.label_removals
 WHERE org = $1 AND ((NOT cleared AND est_rows = 0) OR counted_at < now() - interval '1 day')
 ORDER BY counted_at
 LIMIT $2
-"""
-_TARGET_SQL: Final = f"""
-SELECT {_FIELDS}
-FROM {REMOVALS} FINAL
-WHERE org = {{org:String}} AND namespace = {{target:String}}
-LIMIT {{cap:UInt32}}
-"""
-_TARGET_PG: Final = f"""
-SELECT {_FIELDS}
-FROM loom.label_removals
-WHERE org = $1 AND namespace = $2
-LIMIT $3
 """
 _ORGS_SQL: Final = f"""
 SELECT DISTINCT org FROM {REMOVALS}
@@ -184,6 +146,8 @@ DO UPDATE SET est_rows = EXCLUDED.est_rows, cleared = EXCLUDED.cleared,
 
 
 def _count_sql(table: str) -> str:
+    """One table's part of a count: the rows of the target and its shadow that carry each
+    entry asked."""
     final = "" if table in _APPEND_ONLY else " FINAL"
     return f"""
 SELECT entry, count() AS n
@@ -196,28 +160,29 @@ GROUP BY entry
 
 
 def _carried_sql(table: str) -> str:
-    # No FINAL: an entry only an older version carries is counted, and so found to be 0.
+    """One table's part of the read of the entries a target's rows carry. No FINAL: an
+    entry only an older version carries is counted, and so found to be 0."""
     return f"""
 SELECT DISTINCT entry
 FROM {table}
 ARRAY JOIN reach_removed AS entry
 WHERE org = {{org:String}} AND namespace IN ({{t:String}}, {{shadow:String}})
   AND notEmpty(reach_removed)
-LIMIT {{cap:UInt32}}
 """
 
 
-def _entry(row: Mapping[str, Any]) -> SummaryEntry:
-    return SummaryEntry(
-        target=str(row["namespace"]),
-        namespace=str(row["removed_namespace"]),
-        incarnation=int(row["incarnation"]),
-        rule=str(row["rule"]),
-        est_rows=int(row.get("est_rows") or 0),
-        cleared=bool(row.get("cleared")),
-        counted_at=row.get("counted_at") or naive_utc_now(),
-        actor=str(row.get("actor") or ""),
-    )
+def count_sql(tables: Iterable[str]) -> str:
+    """The one statement that counts the rows of a target that carry each entry, summed
+    over `tables`: `max_execution_time` bounds the whole count."""
+    parts = "\nUNION ALL\n".join(f"({_count_sql(t)})" for t in tables)
+    return f"SELECT entry, sum(n) AS n FROM ({parts}) GROUP BY entry"
+
+
+def carried_sql(tables: Iterable[str]) -> str:
+    """The one statement that reads the entries the rows of a target carry over `tables`,
+    at most `CARRIED_MAX`."""
+    parts = "\nUNION ALL\n".join(f"({_carried_sql(t)})" for t in tables)
+    return f"SELECT DISTINCT entry FROM ({parts}) LIMIT {{cap:UInt32}}"
 
 
 async def orgs(*, refused: Collection[str]) -> list[str]:
@@ -243,35 +208,23 @@ async def candidates(org: str) -> list[SummaryEntry]:
             {"org": org, "cap": RECOUNT_ENTRIES_PER_PASS},
             settings=dict(_READ_SETTINGS),
         )
-    return [_entry(r) for r in rows]
-
-
-async def target_entries(org: str, target: str, *, cap: int) -> list[SummaryEntry]:
-    """Every entry the summary holds for `target`, at most `cap`."""
-    if pg.enabled():
-        rows = await pg.fetch_rows(_TARGET_PG, org, target, cap)
-    else:
-        rows = await ch.get_client().query_all(
-            _TARGET_SQL, {"org": org, "target": target, "cap": cap}, settings=dict(_READ_SETTINGS)
-        )
-    return [_entry(r) for r in rows]
+    return [summary_entry(r) for r in rows]
 
 
 async def count_carriers(org: str, target: str, entries: Iterable[str]) -> dict[str, int]:
     """How many rows of `target` and its shadow carry each of `entries` in
-    `reach_removed`, summed over every table that carries it; an entry no row carries
-    is absent. Raises when a count fails or runs past its time: nothing is left half
-    counted."""
+    `reach_removed`, summed over every table that carries it, in one statement; an entry
+    no row carries is absent. Raises when the count fails or runs past its time: nothing
+    is left half counted."""
     wanted = sorted(set(entries))
     if not wanted:
         return {}
     names = [target, naming.shadow_of(target)]
     params = {"org": org, "t": names[0], "shadow": names[1], "entries": wanted}
-    out: dict[str, int] = {}
-    client = ch.get_client()
-    for table in counted_tables():
-        for r in await client.query_all(_count_sql(table), params, settings=dict(_COUNT_SETTINGS)):
-            out[str(r["entry"])] = out.get(str(r["entry"]), 0) + int(r["n"])
+    rows = await ch.get_client().query_all(
+        count_sql(counted_tables()), params, settings=dict(_COUNT_SETTINGS)
+    )
+    out = {str(r["entry"]): int(r["n"]) for r in rows}
     if pg.enabled():
         for sql in (_COUNT_MEMORY_PG, _COUNT_WORKING_PG):
             for r in await pg.fetch_rows(sql, org, names, wanted):
@@ -281,14 +234,13 @@ async def count_carriers(org: str, target: str, entries: Iterable[str]) -> dict[
 
 async def distinct_carried(org: str, target: str) -> set[str]:
     """The entries any row of `target` or its shadow carries in `reach_removed`, at most
-    `CARRIED_MAX` a table."""
+    `CARRIED_MAX` from ClickHouse and as many again from each Postgres table."""
     names = [target, naming.shadow_of(target)]
     params = {"org": org, "t": names[0], "shadow": names[1], "cap": CARRIED_MAX}
-    out: set[str] = set()
-    client = ch.get_client()
-    for table in counted_tables():
-        rows = await client.query_all(_carried_sql(table), params, settings=dict(_COUNT_SETTINGS))
-        out.update(str(r["entry"]) for r in rows)
+    rows = await ch.get_client().query_all(
+        carried_sql(counted_tables()), params, settings=dict(_COUNT_SETTINGS)
+    )
+    out = {str(r["entry"]) for r in rows}
     if pg.enabled():
         for sql in (_CARRIED_MEMORY_PG, _CARRIED_WORKING_PG):
             out.update(str(r["entry"]) for r in await pg.fetch_rows(sql, org, names, CARRIED_MAX))

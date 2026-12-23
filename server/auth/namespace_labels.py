@@ -45,7 +45,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, fields, replace
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Final, Literal, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
 
 from server.auth import reach
 from server.auth.reach import Reach
@@ -59,7 +59,7 @@ from server.core.label_scope import (
     LabelScope,
     Primitives,
     Removal,
-    RemovalRule,
+    SummaryEntry,
 )
 from server.core.logging_config import log_value
 from server.core.principals import EVERYONE, PUBLIC
@@ -786,7 +786,6 @@ async def primitives(org: str, names: Iterable[str]) -> Primitives:
         everyone_direct=_granted(everyone, tree.parent),
         public_direct=_granted(public, tree.parent),
         parent=MappingProxyType(tree.parent),
-        depth=sharing.MAX_DEPTH,
         code=code,
         org_readable=frozenset(
             [n for n in code if await authz.is_org_readable_code_namespace(org, n)]
@@ -801,15 +800,18 @@ def _granted(grants: grant_cache.GrantMap, collections: Mapping[str, str]) -> fr
     return frozenset(ns for ns, rank in grants.ranks.items() if rank and ns in collections)
 
 
-# The summary entries one dry run reads, at most; a read that reaches it refuses rather
-# than count too few.
+# The summary entries one read of `entries_of` or `entries_naming` returns, at most; a read
+# that reaches it refuses rather than count too few.
 # not a setting: a statement bound, far above the entries `label_removals_max` lets an org hold
 ENTRIES_READ_MAX: Final = 100_000
-# The statements that read the entries whose target, or whose removed namespace, is one of
-# the names asked.
+# The statements that read the entries, every column, whose target or whose removed
+# namespace is one of the names asked.
+_ENTRY_COLUMNS: Final = (
+    "namespace, removed_namespace, incarnation, rule, est_rows, cleared, counted_at, actor"
+)
 _ENTRIES_SQL: Final = {
     column: f"""
-SELECT namespace, removed_namespace, incarnation, rule, est_rows, cleared
+SELECT {_ENTRY_COLUMNS}
 FROM loom.label_removals FINAL
 WHERE org = {{org:String}} AND {column} IN {{names:Array(String)}}
 LIMIT {{cap:UInt32}}
@@ -818,7 +820,7 @@ LIMIT {{cap:UInt32}}
 }
 _ENTRIES_PG: Final = {
     column: f"""
-SELECT namespace, removed_namespace, incarnation, rule, est_rows, cleared
+SELECT {_ENTRY_COLUMNS}
 FROM loom.label_removals
 WHERE org = $1 AND {column} = ANY($2::text[])
 LIMIT $3
@@ -827,12 +829,14 @@ LIMIT $3
 }
 
 
-async def entries_of(org: str, targets: Iterable[str]) -> tuple[Removal, ...]:
-    """The removal entries of `targets`, read past this process's copy."""
+async def entries_of(org: str, targets: Iterable[str]) -> tuple[SummaryEntry, ...]:
+    """The removal entries of `targets`, every column, read past this process's copy:
+    what a dry run counts, and what the label upkeep worker recounts and writes back
+    whole."""
     return await _entries(org, "namespace", targets)
 
 
-async def entries_naming(org: str, names: Iterable[str]) -> tuple[Removal, ...]:
+async def entries_naming(org: str, names: Iterable[str]) -> tuple[SummaryEntry, ...]:
     """The removal entries, of any target, that drop one of `names`, read past this
     process's copy."""
     return await _entries(org, "removed_namespace", names)
@@ -840,7 +844,7 @@ async def entries_naming(org: str, names: Iterable[str]) -> tuple[Removal, ...]:
 
 async def _entries(
     org: str, column: Literal["namespace", "removed_namespace"], names: Iterable[str]
-) -> tuple[Removal, ...]:
+) -> tuple[SummaryEntry, ...]:
     """Raises `LabelStateUnavailable` when the read fails or meets `ENTRIES_READ_MAX`."""
     wanted = sorted(set(names))
     if not wanted:
@@ -858,8 +862,13 @@ async def _entries(
     except Exception as e:
         raise LabelStateUnavailable() from e
     if len(rows) >= ENTRIES_READ_MAX:
+        log.warning(
+            "label removals: a read of org %s's summary met its bound of %d entries; refused",
+            log_value(org),
+            ENTRIES_READ_MAX,
+        )
         raise LabelStateUnavailable()
-    return tuple(_removal(r) for r in rows)
+    return tuple(label_scope.summary_entry(r) for r in rows)
 
 
 async def newly_lapsing(org: str, change: GrantChange) -> dict[str, list[Removal]]:
@@ -888,7 +897,9 @@ async def newly_lapsing(org: str, change: GrantChange) -> dict[str, list[Removal
     found = {*(await entries_naming(org, names)), *(await entries_of(org, targets))}
     if not found:
         return {}
-    before = await primitives(org, {*(r.namespace for r in found), *(r.target for r in found)})
+    # A new default label's namespaces decide whether the public reaches a working target.
+    asked = {*(r.namespace for r in found), *(r.target for r in found), *change.default_label}
+    before = await primitives(org, asked)
     return label_scope.newly_lapsed(found, before, label_scope.with_change(before, change))
 
 
@@ -897,21 +908,35 @@ async def newly_lapsing(org: str, change: GrantChange) -> dict[str, list[Removal
 LAPSE_PREVIEW_TARGETS_MAX: Final = 200
 
 
-async def lapse_preview(org: str, change: GrantChange) -> tuple[list[tuple[str, int]], bool]:
-    """The rows `change` would hide, estimated per target from the summary, as
-    `(target, rows)` sorted by target, and whether the list was cut at
-    `LAPSE_PREVIEW_TARGETS_MAX`. A target is listed only when it holds rows and the
-    caller reads it: one the gate refuses or cannot verify leaves no trace, its name, its
-    count or its absence."""
+class Withheld(NamedTuple):
+    """A target a change would hide rows in: the rows its newly lapsed entries hold, as
+    the summary estimates them over the target and its shadow (shadow rows the caller may
+    not read included), and whether every one of those entries was counted; an entry no
+    count has estimated yet adds nothing to `rows`, which is then a lower bound."""
+
+    target: str
+    rows: int
+    counted: bool
+
+
+async def lapse_preview(org: str, change: GrantChange) -> tuple[list[Withheld], bool]:
+    """The rows `change` would hide, estimated per target from the summary, sorted by
+    target, and whether the list was cut at `LAPSE_PREVIEW_TARGETS_MAX`. A target is
+    listed only when it holds rows, or entries no count has estimated yet, and the caller
+    reads it: one the gate refuses or cannot verify leaves no trace, its name, its count
+    or its absence."""
     from server.auth import authz
     from server.operations.base import Role
 
     newly = await newly_lapsing(org, change)
-    out: list[tuple[str, int]] = []
+    out: list[Withheld] = []
     for target in sorted(newly):
-        rows = sum(r.est_rows for r in newly[target] if not r.cleared)
-        if rows and await authz.row_reach(org, target, Role.VIEWER) is True:
-            out.append((target, rows))
+        # A cleared entry still lapses, and a count found it on no row.
+        live = [r for r in newly[target] if not r.cleared]
+        rows = sum(r.est_rows for r in live)
+        counted = all(r.est_rows for r in live)
+        if live and await authz.row_reach(org, target, Role.VIEWER) is True:
+            out.append(Withheld(target, rows, counted))
             if len(out) > LAPSE_PREVIEW_TARGETS_MAX:
                 break
     return out[:LAPSE_PREVIEW_TARGETS_MAX], len(out) > LAPSE_PREVIEW_TARGETS_MAX
@@ -954,15 +979,4 @@ async def _load_removals(org: str) -> tuple[Removal, ...] | None:
             settings.label_removals_max,
         )
         return None
-    return tuple(_removal(r) for r in rows)
-
-
-def _removal(row: Mapping[str, Any]) -> Removal:
-    return Removal(
-        target=str(row["namespace"]),
-        namespace=str(row["removed_namespace"]),
-        incarnation=int(row["incarnation"]),
-        rule=cast("RemovalRule", str(row["rule"])),
-        est_rows=int(row.get("est_rows") or 0),
-        cleared=bool(row.get("cleared")),
-    )
+    return tuple(label_scope.summary_entry(r) for r in rows)

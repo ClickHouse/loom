@@ -32,12 +32,13 @@ from __future__ import annotations
 import re
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from types import MappingProxyType
-from typing import Any, Final, Literal
+from typing import Any, Final, Literal, cast, get_args
 
 from pydantic import BaseModel
 
-from server.core import naming, readiness
+from server.core import collection_tree, naming, readiness
 from server.core.principals import EVERYONE, PUBLIC
 
 # The migration that adds the columns and the label state tables
@@ -167,6 +168,7 @@ def carried(
 # every reader of the target reaches it (granted to the public, to everyone in the org, or
 # org-readable code). The removal lapses once its rule no longer holds (`lapsed`).
 RemovalRule = Literal["default_label", "public", "everyone", "org_readable"]
+_RULES: Final = frozenset(get_args(RemovalRule))
 # What a removal entry adds to the namespace it names: its rule.
 _RULE_TAIL: Final = ":[a-z_]+$"
 _RULE_TAIL_RE: Final = re.compile(_RULE_TAIL)
@@ -193,6 +195,39 @@ class Removal:
     def holder(self) -> str:
         """What a reader holds to read past the entry: `<namespace>#<incarnation>`."""
         return f"{self.namespace}#{self.incarnation}"
+
+
+@dataclass(frozen=True, slots=True)
+class SummaryEntry(Removal):
+    """A `label_removals` row whole: its entry, when a count last estimated it
+    (`counted_at`; None when the read did not ask for it) and who wrote it (`actor`)."""
+
+    counted_at: datetime | None = None
+    actor: str = ""
+
+
+def summary_entry(row: Mapping[str, Any]) -> SummaryEntry:
+    """A `label_removals` row as read, with the columns the read asked for."""
+    return SummaryEntry(
+        target=str(row["namespace"]),
+        namespace=str(row["removed_namespace"]),
+        incarnation=int(row["incarnation"]),
+        rule=cast("RemovalRule", str(row["rule"])),
+        est_rows=int(row.get("est_rows") or 0),
+        cleared=bool(row.get("cleared")),
+        counted_at=row.get("counted_at"),
+        actor=str(row.get("actor") or ""),
+    )
+
+
+def removal_key(entry: str) -> tuple[str, int, RemovalRule] | None:
+    """A removal as a row carries it (`<namespace>#<incarnation>:<rule>`) as its parts;
+    None for text of another shape."""
+    holder, _, rule = entry.rpartition(":")
+    namespace, _, incarnation = holder.rpartition("#")
+    if namespace and incarnation.isdigit() and rule in _RULES:
+        return namespace, int(incarnation), cast("RemovalRule", rule)
+    return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -250,16 +285,14 @@ class Primitives:
     """The org facts the lapse rule reads, from which `grant_facts` builds each target's:
     each namespace's incarnation (absent: 0); the collections with a live `everyone` or
     `public` grant of their own; the collection tree (each collection's parent, '' for a
-    root) and the ancestors a collection inherits from, at most (`depth`); of the
-    namespaces asked, the code ones, those the directory marks org-readable and those
-    whose audience grants name the public; each namespace's default label, and the
-    working namespaces (`working_for` set)."""
+    root); of the namespaces asked, the code ones, those the directory marks org-readable
+    and those whose audience grants name the public; each namespace's default label, and
+    the working namespaces (`working_for` set)."""
 
     incarnations: Mapping[str, int] = field(default_factory=dict)
     everyone_direct: frozenset[str] = frozenset()
     public_direct: frozenset[str] = frozenset()
     parent: Mapping[str, str] = field(default_factory=dict)
-    depth: int = 0
     code: frozenset[str] = frozenset()
     org_readable: frozenset[str] = frozenset()
     audience_public: frozenset[str] = frozenset()
@@ -272,7 +305,8 @@ class GrantChange:
     """One change of a grant or setting that a dry run previews: a revoke or a grant of
     `everyone` or `public` (`subject`) on `namespace`, a move of the collection under
     `parent` ('' detaches it), whether a repository's audience grants name the public, a
-    code namespace's org-readable flag, or a namespace's new default label."""
+    code namespace's org-readable flag, or a namespace's new default label with whether
+    it is a working namespace after the change (`working_for`; None leaves it as it is)."""
 
     kind: Literal["revoke", "grant", "move", "audience", "org_readable", "default_label"]
     namespace: str
@@ -281,17 +315,7 @@ class GrantChange:
     audience_public: bool | None = None
     org_readable: bool | None = None
     default_label: tuple[str, ...] = ()
-
-
-def _lineage(namespace: str, p: Primitives) -> list[str]:
-    """`namespace` and its ancestors, nearest first, at most `p.depth` of them, walked as
-    the gate walks the collection tree; a cycle stops the walk where it repeats."""
-    out = [namespace]
-    node = p.parent.get(namespace, "")
-    while node and node not in out and len(out) <= p.depth:
-        out.append(node)
-        node = p.parent.get(node, "")
-    return out
+    working_for: bool | None = None
 
 
 def _public(p: Primitives) -> frozenset[str]:
@@ -309,7 +333,9 @@ def grant_facts(target: str, names: Iterable[str], p: Primitives) -> GrantFacts:
     public = _public(p)
     org_readable = p.org_readable.intersection(wanted)
     everyone = {
-        n for n in wanted if any(a in p.everyone_direct for a in _lineage(n, p))
+        n
+        for n in wanted
+        if any(a in p.everyone_direct for a in collection_tree.lineage(p.parent, n))
     } - org_readable
     label = p.default_label.get(target, ())
     reachable = target in public or (
@@ -364,7 +390,10 @@ def with_change(p: Primitives, change: GrantChange) -> Primitives:
         return replace(p, org_readable=toggled(p.org_readable, change.org_readable))
     if change.kind == "default_label":
         labels = {**p.default_label, n: tuple(sorted(set(change.default_label)))}
-        return replace(p, default_label=MappingProxyType(labels))
+        working = p.working_for
+        if change.working_for is not None:
+            working = toggled(working, change.working_for)
+        return replace(p, default_label=MappingProxyType(labels), working_for=working)
     return p
 
 
@@ -388,8 +417,10 @@ def newly_lapsed(
 
 def removal_share(scope: LabelScope, namespace: str, rows: int) -> float | None:
     """The share of `namespace`'s `rows` the request's lapsed removals leave readable, from
-    the summary's estimate (`est_hidden`); None when no removal applies to the request.
-    It plans a read and never decides what is served."""
+    the summary's estimate (`est_hidden`); None when no entry of `namespace` is unheld,
+    which is also the answer under an unread summary (`summary_unread`): its predicate
+    still applies, and no estimate describes it. It plans a read and never decides what
+    is served."""
     if not scope.unheld.get(namespace):
         return None
     return max(0.0, 1.0 - scope.est_hidden.get(namespace, 0) / max(rows, 1))

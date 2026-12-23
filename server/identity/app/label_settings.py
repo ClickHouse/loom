@@ -233,7 +233,14 @@ async def _preview(
         losing = sorted([*losing, me])
     groups_losing = [g for g, gone in zip(groups, groups_lost, strict=True) if gone]
     admins = [p for p in losing if persons[p] >= Role.ADMIN]
-    change = label_scope.GrantChange("default_label", namespace, default_label=new.default_label)
+    # Both settings at once: a namespace made a working one, with a default label the public
+    # reaches whole, lets the public reach it.
+    change = label_scope.GrantChange(
+        "default_label",
+        namespace,
+        default_label=new.default_label,
+        working_for=bool(new.working_for),
+    )
     lapsing = (await namespace_labels.newly_lapsing(org, change)).get(namespace, [])
     counts = {
         "grant_holders": len(persons),

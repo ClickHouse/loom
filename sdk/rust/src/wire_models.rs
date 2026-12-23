@@ -41611,6 +41611,8 @@ impl GrantsPendingForMeInput {
 pub struct WithheldTarget {
     pub namespace: String,
     pub rows: Integer,
+    #[serde(default = "default_withheld_target_counted")]
+    pub counted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -126332,6 +126334,9 @@ fn default_grants_revoke_output_revoked_at() -> Option<String> {
 }
 fn default_grants_revoke_output_dry_run() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_withheld_target_counted() -> bool {
+    serde_json::from_str("true").expect("schema default")
 }
 fn default_grants_revoke_output_withheld() -> Vec<WithheldTarget> {
     serde_json::from_str("[]").expect("schema default")

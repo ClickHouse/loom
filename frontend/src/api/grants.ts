@@ -24,8 +24,10 @@ export async function createGrant(
 }
 
 /** A place whose rows were written from the namespace a revoke narrows: once the grant
- *  goes, only people who can still read that namespace are served them (`rows`, estimated). */
-export type WithheldTarget = { namespace: string; rows: number };
+ *  goes, only people who can still read that namespace are served them (`rows`, estimated;
+ *  a lower bound while `counted` is false, since rows written since the last count are not
+ *  in it). */
+export type WithheldTarget = { namespace: string; rows: number; counted?: boolean };
 
 export type RevokeReply = {
   revoked: boolean;

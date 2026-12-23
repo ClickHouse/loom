@@ -41,12 +41,13 @@ from server.memory.store.rows import ROW_SIGNALS, next_version, search_document_
 
 if TYPE_CHECKING:
     from server.identity.domain.read_scope import ReadFilters
+    from server.memory.domain.labels import LabelSet
     from server.memory.store import MemoryRow
 
 # What a copy into another namespace resets: the row is a new memory there,
 # so its lifecycle, usage, lock and expiry start over, and it holds no capture
-# origin (no capture token for that namespace wrote it) and no label of the
-# source's (a copy rule's copy computes its own: `labels.label_for_copy`);
+# origin (no capture token for that namespace wrote it). Its label columns are
+# its own (`copied_memory_row`'s `label`), never the source's as stored;
 # everything else — facets, validity anchors, sensitivity, grounding (a `cited`
 # source's excepted, see `copied_memory_row`), attestation (bound to the content,
 # which is the same) — is carried from the source.
@@ -79,7 +80,6 @@ _COPY_RESETS: dict[str, Any] = {
     "source_class": "imported",
     "capture_origin": "",
     "capture_sha256": "",
-    **label_scope.head_defaults(),
 }
 
 
@@ -110,7 +110,8 @@ def copied_memory_row(
     `source_trace`; without it the source's trace is carried, less a marker only the
     server writes (`copied_trace`). A set-aside decision's trace takes memory.set_aside's
     prefix (`set_aside_marked`), which tells the upstream rule to read its state. `label`:
-    the label columns the copy stores (`labels.label_columns`); none by default."""
+    the label columns the copy stores (`labels.label_columns`); without it the copy stores
+    none, whatever the source's columns hold."""
     from server.memory.store import build_memory_version_row, uuid_or_none
 
     stamp = now or naive_utc_now()
@@ -380,6 +381,7 @@ async def handle_memory_cross_promote(
     target_memory_id = str(_uuid.uuid4())
     version = next_version()
     serialized_value = _json.dumps(src.value)
+    label = await _shared_label(input.from_org, src, input.to_namespace)
 
     await enforce_on_insert(
         org=input.from_org,
@@ -389,8 +391,9 @@ async def handle_memory_cross_promote(
 
     # A full version row through the builder: the copy keeps the source's facets and
     # attestation and resets its lifecycle.
-    row = copied_memory_row(
+    row, superseded = await _shared_row(
         src,
+        label,
         org=input.from_org,
         namespace=input.to_namespace,
         agent=input.target_agent,
@@ -403,6 +406,7 @@ async def handle_memory_cross_promote(
         actor=acting_actor(),
     )
     published = await _write_copy(row, src.value, ch=ch)
+    await labels.supersede(superseded, trace=labels.SUPERSEDED_TRACE)
     # A copied hypothesis holds status tags set against the source namespace's evidence.
     await hear_new_rows([row])
 
@@ -507,6 +511,7 @@ async def handle_memory_copy_to(
     target_memory_id = str(_uuid.uuid4())
     version = next_version()
     serialized_value = _json.dumps(src.value)
+    label = await _shared_label(input.from_org, src, input.to_namespace)
 
     await enforce_on_insert(
         org=input.from_org,
@@ -515,8 +520,9 @@ async def handle_memory_copy_to(
     )
 
     # A full version row through the builder.
-    row = copied_memory_row(
+    row, superseded = await _shared_row(
         src,
+        label,
         org=input.from_org,
         namespace=input.to_namespace,
         agent=input.target_agent,
@@ -529,6 +535,7 @@ async def handle_memory_copy_to(
         actor=acting_actor(),
     )
     published = await _write_copy(row, src.value, ch=ch)
+    await labels.supersede(superseded, trace=labels.SUPERSEDED_TRACE)
     # A copied hypothesis holds status tags set against the source namespace's evidence.
     await hear_new_rows([row])
 
@@ -557,6 +564,45 @@ async def handle_memory_copy_to(
         target_namespace=input.to_namespace,
         target_key=target_key,
     )
+
+
+async def _shared_label(org: str, src: MemoryRow, namespace: str) -> LabelSet | None:
+    """The label of a copy the caller asked for of `src` into `namespace`
+    (`labels.label_for_copy` under the caller's writer rules); None with auth off, where
+    no write is labelled. Raises the label's refusal (422 `label_too_wide`,
+    `derived_from_mirror`; 503 `derivation_pending`, `rollout_incomplete`) before
+    anything is written."""
+    from server.auth.context import current_auth
+    from server.memory.app import run_reads
+    from server.settings import settings
+
+    writer = run_reads.principal(current_auth() if settings.auth_actually_required() else None)
+    if writer is None:
+        return None
+    return await labels.label_for_copy(org, src, namespace, shared_by=writer)
+
+
+async def _shared_row(
+    src: MemoryRow, label: LabelSet | None, **row: Any
+) -> tuple[dict[str, Any], list[MemoryRow]]:
+    """The row `copied_memory_row` builds of `row` for a copy the caller asked for, stored
+    in its namespace's derived shadow with its label columns when `label` names a
+    namespace, with its label's removals otherwise; and the live versions of its key
+    under the other name, which the write supersedes once the row is in. A labelled
+    label's set and removal entries are written first (`labels.record_write`)."""
+    import server.memory.store as memory_repo
+
+    target = str(row["namespace"])
+    stored = labels.store_namespace(target, label) if label is not None else target
+    columns = labels.label_columns(label) if label is not None else None
+    if label is not None and labels.carries_label(label):
+        await labels.record_write(str(row["org"]), target, label, actor=str(row["actor"]))
+    identity = memory_repo.Identity(
+        org=str(row["org"]), namespace=target, agent=str(row["agent"]), user_id="-", session_id="-"
+    )
+    pair = await labels.key_pair(identity, str(row["memory_key"]), scope=request_scope())
+    built = copied_memory_row(src, **{**row, "namespace": stored}, label=columns)
+    return built, list(pair.others(built))
 
 
 def _resolve_subject_local() -> str:

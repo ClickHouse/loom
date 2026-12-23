@@ -56,6 +56,9 @@ class Labels:
     reach: dict[str, set[str]] = field(default_factory=dict)
     removals: list[Removal] = field(default_factory=list)
     incarnations: dict[str, int] = field(default_factory=dict)
+    # the collections with a grant of their own to everyone in the org, and to the public
+    everyone: set[str] = field(default_factory=set)
+    public: set[str] = field(default_factory=set)
     group_roles: dict[tuple[str, str], Role] = field(default_factory=dict)
 
 
@@ -81,7 +84,10 @@ def labels(monkeypatch: pytest.MonkeyPatch) -> Labels:
     async def primitives(org: str, names: Any) -> label_scope.Primitives:
         return label_scope.Primitives(
             incarnations=w.incarnations,
+            everyone_direct=frozenset(w.everyone),
+            public_direct=frozenset(w.public),
             default_label={n: f.default_label for n, f in w.stored.items()},
+            working_for=frozenset(n for n, f in w.stored.items() if f.working_for),
         )
 
     real_fleet = machines.fleet_at
@@ -333,6 +339,22 @@ async def test_a_namespace_taken_out_counts_the_rows_it_withholds(labels: Labels
         labels={"default_label": ["k", "m"], "working_for": []},
         removals=[("k#2", "default_label")],
     )
+
+
+async def test_making_a_namespace_a_working_one_counts_what_the_public_reach_lapses(
+    labels: Labels,
+) -> None:
+    """Fails when the dry run of `working_for` reads the default label alone: `t` made a
+    working namespace whose default label the public reaches whole is reached by the
+    public, so its `everyone` entries lapse."""
+    labels.stored["t"] = NamespaceLabelFacts(default_label=("k",))
+    labels.everyone, labels.public = {"e"}, {"k"}
+    labels.removals = [Removal("t", "e", 0, "everyone", est_rows=12)]
+    plan = await _plan(working_for=["x"], dry_run=True)
+    assert plan is not None and plan.counts["rows_withheld"] == 12
+    labels.public = set()
+    plan = await _plan(working_for=["x"], dry_run=True)
+    assert plan is not None and plan.counts["rows_withheld"] == 0
 
 
 async def test_the_hash_ignores_counts_and_follows_grants_and_lapsing_entries(

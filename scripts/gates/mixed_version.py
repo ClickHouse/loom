@@ -738,6 +738,7 @@ class Scenario:
         self.decision_schema_across()
         self.withheld_copy_across()
         self.assignment_preview_unknown_to_base()
+        self.revoke_dry_run_across()
         self.qualification_across()
         self.put_dates_across()
         self.links_by_fact_maintained()
@@ -3050,6 +3051,57 @@ class Scenario:
             all("gate-preview" not in names for names in listed.values()),
             "the preview sent to N-1 answers 404 and neither build lists a source of the name",
         )
+
+    def revoke_dry_run_across(self) -> None:
+        """A revoke dry run sent to each build. A build whose revoke has no `dry_run`
+        refuses it with 422 UNKNOWN_ARGUMENT; one that has it answers `dry_run: true`. On
+        either answer the grant stays active, as both builds list it."""
+        scope = {"org": self.org, "namespace": "mixed-revoke"}
+        token = mint(self.org, scope["namespace"], subject="gate-admin@example.com", person=True)
+        grant = {**scope, "subject": "gate-reader@example.com", "role": "viewer"}
+        try:
+            self.call("N", "grants.create", grant, token)
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "N grants the subject a revoke dry run then names")
+            return
+        body = {**scope, "subject": grant["subject"], "dry_run": True}
+        for label, srv in self.builds.items():
+            r = httpx.post(
+                f"{srv.url}/v1/grants.revoke",
+                json=body,
+                headers={"Authorization": f"Bearer {token}"},
+                timeout=CALL_TIMEOUT_S,
+            )
+            answer: dict[str, Any] = {}
+            with contextlib.suppress(ValueError):
+                answer = r.json()
+            detail = answer.get("detail")
+            code = detail.get("code") if isinstance(detail, dict) else None
+            if r.status_code == 422:
+                self.check(
+                    code == "UNKNOWN_ARGUMENT",
+                    f"{label} refuses a revoke dry run it cannot honour ({code})",
+                )
+            else:
+                self.check(
+                    r.status_code == 200
+                    and (answer.get("dry_run"), answer.get("revoked")) == (True, False),
+                    f"{label} answers a revoke dry run as one ({r.status_code} {r.text[:200]})",
+                )
+        for label in self.builds:
+            try:
+                rows = self.call(label, "grants.list", scope, token).get("rows") or []
+            except AssertionError as e:
+                print(f"  {e}")
+                rows = []
+            self.check(
+                any(
+                    row.get("subject") == grant["subject"] and row.get("status") == "active"
+                    for row in rows
+                ),
+                f"{label} lists the grant active after the dry runs",
+            )
 
     def base_worker_features(self, poll: dict[str, Any], worker: str) -> list[str] | None:
         """The `server_features` N-1's claim answer lists, asked with a digest no source

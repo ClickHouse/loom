@@ -274,8 +274,10 @@ cannot read the collection ([lapsed removals](../architecture/labels.md#lapsed-r
 On the dashboard, **Stop sharing with everyone** on a collection's members first asks the
 server for these rows, and the confirm names each place you read that holds them: "About
 4 rows in Team notes were written from Handbook; after this only people who can still read
-Handbook see them." A place you cannot read is not named. When the count fails, the
-confirm says the rows could not be counted, and the revoke can still go ahead.
+Handbook see them." A place with rows written since the last count reads "At least 4
+rows", or "Some rows" before any count. A place you cannot read is not named. When the
+count fails, the confirm says the rows could not be counted, and the revoke can still go
+ahead.
 
 A SQL grant is not a membership: it gives a ClickHouse user the
 [SQL views](../reference/sql-surface.md) over the namespace and no role on it, so

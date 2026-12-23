@@ -707,11 +707,18 @@ target (a `public` grant on it, or on every namespace of a working namespace's d
 label), its rows' `everyone` and `org_readable` removals lapse, and a `public` removal
 holds while its namespace keeps the grant. A replica of the previous build reads no grant
 to the public: it serves those rows as before the grant, and hides every row that carries
-a `public` removal from a reader outside its namespace. During a rolling upgrade the two
+a `public` removal from a reader who cannot read the collection the removal names. During a rolling upgrade the two
 builds answer such a row differently until every replica runs the new one; the lapses both
 builds share (`everyone` revoked, a move, a narrowed default label, an erased namespace)
 apply on every replica. `grants.revoke` with `dry_run` is refused by a replica of the
 previous build, which names the field it does not know, so a dry run never revokes.
+
+The same facts change what a labelled write stores on the new build. A write that read a
+collection granted to the public stores a `public` removal of it in place of a label
+entry, and a write into a target the public reaches keeps a collection granted to everyone
+as a label entry in place of an `everyone` removal. Until every replica runs the new
+build, a replica of the previous one hides a row carrying such a `public` removal from
+every reader of the target who cannot read the collection the removal names.
 
 ## The speaker erasure request
 

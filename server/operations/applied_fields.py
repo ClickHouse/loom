@@ -77,8 +77,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # directions, trimmed per parent, with no chains, and names `closure` in
     # `ignored_args`.
     "facts.traverse": {"closure": ""},
-    # A server a release behind revokes the grant a dry run asks it to count for, and
-    # answers without `dry_run`.
+    # A server a release behind refuses `dry_run` (`arg_check.DRY_RUN_KEYS`) and revokes
+    # nothing. Only a server without that guard would revoke the grant; its answer then
+    # carries no `dry_run`, which the SDKs report as not applied.
     "grants.revoke": {"dry_run": "dry_run"},
     # A namespace's rules, the protected prefixes among them; a server that stores them
     # answers them in `document_rules`. A server that does not keep the `link_suggestions`

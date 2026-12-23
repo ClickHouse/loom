@@ -16,7 +16,10 @@ from typing import Any
 
 import pytest
 
+from server.auth import namespace_labels
+from server.core import grant_cache, label_scope
 from server.core.datetimes import naive_utc_now
+from server.core.label_scope import SummaryEntry
 from server.memory.store import label_removals as store
 from server.memory.store import label_sets
 from server.memory.workers import label_upkeep
@@ -67,11 +70,18 @@ def _counts(table: str, n: int) -> Any:
 
 def _world(monkeypatch: pytest.MonkeyPatch, *candidates: dict[str, Any], carried: int = 0) -> _CH:
     repaired: list[int] = []
+    moved: list[tuple[str, str]] = []
+
+    async def changed(org: str, subjects: Any = None, *, kind: str = "") -> None:
+        moved.append((org, kind))
+
     monkeypatch.setattr(label_upkeep, "record_label_summary_repaired", repaired.append)
+    monkeypatch.setattr(grant_cache, "changed", changed)
     ch = _CH(strict=False)
     ch.repaired = repaired  # type: ignore[attr-defined]
+    ch.moved = moved  # type: ignore[attr-defined]
     ch.on("ORDER BY counted_at", list(candidates))
-    ch.on("AND namespace = {target:String}", list(candidates))
+    ch.on("AND namespace IN {names:Array(String)}", list(candidates))
     ch.on("SELECT entry, count() AS n", _counts("loom.memory FINAL", carried))
     ch.install(monkeypatch)
     return ch
@@ -151,6 +161,57 @@ async def test_an_entry_rows_carry_and_the_summary_lacks_is_added(
     added = written["m", 3, "public"]
     assert (added["est_rows"], added["cleared"], added["actor"]) == (2, 0, label_upkeep.ACTOR)
     assert out["repaired"] == 1 and ch.repaired == [1]  # type: ignore[attr-defined]
+    # Every process reads the summary again, so the added entry hides its rows everywhere.
+    assert ch.moved == [(ORG, namespace_labels.REMOVALS)]  # type: ignore[attr-defined]
+
+
+async def test_a_recount_that_adds_no_entry_moves_no_watermark(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a pass that only re-counts entries every process already holds makes
+    every process read the summary again."""
+    old = naive_utc_now() - timedelta(days=2)
+    ch = _world(monkeypatch, _entry(cleared=1, counted_at=old), carried=3)
+    await label_upkeep.recount_pass(ORG)
+    assert ch.moved == []  # type: ignore[attr-defined]
+
+
+async def test_an_org_whose_due_entries_cannot_be_read_leaves_the_others(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when one org's failed read of its due entries ends the pass for every org
+    after it."""
+    monkeypatch.setattr(label_upkeep, "record_label_summary_repaired", lambda n: None)
+
+    async def work_refused() -> set[str]:
+        return set()
+
+    async def orgs(*, refused: Any) -> list[str]:
+        return ["acme", "beta"]
+
+    async def candidates(org: str) -> list[Any]:
+        if org == "acme":
+            raise TimeoutError("Code: 159. Timeout exceeded")
+        return [label_scope.summary_entry(_entry(est_rows=0))]
+
+    async def count(org: str, target: str, entries: Any) -> dict[str, int]:
+        return dict.fromkeys(entries, 1)
+
+    async def write(org: str, entries: Any) -> None:
+        written.extend((org, e.target) for e in entries)
+
+    written: list[tuple[str, str]] = []
+    monkeypatch.setattr(label_upkeep.org_registry, "work_refused", work_refused)
+    monkeypatch.setattr(label_upkeep.org_registry, "takes_work", lambda org, refused: True)
+    monkeypatch.setattr(store, "orgs", orgs)
+    monkeypatch.setattr(store, "candidates", candidates)
+    monkeypatch.setattr(store, "count_carriers", count)
+    monkeypatch.setattr(store, "write_entries", write)
+    with caplog.at_level(logging.WARNING):
+        out = await label_upkeep._pass()
+    assert written == [("beta", "t")]
+    assert (out["entries"], out["stopped"]) == (1, 1)
+    assert "label summary recount of org acme stopped" in caplog.text
 
 
 async def test_the_reads_and_the_write_take_their_settings(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -160,18 +221,19 @@ async def test_the_reads_and_the_write_take_their_settings(monkeypatch: pytest.M
     await label_upkeep.recount_pass(ORG)
     sent = dict(ch.sent)
     assert sent[store.REMOVALS] == WAITED
-    counts = [s for sql, s in ch.sent if "count() AS n" in sql]
-    assert counts and all(
-        s and s["max_execution_time"] == 120 and s["select_sequential_consistency"] == 1
-        for s in counts
-    )
+    # One statement counts the target over every table, so its time bound is the count's.
+    [count] = [s for sql, s in ch.sent if "count() AS n" in sql]
+    assert count and count["max_execution_time"] == 120
+    assert count["select_sequential_consistency"] == 1
+    [sql] = [sql for sql, _ in ch.sent if "count() AS n" in sql]
+    assert all(f"FROM {table}" in sql for table in store.counted_tables())
 
 
 async def test_a_written_entry_carries_every_column(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when the summary gains a column a writer's row does not set, the recount's
     or a labelled write's: a re-insert would land its default over the value the entry
     held."""
-    entry = store.SummaryEntry("t", "n", 0, "everyone", 1, False, naive_utc_now(), "sa:x")
+    entry = SummaryEntry("t", "n", 0, "everyone", 1, False, naive_utc_now(), "sa:x")
     assert set(store.row_of(ORG, entry)) == set(store.COLUMNS)
     assert set(store.COLUMNS) == set(column_names("label_removals")) - {"version"}
     ch = RecordingCH().install(monkeypatch)

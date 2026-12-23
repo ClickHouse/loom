@@ -395,12 +395,11 @@ WRITER_RULE_CASES: list[Case] = [
 # granted to everyone with the child `n2`, which holds no grant of its own, and the child
 # `n3`, which holds its own; collection `c` granted to the public; the org-readable code
 # namespace `code-a`, whose audience grants name the public; and the working namespace
-# `w`, whose default label is `c`.
+# `w`, whose default label is `x`.
 LAPSE_WORLD = Primitives(
     everyone_direct=frozenset({"n", "p", "n3"}),
     public_direct=frozenset({"c"}),
     parent={"n2": "p", "n3": "p", "p": ""},
-    depth=8,
     code=frozenset({"code-a"}),
     org_readable=frozenset({"code-a"}),
     audience_public=frozenset({"code-a"}),
@@ -496,6 +495,19 @@ LAPSE_CASES: list[LapseCase] = [
         GrantChange("grant", "x", subject="public"),
         True,
         "target_public",
+    ),
+    LapseCase(
+        "a_namespace_made_a_working_one_whose_default_label_is_public",
+        Removal("t", "n", 0, "everyone"),
+        GrantChange("default_label", "t", default_label=("c",), working_for=True),
+        True,
+        "target_public",
+    ),
+    LapseCase(
+        "a_default_label_change_that_keeps_working_for_as_it_is",
+        Removal("t", "n", 0, "everyone"),
+        GrantChange("default_label", "t", default_label=("c",)),
+        False,
     ),
     LapseCase(
         "narrow_the_default_label",

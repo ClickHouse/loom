@@ -15,16 +15,18 @@ import pytest
 
 from server.auth import authz, namespace_labels, sharing
 from server.auth.namespace_labels import LabelStateUnavailable
+from server.core.errors import AuthInsufficientError, PreconditionFailedError
 from server.core.label_scope import GrantChange, Primitives, Removal
 from server.identity.api.models_grants import GrantsRevokeInput
-from server.identity.app import grants
+from server.identity.app import grants, token_grants
+from server.identity.domain.grants import GrantState
+from server.identity.store import grants as grants_repo
 from tests.unit.ch_fake import RecordingCH
 
 ORG = "acme"
 WORLD = Primitives(
     everyone_direct=frozenset({"n", "n3"}),
     parent={"n": "", "n2": "n", "n3": "n"},
-    depth=8,
 )
 REVOKE = GrantChange("revoke", "n", subject="everyone")
 
@@ -75,9 +77,29 @@ async def test_a_target_the_caller_reads_is_listed_with_its_estimate(world: Any)
         # A cleared entry still lapses, and adds nothing to the estimate.
         Removal("t1", "n", 1, "everyone", est_rows=9, cleared=True),
     ]
-    assert await namespace_labels.lapse_preview(ORG, REVOKE) == ([("t1", 7)], False)
+    assert await namespace_labels.lapse_preview(ORG, REVOKE) == ([("t1", 7, True)], False)
     # The revoke of a parent reaches every collection below it.
     assert summary.named == [{"n", "n2", "n3"}]
+
+
+async def test_a_target_whose_entries_no_count_reached_is_listed_as_not_counted(
+    world: Any,
+) -> None:
+    """Fails when a place whose newly lapsing entries were written since the last count
+    is dropped from the dry run, or listed as if its estimate were whole; a place whose
+    every entry a count cleared is not listed."""
+    summary, reach = world
+    reach.update({"t2": True, "t3": True})
+    summary.entries = [
+        Removal("t1", "n", 0, "everyone", est_rows=4),
+        Removal("t1", "n2", 0, "everyone"),
+        Removal("t2", "n", 0, "everyone"),
+        Removal("t3", "n", 0, "everyone", cleared=True),
+    ]
+    assert await namespace_labels.lapse_preview(ORG, REVOKE) == (
+        [("t1", 4, False), ("t2", 0, False)],
+        False,
+    )
 
 
 async def test_a_target_the_caller_does_not_read_leaves_no_trace(world: Any) -> None:
@@ -91,7 +113,7 @@ async def test_a_target_the_caller_does_not_read_leaves_no_trace(world: Any) -> 
             Removal("t2", "n", 0, "everyone", est_rows=rows),
         ]
         replies.append(await namespace_labels.lapse_preview(ORG, REVOKE))
-    assert replies[0] == replies[1] == ([("t1", 4)], False)
+    assert replies[0] == replies[1] == ([("t1", 4, True)], False)
 
 
 async def test_an_unverified_reach_drops_the_target(world: Any) -> None:
@@ -108,7 +130,7 @@ async def test_a_descendant_with_its_own_grant_is_not_listed(world: Any) -> None
         Removal("t3", "n2", 0, "everyone", est_rows=2),
     ]
     reach["t3"] = True
-    assert await namespace_labels.lapse_preview(ORG, REVOKE) == ([("t3", 2)], False)
+    assert await namespace_labels.lapse_preview(ORG, REVOKE) == ([("t3", 2, True)], False)
 
 
 async def test_the_cut_is_taken_after_the_reach_filter(world: Any) -> None:
@@ -119,10 +141,10 @@ async def test_the_cut_is_taken_after_the_reach_filter(world: Any) -> None:
     summary.entries = [Removal(t, "n", 0, "everyone", est_rows=1) for t in names]
     reach.update({t: i % 2 == 0 for i, t in enumerate(names)})
     listed, cut = await namespace_labels.lapse_preview(ORG, REVOKE)
-    assert ([t for t, _ in listed], cut) == (names[::2], False)
+    assert ([w.target for w in listed], cut) == (names[::2], False)
     reach.update(dict.fromkeys(names, True))
     listed, cut = await namespace_labels.lapse_preview(ORG, REVOKE)
-    assert ([t for t, _ in listed], cut) == (names[:200], True)
+    assert ([w.target for w in listed], cut) == (names[:200], True)
 
 
 async def test_a_summary_read_at_its_bound_refuses(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -162,7 +184,7 @@ async def test_a_revoke_dry_run_reports_the_rows_and_a_person_none(
         GrantsRevokeInput(org=ORG, namespace="n", subject="Everyone", dry_run=True), held=True
     )
     assert (out.revoked, out.dry_run, out.withheld_truncated) == (False, True, False)
-    assert [(w.namespace, w.rows) for w in out.withheld] == [("t1", 4)]
+    assert [(w.namespace, w.rows, w.counted) for w in out.withheld] == [("t1", 4, True)]
     assert asked == [REVOKE]
     for subject, held in (("user:ana@example.com", True), ("everyone", False)):
         out = await grants._revoke_preview(
@@ -170,3 +192,70 @@ async def test_a_revoke_dry_run_reports_the_rows_and_a_person_none(
         )
         assert (out.dry_run, out.withheld) == (True, [])
     assert len(asked) == 1
+
+
+class _Grants:
+    """The grant store a revoke reads and writes, and what it was asked to do."""
+
+    def __init__(self, role: str = "viewer", admins: int = 2) -> None:
+        self.row = GrantState.from_row(
+            {"role": role, "status": "active", "granted_by": "ops", "pending_role": None}
+        )
+        self.admins = admins
+        self.inserted: list[dict[str, Any]] = []
+        self.cascaded: list[Any] = []
+
+    def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        async def live_rows(org: str, namespace: str, subject: str) -> Any:
+            return [(subject, self.row)], False
+
+        async def count_active_admins(org: str, namespace: str) -> int:
+            return self.admins
+
+        async def insert_row(row: dict[str, Any], **_: Any) -> None:
+            self.inserted.append(row)
+
+        async def cascade(*args: Any, **kw: Any) -> None:
+            self.cascaded.append((args, kw))
+
+        monkeypatch.setattr(grants, "_live_grant_rows", live_rows)
+        monkeypatch.setattr(grants_repo, "count_active_admins", count_active_admins)
+        monkeypatch.setattr(grants_repo, "insert_row", insert_row)
+        monkeypatch.setattr(token_grants, "cascade_revoke_to_created_tokens", cascade)
+
+
+async def test_a_revoke_dry_run_writes_nothing(world: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when `grants.revoke` with `dry_run` writes a grant row or runs the cascade to
+    the tokens the subject minted: a dry run never revokes."""
+    summary, _ = world
+    summary.entries = [Removal("t1", "n", 0, "everyone", est_rows=4)]
+    store = _Grants()
+    store.install(monkeypatch)
+    out = await grants.revoke_grant(
+        GrantsRevokeInput(org=ORG, namespace="n", subject="everyone", dry_run=True)
+    )
+    assert (out.revoked, out.dry_run, [w.namespace for w in out.withheld]) == (False, True, ["t1"])
+    assert (store.inserted, store.cascaded) == ([], [])
+
+
+async def test_a_revoke_dry_run_refuses_where_the_revoke_does(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a dry run answers a revoke the caller may not make: one `may_take`
+    refuses, or one that takes the namespace's last admin."""
+    store = _Grants()
+    store.install(monkeypatch)
+
+    def refuses(row: GrantState) -> None:
+        raise AuthInsufficientError("this bot may not revoke that grant")
+
+    asked = GrantsRevokeInput(org=ORG, namespace="n", subject="everyone", dry_run=True)
+    with pytest.raises(AuthInsufficientError):
+        await grants.revoke_grant(asked, refuses)
+    store.row = GrantState.from_row(
+        {"role": "admin", "status": "active", "granted_by": "ops", "pending_role": None}
+    )
+    store.admins = 1
+    with pytest.raises(PreconditionFailedError):
+        await grants.revoke_grant(asked)
+    assert (store.inserted, store.cascaded) == ([], [])

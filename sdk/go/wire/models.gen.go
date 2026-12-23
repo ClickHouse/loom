@@ -25719,6 +25719,7 @@ type WhyPr struct {
 type WithheldTarget struct {
 	Namespace string `json:"namespace"`
 	Rows      int64  `json:"rows"`
+	Counted   *bool  `json:"counted,omitempty"`
 }
 
 // WordView is a model used by Loom operations.

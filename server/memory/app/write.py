@@ -99,11 +99,6 @@ _WRITE_OUTCOME_BY_ERROR_CODE: dict[str, str] = {
 _WRITE_OUTCOME_UNMAPPED = "error"
 
 
-# The source_trace of the tombstone a keyed write leaves on its key's version under the
-# other name (`labels.supersede`).
-SUPERSEDED_TRACE = "superseded:label"
-
-
 def served_sha256(row: Any) -> str:
     """The hash `if_match_sha256` is checked against: the one memory.get serves for the row."""
     return "" if row is None else served_content_sha256(row.value)
@@ -883,7 +878,7 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
             # The key's versions under the other name go once the row is in: a crash
             # between the two leaves two live versions, which reads resolve by the
             # served one, never a key with neither.
-            await labels.supersede(w.pair.others(w.memory_row), trace=SUPERSEDED_TRACE)
+            await labels.supersede(w.pair.others(w.memory_row), trace=labels.SUPERSEDED_TRACE)
             # The status of the hypotheses this row's evidence or retype changes, once the
             # row is in, whether a follow-up failed or not: a retry finds it as the head.
             await kind_status.after_set([w.memory_row], [head])

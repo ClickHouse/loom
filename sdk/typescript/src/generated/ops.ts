@@ -6767,6 +6767,7 @@ export interface GrantsRevokeInput {
 export interface WithheldTarget {
   namespace: string;
   rows: number;
+  counted?: boolean;
 }
 
 export interface GrantsRevokeOutput {

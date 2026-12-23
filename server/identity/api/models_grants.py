@@ -139,8 +139,12 @@ class WithheldTarget(BaseModel):
     # A place whose rows were written from the namespace the revoke narrows.
     namespace: str = Field(max_length=256)
     # The rows there that only readers of that namespace would still be served, as the
-    # removal summary estimates them.
+    # removal summary estimates them: an estimate over the place and its derived shadow,
+    # which can count shadow rows the caller cannot read.
     rows: int = Field(ge=0)
+    # False while some of those rows were written since the last count: `rows` is then
+    # a lower bound, 0 when none was counted yet.
+    counted: bool = True
 
 
 class GrantsRevokeOutput(BaseModel):

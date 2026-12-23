@@ -619,17 +619,27 @@ async def _grant_target_facts(org: str, target: str, names: Collection[str]) -> 
     )
 
 
-async def label_for_copy(org: str, src: Any, target: str) -> LabelSet:
-    """The label of a copy of the stored row `src` into `target`, as a workload's write
-    citing it: the entries of `src`'s namespace (with its default label's) and everything
-    `src` carries (`evidence_of`), under the removal rules that hold for `target` now. So
-    a removal `src` carries, lapsed or not, stays in the copy's label or in its removals.
-    Raises 422 `label_too_wide` or `derived_from_mirror` for a label that cannot be
-    stored, 503 `derivation_pending` when the label state cannot be read, and 503
-    `rollout_incomplete` until every build stores what the label needs."""
+async def label_for_copy(
+    org: str, src: Any, target: str, *, shared_by: Principal | None = None
+) -> LabelSet:
+    """The label of a copy of the stored row `src` into `target`, under the removal rules
+    that hold for `target` now: a removal `src` carries, lapsed or not, stays in the
+    copy's label or in its removals.
+
+    A copy rule's copy (no `shared_by`) is labelled as a workload's write citing `src`:
+    from the entries of `src`'s namespace with its default label's, and everything `src`
+    carries (`evidence_of`). A copy a caller asked for (`memory.copy_to`,
+    `memory.cross_promote`) is that caller's share of a namespace it reads into one it
+    writes, under its own writer rules: the source namespace itself stays out, and what a
+    reader of the row needs beside it travels, the source's default label and everything
+    `src` carries. Raises 422 `label_too_wide` or `derived_from_mirror` for a label that
+    cannot be stored, 503 `derivation_pending` when the label state cannot be read, and
+    503 `rollout_incomplete` until every build stores what the label needs."""
+    source = naming.target_of(str(src.namespace))
     try:
-        served = await run_reads.entries_of(org, {naming.target_of(str(src.namespace))})
-        items = tuple(sorted({*evidence_of(src), *(entry_text(e) for e in served)}))
+        served = await run_reads.entries_of(org, {source})
+        passed = {entry_text(e) for e in served if shared_by is None or e.namespace != source}
+        items = tuple(sorted({*evidence_of(src), *passed}))
         names = {ns_of(e) for e in items if not rules.is_person_entry(e)}
         facts = await _grant_target_facts(org, target, names)
     except LabelStateUnavailable as e:
@@ -638,9 +648,10 @@ async def label_for_copy(org: str, src: Any, target: str) -> LabelSet:
     out = rules.compute(
         Evidence(derived_from=items, derived_from_given=True),
         facts,
-        "bot",
-        "workload",
+        "bot" if shared_by is None else shared_by.rule,
+        "workload" if shared_by is None else shared_by.kind,
         max_namespaces=limit,
+        family="" if shared_by is None else shared_by.family,
     )
     if isinstance(out, Refusal):
         raise _refused(out, limit)
@@ -709,6 +720,11 @@ async def record_pair(
     )
     current = await label_scope.scope(org, [naming.target_of(namespace)])
     return rules.pair_of(rows, current)
+
+
+# The source_trace of the tombstone a keyed write or a copy leaves on its key's version
+# under the other name (`supersede`).
+SUPERSEDED_TRACE: Final = "superseded:label"
 
 
 async def supersede(rows: Sequence[MemoryRow], *, trace: str) -> int:

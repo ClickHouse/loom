@@ -13,26 +13,28 @@ rows carry and the summary lacks are added with their counts. Each re-opened or 
 entry is counted in `loom.labels.summary_repaired`.
 
 A count that fails or runs past its time leaves the target's entries as they were and
-the pass goes on with the next target. A pass starts no target once too little of its
-time is left; what is left is due at the next pass.
+the pass goes on with the next target, and an org whose due entries cannot be read is
+left for the next pass while the pass goes on with the next org. A pass starts no target
+once too little of its time is left; what is left is due at the next pass. An added
+entry moves the org's removal watermark, so every process reads the summary again.
 """
 
 from __future__ import annotations
 
 import logging
 from collections import Counter, defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from datetime import timedelta
-from typing import Any, Final, get_args
+from typing import Any, Final
 
-from server.core import org_registry
+from server.auth import namespace_labels
+from server.core import grant_cache, org_registry
 from server.core.ch import set_query_tag
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
-from server.core.label_scope import RemovalRule
+from server.core.label_scope import SummaryEntry, removal_key
 from server.core.logging_config import log_value
 from server.memory.store import label_removals as store
-from server.memory.store.label_removals import SummaryEntry
 from server.observability.metrics import record_label_summary_repaired
 from server.workers import pass_context
 from server.workers.status import record_pass
@@ -42,10 +44,10 @@ log = logging.getLogger(__name__)
 WORKER: Final = "label_upkeep"
 # Who an entry the recount adds was written by: the worker, never a principal.
 ACTOR: Final = "process:label-upkeep"
-# A count reads up to one statement a table at two minutes each; a target is started
-# only with this much of the pass left.
-_TARGET_ROOM_SECONDS: Final = 240.0
-_RULES: Final = frozenset(get_args(RemovalRule))
+# A target's count is one statement, and its daily read of what its rows carry one more,
+# each stopped at `COUNT_SECONDS`; a target is started only with room for both and for the
+# reads and the write around them.
+_TARGET_ROOM_SECONDS: Final = 2.0 * store.COUNT_SECONDS + 60.0
 _DAY: Final = timedelta(days=1)
 
 
@@ -89,15 +91,25 @@ async def _pass() -> dict[str, Any]:
 
 async def recount_pass(org: str) -> Counter[str]:
     """Count and write back the org's entries due a count, target by target: `entries`
-    written, `cleared` newly cleared, `repaired` re-opened or added, `stopped` targets
-    whose count failed, `left` 1 when more entries are due than one pass counts."""
+    written, `cleared` newly cleared, `repaired` re-opened or added, `stopped` the targets
+    whose count failed (1 when the org's due entries could not be read), `left` 1 when
+    more entries are due than one pass counts."""
     set_query_tag("label_upkeep.recount")
     out: Counter[str] = Counter()
-    due = await store.candidates(org)
+    try:
+        due = await store.candidates(org)
+    except Exception as e:  # noqa: BLE001 — one org's read must not stop the others' counts
+        log.warning(
+            "label summary recount of org %s stopped; entries left as they were: %s",
+            log_value(org),
+            error_summary(e),
+        )
+        out["stopped"] += 1
+        return out
     out["left"] = int(len(due) >= store.RECOUNT_ENTRIES_PER_PASS)
     by_target: dict[str, list[SummaryEntry]] = defaultdict(list)
-    for e in due:
-        by_target[e.target].append(e)
+    for entry in due:
+        by_target[entry.target].append(entry)
     day_ago = naive_utc_now() - _DAY
     for target, entries in sorted(by_target.items()):
         pass_context.check_stop()
@@ -107,8 +119,8 @@ async def recount_pass(org: str) -> Counter[str]:
         try:
             # A target with an entry a day old is due its daily check for missing ones.
             held = None
-            if any(e.counted_at < day_ago for e in entries):
-                held = await store.target_entries(org, target, cap=store.CARRIED_MAX)
+            if any(r.counted_at is None or r.counted_at < day_ago for r in entries):
+                held = await namespace_labels.entries_of(org, [target])
             out.update(await _recount(org, target, entries, held=held))
         except Exception as e:  # noqa: BLE001 — one target's count must not stop the others'
             out["stopped"] += 1
@@ -122,18 +134,20 @@ async def recount_pass(org: str) -> Counter[str]:
 
 async def rebuild_target(org: str, target: str) -> Counter[str]:
     """Recount every entry the summary holds for `target` and every one its rows carry,
-    with no bound on the entries. Raises when a count fails, with nothing written."""
+    up to the summary read's bound (`namespace_labels.ENTRIES_READ_MAX`), which refuses
+    rather than recount a part. Raises when a read or a count fails, with nothing
+    written."""
     set_query_tag("label_upkeep.rebuild")
-    held = await store.target_entries(org, target, cap=store.CARRIED_MAX)
+    held = await namespace_labels.entries_of(org, [target])
     return await _recount(org, target, held, held=held)
 
 
 async def _recount(
     org: str,
     target: str,
-    entries: list[SummaryEntry],
+    entries: Sequence[SummaryEntry],
     *,
-    held: list[SummaryEntry] | None = None,
+    held: Sequence[SummaryEntry] | None = None,
 ) -> Counter[str]:
     """Count `entries` of `target` and, given `held` (every entry the summary holds for
     it), the entries its rows carry that the summary lacks; then write each counted entry
@@ -151,13 +165,15 @@ async def _recount(
         written.append(store.counted(e, n, now=now))
         out["cleared"] += int(n == 0 and not e.cleared)
         out["repaired"] += int(n > 0 and e.cleared)
-    for e in missing:
-        n = counts.get(e.entry, 0)
-        if n > 0:
-            written.append(store.counted(e, n, now=now))
-            out["repaired"] += 1
+    added = [store.counted(e, counts[e.entry], now=now) for e in missing if counts.get(e.entry)]
+    written += added
+    out["repaired"] += len(added)
     await store.write_entries(org, written)
     out["entries"] += len(written)
+    if added:
+        # No process holds an added entry yet: until each reads the summary again, it
+        # serves the rows that carry it to readers the entry hides them from.
+        await grant_cache.changed(org, kind=namespace_labels.REMOVALS)
     record_label_summary_repaired(out["repaired"])
     return out
 
@@ -167,7 +183,6 @@ def _parsed(target: str, entries: Iterable[str]) -> Iterable[SummaryEntry]:
     text of another shape is no removal and is left out."""
     now = naive_utc_now()
     for text in sorted(entries):
-        holder, _, rule = text.rpartition(":")
-        namespace, _, incarnation = holder.rpartition("#")
-        if namespace and incarnation.isdigit() and rule in _RULES:
-            yield SummaryEntry(target, namespace, int(incarnation), rule, 0, False, now, ACTOR)
+        if (key := removal_key(text)) is not None:
+            namespace, incarnation, rule = key
+            yield SummaryEntry(target, namespace, incarnation, rule, counted_at=now, actor=ACTOR)

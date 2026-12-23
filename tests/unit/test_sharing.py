@@ -14,6 +14,7 @@ import pytest
 from server.auth import gateway, sharing
 from server.auth.jwt import AuthInfo, TokenError, mint_token, verify_token
 from server.core import grant_cache
+from server.core.collection_tree import MAX_DEPTH
 from server.core.grant_cache import GrantMap, watermark_row
 from server.core.principals import personal_name
 from server.identity.app.collections import check_placement
@@ -122,7 +123,7 @@ def test_a_lineage_is_nearest_first_and_stops_at_a_cycle() -> None:
 def test_a_lineage_reads_at_most_max_depth_ancestors() -> None:
     names = [f"c{i}" for i in range(12)]
     tree = _tree(**{n: (names[i - 1] if i else "") for i, n in enumerate(names)})
-    assert len(tree.lineage("c11")) == sharing.MAX_DEPTH + 1
+    assert len(tree.lineage("c11")) == MAX_DEPTH + 1
 
 
 def test_descendants_follow_children_down() -> None:
@@ -140,7 +141,7 @@ def test_below_lists_the_collections_inside_level_by_level() -> None:
     assert tree.below("loop") == ["loop2"]
     names = [f"c{i:02}" for i in range(12)]
     chain = _tree(**{n: (names[i - 1] if i else "") for i, n in enumerate(names)})
-    assert chain.below("c00") == names[1 : sharing.MAX_DEPTH + 1]
+    assert chain.below("c00") == names[1 : MAX_DEPTH + 1]
 
 
 def test_a_collection_cannot_move_under_itself() -> None:
@@ -150,7 +151,7 @@ def test_a_collection_cannot_move_under_itself() -> None:
 
 
 def test_a_move_that_would_nest_too_deep_is_refused() -> None:
-    names = [f"c{i}" for i in range(sharing.MAX_DEPTH)]
+    names = [f"c{i}" for i in range(MAX_DEPTH)]
     tree = _tree(**{n: (names[i - 1] if i else "") for i, n in enumerate(names)}, x="", y="x")
     check_placement(tree, "x", names[-2])  # x + y below it: 7 + 1 levels under the root
     with pytest.raises(Exception, match="nest at most"):

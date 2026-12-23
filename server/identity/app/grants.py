@@ -616,7 +616,9 @@ async def _revoke_preview(input: GrantsRevokeInput, *, held: bool) -> GrantsRevo
     return GrantsRevokeOutput(
         revoked=False,
         dry_run=True,
-        withheld=[WithheldTarget(namespace=t, rows=n) for t, n in withheld],
+        withheld=[
+            WithheldTarget(namespace=w.target, rows=w.rows, counted=w.counted) for w in withheld
+        ],
         withheld_truncated=cut,
     )
 

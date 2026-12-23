@@ -11,7 +11,7 @@ from server.auth import namespace_labels, namespace_rows, sharing
 from server.auth.authz import check_authorized
 from server.auth.context import current_auth
 from server.auth.grant_claims import account_change, collections_change
-from server.core import governance_journal, grant_cache, pg
+from server.core import collection_tree, governance_journal, grant_cache, pg
 from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import AuthInsufficientError, CollectionNameTakenError, ValidationError
@@ -76,8 +76,8 @@ def check_placement(tree: sharing.Tree, child: str, parent: str) -> None:
     lineage = tree.lineage(parent)
     if child in lineage:
         raise ValidationError(f"{parent!r} is inside {child!r}; a collection cannot hold itself")
-    if len(lineage) + tree.height(child) > sharing.MAX_DEPTH:
-        raise ValidationError(f"collections nest at most {sharing.MAX_DEPTH} deep")
+    if len(lineage) + tree.height(child) > collection_tree.MAX_DEPTH:
+        raise ValidationError(f"collections nest at most {collection_tree.MAX_DEPTH} deep")
 
 
 def _check_name(namespace: str) -> None:

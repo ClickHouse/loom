@@ -205,9 +205,9 @@ A candidate that a rule never copies is reported `refused`, with the first code 
 
 ### Outcome
 
-Every other candidate is judged against the destination. One statement reads what the destination holds at the candidates' keys, deleted rows included, with no value. It answers at most two rows a key: the namespace's own row first, which is where a copy is filed, then rows of other identities, live ones before deleted ones. Those two rows decide every outcome below, so the answer does not grow with the agents, users and sessions that hold a key. It reads ClickHouse under both storage authorities.
+Every other candidate is judged against the destination. One statement reads what the destination holds at the candidates' keys, under its name and its derived shadow's, deleted rows included, with no value. It answers at most three rows a key: the namespace's own row under each name first, live ones before deleted ones, which is where a copy is filed, then one row of another identity, a live one when any exists. Those rows decide every outcome below, so the answer does not grow with the agents, users and sessions that hold a key. It reads ClickHouse under both storage authorities.
 
-A copy is filed under the identity `(org, namespace, '-', '-', '-', source key)`. This source's copy is the row at that identity whose `cross_promoted_from_memory_id` and `cross_promoted_from_namespace` name the source memory, whoever made it: a copy made with `memory.copy_to` counts.
+A copy is filed under the identity `(org, namespace, '-', '-', '-', source key)`, in the destination itself or, when its label names a namespace, in the destination's derived shadow ([the copy's label](#the-copys-label)). This source's copy is the row at that identity, under either name, whose `cross_promoted_from_memory_id` and `cross_promoted_from_namespace` name the source memory, whoever made it: a copy made with `memory.copy_to` counts. When both names hold one, the live one answers, never the tombstone a change of the copy's label left under the other name.
 
 | At the key in the destination                                 | Same `content_sha256` as the source | Another hash                                      |
 | ------------------------------------------------------------- | ----------------------------------- | ------------------------------------------------- |
@@ -226,7 +226,7 @@ A preview judges exclusions and outcomes from what the statements read, and prob
 
 ### The rule's copies
 
-One aggregate statement reads the copies the rule's runs wrote: the live rows of the destination at the copy identity whose `source_trace` starts with `copy_rule:<rule_id>@` and whose `cross_promoted_from_namespace` is the rule's source. It answers two counts and one bounded list:
+One aggregate statement reads the copies the rule's runs wrote: the live rows of the destination, under its name and its derived shadow's, at the copy identity whose `source_trace` starts with `copy_rule:<rule_id>@` and whose `cross_promoted_from_namespace` is the rule's source. It answers two counts and one bounded list:
 
 - `pending`: the copies still `proposed`. A rule holds at most 25 of them. An evaluation that finds `n` undecided reports the first `25 - n` new matches, in candidate order, as `would_apply` and every later one as `noop` with `deferred`. The bound is a constant, since a setting would let one namespace queue more than its reviewers read.
 - The accepted copies whose source memory is not among the candidates: the source was deleted, edited out of the conditions, or moved out of the caller's read scope. Each is counted in `noop` and in `reasons` as `stopped_matching`, and the first 100 are listed after the candidates. Such a row names the copy in `target_memory_id` and the source memory by id alone, with a blank agent, session and hash, since the source was not read. The copy is kept: a rule proposes copies and never deletes one. A truncated evaluation leaves these out, because a source past the first 1,000 is not known to have stopped matching.
@@ -272,15 +272,26 @@ The evaluation is the preview's. A rule that selects more than 1,000 memories is
 Each `would_apply` candidate is written by itself, in candidate order, through the function `memory.copy_to` builds its row with. Before the write:
 
 1. The source memory is read again in the read scope of the run: the caller's for the owner's run, the whole namespace for a run with nobody present. A source that is gone, holds another text, is now excluded or no longer meets the conditions is `refused` with `changed`.
-2. The head at the copy's identity is read with sequential consistency and judged again by the outcome table. An outcome that writes nothing is the row's outcome.
-3. The destination's blacklist is applied to the value.
-4. A lock on a live row the copy would replace refuses the write.
+2. The copy's label is computed from the source row ([the copy's label](#the-copys-label)). A label that cannot be stored refuses the write.
+3. The heads at the copy's identity under both names are read with sequential consistency and judged again by the outcome table. An outcome that writes nothing is the row's outcome.
+4. The destination's blacklist is applied to the value.
+5. A lock on a live row the copy would replace, under either name, refuses the write.
 
-The copy is one row at `(org, namespace, '-', '-', '-', source key)` with `status = 'proposed'` and `requires_review = 1`. Its `actor` is the owner (`human:<subject>`), its `source_trace` is `copy_rule:<rule_id>@<revision>`, and `cross_promoted_from_memory_id` and `cross_promoted_from_namespace` name the source. It keeps the source's value, type, tags, sensitivity, validity anchors, grounding and attestation, except the grade and references of a `cited` source, and resets what `memory.copy_to` resets. A copy over this source's undecided or rejected copy keeps that copy's `memory_id`; a copy over a deleted one takes a new id.
+The copy is one row at `(org, namespace, '-', '-', '-', source key)`, under the name its label decides, with `status = 'proposed'` and `requires_review = 1`. Its `actor` is the owner (`human:<subject>`), its `source_trace` is `copy_rule:<rule_id>@<revision>`, and `cross_promoted_from_memory_id` and `cross_promoted_from_namespace` name the source. It keeps the source's value, type, tags, sensitivity, validity anchors, grounding and attestation, except the grade and references of a `cited` source, and resets what `memory.copy_to` resets. A copy over this source's undecided or rejected copy keeps that copy's `memory_id`; a copy over a deleted one takes a new id.
 
 Runs of one rule write one at a time. A run holds a claim on the rule from before the evaluation until its last write, so it counts the undecided proposals after every earlier run wrote, and the bound of 25 holds when two runs start together. A run that finds the claim held does not wait: it answers 503 `OVERLOADED` and writes nothing. The claim is not renewed. A run that has not ended 48 seconds after it took the claim is stopped with 503 `BACKEND_UNAVAILABLE`; the proposals it wrote stay and the next run counts them. The proposal being written when the run is stopped can be left without its `memory.copy_to` audit row.
 
-The insert holds the key to the head it read, under the fences every memory insert takes. Runs of two rules over one source at once write one copy of it: the second finds the head moved and its row is `failed`, or reads the first's proposal and answers `noop`, `pending`.
+The insert holds the key to the head it read under the name it stores the copy in, under the fences every memory insert takes, and a live version under the other name is superseded once the copy is in. Runs of two rules over one source at once write one copy of it: the second finds the head moved and its row is `failed`, or reads the first's proposal and answers `noop`, `pending`.
+
+### The copy's label
+
+A run's copy carries no label column of its source's as stored: it computes its own, as a workload's write that cites the source row would (`labels.label_for_copy`, [labels](labels.md#lapsed-removals)). Its evidence is the source namespace and the namespaces its default label names, every entry of the source row's label, and the namespace of every removal the row carries, lapsed or not. The removal rules of the destination decide what becomes a removal: a namespace its default label names, one granted to the public, or one granted to everyone in the org while the public does not reach the destination.
+
+- A copy whose label names no namespace is stored in the destination with the removals it computed.
+- A copy whose label names a namespace is stored in the destination's derived shadow with its label columns, after its label set and removal entries are written. A reader of the destination who cannot read every namespace of the label, the source among them unless a removal rule drops it, is not served the copy, in the proposals listing or by key.
+- A label that names an access mirror, or more namespaces than `write_label_max_namespaces`, cannot be stored: the row is `refused` with `derived_from_mirror` or `label_too_wide`.
+
+`memory.copy_to` and `memory.cross_promote` compute their copy's label the same way, under the caller's writer rules, but leave the source namespace itself out: the caller, who reads it and writes the destination, shares it by asking. What a reader of the row needs beside it still travels.
 
 Each written copy leaves a `memory.copy_to` audit row with the source and copy ids, `proposed: true`, `copy_rule: <rule_id>@<revision>`, the run's `trigger`, `executed_as` (the copy's `source_trace`) and `authorized_by` (the owner). The run's own audit row lists the same copies.
 
@@ -289,6 +300,7 @@ Each written copy leaves a `memory.copy_to` audit row with the source and copy i
 A run's write is a copy, not a `memory.set`. It runs these checks of the write path:
 
 - The destination's blacklist.
+- The copy's label: one that cannot be stored is not written (`refused`, `label_too_wide` or `derived_from_mirror`).
 - The refusal of a deleted value: a text deleted from the destination is not written again (`refused`, `removed`).
 - The hold of an unfinished erasure of the destination, and the review fence of the insert.
 - The lock on a row the write would replace (`refused`, `held`).
@@ -303,6 +315,8 @@ One row's refusal never fails the run. The row's `status` and `reason` say what 
 | ------------------------------------------------- | --------- | --------------------------- |
 | 403, 409, 422 or 423                              | `refused` | The error code, lower case. |
 | 422 with `reason: forgotten`                      | `refused` | `removed`                   |
+| 422 with `reason: label_too_wide`                 | `refused` | `label_too_wide`            |
+| 422 with `reason: derived_from_mirror`            | `refused` | `derived_from_mirror`       |
 | 423                                               | `refused` | `held`                      |
 | Anything else, such as a 503 on a head that moved | `failed`  | The error code, lower case. |
 
@@ -335,6 +349,8 @@ The marker says that a rule's run wrote the row's text. A request cannot write i
 | The copy, rejected, source unchanged      | `refused`, `rejected`                                                    |
 | A deleted or rejected copy, source edited | Proposes the new text, unless that text was deleted from the destination |
 | The accepted copy, source edited          | `noop`, `diverged`: the copy is kept                                     |
+
+The destination holds the copy under its own name or, for a labelled copy, its derived shadow's; a run reads both.
 
 One statement counts the copies people removed ([counting copies a person removed](#counting-copies-a-person-removed)).
 

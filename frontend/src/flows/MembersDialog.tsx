@@ -87,8 +87,9 @@ function removeConfirm(o: {
 }
 
 /** What a revoke of everyone or the public withholds: each place the caller reads whose rows
- *  were written from here, by title, with its estimated rows, and whether more were cut. */
-type Withheld = { places: { title: string; rows: number }[]; truncated: boolean };
+ *  were written from here, by title, with its estimated rows and whether all of them were
+ *  counted, and whether more places were cut. */
+type Withheld = { places: { title: string; rows: number; counted: boolean }[]; truncated: boolean };
 
 /** The revoke's dry run, or null when it failed: the revoke is still allowed, since it only
  *  narrows who reads. */
@@ -104,7 +105,7 @@ async function previewWithheld(org: string, namespace: string, subject: string):
       title = (ns) => places.collectionTitleOf(ns, page?.collections ?? null, null);
     }
     return {
-      places: listed.map((w) => ({ title: title(w.namespace), rows: w.rows })),
+      places: listed.map((w) => ({ title: title(w.namespace), rows: w.rows, counted: w.counted !== false })),
       truncated: !!reply.withheld_truncated,
     };
   } catch {
@@ -112,12 +113,20 @@ async function previewWithheld(org: string, namespace: string, subject: string):
   }
 }
 
+/** How many rows of a place the confirm names: its estimate, a lower bound while rows written
+ *  since the last count are not in it, or none at all before any count. */
+function rowsWords(p: Withheld["places"][number]): string {
+  const noun = p.rows === 1 ? "row" : "rows";
+  if (p.counted) return `About ${fmtInt(p.rows)} ${noun}`;
+  return p.rows ? `At least ${fmtInt(p.rows)} ${noun}` : "Some rows";
+}
+
 /** The sentences Remove's confirm adds for what a revoke withholds, each after a space. */
 function withheldWords(w: Withheld | null, name: string): string {
   if (w === null) return " The rows this hides could not be counted.";
   const lines = w.places.map(
     (p) =>
-      ` About ${fmtInt(p.rows)} ${p.rows === 1 ? "row" : "rows"} in ${p.title} ${p.rows === 1 ? "was" : "were"} written from ${name}; after this only people who can still read ${name} see them.`,
+      ` ${rowsWords(p)} in ${p.title} ${p.counted && p.rows === 1 ? "was" : "were"} written from ${name}; after this only people who can still read ${name} see them.`,
   );
   if (w.truncated) lines.push(" The same holds in more places.");
   return lines.join("");
@@ -435,9 +444,11 @@ export function MembersDialog({
     // The grant to everyone is no member: removing it narrows the collection to who is named.
     const toEveryone = subject === "everyone";
     // A revoke of everyone or the public hides, in place, what was written from here into
-    // places they read: a dry run counts it first. Sign-in off serves every request.
-    const withheld =
-      (toEveryone || subject === "public") && !signInOff ? await previewWithheld(org, namespace, subject) : undefined;
+    // places they read: a dry run counts it first, with the row busy so a second click starts
+    // no second count. Sign-in off serves every request.
+    const previews = (toEveryone || subject === "public") && !signInOff;
+    if (previews) setBusy(subject);
+    const withheld = previews ? await previewWithheld(org, namespace, subject) : undefined;
     const confirm = removeConfirm({
       toEveryone,
       who,
@@ -460,8 +471,10 @@ export function MembersDialog({
         confirmLabel: toEveryone ? "Stop sharing" : "Remove",
         danger: true,
       }))
-    )
+    ) {
+      if (previews) setBusy(null);
       return;
+    }
     setBusy(subject);
     try {
       await revokeGrant({ org, namespace }, subject);

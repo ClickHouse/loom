@@ -1928,3 +1928,48 @@ def test_a_part_the_base_build_answers_is_read_by_the_outcome_the_helper_names(
         ("http://base", "gate-n-1", "gate://gate-n-1/a"),
         ("http://head", "gate-n-1", "read"),
     ]
+
+
+@pytest.mark.parametrize(
+    ("base", "failures"),
+    [
+        pytest.param((422, {"detail": {"code": "UNKNOWN_ARGUMENT"}}), 0, id="refused-by-n-1"),
+        pytest.param((200, {"revoked": False, "dry_run": True}), 0, id="served-by-n-1"),
+        pytest.param((422, {"detail": {"code": "VALIDATION_ERROR"}}), 1, id="refused-otherwise"),
+        # A build that ignores the key revokes the grant: the answer and both lists fail.
+        pytest.param((200, {"revoked": True}), 3, id="revoked-by-n-1"),
+    ],
+)
+def test_a_revoke_dry_run_is_refused_or_answered_as_one_and_revokes_nothing(
+    monkeypatch: pytest.MonkeyPatch, base: tuple[int, dict[str, object]], failures: int
+) -> None:
+    """Fails when a build answers a revoke dry run with other than 422 UNKNOWN_ARGUMENT
+    or a dry run's answer, or when the grant is not listed active on both builds after."""
+    revoked: list[bool] = []
+    subject = "gate-reader@example.com"
+
+    def post(url: str, **kwargs: object) -> SimpleNamespace:
+        assert url.endswith("/v1/grants.revoke") and kwargs["json"]["dry_run"] is True  # type: ignore[index]
+        status, body = (
+            base if url.startswith("http://base") else (200, {"revoked": False, "dry_run": True})
+        )
+        if body.get("revoked"):
+            revoked.append(True)
+        return SimpleNamespace(status_code=status, json=lambda: body, text=str(body))
+
+    class Build:
+        def __init__(self, url: str) -> None:
+            self.url = url
+
+        def call(self, _token: str, op: str, _body: dict) -> dict:
+            if op == "grants.list":
+                return {"rows": [] if revoked else [{"subject": subject, "status": "active"}]}
+            return {}
+
+    monkeypatch.setattr(mixed_version.httpx, "post", post)
+    monkeypatch.setattr(mixed_version, "mint", lambda *_args, **_kwargs: "token")
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": Build("http://base"), "N": Build("http://head")}  # type: ignore[dict-item]
+    scenario.org, scenario.failures = "org", []
+    scenario.revoke_dry_run_across()
+    assert len(scenario.failures) == failures, scenario.failures

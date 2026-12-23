@@ -104,8 +104,9 @@ def writes(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Writes]:
     async def _queued(rows: list[dict[str, Any]], **_: Any) -> None:
         seen.queued.extend(rows)
 
-    async def _by_key(identity: Any, key: str, **_: Any) -> MemoryRow:
-        return seen.source
+    async def _by_key(identity: Any, key: str, **_: Any) -> MemoryRow | None:
+        # The source is read by its key; the destination holds no version of it.
+        return seen.source if identity.namespace == seen.source.namespace else None
 
     async def _by_id(memory_id: str, **_: Any) -> MemoryRow:
         return seen.source

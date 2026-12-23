@@ -366,8 +366,9 @@ the collections granted to everyone and to the public, and the org-readable code
 namespaces. Each comes from its own cache and moves with its own watermark, so every
 replica applies a change within `acl_watermark_poll_seconds`, or `grant_cache_ttl_seconds`
 where no watermark is written. A collection is granted to everyone when it or an ancestor
-holds the grant (`label_scope.grant_facts`), while a public grant reaches only the
-collection it names. An entry lapses when:
+holds the grant (`label_scope.grant_facts`), walked up the tree as the gate walks it
+(`collection_tree.lineage`), while a public grant reaches only the collection it names.
+An entry lapses when:
 
 | Change                                                                                    | Entries that lapse                                                               |
 | ----------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
@@ -377,6 +378,7 @@ collection it names. An entry lapses when:
 | a code namespace no longer org-readable                                                   | its `org_readable` entries                                                       |
 | `public` granted on the target, or on every namespace of a working target's default label | the target's `everyone` and `org_readable` entries                               |
 | the target's default label narrowed                                                       | its `default_label` entries for the names it left out                            |
+| the target made a working namespace whose whole default label the public reaches          | the target's `everyone` and `org_readable` entries                               |
 | the removed namespace erased                                                              | every entry of the earlier incarnation                                           |
 
 The same rule over the primitives before and after a change (`label_scope.with_change`,
@@ -384,20 +386,28 @@ The same rule over the primitives before and after a change (`label_scope.with_c
 (`namespace_labels.lapse_preview`): `grants.revoke` with `dry_run` for `everyone` or
 `public`, and the default label's dry run. A preview reads the summary entries that name
 the namespaces the change reaches, or those of the targets it changes, at most
-`ENTRIES_READ_MAX` (a read that meets the bound refuses 503 rather than undercount), and
-lists each target with the rows its newly lapsed entries hold by estimate. A target is
-listed only when it holds rows and the caller reads it (`authz.row_reach` answers yes): a
-target the caller does not read, or whose reach cannot be verified, leaves no name, count
-or absence in the reply. The list is cut at `LAPSE_PREVIEW_TARGETS_MAX` (200) after that
-filter.
+`ENTRIES_READ_MAX` (a read that meets the bound logs the org and refuses 503 rather than
+undercount), and lists each target with the rows its newly lapsed entries hold by
+estimate. The estimate is the summary's, over the target and its derived shadow, so it can
+count shadow rows the caller cannot read; an entry no count has estimated yet adds
+nothing, and its target is listed as not counted (`counted: false`), its rows a lower
+bound. A target is listed only when it holds rows, or entries not yet counted, and the
+caller reads it (`authz.row_reach` answers yes): a target the caller does not read, or
+whose reach cannot be verified, leaves no name, count or absence in the reply. The list
+is cut at `LAPSE_PREVIEW_TARGETS_MAX` (200) after that filter. The default label's dry run
+applies both settings it changes, the default label and `working_for`, before it counts.
 
-A copy carries no label column as stored: `memory.copy_to` and `memory.cross_promote`
-reset them, and a copy rule's copy computes its own label from what the source row passes
-on (`labels.label_for_copy`): the source namespace's entries, its default label's, every
-entry of its label and the holder of every removal it carries, lapsed or not. A labelled
-copy is stored in the destination's shadow; a copy whose label cannot be stored is the
-rule's refused item, with the label rule's reason (`label_too_wide`,
-`derived_from_mirror`).
+A copy carries no label column as stored: it computes its own from what the source row
+passes on (`labels.label_for_copy`), so a removal the source carries, lapsed or not, stays
+in the copy's label or in its removals. A copy rule's copy is labelled as a workload's
+write citing the source: the source namespace's entries, its default label's, every entry
+of its label and the holder of every removal it carries. `memory.copy_to` and
+`memory.cross_promote` label their copy the same way under the caller's writer rules, but
+leave the source namespace itself out, which the caller shares by asking. A labelled copy
+is stored in the destination's shadow after its label set and removal entries are written,
+and supersedes the key's live version under the other name; a copy whose label cannot be
+stored is refused with the label rule's reason (`label_too_wide`, `derived_from_mirror`),
+the copy rule's refused item for a run.
 
 ### The removal summary
 
@@ -411,16 +421,20 @@ planning only.
 The `label_upkeep` worker keeps the estimates. Each pass reads, per org, the entries due a
 count, the oldest count first and at most `RECOUNT_ENTRIES_PER_PASS` (500): those no count
 has estimated yet and those last counted a day ago or more, cleared ones included. For each
-target it counts the rows of the target and its shadow that carry each entry, over every
-table that carries `reach_removed`, with `FINAL` on a `ReplacingMergeTree` table and
-`max_execution_time` 120; memory heads and working-memory blocks are counted in Postgres
-under its memory authority. Each counted entry is written back whole by a waited insert:
-cleared with no row, live with its count otherwise. A cleared entry rows carry again is
-re-opened, and once a day per target the entries its rows carry and the summary lacks are
-added with their counts; each is counted in `loom.labels.summary_repaired`. A count that
-fails or times out leaves the target's entries as they were, and the pass goes on with the
-next target. `label_upkeep.rebuild_target` recounts every entry of one target with no
-bound.
+target one statement counts the rows of the target and its shadow that carry each entry,
+over every table that carries `reach_removed`, with `FINAL` on a `ReplacingMergeTree` table
+and `max_execution_time` 120 (`COUNT_SECONDS`) for the whole count; memory heads and
+working-memory blocks are counted in Postgres under its memory authority. A target is
+started only with room left in the pass for its count and its daily read. Each counted
+entry is written back whole by a waited insert: cleared with no row, live with its count
+otherwise. A cleared entry rows carry again is re-opened, and once a day per target the
+entries its rows carry and the summary lacks are added with their counts; each is counted
+in `loom.labels.summary_repaired`. An added entry moves the org's removal watermark, as a
+write's new entry does, since no process holds it yet. A count that fails or times out
+leaves the target's entries as they were, and an org whose due entries cannot be read is
+left for the next pass; the pass goes on with the next target or org.
+`label_upkeep.rebuild_target` recounts every entry of one target, up to the summary read's
+bound, which refuses rather than recount a part.
 
 ## Computing a write's label
 

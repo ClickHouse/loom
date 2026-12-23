@@ -12,6 +12,7 @@ import pytest
 
 import server.memory.store as memory_repo
 from server.core.label_scope import LabelScope
+from server.core.naming import shadow_of
 from server.memory.app import key_holders
 from server.memory.app.pg_admission import ProjectionBehindError
 from server.memory.app.search import pg_validation
@@ -69,6 +70,25 @@ def test_the_store_reads_sequentially_only_under_clickhouse(
     asyncio.run(memory_repo.rows_at_keys(ORG, NS, ["k"], label=LabelScope(targets=(NS,)), ch=_CH()))
     (sql,) = sent
     assert ("select_sequential_consistency" in sql) is not postgres
+
+
+@pytest.mark.parametrize(("names", "per_key"), [((NS,), 2), ((NS, shadow_of(NS)), 3)])
+def test_the_store_reads_an_own_row_per_name_and_one_more(
+    names: tuple[str, ...], per_key: int
+) -> None:
+    """Fails when a read of a namespace and its shadow keeps two rows a key: the own rows
+    under both names would fill them and cut the live row of another identity that holds
+    the key."""
+    sent: list[str] = []
+
+    class _CH:
+        async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
+            sent.append(sql)
+            return []
+
+    asyncio.run(memory_repo.rows_at_keys(ORG, NS, ["k"], label=LabelScope(targets=names), ch=_CH()))
+    (sql,) = sent
+    assert f"LIMIT {per_key} BY memory_key" in sql
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

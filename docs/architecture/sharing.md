@@ -499,8 +499,11 @@ of the collection, within the same poll interval and with no row rewritten
 ([lapsed removals](labels.md#lapsed-removals)). `grants.revoke` with `dry_run: true`
 reports them first and changes nothing: it refuses wherever the revoke would, then lists
 each place the caller reads whose rows the revoke would withhold, with their estimated
-count (`withheld`, at most 200 places, `withheld_truncated` past them). A place the caller
-does not read is left out with no trace. Another subject's dry run answers an empty list.
+count (`withheld`, at most 200 places, `withheld_truncated` past them). The count is the
+removal summary's estimate over the place and its derived shadow, so it can include shadow
+rows the caller cannot read; a place with rows written since the last count is listed with
+`counted: false`, its count a lower bound. A place the caller does not read is left out
+with no trace. Another subject's dry run answers an empty list.
 
 ## Read cost
 

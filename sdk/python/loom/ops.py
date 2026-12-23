@@ -17969,6 +17969,7 @@ class GrantsRevokeOutput(TypedDict, total=False):
 class WithheldTarget(TypedDict, total=False):
     namespace: Required[str]
     rows: Required[int]
+    counted: NotRequired[bool]
 
 
 class GrantsShareAgentInput(TypedDict, total=False):

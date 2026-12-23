@@ -1,0 +1,368 @@
+"""Removals that lapse in place when a grant changes, against a live server
+(docs/architecture/labels.md#lapsed-removals).
+
+A bot writes into the namespace `t` from a memory of the collection `n` that everyone in
+the org reads: the write stores a removal of `n` (`n#<incarnation>:everyone`) in place of
+a label entry, and its summary entry. Revoking `everyone` on `n`, or detaching `n` from
+the parent it inherited the grant from, hides the row from every reader of `t` who cannot
+read `n` within a grant poll, on every replica, and an id read answers as for a missing
+row, while a reader who holds `n` is still served it; the row stays where it is with its
+removal, and no vector is written again. Narrowing a default label lapses the removals of
+the namespaces it no longer names the same way. A revoke dry run lists `t`, leaves no
+trace of a place its caller does not read and changes nothing. A revision and a copy keep
+the removal, so the change hides them too.
+
+A grant to the public, and so a revoke of one, is written by no op, and nothing here drives
+a failed summary read: the unit tests cover those (`tests/unit/test_label_lapse.py`).
+
+Skips without LOOM_BASE_URL and LOOM_CH_HOST, on a server that does not require sign-in
+(it labels no write), and under the Postgres authority, whose heads the ClickHouse reads
+of the stored row do not reach.
+"""
+
+from __future__ import annotations
+
+import os
+import uuid
+from dataclasses import dataclass
+from typing import Any
+
+import pytest
+
+from tests.integration._eventually import acl_change_adopted, wait_until
+from tests.integration._resources import unique_org
+from tests.integration._spawn import loom_server
+from tests.integration.test_copy_rules_stored import needs_sign_in, ok, post
+from tests.integration.test_default_label_hidden import _label
+from tests.integration.test_label_lapse_reads import _carried, _skip_under_postgres
+
+pytestmark = pytest.mark.slow
+
+_KEY = "plan_goals"
+_TEXT = "The quarterly plan names three goals for the team."
+_MEMORY = frozenset({"loom.memory", "loom.memory_embeddings"})
+# A grant change binds every process at its next watermark poll, and a read.
+_POLL_S = float(os.environ.get("LOOM_ACL_WATERMARK_POLL_SECONDS", "1")) + 5.0
+# A label setting written to the store binds within one grant cache TTL, and a read.
+_ADOPTED_S = float(os.environ.get("LOOM_GRANT_CACHE_TTL_SECONDS", "10")) + 5.0
+
+
+def _at(org: str, namespace: str) -> dict[str, Any]:
+    return {"org": org, "namespace": namespace, "agent": "bot"}
+
+
+@dataclass
+class World:
+    """An org with the collection `n` everyone reads, the namespace `t` a bot wrote into
+    from a memory of `n`, and the tokens that read it: `lacking` reads `t` alone,
+    `holding` reads `t` and `n` by the owner's grant."""
+
+    base: str
+    org: str
+    tag: str
+    n: str
+    t: str
+    owner_subject: str
+    owner: str
+    writer: str
+    lacking: str
+    holding: str
+    entry: str
+    memory_id: str
+
+    def listed(self, token: str, namespace: str = "", *, base: str = "") -> bool:
+        r = post(base or self.base, token, "memory.list", _at(self.org, namespace or self.t))
+        assert r.status_code == 200, r.text[:300]
+        return any(e.get("memory_key") == _KEY for e in r.json().get("entries", []))
+
+    def found(self, token: str) -> bool:
+        r = post(self.base, token, "memory.get", {**_at(self.org, self.t), "memory_key": _KEY})
+        assert r.status_code == 200, r.text[:300]
+        return bool(r.json().get("found"))
+
+    def searched(self, token: str) -> bool:
+        body = {**_at(self.org, self.t), "query": "quarterly plan goals", "top_k": 5}
+        r = post(self.base, token, "memory.search", body)
+        assert r.status_code == 200, r.text[:300]
+        return any(h.get("memory_key") == _KEY for h in r.json().get("results", []))
+
+    def by_id(self, token: str, memory_id: str) -> str:
+        """The id read's reply, with the id it names written as `<id>`."""
+        r = post(self.base, token, "memory.get_by_id", {"org": self.org, "memory_id": memory_id})
+        assert r.status_code == 200, r.text[:300]
+        return r.text.replace(memory_id, "<id>")
+
+
+def _stored(ch_client: Any, org: str, namespace: str) -> list[str]:
+    """The `reach_removed` of the key's live row, as ClickHouse holds it."""
+    rows = ch_client.query(
+        "SELECT reach_removed FROM loom.memory FINAL WHERE org = {org:String}"
+        " AND namespace = {ns:String} AND memory_key = {key:String}"
+        " AND tombstoned_at IS NULL",
+        parameters={"org": org, "ns": namespace, "key": _KEY},
+    ).result_rows
+    assert len(rows) == 1, rows
+    return list(rows[0][0])
+
+
+def _vectors(ch_client: Any, org: str, namespace: str) -> int:
+    """Every vector row of the key, each version and each replaced one."""
+    return int(
+        ch_client.query(
+            "SELECT count() FROM loom.memory_embeddings WHERE org = {org:String}"
+            " AND namespace = {ns:String} AND memory_key = {key:String} AND embedding_dim > 0",
+            parameters={"org": org, "ns": namespace, "key": _KEY},
+        ).result_rows[0][0]
+    )
+
+
+def _world(base: str, mint: Any, ch_client: Any, *, parent: bool = False) -> World:
+    """`n` granted to everyone (through a parent granted to everyone with `parent`), a
+    memory of `n`, and a bot's memory in `t` derived from it."""
+    needs_sign_in(base)
+    _skip_under_postgres(base)
+    org, tag = unique_org("label-lapse-grant"), uuid.uuid4().hex[:6]
+    n, t, owner_subject = f"col-n-{tag}", f"t-{tag}", f"owner-{tag}"
+    owner = mint(org=org, namespaces=["*"], roles=["admin", "org_admin"], subject=owner_subject)
+    granted = f"col-p-{tag}" if parent else n
+    if parent:
+        ok(base, owner, "collection.create", {"org": org, "namespace": granted})
+    create = {"org": org, "namespace": n, "parent": granted if parent else ""}
+    ok(base, owner, "collection.create", create)
+    grant = {"org": org, "namespace": granted, "subject": "everyone", "role": "viewer"}
+    ok(base, owner, "grants.create", grant)
+    acl_change_adopted()
+    source = {**_at(org, n), "memory_key": "src", "value": _TEXT, "labels": []}
+    ok(base, owner, "memory.set", source)
+    writer = mint(org=org, namespaces=[t, n], roles=["writer"], subject=f"bot-{tag}")
+    derived = {**_at(org, t), "memory_key": _KEY, "value": _TEXT}
+    written = ok(base, writer, "memory.set", {**derived, "derived_from": [f"memory:{n}/src"]})
+    [entry] = _stored(ch_client, org, t)
+    assert entry.startswith(f"{n}#") and entry.endswith(":everyone"), entry
+    return World(
+        base=base,
+        org=org,
+        tag=tag,
+        n=n,
+        t=t,
+        owner_subject=owner_subject,
+        owner=owner,
+        writer=writer,
+        lacking=mint(org=org, namespaces=[t], roles=["viewer"], subject=f"reader-{tag}"),
+        holding=mint(org=org, namespaces=[t, n], roles=["viewer"], subject=owner_subject),
+        entry=entry,
+        memory_id=str(written["memory_id"]),
+    )
+
+
+def _revoke(w: World, *, base: str = "") -> None:
+    revoke = {"org": w.org, "namespace": w.n, "subject": "everyone"}
+    assert ok(base or w.base, w.owner, "grants.revoke", revoke)["revoked"] is True
+
+
+def _hidden_in_place(w: World, ch_client: Any, *, within: float = _POLL_S) -> None:
+    """Within `within` the reader of `t` who cannot read `n` is served no row of the key,
+    by key, list or search, its id read answers as for an id no row holds, and each scan
+    tests the removals; the reader who holds `n` is served it under the plain filter; the
+    row is stored as it was."""
+    wait_until(
+        lambda: not w.listed(w.lacking), max_wait=within, description="the row hidden in place"
+    )
+    assert not w.found(w.lacking) and not w.searched(w.lacking)
+    assert w.by_id(w.lacking, w.memory_id) == w.by_id(w.lacking, str(uuid.uuid4()))
+    at = _at(w.org, w.t)
+    calls = {
+        "memory.list": post(w.base, w.lacking, "memory.list", at),
+        "memory.search": post(w.base, w.lacking, "memory.search", {**at, "query": "plan"}),
+    }
+    for op, carried_by in _carried(ch_client, calls, _MEMORY).items():
+        assert any(carried_by), (op, carried_by)
+    assert w.listed(w.holding) and w.found(w.holding)
+    assert '"found":true' in w.by_id(w.holding, w.memory_id).replace(" ", "")
+    calls = {"memory.list": post(w.base, w.holding, "memory.list", at)}
+    for op, carried_by in _carried(ch_client, calls, _MEMORY).items():
+        assert not any(carried_by), op
+    assert _stored(ch_client, w.org, w.t) == [w.entry]
+
+
+def test_revoking_everyone_hides_the_rows_written_from_the_collection(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """Fails when the revoke leaves the row served to a reader of `t` who cannot read
+    `n`, hides it from the reader who holds `n`, or moves, rewrites or embeds it again."""
+    w = _world(control_plane_url, mint_test_token, ch_client)
+    wait_until(lambda: _vectors(ch_client, w.org, w.t) > 0, max_wait=60.0, description="embedded")
+    assert w.listed(w.lacking) and w.found(w.lacking)
+    wait_until(lambda: w.searched(w.lacking), max_wait=30.0, description="searchable")
+    vectors = _vectors(ch_client, w.org, w.t)
+
+    _revoke(w)
+    _hidden_in_place(w, ch_client)
+    assert _vectors(ch_client, w.org, w.t) == vectors
+
+
+def test_detaching_from_a_parent_granted_to_everyone_hides_the_rows(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """Fails when `n`, detached from the parent everyone reads, leaves the row its
+    inherited grant lent the removal served to a reader of `t` who cannot read `n`."""
+    w = _world(control_plane_url, mint_test_token, ch_client, parent=True)
+    assert w.listed(w.lacking)
+    moved = ok(control_plane_url, w.owner, "collection.move", {"org": w.org, "namespace": w.n})
+    assert moved["moved"] is True
+    _hidden_in_place(w, ch_client)
+
+
+def test_narrowing_a_default_label_hides_the_rows_written_from_what_it_named(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """`t`'s default label names `n`, so a bot's write into `t` from a memory of `n`
+    stores a removal of `n`. Fails when clearing the label leaves the row served to a
+    reader of `t` who cannot read `n`, or hides it from one who can."""
+    needs_sign_in(control_plane_url)
+    _skip_under_postgres(control_plane_url)
+    org, tag = unique_org("label-lapse-default"), uuid.uuid4().hex[:6]
+    n, t = f"n-{tag}", f"t-{tag}"
+    writer = mint_test_token(org=org, namespaces=[t, n], roles=["writer"], subject=f"bot-{tag}")
+    lacking = mint_test_token(org=org, namespaces=[t], roles=["viewer"], subject=f"r-{tag}")
+    _label(ch_client, org, t, [n])
+    wait_until(
+        lambda: post(control_plane_url, lacking, "memory.list", _at(org, t)).status_code == 403,
+        max_wait=_ADOPTED_S,
+        description="the default label adopted",
+    )
+    source = {**_at(org, n), "memory_key": "src", "value": _TEXT, "labels": []}
+    ok(control_plane_url, writer, "memory.set", source)
+    derived = {**_at(org, t), "memory_key": _KEY, "value": _TEXT}
+    written = ok(
+        control_plane_url,
+        writer,
+        "memory.set",
+        {**derived, "derived_from": [f"memory:{n}/src"]},
+    )
+    [entry] = _stored(ch_client, org, t)
+    assert entry.startswith(f"{n}#") and entry.endswith(":default_label"), entry
+    w = World(
+        base=control_plane_url,
+        org=org,
+        tag=tag,
+        n=n,
+        t=t,
+        owner_subject="",
+        owner="",
+        writer=writer,
+        lacking=lacking,
+        holding=mint_test_token(org=org, namespaces=[t, n], roles=["viewer"], subject=f"h-{tag}"),
+        entry=entry,
+        memory_id=str(written["memory_id"]),
+    )
+    assert w.listed(w.holding)
+
+    _label(ch_client, org, t, [])
+    wait_until(
+        lambda: post(control_plane_url, lacking, "memory.list", _at(org, t)).status_code == 200,
+        max_wait=_ADOPTED_S,
+        description="the cleared label adopted",
+    )
+    _hidden_in_place(w, ch_client, within=_ADOPTED_S)
+
+
+def test_every_replica_hides_the_rows_within_a_poll(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """Three processes over one store: a revoke on one hides the row on each of them
+    within a watermark poll. Fails when a replica that did not take the revoke keeps
+    serving the row."""
+    w = _world(control_plane_url, mint_test_token, ch_client)
+    env = {"LOOM_AUTH_REQUIRED": "true"}
+    with (
+        loom_server("label-lapse-b", env) as b,
+        loom_server("label-lapse-c", env) as c,
+    ):
+        replicas = (control_plane_url, b, c)
+        assert all(w.listed(w.lacking, base=r) for r in replicas)
+        _revoke(w, base=b)
+        for r in replicas:
+            wait_until(
+                lambda r=r: not w.listed(w.lacking, base=r),
+                max_wait=_POLL_S,
+                description=f"the row hidden on {r}",
+            )
+            assert w.listed(w.holding, base=r)
+
+
+def test_a_revoke_dry_run_lists_the_place_and_changes_nothing(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """Fails when the dry run omits `t`, which its caller reads; when its reply differs
+    between `t2`, which its caller does not read, holding no row and holding 40; or when
+    it revokes the grant or hides the row."""
+    w = _world(control_plane_url, mint_test_token, ch_client)
+    t2 = f"{w.t}-unread"
+    holder, _, rule = w.entry.rpartition(":")
+    incarnation = int(holder.rpartition("#")[2])
+    admin = mint_test_token(
+        org=w.org, namespaces=[w.n, w.t], roles=["admin"], subject=w.owner_subject
+    )
+    body = {"org": w.org, "namespace": w.n, "subject": "everyone", "dry_run": True}
+    replies: list[bytes] = []
+    for rows in (0, 40):
+        ch_client.insert(
+            "loom.label_removals",
+            [[w.org, t2, w.n, incarnation, rule, rows]],
+            column_names=[
+                "org",
+                "namespace",
+                "removed_namespace",
+                "incarnation",
+                "rule",
+                "est_rows",
+            ],
+        )
+        r = post(control_plane_url, admin, "grants.revoke", body)
+        assert r.status_code == 200, r.text[:300]
+        out = r.json()
+        assert (out["revoked"], out["dry_run"]) == (False, True), out
+        assert [p["namespace"] for p in out["withheld"]] == [w.t], out
+        assert t2 not in r.text
+        replies.append(r.content)
+    assert replies[0] == replies[1]
+
+    listed = ok(control_plane_url, w.owner, "grants.list", {"org": w.org, "namespace": w.n})
+    assert any(g["subject"] == "everyone" and g["status"] == "active" for g in listed["rows"])
+    acl_change_adopted()
+    assert w.listed(w.lacking)
+
+
+def test_a_revision_and_a_copy_keep_the_removal(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """Fails when a revision of the row, or a copy of it into another namespace, drops
+    the removal of `n`: the revoke would then leave the revised row or the copy served to
+    readers who cannot read `n`."""
+    w = _world(control_plane_url, mint_test_token, ch_client)
+    u = f"u-{w.tag}"
+    head = post(control_plane_url, w.writer, "memory.get", {**_at(w.org, w.t), "memory_key": _KEY})
+    assert head.status_code == 200 and head.json().get("found"), head.text[:300]
+    revise = {"org": w.org, "memory_id": head.json()["memory_id"], "value": f"{_TEXT} Revised."}
+    assert ok(control_plane_url, w.writer, "memory.update_by_id", revise)["updated"] is True
+    assert _stored(ch_client, w.org, w.t) == [w.entry]
+
+    copier = mint_test_token(
+        org=w.org, namespaces=[w.t, u], roles=["writer"], subject=f"copier-{w.tag}"
+    )
+    copy = {"from_org": w.org, "from_namespace": w.t, "memory_key": _KEY, "to_namespace": u}
+    ok(control_plane_url, copier, "memory.copy_to", copy)
+    assert _stored(ch_client, w.org, u) == [w.entry]
+    reader_u = mint_test_token(
+        org=w.org, namespaces=[u], roles=["viewer"], subject=f"reader-u-{w.tag}"
+    )
+    assert w.listed(reader_u, u)
+
+    _revoke(w)
+    wait_until(
+        lambda: not w.listed(w.lacking) and not w.listed(reader_u, u),
+        max_wait=_POLL_S,
+        description="the revised row and its copy hidden",
+    )
+    assert w.listed(w.holding)

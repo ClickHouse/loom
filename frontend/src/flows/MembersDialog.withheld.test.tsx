@@ -87,6 +87,36 @@ describe("MembersDialog and the rows a revoke withholds", () => {
     expect(message).toContain("The same holds in more places.");
   });
 
+  it("says when a place holds rows no count has reached yet", async () => {
+    vi.mocked(api.revokeGrant).mockResolvedValue({
+      revoked: false,
+      dry_run: true,
+      withheld: [
+        { namespace: TEAM, rows: 3, counted: false },
+        { namespace: "ops-notes", rows: 0, counted: false },
+      ],
+      withheld_truncated: false,
+    });
+    render(dialog());
+    const message = await removeMessage(`Stop sharing with everyone in ${ORG}`);
+    expect(message).toContain("At least 3 rows in Team notes were written from Handbook;");
+    expect(message).toContain("Some rows in ops-notes were written from Handbook;");
+  });
+
+  it("keeps Stop sharing busy while the count runs, and frees it when the confirm is dismissed", async () => {
+    let answer: (reply: Awaited<ReturnType<typeof api.revokeGrant>>) => void = () => {};
+    vi.mocked(api.revokeGrant).mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    render(dialog());
+    const stop = await screen.findByRole("button", { name: `Stop sharing with everyone in ${ORG}` });
+    fireEvent.click(stop);
+    await waitFor(() => expect(stop).toBeDisabled());
+    fireEvent.click(stop);
+    answer({ revoked: false, dry_run: true, withheld: [], withheld_truncated: false });
+    await waitFor(() => expect(confirmAction).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(stop).not.toBeDisabled());
+    expect(api.revokeGrant).toHaveBeenCalledTimes(1);
+  });
+
   it("still offers the revoke when the count failed", async () => {
     vi.mocked(api.revokeGrant).mockRejectedValueOnce(new Error("503"));
     render(dialog());
