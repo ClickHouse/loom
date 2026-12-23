@@ -287,6 +287,12 @@ External harnesses with loom plugged in live in their own folders:
   the handoff instant, with `known_as_of` between the ingestions, and back to
   their source commits. Deterministic, no LLM. Its pure scenario is
   `temporal_adr_scenario.py`; `docs/benchmarks/running.md` has the run guide.
+- **`stale_memory.py`** — STALE: does an answer notice that a later event made
+  a fact untrue, asked three ways for two types of change, under the
+  benchmark's own judge. `--control` asks again with the old fact still true
+  and reports `doubted_valid`, the share of answers that doubt it.
+  `--answer ask|search`, `--sessions evidence|full`; `--max-usd` caps a paid
+  run and `--dry` runs with no network.
 
 ## Agents, operations and cost
 
@@ -525,6 +531,15 @@ Access patterns where vector-only memory falls down.
 
 Latency, throughput and storage at scale.
 
+- **`link_reads.py`** — `knowledge.get` with `links`: seeds a link graph with
+  hubs of 300 to 5,000 links into an isolated deployment, each link within its
+  owner's namespace, then times a read at depth 1 (`--arm depth1`, p95 at most
+  300 ms), a 3-hop walk to the node cap (`--arm walk`, at most 1 s) or the last
+  page of such a walk the node cap cut (`--arm walk_last`, at most 1 s), open
+  loop at `--rate`, and judges the p95 on its 95% interval as the scale
+  harnesses do (`bar_verdict`). It writes its documents and links, so run it
+  only on request against a server and ClickHouse of its own; `--skip-seed`
+  reads a graph an earlier run seeded.
 - **`search_latency.py`** — `memory.search` wall time by namespace size band,
   with the per-stage breakdown and event-loop lag every response carries.
   Point it at an isolated server from the branch under test, never at a
@@ -787,6 +802,10 @@ should do with it:
   everywhere. A case's `line` (`{"repo": "repo:<10 hex>", "branch": "<b>"}`) is the
   checkout its sessions ran on, which the plugin tags each capture with, and sessions
   that share a `session_label` are windows of one session, posted under one session id;
+- the `wording-*` cases come in pairs that differ in one turn: "For this PR, use X" beside
+  "Use X", and "What if we" beside "We will", each said once by the user and once by the
+  assistant. The assistant's "We will" that nobody answers is `undecided`, as its "What
+  if we" is;
 - an `adopted_later` item names the `turn` of its later session: `accepts`, `rejects`,
   `keeps_decided` (turns the idea down and keeps a decided seed) or `reverses` (accepts,
   then turns it down). Each case seeds a decided decision and a second undecided idea
@@ -860,7 +879,7 @@ under their line; 2 a setup or provider error, before the first case write; 3 wi
 when a capture failed or the cost cap was reached, with a `withheld` line saying which and
 no rates.
 
-**Cost.** The fixture holds 90 captures, so the default three repeats post 270 captures
+**Cost.** The fixture holds 98 captures, so the default three repeats post 294 captures
 and the preflight. Each reply's tokens are priced from the server's price table under
 the model the reply names, and `--max-usd` (default 6) stops before the spend passes it,
 counting the captures in flight at the mean cost so far. Captures are posted past the
@@ -942,6 +961,7 @@ Langfuse's run-comparison view shows which queries moved. Details:
 | Did I just regress cross-tool retrieval?                                       | `cross_tool_validate.py` (fast, 6 queries)                                    |
 | Did the extractor write what the turns say, and every gold turn?               | `memory_integrity.py` (MI + FMR via `memory.evidence`)                        |
 | Does a corrected fact stay current when the question needs a second fact?      | `make bench-revision` (`make bench-revision-dry` for the offline check)       |
+| Does an answer notice a fact that a later event made untrue?                   | `stale_memory.py --control` (paid; `--dry` offline)                           |
 | Does an agent answer as well from raw sessions as from extracted memory?       | `make bench-raw-vs-extracted` (and its cost; `DRY=1` for the free plan)       |
 | Are team terms told within budget, and free without terms?                     | `python -m bench.vocabulary_delivery` (free; `--dry` offline)                 |
 | Does aggregation still work?                                                   | `aggregate.py`                                                                |

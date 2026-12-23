@@ -15,6 +15,7 @@ from pydantic import AfterValidator, BaseModel, BeforeValidator, Field
 from server.core.content_tag import CONTENT
 from server.core.datetimes import fits_datetime_column
 from server.core.naming import SENTINEL, named
+from server.memory.domain.conflicts import pinned_peer_text
 from server.memory.domain.files import MAX_FILE_CHARS, MAX_FILES
 from server.memory.domain.past_time import StartBasis, Verdict
 
@@ -156,6 +157,7 @@ def set_next_hint(
     verdict: str,
     peers: list[MemorySetPeer],
     *,
+    blocker_key: str = "",
     repeated_merge: bool = False,
     relations_unlinked: bool = False,
     merged_into_key: str = "",
@@ -167,6 +169,8 @@ def set_next_hint(
 
     `conflict` names the peer the store now disagrees with and the update verb
     keyed by that peer's key; a third copy of the fact would not settle it.
+    `rejected` names the pinned memory that refused the write (`blocker_key`), "" for one
+    the answer leaves unnamed.
     A `merge` the store has seen before (the row was already reinforced) names
     `memory.set` with `pinned=true`: the fact keeps arriving, so the agent may want
     later writes not to replace it. A merge into another writer's row says the write's `relations`
@@ -184,13 +188,8 @@ def set_next_hint(
             f"memory.update(memory_key={p.memory_key!r}, value=...). "
             "Writing a third copy will not settle it."
         )
-    if verdict == "rejected" and peers:
-        p = peers[0]
-        return (
-            f"verdict=rejected: {p.memory_key!r} is pinned and close to this value. "
-            f"Revise it explicitly with memory.update(memory_key={p.memory_key!r}, value=...) "
-            "or unpin it first; a plain memory.set will answer 409."
-        )
+    if verdict == "rejected":
+        return f"verdict=rejected: {pinned_peer_text(blocker_key)}"
     if verdict != "merge":
         return ""
     hints = []

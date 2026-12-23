@@ -723,6 +723,7 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 | `LOOM_CODE_EXTRACTOR_RECHUNK_ENABLED` | `bool` | `True` |  | When the recorded parser/chunker/grammar stamp differs from the running process, re-chunk the namespace in paced batches per ingest pass. A first observation is recorded, never acted on. |
 | `LOOM_CODE_EXTRACTOR_RECHUNK_PER_PASS` | `int` | `200` |  | Live paths re-chunked per ingest pass while the stamp differs. |
 | `LOOM_CODE_EXTRACTOR_RECHUNK_CONCURRENCY` | `int` | `4` |  | Files a re-chunk re-derives at once. A re-derive is mostly CPU work in one interpreter, so raising this barely shortens a heal (32 at once healed at about the rate 4 does) and adds that much concurrent load on the cluster. |
+| `LOOM_CODE_REGISTRATION_FACTS` | `bool` | `True` |  | Store the functions C and C++ tables hold and the calls through them: at ingest, and for files indexed before, 2,000 a pass. Off writes, reads and retires no `loom.code_registrations` row. |
 
 ### Document anchors (the code_doc_anchors worker)
 
@@ -1129,7 +1130,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_SEARCH_RERANK_TIMEOUT_S` | `float` | `8.0` | live | Seconds a document search waits on its reranker before it keeps the fused order, for an endpoint with no timeout_s of its own (rerank_endpoint_options_json). |
 | `LOOM_KNOWLEDGE_SEARCH_RERANK_SKIP_INCIDENT_SHARE` | `float` | `0.2` | live | Share of a rerank endpoint's calls over 15 minutes that end in a timeout or an error, above which the LoomRerankSkipping alert fires for the endpoint. Exported as the gauge loom.rerank.skip_incident_share, so the alert reads the value in force. |
 | `LOOM_KNOWLEDGE_HIT_AUTHORS_MAX` | `int` | `20` | live | How many passage authors, 1 to 200, a search hit's `locator.authors` lists; `locator.authors_total` counts them all. |
-| `LOOM_KNOWLEDGE_FETCH_MAX_ITEMS` | `int` | `20` | live | The most documents, 1 to 200, one knowledge.get names in `items`; a call naming more is refused with 422 `limit_exceeded`, which names this setting. |
+| `LOOM_KNOWLEDGE_FETCH_MAX_ITEMS` | `int` | `20` | live | The most documents, 1 to 200, one knowledge.get reads of those it names in `items`. Without `links` a call naming more is refused with 422 `limit_exceeded`, which names this setting; with `links` a call may name up to knowledge_links_traverse_max_seeds, and those past this many are deferred under a `cap` cut whose `next` reads them. |
 | `LOOM_KNOWLEDGE_FETCH_FRESH_MAX_ITEMS` | `int` | `10` | live | The most documents, 1 to 50, one knowledge.get with `fresh` reads from their sources; a call naming more is refused with 422 `limit_exceeded`, which names this setting. |
 | `LOOM_KNOWLEDGE_SEARCH_RECHECK_MAX_ITEMS` | `int` | `10` | live | How many top per-item hits, 0 to 50, a search may ask to recheck live with `recheck_permissions`; a larger request is served at this many and `applied` names this setting. A hit that takes a revoked hit's place is rechecked in a second round, so a page asks its sources about at most twice this many items. 0 turns rechecks off. |
 | `LOOM_SEARCH_ARCHIVED_DOWN_RANK_FACTOR` | `float` | `0.5` | live | The factor, 0 to 1, a search with `lifecycle: down_rank` multiplies an archived source's or namespace's hit score by; a namespace's archived_down_rank_factor overrides it for its hits. |
@@ -1380,10 +1381,12 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_RELATIONS_MAX` | `int` | `256` | live | The most relations (relation_verb entries not tombstoned, memory verbs included) a namespace registers, 16 to 4,096; a new one past it is refused with 422 `relations_max`. |
 | `LOOM_KNOWLEDGE_RELATION_ATTRIBUTES_MAX` | `int` | `16` | live | The most typed attributes one relation declares, 1 to 64; more is refused with 422 `relation_attributes_max`. |
 | `LOOM_KNOWLEDGE_LINKS_PER_ITEM_MAX` | `int` | `2000` | live | The link rows one item may own over all its asserters, 100 to 20,000. Past it a write keeps its strong links first; the rest are counted in the source's `links_capped`, not stored. |
-| `LOOM_KNOWLEDGE_LINKS_HUB_DEGREE` | `int` | `200` | live | The links one read page takes per address key of an item, past the links a read wants, 10 to 100,000: a larger page reads a busy item in fewer statements. |
-| `LOOM_KNOWLEDGE_LINKS_TRAVERSE_MAX_NODES` | `int` | `2500` | live | The most nodes one links read answers, the item read included, 100 to 20,000; past it the graph is cut with reason `nodes` and a `next` that reads on. |
+| `LOOM_KNOWLEDGE_LINKS_HUB_DEGREE` | `int` | `200` | live | The visible links past which a node a links read reaches is a hub, listed and not walked through (an item read is always walked), and the links one read page takes per address key past the links a read wants, 10 to 100,000. |
+| `LOOM_KNOWLEDGE_LINKS_TRAVERSE_MAX_NODES` | `int` | `2500` | live | The most nodes one links read answers, the items read included, 100 to 20,000; past it the graph is cut with reason `nodes` and a `next` that reads on. |
 | `LOOM_KNOWLEDGE_LINKS_EXPAND_MAX` | `int` | `10` | live | The most linked items one search hit carries under `expand.links`, 0 to 100; a larger request `limit` is served at this value and named in `applied`, and 0 turns expansion off. |
 | `LOOM_KNOWLEDGE_ENTITY_CATALOG_HISTORY_DAYS` | `int` | `180` | live | Days a retired entity record still resolves its address, 1 to 3,650; a record retired longer ago reads as absent. |
+| `LOOM_KNOWLEDGE_LINKS_TRAVERSE_MAX_HOPS` | `int` | `3` | live | The most hops one links read walks, 1 to 4; a deeper `depth` is read at this one and named in `applied`. |
+| `LOOM_KNOWLEDGE_LINKS_TRAVERSE_MAX_SEEDS` | `int` | `50` | live | The most items one links read starts from, 1 to 200 (the wire bound of `items`); a `knowledge.get` with `links` and more `items` is refused with 422 `limit_exceeded` naming this setting. |
 
 ## Live
 
@@ -1498,9 +1501,9 @@ The memory plane outside search/ask/extraction: writes, conflicts, lifecycle, wo
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
 | `LOOM_MEMORY_NEGATIVE_DEMOTE_THRESHOLD` | `int` | `0` |  | Negative memory.outcome signals after which a memory is quarantined (status 'rejected', excluded from search). 0 = off: negatives stay audit-only. |
-| `LOOM_MEMORY_USED_REINFORCEMENT_WEIGHT` | `int` | `2` |  | Recall-equivalents one `used` event (run.complete memories_used, memory.outcome "used") adds to search-side reinforcement; the boost follows use, not exposure. 0 = recorded, not reinforcing. |
-| `LOOM_MEMORY_HARM_REINFORCEMENT_WEIGHT` | `int \| None` | `None` |  | Recall-equivalents one `harm` event (a relied-on row in a run that ended badly) subtracts. Floored at the write-time base: harm cancels earned reinforcement, never ranks below cosine and never deletes. None = the `used` weight; 0 = counted in memory.health, not charged. |
-| `LOOM_MEMORY_USED_CITED_REINFORCEMENT_WEIGHT` | `int \| None` | `None` |  | Recall-equivalents one `used_cited` event (memory.ask crediting the keys its answer cited) adds; `used` stays for labels an agent wrote. None = the `used` weight; 0 = recorded, not ranking. |
+| `LOOM_MEMORY_USED_REINFORCEMENT_WEIGHT` | `int` | `2` |  | What one `used` event (run.complete memories_used, memory.outcome "used") adds to a memory's reinforcement count, where a positive memory.outcome adds 1 and being returned adds nothing. 0 = recorded, not reinforcing. |
+| `LOOM_MEMORY_HARM_REINFORCEMENT_WEIGHT` | `int \| None` | `None` |  | What one `harm` event (a relied-on row in a run that ended badly) subtracts. Floored at the write-time base: harm cancels earned reinforcement, never ranks below cosine and never deletes. None = the `used` weight; 0 = counted in memory.health, not charged. |
+| `LOOM_MEMORY_USED_CITED_REINFORCEMENT_WEIGHT` | `int \| None` | `None` |  | What one `used_cited` event (memory.ask crediting the keys its answer cited) adds; `used` stays for labels an agent wrote. None = the `used` weight; 0 = recorded, not ranking. |
 | `LOOM_MEMORY_REINFORCEMENT_CLOSER_WINDOW_DAYS` | `int` | `14` |  | Days a consumer's closer keeps its run-less reads credited. |
 | `LOOM_MEMORY_REINFORCEMENT_CLOSER_CACHE_SECONDS` | `int` | `300` |  | Seconds one (org, consumer) closer answer is cached per worker. |
 | `LOOM_MEMORY_LIST_VIEWER_LIMIT` | `int` | `100` |  | memory.list rows per call for a token below writer on the namespace; it pages with `offset` (wire cap stays 1000). 0 = no viewer cap. |
@@ -1931,7 +1934,7 @@ memory.search: legs, fusion, ranking and gates.
 | `LOOM_MEMORY_SEARCH_HYDE_FALLBACK_THRESHOLD` | `float` | `0.45` |  | No-probe fallback for the question→fact P25 gate (≈ P25 for text-embedding-3-small): the loom_search precision floor and calibration.get's scalar row read it. |
 | `LOOM_MEMORY_SEARCH_HYDE_TIMEOUT_S` | `float` | `6.0` | live | Seconds the HyDE model call may take before the search embeds the query itself. |
 | `LOOM_MEMORY_SEARCH_DEFAULT_MODE` | `'semantic' \| 'lexical' \| 'hybrid' \| 'bm25_hybrid' \| 'related' \| 'graph' \| 'rrf' \| 'temporal'` | `'semantic'` | live | search_mode used when the caller sets neither search_mode nor a recipe. The wire default stays "rrf"; planner shape rules still apply on top. |
-| `LOOM_MEMORY_SEARCH_REINFORCEMENT_WEIGHT` | `float` | `0.15` | live | Weight of the decayed-reinforcement rank term (recalls and positive memory.outcome signals, fading with time since last reinforcement). 0 disables; the term is capped below relevance. |
+| `LOOM_MEMORY_SEARCH_REINFORCEMENT_WEIGHT` | `float` | `0.15` | live | Weight of the decayed-reinforcement rank term (reported use, citations and positive memory.outcome signals, fading with time since the last one), in every search mode but semantic. 0 disables; the term is capped below relevance. |
 | `LOOM_MEMORY_SEARCH_SENSITIVITY_DEMOTE` | `float` | `0.1` | live | Additive penalty on rows tagged `sensitivity:medium\|high` unless the query has contact intent. 0.0 disables. |
 | `LOOM_MEMORY_SEARCH_REINFORCEMENT_HALF_LIFE_DAYS` | `float` | `90.0` | live | Days after which a use's reinforcement weighs half: the base half-life, which grows with a row's use count. |
 | `LOOM_SEARCH_TRACE_LOG_ENABLED` | `bool` | `False` | live | Per-query recall telemetry into loom.search_trace_log (query, returned keys+scores, abstain, latency), fire-and-forget. Off by default: query text is logged, so it is an operator opt-in. |
@@ -2402,6 +2405,12 @@ Storage: document originals, per-table retention and warm-tier moves.
 | `LOOM_GOVERNANCE_JOURNAL_FAILURE_DOMAIN` | `str` | `''` |  | The failure domain the journal store sits in, as the operator declares it (another zone or account for a bucket, another cluster for Postgres). Shown by Health and loom doctor; empty or "clickhouse" reports the recovery target as not met. Read at startup. |
 | `LOOM_GOVERNANCE_JOURNAL_OBJECT_LOCK_DAYS` | `int` | `400` |  | Days each bucket journal object is kept under compliance-mode object lock: at least the longest backup retention. Read at startup. |
 
+### Native backups
+
+| Variable | Type | Default | Live | Meaning |
+| --- | --- | --- | --- | --- |
+| `LOOM_BACKUP_DESTINATION` | `str` | `''` |  | Where `loom backup run` writes: `s3:<named collection>` (the deployment's own bucket) or `disk:<backup disk>`. Empty: `loom backup run` refuses. Read at startup. |
+
 ### Retention
 
 Opt-in retention, applied as idempotent ALTER TABLE MODIFY TTL by server/storage/retention_overrides.py: a retention_*_days setting deletes a table's rows older than that many days, at the first TTL merge of their partition after they expire. A partition takes one at most every merge_with_ttl_timeout: a day on agent_events, agent_events_private and memory_usage_events, 4 hours by default elsewhere.
@@ -2426,7 +2435,6 @@ Opt-in retention, applied as idempotent ALTER TABLE MODIFY TTL by server/storage
 | `LOOM_RETENTION_RESTAMP_REWRITE_INTERVAL_S` | `int` | `604800` | live | Seconds between the restamp runs of a table restamped by rewriting its parts (memory_embeddings and chunks, a table without the block-number columns, or every table where lightweight updates are off); one such run does the daily and the hold work together. |
 | `LOOM_RETENTION_HOLD_RESTAMP_INTERVAL_S` | `int` | `21600` | live | Seconds between the hold restamps of a table, which restamp the namespaces whose retention was lengthened and empty its hold list. One starts early, never within an hour of the last, once the list is half full or an org reaches its share. |
 | `LOOM_RETENTION_HOLD_PAIRS_PER_ORG` | `int` | `500` | live | Lengthened namespaces of one org a table's hold list carries at once; a lengthening past it answers 503 with a Retry-After until the next hold restamp. |
-| `LOOM_RETENTION_PATCH_FOLD_AGE_S` | `int` | `604800` | live | Seconds a lightweight update's patch part may stay unfolded before the restamp worker recalculates its partition, which folds it into the parts. |
 
 ### Storage tiering
 

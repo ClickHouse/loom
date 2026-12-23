@@ -838,8 +838,9 @@ def _no_legal_holds(request: pytest.FixtureRequest) -> Iterator[None]:
 @pytest.fixture(autouse=True)
 def _no_source_controls(request: pytest.FixtureRequest) -> Iterator[None]:
     """A sync turn reads its source's retention, its acting changes and its exclusion
-    rules, and a source's add, list, inspect and removal read or write its controls,
-    changes, rules, governance row and card (`server.knowledge.store.source_controls`,
+    rules, a derive and an inspect read its link profile, and a source's add,
+    list, inspect and removal read or write its controls, changes, rules, governance row
+    and card (`server.knowledge.store.source_controls`,
     `source_rules`, `source_governance`, `catalog`), a write and a turn read its card and
     its card tags' state, and list and inspect read the namespace's documents retention
     beside it. The unit fakes hold none of them: each read
@@ -914,6 +915,7 @@ def _no_source_controls(request: pytest.FixtureRequest) -> Iterator[None]:
         },
         rules: {
             "read_active": _no_rows,
+            "profile_rows": _no_rows,
             "active_rule_ids": _no_keys,
             "rules_version": _zero,
             "ruled_sources": _no_keys,
@@ -1024,6 +1026,24 @@ def _no_review_rules(request: pytest.FixtureRequest) -> Iterator[None]:
         documents.holds_protected,
         documents.protections,
     ) = before
+
+
+@pytest.fixture(autouse=True)
+def _no_pinned_holders(request: pytest.FixtureRequest) -> Iterator[None]:
+    """A memory write that does not pin reads the pinned row that holds its key and scope
+    under any identity (`conflict_candidates.pinned_key_holders`). The unit fakes hold none,
+    unless a test is marked `pinned_holders`. No `monkeypatch`, as `_no_page_documents`."""
+    from server.memory.store import conflict_candidates
+
+    before = conflict_candidates.pinned_key_holders
+    if not request.node.get_closest_marker("pinned_holders"):
+
+        async def _none(*_args: Any, **_kwargs: Any) -> dict[Any, Any]:
+            return {}
+
+        conflict_candidates.pinned_key_holders = _none  # type: ignore[assignment]
+    yield
+    conflict_candidates.pinned_key_holders = before  # type: ignore[assignment]
 
 
 @pytest.fixture(autouse=True)

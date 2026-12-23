@@ -146,6 +146,7 @@ def _version(r: dict[str, Any]) -> Version:
         verified_by=str(r["verified_by"] or ""),
         verified_at=as_aware_utc(r["verified_at"]),
         verified_sha256=str(r["verified_sha256"] or ""),
+        confirmed_at=as_aware_utc(r["confirmed_at"]),
         redacted_at=as_aware_utc(r["redacted_at"]),
         redaction_reason=str(r["redaction_reason"] or ""),
         moved_from=moved_from(MOVE_MARK + r["moved"]) if r["moved"] else None,

@@ -672,6 +672,10 @@ two matching `lines` of at most 120 characters:
 - The reply has no `next_cursor` unless the call passes `cursor`, a fresh index is
   `as_of.commit` alone, and `abstain` and `matched_files` appear when set. A stale or
   lagging index keeps every `as_of` field.
+- `search_note` is on a search at `retrieval_risk: "high"` that found at least three
+  places, when at most three directories hold 60% of them. It names the directories, to
+  search again with `path_prefix`. A directory the call's `path_prefix` is already in is
+  not counted.
 - `has_more` without a cursor: a larger `token_budget` returns the places the budget
   cut, a larger `top_k` the results after them, and `bodies: "auto"` a cursor to page
   with. A call that passes `cursor` keeps every place of its page, over the budget if

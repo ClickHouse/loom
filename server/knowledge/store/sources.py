@@ -2560,6 +2560,22 @@ async def source_documents(
     return [dict(r) for r in rows]
 
 
+async def sample_source_uris(
+    org: str, namespace: str, tag: str, n: int, *, ch: _CHClient | None = None
+) -> list[str]:
+    """At most `n` addresses of the live documents the sync wrote under `tag`, by the hash
+    of the address: a stable sample of the source's items, whatever their age. The
+    filters of `source_documents`."""
+    rows = await (ch or _default_client()).query_all(
+        "SELECT source_uri FROM loom.documents FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND has(tags, {tag:String}) "
+        "AND actor = {actor:String} AND superseded_at IS NULL "
+        "ORDER BY cityHash64(source_uri), source_uri LIMIT {n:UInt32}",
+        params={"org": org, "ns": namespace, "tag": tag, "actor": SYNC_WORKER_ACTOR, "n": n},
+    )
+    return [str(r["source_uri"]) for r in rows]
+
+
 async def copies_at(
     org: str, namespace: str, tag: str, uris: list[str], *, ch: _CHClient | None = None
 ) -> dict[str, bool]:

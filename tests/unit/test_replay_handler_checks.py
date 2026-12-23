@@ -957,6 +957,11 @@ _UNNOTED_CALLERS = {
     ("server/insights/app/admin_routes.py", "hidden_in"): (
         "filters the listings of admin routes, which store no answer"
     ),
+    ("server/insights/app/reads.py", "_kept_unadministered"): (
+        "scopes the receipts of `audit.reads`, a read-only op, which stores no answer, and of "
+        "an evidence pack, whose op (`compliance.export`) keeps no answer (`replays=False`) and "
+        "whose route is no op"
+    ),
     ("server/memory/app/copy_rule_standing.py", "_decided"): (
         "judges the kept claims of a rule's owner, not the caller"
     ),
@@ -985,6 +990,11 @@ _UNNOTED_CALLERS = {
     ),
     ("server/identity/app/namespace_membership.py", "taken_up"): (
         "narrows a list its callers' own gates decide to what the token names"
+    ),
+    ("server/identity/app/namespace_membership.py", "kept_from"): (
+        "decides whether a namespace the gate refused is answered as a name that does not "
+        "exist, and whether a call that names none is told of a repository; it admits "
+        "nobody: the role gate (`authorize_op`) authorizes the namespace a call ends with"
     ),
     ("server/code/app/repos.py", "_unreadable_reason"): (
         "words why a row of a read-only listing is not readable, which stores no answer"

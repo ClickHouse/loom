@@ -2,6 +2,7 @@ import type { RestsOnOut, TextOwner } from "../../api/knowledge";
 import { useNamespaceRoleRead } from "../../lib/namespaceRole";
 import { BuiltFromPanel, type BuiltFromPanelProps } from "./BuiltFromPanel";
 import { CoversPanel, type CoversPanelProps } from "./CoversPanel";
+import { LinksPanel } from "./LinksPanel";
 import { PropertiesPanel } from "./PropertiesPanel";
 import { ReportsPanel } from "./ReportsPanel";
 import { RestsOnPanel } from "./RestsOnPanel";
@@ -22,7 +23,7 @@ export type DocumentPanelsProps = CoversPanelProps &
 
 /** The document view's living-documents panels: its open outdated reports, the code it
  *  covers, the decisions it rests on, what it was built from and what was built from it,
- *  its stale history and its properties. One chunk, loaded when a document opens. */
+ *  its links, its stale history and its properties. One chunk, loaded when a document opens. */
 export function DocumentPanels({
   derivedFrom,
   onOpen,
@@ -42,6 +43,7 @@ export function DocumentPanels({
       <CoversPanel {...props} />
       <RestsOnPanel restsOn={restsOn} owner={owner} onShowMark={onShowDecisionMark} onRetry={onReread} />
       <BuiltFromPanel place={place} sourceUri={sourceUri} derivedFrom={derivedFrom} onOpen={onOpen} />
+      <LinksPanel place={place} sourceUri={sourceUri} onOpen={onOpen} />
       <StaleHistory place={place} sourceUri={sourceUri} />
       <PropertiesPanel properties={properties} />
     </>

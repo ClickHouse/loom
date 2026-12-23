@@ -501,20 +501,22 @@ strong links first, and counts the rest as capped.
 | a declarer | its own class (`board:`, `person:`, `agent:`)                          | `assert_links` and `assert_aliases`; no op calls them yet           |
 
 A derive reads each written source item's stored row, never a fetch: its contributors
-(`Contributor`) read the stored text, tags and fields, and a text step over 16,384
-characters runs off the event loop (`anchoring.off_loop`). No contributor is registered
-yet, so a derive writes the item's lookup alias and its derivation record. The lookup
-alias maps the canonical form of the item's address to its stored address, so a link
-that names the canonical form finds a mirrored copy. A derive never fails the document
-write it follows: a failed wave is logged and counted (`loom.links.derive_deferred`),
-and its items' records read `pending`. The next sync turn the server runs for the source
-that wrote an item takes its `pending` record up again (`catch_up`, below): it derives a
-live item from its stored text and retracts a deleted one by its record. A source
-assigned to a worker subject has no such turn, since its turns run through the worker's
-ops (`source_worker_turns`). Its live item is derived again at its next write, and a
-deleted one keeps its rows until its address is written again or purged. A document no
-source wrote gets its lookup alias and record at its next write; one deleted in a failed
-wave, like a deleted document whose `pending` mark failed too, keeps its rows until its
+(`Contributor`) read the stored text, tags and fields with the source's profile, and a
+text step over 16,384 characters runs off the event loop (`anchoring.off_loop`). Two are
+registered, both of the `links` class: field rules (`field:` asserters) and URLs in the
+text (`stated:`), as [profiles and trust](#profiles-and-trust) says. A derive also
+writes the item's lookup alias and its derivation record. The lookup alias maps the
+canonical form of the item's address to its stored address, so a link that names the
+canonical form finds a mirrored copy. A derive never fails the document write it
+follows: a failed wave is logged and counted (`loom.links.derive_deferred`), and its
+items' records read `pending`. The next sync turn the server runs for the source that
+wrote an item takes its `pending` record up again (`catch_up`, below): it derives a live
+item from its stored text and retracts a deleted one by its record. A source assigned to
+a worker subject has no such turn, since its turns run through the worker's ops
+(`source_worker_turns`). Its live item is derived again at its next write, and a deleted
+one keeps its rows until its address is written again or purged. A document no source
+wrote gets its lookup alias and record at its next write; one deleted in a failed wave,
+like a deleted document whose `pending` mark failed too, keeps its rows until its
 address is written again or purged.
 
 A written document that no source sync wrote takes the unsourced route: it owns its
@@ -594,10 +596,12 @@ failed carry is logged and the move stands.
 
 A sync turn of a `gdrive`, `notion` or `recording` source, unless the source is mirrored
 or a worker source, reads the derivation records of the stored copies it compares
-(`behind`). A copy whose record is missing, at another revision, or neither `current`
-nor set aside after a derive that failed alone (below) is behind: when it is unchanged
-upstream, the turn derives it again from its stored text once its listing ends
-(`catch_up`), 100 copies at a time under their claims, with no fetch. The catch-up runs
+(`behind`). A copy whose record is missing or at another revision is behind, and so is
+one whose record is not `current` or was derived under another profile digest
+([profiles and trust](#profiles-and-trust)) unless it is set aside after a derive that
+failed alone (below): when it is unchanged upstream, the turn derives it again from its
+stored text once its listing ends (`catch_up`), 100 copies at a time under their
+claims, with no fetch. The catch-up runs
 after the turn's revalidation pass, on what the pass's bound leaves, so it never takes
 the bound from the source's own freshness, and it derives at most 2,000 copies a turn,
 so one source's backlog is bounded per turn. A wave whose claims are busy, and every
@@ -698,25 +702,140 @@ retraction failed or was cut (`source_governance._retired_links`).
   removed one's: the removed id's leftovers are not read again, and stay until each item
   is written again or purged.
 
+## Profiles and trust
+
+A source's profile (`server/knowledge/domain/source_profile.py`) drives the contributors
+of the `links` class: `link_edges` (on by default) turns both off; `links` holds field
+rules, each turning the values of one metadata field into links of a registered relation
+to an item, an entity or a person; `person_edges` (off by default) lets a person rule
+run; `trust` lists the origins whose links are strong. The guide is
+[source profiles](../guides/source-profiles.md).
+
+**Contributors.** `declared_links.declared` reads each field rule's values from the
+stored metadata, at most 100 a rule (the rest counted `values_cut`), and asserts one
+link a value under `field:<name>`, from the item to the value's address (`reverse`: the
+other way). A value that is not text or an integer, names no valid address or holds a
+contact, alone or in the rule's template, is counted (`field_value`, `address_invalid`,
+`contact_dropped`), never asserted, whatever the rule's `to`, and so is a value whose
+address is a person's while `person_edges` is off (`person_edges_off`), however the rule
+or the value spells it. `declared_links.stated` asserts one `references` link under
+`stated:text` to each absolute URL of the item's prose (fenced code and frontmatter
+skipped), at most 500 (each address past them counted `urls_cut`): each address once
+over the stored forms a person may paste of the same document (`document_addresses`),
+none to the item's own address, and none to a URL that holds a contact in its user, path
+or query, which is counted (`contact_dropped`, each address once, as `urls_cut`). A
+closing punctuation or Markdown emphasis mark (`**`, `~~`) is not part of a URL. Both
+test a field value or URL as it stands and percent-decoded once, since a query keeps its
+bytes and an email in a query value is most often encoded (`ada%40example.com`). The
+contact rule is broad on purpose, so a path that pins a version after an `@`
+(`pkg@1.2.3`) is dropped as one. Neither writes a link end that holds a contact in
+clear, and both read the stored row only. A worker's copy, at an assigned source's copy
+address, derives with `link_edges` off: its source takes no profile, and its items are
+its worker's.
+
+**Trust.** Each contributor builds a link's origin with `trust_policy.origin_of` (the
+rule id, the field, the item's canonical address and its stored author) and asks
+`trust_policy.decide`, which answers `strong` and the id of the first entry whose set
+fields all match (`container` as a prefix, `author` without case), else `lead`. The
+relation's authority class is settled afterwards, once, in the writer's plan
+(`settle_authority`): a `lead` relation stays a lead whatever an entry says, and a field
+rule's link (basis `declared`) of a `strong` relation is strong whether or not an entry
+matched. The link's `authority_rule` is the entry's id, or `relation:<name>` for a link
+its relation alone made strong.
+
+**Storage.** A profile is rows of `loom.knowledge_source_rules` under the source's
+registration namespace and its id, of kinds `profile` (one row, `p_profile`, with the
+switches, the field rules, the version and the digest) and `trust` (one row per entry,
+its position kept), both in `PROFILE_RULE_KINDS`, which the exclusion reader skips. A
+source with no row of its id runs the defaults at version 0. A reader takes the rows of
+the source's own id alone, as an exclusion rule's reader does, so rows a retired source
+left under its name are no later source's, which starts from the defaults, and an apply
+writes them removed. An apply runs under the namespace's sources lease: it reads the
+live rows, merges the patch, checks it against the namespace's relation registry
+(`source_profile.validate`: a reserved id, a person rule while `person_edges` is off, a
+rule that names people without `to` person, a template, an unknown or retired relation,
+ends the relation's types refuse, an attribute it does not define), audits `knowledge.source.profile_changed` with each rule's id and
+hash and no rule text, and writes the rows at the next version. A profile equal to the
+stored one writes nothing. Keys and kinds of a later build are kept as read; a row of a
+kind this build runs that it cannot decode refuses an apply and a dry run (409
+`profile_unreadable`, naming the row), since a change merged over the defaults would
+drop what that row holds. A governance drop of the source writes its profile rows
+removed with its rules.
+
+**Derivation.** A derive reads the profiles of its wave's sources once (`for_sources`,
+one statement per namespace, plus one for the registered ids of the names that hold rows,
+kept for the sync pass), and each derivation record keeps the profile version and a
+digest per class it ran (`links=<16 hex>`, over the class's fields and `trust`).
+`behind` marks a copy whose record's digest differs from the stored profile's for the
+classes this build runs, so a profile change derives unchanged copies again from their
+stored text; a class another build runs is not compared, and a build that runs no class
+marks none behind. A profile row that does not decode, or a read of the profiles that
+fails, fails the wave, as a failed derive does; a store that cannot answer stops the
+turn's catch-up, and a row that does not decode defers that wave alone.
+
+A record a build before the profile writers wrote holds no digest, and the defaults'
+`links` digest is not empty, so the first turns after the upgrade mark every stored copy
+of a source whose turns compare their copies behind: each is derived again from its
+stored text, as a profile change derives it, at most 2,000 copies a turn
+(`CATCH_UP_WAVES` waves of `WAVE_MAX`). Each copy derived writes a new record version
+and the links its text states; a copy of a source whose turns compare no stored copies
+takes the defaults at its next write.
+
+**Preview.** A dry run (`source_profile.preview`) samples up to 400 of the source's
+stored addresses in a stable order (`cityHash64`), keeps the first 200 the caller reads,
+and runs the writer's plan on each with the candidate profile (`preview_plan`), writing
+nothing. It answers the rule changes by key, the sums over the sample, and up to 50 items
+with up to 20 links of each side: `added` (a key the item does not hold), `changed` (a
+key it holds whose authority, trust entry or attributes the change rewrites, shown as
+it would be stored) and `removed`.
+
+**Moves.** When a sync finds an item at a new address, `record_move` writes, before the
+fetch, `moved` aliases from the old address and from each address the old one had moved
+from, under the item's new address, skipping any that already resolves to it. The
+aliases carry the identity columns of the old copy's stored row, which the sync writes
+the new copy with, so a user's erasure selects them with the item. A new address with no
+live derivation record takes a `pending` one under the source's key before its aliases:
+until the fetch writes the item, the source's catch-up retracts them by it, as for any
+pending item with no stored row, and the source's removal retracts them with its other
+items; the next pass that meets the move writes them again.
+
+**Gate.** A profile write waits for the link writers' gate (`links_open`) and answers
+`rollout_incomplete` (503) before it, so every live replica's exclusion reader skips the
+profile rows; a refused profile on `knowledge.source.add` stores no source. A dry run,
+of an update or an add, writes nothing and runs before the gate. A build that predates
+`profile` writes nothing for a profile update: its transport refuses a dry run, whose
+`dry_run` it has no field for (422 `UNKNOWN_ARGUMENT`), and its handler reads an apply
+as an update that names no change (403 for a writer, 422 `BAD_CONFIG` for an
+administrator). On `knowledge.source.add` it stores the source without the profile and
+names `profile` in `ignored_args`. After a rollback the earlier build reads and erases
+the links and `moved` aliases written, and retracts them with their item's deletion or
+its source's removal, but its derive owns no `field:` or `stated:` link: those links
+stop following their items' edits, so a URL taken out of a text or a changed field value
+keeps its link until the item is deleted, its source is removed, or this build serves
+again and derives every copy whose record holds no digest.
+
 ## Reading links
 
-`knowledge.get` with `links` answers the served item's links at depth 1 in `graph`
+`knowledge.get` with `links` walks the served item's links, or those of the items it
+names, hop by hop into `graph`
 ([reading an item's links](../features/knowledge.md#reading-an-items-links)).
 `server/knowledge/app/item_links_read.py` reads them; the pure steps are in
 `server/knowledge/domain/item_links.py` and the statements in
 `server/knowledge/store/item_links.py`. A read runs only once every live replica runs
 the tables' migration (`LINK_STORE_MIGRATION`); before, it answers an empty graph and
-reads nothing. A `knowledge.get` with `links` is priced as the `links` budget shape
-(`OP_SHAPE_BUDGETS_P99_MS`), not by the op's 30 ms budget.
+reads nothing. A `knowledge.get` of one document with `links` is priced as the `links`
+budget shape at depth 1 and as `links_walk` past it (`OP_SHAPE_BUDGETS_P99_MS`), not by
+the op's 30 ms budget; a read of several documents keeps the `items` shape.
 
 ### The reader's scope
 
 A read takes the namespaces a knowledge search addressed to the same namespace reads:
 the namespace itself and the caller's fan-out (an end user's token reads the namespace
 alone), the fan-out cut at `knowledge_search_max_namespaces`, whose remainder the answer
-counts in `namespaces_unread_count`. To these it adds the mirrors of the sources the
-caller is admitted to (`source_access.prepare`) and its label scope
-(`label_scope.scope`). A link row is read only when its owner namespace is one of them.
+counts in `namespaces_unread_count`, and the namespaces of the items a read of several
+names, each authorized already. To these it adds the mirrors of the sources the caller
+is admitted to (`source_access.prepare`) and its label scope (`label_scope.scope`). A
+link row is read only when its owner namespace is one of them.
 
 ### One authority rule
 
@@ -736,13 +855,15 @@ the stored forms of that address (`source_links.document_addresses`) and of the
 addresses its aliases name it by: the aliases it asserts whose canonical address is its
 own stored address, or a mirrored copy's without its suffix (`address_alias_owners`, the
 first 64 in key order, so every read takes the same ones); an alias it asserts for
-another item names that item, not it. `end_rows` reads `item_link_ends` with one
-`UNION ALL` arm per key, 128 arms to a statement and four statements at once, each arm
-in the key's order `(relation, direction, other_key, namespace, owner_uri, asserter)`
-with its own `LIMIT`. A position is spelled out a column at a time, which the primary
-index prunes by, and `direction` is read as the column itself, so it compares by its
-enum value. FINAL keeps the newest version of each assertion, and a removed row is left
-out.
+another item names that item, not it. The aliases of every node of a hop are read
+together, in chunks that each fit one form field and hold each item's names whole
+(`ch_params.chunks_multi`). `end_rows` reads `item_link_ends` with one `UNION ALL` arm
+per key, 128 arms to a statement and four statements at once, each arm in the key's
+order `(relation, direction, other_key, namespace, owner_uri, asserter)` with its own
+`LIMIT`. A position is spelled out a column at a time, which the primary index prunes
+by, and `direction` is read as the column itself, so it compares by its enum value.
+FINAL keeps the newest version of each assertion, and a removed row is left out; a read
+at a time keeps the rows live then (below).
 
 A page is `max(want, knowledge_links_hub_degree) + 1` rows per key, `want` being the
 links the caller needs. Inside one read, a key's next page starts past the furthest
@@ -800,10 +921,12 @@ never a copy's suffix, and the kind of source that wrote it, read once for the s
 the nodes an answer serves.
 
 A mirrored copy an answer serves, as a node, as the copy whose alias named a node, or
-as the item asserting a served link, keeps the admission its check returned. The answer
-retains their proof (`source_publication`), which checks each copy again before the
-answer is sent, so access that ends between the read and the answer refuses it, as for
-every other read that serves a copy.
+as the item asserting a served link, keeps the admission its check returned. A link
+served from a node past the items read also keeps what that node rests on, so a page
+that serves a copy's links without the link that reached the copy still holds its
+proof. The answer retains their proof (`source_publication`), which checks each copy
+again before the answer is sent, so access that ends between the read and the answer
+refuses it, as for every other read that serves a copy.
 
 ### Joining, order and cursors
 
@@ -815,23 +938,107 @@ joins the links whose two ends resolve to the same nodes under one relation and
 direction, so two address forms of one item name one link. An edge is rendered from the
 seed's side: its relation's inverse name for a link to the seed (`render`).
 
-A seed's links are served strong before lead, newest first, then in key order
-(`hub_order`), over the first 20,001 links it holds (`SEED_ORDER_MAX + 1`); a seed with
-more serves the rest past that block in key order, and a page never crosses from the
-block into that tail. A tail page names no `degree`: it counts from its position. A node
-is an item, keyed by its resolved address, so two address forms of one item are one node
-however many relations name them. A page stops at `limit`, with a node `cut` of reason
-`limit`, or at the link that would add a node past `knowledge_links_traverse_max_nodes`,
-with a graph `cut` of reason `nodes` whatever the `limit`. Past the reply budget the
-graph is cut at the last link that fits beside the rest of the answer and the text's
-smallest page (`Room`), at least one link so a continuation moves on, with a graph `cut`
-that names the budget's reason and a `reply` cursor, which continues as a `nodes` one.
-The cursor of its `next` names the seed's node by its address key, the last link served
-(`LinkPosition`: rank 0 or 1 in the block with its recency, rank 2 in the tail), the hop
-and the first page's time, bound to the caller and to a digest of the seed and every
-field that selects links. A rank 0 or 1 position re-reads the block, sorts it and serves
-what follows; a rank 2 position reads by key range past its link. A position always
-names a whole link, so a page never splits one link's asserters.
+A node's links are served strong before lead, newest first, then in key order
+(`hub_order`). An item read is read over the first 20,001 links it holds
+(`SEED_ORDER_MAX + 1`); one with more serves the rest past that block in key order
+through its node's own `next`, and a page never crosses from the block into that tail.
+A tail page names no `degree`: it counts from its position. A node is an item, keyed by
+its resolved address, so two address forms of one item are one node however many
+relations name them. A cursor names a node by its address key, the last link served
+there (`LinkPosition`: rank 0 or 1 in the sorted block with its recency, rank 2 in the
+tail), the hop and the first page's time, bound to the caller and to a digest of the
+items read and every field that selects or bounds links (`walk_digest`; `as_of` only
+when sent, and `derived`, which this build does not serve, never). A rank 0 or 1
+position re-reads the block, sorts it and serves what follows; a rank 2 position reads
+by key range past its link. A position always names a whole link, so a page never
+splits one link's asserters.
+
+### Walks
+
+A read (`read_links`, `read_item_links`) walks hop by hop from the items read, every one
+at hop 0. Each hop is one
+`node_links` call over its frontier: the items read with `want` 20,000, every later
+frontier with `want` `knowledge_links_hub_degree`. The nodes a hop reaches are read
+before the next hop is planned, which gives each its degree: a node past the hub degree
+is a hub, listed with a `hub` cut whose `next` reads it alone with the hops left, and
+left out of the next frontier; an item read is never a hub. A node reached at the last
+hop is not read. An entity node and a `gone` one are not walked through, so a deleted
+item's links, retracted or about to be, are never walked from whichever path reaches it.
+A walk reads one node per address key, as it starts from one item read per key: an item
+reached at the key of a node read before, or reached later in the same hop, is listed
+and not walked through, since the links read at that key are the first node's.
+
+`_Walk.expansion` takes the links each node serves: `limit` at most, a node past it
+carrying a `limit` cut whose `next` reads that node alone at depth 1 from the position it
+stopped at. `plan_hop` orders a hop's links, its frontier by address key, then each node's
+links in served order, and keeps each once: a link is served from the first end the walk
+reads it at, keyed by its two node addresses and stored relation, and a node is listed
+once, at the first link that reaches it, with that hop. `take_steps` fills a page with the
+links past the cursor while the nodes they reach fit the node cap less the items read (one
+node at least), so edges between nodes already listed never stop a page.
+
+A walk serves its links in one order: hop, then the node's address key, then the link's
+position at the node (`WalkPoint`). A page that stops at the node cap names a `nodes`
+cursor at its last link; a graph cut to the reply budget names a `reply` cursor at the
+last link that fits, and asks for the graph alone. Either replays the walk from the
+items read, at the first page's time, skipping every link up to the cursor's point while
+still marking what it reached, so each node and link is served once across the pages. A
+replay reads every hop before its cursor's again, and the look-ahead of each reads every
+node that hop reached, `knowledge_links_hub_degree` + 1 rows a key. So a page reads
+again the nodes the pages before it listed, beside its own, and its cost grows with how
+far into the walk it is, not with the node cap alone; the `walk_last` arm of
+`bench/link_reads.py` times the last page of a walk the node cap cut. A `limit` cursor,
+or one whose position is in a node's key-order tail, serves that one node's links past
+its position at depth 1, as a read of one item at depth 1 always has. With `limit` set,
+every cursor of such a page is a `limit` one, since a replay serves an item's first
+`limit` links alone; a `nodes` or `reply` cursor past those, which a build that reads at
+depth 1 alone names, serves that item's own page the same way (`_Walk.own_page`), from
+the read of the item the walk already made.
+
+The graph is fitted in what the reply budget leaves (`answer_graph`, `Room`), so the
+transport never cuts the answer again, which would drop the page's own `next`. A read
+of one document measures every other field it keeps first, and with text the least
+page of it (`fetch_page.PAGE_MIN_CHARS`), so the graph never leaves the text no room;
+the page is then fitted with the graph in place. A read of several fits its items beside
+the least graph the answer serves, the items read and no link with the `reply_budget`
+cut and its `next`, and the graph then takes what the items leave. A graph cut to the
+budget serves the items read and the most links that fit; one that fits not even the
+items read is refused with `ReplyBudgetTooSmallError`, as a graph alone that fits no
+link is. The graph is kept whatever `fields` names. A read with `links` whose `fields`
+name `source_uri` alone, as each graph's `next` does, asks for the graph alone and reads
+no document: of one item, it finds the item as a read of several finds each (`_seeds`)
+and answers `found` and the graph. Any other `fields` read the document whole
+(`item_links_read.graph_only`). Where it finds no live
+item the reader may read, as before every live replica reads the link tables, and for a
+read that asks for a draft or reads its source (`fresh`), the whole read answers, so a
+renamed address keeps `replaced_by` and a document held as a draft its drafts. The
+`cut.next` of a page of the text sends no `links`.
+
+Three bounds are read once a request (`WalkLimits`): `knowledge_links_traverse_max_hops`
+clamps `depth` and is named in `applied`; `knowledge_links_traverse_max_nodes` caps the
+nodes of one answer, the items read included, with one node reached at least past them
+so a page always moves the walk on; `knowledge_links_hub_degree` decides hubs and sizes
+every page. `knowledge_links_traverse_max_seeds` bounds the items of a read of several,
+checked before anything is read.
+
+### Reading as of a time
+
+`as_of` turns the arm's `removed = 0` into `asserted_at <= at AND (removed = 0 OR
+removed_at > at)`, with `valid_from` and `valid_to` held to `at` too, an epoch end being
+open. The arm keeps FINAL, so it tests the newest version of each assertion against
+`at`, and a page stays bounded by its `LIMIT`. Two limits follow: a link live at `at`,
+retracted later and asserted again after that, carries its new `asserted_at` and is
+absent at `at`; and attributes changed after `at` are served at their new values. A read
+of every version up to `at` would lift both, but it would read every version of a key
+past a position, so a page would no longer be bounded. `as_of` selects the links that
+held then, while each node and each end is resolved as it is now: an item deleted since
+reads `gone` and is not walked through, and a moved one shows its current address. A
+read without `as_of` pins the
+time its first page starts, to the millisecond, and reads every page at it, the first
+included, with the same assertion terms and without the validity terms. So a link
+asserted after that time, by a writer whose clock runs ahead or between the pin and the
+statement, is absent from every page alike, and a replay skips exactly what the pages
+before it served.
 
 ### Expanding search hits
 
@@ -870,7 +1077,7 @@ coverage leg `links_expand`; `item_links_read.expand` reads the links.
   `cut_off` (`deadline`). A node's state is read over every link the read gathered to
   it, as the fetch's page holds them.
 - **One read for the page.** The scope is the one `knowledge.get` reads, with each hit's
-  namespace added. `seed_keys` reads the owned aliases of every hit in one statement
+  namespace added. `with_keys` reads the owned aliases of every hit in one statement
   per form field's worth of hits, and `node_links` reads the ends of every hit in one
   paged end read, a hit's own rows trusted because its item passed the reader's check.
   Two items of one address share their keys, and the read gives each row to one seed,
@@ -925,10 +1132,12 @@ read from both tables of a pair, so a run that stopped between two deletes finds
 left on the retry. Another item's link that names an erased address stays: that item's
 own text states it.
 
-A person erasure (a `speaker` scope) binds none of these steps. Its
-`speaker.purge_versions` purge reaches the tables as any privacy purge does (below): a
-removed document's rows go from all eight, and below each rewritten head the keys its
-owner no longer asserts. The person's link ends, aliases, person facet values and
+A person erasure (a `speaker` scope) binds none of these steps. Its rewrite of a
+source's item is a write of the item, which derives it again from the rewritten text, so
+a link only the removed turns stated is tombstoned. Its `speaker.purge_versions` purge
+then reaches the tables as any privacy purge does (below): a removed document's rows go
+from all eight, and below each rewritten head the keys its owner no longer asserts. The
+person's link ends, aliases, person facet values and
 `person:` assertions go in a `user_id` erasure of the person.
 
 A legal hold keeps a held owner's rows. A link or alias row belongs to the item that
@@ -974,6 +1183,26 @@ owners held stay live after the roll-forward: a removed source's records still r
 `current`, and nothing revisits a deleted address. A later write of the address replaces
 the set its writer owns, and a privacy purge of the address removes every row it owns.
 
+A build that reads links at depth 1 alone serves a deeper `depth` at depth 1, names it
+in `applied`, and continues a `limit` cursor of a read that sent no `as_of` the way a
+walking build does, since both order an item's links alike. A cursor of a read that sent
+`as_of` is refused across the two builds as made for other filters: this build's digest
+counts `as_of` when sent and the older one's never does, so the caller starts the read
+again. The older build serves a hub's `next`, which asks for the graph alone and names
+no cursor, as a read of the hub's links at depth 1, with `links.depth` in `applied` when
+more hops were left. It refuses a cursor past hop 1 as naming a node it does not
+continue, and a `cap` cut's `next` that keeps `links` (one naming more than
+`knowledge_fetch_max_items` items) with a 422 `limit_exceeded`; a `cap` cut's `next` of
+no more items, like the `cut.next` of a page of the text, leaves `links` out, so either
+build reads it. A refusal is the safe answer there: a build that does not walk cannot
+place a position past hop 1, so serving one would skip or repeat links. Each refusal is
+a 422 that names what to send instead, and the read started again, of
+`knowledge_fetch_max_items` items at most, is served by either build, at depth 1 with
+`applied` on the older one. The older build answers a read of several items without a
+`graph` and names `links` in `ignored_args`; the Python SDK's `get_many` raises that
+answer as `NotAppliedError` naming `links`, and an HTTP or MCP caller sees `links` in
+`ignored_args`.
+
 ## Source entry points
 
 - `server/knowledge/domain/reference_rules.py`: `ReferenceRule` and its parts,
@@ -994,24 +1223,33 @@ the set its writer owns, and a privacy purge of the address removes every row it
   `namespace.list_ontology`, `load_relations`.
 - `server/identity/store/ontology.py`: the statements over `loom.namespace_ontology`.
 - `server/knowledge/domain/addresses.py`: `canonical`, `key`, `entity_address`,
-  `parse_entity`, `person_address`, `strip_mirror`.
+  `parse_entity`, `person_address`, `is_person_address`, `strip_mirror`.
 - `server/knowledge/domain/item_links.py`: `LinkAssertion`, `ItemRef`, `Writer`,
   `DerivationCounts`, the asserter builders, `owns`, `asserter_kind`, the table names and
   keys; `diff`, `alias_diff`, `cap`, `statements`, a retraction's page sizes
   (`first_page`, `next_page`), `WriteCounts`, `LinkTally`, `Contributor`; the read's
   `EndRow`, `LogicalLink`, `collapse`, `merge_forms`, `render`, `LinkPosition`,
-  `RowPosition`, `position_of`, `hub_order`, `WalkCursor` and `walk_digest`.
+  `RowPosition`, `position_of`, `hub_order`, `WalkLimits`, `WalkPoint`, `plan_hop`,
+  `take_steps`, `WalkCursor` and `walk_digest`.
 - `server/knowledge/store/item_links.py`: `link_row`, `alias_row`, `derivation_row`,
   `owned_row`, `live_owned`, `live_aliases`, `derivation_records`,
   `pending_items`, `holds_items`, `retract_source_rows`, `mark_source_pending` and the
   inserts; `end_rows`, `alias_rows`, `owned_alias_addresses`.
 - `server/knowledge/app/item_links_write.py`: `links_open`, `may_hold_rows`, `plan`,
   `assert_links`, `assert_aliases`, `on_wave`, `unsourced`, `retract_source`,
-  `retract_late`, `holds_items`, `behind`, `catch_up`, `carry_on_move`.
+  `retract_late`, `holds_items`, `behind`, `catch_up`, `carry_on_move`, `record_move`,
+  `preview_plan`.
+- `server/knowledge/domain/source_profile.py`: `SourceProfile`, `LinkFieldRule`,
+  `TrustEntry`, `merge`, `digest`, `class_digests`, `digest_current`, `encode`, `decode`.
+- `server/knowledge/domain/declared_links.py`: `declared`, `stated`.
+- `server/knowledge/domain/trust_policy.py`: `Origin`, `origin_of`, `decide`.
+- `server/knowledge/app/source_profile.py`: `for_sources`, `read`, `validate`, `apply`,
+  `preview`.
 - `server/knowledge/app/source_governance.py`: `_retired_links`, the governance pass's
   retraction of what a source removed in the last day still holds.
-- `server/knowledge/app/item_links_read.py`: `scope_for`, `authority_terms`, `seed_keys`,
-  `resolve`, `visible`, `node_links`, `neighbours`, `read_links`, `expand`.
+- `server/knowledge/app/item_links_read.py`: `scope_for`, `authority_terms`,
+  `with_keys`, `resolve`, `visible`, `node_links`, `read_links`, `read_item_links`,
+  `answer_graph`, `expand`.
 - `server/knowledge/app/links_expand.py`: `prepare`, `following`, `decorate` and
   `shed_linked`, a search's `expand.links`.
 - `server/knowledge/api/models_links.py`: `LinksRequest`, `ExpandRequest`, the `graph`
@@ -1039,6 +1277,8 @@ the set its writer owns, and a privacy purge of the address removes every row it
 - A link is stored only after the namespace's registry accepts it.
 - A link is read only when the reader reads its owner and both its ends, and nothing
   counts a link the reader cannot read.
+- A walk goes on only through items the reader reads, and serves each node and each
+  link once across the pages of one read.
 - Every link read takes its authority from `authority_terms`, in the statement.
 
 ## Related

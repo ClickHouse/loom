@@ -188,7 +188,8 @@ know rather than hand back the nearest weak match. The reason is in the response
 ### Why was my write flagged as a conflict, or refused?
 
 A write close in meaning to an existing memory is marked `conflicted` and linked to it; a
-close write against a pinned memory is refused with `409 PINNED_CONFLICT`; a write matching a
+close write against a pinned memory, or another text under its key, is refused with
+`409 PINNED_CONFLICT` whatever agent sends it; a write matching a
 blacklist pattern gets `422 BLACKLISTED`. Resolve conflicts in the dashboard's Review queue or
 with `conflicts.resolve`. See [conflicts and refusal](features/memory/conflicts-and-refusal.md).
 
@@ -214,7 +215,7 @@ it. See [memory](concepts/memory.md#what-goes-where) and [knowledge documents](f
 
 ### How do I make Loom forget something?
 
-`memory.delete` tombstones one memory (restorable for a grace window);
+`memory.delete` tombstones one memory and refuses its text from then on;
 `erasure.request` removes everything a user or namespace owns, across every table, and
 verifies nothing is left. Loom deletes nothing on its own schedule unless an operator sets a
 retention window. See [retention and erasure](features/memory/retention-and-erasure.md).

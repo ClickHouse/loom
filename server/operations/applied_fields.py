@@ -116,7 +116,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # code, and names the three fields in `ignored_args`.
     "namespace.tune": {"code_repos": "", "max_code_proposals": "", "sources": ""},
     # A server that stores a source's card answers it in `card`. A server a release behind
-    # stores no `discover_org_wide` and names it in `ignored_args`.
+    # stores no `discover_org_wide` and names it in `ignored_args`, and so for `profile`,
+    # which a dry run answers no `profile` for.
     "knowledge.source.add": {
         "repo": "",
         "members_notified": "",
@@ -131,6 +132,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "preferred_sources": "",
         "tags": "card",
         "discover_org_wide": "",
+        "profile": "",
     },
     # A server a release behind records a plain sync request in place of a qualification,
     # and names `qualify` in `ignored_args`; one that qualifies no revision names
@@ -142,7 +144,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # source's config and names `config` in `ignored_args`. A server that stores a bot
     # mapping echoes it in `reads_as`, `{}` included. A server a release behind stores a
     # `reads_as` mapping sent with `dry_run`, unchecked, and names `dry_run` in
-    # `ignored_args`, which alone tells.
+    # `ignored_args`, which alone tells. A server a release behind names `profile` and
+    # `dry_run` and changes nothing.
     "knowledge.source.update": {
         "repo": "",
         "config": "",
@@ -167,6 +170,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "terms": "contract",
         "deletion_lag_action": "contract",
         "reads_as": "reads_as",
+        "profile": "",
         "dry_run": "",
     },
     # A server a release behind answers the sources of every state and kind, with an
@@ -349,6 +353,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind stores the edge as a plain re-link: the call's fields and
     # the caller as its author, at to_key.
     "memory.link": {"reaffirm": "", "successor_key": ""},
+    # A server a release behind stores a one-off as a rule that applies everywhere and an
+    # open idea as decided, and names both fields in `ignored_args`.
+    "memory.pin": {"only_for": "", "stage": ""},
+    "memory.set": {"only_for": "", "stage": ""},
     # The answer echoes no class: `ignored_args` alone tells.
     "memory.set_from_messages": {"source_class": ""},
     # No answer field proves it was applied: `ignored_args` alone tells.
@@ -416,5 +424,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind lists every question, another person's too, and counts no
     # fleet's questions; `ignored_args` alone tells.
     "task.counts": {"question_namespaces": ""},
+    # A server a release behind answers a task's first events again for `since_seq`, and
+    # names it in `ignored_args`.
+    "task.history": {"since_seq": ""},
     "task.list": {"for_me": ""},
 }

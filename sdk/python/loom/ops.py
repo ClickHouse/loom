@@ -8526,6 +8526,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "preferred_sources": "",
         "tags": "card",
         "discover_org_wide": "",
+        "profile": "",
         "audience": "audience",
     },
     "knowledge.source.sync_now": {"qualify": "", "profile_digest": ""},
@@ -8553,6 +8554,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "terms": "contract",
         "deletion_lag_action": "contract",
         "reads_as": "reads_as",
+        "profile": "",
         "dry_run": "",
         "audience": "audience",
     },
@@ -8697,6 +8699,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "audience": "audience",
     },
     "memory.link": {"reaffirm": "", "successor_key": ""},
+    "memory.pin": {"only_for": "", "stage": "", "audience": "audience"},
+    "memory.set": {"only_for": "", "stage": "", "audience": "audience"},
     "memory.set_from_messages": {"source_class": "", "audience": "audience"},
     "namespace.worklist": {"upstream_key": "", "reply_offset": "", "audience": "audience"},
     "ops.capabilities": {"cursor": ""},
@@ -8741,6 +8745,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     "skill.decide": {"dry_run": "dry_run", "audience": "audience"},
     "task.counts": {"question_namespaces": "", "reply_offset": ""},
+    "task.history": {"since_seq": "", "reply_offset": "", "audience": "audience"},
     "task.list": {"for_me": "", "reply_offset": "", "audience": "audience"},
     "agents.connected": {"reply_offset": ""},
     "assistant.ask": {"audience": "audience"},
@@ -8921,7 +8926,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.move": {"audience": "audience"},
     "memory.outline": {"reply_offset": "", "audience": "audience"},
     "memory.owner_report": {"reply_offset": ""},
-    "memory.pin": {"audience": "audience"},
     "memory.proposals": {"reply_offset": "", "audience": "audience"},
     "memory.provenance": {"reply_offset": "", "audience": "audience"},
     "memory.recall": {"reply_offset": "", "audience": "audience"},
@@ -8931,7 +8935,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.record.write": {"audience": "audience"},
     "memory.related": {"reply_offset": "", "audience": "audience"},
     "memory.search_trace_log": {"reply_offset": "", "audience": "audience"},
-    "memory.set": {"audience": "audience"},
     "memory.set_aside": {"audience": "audience"},
     "memory.stack": {"audience": "audience"},
     "memory.statuses": {"reply_offset": ""},
@@ -9009,7 +9012,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "task.fail": {"audience": "audience"},
     "task.get": {"reply_offset": "", "audience": "audience"},
     "task.heartbeat": {"audience": "audience"},
-    "task.history": {"reply_offset": "", "audience": "audience"},
     "task.progress": {"audience": "audience"},
     "task.pull": {"audience": "audience"},
     "task.reassign": {"audience": "audience"},
@@ -25903,6 +25905,7 @@ class CodeLink(TypedDict, total=False):
     suggestion: NotRequired[str]
     was_path: NotRequired[str]
     was_symbol: NotRequired[str]
+    confirmed: NotRequired[bool]
 
 
 class DecisionChangeOut(TypedDict, total=False):
@@ -26012,6 +26015,7 @@ class KnowledgeSourceAddInput(TypedDict, total=False):
     preferred_sources: NotRequired[Optional[list[str]]]
     rate_budget: NotRequired[Optional["KnowledgeSourceRateBudget"]]
     discover_org_wide: NotRequired[Optional[bool]]
+    profile: NotRequired[Optional["SourceProfile"]]
     dry_run: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
@@ -26088,6 +26092,38 @@ class KnowledgeSourceRateBudget(TypedDict, total=False):
     classes: NotRequired[dict[str, float]]
 
 
+class SourceProfile(TypedDict, total=False):
+    "A source's link profile."
+
+    link_edges: NotRequired[bool]
+    person_edges: NotRequired[bool]
+    links: NotRequired[list["LinkFieldRule"]]
+    trust: NotRequired[list["TrustEntry"]]
+
+
+class LinkFieldRule(TypedDict, total=False):
+    "One stored metadata field whose values declare links from (or, `reverse`, to)"
+
+    id: Required[str]
+    field: Required[str]
+    relation: Required[str]
+    to: NotRequired[Literal["address", "entity", "person"]]
+    template: NotRequired[str]
+    entity_kind: NotRequired[Optional[str]]
+    reverse: NotRequired[bool]
+    attributes: NotRequired[dict[str, str]]
+
+
+class TrustEntry(TypedDict, total=False):
+    "An origin whose links are strong: every one of the fields it sets matches."
+
+    id: Required[str]
+    rule: NotRequired[Optional[str]]
+    field: NotRequired[Optional[str]]
+    container: NotRequired[Optional[str]]
+    author: NotRequired[Optional[str]]
+
+
 class KnowledgeSourceAddBody(TypedDict, total=False):
     "Register a document source on a namespace, read with a shared credential, the"
 
@@ -26122,6 +26158,7 @@ class KnowledgeSourceAddBody(TypedDict, total=False):
     preferred_sources: NotRequired[Optional[list[str]]]
     rate_budget: NotRequired[Optional["KnowledgeSourceRateBudget"]]
     discover_org_wide: NotRequired[Optional[bool]]
+    profile: NotRequired[Optional["SourceProfile"]]
     dry_run: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
@@ -26146,6 +26183,7 @@ class KnowledgeSourceAddOutput(TypedDict, total=False):
     notice: NotRequired[str]
     recording_links: NotRequired[bool]
     card: NotRequired[Optional["SourceCardSummary"]]
+    profile: NotRequired[Optional["ProfileAnswer"]]
 
 
 class KnowledgeSourceCrawlProof(TypedDict, total=False):
@@ -26214,6 +26252,14 @@ class KnowledgeSourceAccessRule(TypedDict, total=False):
     permission_lag_bound_s: NotRequired[Optional[int]]
     capped: NotRequired[bool]
     recheck_after_s: NotRequired[Optional[int]]
+
+
+class ProfileAnswer(TypedDict, total=False):
+    "The stored link profile after a change."
+
+    profile_version: Required[int]
+    digest: Required[str]
+    changed: Required[bool]
 
 
 class KnowledgeSourceCheckInput(TypedDict, total=False):
@@ -26522,6 +26568,8 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     access_missing: NotRequired[Optional[int]]
     access_stale: NotRequired[Optional[int]]
     withheld_n1: NotRequired[Optional[int]]
+    profile: NotRequired[Optional["SourceProfile"]]
+    profile_version: NotRequired[Optional[int]]
 
 
 class KnowledgeSourceSync(TypedDict, total=False):
@@ -27499,6 +27547,7 @@ class KnowledgeSourceUpdateInput(TypedDict, total=False):
     secret_allow_patterns: NotRequired[Optional[list[str]]]
     exclude_authors: NotRequired[Optional[list[str]]]
     discover_org_wide: NotRequired[Optional[bool]]
+    profile: NotRequired[Optional["SourceProfile"]]
     reads_as: NotRequired[Optional[dict[str, list[str]]]]
     dry_run: NotRequired[bool]
     preview_sha256: NotRequired[str]
@@ -27576,6 +27625,7 @@ class KnowledgeSourceUpdateBody(TypedDict, total=False):
     secret_allow_patterns: NotRequired[Optional[list[str]]]
     exclude_authors: NotRequired[Optional[list[str]]]
     discover_org_wide: NotRequired[Optional[bool]]
+    profile: NotRequired[Optional["SourceProfile"]]
     reads_as: NotRequired[Optional[dict[str, list[str]]]]
     dry_run: NotRequired[bool]
     preview_sha256: NotRequired[str]
@@ -27614,6 +27664,8 @@ class KnowledgeSourceUpdateOutput(TypedDict, total=False):
     labels_without_bot: NotRequired[Optional[list[str]]]
     reads_as_preview: NotRequired[Optional[list["ReadsAsLabel"]]]
     preview_sha256: NotRequired[str]
+    profile: NotRequired[Optional["ProfileAnswer"]]
+    preview: NotRequired[Optional["ProfilePreview"]]
 
 
 class ReadsAsLabel(TypedDict, total=False):
@@ -27625,6 +27677,53 @@ class ReadsAsTarget(TypedDict, total=False):
     target: Required[str]
     items: Required[Optional[int]]
     refused: NotRequired[Optional[Literal["reads_as_person", "unchecked"]]]
+
+
+class ProfilePreview(TypedDict, total=False):
+    "What a profile change would do to the source's stored items: a stable sample of"
+
+    sampled: Required[int]
+    items: NotRequired[list["PreviewItem"]]
+    totals: NotRequired[dict[str, int]]
+    rules: NotRequired[dict[str, "RuleChanges"]]
+    truncated: NotRequired[bool]
+
+
+class PreviewItem(TypedDict, total=False):
+    "One stored item a profile change would change."
+
+    source_uri: Required[str]
+    title: NotRequired[str]
+    added: NotRequired[list["PreviewLink"]]
+    changed: NotRequired[list["PreviewLink"]]
+    removed: NotRequired[list["PreviewLink"]]
+    unchanged: NotRequired[int]
+    refused: NotRequired[dict[str, int]]
+    invalid: NotRequired[dict[str, int]]
+    dropped: NotRequired[dict[str, int]]
+
+
+PreviewLink = TypedDict(
+    "PreviewLink",
+    {
+        "relation": Required[str],
+        "from": Required[str],
+        "to": Required[str],
+        "basis": Required[str],
+        "authority": Required[Literal["strong", "lead"]],
+        "authority_rule": NotRequired[str],
+        "asserter": Required[str],
+    },
+    total=False,
+)
+
+
+class RuleChanges(TypedDict, total=False):
+    "The rule ids one key of a profile change adds, removes and changes."
+
+    added: NotRequired[list[str]]
+    removed: NotRequired[list[str]]
+    changed: NotRequired[list[str]]
 
 
 class KnowledgeSourceWorkerClaimInput(TypedDict, total=False):
@@ -30983,6 +31082,10 @@ class MemoryGetOutput(TypedDict, total=False):
     origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
     confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
+    code_state: NotRequired[
+        Union[Literal["fresh", "moved", "changed", "unresolved", "missing"], Literal[""]]
+    ]
+    changed_since: NotRequired[str]
     verdict: NotRequired[
         Optional[
             Literal[
@@ -31055,6 +31158,7 @@ class MemoryGetOutput(TypedDict, total=False):
     resolved_from: NotRequired[Optional[str]]
     tags: NotRequired[list[str]]
     entities: NotRequired[list[str]]
+    files: NotRequired[list[str]]
     content_sha256: NotRequired[str]
     char_limit: NotRequired[Optional[int]]
     recall_count: NotRequired[int]
@@ -31214,6 +31318,8 @@ class BulkSetEntry(TypedDict, total=False):
     evidence_class: NotRequired[Literal["", "firsthand", "reported", "inferred"]]
     ttl_seconds: NotRequired[Optional[int]]
     tags: NotRequired[list[str]]
+    stage: NotRequired[Literal["", "decided", "undecided"]]
+    only_for: NotRequired[Literal["", "session", "branch"]]
     entities: NotRequired[list[str]]
     relations: NotRequired[list[tuple[str, str, str]]]
     derived: NotRequired[list[dict[str, Any]]]
@@ -32124,6 +32230,7 @@ class MemoryDeleteVersionInput(TypedDict, total=False):
     run_id: NotRequired[str]
     memory_key: Required[str]
     version: Required[Union[int, str]]
+    withdraw_version: NotRequired[bool]
 
 
 class MemoryDeleteVersionBody(TypedDict, total=False):
@@ -32135,6 +32242,7 @@ class MemoryDeleteVersionBody(TypedDict, total=False):
     run_id: NotRequired[str]
     memory_key: Required[str]
     version: Required[Union[int, str]]
+    withdraw_version: NotRequired[bool]
 
 
 class MemoryDeleteVersionOutput(TypedDict, total=False):
@@ -32885,6 +32993,10 @@ class MemoryGetByIdOutput(TypedDict, total=False):
     origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
     confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
+    code_state: NotRequired[
+        Union[Literal["fresh", "moved", "changed", "unresolved", "missing"], Literal[""]]
+    ]
+    changed_since: NotRequired[str]
     verdict: NotRequired[
         Optional[
             Literal[
@@ -33985,6 +34097,7 @@ class MemoryListOutput(TypedDict, total=False):
     hidden_hint: NotRequired[str]
     coverage: NotRequired[Optional["Coverage"]]
     next_cursor: NotRequired[Optional[str]]
+    degraded: NotRequired[list[str]]
 
 
 class MemoryListEntry(TypedDict, total=False):
@@ -33992,6 +34105,10 @@ class MemoryListEntry(TypedDict, total=False):
     origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
     confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
+    code_state: NotRequired[
+        Union[Literal["fresh", "moved", "changed", "unresolved", "missing"], Literal[""]]
+    ]
+    changed_since: NotRequired[str]
     verdict: NotRequired[
         Optional[
             Literal[
@@ -34384,6 +34501,8 @@ class MemorySetInput(TypedDict, total=False):
     memory_type: NotRequired[str]
     value: Required[Union[dict[str, Any], list[Any], str, int, float, bool]]
     tags: NotRequired[list[str]]
+    stage: NotRequired[Literal["", "decided", "undecided"]]
+    only_for: NotRequired[Literal["", "session", "branch"]]
     entities: NotRequired[list[str]]
     relations: NotRequired[list[tuple[str, str, str]]]
     files: NotRequired[Optional[list[str]]]
@@ -34421,6 +34540,8 @@ class MemorySetBody(TypedDict, total=False):
     memory_type: NotRequired[str]
     value: Required[Union[dict[str, Any], list[Any], str, int, float, bool]]
     tags: NotRequired[list[str]]
+    stage: NotRequired[Literal["", "decided", "undecided"]]
+    only_for: NotRequired[Literal["", "session", "branch"]]
     entities: NotRequired[list[str]]
     relations: NotRequired[list[tuple[str, str, str]]]
     files: NotRequired[Optional[list[str]]]
@@ -35224,7 +35345,7 @@ class MemoryResolveOrphanDuplicatesOutput(TypedDict, total=False):
 
 
 class MemoryRestoreInput(TypedDict, total=False):
-    "Reverse automatic retirement when no deletion or erasure refusal blocks the value."
+    "Reverse an automatic retirement or a withdrawal when no refusal blocks the value."
 
     org: Required[str]
     namespace: Required[str]
@@ -35238,7 +35359,7 @@ class MemoryRestoreInput(TypedDict, total=False):
 
 
 class MemoryRestoreBody(TypedDict, total=False):
-    "Reverse automatic retirement when no deletion or erasure refusal blocks the value."
+    "Reverse an automatic retirement or a withdrawal when no refusal blocks the value."
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -36801,6 +36922,8 @@ class MemoryVerifyOutput(TypedDict, total=False):
     verification: NotRequired[str]
     version: NotRequired[int]
     content_sha256: NotRequired[str]
+    marks_cleared: NotRequired[bool]
+    attestation_kept: NotRequired[bool]
 
 
 class MemorySchemaApproveInput(TypedDict, total=False):
@@ -43889,6 +44012,7 @@ class TaskHistoryInput(TypedDict, total=False):
     namespace: Required[str]
     agent: NotRequired[str]
     task_id: Required[str]
+    since_seq: NotRequired[int]
     limit: NotRequired[int]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
@@ -43903,6 +44027,7 @@ class TaskHistoryBody(TypedDict, total=False):
     namespace: NotRequired[str]
     agent: NotRequired[str]
     task_id: Required[str]
+    since_seq: NotRequired[int]
     limit: NotRequired[int]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
@@ -43911,6 +44036,7 @@ class TaskHistoryOutput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     found: Required[bool]
     events: Required[list["TaskEventPayload"]]
+    truncated: NotRequired[bool]
 
 
 class TaskEventPayload(TypedDict, total=False):

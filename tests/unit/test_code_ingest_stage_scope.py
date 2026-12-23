@@ -53,6 +53,10 @@ class _Repo:
         self.reads.append("code_caller_guards")
         return self.live.get("code_caller_guards", [])
 
+    async def live_registrations_for_path(self, *_: Any) -> list[dict[str, Any]]:
+        self.reads.append("code_registrations")
+        return []
+
     async def insert_rows(self, table: str, rows: list[dict[str, Any]]) -> None:
         self.inserts.append((table, rows))
 

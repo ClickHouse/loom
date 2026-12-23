@@ -35,7 +35,7 @@ Two design rules, both load-bearing:
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from itertools import product
 from typing import Any, get_args
 
@@ -79,6 +79,7 @@ _vocabulary_reads: Any = None
 _links_written: Any = None
 _links_deferred: Any = None
 _link_read_seconds: Any = None
+_link_read_cuts: Any = None
 _links_unresolved: Any = None
 _instruction_plans: Any = None
 _suggestion_events: dict[str, Any] = {}
@@ -400,7 +401,7 @@ def _init_memory_instruments(meter: Any) -> None:
     global _paid_errors, _memory_writes, _policy_decisions, _memory_drops
     global _enumeration_shaped, _attribute_tagged, _graph_support_rereads, _instruction_plans
     global _suggestion_events, _links_refused, _vocabulary_reads, _links_written
-    global _links_deferred, _link_read_seconds, _links_unresolved
+    global _links_deferred, _link_read_seconds, _links_unresolved, _link_read_cuts
     # --- Memory lifecycle --------------------------------------------
     # Belief revision outcomes. `outcome` is a closed enum, so this stays
     # low-cardinality while answering "are writes being merged, flagged as
@@ -457,6 +458,15 @@ def _init_memory_instruments(meter: Any) -> None:
         name="loom.links.read",
         description="Seconds one links read took, by depth",
         unit="s",
+    )
+    # Links reads cut short, once a read by `reason`: limit (a node's `limit`, or past an
+    # item's sorted block), hub (a node not walked through), nodes (the node cap), or
+    # reply_budget or transport_ceiling (the graph past what the reply budget leaves, by
+    # what set the budget).
+    _link_read_cuts = meter.create_counter(
+        name="loom.links.read_cuts",
+        description="Links reads cut short, by reason",
+        unit="1",
     )
     _links_unresolved = meter.create_histogram(
         name="loom.links.unresolved_ratio",
@@ -2684,12 +2694,16 @@ def record_vocabulary_read(read: str, result: str) -> None:
 
 
 @public_only
-def record_link_read(seconds: float, *, depth: int) -> None:
-    """Record one links read's time by its depth, a small whole number. Never raises."""
-    if _link_read_seconds is None:
+def record_link_read(seconds: float, *, depth: int, cuts: Iterable[str] = ()) -> None:
+    """Record one links read's time by the depth it was asked to walk, clamped to the
+    hops setting (a small whole number), and each reason it was cut for, from a closed
+    set. Never raises."""
+    if _link_read_seconds is None or _link_read_cuts is None:
         return
     try:
         _link_read_seconds.record(float(seconds), attributes={"depth": str(int(depth))})
+        for reason in cuts:
+            _link_read_cuts.add(1, attributes={"reason": str(reason)})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

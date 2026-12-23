@@ -456,8 +456,9 @@ async def test_the_screens_note_tells_no_index_it_cannot_read_from_a_missing_nam
                 assert missing == closed, (missing, closed)
                 continue
             unknown = missing["result"]["structuredContent"]
-            assert unknown["code"] == "UNKNOWN_NAMESPACE", unknown
-            assert authz.UNWIELDED_NOTE not in unknown["error"]
+            code = "abstain_code" if op.read_only else "code"
+            assert unknown[code].upper() == "UNKNOWN_NAMESPACE", unknown
+            assert authz.UNWIELDED_NOTE not in json.dumps(unknown)
 
 
 async def test_a_poster_refusal_says_why_only_where_the_wielded_role_writes(
@@ -988,7 +989,7 @@ NOTE_DECIDERS: dict[str, tuple[str, ...]] = {
     ),
     "server/knowledge/app/catalog_admin.py:_require_card_admin": ("source card update",),
     "server/knowledge/app/sources.py:_require_registrant_or_operator": ("assigned source removal",),
-    "server/knowledge/app/sources.py:_require_source_admin": ("shared source sync",),
+    "server/knowledge/app/sources.py:require_source_admin": ("shared source sync",),
     "server/memory/app/blacklist.py:_require_scope_authority": ("global blacklist pattern",),
     "server/memory/app/copy_ops.py:handle_memory_copy_to": (
         "memory copy, the source",

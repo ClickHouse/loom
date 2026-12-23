@@ -18,9 +18,9 @@ once that time is the insert bound ago.
 
 A cursor page of a scope stops before the oldest event of that scope not yet sent
 (`page_end`), read before the page, so an event sent and deleted between the two reads
-is in the page. `history` is a task's events not yet sent. The row is the event as JSON
-text, which writes a NUL and a lone surrogate as ASCII escapes, so no event refuses its
-transition's commit.
+is in the page. `history` is a task's unsent events after a seq. The row is the event
+as JSON text, which writes a NUL and a lone surrogate as ASCII escapes, so no event
+refuses its transition's commit.
 """
 
 from __future__ import annotations
@@ -201,8 +201,8 @@ async def page_end(
     return end if row["oldest"] is None else min(end, int(row["oldest"]))
 
 
-async def history(org: str, task_id: str, *, limit: int) -> list[TaskEventRow]:
-    """The task's events not yet sent, in seq order."""
+async def history(org: str, task_id: str, *, since: int = 0, limit: int) -> list[TaskEventRow]:
+    """The task's events after `since` not yet sent, in seq order."""
     try:
         UUID(str(task_id))
     except ValueError:
@@ -210,9 +210,11 @@ async def history(org: str, task_id: str, *, limit: int) -> list[TaskEventRow]:
     if pg.unstorable(org):
         return []
     rows = await pg.fetch(
-        "SELECT row FROM loom.task_outbox WHERE org = $1 AND task_id = $2 ORDER BY seq LIMIT $3",
+        "SELECT row FROM loom.task_outbox WHERE org = $1 AND task_id = $2 AND seq > $3 "
+        "ORDER BY seq LIMIT $4",
         org,
         str(task_id),
+        int(since),
         int(limit),
     )
     return [decode(r["row"]) for r in rows]

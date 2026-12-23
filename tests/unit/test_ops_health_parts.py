@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 
-from server.insights.api.models_ops import OpsHealthInput
+from server.insights.api.models_ops import OpsHealthCheck, OpsHealthInput
 from server.insights.app import ops as ops_mod
 from server.settings import settings
 
@@ -189,8 +189,12 @@ def test_a_count_left_out_grades_the_answer_only_when_the_reach_was_not_read(
     async def no_gaps(ch: Any, **_served: Any) -> list[Any]:
         return []
 
+    async def backed_up(ch: Any) -> OpsHealthCheck:
+        return OpsHealthCheck(name="backups", status="ok", detail="")
+
     monkeypatch.setattr(ops_mod, "org_whole_read", org_whole_read)
     monkeypatch.setattr(ops_mod, "session_search_checks", no_gaps)
+    monkeypatch.setattr(ops_mod, "_backups_check", backed_up)
     monkeypatch.setattr(_ch, "get_client", lambda: _CH(parts=[], failed=[]))
     out = asyncio.run(ops_mod.handle_ops_health(OpsHealthInput(org="o")))
     left_out = [(c.name, c.status, c.data) for c in out.checks if "read" in c.data]

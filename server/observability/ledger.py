@@ -298,17 +298,17 @@ def _error_args(error: BaseException | str, *, keep_error_message: bool) -> dict
 def _judged_call_read(op_name: str, raw_args: dict[str, Any]) -> dict[str, Any]:
     """`raw_args` as the row of a call of `op_name` reads them. A `policy.check` call
     holds under `args` the arguments of the call it judges: they are read as the row of
-    that call reads them, so without its credential, and without the keys the server
-    reads only of the call it serves (`event_args.held_args`). They are left out when
-    `operation` names no op, an op whose row keeps no argument (`retains_no_payload`) or
-    `policy.check` itself, whose `args` hold a call in turn that no model reads and no
-    rule judges, and when they are no object or cannot be read. Of the arguments
-    `policy.check` does not declare, only a key the server reads of any op stays
-    (`event_args.declared_args`), whatever its value: the projection of the row keeps it
-    only with a value the server reads there (`event_args.read_args`). An `operation`
-    that names no op is left out too. A judged call sent under another name than `args`,
-    beside `operation` or as its value lands there, and what stays of `operation` is the
-    name of an op."""
+    that call reads them, so without its credential and its `LEDGER_HIDDEN` fields, and
+    without the keys the server reads only of the call it serves (`event_args.held_args`).
+    They are left out when `operation` names no op, an op whose row keeps no argument
+    (`retains_no_payload`) or `policy.check` itself, whose `args` hold a call in turn
+    that no model reads and no rule judges, and when they are no object or cannot be
+    read. Of the arguments `policy.check` does not declare, only a key the server reads
+    of any op stays (`event_args.declared_args`), whatever its value: the projection of
+    the row keeps it only with a value the server reads there (`event_args.read_args`).
+    An `operation` that names no op is left out too. A judged call sent under another
+    name than `args`, beside `operation` or as its value lands there, and what stays of
+    `operation` is the name of an op."""
     if op_name != "policy.check":
         return raw_args
     from server.observability.event_args import declared_args, held_args
@@ -386,7 +386,7 @@ def emit_agent_event(
     Absent accumulator → zero cost/token attribution. `raw_args` is the
     request's argument object; only its allow-listed projection reaches the
     row (event_args.project_args). Never the text, and nothing of a field the
-    op marks as carrying a credential (`event_args.read_args`).
+    op marks as carrying a credential or `LEDGER_HIDDEN` (`event_args.read_args`).
     """
     from server.observability.consumer import startup_recall
 
@@ -436,7 +436,14 @@ def emit_agent_event(
     # returned: the deferred consistency verdict is such a
     # row, and its `out_consistency` is the label every analysis groups by.
     if result is not None:
-        projected_result = project_result(result, op_name=op_name, names=keep_result_names)
+        from server.core import request_work
+
+        # The items of the answer the reply carried (`request_work.reply_carried`): a cut
+        # reply's, a continued page's, or the places an MCP `code.search` reply lists.
+        carried = request_work.reply_carried(op_name)
+        projected_result = project_result(
+            result, op_name=op_name, names=keep_result_names, carried=carried
+        )
         args.update(projected_result)
         if success and op_name.startswith("code."):
             from server.observability.code_response import record_response_counts

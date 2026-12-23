@@ -1,7 +1,7 @@
-"""Which of a memory's code links are current, and the links served on reads: a memory's
-`code` on memory.get, a search hit's `code_state` and `code_moved`, the stale links
-namespace.validate lists. The worker that makes and follows the links is
-`server.memory.app.code_links`."""
+"""Which of a memory's code links are current, and the links served on reads: a search
+hit's `code_state` and `code_moved`, the stale links namespace.validate lists. The reads
+of a memory's own row are `server.memory.app.code_state`; the worker that makes and
+follows the links is `server.memory.app.code_links`."""
 
 from __future__ import annotations
 
@@ -23,6 +23,7 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.api.models_crud import CodeLink
 from server.memory.domain import code_change
 from server.memory.domain.files import names_file
+from server.memory.domain.proposal_review import row_field
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.store import code_links as store
 from server.memory.store.code_links import LinkRow
@@ -52,18 +53,29 @@ def memory_inputs(memory: dict[str, Any], cns: str) -> str:
     return inputs_hash(str(memory.get("sha") or ""), files, cns, str(memory.get("user_id") or ""))
 
 
-def current(org: str, memory: dict[str, Any], links: list[LinkRow]) -> list[LinkRow]:
+def current(
+    org: str, memory: dict[str, Any], links: list[LinkRow], *, cns: str | None = None
+) -> list[LinkRow]:
     """The links made from `memory` as it is now: one made for an older value, files,
     repository or user is about something else until relinking replaces it. A suggested
     correction is served only for the code it was judged against, and never on a memory a
-    person holds, whenever the hold landed."""
-    want = inputs_now(org, memory)
+    person holds, whenever the hold landed. `cns` is the memory's `code_namespace_for`, from
+    a caller that has asked for it."""
+    want = inputs_now(org, memory) if cns is None else memory_inputs(memory, cns)
     held = code_change.held(memory)
     return [
         a if a["suggestion"] and not held and _judged_here(a) else {**a, "suggestion": ""}
         for a in links
         if a["inputs_hash"] == want
     ]
+
+
+def standing(org: str, memory: dict[str, Any], links: list[LinkRow]) -> list[LinkRow]:
+    """`current`, with the marks somebody has answered by saying that `memory` is still true
+    cleared (`code_change.standing`): what a read shows of a memory's code. A reader that
+    follows places, not marks, takes `current`."""
+    times = code_change.clear_times(memory)
+    return cast(list[LinkRow], code_change.standing(current(org, memory, links), *times))
 
 
 def inputs_now(org: str, memory: dict[str, Any]) -> str:
@@ -81,7 +93,8 @@ def _judged_here(link: LinkRow) -> bool:
 
 
 async def current_links(org: str, links: list[LinkRow]) -> list[LinkRow]:
-    """The links among `links` that `current` keeps for their stored memory."""
+    """The links among `links` made from their stored memory as it is now, as they stand
+    for it (`standing`)."""
     by_mid: dict[str, list[LinkRow]] = defaultdict(list)
     for a in links:
         by_mid[a["memory_id"]].append(a)
@@ -91,7 +104,7 @@ async def current_links(org: str, links: list[LinkRow]) -> list[LinkRow]:
         org, [store.linked_memory(a) for a in links], scope=WHOLE_NAMESPACE
     )
     with derived_once():  # each memory is asked for its trunk
-        return [a for h in heads for a in current(org, h, by_mid.get(str(h["mid"]), []))]
+        return [a for h in heads for a in standing(org, h, by_mid.get(str(h["mid"]), []))]
 
 
 async def stale_links(
@@ -103,10 +116,11 @@ async def stale_links(
     states: Sequence[str] = code_change.STALE,
 ) -> list[dict[str, Any]]:
     """Up to `limit` of the namespace's links in `states` (changed, unresolved and
-    missing unless given) into repositories the caller may read, of its served memories
-    (those under `keys` when given) as they are now, one per memory, newest check first;
-    each with its memory_key, memory_id, code_namespace, path, qualified_name, state,
-    changed_since, checked_at and `total`, the number of memories they are of."""
+    missing unless given), a cleared mark's left out (`code_change.standing`), into
+    repositories the caller may read, of its served memories (those under `keys` when
+    given) as they are now, one per memory, newest check first; each with its memory_key,
+    memory_id, code_namespace, path, qualified_name, state, changed_since, checked_at and
+    `total`, the number of memories they are of."""
     with derived_once():  # each entry is asked for its trunk, and the gate for each trunk
         trunk = code.trunk_namespace(org, namespace)
         tagged = [] if trunk else _tag_namespaces(org)
@@ -144,8 +158,9 @@ async def readable_namespaces(org: str, namespaces: set[str]) -> set[str]:
     return set(await readable_among(org, namespaces, unverified="code_links_unverified"))
 
 
-def guidance_link_state(links: Sequence[LinkRow], readable: set[str]) -> str:
-    """Current links only. An observed problem outweighs incomplete coverage."""
+def guidance_link_state(links: Sequence[Mapping[str, Any]], readable: set[str]) -> str:
+    """Of a memory's links as they stand (`standing`). An observed problem outweighs
+    incomplete coverage."""
     visible = [a for a in links if a["code_namespace"] in readable]
     state = code_change.worst([a["state"] for a in visible])
     if state in code_change.DEMOTED:
@@ -297,7 +312,10 @@ async def guidance_code_states(org: str, rows: Sequence[Mapping[str, Any]]) -> l
         key = (link["memory_id"], link["namespace"], link["code_namespace"], link["inputs_hash"])
         by_revision[key].append(link)
     states_by_index = {
-        index: guidance_link_state(by_revision.get(key, []), readable)
+        index: guidance_link_state(
+            code_change.standing(by_revision.get(key, []), *code_change.clear_times(rows[index])),
+            readable,
+        )
         for index, key in candidates.items()
     }
     # Only a memory that could still earn positive guidance costs a git read: a fresh or
@@ -342,18 +360,19 @@ async def guidance_code_states(org: str, rows: Sequence[Mapping[str, Any]]) -> l
 
 
 def head_of(row: Any) -> dict[str, Any]:
-    """A read's memory row in the head shape `current` and `event_refs.marks` take."""
+    """A read's memory row (a MemoryRow, or a dict of its columns) in the head shape
+    `current` and `event_refs.marks` take."""
 
     def get(name: str, default: Any = "") -> Any:
-        return getattr(row, name, None) or default
+        return row_field(row, name) or default
 
     return {
-        "mid": str(row.memory_id),
+        "mid": str(get("memory_id")),
         "namespace": get("namespace"),
         "user_id": get("user_id"),
         "tags": list(get("tags", [])),
         "files": list(get("files", [])),
-        "sha": get("content_sha256"),
+        "sha": hash_text(get("content_sha256")),
         "status": get("status"),
         "tombstoned_at": get("tombstoned_at", None),
         "pinned": get("pinned", False),
@@ -366,37 +385,15 @@ def head_of(row: Any) -> dict[str, Any]:
     }
 
 
-async def links_of(org: str, memory: dict[str, Any]) -> list[CodeLink]:
-    """The code `memory` (a head) is linked to, in repositories the caller may read, for
-    a read's `code` field; [] when the links cannot be read."""
-    try:
-        if not code.code_namespaces():
-            return []
-        tags = [str(t) for t in memory.get("tags") or []]
-        if not code_namespace_for(org, str(memory["namespace"]), tags):
-            return []  # no link is made from a memory that names no repository
-        rows = current(org, memory, await store.for_memories(org, [str(memory["mid"])]))
-        seen = await readable_namespaces(org, {a["code_namespace"] for a in rows})
-    except Exception as e:  # noqa: BLE001 — the links are additive to the read
-        degradations.partial("memory.get", "code_links_dropped", e)
-        log.debug("code links unavailable: %s", e)
-        return []
-    return [
-        served_link(a)
-        for a in sorted(rows, key=_by_place)
-        if a["state"] != "pending" and a["code_namespace"] in seen
-    ]
-
-
-def _by_place(link: Mapping[str, Any]) -> tuple[str, str]:
+def by_place(link: Mapping[str, Any]) -> tuple[str, str]:
     return str(link.get("path") or ""), str(link.get("qualified_name") or "")
 
 
 def served_link(link: Mapping[str, Any], *, suggestion: bool = True) -> CodeLink:
-    """A link row as a read serves it: its lines only where the code was found, and the
-    path and symbol the memory was written against when it is now at another
-    (`code_change.relocation`)."""
-    located = link["state"] in code_change.LOCATED
+    """A link row as a read serves it: its lines only where the code was found, the path
+    and symbol the memory was written against when it is now at another
+    (`code_change.relocation`), and `confirmed` where it shows a cleared mark."""
+    located = code_change.located(link)
     was_path, was_symbol = code_change.relocation(link) or ("", "")
     return CodeLink.model_validate(
         {
@@ -408,6 +405,7 @@ def served_link(link: Mapping[str, Any], *, suggestion: bool = True) -> CodeLink
             "state": link["state"],
             "changed_since": link.get("changed_since") or "",
             "suggestion": (link.get("suggestion") or "") if suggestion else "",
+            "confirmed": link["state"] in code_change.STALE and code_change.confirmed(link),
             "was_path": was_path,
             "was_symbol": was_symbol,
         }
@@ -420,7 +418,7 @@ def relocated(links: Sequence[Mapping[str, Any]]) -> list[CodeLink]:
     written against, by path and symbol: what a reader names beside the memory, whose
     text still says the old name. The `revise` policy's suggestion stays on memory.get."""
     moved = [a for a in links if code_change.relocation(a)]
-    return [served_link(a, suggestion=False) for a in sorted(moved, key=_by_place)]
+    return [served_link(a, suggestion=False) for a in sorted(moved, key=by_place)]
 
 
 _IDENT = ("namespace", "agent", "user_id", "session_id", "memory_key")
@@ -459,14 +457,14 @@ def _heads_of(
     links: dict[Ident, list[LinkRow]],
     heads: list[dict[str, Any]],
 ) -> list[dict[str, Any] | None]:
-    """Each hit's served memory head with its current links as `links`; None for a hit
-    whose memory holds no link."""
+    """Each hit's served memory head with its links as they stand for it (`standing`) as
+    `links`; None for a hit whose memory holds no link."""
     out: dict[Ident, dict[str, Any]] = {}
     for h in heads:
         ident = _ident_of(h)
         mine = [a for a in links.get(ident, []) if a["memory_id"] == str(h["mid"])]
         if mine:
-            out[ident] = {**h, "links": current(org, h, mine)}
+            out[ident] = {**h, "links": standing(org, h, mine)}
     return [out.get(i) if i else None for i in idents]
 
 

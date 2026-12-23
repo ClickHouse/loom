@@ -279,6 +279,7 @@ async def _session_census_and_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _census_and_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.core import replicas
     from server.erasure.store import census as erasure_census
     from server.erasure.store import health as erasure_health
     from server.erasure.store import ledger as erasure_ledger
@@ -359,7 +360,7 @@ async def _census_and_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     # The compaction pass: which servers it reads, its listing, a table's masked parts and
     # mutations, its mask, the newest finished one, on one server and on every server of a
     # cluster, and the receipts it reads by page and stamps.
-    await reclaim.cluster(ch)
+    await replicas.cluster(ch)
     for cluster in ("", "default"):
         await reclaim.masked_tables(ch, cluster)
         await reclaim.is_masked(ch, "loom.memory", cluster)

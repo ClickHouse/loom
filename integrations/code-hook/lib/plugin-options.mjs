@@ -70,17 +70,12 @@ export function sessionContextOn(env = process.env) {
   return claudeEntryInUse(env) && planeEnabled("code", env) && envSwitch("LOOM_MCP_CODE_SCOPE", true, env);
 }
 
-/** Whether the headers helper names the checkout's repository (X-Loom-Repo):
- *  Claude Code's plugin entry with the memory plane on, whatever the code
- *  scope says. Code mode lists no memory tool, so nothing would be hidden. */
-export function repoContextOn(env = process.env) {
-  return claudeEntryInUse(env) && planeEnabled("memory", env);
-}
-
-/** Whether SessionStart publishes the checkout context and the headers helper
- *  waits for it: for the code scope or for the repository header. */
+/** Whether SessionStart publishes the checkout context, the headers helper
+ *  waits for it and names the checkout's repository (X-Loom-Repo): for the
+ *  memory plane, whatever the code scope says, and for the code scope, so the
+ *  server can answer that a checkout has no index. */
 export function projectContextOn(env = process.env) {
-  return sessionContextOn(env) || repoContextOn(env);
+  return sessionContextOn(env) || (claudeEntryInUse(env) && planeEnabled("memory", env));
 }
 
 /** The Codex plugin ships a fixed MCP entry (`plugin-defaults.json`), which

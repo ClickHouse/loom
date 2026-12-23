@@ -116,6 +116,7 @@ class Version:
     verified_by: str = ""
     verified_at: datetime | None = None
     verified_sha256: str = ""
+    confirmed_at: datetime | None = None
     redacted_at: datetime | None = None
     redaction_reason: str = ""
     moved_from: tuple[str, str] | None = None
@@ -416,17 +417,20 @@ def state_run_start(states: Sequence[Version], *, cut: bool = False) -> Version 
 
 
 def _attested(run: Sequence[Version]) -> datetime:
-    """The end of the second of the dependent's current attestation: a confirmed one, over
-    any version of its current claim (`run`, newest first); across a move, the source
-    row's. EPOCH with none."""
+    """The end of the second somebody last said the dependent is still true in: its
+    confirmation, or its current attestation when that is a confirmed one, over any version
+    of its current claim (`run`, newest first); across a move, the source row's. EPOCH with
+    none."""
     head = run[0]
     source = next((v for v in run if v.memory_id != head.memory_id), None)
     hashes = {v.content_sha256 for v in run}
     attested = EPOCH
     for v in (head, source):
-        if v is None or v.verified_at is None:
+        if v is None:
             continue
-        if any(
+        if v.confirmed_at is not None:
+            attested = max(attested, end_of_second(v.confirmed_at))
+        if v.verified_at is not None and any(
             verification_state(v.verified_by, v.verified_sha256, h) in CONFIRMED_STATES
             for h in hashes
         ):

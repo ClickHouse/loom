@@ -557,6 +557,8 @@ class JournalStore(Protocol):
     async def coverage(self) -> list[StoredRecord]: ...
     async def data_key_for_seal(self, period: str) -> bytes: ...
     async def existing_data_key(self, period: str) -> bytes | None: ...
+    async def data_key_periods(self) -> list[str]: ...
+    async def destroy_data_key(self, period: str) -> None: ...
 
 
 def _key_entry(stated: Mapping[str, Any], from_seq: int) -> KeyEntry:
@@ -1143,6 +1145,16 @@ class BucketStore:
                 out.append((key.removeprefix(DATA_KEYS), found[0].decode(), found[1]))
         return out
 
+    async def data_key_periods(self) -> list[str]:
+        """The months (YYYY-MM) whose data key exists."""
+        return sorted(k.removeprefix(DATA_KEYS) for k in await self._list(DATA_KEYS))
+
+    async def destroy_data_key(self, period: str) -> None:
+        """Delete the month's key object and every version of it; idempotent."""
+        self._writable()
+        await self._drop(DATA_KEYS + period)
+        self._seal_keys.pop(period, None)
+
     async def reseal_data_key(self, period: str, sealed: str, tag: str) -> bool:
         """Write the month's key as `sealed` (the same key sealed under another root) only
         while it is still the version read (`tag`), and remove its earlier versions, which
@@ -1230,6 +1242,8 @@ PG_KEY_INSERT: Final = (
     "ON CONFLICT (period) DO NOTHING"
 )
 PG_KEY_READ: Final = "SELECT sealed_key FROM loom.governance_journal_keys WHERE period = $1"
+PG_KEY_PERIODS: Final = "SELECT period FROM loom.governance_journal_keys ORDER BY period"
+PG_KEY_DELETE: Final = "DELETE FROM loom.governance_journal_keys WHERE period = $1"
 
 
 def _pg_head(row: Mapping[str, Any] | None) -> Head | None:
@@ -1446,6 +1460,16 @@ class PostgresStore:
     async def existing_data_key(self, period: str) -> bytes | None:
         stored = await self._call(pg.fetchval, PG_KEY_READ, period)
         return None if stored is None else opened_data_key(str(stored))
+
+    async def data_key_periods(self) -> list[str]:
+        """The months (YYYY-MM) whose data key exists."""
+        return [str(r["period"]) for r in await self._call(pg.fetch, PG_KEY_PERIODS)]
+
+    async def destroy_data_key(self, period: str) -> None:
+        """Delete the month's key row; idempotent."""
+        self._writable()
+        await self._call(pg.execute, PG_KEY_DELETE, period)
+        self._seal_keys.pop(period, None)
 
 
 def configured() -> Literal["bucket", "postgres", ""]:
