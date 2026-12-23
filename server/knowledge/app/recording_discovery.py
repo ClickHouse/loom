@@ -25,6 +25,12 @@ transcript, read from its meeting transcript, when the source reads meeting tran
 A summaries listing the store refuses leaves the turn incomplete and keeps the user's
 recordings.
 
+While the source follows the store, a full listing also lists each user's trash for the
+window, and once the user's window is written records for removal the stored copies of
+each trashed meeting no listing of the turn names live (`record_store_deleted`); a
+meeting listed both ways was restored, and the live listing wins. A trash listing the
+store refuses records nothing: absence is never evidence.
+
 The position is the last user whose window was listed to its end with every meeting
 written (`WindowCursor`, a user named by `user_key`). It moves in memory at each user, is
 saved at most every CHECKPOINT_EVERY_S and at each window boundary, and the turn's end
@@ -60,6 +66,7 @@ from server.knowledge.app.source_sync_recording import (
     fetch_and_write,
     listing_item,
     listing_meta,
+    record_store_deleted,
     summary_step,
     titled_anew,
 )
@@ -126,6 +133,7 @@ class _Walk:
         source: ZoomDiscussionSource,
     ) -> None:
         self.src, self.result, self.now = src, result, now
+        self.source = source
         self.token = source.session.token
         # Each user's summaries are listed, and a meeting they alone name is listed when it
         # can be read from its meeting transcript.
@@ -175,6 +183,8 @@ class _Walk:
         # its held and kept-out records of the meetings a full turn did not see.
         self.full = cursor.phase == "full"
         result.full = self.full and not (cursor.window or cursor.user_key)
+        # A full listing of a source that follows the store reads each user's trash too.
+        self.trash = self.full and source.follows_store
         result.kind_state |= {
             "config_sha256": self.digest,
             "days_total": sum(map(window_days, self.windows)),
@@ -318,6 +328,7 @@ async def _turn(
                 if not await _write(src, walk, run, source, entries, stored):
                     return  # this user's window is not done
                 walk.user_done(key)
+                await record_store_deleted(src, source, result)
                 if _monotonic() - saved >= CHECKPOINT_EVERY_S:
                     await walk.checkpoint()
                     saved = _monotonic()
@@ -455,6 +466,8 @@ async def _listed(
         if summaries is None:
             return None
         entries += _with_summaries(entries, summaries, key, add=walk.summary_meetings)
+    if walk.trash and not await _trash_listed(src, walk, key, user, w, entries):
+        return None
     log.debug(
         "recording discovery %s: window %d user %s listed %d meetings",
         src.source_id,
@@ -495,6 +508,43 @@ async def _summaries_listed(
     if listing.cut:
         walk.result.mark(sync.TurnMark.INCOMPLETE_RESULT)
     return listing.summaries
+
+
+async def _trash_listed(
+    src: KnowledgeSource,
+    walk: _Walk,
+    key: str,
+    user: str,
+    w: int,
+    entries: Sequence[dict[str, Any]],
+) -> bool:
+    """One user's trash of a window, each meeting it holds that no recordings listing of
+    the turn names, `entries` among them, added to what the store deleted; False when the
+    store's rate limit ends the turn. Any other refusal adds none."""
+    try:
+        listing = await _walk_window(
+            functools.partial(recording.user_recordings, trash=True),
+            user,
+            walk.windows[w],
+            walk,
+        )
+    except recording.RateLimited:
+        _rate_limited(walk.result)
+        return False
+    except (recording.PageTokenExpired, recording.UserGone, recording.VendorError) as e:
+        log.info(
+            "recording discovery %s: the trash of user %s was not listed: %s",
+            src.source_id,
+            key,
+            type(e).__name__,
+        )
+        return True
+    live = {f["id"] for f in entries if SUMMARY_ONLY not in f}
+    for entry in listing.meetings:
+        f = listing_entry(entry, user_key=key)
+        if f is not None and f["id"] not in live and walk.seen.get(f["id"]) is not True:
+            walk.source.deleted.add(f["uri"])
+    return True
 
 
 async def _walk_window[L](

@@ -50,6 +50,9 @@ class Transcript(NamedTuple):
     uuid: str  # the meeting instance's uuid (`metadata.ingested_from`)
     meeting_id: str  # `metadata.source_meeting_id`, '' when the sync wrote none
     item_time: datetime | None
+    # `metadata.source_host_key`: the key of the user a scope by user listed it for; ''
+    # for a copy an id list wrote
+    host_key: str = ""
 
 
 def _stored(r: Mapping[str, Any]) -> StoredCheck:
@@ -132,6 +135,7 @@ _ASKED = (
 _TRANSCRIPT_COLUMNS = (
     "SELECT source_uri, title, JSONExtractString(metadata, 'ingested_from') AS uuid, "
     "JSONExtractString(metadata, 'source_meeting_id') AS meeting_id, "
+    "JSONExtractString(metadata, 'source_host_key') AS host_key, "
     f"{ITEM_TIME_SQL} AS item_time {OWN_COPIES} {_ASKED}"
 )
 
@@ -148,6 +152,7 @@ def _transcripts(rows: Sequence[Mapping[str, Any]]) -> list[Transcript]:
             str(r.get("uuid") or ""),
             str(r.get("meeting_id") or ""),
             utc_instant(t) if isinstance(t := r.get("item_time"), datetime) else None,
+            str(r.get("host_key") or ""),
         )
         for r in rows
     ]

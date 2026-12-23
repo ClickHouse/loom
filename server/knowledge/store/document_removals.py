@@ -258,6 +258,28 @@ async def removals_where(
     return [removal(r) for r in rows]
 
 
+async def count_candidates(
+    org: str,
+    namespace: str,
+    *,
+    cause: str,
+    change_id: str,
+    source_name: str,
+    ch: _CHClient | None = None,
+) -> int:
+    """How many `candidate` records of the source's change `change_id` and `cause` the
+    namespace holds, as `removals_where` pages them: a decision statement, since the count
+    decides whether they are removed."""
+    with own_write_reads(), decision_reads():
+        row = await (ch or _default_client()).query_one(
+            f"SELECT count() AS n FROM {TABLE} FINAL WHERE {_NS} AND state = 'candidate'"
+            " AND cause = {cause:String} AND change_id = {change:String}"
+            " AND source_name = {name:String}",
+            {"org": org, "ns": namespace, "cause": cause, "change": change_id, "name": source_name},
+        )
+    return int((row or {}).get("n") or 0)
+
+
 async def deferred_uris(
     org: str, namespace: str, *, source_name: str, ch: _CHClient | None = None
 ) -> set[str]:

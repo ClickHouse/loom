@@ -1,0 +1,227 @@
+"""A `recording` source that follows the store records what the store deleted for removal:
+a full listing by scope lists each person's trash and records the stored copies,
+transcript and summary, of each trashed meeting under the source's follow change id, and
+a meeting whose transcript the store answers deleted or trashed does the same on either
+scope; governance removes them. Absence from a listing is never evidence, and a source
+that does not follow lists no trash. Over the in-memory registry and documents of
+test_knowledge_source_sync and the meeting stores of tests/fixtures/recording_store.py and
+test_knowledge_source_recordings. Every meeting here is invented."""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass, field, replace
+from typing import Any
+
+import pytest
+
+from server.clients import recording
+from server.knowledge.app import document_removals, source_sync
+from server.knowledge.domain import source_controls as controls_domain
+from server.knowledge.domain.recording_copies import summary_address
+from server.knowledge.domain.removals import Decided
+from server.knowledge.domain.sources import SYNC_FIELDS
+from server.knowledge.store import source_controls as store_controls
+from server.knowledge.store import sources as source_store
+from tests.fixtures.recording_store import RecordingStore
+from tests.unit.test_knowledge_source_recordings import (  # noqa: F401
+    _ago,
+    _Stores,
+    stores,
+)
+from tests.unit.test_knowledge_source_sync import (  # noqa: F401
+    _detail,
+    _World,
+    world,
+)
+from tests.unit.test_recording_summaries import (  # noqa: F401
+    ADA,
+    MARKDOWN,
+    MEETING_TRANSCRIPT_SCOPE,
+    SUMMARY,
+    TRANSCRIPT,
+    _scoped,
+    _summarised,
+    _summary,
+    store,
+)
+
+FOLLOW = "follow_store:id-team-calls"
+M1 = "https://api.zoom.us/v2/meetings/m-1/recordings"
+
+
+@dataclass
+class _Follow:
+    """Whether the sources follow the store, and what was recorded and cancelled."""
+
+    on: bool = True
+    recorded: list[tuple[str, list[str], Decided]] = field(default_factory=list)
+    cancelled: list[str] = field(default_factory=list)
+
+
+@pytest.fixture
+def follow(world: _World, monkeypatch: pytest.MonkeyPatch) -> _Follow:  # noqa: F811
+    f = _Follow()
+
+    async def read_controls(org: str, ns: str, names: Any, **_: Any) -> dict[str, Any]:
+        out = {}
+        for src in world.sources:
+            if src.name in names:
+                controls = controls_domain.defaults(src.kind, src.source_id)
+                controls = replace(controls, follow_store=f.on)
+                out[src.name] = store_controls.controls_row(src, controls, "", actor="x", version=1)
+        return out
+
+    async def copies_at(org: str, ns: str, tag: str, uris: Any, **_: Any) -> dict[str, bool]:
+        return {u: False for u in uris if u in world.docs}
+
+    async def record_candidates(org: str, ns: str, uris: Any, **kw: Any) -> int:
+        assert kw["cause"] == "store_deleted" and kw["deletes_at"] is None
+        f.recorded.append((kw["change_id"], list(uris), kw["decided"]))
+        return len(uris)
+
+    async def cancel_candidates(org: str, ns: str, change_id: str) -> int:
+        f.cancelled.append(change_id)
+        return 0
+
+    monkeypatch.setattr(store_controls, "read_controls", read_controls)
+    monkeypatch.setattr(source_store, "copies_at", copies_at)
+    monkeypatch.setattr(document_removals, "record_candidates", record_candidates)
+    monkeypatch.setattr(document_removals, "cancel_candidates", cancel_candidates)
+    return f
+
+
+def _written_and_summarised(world: _World, store: RecordingStore) -> None:  # noqa: F811
+    world.sources = [_scoped()]
+    started = _ago(30)
+    store.add_meeting(ADA, store.meeting("m-1", started))
+    store.add_summary(ADA, "m-1", started, MARKDOWN)
+    asyncio.run(source_sync.run_sync(full=True))
+    assert M1 in world.docs and summary_address(M1) in world.docs
+
+
+# Fails when a meeting in a person's trash leaves its stored copies, or its summary, with
+# nothing to remove them.
+def test_a_full_listing_records_a_trashed_meeting_s_transcript_and_summary(
+    world: _World,  # noqa: F811
+    store: RecordingStore,  # noqa: F811
+    follow: _Follow,
+) -> None:
+    _written_and_summarised(world, store)
+    assert follow.recorded == [] and _detail(world, "team-calls")["store_deleted"] == 0
+    store.trash_meeting(ADA, "m-1")
+    asyncio.run(source_sync.run_sync(full=True))
+    [(change_id, uris, decided)] = follow.recorded
+    assert change_id == FOLLOW and uris == sorted([M1, summary_address(M1)])
+    assert decided.mechanism == "lookup"
+    assert _detail(world, "team-calls")["store_deleted"] == 1  # one meeting
+    assert follow.cancelled == []  # still following
+    assert store.trash_listings() and {u for u, *_ in store.trash_listings()} == {ADA}
+
+
+def test_a_meeting_missing_from_every_listing_is_no_evidence(
+    world: _World,  # noqa: F811
+    store: RecordingStore,  # noqa: F811
+    follow: _Follow,
+) -> None:
+    _written_and_summarised(world, store)
+    store.meetings[ADA] = []
+    store.summary_rows[ADA] = []
+    asyncio.run(source_sync.run_sync(full=True))
+    assert follow.recorded == [] and M1 in world.docs
+
+
+def test_a_meeting_listed_live_and_in_the_trash_is_kept(
+    world: _World,  # noqa: F811
+    store: RecordingStore,  # noqa: F811
+    follow: _Follow,
+) -> None:
+    _written_and_summarised(world, store)
+    store.trash[ADA] = list(store.meetings[ADA])
+    asyncio.run(source_sync.run_sync(full=True))
+    assert follow.recorded == []
+
+
+def test_a_source_that_does_not_follow_lists_no_trash(
+    world: _World,  # noqa: F811
+    store: RecordingStore,  # noqa: F811
+    follow: _Follow,
+) -> None:
+    follow.on = False
+    _written_and_summarised(world, store)
+    store.trash_meeting(ADA, "m-1")
+    asyncio.run(source_sync.run_sync(full=True))
+    assert store.trash_listings() == [] and follow.recorded == []
+    assert _detail(world, "team-calls")["store_deleted"] == 0
+
+
+def test_an_incremental_turn_lists_no_trash(
+    world: _World,  # noqa: F811
+    store: RecordingStore,  # noqa: F811
+    follow: _Follow,
+) -> None:
+    _written_and_summarised(world, store)
+    store.trash_meeting(ADA, "m-1")
+    store.requests.clear()
+    asyncio.run(source_sync.run_sync())
+    assert store.listings() and store.trash_listings() == [] and follow.recorded == []
+
+
+def test_a_refused_trash_listing_records_nothing_and_keeps_the_turn(
+    world: _World,  # noqa: F811
+    store: RecordingStore,  # noqa: F811
+    follow: _Follow,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _written_and_summarised(world, store)
+    store.trash_meeting(ADA, "m-1")
+    real = recording.user_recordings
+
+    async def refused(*args: Any, trash: bool = False, **kw: Any) -> Any:
+        if trash:
+            raise recording.VendorError("down", status=502)
+        return await real(*args, **kw)
+
+    monkeypatch.setattr(recording, "user_recordings", refused)
+    asyncio.run(source_sync.run_sync(full=True))
+    assert follow.recorded == [] and M1 in world.docs
+    assert _detail(world, "team-calls")["status"] == "ok"
+
+
+# Fails when a stored meeting whose meeting transcript the store answers deleted keeps its
+# copies on a source that follows the store, or one that does not records anything.
+@pytest.mark.parametrize("following", [True, False])
+def test_a_meeting_transcript_the_store_deleted_records_its_copies(
+    world: _World,  # noqa: F811
+    stores: _Stores,  # noqa: F811
+    follow: _Follow,
+    following: bool,
+) -> None:
+    src = _summarised(stores)
+    stores.scopes["zoom.us"] += f" {MEETING_TRANSCRIPT_SCOPE}"
+    world.sources = [src]
+    stores.instances = [{"uuid": "rec1", "start_time": _ago(5)}]
+    stores.meeting_transcripts = {
+        "rec1": {
+            "can_download": True,
+            "download_url": "https://files.zoom.us/rec/download/mt-rec1",
+            "transcript_created_time": _ago(4),
+        }
+    }
+    stores.summaries = {"rec1": _summary()}
+    asyncio.run(source_sync.run_sync())
+    assert TRANSCRIPT in world.docs and SUMMARY in world.docs
+    follow.on = following
+    stores.meeting_transcripts["rec1"] = {
+        "can_download": False,
+        "download_restriction_reason": "DELETED_OR_TRASHED",
+    }
+    asyncio.run(source_sync.run_sync(full=True))
+    follow_id = f"follow_store:{src.source_id}"
+    expected = [(follow_id, sorted([TRANSCRIPT, SUMMARY]))] if following else []
+    assert [(c, u) for c, u, _ in follow.recorded] == expected
+    assert _detail(world, "calls")["store_deleted"] == (1 if following else 0)
+
+
+def test_the_store_deleted_count_is_a_sync_field() -> None:
+    assert SYNC_FIELDS["store_deleted"] is int

@@ -25,6 +25,7 @@ from server.core import leases, org_registry
 from server.knowledge.app import document_removals
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app import store_check as app
+from server.knowledge.domain import recording_scope
 from server.knowledge.domain import store_check as check
 from server.knowledge.domain.removals import Decided
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
@@ -102,6 +103,7 @@ class World:
     docs: dict[str, list[Transcript]] = field(default_factory=dict)  # source name -> copies
     answers: dict[str, Any] = field(default_factory=dict)  # uuid -> state, or an error
     instances: dict[str, Any] = field(default_factory=dict)  # meeting id -> list, or error
+    people: dict[str, Any] = field(default_factory=dict)  # user -> known, or an error
     token_error: Exception | None = None
     inactive: set[tuple[str, str]] = field(default_factory=set)  # retired namespaces
     busy: set[str] = field(default_factory=set)  # lease names another holder keeps
@@ -133,6 +135,23 @@ class World:
             self.instances.setdefault(mid, [])
         return src
 
+    def scoped(self, name: str, *people: str, n: int = 1) -> KnowledgeSource:
+        """A source that reads `people`'s meetings, each known to the store unless a test
+        says otherwise."""
+        src = KnowledgeSource(
+            org=ORG,
+            namespace=NS,
+            name=name,
+            kind="recording",
+            source_id=sid(n),
+            config={"provider": "zoom", "scope": "users", "users": list(people)},
+        )
+        self.sources.append(src)
+        self.creds[name] = "cred-a"
+        for user in people:
+            self.people.setdefault(user, True)
+        return src
+
     def transcripts(
         self, src: KnowledgeSource, count: int, *, days_old: float = 40, answer: Any = "present"
     ) -> list[Transcript]:
@@ -151,9 +170,13 @@ class World:
         answer: Any = "present",
         meeting_id: str = MEETING,
         title: str = "Weekly sync",
+        host: str = "",
     ) -> Transcript:
+        """A stored transcript; `host` names the user a scope by user listed it for."""
         uuid = "u" + uri.rsplit("/", 1)[-1] + src.name
-        t = Transcript(uri, title, uuid, meeting_id, self.now - timedelta(days=days_old))
+        key = recording_scope.user_key(src.source_id, host) if host else ""
+        at = self.now - timedelta(days=days_old)
+        t = Transcript(uri, title, uuid, meeting_id, at, key)
         self.docs.setdefault(src.name, []).append(t)
         self.docs[src.name].sort()
         self.answers[uuid] = answer
@@ -193,6 +216,9 @@ class World:
             for r in self.requests
             if r[2].startswith("recording:") and (cred is None or r[1] == cred)
         ]
+
+    def users_asked(self) -> list[str]:
+        return [r[2].removeprefix("user:") for r in self.requests if r[2].startswith("user:")]
 
     def missing(self, change_id: str) -> list[str]:
         return [u for cid, uris in self.candidates if cid == change_id for u in uris]
@@ -259,6 +285,13 @@ class World:
                 raise found
             return list(found)
 
+        async def get_user(token: str, user: str) -> recording.RecordingUser | None:
+            w.requests.append((w.clock.now, token.removeprefix("tok:"), "user:" + user))
+            found = w.people[user]
+            if isinstance(found, Exception):
+                raise found
+            return recording.RecordingUser("id-" + user, user, "active") if found else None
+
         async def recording_state(token: str, uuid: str) -> str:
             w.requests.append((w.clock.now, token.removeprefix("tok:"), "recording:" + uuid))
             hook = w.before.pop(uuid, None)
@@ -308,6 +341,7 @@ class World:
             (recording, "zoom_token", zoom_token),
             (recording, "zoom_instances", zoom_instances),
             (recording, "recording_state", recording_state),
+            (recording, "get_user", get_user),
             (document_removals, "record_candidates", record_candidates),
             (document_removals, "cancel_candidates", cancel_candidates),
             (leases, "cluster_lease", cluster_lease),
@@ -494,6 +528,73 @@ def test_no_configured_meeting_shown_fails_the_check(world: World) -> None:
     state, tally = world.check_slice(src)
     assert (state.state, state.error) == ("failed", check.NOTHING_VISIBLE)
     assert world.asked() == [] and world.candidates == [] and tally.failed == 1
+
+
+# ---- a source that reads people's meetings ----
+
+
+# Fails when a scoped source's check finds nothing missing, or asks the store about a user
+# more than once a slice.
+def test_a_scoped_check_counts_a_missing_transcript_of_a_user_the_store_knows(
+    world: World,
+) -> None:
+    src = world.scoped("calls", "ada@example.com", "bo@example.com")
+    world.transcript(src, "zoom://calls/1", host="ada@example.com", answer="present")
+    world.transcript(src, "zoom://calls/2", host="ada@example.com", answer="not_found")
+    world.transcript(src, "zoom://calls/3", host="bo@example.com", answer="not_found")
+    world.running(src)
+    state, _ = world.check_slice(src)
+    assert world.missing("sc_1") == ["zoom://calls/2", "zoom://calls/3"]
+    assert (state.state, state.checked, state.missing_at_store) == ("done", 3, 2)
+    assert sorted(world.users_asked()) == ["ada@example.com", "bo@example.com"]
+    assert not any(r[2].startswith("instances:") for r in world.requests)
+
+
+def test_a_transcript_of_a_user_the_store_no_longer_knows_is_no_evidence(world: World) -> None:
+    src = world.scoped("calls", "ada@example.com", "bo@example.com")
+    world.people["bo@example.com"] = recording.CredentialRefused("not yours", status=403)
+    world.transcript(src, "zoom://calls/1", host="ada@example.com", answer="present")
+    world.transcript(src, "zoom://calls/2", host="bo@example.com", answer="not_found")
+    world.running(src)
+    state, _ = world.check_slice(src)
+    assert world.candidates == [] and state.state == "done"
+    assert world.verdicts == [("check", "present"), ("check", "unknown")]
+
+
+def test_a_scoped_source_whose_users_the_store_knows_none_of_fails_the_check(
+    world: World,
+) -> None:
+    src = world.scoped("calls", "ada@example.com", "bo@example.com")
+    world.people.update(dict.fromkeys(world.people, False))
+    world.transcript(src, "zoom://calls/1", host="ada@example.com", answer="not_found")
+    world.running(src)
+    state, tally = world.check_slice(src)
+    assert (state.state, state.error) == ("failed", check.NOTHING_VISIBLE)
+    assert world.asked() == [] and world.candidates == [] and tally.failed == 1
+    assert len(world.users_asked()) == 2
+
+
+def test_a_scoped_transcript_with_no_host_is_judged_by_its_meeting(world: World) -> None:
+    """A copy written before the source read people's meetings names its meeting, which
+    is listed as an id list's other meetings are; with no meeting id, no evidence."""
+    src = world.scoped("calls", "ada@example.com")
+    world.instances[MEETING] = []
+    world.transcript(src, "zoom://calls/1", answer="not_found")
+    world.transcript(src, "zoom://calls/2", meeting_id="", title="", answer="not_found")
+    world.running(src)
+    state, _ = world.check_slice(src)
+    assert world.missing("sc_1") == ["zoom://calls/1"]
+    assert world.verdicts == [("check", "missing"), ("check", "unknown")]
+
+
+def test_a_rate_limit_on_a_user_lookup_ends_the_slice_with_a_wait(world: World) -> None:
+    src = world.scoped("calls", "ada@example.com")
+    world.people["ada@example.com"] = recording.RateLimited("slow", status=429)
+    world.transcript(src, "zoom://calls/1", host="ada@example.com", answer="not_found")
+    world.running(src)
+    state, _ = world.check_slice(src)
+    assert state.state == "running" and state.next_attempt_at == NOW + app.STORE_WAIT
+    assert world.asked() == [] and world.candidates == []
 
 
 def test_a_refused_credential_fails_the_check(world: World) -> None:

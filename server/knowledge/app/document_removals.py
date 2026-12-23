@@ -69,6 +69,7 @@ __all__ = [
     "RemoveResult",
     "Removal",
     "cancel_candidates",
+    "count_candidates",
     "decided_for",
     "defer_restorable",
     "deferred_namespaces",
@@ -550,6 +551,16 @@ async def removals_where(
         source_name=source_name,
         after=after,
         limit=limit,
+    )
+
+
+async def count_candidates(
+    org: str, namespace: str, *, cause: str, change_id: str, source_name: str
+) -> int:
+    """How many open candidates of the source's change and cause the namespace holds
+    (`store.count_candidates`)."""
+    return await store.count_candidates(
+        org, namespace, cause=cause, change_id=change_id, source_name=source_name
     )
 
 

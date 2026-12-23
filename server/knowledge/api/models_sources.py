@@ -1767,6 +1767,19 @@ class KnowledgeSourceSync(BaseModel):
         description="Recording source: meetings the last sync pass found no transcript of, "
         "still waiting for one or given up. Null for every other source.",
     )
+    store_deleted: int | None = Field(
+        default=None,
+        description="Recording source that follows the store: meetings the last sync pass "
+        "found in the store's trash or deleted there, whose transcripts and summaries the "
+        "next governance pass removes. Null for every other source.",
+    )
+    store_deleted_held: int | None = Field(
+        default=None,
+        description="Recording source that follows the store: store deletions held because "
+        "they are more than knowledge_source_absent_share_max of the source's copies; none "
+        "is removed. To remove them: turn follow-the-store off, run a store check, then turn "
+        "follow-the-store on again and confirm what the check found. Null when none is held.",
+    )
     revocation: KnowledgeSourceRevocation | None = Field(
         default=None,
         description="The purge that a revocation of the source's credential started "

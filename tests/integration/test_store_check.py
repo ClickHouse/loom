@@ -284,3 +284,99 @@ async def test_a_store_check_turns_on_deleting_what_zoom_deleted(
 
     off = _post(url, admin, OP, {**at, "follow_store": False})
     assert off.status_code == 200 and off.json()["follow_store"] is False
+
+
+async def _following(ns: str) -> Any:
+    """The stored source, with follow-the-store on as an applied change leaves it."""
+    from dataclasses import replace
+
+    from server.knowledge.app import source_controls
+    from server.knowledge.app import sources as source_ops
+    from server.knowledge.domain.source_controls import defaults
+    from server.knowledge.store import sources as store
+
+    src = await store.get_source(ORG, ns, NAME)
+    assert src is not None
+    controls = replace(defaults("recording", src.source_id), follow_store=True)
+    async with source_ops.sources_lease(ORG, ns):
+        await source_controls.write_controls(
+            src, controls, actor="human:ana@acme.com", raw_scope=""
+        )
+    return src
+
+
+async def _store_deleted(src: Any, uris: list[str]) -> int:
+    """What a sync turn records of the meetings the store answered deleted or trashed:
+    the meetings it counted."""
+    from types import SimpleNamespace
+
+    from server.knowledge.app import source_sync
+    from server.knowledge.app.source_sync_recording import record_store_deleted
+
+    result = source_sync.TurnResult()
+    result.kind_state["store_deleted"] = 0
+    await record_store_deleted(src, SimpleNamespace(deleted=set(uris)), result)
+    return int(result.kind_state["store_deleted"])
+
+
+def _open_follow_candidates(ch_client: Any, ns: str, source_id: str) -> int:
+    rows = ch_client.query(
+        "SELECT count() FROM loom.document_removals FINAL WHERE org = {org:String} "
+        "AND namespace = {ns:String} AND change_id = {id:String} AND state = 'candidate'",
+        parameters={"org": ORG, "ns": ns, "id": f"follow_store:{source_id}"},
+    )
+    return int(rows.result_rows[0][0])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("deleted", [2, 4], ids=["within_the_share", "over_the_share"])
+async def test_the_store_deletions_a_sync_records_are_removed_within_the_absent_share(
+    control_plane_url: str,
+    ch_client: Any,
+    mint_test_token: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    deleted: int,
+) -> None:
+    """Of 25 copies, a tenth is 2: two deletions are removed at the next governance pass,
+    four are held and counted on the source, and turning following off cancels them and
+    keeps every copy."""
+    os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
+    from server.core.ch import get_client
+    from server.knowledge.workers import source_governance as governance
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "knowledge_source_absent_share_max", 0.10)
+    ns = f"sd-{uuid.uuid4().hex[:8]}"
+    url = control_plane_url
+    admin = mint_test_token(org=ORG, namespaces=[ns], roles=["admin"], subject="ana@acme.com")
+    at = {"org": ORG, "namespace": ns, "name": NAME}
+    source_id = str(uuid.uuid4())
+    _seed(ch_client, ns, source_id)
+    await get_client().connect()
+    old = datetime.now(UTC) - timedelta(days=400)
+    uris = [await _write(ns, f"m{i:02}-{ns}", old) for i in range(25)]
+    src = await _following(ns)
+    gone = uris[:deleted]
+    assert await _store_deleted(src, gone) == deleted
+    assert _open_follow_candidates(ch_client, ns, source_id) == deleted
+
+    sync: dict[str, Any] = {}
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        await governance.run_pass()
+        sync = _post(url, admin, "knowledge.source.inspect", at).json()["sync"]
+        if sync.get("store_deleted_held") or not _live(url, admin, ns, gone[0]):
+            break
+    if deleted == 2:
+        assert not any(_live(url, admin, ns, u) for u in gone)
+        assert not sync.get("store_deleted_held")
+        assert all(_live(url, admin, ns, u) for u in uris[deleted:])
+        return
+    assert sync["store_deleted_held"] == 4
+    assert all(_live(url, admin, ns, u) for u in uris)
+    off = _post(url, admin, OP, {**at, "follow_store": False})
+    assert off.status_code == 200 and off.json()["follow_store"] is False
+    assert _open_follow_candidates(ch_client, ns, source_id) == 0
+    after = _post(url, admin, "knowledge.source.inspect", at).json()["sync"]
+    assert not after.get("store_deleted_held")
+    assert all(_live(url, admin, ns, u) for u in uris)

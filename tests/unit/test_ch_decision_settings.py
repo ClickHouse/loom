@@ -1766,6 +1766,15 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         since=_REVOCATION.learned_at,
         ch=c,  # type: ignore[arg-type]
     ),
+    # The follow candidates of a source governance holds over the absent share.
+    "open follow candidates": lambda c: document_removals.count_candidates(
+        "acme",
+        "docs",
+        cause="store_deleted",
+        change_id="follow_store:11111111-2222-4333-8444-000000000001",
+        source_name="calls",
+        ch=c,  # type: ignore[arg-type]
+    ),
     "deferring holds": lambda c: document_removals.deferring_holds(
         "acme",
         "docs",

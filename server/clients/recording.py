@@ -2,12 +2,12 @@
 
 The credential is a server-to-server app's JSON (account_id, client_id and
 client_secret), exchanged with the account-credentials grant. Ended meeting
-instances are listed by meeting id, or a store user's recordings and meeting summaries by
-dated window (a page chain whose tokens live only in the call), each instance's
-TRANSCRIPT WebVTT files are downloaded, or its meeting transcript when it has no cloud
-transcript, and its past participants are read when the token holds a participants
-scope. A meeting's summary is read as the store's Markdown. Every source on one store
-account and app shares one upstream budget (`credential_key`).
+instances are listed by meeting id, or a store user's recordings, trashed recordings and
+meeting summaries by dated window (a page chain whose tokens live only in the call), each
+instance's TRANSCRIPT WebVTT files are downloaded, or its meeting transcript when it has
+no cloud transcript, and its past participants are read when the token holds a
+participants scope. A meeting's summary is read as the store's Markdown. Every source on
+one store account and app shares one upstream budget (`credential_key`).
 
 Tokens must report read-only scopes. API hosts are fixed, and transcript downloads
 go only to the store's HTTPS hosts. A recording's share link is kept as its path on a
@@ -229,17 +229,19 @@ async def _user_pages(
     max_pages: int,
     page_size: int,
     span_url: str,
+    extra: dict[str, str] | None = None,
 ) -> tuple[list[dict[str, Any]], bool]:
     """A user's rows of `resource`, each page's list under `key`, for the days `start`
-    to `end`, page after page until the chain ends or `max_pages` were read, and whether
-    the bound cut it. PageTokenExpired for a 400 on a request that carried a page token,
-    UserGone for a 404 on the first page; every other answer raises as the vendor client
-    does. The tokens live only in this call."""
+    to `end` (and the query fields `extra`), page after page until the chain ends or
+    `max_pages` were read, and whether the bound cut it. PageTokenExpired for a 400 on a
+    request that carried a page token, UserGone for a 404 on the first page; every other
+    answer raises as the vendor client does. The tokens live only in this call."""
     url = f"{_ZOOM_URL}/users/{quote(user, safe='')}/{resource}"
     params: dict[str, Any] = {
         "from": start.isoformat(),
         "to": end.isoformat(),
         "page_size": page_size,
+        **(extra or {}),
     }
     rows: list[dict[str, Any]] = []
     for _ in range(max_pages):
@@ -265,9 +267,10 @@ async def _user_pages(
 
 
 async def user_recordings(
-    token: str, user: str, *, start: date, end: date, max_pages: int
+    token: str, user: str, *, start: date, end: date, max_pages: int, trash: bool = False
 ) -> Listing:
-    """A user's recordings of the days `start` to `end` (`_user_pages`)."""
+    """A user's recordings of the days `start` to `end` (`_user_pages`); with `trash`,
+    the meetings whose recordings the user's trash holds instead."""
     meetings, cut = await _user_pages(
         token,
         user,
@@ -278,6 +281,7 @@ async def user_recordings(
         max_pages=max_pages,
         page_size=RECORDINGS_PAGE,
         span_url=_RECORDINGS_SPAN,
+        extra={"trash": "true", "trash_type": "meeting_recordings"} if trash else None,
     )
     return Listing(meetings, cut)
 

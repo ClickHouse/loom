@@ -4800,8 +4800,10 @@ give and the command that adds the source with the flag, and writes nothing.
   copy again only on a full listing. A meeting transcript the store is still making waits
   like a cloud one, until two days after the meeting, and so does one the store says it
   will never make while the meeting's cloud recording is still processing; one it will
-  never make for a meeting with no cloud recording, or has deleted, is given up at once.
-  With `cloud`, no meeting transcript is asked for. The credential needs
+  never make for a meeting with no cloud recording, or has deleted, is given up at once;
+  while the source follows the store, one it has deleted also takes the stored copy and
+  its summary ([following Zoom's deletions](#following-zooms-deletions)). With `cloud`, no
+  meeting transcript is asked for. The credential needs
   `cloud_recording:read:meeting_transcript:admin` (or the scope without `:admin`);
   without it such a meeting is counted `no_transcript`.
 - `summaries`: `true` copies the store's summary of each meeting whose transcript is
@@ -4958,9 +4960,10 @@ source holds, one request per transcript, and changes nothing: `start_store_chec
 sent alone, or **Check Zoom now**. The `knowledge_store_check` worker runs it whether or
 not anyone watches, in up to 6 hours for 10,000 transcripts. A transcript counts as
 deleted only on Zoom's word: Zoom answers that the recording or its transcript file is
-gone while the meeting's series is still visible to the source's credential. A refused
-request, a rate limit, a server error or a meeting the credential no longer sees is no
-evidence, and the transcript stays. A meeting transcript made without a cloud recording
+gone while the meeting's series is still visible to the source's credential, or, for a
+source that reads people's meetings, while Zoom still knows the person it was listed for.
+A refused request, a rate limit, a server error, a meeting the credential no longer sees
+or a person Zoom no longer knows is no evidence, and the transcript stays. A meeting transcript made without a cloud recording
 and a meeting's summary are not asked about: Zoom's recording answer says nothing of the
 first, and the second goes with its transcript.
 
@@ -4980,9 +4983,21 @@ change: the dry run counts the transcripts the check found missing, the confirm 
 source's name and the hash, and the deletion waits the pending hour. With nothing missing
 it is on at once. While it is on, Loom asks Zoom about the transcripts of the last 30 days
 every day and about every stored transcript every week, and the governance pass removes
-those Zoom deleted, with no further confirm. Turning it off is in force at once and stops
-the removals not yet made, except for held transcripts the confirmed check found: those
-are deleted when their hold is released.
+those Zoom deleted, with no further confirm. Its sync counts Zoom's word too: a meeting
+whose meeting transcript Zoom answers deleted or in the trash, and, for a source that
+reads people's meetings, each meeting a full listing finds in a person's trash and in
+none of the turn's listings. Loom removes such a meeting's transcript and its summary;
+`sync.store_deleted` counts those the last turn recorded. A meeting missing from a listing is
+never counted. Turning it off is in force at once and stops the removals not yet made,
+except for held transcripts the confirmed check found: those are deleted when their hold
+is released.
+
+When Zoom's deletions waiting to be removed are more than
+`LOOM_KNOWLEDGE_SOURCE_ABSENT_SHARE_MAX` (default 0.10) of a source's copies, Loom
+removes none of them, since so many at once is more likely a fault than a cleanup.
+`sync.store_deleted_held` counts them, and the source's row and **Privacy and retention…**
+say so. A source of fewer than 20 copies is never held. To remove them, turn the switch
+off, run a store check, then turn it on again and confirm what the check found.
 
 ```bash
 loom sources retention --namespace legal --name board-calls --check-store
@@ -5003,15 +5018,13 @@ is done (with **Review and turn on…**), and when it failed or went stale (with
 again**). The design is
 [follow-the-store](../architecture/source-governance.md#follow-the-store).
 
-A store check asks Zoom about the meetings a source names by id, so a source that reads
-people's meetings (`config.scope: "users"`) does not follow the store:
-`follow_store: true`, on an add or on `set_retention`, and `start_store_check` answer
-`BAD_CONFIG` reason `store_check_scope`. A source that follows the store keeps its
-meeting ids: an update to a config that reads people answers `BAD_CONFIG` reason
-`follow_store_on` until following is turned off. It answers `PRECONDITION_FAILED` reason
-`change_pending` while a confirmed check's change waits to turn following on,
-`retention_unreadable` while Loom cannot read the source's controls, and
-`change_unreadable` while it cannot read a pending change.
+A source that reads people's meetings (`config.scope: "users"`) follows the store as one
+that lists meeting ids does, and an update may move a source that follows the store from
+one config to the other. Its store check asks Zoom about each person a transcript was
+listed for, once a slice; when Zoom knows none of the first 20 people the source reads,
+the check fails: "Zoom no longer shows this source's meetings to its credential." A copy
+written before the source read people's meetings is judged by its meeting, as a source of
+meeting ids judges it.
 
 ### A Slack source
 

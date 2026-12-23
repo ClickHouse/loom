@@ -997,16 +997,12 @@ only recent meetings, so a recording missing from a listing says nothing. A reco
 source that follows the store (`follow_store` on its controls row) asks Zoom about each
 stored transcript and removes those Zoom answers it deleted. Other kinds follow their
 store always: a document deleted in Drive, Notion, Linear, Slack or GitHub is removed by
-the sync, and `follow_store` on them answers `BAD_CONFIG` (`follow_store_fixed`). The
-check asks about the meetings a source names by id, so a recording source that reads
-people's meetings (`config.scope: "users"`) refuses `follow_store: true` and
-`start_store_check` with `BAD_CONFIG` (`store_check_scope`). A source that follows the
-store refuses an update to such a config with `BAD_CONFIG` (`follow_store_on`). One whose
-confirmed check's change waits to turn following on refuses it with `PRECONDITION_FAILED`
-(`change_pending`), as does one whose controls or pending changes Loom cannot read
-(`retention_unreadable`, `change_unreadable`). The update tests this before its probe and
-again under the sources lease, and turning following on reads the config again under the
-same lease, so of the two writes, the one that comes second refuses.
+the sync, and `follow_store` on them answers `BAD_CONFIG` (`follow_store_fixed`). A
+recording source that reads people's meetings (`config.scope: "users"`) follows the store
+as one of meeting ids does: the check judges its transcripts by the person each was listed
+for ([evidence](#evidence-of-deletion)), and its sync records the meetings it finds
+deleted ([from the sync](#evidence-from-the-sync)). An update moves a source between the
+two configs whether or not it follows the store.
 
 ### Evidence of deletion
 
@@ -1037,6 +1033,18 @@ configured id is visible the check fails: "Zoom no longer shows this source's me
 to its credential." Only a missing verdict writes a candidate record
 (`document_removals`, cause `store_deleted`); the check itself never deletes.
 
+A source that reads people's meetings configures no meeting id. Its transcripts name the
+person they were listed for (`metadata.source_host_key`, the key the walk gives each
+person), and a person stands for the series: the series is visible while Zoom's user
+lookup (`GET /users/{user}`, `recording.get_user`) answers for that person, asked once a
+slice and only when one of their transcripts is answered 404 or no transcript. A 404 or a
+403 on the lookup is not visible; a 429, a 401 and a server error end the slice as they do
+for an instance listing. A slice opens by looking up the source's people in walk order,
+at most 20 (`OPEN_HOSTS`), until Zoom knows one; when it knows none, the check fails as
+above. A transcript that names no person (written while the source listed meeting ids) is
+judged by its meeting id, as a source of meeting ids judges a meeting it no longer
+configures; with none, its verdict is unknown.
+
 #### A recording in Zoom's trash
 
 Moving a recording to the trash is how its owner deletes it: Zoom deletes it for good 30
@@ -1052,6 +1060,10 @@ account. Either answer follows the store's deletion; only the timing differs:
   it was trashed), then the next governance pass. By then the meeting is more than 30 days
   old and only the weekly sweep asks about it, so that is within a week of the deletion.
 
+A source that reads people's meetings also finds a trashed recording in its person's
+trash at its next full listing ([from the sync](#evidence-from-the-sync)), so either way
+Loom removes its copy by then.
+
 An operator with a Zoom account finds out which applies:
 
 1. Record a test meeting to the cloud with the audio transcript on, wait until its
@@ -1066,6 +1078,44 @@ An operator with a Zoom account finds out which applies:
    404 with code 3301, or a 200 with no completed `TRANSCRIPT` file, is the first case; a
    200 with that file is the second.
 5. Delete the test recording from the trash.
+
+#### Evidence from the sync
+
+A sync turn of a source that follows the store, as its turn's controls say, records Zoom's
+deletions itself, on Zoom's word alone:
+
+- A meeting instance with no cloud transcript whose meeting transcript Zoom answers
+  `DELETED_OR_TRASHED` (`recording.meeting_transcript`), on either config.
+- On a full listing of a source that reads people's meetings, each person's trash for the
+  same window (`GET /users/{user}/recordings` with `trash=true` and
+  `trash_type=meeting_recordings`): a meeting there that none of the turn's live listings
+  names. A meeting listed both ways was restored, and the live listing wins. A trash
+  listing Zoom refuses records nothing; a rate limit ends the turn as on any listing. An
+  incremental listing reads no trash, and a source that does not follow the store sends
+  no trash request.
+
+When the turn found any, after each person's window and at the turn's end, it reads the
+controls again, and while the source still follows the store it records a
+`store_deleted` candidate under `follow_store:<source id>` for each live copy of those
+meetings, the transcript and the summary (`record_store_deleted`), with the `lookup`
+mechanism. It then reads the controls once more and cancels the follow id's candidates if
+following went off meanwhile. `sync.store_deleted` counts the meetings the turn recorded.
+The governance pass removes them with the follow sweeps' candidates.
+
+#### The share guard
+
+The governance leg that removes the follow id's candidates first counts the open ones
+(`document_removals.count_candidates`) beside the source's live copies
+(`count_documents`). When they are more than `LOOM_KNOWLEDGE_SOURCE_ABSENT_SHARE_MAX` of
+the copies and the source holds at least 20 (`absent_over_share`, the rule an assigned
+source's absent copies follow), the leg removes none and writes their number to the
+governance row's `counts.store_deleted_held`; list and inspect answer it in
+`sync.store_deleted_held` while the source follows the store. The candidates stay open,
+so a later pass that finds them inside the share removes them and writes 0. A confirmed
+check's candidates are not held: an admin reviewed their count. That review is the way
+out: turning following off cancels the follow candidates and writes the held count 0,
+and a store check then finds the same deletions for the admin to review and turn on
+again.
 
 ### The store check and its states
 

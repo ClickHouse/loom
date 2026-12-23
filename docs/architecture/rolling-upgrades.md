@@ -18645,6 +18645,37 @@ in ClickHouse as before.
      and `tests/unit/test_recording_summaries.py` check N's side; the mixed-version gate
      does not check this rule.
 
+698. **A recording source that reads people's meetings follows the store** (no
+     migration, no statement). N-1 here is a build with rules 620 and 697. N takes
+     `follow_store: true` and `start_store_check` on a recording source whose config
+     reads people's meetings, and an update of such a config on a source that follows
+     the store; N-1 refuses each with `BAD_CONFIG` (`store_check_scope`,
+     `follow_store_on`), and the caller sends it again. Both builds take
+     `follow_store: false`. While both builds serve:
+     - An N-1 store check slice of such a source lists the meeting ids its config names,
+       finds none, and fails the check ("Zoom no longer shows this source's meetings to
+       its credential.") or makes the follow sweep wait an hour; it records nothing. N's
+       slice judges each transcript by the person it was listed for.
+     - N's full listing of a source that follows the store reads each person's trash
+       and records the stored copies of the trashed meetings as follow candidates, and
+       N's turn records those of a meeting whose meeting transcript the store answers
+       deleted; N-1 records neither. An N-1 governance pass removes follow candidates
+       with no share guard, so a batch N holds can be removed by an N-1 pass; each is
+       still the store's own word.
+     - An N-1 governance pass writes the governance row's counts whole and drops
+       `store_deleted_held` until an N pass writes it again. N-1's list and inspect
+       answer neither `sync.store_deleted` nor `sync.store_deleted_held`.
+
+     Rolled back to N-1, a source that reads people's meetings keeps following: N-1's
+     check worker fails its checks and makes its sweeps wait, recording nothing, and
+     N-1's governance removes the follow candidates N recorded, held ones included.
+     Before rolling back, turn follow-the-store off on each source whose
+     `sync.store_deleted_held` is above 0 (`knowledge.source.set_retention`), or accept
+     their removal. `tests/unit/test_store_check.py`,
+     `tests/unit/test_source_governance.py`, `tests/unit/test_source_set_retention.py`
+     and `tests/unit/test_recording_store_deleted.py` check N's side; the mixed-version
+     gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

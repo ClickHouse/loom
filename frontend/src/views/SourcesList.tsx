@@ -71,7 +71,6 @@ import {
   PRIVACY_AND_RETENTION,
   PROFILE_CHANGED,
   rateLimitLine,
-  readsPeople,
   retentionLine,
   retentionSummary,
   takesControls,
@@ -89,6 +88,7 @@ import {
   STORE_WORDS,
   startedStoreCheck,
   storeCheckRowLine,
+  storeHeldLines,
   unconvertedDetail,
   withheldSourcesWords,
   workerKind,
@@ -365,12 +365,9 @@ function SourceRow({
   // Answered to a namespace admin alone: the deletions of its documents that wait on holds,
   // and a recording source's Zoom check, with what to do next.
   const deferred = waitingDeletions(s.deferred_deletions, s.kind);
-  // A source that reads people's meetings takes no check: one left from its meeting ids
-  // offers nothing.
-  const storeLine =
-    admin && s.kind === "recording" && !readsPeople(s.config)
-      ? storeCheckRowLine(s.store_check, s.follow_store === true)
-      : null;
+  const storeLine = admin && s.kind === "recording" ? storeCheckRowLine(s.store_check, s.follow_store === true) : null;
+  // Zoom's deletions held over the share Loom removes at once, and the way out of the hold.
+  const storeHeld = s.kind === "recording" ? storeHeldLines(s.sync.store_deleted_held) : [];
   // Answered to a namespace admin alone, for an assigned source: copies withheld for a
   // stale access list, documents not stored without one, and those the worker kept back.
   const access = assigned ? accessCountsLine(s) : "";
@@ -556,6 +553,19 @@ function SourceRow({
                     : stopped === "rules"
                       ? RULE_WORDS.saveAgain
                       : "Check again"}
+                </Link>
+              </>
+            )}
+          </div>
+        )}
+        {storeHeld.length > 0 && (
+          <div className="text-xs text-text-muted break-words">
+            {storeHeld.join(" ")}
+            {admin && (
+              <>
+                {" "}
+                <Link component="button" type="button" size="sm" disabled={!idle} onClick={onSaveRetention}>
+                  {STORE_WORDS.heldAction}
                 </Link>
               </>
             )}

@@ -10,8 +10,11 @@ request. Off-host transcript links are refused.
 A full listing of an ids scope covers ZOOM_LISTING_DAYS; incremental listings reach
 SETTLE_S before the stamp. A recording no longer listed is never retired, unless
 follow-the-store is on: then Loom asks Zoom about each stored transcript and removes those
-Zoom deleted (`store_check`, governance). An inaccessible meeting fails the turn while
-other ids can be written. Rate limits and refused credentials stop the turn.
+Zoom deleted (`store_check`, governance), and a turn records for removal the stored
+copies, transcript and summary, of an instance whose meeting transcript the store
+answers deleted or trashed, and on a full listing by scope, of each meeting in a listed
+user's trash (`record_store_deleted`). An inaccessible meeting fails the turn while other
+ids can be written. Rate limits and refused credentials stop the turn.
 
 An instance is described before its transcript is read (`ZoomDiscussionSource`): its
 topic, its share link and its past participants when the token holds a participants
@@ -53,9 +56,11 @@ from server.core.ch import own_write_reads
 from server.core.errors import ChecksRequiredError, QuotaExceededError, ValidationError
 from server.knowledge.app import (
     discussion_writes,
+    document_removals,
     recording_summaries,
     source_controls,
     source_gate,
+    store_check,
 )
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import sources as source_ops
@@ -67,9 +72,15 @@ from server.knowledge.domain.discussion import (
     TurnMap,
     normalize_name,
 )
-from server.knowledge.domain.recording_copies import MEETING_REVISION, meeting_id_metadata
+from server.knowledge.domain.recording_copies import (
+    MEETING_REVISION,
+    meeting_id_metadata,
+    summary_address,
+    transcript_address,
+)
 from server.knowledge.domain.source_controls import ControlsUnreadable
-from server.knowledge.domain.sources import KnowledgeSource, home, json_object
+from server.knowledge.domain.sources import KnowledgeSource, home, json_object, source_tag
+from server.knowledge.domain.store_check import follow_change_id
 from server.knowledge.domain.transcripts import (
     MergedTranscript,
     merge_transcript_files,
@@ -78,6 +89,7 @@ from server.knowledge.domain.transcripts import (
     recording_turn_map,
 )
 from server.knowledge.store import discussion_turns
+from server.knowledge.store import sources as source_store
 from server.settings import settings
 from server.workers import pass_context
 
@@ -361,10 +373,15 @@ class ZoomDiscussionSource:
         *,
         recording_links: bool,
         fleet_reads_options: bool,
+        follows_store: bool = False,
     ) -> None:
         self.src = src
         self.session = session
         self.recording_links = recording_links
+        # While the source follows the store, the addresses of the instances the store
+        # answered deleted or trashed this turn, until `record_store_deleted` records them.
+        self.follows_store = follows_store
+        self.deleted: set[str] = set()
         # The source's options; a config this build does not read (one the turn backfill
         # reads a stored transcript of) takes the defaults.
         self.scope = recording_scope.stored_or_none(src.config) or recording_scope.RecordingScope(
@@ -619,16 +636,20 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
         fleet_reads_options=await machines.fleet_at_cached(
             recording_scope.RECORDING_CONTENT_MIGRATION
         ),
+        follows_store=await _follows_store(src),
     )
     result.kind_state["participants"] = participants_state(session)._asdict()
     result.kind_state["missing_scopes"] = source.missing_scopes
     result.kind_state |= dict.fromkeys(recording_summaries.COUNTS, 0)
+    result.kind_state["store_deleted"] = 0
     if rs.scope == "ids":
         await _listed_turn(src, state, detail, run, result, source)
     else:
         from server.knowledge.app import recording_discovery  # it builds on this module
 
         await recording_discovery.turn(src, detail, run, rs, result, source)
+    # What the store deleted that the turn found and has not recorded yet.
+    await record_store_deleted(src, source, result)
     # This turn's counts: the instances written from their first transcript file alone,
     # and those with no transcript (yet), waiting or given up.
     result.kind_state["transcript_files_skipped"] = source.files_skipped
@@ -725,6 +746,45 @@ async def _links_first(
     return links, applied
 
 
+async def _follows_store(src: KnowledgeSource) -> bool:
+    """Whether the turn reads the store's deletions: the source follows the store, as the
+    gate's controls say in a gated turn, else as its controls row says now."""
+    gate = source_gate.current()
+    return gate.controls.follow_store if gate is not None else await store_check.follows(src)
+
+
+async def record_store_deleted(
+    src: KnowledgeSource, source: ZoomDiscussionSource, result: sync.TurnResult
+) -> None:
+    """A `store_deleted` candidate under the source's follow change id for each live copy,
+    transcript and summary, of the instances the store answered deleted or trashed since
+    the last call (`source.deleted`), which the governance pass removes. Following is read
+    again first, so a switch turned off during the turn records nothing, and once more
+    after, so candidates written as it went off are cancelled. A meeting with a copy
+    recorded counts once in `store_deleted`."""
+    deleted, source.deleted = source.deleted, set()
+    if not deleted or not await store_check.follows(src):
+        return
+    summaries = (a for u in deleted if (a := summary_address(u)) is not None)
+    asked = sorted({*deleted, *summaries})
+    live = await source_store.copies_at(src.org, src.namespace, source_tag(src.name), asked)
+    if not live:
+        return
+    await document_removals.record_candidates(
+        src.org,
+        src.namespace,
+        sorted(live),
+        cause="store_deleted",
+        source=src,
+        change_id=follow_change_id(src.source_id),
+        deletes_at=None,
+        # The store named each meeting: in its trash, or in its answer about it.
+        decided=document_removals.decided_for(src, "lookup"),
+    )
+    result.kind_state["store_deleted"] += len({transcript_address(u) or u for u in live})
+    await store_check.cancel_unfollowed(src)
+
+
 def _settled(meta: ItemMeta, now: datetime) -> bool:
     """Whether a meeting started SETTLE_S ago or more, so a transcript still missing is given
     up on; read from its start, never from its listing revision. A start that did not parse
@@ -771,6 +831,8 @@ async def fetch_and_write(
             return "skipped"
         item = source.render(described, rec, await source.download(rec), new=new)
     except MeetingTranscriptGone:
+        if source.follows_store:
+            source.deleted.add(f["uri"])
         return sync.give_up(f, result, "no_transcript")
     except NoTranscript as e:
         # The store saying no transcript will come gives up before the meeting settles.

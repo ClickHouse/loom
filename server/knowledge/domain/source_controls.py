@@ -252,25 +252,6 @@ def store_kind_refused(kind: str, field: str) -> BadConfigError:
     )
 
 
-def reads_people(config: Mapping[str, Any]) -> bool:
-    """Whether a recording config, as sent or as stored, reads people's meetings rather
-    than the meeting ids it lists."""
-    return bool(config.get("scope", "ids") != "ids")
-
-
-def store_scope_refused(config: Mapping[str, Any], field: str) -> BadConfigError | None:
-    """`follow_store` or `start_store_check` on a recording source whose config reads
-    people's meetings: the store check lists the meetings a source names by id, so it
-    would find none of them. None for a source that lists meeting ids."""
-    if not reads_people(config):
-        return None
-    return BadConfigError(
-        f"{field} applies to a recording source that lists meeting ids, not to one that "
-        "reads people's meetings.",
-        reason="store_check_scope",
-    )
-
-
 @dataclass(frozen=True, slots=True)
 class RetentionRequest:
     retention_days: int | None = None
@@ -579,7 +560,14 @@ def new_pass_id() -> str:
 # ---------------------------------------------------------------------------------------
 
 GOVERNANCE_KEY_PREFIX = "knowledge_source_governance:"
-COUNT_KEYS = ("retention_pending", "retention_pending_held", "retention_unknown_time")
+# The governance row's counts: the retention counts every recount writes, and the follow
+# candidates the store leg holds, which only a governance pass writes.
+COUNT_KEYS = (
+    "retention_pending",
+    "retention_pending_held",
+    "retention_unknown_time",
+    "store_deleted_held",
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -588,7 +576,7 @@ class StateDelta:
 
     add_unsettled: tuple[str, ...] = ()
     drop_unsettled: tuple[str, ...] = ()
-    counts: Mapping[str, int] | None = None  # replaces `counts` when given
+    counts: Mapping[str, int] | None = None  # each given count replaces the stored one
     pass_at: datetime | None = None
     more: bool | None = None
     blocked: tuple[str, ...] | None = None  # governance's finding, replaced when given
@@ -661,7 +649,9 @@ def apply_state_delta(
     )
     out = {k: v for k, v in own.items() if k not in ("v", "unsettled")}
     if delta.counts is not None:
-        out["counts"] = {k: int(v) for k, v in delta.counts.items()}
+        stored_counts = out.get("counts")
+        kept = stored_counts if isinstance(stored_counts, dict) else {}
+        out["counts"] = {**kept, **{k: int(v) for k, v in delta.counts.items()}}
     if delta.pass_at is not None:
         out["pass_at"] = utc_instant(delta.pass_at).isoformat()
     if delta.more is not None:
