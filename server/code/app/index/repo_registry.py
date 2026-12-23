@@ -626,13 +626,15 @@ async def live_row(cfg: Any, ch: Any | None = None) -> dict[str, Any] | None:
     return None
 
 
-async def branch_base(cfg: Any) -> Any:
+async def branch_base(cfg: Any) -> tuple[Any, dict[str, Any] | None]:
     """The entry a branch of `cfg` is added from, built from its row read now (`live_row`:
     sequential, NOT_A_REPO for an entry removed or retired since) and not from this
     process's snapshot, which may lag a removal, a name added again or an access change.
     A registry entry is its row, as a registry read builds it: its remote, proxy identity,
     access rule, path rules and token are one row's. An operator entry is its
     configuration, token included, under its maintainer's access row when it has one.
+    Answered with that row (None for an operator entry with none), which holds what an
+    entry does not keep: a `closed` join rule.
     SealingUnavailable (503) while the row's token waits for the key manager, and
     CREDENTIAL_REFUSED where it stores a token no root of this process opens: the branch
     would be asked for and registered without one."""
@@ -640,10 +642,10 @@ async def branch_base(cfg: Any) -> Any:
 
     row = await live_row(cfg)
     if row is None:
-        return cfg
+        return cfg, None
     entry = row_to_config(row)
     if cfg.source == "config":
-        return under_access(cfg, entry)
+        return under_access(cfg, entry), row
     if entry.github_token_unopened:
         raise SealingUnavailable()
     if row.get("github_token_enc") and not entry.github_token:
@@ -657,7 +659,7 @@ async def branch_base(cfg: Any) -> Any:
             "approval, then code.repo.set_access)",
             code="CREDENTIAL_REFUSED",
         )
-    return entry
+    return entry, row
 
 
 async def upsert_access(
