@@ -223,8 +223,8 @@ def cutoff(kind: str, points: Sequence[GroupPoint]) -> datetime:
 
 @dataclass(frozen=True)
 class Opened:
-    """A restrictive record with its sealed values opened, from the journal or from an
-    outbox row the journal lacks (seq 0)."""
+    """A restrictive or widening record with its sealed values opened, from the journal or
+    from an outbox row the journal lacks (seq 0)."""
 
     seq: int
     record_id: str
@@ -331,8 +331,9 @@ class JournalRun:
 
     async def prepare(self, restored: str) -> int:
         """Before any step: with no store, the re-issue checklist; else the journal
-        verified from its anchor and its restrictive records opened. 0, or the exit code
-        that stops the run."""
+        verified from its anchor, its restrictive records and its widening records from the
+        governance replay start opened, and the windows its coverage records leave. 0, or
+        the exit code that stops the run."""
         if self.store is None:
             self.no_store()
             return 0
@@ -452,8 +453,7 @@ class JournalRun:
         if not self.replays:
             return 0
         # Before any replay writes a version over a row the widening changes name.
-        with query_tag("reconcile.journal.widening"):
-            heads = await journal_widening.read_heads(self.widening, restored, ch=ch)
+        heads = await journal_widening.read_heads(self.widening, restored, ch=ch)
         run = _Run(
             restored,
             self.points,

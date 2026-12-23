@@ -97,11 +97,30 @@ class NotReapplied(_Out):
     redo: str = Field(max_length=300)
     self_service: bool = False
     part: Literal["whole", "widening part"]  # the widening part of a change that also restricts
+    # False where the restored row cannot be read by its key (a Postgres head keyed apart
+    # from its record): the change may be held, and an admin confirms before redoing it.
+    checked: bool = True
     reverses: str = ""  # an earlier restrictive record of the same row and field
     superseded_by: str = ""  # a later restrictive record of the same row and field
     namespace_missing: str = ""  # the namespace it was filed on, which the restore lacks
     filed: tuple[str, str]  # the (org, namespace) its audit event is filed on
     event: EventStatus
+
+
+class ConfigurationHeld(_Out):
+    """A widening change the deployment's configuration made that the restored store lacks,
+    one row of its record: the configuration writes it again at the next start, so it has
+    no audit event and nothing to redo."""
+
+    record_id: str
+    entry: int
+    kind: str
+    committed_at: datetime
+    org: str
+    namespace: str
+    fields: list[str]
+    ids: dict[str, str] = Field(max_length=20)  # the row's key but its org and namespace
+    generation: str  # the configuration generation the change applied
 
 
 class ScimSummary(_Out):
@@ -158,6 +177,7 @@ class RestoreReport(_Out):
     widening_by_kind: dict[str, int] = {}
     superseded: list[str] = []  # widening record ids a later restriction overrides
     reversals: list[tuple[str, str]] = []  # (widening record id, the restrictive one it reverses)
+    configuration: list[ConfigurationHeld] = []  # re-applied from configuration, no event
     scim: list[ScimSummary] = []
     uncovered: list[Uncovered] = []
     census: list[CensusOut] = []
@@ -237,24 +257,32 @@ def render_text(report: RestoreReport) -> str:
 
 
 def _widening_lines(report: RestoreReport) -> list[str]:
-    """The widening changes the restore did not re-apply: their counts by kind, then each
-    with the address of its audit event."""
+    """The widening changes the configuration makes again, then those the restore did not
+    re-apply: their counts by kind, then each with the address of its audit event."""
+    lines = [
+        f"  {c.kind} {c.record_id}#{c.entry} on {c.org or '-'}/{c.namespace or '-'} "
+        f"({_ids(c.ids)}): re-applied from configuration at generation {c.generation}"
+        for c in report.configuration
+    ]
+    if lines:
+        lines.insert(0, "widening changes the configuration makes again:")
     if not report.widening:
-        return []
-    lines = ["widening changes not re-applied:"]
+        return lines
+    lines.append("widening changes not re-applied:")
     lines += [f"  {kind}: {n}" for kind, n in sorted(report.widening_by_kind.items())]
     for w in report.widening:
         org, namespace = w.filed
         notes: list[str] = [w.part] if w.part != "whole" else []
+        if not w.checked:
+            notes.append("not checked: confirm before redoing")
         if w.reverses:
             notes.append(f"reverses {w.reverses}")
         if w.superseded_by:
             notes.append(f"superseded by {w.superseded_by}, do not redo")
         if w.namespace_missing:
             notes.append(f"namespace {w.namespace_missing} not restored")
-        shown = ", ".join(f"{k} {v}" for k, v in w.ids.items())
         lines.append(
-            f"  {w.kind} {w.record_id}#{w.entry} ({shown}): {w.label}; event {w.event} on "
+            f"  {w.kind} {w.record_id}#{w.entry} ({_ids(w.ids)}): {w.label}; event {w.event} on "
             f"{org}/{namespace}" + (f" [{'; '.join(notes)}]" if notes else "")
         )
         lines.append(f"    redo: {w.redo}" + ("" if w.control == NO_CONTROL else f" ({w.control})"))
@@ -264,6 +292,10 @@ def _widening_lines(report: RestoreReport) -> list[str]:
             f"  directory of {s.org}: groups {groups or 'none'}, users {s.users}: {s.instruction}"
         )
     return lines
+
+
+def _ids(ids: dict[str, str]) -> str:
+    return ", ".join(f"{k} {v}" for k, v in ids.items())
 
 
 def refusal(path: Path) -> str:

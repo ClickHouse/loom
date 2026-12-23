@@ -1648,16 +1648,23 @@ writes one `governance.restore_not_reapplied` audit event for each row of it (wi
   backup copies its tables one after another, so a restored outbox row says nothing about
   the table the change was made in.
 - The event is filed where the change's own record was: its namespace, its org (namespace
-  `-`) or the deployment (`-`, `-`). `audit.list` shows it to the people who read that
-  scope: a namespace's readers, an org admin for the org's events, a platform admin for the
-  deployment's. A change filed on a namespace the restore lacks is filed on its org, and
-  names the namespace in `namespace_missing`.
+  `-`) or the deployment (`-`, `-`). `audit.list` shows a namespace's event to that
+  namespace's readers and an org's event to the org's admins. No token's `audit.list` reads
+  a deployment's event (a revocation lifted, a rate limit, budget or setting raised): the
+  report lists it for the operator who ran the restore. A change filed on a namespace the
+  restore lacks is filed on its org, and names the namespace in `namespace_missing`.
 - Its subject names ids: the row's key, the set members the change added or removed to
   widen access (counted where they are digests), the record and its change, never a
   value. It names the change in plain words
   (`label`), the dashboard control that makes it again (`control`, `—` where none does) and
   how (`redo`). Audit log → Events prints it as "Not re-applied after a restore", with how to
-  redo it.
+  redo it. A change whose restored row cannot be read by its key (a Postgres head keyed
+  apart from its record) has `checked` false, and both say "not checked: confirm before
+  redoing": the restored store may hold it.
+- A change the deployment's configuration made carries the configuration generation it
+  applied in its record. It gets no event: the configuration writes it again at the next
+  start. The report lists it under the widening changes the configuration makes again, with
+  that generation.
 - The widening part of a change that also restricted is `widening part`: a bot whose
   ceiling lost one namespace and gained another has its loss made again and its gain
   listed. A change that releases an earlier restriction of the same row and field names it

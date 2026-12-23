@@ -326,6 +326,8 @@ function restoreNotReapplied(subject: Record<string, unknown>, s: (k: string) =>
   const control = s("control");
   const redo = control && control !== "—" ? `Redo in ${control}: ${s("redo")}` : `Redo: ${s("redo")}`;
   const notes = [
+    // The restored row could not be read by its key: the change may still be held.
+    subject["checked"] === false ? "not checked: confirm before redoing" : "",
     s("superseded_by") ? "superseded by a later restriction; do not redo" : "",
     s("reverses") ? `reverses ${s("reverses")}` : "",
   ].filter(Boolean);

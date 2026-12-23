@@ -127,7 +127,7 @@ burst raised with the rate cut records both.
 
 | Table | Field | Rule | Filed on | Made again by | Since migration |
 | --- | --- | --- | --- | --- | --- |
-| `loom.blacklist` | `tombstoned_at` | `presence` (set widens) | namespace | `blacklist.add` | 279 |
+| `loom.blacklist` | `tombstoned_at` | `presence` (set widens) | namespace | `blacklist.remove` | 279 |
 | `loom.code_repo_audience` | `audience_grants` | `set_diff` (an added item widens) | namespace | `code.repo.set_access` | 354 |
 | `loom.code_repo_groups` | `is_deleted` | `flag_on_restrictive` | org | `code.repo_group.set` | 279 |
 | `loom.code_repo_groups` | `members` | `set_diff` (an added item widens) | org | `code.repo_group.set` | 279 |
@@ -155,7 +155,7 @@ burst raised with the rate cut records both.
 | `loom.knowledge_sources` | `reads_as` | `set_diff` (an added item widens) | namespace | `knowledge.source.update` | 279 |
 | `loom.knowledge_sources` | `sync_paused` | `flag_on_restrictive` | namespace | `knowledge.source.update` | 365 |
 | `loom.legal_holds` | the row | `presence` (set restricts; while `state` = `active`) | namespace | `knowledge.legal_hold.release` | 279 |
-| `loom.legal_holds` | `state` | `per_value` (active restrictive, released widening; another value unclassified) | namespace | `knowledge.legal_hold.place` | 279 |
+| `loom.legal_holds` | `state` | `per_value` (active restrictive, released widening; another value unclassified) | namespace | `knowledge.legal_hold.release` | 279 |
 | `loom.legal_holds` | `targets` | `set_diff` (an added item restricts) | namespace | `knowledge.legal_hold.update` | 279 |
 | `loom.machine_identities` | `acting_for` | `per_value` ('' widening, attribution widening, strict restrictive; another value unclassified) | org | `/v1/admin/bots.create` | 321 |
 | `loom.machine_identities` | `active` | `flag_off_restrictive` | org | `/v1/admin/bots.create` | 279 |
@@ -252,29 +252,29 @@ again, `—` where none does. A **self-service** change is made again by the per
 
 | Kind | Change | Control | Redo | Self-service |
 | --- | --- | --- | --- | --- |
-| `blacklist` | blacklist pattern lifted | Settings → Memory | a namespace admin lifts it again | no |
+| `blacklist` | blacklist pattern lifted | Settings → Memory | a namespace admin lifts it again (`blacklist.remove`) | no |
 | `budget.consumer` | latency budget raised | — | a platform admin raises it again (`/v1/admin/budget.set`) | no |
 | `budget.op` | latency budget raised | — | a platform admin raises it again (`/v1/admin/budget.set`) | no |
 | `code_repo_groups` | repository group widened | — | an org admin sets the group again (`code.repo_group.set`) | no |
 | `code_repos` | repository opened | Repositories → Access | a repository admin sets its access again (`code.repo.set_access`), or adds it again (`code.repo.add`) | no |
 | `collections` | collection restored, or moved under a wider parent | Documents | a collection admin moves it again (`collection.move`) or restores it (`collection.create`) | no |
-| `delegation_consents` | consent to a bot given or widened | — | the person accepts the bot's next consent link | yes |
+| `delegation_consents` | consent to a bot given or widened | — | the person accepts the bot's next consent link (`delegation.grant`) | yes |
 | `knowledge_group_members` | source group member added | Document sources | the source's next sync lists the members again; a namespace admin can sync now (`knowledge.source.sync_now`) | no |
 | `knowledge_source_rules` | exclusion rule removed | Document sources | a namespace admin removes the rule again (`knowledge.source.set_rules`) | no |
-| `knowledge_sources` | source opened or resumed | Document sources | a namespace admin sets the source's access again, or resumes it (`knowledge.source.update`) | no |
-| `legal_holds` | legal hold released or narrowed | Holds and erasures → Legal holds | a namespace admin releases the hold again, or takes its targets out again | no |
-| `machine_identities` | bot widened | — | a platform admin runs `loom bot create --replace` with the bot's settings | no |
+| `knowledge_sources` | source opened, resumed or kept | Document sources | a namespace admin sets the source's access again, or resumes it (`knowledge.source.update`); a source whose removal the restore made again is added again (`knowledge.source.add`) | no |
+| `legal_holds` | legal hold released or narrowed | Holds and erasures → Legal holds | a namespace admin releases the hold again (`knowledge.legal_hold.release`), or takes its targets out again (`knowledge.legal_hold.update`) | no |
+| `machine_identities` | bot widened | — | a platform admin runs `loom bot create --replace` with the bot's settings (`/v1/admin/bots.create`) | no |
 | `namespace_grants` | access granted | — | a namespace admin grants it again from the namespace's members (`grants.create`) | no |
 | `namespace_invites` | invitation opened | — | a namespace admin invites again (`grants.invite`) | no |
 | `namespaces` | namespace opened, or a limit of it raised | — | a namespace admin sets it again in the namespace's settings (`namespace.register`) | no |
 | `org_admins` | org admin added | — | an org admin adds the admin again (`org.admin.add`) | no |
 | `org_retention` | org retention lengthened | — | an org admin sets it again (`org.set_retention`) | no |
-| `principal_groups` | directory group member added | — | the org admin runs a full re-provisioning from the identity provider | yes |
+| `principal_groups` | directory group member added | — | the org admin runs a full re-provisioning from the identity provider (`/scim/v2/Groups`) | yes |
 | `ratelimit.namespace` | rate limit raised | — | a platform admin raises it again (`/v1/admin/ratelimit.set`) | no |
 | `ratelimit.org` | rate limit raised | — | a platform admin raises it again (`/v1/admin/ratelimit.set`) | no |
 | `ratelimit.subject` | rate limit raised | — | a platform admin raises it again (`/v1/admin/ratelimit.set`) | no |
 | `revoked_tokens` | token revocation lifted | — | a platform admin lifts it again (`/v1/admin/revoke_subject`); a revocation past its token's expiry needs nothing | no |
-| `scim_users` | directory user added or reactivated | — | the org admin runs a full re-provisioning from the identity provider | yes |
+| `scim_users` | directory user added or reactivated | — | the org admin runs a full re-provisioning from the identity provider (`/scim/v2/Users`) | yes |
 | `service_accounts` | token or service account access widened | Settings → Tokens | its owner creates it again (`/v1/me/service_accounts.create`) | yes |
 | `setting` | deployment setting widened | Deployment settings | a platform admin sets it again (`/v1/admin/settings.set`) | no |
 | `speaker_suppressions` | words-kept-out entry removed, or a document let back in | Holds and erasures → Erasures | an admin of the namespace removes the entry again, or lets the document back in with its link (`erasure.suppressions_remove`, with `address` for one document) | no |

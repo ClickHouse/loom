@@ -19556,3 +19556,112 @@ def test_request_alerts_only_reach_the_signed_in_organization(
     for role in ("org_admin", "platform_admin"):
         assert poll(healthy, failed, role).status_code == 403
     assert poll(failed, failed, "viewer").status_code == 403
+
+
+def test_a_restores_widening_events_read_only_where_their_changes_were_filed(
+    control_plane_url, mint_test_token
+) -> None:
+    """`loom reconcile` files each `governance.restore_not_reapplied` event where the
+    change's own record was filed (`server/cli/journal_widening.py`): here one on a
+    restricted namespace P, one on a standard namespace N, one on the org and one on the
+    deployment. A reader of P reads P's, by name and org-wide; a reader of N alone reads N's
+    and neither P's nor the org's; an org admin with no grant on P reads N's and the org's
+    and none of P's; no token of the org, a platform admin's included, reads the
+    deployment's. Each subject holds ids and the redo, never a value."""
+    from server.cli.journal_widening import EVENT
+    from server.cli.restore_report import NotReapplied
+    from server.core.governance_fields import REDO
+    from server.erasure.app.replay import REPLAY_ACTOR
+    from server.observability import audit
+
+    org, tag = unique_org("leak-restore-events"), uuid.uuid4().hex[:6]
+    p, n = f"vault-{tag}", f"open-{tag}"
+    vault_admin, reader_p = f"vera-{tag}@example.com", f"rita-{tag}@example.com"
+    # Before the org's first call: the server reads its directory once and keeps it.
+    _restricted(org, p, vault_admin)
+    _register({**_restricted_row(org, n, vault_admin, "standard"), "classification": "standard"})
+    _grant(org, p, reader_p, "viewer", by=vault_admin)
+    filed = {"p": (org, p), "n": (org, n), "org": (org, "-"), "deployment": ("-", "-")}
+    marks = {where: f"rec-{where}-{tag}" for where in filed}
+
+    def subject(where: str) -> dict[str, Any]:
+        redo = REDO["namespace_grants"]
+        row = NotReapplied(
+            restore_id=f"restore-{tag}",
+            record_id=marks[where],
+            entry=0,
+            seq=1,
+            kind="namespace_grants",
+            change_id=f"change-{tag}",
+            committed_at=datetime.now(UTC),
+            fields=["role"],
+            ids={"subject": "public"},
+            label=redo.label,
+            control=redo.control,
+            redo=redo.how,
+            part="whole",
+            filed=filed[where],
+            event="would write",
+        )
+        return row.model_dump(mode="json", exclude={"filed", "event"})
+
+    async def file_events() -> None:
+        for where, (org_, namespace) in filed.items():
+            await audit.emit_strict(
+                EVENT,
+                org=org_,
+                namespace=namespace,
+                actor=REPLAY_ACTOR,
+                subject=subject(where),
+                request_id=f"restore-{tag}:{marks[where]}:0",
+            )
+
+    _in_process.run(file_events)
+
+    def person(name: str, namespaces: list[str], roles: list[str]) -> str:
+        return mint_test_token(
+            org=org,
+            namespaces=namespaces,
+            roles=roles,
+            subject=name if "@" in name else f"{name}-{tag}@example.com",
+            is_service_account=False,
+        )
+
+    def read(token: str, namespace: str | None = None) -> set[str]:
+        body = {"org": org, "event_type": EVENT, "limit": 100}
+        r = _post(control_plane_url, token, "audit.list", {**body, "namespace": namespace})
+        assert r.status_code == 200, r.text[:300]
+        assert marks["deployment"] not in r.text, r.text[:300]
+        rows = r.json()["rows"]
+        for row in rows:
+            got = json.loads(row["subject"])
+            assert set(got) == set(subject("p")), sorted(got)
+            assert got["ids"] == {"subject": "public"}, got
+        return {w for w, m in marks.items() if any(m in row["subject"] for row in rows)}
+
+    tokens = {
+        "reader_p": person(reader_p, [p], ["viewer"]),
+        "reader_n": person("nina", [n], ["viewer"]),
+        "org_admin": person("boss", ["*"], ["org_admin"]),
+        "platform_admin": person("pat", ["*"], ["platform_admin"]),
+    }
+    # The positive control: the events were written and the reader of P reads P's.
+    wait_until(
+        lambda: read(tokens["reader_p"], p) == {"p"},
+        max_wait=15,
+        description="the reader of P reads P's event",
+    )
+    # A call naming `-` names no namespace: it reads as the org-wide read does.
+    expected = {
+        ("reader_p", None): {"p"},
+        ("reader_p", p): {"p"},
+        ("reader_n", None): {"n"},
+        ("reader_n", p): set(),
+        ("reader_n", "-"): {"n"},
+        ("org_admin", None): {"n", "org"},
+        ("org_admin", p): set(),
+        ("platform_admin", None): {"n", "org"},
+        ("platform_admin", p): set(),
+    }
+    for (who, namespace), shown in expected.items():
+        assert read(tokens[who], namespace) == shown, (who, namespace)

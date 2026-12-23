@@ -9,6 +9,7 @@ import asyncio
 import json
 import re
 import uuid
+from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -29,8 +30,10 @@ from server.core import (
 from server.core import governance_journal_store as journal_store
 from server.core.governance_fields import (
     GOVERNED_FIELDS,
+    GOVERNED_SETTINGS,
     NO_CONTROL,
     OVERRIDE_LIMITS,
+    QUOTA_UNIT_RULES,
     REDO,
     UNREAD,
     holds,
@@ -87,11 +90,14 @@ def _records(
     at: datetime,
     *,
     change_id: str = "",
+    pairs: Sequence[tuple[Mapping[str, Any] | None, Mapping[str, Any] | None]] = (),
+    config_generation: str = "",
 ) -> list[dict[str, Any]]:
-    """The outbox rows a governed write of one row commits: its restrictive record just
-    before `at`, its widening one at `at`, as `governed_write` writes them."""
+    """The outbox rows a governed write of one row (or of each of `pairs`) commits: its
+    restrictive record just before `at`, its widening one at `at`, as `governed_write`
+    writes them."""
     restrictive, widening = governance_journal._changes(
-        table, [(old, new)], actor="alice@example.com", default=UNREAD
+        table, list(pairs) or [(old, new)], actor="alice@example.com", default=UNREAD
     )
     change_id = change_id or uuid.uuid4().hex
     rows = []
@@ -108,6 +114,7 @@ def _records(
                 "effect": c.effect,
                 "filed_on": c.filed_on,
                 "change_id": change_id,
+                "config_generation": config_generation,
             }
         )
     return rows
@@ -138,6 +145,7 @@ class _Store:
     def __init__(self, monkeypatch: pytest.MonkeyPatch, *rows: tuple[str, dict[str, Any]]) -> None:
         self.rows = {(t, governance_replay.key_of(t, r)): r for t, r in rows}
         self.log: list[str] = []
+        self.tags: list[str] = []
         self.events: list[dict[str, Any]] = []
         self.namespaces = {("acme", "team")}
         self.written_before: set[str] = set()
@@ -151,8 +159,11 @@ class _Store:
     async def column_types(self, table: str, *, ch: Any) -> dict[str, str]:
         return TYPES.get(table, {})
 
-    async def heads(self, table: str, keys: Any, *, ch: Any) -> dict[tuple[Any, ...], Any]:
+    async def heads(
+        self, table: str, keys: Any, *, ch: Any, tag: str = "reconcile.journal.field"
+    ) -> dict[tuple[Any, ...], Any]:
         self.log.append(f"read {table}")
+        self.tags.append(tag)
         found = (self.rows.get((table, governance_replay.key_of(table, k))) for k in keys)
         return {governance_replay.key_of(table, h): h for h in found if h is not None}
 
@@ -269,6 +280,7 @@ def test_a_lost_widening_is_listed_from_the_row_read_before_any_replay(
     run = _run(_journal(ring, rows))
     assert _reconciled(run) == 0
     assert store.log[:2] == [f"read {NS}", f"read {NS}"] and store.log[-1] == f"write {NS}"
+    assert store.tags[:2] == ["reconcile.journal.widening", "reconcile.journal.field"]
     assert [r.status for r in run.report.restrictive] == ["applied"]
     [event] = store.events
     assert (event["event_type"], event["org"], event["namespace"]) == (
@@ -351,6 +363,115 @@ def test_a_failed_event_fails_the_run_and_the_rest_are_written(
         ("namespaces", "failed"),
         ("namespace_grants", "written"),
     ]
+
+
+def test_a_change_whose_restored_row_is_not_read_is_listed_unchecked(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Postgres head keyed apart from its record cannot be read by its key: its change is
+    listed, and its event and the report say it was not checked."""
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    machines = "loom.machine_identities"
+    bot = {"name": "triage", "active": False}
+    rows = _records(machines, bot, {**bot, "active": True}, T0 + timedelta(minutes=1))
+    store = _Store(monkeypatch)
+    run = _run(_journal(ring, rows))
+    assert asyncio.run(run.prepare("postgres")) == 0
+    assert asyncio.run(run.replay("postgres", apply=True, ch=None)) == 0
+    [listed] = run.report.widening
+    [event] = store.events
+    assert (listed.checked, event["subject"]["checked"]) == (False, False)
+    assert "not checked: confirm before redoing" in restore_report.render_text(run.report)
+    assert "read loom.machine_identities" not in store.log
+
+
+@pytest.mark.parametrize("fails", ["heads", "namespaces", "events"])
+def test_a_failed_listing_read_fails_the_run_and_the_restrictive_replay_still_runs(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch, fails: str
+) -> None:
+    old = _ns_head()
+    public = {**old, "visibility": "public"}
+    rows = [
+        *_records(NS, old, public, T0 + timedelta(minutes=1)),
+        *_records(NS, public, {**public, "retention_days": 10}, T0 + timedelta(minutes=2)),
+    ]
+    store = _Store(monkeypatch, (NS, old))
+    heads = store.heads
+
+    async def refused(*a: Any, **kw: Any) -> Any:
+        if fails != "heads" or kw.get("tag") == "reconcile.journal.widening":
+            raise ConnectionError("refused")
+        return await heads(*a, **kw)
+
+    target = {
+        "heads": (governance_replay, "heads"),
+        "namespaces": (journal_widening, "restored_namespaces"),
+        "events": (journal_widening, "written"),
+    }[fails]
+    monkeypatch.setattr(*target, refused)
+    run = _run(_journal(ring, rows))
+    assert _reconciled(run) == 1
+    assert [r.status for r in run.report.restrictive] == ["applied"]
+    assert run.report.widening == [] and store.events == []
+
+
+def test_a_change_the_configuration_made_is_re_applied_from_it_with_no_event(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A record carrying the configuration generation is the configuration's, which
+    writes it again at the next start: the report lists it, and no event asks an admin
+    to redo it."""
+    grant = {**GRANT_KEY, "role": "viewer", "status": "active"}
+    rows = _records(GRANTS, None, grant, T0 + timedelta(minutes=1), config_generation="7")
+    store = _Store(monkeypatch)
+    run = _run(_journal(ring, rows))
+    assert _reconciled(run) == 0
+    assert run.report.widening == [] and store.events == []
+    [held] = run.report.configuration
+    assert (held.record_id, held.kind, held.generation) == (
+        rows[0]["record_id"],
+        "namespace_grants",
+        "7",
+    )
+    assert (held.org, held.namespace, held.ids) == ("acme", "team", {"subject": "public"})
+    assert (
+        f"namespace_grants {held.record_id}#0 on acme/team (subject public): re-applied from "
+        "configuration at generation 7"
+    ) in restore_report.render_text(run.report)
+
+
+def test_a_record_of_several_rows_is_named_once_as_superseded_or_reversing(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    a = {**GRANT_KEY, "subject": "ada@example.com", "role": "viewer", "status": "active"}
+    b = {**a, "subject": "bob@example.com"}
+    revoke = {"status": "revoked", "revoked_at": T0}
+    granted = _records(GRANTS, None, None, T0 + timedelta(minutes=1), pairs=[(None, a), (None, b)])
+    revoked = _records(
+        GRANTS,
+        None,
+        None,
+        T0 + timedelta(minutes=2),
+        pairs=[(a, {**a, **revoke}), (b, {**b, **revoke})],
+    )
+    hold, other = {**HOLD_KEY, "state": "active", "targets": []}, {**HOLD_KEY, "hold_no": 8}
+    other = {**other, "state": "active", "targets": []}
+    placed = _records(
+        HOLDS, None, None, T0 + timedelta(minutes=3), pairs=[(None, hold), (None, other)]
+    )
+    released = _records(
+        HOLDS,
+        None,
+        None,
+        T0 + timedelta(minutes=4),
+        pairs=[(hold, {**hold, "state": "released"}), (other, {**other, "state": "released"})],
+    )
+    _Store(monkeypatch)
+    run = _run(_journal(ring, [*granted, *revoked, *placed, *released]))
+    assert _reconciled(run) == 0
+    assert len(run.report.widening) == 4
+    assert run.report.superseded == [granted[0]["record_id"]]
+    assert run.report.reversals == [(released[0]["record_id"], placed[0]["record_id"])]
 
 
 def test_each_event_is_filed_where_its_change_was(
@@ -588,26 +709,50 @@ def test_every_kind_of_widening_change_has_its_redo() -> None:
         assert len(redo.label) <= 120 and len(redo.control) <= 120 and len(redo.how) <= 300, kind
 
 
-def _shown_labels() -> tuple[set[str], str]:
-    sidebar = (ROOT / "frontend/src/layout/Sidebar.tsx").read_text(encoding="utf-8")
-    pages = set(re.findall(r'label: "([^"]+)"', sidebar))
-    source = "\n".join(
-        p.read_text(encoding="utf-8")
-        for p in (ROOT / "frontend/src").rglob("*.tsx")
-        if ".test." not in p.name
+def test_each_redo_names_the_ops_its_rules_name() -> None:
+    """An event's redo and the journalled-fields table name the same ops for a change."""
+    named: dict[str, set[str]] = defaultdict(set)
+    for (table, _), rule in GOVERNED_FIELDS.items():
+        if table != "loom.runtime_overrides" and rule.redo:
+            named[table.removeprefix("loom.")].add(rule.redo)
+    for kind, (_, rule) in OVERRIDE_LIMITS.items():
+        named[kind].add(rule.redo)
+    named["tenant.quota"] |= {rule.redo for rule in QUOTA_UNIT_RULES.values()}
+    named["setting"] |= {rule.redo for rule in GOVERNED_SETTINGS.values()}
+    missing = sorted(
+        f"{kind}: {op}"
+        for kind, ops in named.items()
+        for op in ops
+        if f"`{op}`" not in REDO[kind].how
     )
-    return pages, source
+    assert not missing, f"REDO does not name the op its rule names: {missing}"
 
 
-def test_each_redo_control_is_a_page_and_tab_the_dashboard_shows() -> None:
-    pages, source = _shown_labels()
+def _page_views() -> dict[str, str]:
+    """Each sidebar page by its label, with the source of the view it opens."""
+    src = ROOT / "frontend/src"
+    sidebar = (src / "layout/Sidebar.tsx").read_text(encoding="utf-8")
+    registry = (src / "views/registry.ts").read_text(encoding="utf-8")
+    loaders = dict(re.findall(r'"?([\w:-]+)"?: \(\) => import\("\./([^"]+)"\)', registry))
+    return {
+        label: (src / f"views/{loaders[view]}.tsx").read_text(encoding="utf-8")
+        for view, label in re.findall(r'id: "([^"]+)",[^{}]*?label: "([^"]+)"', sidebar)
+        if view in loaders
+    }
+
+
+def test_each_redo_control_is_a_page_and_one_of_its_tabs() -> None:
+    views = _page_views()
+    assert {"Settings", "Repositories", "Holds and erasures"} <= set(views)
     for kind, redo in REDO.items():
         if redo.control == NO_CONTROL:
             continue
         page, *tab = redo.control.split(" → ")
-        assert page in pages, f"{kind}: {page!r} is no page of the sidebar"
+        assert page in views, f"{kind}: {page!r} is no page of the sidebar"
         for name in tab:
-            assert f'"{name}"' in source or f">{name}<" in source, f"{kind}: no tab {name!r}"
+            # A tab trigger's text, or a tab's label in the view's map of its tabs.
+            shown = rf'>\s*{re.escape(name)}\s*</TabTrigger>|\w+: "{re.escape(name)}"'
+            assert re.search(shown, views[page]), f"{kind}: {page!r} has no tab {name!r}"
 
 
 # -- the last restore ------------------------------------------------------------------------
@@ -678,6 +823,84 @@ def test_the_last_restore_is_written_as_its_own_named_row() -> None:
     assert row["name"] == "last_restore" and row["published_by"] == "loom-reconcile"
     assert value["points"] == {"governance": (T0 - timedelta(hours=1)).isoformat()}
     assert (value["recovery_target_met"], len(value["reasons"])) == (False, 10)
+
+
+def _recorded(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    recorded: list[dict[str, Any]] = []
+
+    async def record(ch: Any, **kw: Any) -> None:
+        recorded.append(kw)
+
+    monkeypatch.setattr(restore_state, "record", record)
+    return recorded
+
+
+def test_only_an_applied_run_past_its_refusals_is_recorded_as_the_last_restore(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A refused run restored nothing, so no readiness check may warn about it; an applied
+    run past the refusals is recorded however it ends, and a dry run never."""
+    from server.cli import restore as cli_restore
+
+    recorded = _recorded(monkeypatch)
+    future = parse_points([(datetime.now(UTC) + timedelta(hours=1)).isoformat()])
+    report = journal_replay.new_report("clickhouse", future, apply=True, store="")
+    refused = JournalRun(future, report, None)
+    code = asyncio.run(
+        cli_restore.reconcile(
+            "clickhouse", future[0].point, apply=True, ch=None, steps=[], journal=refused
+        )
+    )
+    assert (code, recorded) == (2, [])
+
+    async def passed(*a: Any, **kw: Any) -> str:
+        return ""
+
+    async def failed_step(*a: Any, **kw: Any) -> int:
+        return 1
+
+    monkeypatch.setattr(cli_restore, "_refusal", passed)
+    monkeypatch.setattr(cli_restore, "_reconciled", failed_step)
+    for apply in (False, True):
+        run = _run(None, apply=apply)
+        code = asyncio.run(
+            cli_restore.reconcile("clickhouse", T0, apply=apply, ch=None, steps=[], journal=run)
+        )
+        assert code == 1
+    [row] = recorded
+    assert (row["met"], row["reasons"]) == (False, [cli_restore._UNMET[1]])
+
+
+def test_an_applied_run_with_no_journal_store_is_recorded_and_still_exits_3(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import argparse
+
+    from server.cli import restore as cli_restore
+
+    recorded = _recorded(monkeypatch)
+    connected: list[bool] = []
+
+    def run_connected(go: Any, *, org_free: Any) -> Any:
+        connected.append(True)
+        return asyncio.run(go(None))
+
+    monkeypatch.setattr(journal_store, "configured", lambda: "")
+    monkeypatch.setattr(cli_restore, "run_connected", run_connected)
+    for dry_run in (True, False):
+        args = argparse.Namespace(
+            restored="clickhouse",
+            point=[T0.isoformat()],
+            dry_run=dry_run,
+            allow_live=False,
+            json=False,
+            report=None,
+            journal_read_only=False,
+        )
+        assert cli_restore._cmd_reconcile(args) == 3
+    assert connected == [True]
+    [row] = recorded
+    assert row["met"] is False and row["reasons"]
 
 
 def test_the_doctor_line_reads_the_last_restore_as_readiness_does(

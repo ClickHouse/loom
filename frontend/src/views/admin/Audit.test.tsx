@@ -196,6 +196,13 @@ describe("Audit rows", () => {
       );
     });
 
+    it("asks for a check before redoing a change whose restored row was not read", () => {
+      expect(summarize("governance.restore_not_reapplied", { ...event, checked: false })).toMatch(
+        /\. not checked: confirm before redoing$/,
+      );
+      expect(summarize("governance.restore_not_reapplied", { ...event, checked: true })).not.toContain("not checked");
+    });
+
     it("tells the person a self-service change is theirs to make again", () => {
       const consent = {
         ...event,

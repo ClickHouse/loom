@@ -242,7 +242,7 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
     ("loom.legal_holds", "state"): FieldRule(
         "per_value",
         "namespace",
-        "knowledge.legal_hold.place",
+        "knowledge.legal_hold.release",
         values={"active": "restrictive", "released": "widening"},
     ),
     ("loom.legal_holds", "targets"): FieldRule(
@@ -487,7 +487,7 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
     ),
     # -- blacklist: a lifted pattern lets its matches be written again
     ("loom.blacklist", "tombstoned_at"): FieldRule(
-        "presence", "namespace", "blacklist.add", set_restricts=False
+        "presence", "namespace", "blacklist.remove", set_restricts=False
     ),
     # -- a person erasure's keep-out entries
     ("loom.speaker_suppressions", ""): FieldRule(
@@ -1081,7 +1081,8 @@ REDO: Final[Mapping[str, Redo]] = {
     "legal_holds": Redo(
         "legal hold released or narrowed",
         "Holds and erasures → Legal holds",
-        "a namespace admin releases the hold again, or takes its targets out again",
+        "a namespace admin releases the hold again (`knowledge.legal_hold.release`), or takes "
+        "its targets out again (`knowledge.legal_hold.update`)",
     ),
     "revoked_tokens": Redo(
         "token revocation lifted",
@@ -1095,10 +1096,11 @@ REDO: Final[Mapping[str, Redo]] = {
         "a namespace admin removes the rule again (`knowledge.source.set_rules`)",
     ),
     "knowledge_sources": Redo(
-        "source opened or resumed",
+        "source opened, resumed or kept",
         "Document sources",
         "a namespace admin sets the source's access again, or resumes it "
-        "(`knowledge.source.update`)",
+        "(`knowledge.source.update`); a source whose removal the restore made again is added "
+        "again (`knowledge.source.add`)",
     ),
     "knowledge_group_members": Redo(
         "source group member added",
@@ -1106,8 +1108,18 @@ REDO: Final[Mapping[str, Redo]] = {
         "the source's next sync lists the members again; a namespace admin can sync now "
         "(`knowledge.source.sync_now`)",
     ),
-    "principal_groups": Redo("directory group member added", NO_CONTROL, _REPROVISION, True),
-    "scim_users": Redo("directory user added or reactivated", NO_CONTROL, _REPROVISION, True),
+    "principal_groups": Redo(
+        "directory group member added",
+        NO_CONTROL,
+        f"{_REPROVISION} (`/scim/v2/Groups`)",
+        True,
+    ),
+    "scim_users": Redo(
+        "directory user added or reactivated",
+        NO_CONTROL,
+        f"{_REPROVISION} (`/scim/v2/Users`)",
+        True,
+    ),
     "service_accounts": Redo(
         "token or service account access widened",
         "Settings → Tokens",
@@ -1139,16 +1151,19 @@ REDO: Final[Mapping[str, Redo]] = {
     "machine_identities": Redo(
         "bot widened",
         NO_CONTROL,
-        "a platform admin runs `loom bot create --replace` with the bot's settings",
+        "a platform admin runs `loom bot create --replace` with the bot's settings "
+        "(`/v1/admin/bots.create`)",
     ),
     "delegation_consents": Redo(
         "consent to a bot given or widened",
         NO_CONTROL,
-        "the person accepts the bot's next consent link",
+        "the person accepts the bot's next consent link (`delegation.grant`)",
         True,
     ),
     "blacklist": Redo(
-        "blacklist pattern lifted", "Settings → Memory", "a namespace admin lifts it again"
+        "blacklist pattern lifted",
+        "Settings → Memory",
+        "a namespace admin lifts it again (`blacklist.remove`)",
     ),
     "speaker_suppressions": Redo(
         "words-kept-out entry removed, or a document let back in",
