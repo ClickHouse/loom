@@ -1847,6 +1847,9 @@ type FactsTraverseInput = wire.FactsTraverseInput
 // FactsTraverseOutput is the response from facts.traverse.
 type FactsTraverseOutput = wire.FactsTraverseOutput
 
+// FeedingSource is a model used by Loom operations.
+type FeedingSource = wire.FeedingSource
+
 // FindingEvidence is a model used by Loom operations.
 type FindingEvidence = wire.FindingEvidence
 
@@ -4768,6 +4771,12 @@ type ProposalSource = wire.ProposalSource
 
 // ProtectedPrefixOut is a model used by Loom operations.
 type ProtectedPrefixOut = wire.ProtectedPrefixOut
+
+// PublicGrantCounts is a model used by Loom operations.
+type PublicGrantCounts = wire.PublicGrantCounts
+
+// PublicGrantPreview is a model used by Loom operations.
+type PublicGrantPreview = wire.PublicGrantPreview
 
 // PushConfigureInput is a model used by Loom operations.
 type PushConfigureInput = wire.PushConfigureInput

@@ -15,7 +15,6 @@ from datetime import datetime
 from typing import Any, Literal
 
 from server.core import ch_params, governance_journal, grant_cache, pg, pg_grants, pg_mirrors
-from server.core.ch import sequential_reads as ch_sequential_reads
 from server.core.datetimes import to_naive_utc
 from server.core.grant_sql import (
     GRANT_RANK_SQL,
@@ -935,28 +934,3 @@ async def ranked_live_grants(
         params={"org": org, "subs": [s.lower() for s in subjects], "lim": int(limit)},
     )
     return list(rows or [])
-
-
-async def lineage_reach(
-    org: str, namespaces: list[str], *, ch: _CHClient | None = None
-) -> dict[str, int]:
-    """Each subject's highest live grant over `namespaces` (a collection's lineage), as
-    its rank: what a collection placed under them inherits."""
-    if not namespaces:
-        return {}
-    if pg.enabled():
-        rows = await pg.fetch_rows(
-            f"SELECT subject, max({pg_grants.RANK}) AS rank FROM loom.namespace_grants"
-            f" WHERE org = $1 AND namespace = ANY($2::text[]) AND {LIVE_GRANT} GROUP BY subject",
-            org,
-            namespaces,
-        )
-    else:
-        with ch_sequential_reads():
-            rows = await (ch or _default_client()).query_all(
-                f"SELECT subject, max({GRANT_RANK_SQL}) AS rank FROM loom.namespace_grants FINAL"
-                " WHERE org = {org:String} AND namespace IN {nss:Array(String)}"
-                f" AND {LIVE_GRANT} GROUP BY subject",
-                params={"org": org, "nss": namespaces},
-            )
-    return {str(r["subject"]): int(r["rank"]) for r in rows if int(r["rank"])}

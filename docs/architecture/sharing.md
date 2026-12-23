@@ -200,6 +200,12 @@ and none of that collection's children, and at most to read: a `public` grant ab
 its login handle. A person's grant ranks a row under `public` as no grant of theirs,
 and revoking a person never takes the public principal's rows.
 
+The public's grant stops at its collection because a person decided it on that
+collection's dry run, which counts that collection alone. A child created or moved under
+it later was never counted, and would otherwise reach anyone a reply goes to with no org
+admin's confirm. Everyone in the org is a bounded set of people, so `everyone` keeps
+walking the tree; the public is not, so each collection it reads is granted on its own.
+
 **An agent's files** go in a collection of its own (say `col-agent-<id>`) granted to
 `agent:<id>`: whoever the service signs in with that agent reads them. An agent's search
 and listing name its collections explicitly (`knowledge.search` and `knowledge.list` with
@@ -211,6 +217,33 @@ files; a chat's attachments go in the user's `@me` with the conversation as thei
 admin. The group lands in that org; a member is a user id, held as `user:<id>`.
 Membership is read by Loom on every request, never claimed by a token, so removing a
 member takes effect within the consistency window below.
+
+### Public grants
+
+`grants.create` of `public` is its own path (`server/identity/app/public_grant.py`). It
+is refused unless the collection is shared and not restricted, the role is `viewer`, and
+the caller is an admin of the collection (the op's role) and an org admin
+(`authz.org_wide_admin`); then it waits for every live replica to read public grants
+(`machines.require_fleet` at the audience migration), so no older build serves a child of
+the collection under `public`. A dry run counts what the grant opens and what stays
+withheld, over what the caller reads, and writes those counts in an audit row of its own
+(`grants.public_preview`), waited for. The confirm sends back the dry run's hash, which
+covers the collection's live grants, its label settings and the removal entries the grant
+would lapse (`namespace_labels.lapse_entries`), never a count: the hash computed again
+must match (else 409 `preview_changed`), and the caller's own record with that hash must
+exist from the last day (else 409 `preview_required`). The hash, its check and the write
+run under the collection's account claim, so two confirms never pass the same check; the
+counts are taken before it, since a count of a large collection could outlast the claim's
+bound. The confirm writes the row as any grant (`store_grant` with `public_grant`), whose
+governance journal record widens.
+Over MCP the subject `public` is a field only a person gives (`Operation.person_fields`),
+so an agent's call is refused with `OP_NOT_ON_MCP`.
+
+`collection.move` is journalled by its effect on who reads the collection: each side's
+reach is that of the collection's lineage under the parent (`sharing.reach_map`), the
+collection first, where a public grant counts on the collection alone. A move under a
+collection granted to the public so records no widening for the public, which reads the
+moved collection no more than before.
 
 ## Reading for an audience
 

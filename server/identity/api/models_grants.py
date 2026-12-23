@@ -38,6 +38,69 @@ class GrantsCreateInput(BaseModel):
     # the explicit "yes, lower it". Same-role re-creates and upgrades never
     # need it.
     replace: bool = False
+    # For the subject `public`: answer what the grant would open (`preview`) and grant
+    # nothing. A grant to `public` sent without `preview_sha256` answers the same.
+    dry_run: bool = False
+    # For the subject `public`: the `preview.preview_sha256` of the caller's own dry run
+    # within the last 24 hours, which grants once the collection's grants and lapsing
+    # removals are still what that dry run saw.
+    preview_sha256: str = Field(default="", max_length=64)
+
+
+class WithheldTarget(BaseModel):
+    # A place whose rows were written from a namespace the change narrows.
+    namespace: str = Field(max_length=256)
+    # The rows there that only readers of that namespace would still be served, as the
+    # removal summary estimates them as of each entry's last count: head rows, each with
+    # its chunks, embeddings and fields, over the place and its derived shadow, which can
+    # count shadow rows the caller cannot read.
+    rows: int = Field(ge=0)
+    # False while one of the place's entries has not been counted yet: `rows` is then a
+    # lower bound.
+    counted: bool = True
+    # `rows` by the rule each removal rested on (`everyone`, `public`, `org_readable`,
+    # `default_label`).
+    by_rule: dict[str, int] = Field(default_factory=dict)
+
+
+class FeedingSource(BaseModel):
+    """A document source that writes into the collection."""
+
+    name: str = Field(max_length=256)
+    # The source's kind, as `knowledge.source.list` names it.
+    kind: str = Field(max_length=64)
+    # How its last sync pass ended, as `knowledge.source.list` shows it to every reader of
+    # the collection; '' when it never ran or its state is its owner's alone.
+    sync_status: str = Field(max_length=64)
+    # When that pass finished (UTC); None when none did.
+    last_synced_at: datetime | None = None
+
+
+class PublicGrantCounts(BaseModel):
+    """What a grant of a collection to `public` opens and what stays withheld from it,
+    counted over what the caller reads."""
+
+    # The collection's current documents written for no one user.
+    items_readable: int = Field(ge=0)
+    # Its live memory rows and active records.
+    rows_readable: int = Field(ge=0)
+    # The sources that write into it, by name, at most 200.
+    feeding_sources: list[FeedingSource] = Field(default_factory=list, max_length=200)
+    # True when `feeding_sources` was cut at 200.
+    feeding_sources_truncated: bool = False
+    # Each place the caller reads whose rows the grant's lapsing removals withhold from
+    # readers outside the collection, with their estimated count by removal rule.
+    lapsed_withheld: list[WithheldTarget] = Field(default_factory=list)
+    # True when `lapsed_withheld` was cut at its first 200 places.
+    lapsed_withheld_truncated: bool = False
+    # Rows of the collection's derived shadow the caller reads that stay withheld from
+    # `public`: each was written from a namespace the public does not reach.
+    shadow_rows_withheld: int = Field(ge=0)
+
+
+class PublicGrantPreview(PublicGrantCounts):
+    # Send it back as `preview_sha256` to grant.
+    preview_sha256: str
 
 
 class GrantsCreateOutput(BaseModel):
@@ -46,10 +109,18 @@ class GrantsCreateOutput(BaseModel):
     # The subject as the request spelled it (the row is stored under the login handle
     # of the account whose verified email it is, else as spelled).
     subject: str
-    # The role now active for the subject.
+    # The role now active for the subject, or on a dry run the role it would get.
     role: GrantRoleStr
-    # When the grant row was written (UTC).
-    granted_at: datetime
+    # False for a dry run's answer: nothing was granted.
+    granted: bool = True
+    # When the grant row was written (UTC); None on a dry run.
+    granted_at: datetime | None = None
+    # A dry run of a grant to `public`: what it would open, and its hash.
+    preview: PublicGrantPreview | None = None
+    # A confirmed grant to `public`: the counts of the dry run it confirmed.
+    previewed: PublicGrantCounts | None = None
+    # A confirmed grant to `public`: the same counts taken again as it was granted.
+    applied: PublicGrantCounts | None = None
 
 
 class GrantsListInput(ReplyChars):
@@ -133,19 +204,6 @@ class GrantsRevokeInput(BaseModel):
     # grants, per place the caller reads, and change nothing. Refused wherever the revoke
     # would be.
     dry_run: bool = False
-
-
-class WithheldTarget(BaseModel):
-    # A place whose rows were written from the namespace the revoke narrows.
-    namespace: str = Field(max_length=256)
-    # The rows there that only readers of that namespace would still be served, as the
-    # removal summary estimates them as of each entry's last count: head rows, each with
-    # its chunks, embeddings and fields, over the place and its derived shadow, which can
-    # count shadow rows the caller cannot read.
-    rows: int = Field(ge=0)
-    # False while one of the place's entries has not been counted yet: `rows` is then a
-    # lower bound.
-    counted: bool = True
 
 
 class GrantsRevokeOutput(BaseModel):

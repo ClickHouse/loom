@@ -1,0 +1,201 @@
+"""A grant of a collection to `public`: a dry run of what it opens, then a confirm with the
+dry run's hash (docs/features/namespaces-and-sharing.md#public-grants).
+
+A collection admin who is also an org admin grants a shared collection that is not
+restricted to `public`, as viewer, once every live replica reads public grants. The dry
+run counts what the grant opens and what stays withheld, over what the caller reads, and
+records those counts in an audit row of its own that it waits for, so the confirm reads
+back what the person saw: a confirm by another caller, or a day later, finds no record
+and is refused. The hash covers the collection's grants, its label settings and the
+removal entries the grant lapses, never a count: a document synced between the two calls
+changes nothing, a new grant or a newly lapsing entry refuses the confirm. The hash, its
+check and the grant run under the collection's account claim, so two confirms never pass
+the same check; the counts are taken before it.
+"""
+
+from __future__ import annotations
+
+from typing import Final
+
+from pydantic import ValidationError as ModelInvalid
+
+from server.auth import authz, machines, namespace_labels, reach
+from server.auth.context import current_auth
+from server.auth.grant_claims import account_change
+from server.core import label_scope, naming
+from server.core.ch import get_client
+from server.core.datetimes import parse_iso_dt
+from server.core.errors import AuthInsufficientError, PreconditionFailedError, ValidationError
+from server.core.logging_config import request_id_var
+from server.core.principals import PUBLIC
+from server.identity.api.models_grants import (
+    FeedingSource,
+    GrantsCreateInput,
+    GrantsCreateOutput,
+    PublicGrantCounts,
+    PublicGrantPreview,
+)
+from server.identity.app import namespace_classification
+from server.identity.app.grants import enforce_principal_target, store_grant, withheld_target
+from server.identity.domain import widening
+from server.identity.store import grants as grants_repo
+from server.identity.store import public_previews
+from server.knowledge.app.document_reads import shared_document_count
+from server.knowledge.app.sources import source_syncs
+from server.memory.app.labels import shadow_rows_withheld
+from server.memory.app.provenance import writer_actor
+from server.memory.app.query import memory_tally
+from server.memory.app.records import record_tally
+from server.memory.app.search import pg_validation
+from server.observability import audit
+
+# The feeding sources one answer lists; the model holds it to the same bound.
+# not a setting: a reply page bound
+FEEDING_SOURCES_MAX: Final = 200
+
+
+async def handle_public_grant(input: GrantsCreateInput) -> GrantsCreateOutput:
+    """`grants.create` of `public`: refused unless the collection may be opened and the
+    caller may open it; then a dry run's answer, or with the hash of the caller's own dry
+    run the grant, answered with the dry run's counts and the counts taken again."""
+    org, ns = input.org, input.namespace
+    enforce_principal_target(ns, PUBLIC, public_grant=True)
+    if await namespace_classification.is_restricted(org, ns):
+        raise ValidationError(
+            "a restricted collection is never granted to public", reason="public_grant_restricted"
+        )
+    auth = current_auth()
+    if auth is not None and not authz.org_wide_admin(auth, org):
+        raise AuthInsufficientError(
+            "granting a collection to public needs its admin who is also an org admin",
+            reason="public_grant_admin",
+        )
+    if input.role != "viewer":
+        raise ValidationError("public holds viewer only", reason="public_grant_role")
+    # The first grant to `public` waits for every replica to read it: one opens only its
+    # own collection, never the children an older build would serve under it.
+    await machines.require_fleet(get_client(), reach.AUDIENCE_MIGRATION)
+    actor = writer_actor()
+    # Counted before the claim: the confirm checks no count, and counting a large
+    # collection could outlast the claim's bound.
+    counts = await count(org, ns)
+    async with account_change(org, ns):
+        preview_sha256 = await decision_hash(org, ns)
+        if input.dry_run or not input.preview_sha256:
+            await record_preview(org, ns, counts, preview_sha256, actor)
+            return GrantsCreateOutput(
+                org=org,
+                namespace=ns,
+                subject=PUBLIC,
+                role="viewer",
+                granted=False,
+                preview=PublicGrantPreview(**dict(counts), preview_sha256=preview_sha256),
+            )
+        if input.preview_sha256 != preview_sha256:
+            raise PreconditionFailedError(
+                "the collection's grants, label settings or lapsing removals changed since "
+                "the dry run: run it again and confirm its preview_sha256",
+                reason="preview_changed",
+            )
+        previewed = await find_preview(org, ns, preview_sha256, actor)
+        if previewed is None:
+            raise PreconditionFailedError(
+                "no dry run of yours on this collection with this preview_sha256 in the last "
+                "24 hours: run it again and confirm its preview_sha256",
+                reason="preview_required",
+            )
+        granted_at, _ = await store_grant(
+            input.model_copy(update={"subject": PUBLIC}), public_grant=True
+        )
+    return GrantsCreateOutput(
+        org=org,
+        namespace=ns,
+        subject=PUBLIC,
+        role="viewer",
+        granted_at=granted_at,
+        previewed=previewed,
+        applied=counts,
+    )
+
+
+async def count(org: str, namespace: str) -> PublicGrantCounts:
+    """What a grant of `namespace` to `public` opens and leaves withheld, counted over what
+    the request reads."""
+    change = label_scope.GrantChange("grant", namespace, subject=PUBLIC)
+    withheld, cut = await namespace_labels.lapse_preview(org, change)
+    sources, sources_cut = await feeding_sources(org, namespace)
+    async with pg_validation.published_reads(org, [namespace, naming.shadow_of(namespace)]):
+        memories, _ = await memory_tally(org, namespace)
+        records, _ = await record_tally(org, namespace)
+        return PublicGrantCounts(
+            items_readable=await shared_document_count(org, namespace),
+            rows_readable=memories + records,
+            feeding_sources=sources,
+            feeding_sources_truncated=sources_cut,
+            lapsed_withheld=[withheld_target(w) for w in withheld],
+            lapsed_withheld_truncated=cut,
+            shadow_rows_withheld=await shadow_rows_withheld(org, namespace),
+        )
+
+
+async def decision_hash(org: str, namespace: str) -> str:
+    """The hash a confirm of a grant of `namespace` to `public` checks: over the
+    collection's live grants, its label settings and the removal entries the grant
+    lapses, never a count."""
+    change = label_scope.GrantChange("grant", namespace, subject=PUBLIC)
+    facts = (await namespace_labels.facts(org, [namespace]))[namespace]
+    grants = await grants_repo.active_on(org, namespace)
+    return widening.decision_hash(
+        {"org": org, "namespace": namespace, "grant": {"subject": PUBLIC, "role": "viewer"}},
+        grants=[(str(g["subject"]), str(g["role"])) for g in grants],
+        labels={
+            "default_label": list(facts.default_label),
+            "working_for": list(facts.working_for),
+        },
+        removals=await namespace_labels.lapse_entries(org, change),
+    )
+
+
+async def feeding_sources(org: str, namespace: str) -> tuple[list[FeedingSource], bool]:
+    """The sources that write into the collection, by name, with how each last synced, at
+    most `FEEDING_SOURCES_MAX`, and whether the list was cut."""
+    syncs = await source_syncs(org, namespace)
+    listed = [
+        FeedingSource(
+            name=name,
+            kind=kind,
+            sync_status=sync.status,
+            last_synced_at=parse_iso_dt(sync.last_synced_at),
+        )
+        for name, kind, sync in syncs[:FEEDING_SOURCES_MAX]
+    ]
+    return listed, len(syncs) > FEEDING_SOURCES_MAX
+
+
+async def record_preview(
+    org: str, namespace: str, counts: PublicGrantCounts, preview_sha256: str, actor: str
+) -> None:
+    """The dry run's record, which its confirm reads back: a write that fails fails the
+    dry run, and nothing is granted either way."""
+    await audit.emit_strict(
+        public_previews.EVENT,
+        org=org,
+        namespace=namespace,
+        actor=actor,
+        subject={"preview_sha256": preview_sha256, "counts": counts.model_dump(mode="json")},
+        request_id=request_id_var.get() or "",
+    )
+
+
+async def find_preview(
+    org: str, namespace: str, preview_sha256: str, actor: str
+) -> PublicGrantCounts | None:
+    """The counts of `actor`'s own dry run with this hash within the last day; None when
+    there is none, or its record does not read as counts."""
+    found = await public_previews.recorded(org, namespace, preview_sha256, actor)
+    if found is None:
+        return None
+    try:
+        return PublicGrantCounts.model_validate(found.get("counts"))
+    except ModelInvalid:
+        return None

@@ -52,6 +52,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.label_scope import RemovalRule
+from server.core.principals import PUBLIC
 from server.core.ttl_cache import TtlCache
 from server.memory.api.models_labels import DERIVED_FROM_REFS_MAX
 from server.memory.app import run_reads
@@ -69,6 +70,7 @@ from server.memory.domain.labels import (
 from server.memory.domain.run_reads import READS_MAX, RunReads, entry_text
 from server.memory.store import label_sets, label_sets_pg
 from server.memory.store.label_sets import RemovalKey
+from server.memory.store.reads import shadow_rows
 from server.observability import metrics, run_context
 from server.operations.base import Role
 from server.settings import settings
@@ -617,6 +619,29 @@ async def _grant_target_facts(org: str, target: str, names: Collection[str]) -> 
         granted_everyone=everyone,
         mirrors=frozenset(n for n in names if naming.is_mirror_name(n)),
     )
+
+
+async def shadow_rows_withheld(org: str, namespace: str) -> int:
+    """The rows of `namespace`'s derived shadow that stay withheld from the public once
+    `namespace` is granted to it: those whose label set names a person, or a namespace the
+    public does not reach then. Only the label sets the request's label scope admits are
+    counted, so no row the caller cannot read is."""
+    shadow = naming.shadow_of(namespace)
+    admitted = set((await label_scope.scope(org, [namespace])).shadows.get(shadow, ()))
+    if not admitted:
+        return 0
+    sets = [
+        (i, {label_scope.entry_namespace(e) for e in entries})
+        for i, entries in (await namespace_labels.shadow_sets(org, [shadow])).get(shadow, ())
+        if i in admitted
+    ]
+    named = set().union(*(names for _, names in sets))
+    granted = label_scope.with_change(
+        await namespace_labels.primitives(org, named),
+        label_scope.GrantChange("grant", namespace, subject=PUBLIC),
+    )
+    public = granted.public_direct | granted.audience_public
+    return await shadow_rows(org, shadow, [i for i, names in sets if not names <= public])
 
 
 async def label_for_copy(

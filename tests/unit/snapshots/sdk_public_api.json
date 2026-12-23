@@ -3680,7 +3680,9 @@
           "subject",
           "role",
           "granted_by",
-          "replace"
+          "replace",
+          "dry_run",
+          "preview_sha256"
         ],
         "list": [
           "limit",

@@ -8205,6 +8205,14 @@ type FactsTraverseOutput struct {
 	Coverage        Optional[Coverage]        `json:"coverage,omitempty"`
 }
 
+// FeedingSource is a model used by Loom operations.
+type FeedingSource struct {
+	Name         string           `json:"name"`
+	Kind         string           `json:"kind"`
+	SyncStatus   string           `json:"sync_status"`
+	LastSyncedAt Optional[string] `json:"last_synced_at,omitempty"`
+}
+
 // FindingEvidence is a model used by Loom operations.
 type FindingEvidence struct {
 	MemoryKey     string `json:"memory_key"`
@@ -8321,25 +8329,31 @@ type GrantsCancelInviteOutput struct {
 
 // GrantsCreateInput is the request to grants.create.
 type GrantsCreateInput struct {
-	Org       string  `json:"org"`
-	Namespace string  `json:"namespace"`
-	Subject   string  `json:"subject"`
-	Role      string  `json:"role"`
-	GrantedBy *string `json:"granted_by,omitempty"`
-	Replace   *bool   `json:"replace,omitempty"`
+	Org           string  `json:"org"`
+	Namespace     string  `json:"namespace"`
+	Subject       string  `json:"subject"`
+	Role          string  `json:"role"`
+	GrantedBy     *string `json:"granted_by,omitempty"`
+	Replace       *bool   `json:"replace,omitempty"`
+	DryRun        *bool   `json:"dry_run,omitempty"`
+	PreviewSHA256 *string `json:"preview_sha256,omitempty"`
 }
 
 // GrantsCreateOutput is the response from grants.create.
 type GrantsCreateOutput struct {
-	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored    *bool              `json:"mirrored,omitempty"`
-	Degraded    *[]string          `json:"degraded,omitempty"`
-	Org         string             `json:"org"`
-	Namespace   string             `json:"namespace"`
-	Subject     string             `json:"subject"`
-	Role        string             `json:"role"`
-	GrantedAt   string             `json:"granted_at"`
+	IgnoredArgs *[]string                    `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string           `json:"did_you_mean,omitempty"`
+	Mirrored    *bool                        `json:"mirrored,omitempty"`
+	Degraded    *[]string                    `json:"degraded,omitempty"`
+	Org         string                       `json:"org"`
+	Namespace   string                       `json:"namespace"`
+	Subject     string                       `json:"subject"`
+	Role        string                       `json:"role"`
+	Granted     *bool                        `json:"granted,omitempty"`
+	GrantedAt   Optional[string]             `json:"granted_at,omitempty"`
+	Preview     Optional[PublicGrantPreview] `json:"preview,omitempty"`
+	Previewed   Optional[PublicGrantCounts]  `json:"previewed,omitempty"`
+	Applied     Optional[PublicGrantCounts]  `json:"applied,omitempty"`
 }
 
 // GrantsInviteInput is the request to grants.invite.
@@ -20412,6 +20426,29 @@ type ProtectedPrefixOut struct {
 	SetAt  string `json:"set_at"`
 }
 
+// PublicGrantCounts is a model used by Loom operations.
+type PublicGrantCounts struct {
+	ItemsReadable           int64             `json:"items_readable"`
+	RowsReadable            int64             `json:"rows_readable"`
+	FeedingSources          *[]FeedingSource  `json:"feeding_sources,omitempty"`
+	FeedingSourcesTruncated *bool             `json:"feeding_sources_truncated,omitempty"`
+	LapsedWithheld          *[]WithheldTarget `json:"lapsed_withheld,omitempty"`
+	LapsedWithheldTruncated *bool             `json:"lapsed_withheld_truncated,omitempty"`
+	ShadowRowsWithheld      int64             `json:"shadow_rows_withheld"`
+}
+
+// PublicGrantPreview is a model used by Loom operations.
+type PublicGrantPreview struct {
+	ItemsReadable           int64             `json:"items_readable"`
+	RowsReadable            int64             `json:"rows_readable"`
+	FeedingSources          *[]FeedingSource  `json:"feeding_sources,omitempty"`
+	FeedingSourcesTruncated *bool             `json:"feeding_sources_truncated,omitempty"`
+	LapsedWithheld          *[]WithheldTarget `json:"lapsed_withheld,omitempty"`
+	LapsedWithheldTruncated *bool             `json:"lapsed_withheld_truncated,omitempty"`
+	ShadowRowsWithheld      int64             `json:"shadow_rows_withheld"`
+	PreviewSHA256           string            `json:"preview_sha256"`
+}
+
 // PushConfigureInput is a model used by Loom operations.
 type PushConfigureInput struct {
 	Org       string  `json:"org"`
@@ -25717,9 +25754,10 @@ type WhyPr struct {
 
 // WithheldTarget is a model used by Loom operations.
 type WithheldTarget struct {
-	Namespace string `json:"namespace"`
-	Rows      int64  `json:"rows"`
-	Counted   *bool  `json:"counted,omitempty"`
+	Namespace string            `json:"namespace"`
+	Rows      int64             `json:"rows"`
+	Counted   *bool             `json:"counted,omitempty"`
+	ByRule    *map[string]int64 `json:"by_rule,omitempty"`
 }
 
 // WordView is a model used by Loom operations.

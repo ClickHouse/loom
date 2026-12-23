@@ -2697,6 +2697,25 @@ async def live_tally(
     return (int(row["n"]), row["latest"]) if row else (0, None)
 
 
+async def shadow_rows(
+    org: str, shadow: str, label_set_ids: Sequence[int], *, ch: _CHClient | None = None
+) -> int:
+    """The served memory rows and current documents of the derived shadow `shadow` whose
+    label set is one of `label_set_ids`, which the caller took from its label scope."""
+    if not label_set_ids:
+        return 0
+    ch = ch or _default_client()
+    row = await ch.query_one(
+        "SELECT (SELECT count() FROM loom.memory FINAL WHERE org = {org:String} "
+        "AND namespace = {shadow:String} AND label_set_id IN {ids:Array(UInt64)} "
+        f"AND {SERVED_ROWS}) + (SELECT count() FROM loom.documents FINAL "
+        "WHERE org = {org:String} AND namespace = {shadow:String} "
+        "AND label_set_id IN {ids:Array(UInt64)} AND superseded_at IS NULL) AS n",
+        {"org": org, "shadow": shadow, "ids": list(label_set_ids)},
+    )
+    return int((row or {}).get("n") or 0)
+
+
 async def live_row_count(org: str, namespace: str, *, ch: _CHClient | None = None) -> int:
     """How many memory rows of the namespace are not tombstoned, served or not (unlike
     `live_tally`), with no read scope."""

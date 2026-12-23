@@ -12447,9 +12447,37 @@ fn grants_create() {
     .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
-    let value: clickhouse_loom::GrantsCreateOutput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"subject\":\"sample\",\"role\":\"viewer\",\"granted_at\":\"sample\"}").unwrap();
+    let value: clickhouse_loom::GrantsCreateOutput = serde_json::from_str(
+        "{\"org\":\"sample\",\"namespace\":\"sample\",\"subject\":\"sample\",\"role\":\"viewer\"}",
+    )
+    .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["granted"],
+        serde_json::from_str::<serde_json::Value>("true").unwrap(),
+        "grants.create:granted"
+    );
+    assert_eq!(
+        encoded["granted_at"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "grants.create:granted_at"
+    );
+    assert_eq!(
+        encoded["preview"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "grants.create:preview"
+    );
+    assert_eq!(
+        encoded["previewed"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "grants.create:previewed"
+    );
+    assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "grants.create:applied"
+    );
 }
 #[test]
 fn grants_list() {

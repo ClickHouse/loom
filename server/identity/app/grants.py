@@ -217,9 +217,37 @@ async def handle_grants_create(input: GrantsCreateInput) -> GrantsCreateOutput:
     so no approval step. A pending elevation the new role does not satisfy
     is carried forward; one it satisfies is answered by the grant. A grants-only bot
     grants a person at most its maximum role, and never writes over a wider grant
-    (`bot_flags.check_grant_change`)."""
+    (`bot_flags.check_grant_change`). A grant to `public` takes its own path: a dry run,
+    then a confirm with its hash (`public_grant`)."""
     check = bot_flags.check_grant_change(current_auth(), subject=input.subject, role=input.role)
+    if is_public(input.subject):
+        from server.identity.app.public_grant import handle_public_grant  # it imports this
+
+        return await handle_public_grant(input)
     return await create_grant(input, check)
+
+
+def grants_create_audit_subject(
+    input: GrantsCreateInput, response: dict[str, Any]
+) -> dict[str, Any]:
+    """What `grants.create`'s audit row records: the input, as any op's
+    (`audit.input_subject`); for `public`, whether it granted, the hash, and on a confirm
+    the dry run's counts and those taken again at the grant."""
+    from server.observability import audit
+
+    if not is_public(input.subject):
+        return audit.input_subject(input)
+    preview = response.get("preview") or {}
+    return {
+        "org": input.org,
+        "namespace": input.namespace,
+        "subject": PUBLIC,
+        "role": input.role,
+        "dry_run": not response.get("granted"),
+        "preview_sha256": input.preview_sha256 or preview.get("preview_sha256", ""),
+        "previewed": response.get("previewed"),
+        "applied": response.get("applied"),
+    }
 
 
 async def create_grant(
@@ -616,10 +644,15 @@ async def _revoke_preview(input: GrantsRevokeInput, *, held: bool) -> GrantsRevo
     return GrantsRevokeOutput(
         revoked=False,
         dry_run=True,
-        withheld=[
-            WithheldTarget(namespace=w.target, rows=w.rows, counted=w.counted) for w in withheld
-        ],
+        withheld=[withheld_target(w) for w in withheld],
         withheld_truncated=cut,
+    )
+
+
+def withheld_target(w: namespace_labels.Withheld) -> WithheldTarget:
+    """A place a lapse preview lists, as a dry run answers it."""
+    return WithheldTarget(
+        namespace=w.target, rows=w.rows, counted=w.counted, by_rule=dict(w.by_rule)
     )
 
 

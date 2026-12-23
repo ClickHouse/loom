@@ -281,6 +281,22 @@ async def shared_document_exists(org: str, namespace: str, *, ch: _CHClient | No
     return row is not None
 
 
+async def shared_document_count(org: str, namespace: str, *, ch: _CHClient | None = None) -> int:
+    """How many current documents the namespace itself holds written for no one user
+    (`user_id` is '-'), under the request's label scope with no shadow row: those a
+    reader of the namespace is served whoever they are."""
+    ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org}
+    scope = label_scope.without_shadows(await label_scope.scope(org, [namespace]))
+    names = label_scope.namespaces_sql(scope, params)
+    row = await ch.query_one(
+        "SELECT count() AS n FROM loom.documents FINAL "
+        f"WHERE org = {{org:String}} AND {names} AND superseded_at IS NULL AND user_id = '-'",
+        params=params,
+    )
+    return int((row or {}).get("n") or 0)
+
+
 async def current_document_counts(
     org: str, namespaces: list[str], *, ch: _CHClient | None = None
 ) -> dict[str, int]:

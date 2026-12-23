@@ -406,12 +406,16 @@ async def handle_collection_move(input: CollectionMoveInput) -> CollectionMoveOu
 async def _moved(
     org: str, current: dict[str, Any], row: dict[str, Any]
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """The stored and the moved row, each `parent` with the reach its lineage grants, for
-    the governance journal: a move under a parent fewer subjects reach restricts."""
+    """The stored and the moved row, each `parent` with the reach the collection's lineage
+    under it grants (`sharing.reach_map`), for the governance journal: a move under a
+    parent fewer subjects reach restricts. The public principal's grant counts on the
+    collection itself alone, the same on both sides, so a move never records one."""
     tree = await sharing.load_tree(org)
+    namespace = str(row["namespace"])
 
     async def reach(parent: str) -> tuple[str, dict[str, int]]:
-        return parent, await grants_repo.lineage_reach(org, tree.lineage(parent) if parent else [])
+        lineage = [namespace, *(tree.lineage(parent) if parent else [])]
+        return parent, await sharing.reach_map(org, lineage)
 
     return (
         {**current, "parent": await reach(current["parent"])},

@@ -1265,6 +1265,31 @@ async def handle_knowledge_source_list(
     )
 
 
+async def source_syncs(org: str, namespace: str) -> list[tuple[str, str, KnowledgeSourceSync]]:
+    """Each source of the namespace by name, with its kind and the sync block
+    `knowledge.source.list` shows a reader who owns none of them: a shared source's last
+    pass, an assigned source's turn, and nothing of a source whose state is its owner's or
+    its operator's."""
+    found = await store.list_sources(org, namespace)
+    states = await store.read_states(org, namespace, {s.name: s.source_id for s in found})
+    lists = await exclusion_store.read(org, namespace, [s.name for s in found])
+    now = utc_now()
+    out = []
+    for s in found:
+        state = states.get(s.name)
+        shared = s.credential_mode == "shared" and not domain.is_worker_source(s)
+        sync = _shown_sync(
+            s,
+            state,
+            _state_detail(state),
+            now,
+            details=shared,
+            excluded=_exclusions(s, lists.get(s.name)),
+        )
+        out.append((s.name, _wire_kind(s), sync))
+    return out
+
+
 async def _governance(
     org: str,
     namespace: str,

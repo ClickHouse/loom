@@ -856,7 +856,12 @@ class PreconditionFailedError(LoomServerError):
     `namespace.register` and `collection.settings_set` answer it with `reason:
     "preview_changed"` when the `preview_sha256` of a dry run no longer matches what the
     change of `default_label`, `working_for` or the attribution opt-out list does now:
-    show the new dry run and confirm its value.
+    show the new dry run and confirm its value. `grants.create` of `public` answers it with
+    `reason: "preview_changed"` when the collection's grants, its label settings or the
+    removals the grant lapses changed since its dry run, and with `reason:
+    "preview_required"` for a `preview_sha256` that no dry run of the caller's on the
+    collection answered within the last 24 hours: run the dry run again and confirm its
+    hash.
     `namespace.confirm_ontology` answers it, with nothing written, for a stale ref in a
     repository the caller cannot read (`reason: "ontology_ref_unreadable"`: an admin who
     reads it confirms), a Missing one (`reason: "ontology_ref_missing"`, with `ref`: remove
@@ -1621,8 +1626,9 @@ class OverloadedError(LoomServerError):
     worker subject, its preview and a pause, a resume or a `discover_org_wide` change of
     an assigned source (`knowledge.source.worker_assign`, `.worker_assign_preview`,
     `.update`), an assignment or its preview with `access: mirrored`, a
-    `knowledge.ingest` of an audio or video upload, and a live source's add, rotate
-    or remove while a live replica lacks the live source tables; a live source's add,
+    `knowledge.ingest` of an audio or video upload, a `grants.create` to `public` (its
+    dry run too) while a live replica does not read public grants, and a live source's add,
+    rotate or remove while a live replica lacks the live source tables; a live source's add,
     rotate or remove while another change of the namespace's live sources holds their
     claim (`retry_after_s` 1; nothing was written); an archive import while the
     org already runs `knowledge_source_archive_jobs_max_per_org` jobs (`reason: "busy"`,

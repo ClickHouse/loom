@@ -131,6 +131,7 @@ async def handle_grants_share_agent(input: GrantsShareAgentInput) -> GrantsShare
             current_role=current,
             requested_role=input.role,
         ) from None
+    assert out.granted_at is not None  # create_grant writes a row; only a dry run has none
     return GrantsShareAgentOutput(
         namespace=input.namespace, subject=subject, role=input.role, granted_at=out.granted_at
     )

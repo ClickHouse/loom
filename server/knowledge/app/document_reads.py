@@ -165,6 +165,13 @@ async def has_shared_document(org: str, namespace: str) -> bool:
     return await documents_repo.shared_document_exists(org, namespace)
 
 
+async def shared_document_count(org: str, namespace: str) -> int:
+    """How many current documents the namespace itself holds written for no one user."""
+    from server.knowledge.store import documents as documents_repo
+
+    return await documents_repo.shared_document_count(org, namespace)
+
+
 async def document_heads(
     org: str, namespace: str, source_uris: list[str]
 ) -> dict[str, DocumentHead]:
