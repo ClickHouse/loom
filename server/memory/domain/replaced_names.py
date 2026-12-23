@@ -21,6 +21,7 @@ Pure: no I/O. Every pattern is linear; `dropped` and `note_text` cut a text to `
 from __future__ import annotations
 
 import calendar
+import json
 import re
 from collections.abc import Iterator
 from datetime import UTC, datetime
@@ -441,16 +442,17 @@ def dropped(old: str, new: str | None, *, general: frozenset[str] = frozenset())
     return left[:NAMES_MAX]
 
 
-_ESCAPE = re.compile(r"\\(?:u[0-9a-fA-F]{4}|.)", re.S)
+_ESCAPES = re.compile(r'(?:\\(?:u[0-9a-fA-F]{4}|["\\/bfnrt]))+')
 
 
 def searched_text(stored: str) -> str:
     """The text of a stored value as its names are read: a string decoded. An object, a list
-    and an excerpt cut short, which is no JSON any more, keep their escapes, and each reads
-    as a space: Redis after an escaped newline is no `nRedis`."""
+    and an excerpt cut short, which is no JSON any more, stay JSON text with their escapes
+    decoded, so that a newline or an arrow parts two names there as it does in a string."""
     text = claim_text(stored)
-    escaped = stored[:1] in ("{", "[") or (stored[:1] == '"' and text is stored)
-    return _ESCAPE.sub(" ", text) if escaped else text
+    if stored[:1] in ("{", "[") or (stored[:1] == '"' and text is stored):
+        return _ESCAPES.sub(lambda run: json.loads(f'"{run[0]}"'), text[:TEXT_MAX])
+    return text
 
 
 def note_text(stored: str, memory_key: str) -> str:
