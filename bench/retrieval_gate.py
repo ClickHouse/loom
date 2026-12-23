@@ -9,13 +9,17 @@ must be one measurement (the same `instrument`) and differ in the arm alone: a r
 knob both carry in `params` (`--arm-field`), or a runtime setting changed between the
 two runs (`--arm-setting`), whose value in force each run recorded in `settings` (the
 harness's `--setting NAME`). Two runs of one arm are refused, so a setting that was not
-changed, or had not reached the server, never passes as a treatment. A field arm that a
-report left out, or sent blank or null, is refused too: that knob ran at the op's
-default. So is a setting arm the gate knows its reports cannot measure (`unmeasurable`):
-the default reranker under a sent `rerank`; a reranker's settings in runs that rerank
-nothing; its timeout under an operator endpoint, which may carry its own; the rewrite
-switch, which a field arm measures; and the rewrite leg's model timeout. It checks no
-other setting.
+changed, or had not reached the server, never passes as a treatment; two fusion weight
+values that serve the same weights are one arm. A field arm that a report left out, or
+sent blank or null, is refused too: that knob ran at the op's default. So is a setting
+arm the gate knows its reports cannot measure (`unmeasurable`): the default reranker
+under a sent `rerank`; a reranker's settings in runs that rerank nothing; its timeout
+under an operator endpoint, which may carry its own; the rewrite switch, which a field
+arm measures; the rewrite leg's model timeout; the fusion's weights and k in runs that
+rank by one leg; the bound of the `current` and `authoritative` priors, and the recency
+half-life, in runs whose `prefer` asks for none of them; and, once both runs recorded
+it, a change of the fusion weights that moves only legs the runs do not fuse
+(`unfused_weights`). It checks no other setting.
 
 Per class the treatment is judged non-inferior by the paired bootstrap of each query's
 nDCG@10 over the report's clusters (`bench._gate.paired_score_gate`): `pass` when the
@@ -41,6 +45,8 @@ from pathlib import Path
 from typing import Any, Final
 
 from bench._gate import Verdict, WithheldResult, paired_score_gate
+from server.knowledge.api.models_knowledge import KnowledgeSearchInput
+from server.memory.api.models_loom_search import SearchInput
 
 # The nDCG@10 non-inferiority margin of a ranking change, in percentage points.
 MARGIN_PP: Final = -3.0
@@ -66,6 +72,24 @@ REWRITE_SETTING: Final = "search_rewrite_enabled"
 # The timeout of the rewrite leg's model call, which only that leg makes on a knowledge
 # search.
 REWRITE_TIMEOUT_SETTING: Final = "memory_search_hyde_timeout_s"
+# The weight of each leg of a fused search, and the k of their reciprocal-rank fusion,
+# which the recency leg of `prefer` `recent` reads too.
+FUSION_WEIGHTS_SETTING: Final = "search_fusion_weights"
+FUSION_K_SETTING: Final = "search_fusion_rrf_k"
+# The bound of the priors of `prefer` `current` and `authoritative` (`PRIORS`).
+PRIOR_BOOST_SETTING: Final = "search_prior_max_boost"
+PRIORS: Final = ("current", "authoritative")
+# The half-life of the recency leg of `prefer` `recent`.
+RECENCY_HALF_LIFE_SETTING: Final = "search_prior_recent_half_life_days"
+# The runs that fuse each leg whose part in the fusion a report's knobs decide
+# (`_unfused_legs`): only they read its weight. No document search fuses `live`.
+LEG_RUNS: Final = {
+    "lexical": "search_mode hybrid and a lexical_weight above 0",
+    "keys": "search_mode hybrid",
+    "literal": "search_mode hybrid and --param literal=auto",
+    "recency": "--param prefer naming recent",
+    "rewrite": "--param rewrite=on, on a deployment that turns the leg on",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,13 +146,26 @@ def served_default_reranker(value: str) -> str:
     return value.strip() or "none"
 
 
+def served_fusion_weights(value: str) -> dict[str, float]:
+    """The weights a recorded `FUSION_WEIGHTS_SETTING` serves, by leg, without the legs it
+    weighs 1, as it weighs a leg it does not name: {} when blank. The server refused any
+    other value when it was set."""
+    named = json.loads(value) if value.strip() else {}
+    return {leg: float(weight) for leg, weight in named.items() if weight != 1}
+
+
 def _as_served(value: Any, arm: str | None = None) -> Any:
     """A knob's or a recorded setting's value with a string stripped, as the server strips
     `rerank` and `knowledge_search_rerank_default`; a default reranker (`arm`
-    `QUERY_RERANK_SETTING`) as `served_default_reranker` reads it."""
+    `QUERY_RERANK_SETTING`) as `served_default_reranker` reads it, and fusion weights
+    (`FUSION_WEIGHTS_SETTING`) as `served_fusion_weights` does."""
     if not isinstance(value, str):
         return value
-    return served_default_reranker(value) if arm == QUERY_RERANK_SETTING else value.strip()
+    if arm == QUERY_RERANK_SETTING:
+        return served_default_reranker(value)
+    if arm == FUSION_WEIGHTS_SETTING:
+        return served_fusion_weights(value)
+    return value.strip()
 
 
 def _sides(baseline: bool, treatment: bool) -> str:
@@ -145,6 +182,70 @@ def _unnamed(value: Any) -> bool:
     return _as_served(value) in (None, "")
 
 
+def _ran_at(report: Mapping[str, Any], knob: str) -> Any:
+    """The value of the request knob `knob` a report's requests ran at: the one its params
+    sent, else the default of the op it searched (`instrument["op"]`, `knowledge.search`
+    when unrecorded)."""
+    params = report.get("params", {})
+    if knob in params:
+        return params[knob]
+    op = report.get("instrument", {}).get("op", "knowledge.search")
+    model = SearchInput if op == "search.query" else KnowledgeSearchInput
+    return model.model_fields[knob].get_default(call_default_factory=True)
+
+
+def _fused(report: Mapping[str, Any]) -> bool:
+    """Whether a report's requests fuse legs, in hybrid mode or in semantic mode with the
+    rewrite leg: otherwise every query ranks by one leg, the lexical or the vector one, and
+    no exact-key or literal leg runs beside it, so no fusion weight or k is read, nor the
+    recency leg, which a ranking of one leg serves off."""
+    mode = _ran_at(report, "search_mode")
+    return mode == "hybrid" or (mode == "semantic" and _ran_at(report, "rewrite") == "on")
+
+
+def _unfused_legs(report: Mapping[str, Any]) -> set[str]:
+    """The legs whose weight no request of a fused report (`_fused`) reads: `live`, which
+    no document search fuses, and each leg its knobs keep out of the fusion: the lexical,
+    exact-key and literal legs outside hybrid mode, the lexical leg under a
+    `lexical_weight` of 0, which scales its weight to nothing, the literal leg without
+    `literal: "auto"`, the recency leg without `prefer` `recent` and the rewrite leg
+    without `rewrite: "on"`. A leg left out may still go unread, as the exact-key leg does
+    when no query names a key."""
+    out = {"live"}
+    if _ran_at(report, "search_mode") != "hybrid":
+        out |= {"lexical", "keys", "literal"}
+    if _ran_at(report, "lexical_weight") == 0:
+        out.add("lexical")
+    if _ran_at(report, "literal") != "auto":
+        out.add("literal")
+    if "recent" not in _ran_at(report, "prefer"):
+        out.add("recency")
+    if _ran_at(report, "rewrite") != "on":
+        out.add("rewrite")
+    return out
+
+
+def unfused_weights(one: Any, other: Any, report: Mapping[str, Any]) -> str | None:
+    """Why two runs with `report`'s knobs cannot measure a change of
+    `FUSION_WEIGHTS_SETTING` from the value `one` recorded to `other`, two values that
+    serve other weights: every leg whose weight it changes is one their requests do not
+    fuse (`_unfused_legs`). The runs that would measure it, if any; None when a leg it
+    changes may be fused."""
+    a = _as_served(one, FUSION_WEIGHTS_SETTING)
+    b = _as_served(other, FUSION_WEIGHTS_SETTING)
+    if not isinstance(a, dict) or not isinstance(b, dict):
+        return None
+    changed = sorted(leg for leg in {*a, *b} if a.get(leg) != b.get(leg))
+    if not set(changed) <= _unfused_legs(report):
+        return None
+    runs = list(dict.fromkeys(LEG_RUNS[leg] for leg in changed if leg in LEG_RUNS))
+    return f"they change only legs their requests do not fuse ({', '.join(changed)}): " + (
+        f"run each arm with {'; '.join(runs)}"
+        if runs
+        else "no document search fuses live, so no harness run measures it"
+    )
+
+
 def unmeasurable(setting: str, report: Mapping[str, Any]) -> str | None:
     """Why two of the harness's reports with `report`'s params and recorded settings cannot
     measure the runtime setting `setting`, and what would measure it, if anything; None
@@ -153,7 +254,9 @@ def unmeasurable(setting: str, report: Mapping[str, Any]) -> str | None:
     default reranker its requests that leave `rerank` out ran at. A run whose `rewrite:
     "on"` is served off fails in the harness, so no pair of its reports that reads the
     rewrite switch holds two values of it, and no report holds a rewrite model call its
-    timeout cut off."""
+    timeout cut off. The priors and the recency leg apply only as a request's `prefer`
+    asks (`hit_priors.apply_priors`), and the fusion's weights and k only in a fused
+    ranking (`_fused`)."""
     params = report.get("params", {})
     named = params.get("rerank", report.get("settings", {}).get(QUERY_RERANK_SETTING))
     # A sent rerank is never empty (the harness refuses one), so this reads it as sent.
@@ -191,6 +294,24 @@ def unmeasurable(setting: str, report: Mapping[str, Any]) -> str | None:
             " off gives no answer, so the leg is served off and the run fails: no harness run"
             " measures it"
         )
+    if setting in (FUSION_WEIGHTS_SETTING, FUSION_K_SETTING) and not _fused(report):
+        return (
+            "their requests rank by one leg, and only a fused ranking reads it: run each arm"
+            " in search_mode hybrid, the default"
+        )
+    prefer = _ran_at(report, "prefer")
+    if setting == PRIOR_BOOST_SETTING and not any(p in prefer for p in PRIORS):
+        return (
+            "it bounds the priors of prefer current and authoritative, which their requests do"
+            " not ask for: run each arm with --param prefer naming current or authoritative,"
+            " over documents that a source grade, a replacement or an archive tells apart"
+        )
+    if setting == RECENCY_HALF_LIFE_SETTING and "recent" not in prefer:
+        return (
+            "only the recency leg of prefer recent reads it, which their requests do not ask"
+            " for: run each arm with --param prefer naming recent, over passages of different"
+            " ages"
+        )
     return None
 
 
@@ -204,9 +325,10 @@ def check_pair(
     """Refuse (SystemExit naming the field) two reports that are not one measurement or
     differ in more than their one arm, a request knob (`arm_field`) or a runtime setting
     (`arm_setting`): `params` or recorded `settings` that differ on another key
-    (compared as recorded); an arm that holds one value in both once stripped
-    (`_as_served`); a report that names no value for the arm; a setting the gate knows
-    the reports cannot measure (`unmeasurable`). A knob a report left out, or sent blank
+    (compared as recorded); an arm that holds one value in both as served (`_as_served`);
+    a report that names no value for the arm; a setting the gate knows the reports cannot
+    measure (`unmeasurable`), or, once both recorded them, fusion weights that change only
+    legs the runs do not fuse (`unfused_weights`). A knob a report left out, or sent blank
     or null, ran at the op's default, which may be the other arm's value, and a setting
     it did not record cannot be shown to have run."""
     if (arm_field is None) == (arm_setting is None):
@@ -240,6 +362,8 @@ def check_pair(
         raise SystemExit(f"{missing}: {why}")
     if _as_served(one, arm_setting) == _as_served(other, arm_setting):
         raise SystemExit(f"the arms do not differ in {arm_field or arm_setting}")
+    if arm_setting == FUSION_WEIGHTS_SETTING and (cannot := unfused_weights(one, other, baseline)):
+        raise SystemExit(f"the reports cannot measure {arm_setting}: {cannot}")
 
 
 def by_class(report: Mapping[str, Any]) -> dict[str, dict[str, Mapping[str, Any]]]:

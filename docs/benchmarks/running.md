@@ -602,11 +602,30 @@ knows the two runs cannot measure:
   (`--arm-field rewrite`) on a deployment that turns it on;
 - `memory_search_hyde_timeout_s`, which on a document search only the rewrite leg's model
   call reads: a call it cuts off gives no answer, so the leg is served off and the run
-  fails, and no harness run measures it.
+  fails, and no harness run measures it;
+- `search_fusion_weights` and `search_fusion_rrf_k` in runs that rank by one leg
+  (`search_mode: lexical`, or `semantic` without `rewrite: "on"`), which fuses nothing:
+  run each arm in hybrid mode, the default;
+- `search_prior_max_boost` in runs whose `prefer` names neither `current` nor
+  `authoritative`, the priors it bounds: run each arm with `--param prefer` naming one,
+  over documents that a source grade, a replacement or an archive tells apart;
+- `search_prior_recent_half_life_days` in runs whose `prefer` does not name `recent`: run
+  each arm with `--param prefer` naming it, over passages of different ages.
 
-It checks no other setting: a weight of `search_fusion_weights` for a leg the runs never
-fire, or `search_prior_max_boost` on documents that no source grade, replacement or
-archive tells apart, changes no hit and still passes.
+Once both runs recorded `search_fusion_weights`, the gate reads the two values as the
+server does, a leg not named weighing 1, so two spellings of one set of weights are one
+arm. It refuses a change that weighs only legs the runs do not fuse, and names the knob
+that fuses each: `live`, which no document search fuses; the lexical, exact-key and
+literal legs outside hybrid mode; the lexical leg under `lexical_weight: 0`; the literal
+leg without `literal: "auto"`, the default of `search.query` but not of
+`knowledge.search`; the recency leg without `prefer: ["recent"]`; the rewrite leg without
+`rewrite: "on"`.
+
+It checks no other setting, nor what the queries or the corpus decide: a weight for the
+exact-key or literal leg when no query names a key or an identifier,
+`search_prior_max_boost` on documents that no source grade, replacement or archive tells
+apart, as in either harness's corpus, or `search_prior_recent_half_life_days` on passages
+of one age, changes no hit and still passes.
 
 A field arm needs both reports to carry the knob's value in `params`
 (`--param KNOB=VALUE`; a `knowledge.search` report carries `rerank` without one, `none`
