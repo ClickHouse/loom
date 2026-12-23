@@ -314,12 +314,23 @@ def test_a_pinned_send_is_made_only_where_its_host_was_vetted() -> None:
     assert set(pinning) == _PINNED | set(_LIVE_PINNED), pinning
 
 
+def _own_nodes(fn: ast.AST) -> Iterator[ast.AST]:
+    """Each node of `fn`'s own scope: a nested function, lambda or class, but not what it
+    holds, whose names are its own."""
+    todo = list(ast.iter_child_nodes(fn))
+    while todo:
+        node = todo.pop()
+        yield node
+        if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda | ast.ClassDef):
+            todo.extend(ast.iter_child_nodes(node))
+
+
 def _vetted_names(fn: ast.AST) -> dict[str, tuple[str | None, int]]:
-    """Each name a live vetter's pin is bound to in `fn` (`pin = await registrations.pin(..)`,
-    or the last name of `results, pin = await checklist.reach(..)`): its refusal test and
-    the line it is bound on."""
+    """Each name a live vetter's pin is bound to in `fn`'s own scope (`pin = await
+    registrations.pin(..)`, or the last name of `results, pin = await checklist.reach(..)`):
+    its refusal test and the line it is bound on."""
     out: dict[str, tuple[str | None, int]] = {}
-    for sub in ast.walk(fn):
+    for sub in _own_nodes(fn):
         if not (isinstance(sub, ast.Assign) and isinstance(sub.value, ast.Await)):
             continue
         call = sub.value.value
@@ -579,9 +590,10 @@ def _arg(call: ast.Call, index: int, keyword: str) -> ast.expr | None:
 
 
 def _value_of(fn: _Fn, e: ast.expr) -> ast.expr:
-    """`e`, or, when `e` is a name `fn` binds once by assignment, the value assigned."""
+    """`e`, or, when `e` is a name `fn` binds once, by an assignment in its own scope, the
+    value assigned."""
     if isinstance(e, ast.Name) and _bindings(fn, e.id) == 1:
-        for sub in ast.walk(fn):
+        for sub in _own_nodes(fn):
             if isinstance(sub, ast.Assign) and any(_is_name(t, e.id) for t in sub.targets):
                 return sub.value
             if isinstance(sub, ast.AnnAssign) and _is_name(sub.target, e.id) and sub.value:
@@ -617,32 +629,14 @@ def _frozen_with_slots(tree: ast.Module, cls: ast.ClassDef) -> bool:
     return {"frozen", "slots"} <= on and len(sites) == 1 and any(sites[0] is a for a in imported)
 
 
-def _init_field(stmt: ast.AnnAssign) -> bool:
-    """Whether a dataclass's annotated line is a positional parameter of its `__init__`: not
-    a `ClassVar`, an `InitVar` or the `KW_ONLY` marker, not a quoted annotation that could
-    name one, and not a `field(..)` that sets `init` or `kw_only`."""
-    ann = stmt.annotation
-    head = ann.value if isinstance(ann, ast.Subscript) else ann
-    named = head.id if isinstance(head, ast.Name) else getattr(head, "attr", None)
-    if isinstance(ann, ast.Constant) or named in ("ClassVar", "InitVar", "KW_ONLY"):
-        return False
-    value = stmt.value
-    return not (
-        isinstance(value, ast.Call)
-        and _call_name(value) == "field"
-        and any(k.arg in (None, "init", "kw_only") for k in value.keywords)
-    )
-
-
 def _live_builder_faults(tree: ast.Module, rule: _LiveRule) -> list[str]:
     """In a live engine: a target class name bound more than once; a target class without a
     base and a pin, that is not a plain frozen dataclass with slots (`_frozen_with_slots`),
-    that holds more than a docstring and its fields (a method could make or change a
-    target), or a field that is not a positional parameter of its `__init__`
-    (`_init_field`), which would move the positions the maker's base and pin are read at;
-    each target builder that is missing, takes no one `Pinned` pin, binds it again or passes
-    another pin on; and the maker making no target, or one with another pin or on a base that
-    does not read its pin's address."""
+    or that holds more than a docstring and its fields (a method could make or change a
+    target); each target builder that is missing, takes no one `Pinned` pin, binds it again
+    or passes another pin on; and the maker making no target, making one other than by
+    `base=` and `pin=` keywords alone (a position would depend on the class's fields), or
+    one with another pin or on a base that does not read its pin's address."""
     target_class, target_maker, builders = rule.target_class, rule.target_maker, rule.builders
     node = _class_named(tree, target_class)
     fields = _fields(node)
@@ -662,11 +656,6 @@ def _live_builder_faults(tree: ast.Module, rule: _LiveRule) -> list[str]:
             for i, stmt in enumerate(node.body)
             if not isinstance(stmt, ast.AnnAssign)
             and not (i == 0 and isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant))
-        ]
-        faults += [
-            f"line {stmt.lineno}: {target_class}'s field is not a positional init parameter"
-            for stmt in node.body
-            if isinstance(stmt, ast.AnnAssign) and not _init_field(stmt)
         ]
     found = set()
     for _cls, fn in _functions(tree):
@@ -694,8 +683,11 @@ def _live_builder_faults(tree: ast.Module, rule: _LiveRule) -> list[str]:
         if not shaped:
             continue
         for c in made:
-            base = _arg(c, fields.index("base"), "base")
-            pin_arg = _arg(c, fields.index("pin"), "pin")
+            if c.args or any(k.arg is None for k in c.keywords):
+                faults.append(f"line {c.lineno} makes a target other than by keyword")
+                continue
+            base = next((k.value for k in c.keywords if k.arg == "base"), None)
+            pin_arg = next((k.value for k in c.keywords if k.arg == "pin"), None)
             if pin_arg is None or not _is_name(pin_arg, pin):
                 faults.append(f"line {c.lineno} makes a target with a pin other than {fname}'s")
             if base is None or not _reads_attr(_value_of(fn, base), pin, "address"):
@@ -1026,12 +1018,12 @@ def test_a_name_another_module_re_exports_is_followed() -> None:
 # target's base (a wrapper that also takes the base, the base in a header, in a query or
 # after an `or`); a target built from an unvetted pin, behind a test that refuses nothing,
 # before its refusal, behind a refusal that goes on, from a pin taken again, shadowed,
-# captured by a match or declared global, made outside its maker, or at module level; a pin
-# made, or a target's pin and base swapped, named or forwarded; a call of a call's result,
-# a type held, or a special method that makes or changes a target, though `super()` and a
-# type's name pass; a class extending the target's or `Pinned`; and a builder, the target
-# class and `replace` passed as a value, by name or as an attribute, or `replace` imported
-# under another name.
+# captured by a match or declared global, vetted only in a nested function, made outside
+# its maker, or at module level; a pin made, or a target's pin and base swapped, named or
+# forwarded; a call of a call's result, a type held, or a special method that makes or
+# changes a target, though `super()` and a type's name pass; a class extending the
+# target's or `Pinned`; and a builder, the target class and `replace` passed as a value,
+# by name or as an attribute, or `replace` imported under another name.
 _PLANTED_ENGINE = """
 async def by_header(client, target: _Target):
     await client.get(target.base, extensions={"sni_hostname": target.headers["Host"]})
@@ -1154,6 +1146,13 @@ def retyped(target: _Target, other):
     object.__setattr__(target, "pin", other)
     target.__setstate__([other, {}, other])
     return cls, target.__class__, type(other).__name__, super().__init__()
+
+async def nested_vet(row, opts):
+    async def vet():
+        pin = await registrations.pin(row)
+        if pin.refusal:
+            return None
+    return _row_target(row, opts, pin, "")
 """
 
 
@@ -1173,6 +1172,7 @@ def test_the_live_rule_finds_a_planted_engine_s_faults() -> None:
         "logged builds a pinned target before refusing a refused pin",
         "matched binds its vetted pin's name again",
         "declared binds its vetted pin's name again",
+        "nested_vet builds a pinned target from a pin it did not vet",
         "line 40 makes a target outside _target",
         "line 46 makes a pin or address no live vetter returned",
         "line 49 builds a target outside a function",
@@ -1195,8 +1195,8 @@ def test_the_live_rule_finds_a_planted_engine_s_faults() -> None:
     ]
 
 
-# Each fault the builder rule must find: a target made with another pin, or on a base built
-# on the pin's host; a pin replaced on its way to the maker; a renamed target class; a pin
+# Each fault the builder rule must find: a target made with another pin, by position, or on
+# a base built on the pin's host; a pin replaced on its way to the maker; a renamed target class; a pin
 # taken again; a target class that is not a frozen dataclass with slots, or holds more than
 # its docstring and fields; and a builder that takes no pin, or is missing.
 _PLANTED_BUILDERS = """
@@ -1211,11 +1211,30 @@ def _target(opts, pin: Pinned, *, port):
     host = pin.host
     base = f"https://{host}:{port}"
     if opts.failover:
-        return _Target(f"https://{pin.address}", {}, opts.pin)
-    return _Target(base, {}, pin)
+        return _Target(base=f"https://{pin.address}", headers={}, pin=opts.pin)
+    if opts.legacy:
+        return _Target(f"https://{pin.address}", {}, pin)
+    return _Target(base=base, headers={}, pin=pin)
 
 def _row_target(row, opts, pin: Pinned, address):
     return _target(opts, replace(pin, address=address), port=row.port)
+"""
+# A maker whose base is assigned only in a nested function, so the name it passes is not
+# that one.
+_PLANTED_NESTED = """
+from dataclasses import dataclass
+@dataclass(frozen=True, slots=True)
+class _Target:
+    base: str
+    pin: Pinned
+
+def _target(opts, pin: Pinned):
+    def _unused():
+        base = f"https://{pin.address}"
+    return _Target(base=base, pin=pin)
+
+def _row_target(row, opts, pin: Pinned):
+    return _target(opts, pin)
 """
 _PLANTED_RENAMED = """
 class _Endpoint:
@@ -1242,23 +1261,6 @@ class _Target:
     def moved(self, other):
         return type(self)(other, self.pin)
 """
-# Each field of a target class that is not a positional init parameter: one left out of
-# `__init__`, a `ClassVar`, an `InitVar`, the `KW_ONLY` marker, a quoted annotation and a
-# keyword-only field; a plain field and one with `field(repr=False)` pass.
-_PLANTED_FIELDS = """
-from dataclasses import dataclass, field, KW_ONLY
-@dataclass(frozen=True, slots=True)
-class _Target:
-    kind: str = field(init=False, default="promql")
-    tag: ClassVar[str]
-    seed: dataclasses.InitVar[int]
-    _: KW_ONLY
-    note: "str"
-    port: int = field(kw_only=True)
-    base: str
-    headers: dict = field(repr=False)
-    pin: Pinned
-"""
 # Each fault the vetter rule must find: a vetter's module bound again as a parameter, and
 # one imported from another package.
 _PLANTED_VETTERS = """
@@ -1275,11 +1277,12 @@ def test_the_builder_rule_finds_planted_builders_faults() -> None:
     planted = ast.parse(_PLANTED_BUILDERS)
     assert _live_builder_faults(planted, rule) == [
         "line 13 makes a target with a pin other than _target's",
-        "line 14 makes a target on a base off its pin's address",
-        "line 17 passes on a pin other than _row_target's",
+        "line 15 makes a target other than by keyword",
+        "line 16 makes a target on a base off its pin's address",
+        "line 19 passes on a pin other than _row_target's",
     ]
     assert _live_target_faults(planted, rule) == [
-        "line 17 makes a pin or address no live vetter returned"
+        "line 19 makes a pin or address no live vetter returned"
     ]
     assert _live_builder_faults(ast.parse(_PLANTED_RENAMED), rule) == [
         "no class _Target holds a base and a pin",
@@ -1301,12 +1304,12 @@ def test_the_builder_rule_finds_planted_builders_faults() -> None:
         "no function _target",
     ]
     assert _live_target_faults(method, rule) == ["line 11 calls a call's result"]
-    assert _live_builder_faults(ast.parse(_PLANTED_FIELDS), rule) == [
-        f"line {n}: _Target's field is not a positional init parameter" for n in range(5, 11)
-    ] + ["no function _row_target", "no function _target"]
     assert _live_builder_faults(ast.parse(_PLANTED_BUILDERS + "_Target = _Loose\n"), rule) == [
         "_Target is bound other than by its one class",
-        "line 17 passes on a pin other than _row_target's",
+        "line 19 passes on a pin other than _row_target's",
+    ]
+    assert _live_builder_faults(ast.parse(_PLANTED_NESTED), rule) == [
+        "line 11 makes a target on a base off its pin's address"
     ]
 
 
