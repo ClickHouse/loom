@@ -927,11 +927,38 @@ async def test_a_connected_source_reads_for_its_owner_only(
 async def test_a_paused_connected_source_reads_not_permitted_to_anyone_but_its_owner(
     upstream: _Upstream, registry: dict[str, KnowledgeSource], connected: KnowledgeSource
 ) -> None:
-    """Fails when the pause is judged before the owner check: another person would read
-    `unavailable`, which says how a source they may never read stands."""
+    """Fails when the pause is judged before the owner check or the audience check:
+    another person, or the owner reading for an audience, would read `unavailable`, which
+    says how a source they may never read stands."""
     registry["drive"] = replace(connected, paused=True)
     assert await _read_connected("bob@example.com") == FreshUnavailable(reason="not_permitted")
+    narrowed = replace(reach(reader="alice@example.com"), audience="group:g", narrowed=True)
+    with _signed_in("alice@example.com"), request_work.bind(request_work.begin()):
+        got = await fresh.verify(_mirrored_item(), narrowed, deadline=time.monotonic() + 5)
+    assert got == FreshUnavailable(reason="not_permitted")
     assert await _read_connected("alice@example.com") == FreshUnavailable(reason="unavailable")
+    assert upstream.calls == 0
+
+
+async def test_a_paused_shared_mirrored_source_refuses_as_an_unpaused_one(
+    monkeypatch: pytest.MonkeyPatch,
+    drive: dict[str, Any],
+    registry: dict[str, KnowledgeSource],
+    upstream: _Upstream,
+) -> None:
+    """Fails when the pause is judged before the audience check or the access-list check:
+    a read for an audience, or of a copy whose reader reads no access list, would read
+    `unavailable` for a paused source where it reads `not_permitted` or `no_binding` for
+    an unpaused one, which tells a caller the source never reads for how it stands."""
+    registry["drive"] = replace(registry["drive"], paused=True)
+    narrowed = replace(reach(reader="alice@example.com"), audience="group:g", narrowed=True)
+    with request_work.bind(request_work.begin()):
+        got = await fresh.verify(_mirrored_item(), narrowed, deadline=time.monotonic() + 5)
+    assert got == FreshUnavailable(reason="not_permitted")
+    assert await _read_mirrored(_mirrored_item()) == FreshUnavailable(reason="unavailable")
+    read_item.reader_for("gdrive")
+    monkeypatch.setitem(read_item.READERS, "gdrive", read_item.READERS[KIND])
+    assert await _read_mirrored(_mirrored_item()) == FreshUnavailable(reason="no_binding")
     assert upstream.calls == 0
 
 

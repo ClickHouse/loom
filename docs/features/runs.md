@@ -98,8 +98,9 @@ has the session-run form, and a coding-agent plugin's off-the-record mark:
 1,000. It also keeps what a coding client says of its own recall: `plugin_version`,
 `recall_mode` and `recall_arm` when each holds a value
 [`cost.record_turns`](observability/cost-and-usage.md#the-coding-agents-own-spend) takes,
-`recall_gate` cut to `v`, `since` and the counts under `silent`, and `subagents` when it
-is an integer from 0 to 100,000 or `null`.
+`recall_gate` cut to `v`, `since` and the counts under `silent` (at most 16 reasons, each
+an integer from 1 to 100,000), and `subagents` when it is an integer from 0 to 100,000 or
+`null`.
 
 ## Budgets
 

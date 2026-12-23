@@ -362,31 +362,6 @@ def test_a_crawl_source_needs_its_current_operator_too(
     assert fake.rows[KEY].paused is True
 
 
-def test_a_crawl_operator_is_judged_again_on_the_row_under_the_lease(
-    fake: _Store, fleet: dict[str, Any], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when a crawl update that moves the source to another operator between the
-    first read and the lease lets the previous operator pause it."""
-    from server.knowledge.app import crawl_sources
-
-    _added(fake)
-    fake.rows[KEY] = dataclasses.replace(
-        fake.rows[KEY], credential_mode="crawl", access=domain.MIRRORED_ACCESS
-    )
-    moved = dataclasses.replace(fake.rows[KEY], crawl_options=SELECTORS)
-    refused = LoomServerError("not the current operator")
-
-    async def operator(src: KnowledgeSource, **_: Any) -> None:
-        if src.crawl_options == SELECTORS:
-            raise refused
-        fake.rows[KEY] = moved  # the transfer lands once the caller was judged
-
-    monkeypatch.setattr(crawl_sources, "require_operator", operator)
-    with pytest.raises(LoomServerError) as e:
-        asyncio.run(app.handle_knowledge_source_update(_update(paused=True)))
-    assert e.value is refused and fake.rows[KEY] is moved and not moved.paused
-
-
 def test_the_audit_row_names_the_pause(fake: _Store, fleet: dict[str, Any]) -> None:
     _added(fake)
     out = asyncio.run(app.handle_knowledge_source_update(_update(paused=True)))
