@@ -133,7 +133,7 @@ class Exclusions:
 def in_excluded_data_source(obj: Mapping[str, Any], ex: Exclusions) -> bool:
     """Whether an exclusion keeps out an object with its data source: an excluded data
     source, or a row or data source of one. An excluded id may also be a database's,
-    stored unchecked past the ones an add or update checks (`check_exclusions`); it keeps
+    stored unchecked past the ones an add or update checks (`source_probes.probe`); it keeps
     out the database, its data sources and their rows. The object's own `id`, `object`
     and `parent` tell, so a search's partial object answers too: it only keeps a page out."""
     if obj.get("object") in ("data_source", "database") and str(obj.get("id") or "") in (

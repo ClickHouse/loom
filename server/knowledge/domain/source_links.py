@@ -148,7 +148,7 @@ def notion_id(value: str) -> str:
     one a page-store link names; '' for anything else, another host's link included."""
     if found := page_store_id(value):
         return found
-    [link] = parse_links([value])
+    link = _parse(value)
     return str(link.item["id"]) if link.kind == "notion" else ""
 
 

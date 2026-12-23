@@ -20,7 +20,7 @@ import contextlib
 import itertools
 import math
 import time
-from collections.abc import Awaitable, Callable, Collection, Iterator
+from collections.abc import Awaitable, Callable, Collection, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
@@ -155,7 +155,7 @@ class CredentialRefused(Exception):
 
 def sample(items: list[dict[str, Any]], kind: str) -> list[dict[str, Any]]:
     """The items a probe checks: all of them, or the SAMPLE_ITEMS added last, a page
-    store source's exclusions left out (`check_exclusions`). Every
+    store source's exclusions left out (`probe`'s `excluded`). Every
     channel item of a slack source (at most 50): whether each may be read at all is the
     probe's answer; its follow item's channels are checked by each sync turn. Every
     repository of a github source: which of them are private is what a person attests,
@@ -164,7 +164,7 @@ def sample(items: list[dict[str, Any]], kind: str) -> list[dict[str, Any]]:
         return channel_items(items)
     if kind == "notion":
         # A page store's exclusions are checked on an add or update alone
-        # (`check_exclusions`): one whose data source is gone since keeps nothing out.
+        # (`probe`'s `excluded`): one whose data source is gone since keeps nothing out.
         items = [i for i in items if i["type"] not in NOTION_EXCLUSIONS]
     return items if kind == "github" else items[-SAMPLE_ITEMS:]
 
@@ -447,27 +447,16 @@ def _page_store_errors() -> Iterator[None]:
         raise SourceUnreachable(str(e), unanswered=_no_answer(e)) from None
 
 
-async def check_exclusions(items: list[dict[str, Any]], credential: Credential) -> None:
-    """A page store source's `exclude_data_source` items an add or update sends, the
-    SAMPLE_ITEMS last of them, each a data source the integration sees, bounded as a probe
-    is: BAD_CONFIG for one it does not see, and with reason `database_not_data_source`
-    for a database's id, naming its data sources (`data_sources`) to exclude instead. A
-    database's id stored past them still keeps its rows out (`kinds.notion.excluded`).
-    `exclude_creator` ids are only checked for their form: reading people takes a
-    capability an integration may lack."""
-    ids = item_ids(items, "exclude_data_source")[-SAMPLE_ITEMS:]
-    if not ids:
-        return
-    limit = float(settings.knowledge_source_probe_timeout_s)
-    try:
-        async with asyncio.timeout(limit):
-            with upstream_draw.step(deadline=time.monotonic() + limit), _page_store_errors():
-                for data_source_id in ids:
-                    await _excluded_data_source(credential, data_source_id)
-    except TimeoutError:
-        raise SourceTimedOut(
-            f"the source did not answer within {limit:g} s", unanswered=True
-        ) from None
+async def _check_exclusions(excluded: Sequence[str], credential: Credential) -> None:
+    """The SAMPLE_ITEMS last of the data sources a page store source's add or update
+    excludes, each one the integration sees: BAD_CONFIG for one it does not see, and with
+    reason `database_not_data_source` for a database's id, naming its data sources
+    (`data_sources`) to exclude instead. A database's id stored past them still keeps its
+    rows out (`kinds.notion.excluded`). `exclude_creator` ids are only checked for their
+    form: reading people takes a capability an integration may lack."""
+    with _page_store_errors():
+        for data_source_id in excluded[-SAMPLE_ITEMS:]:
+            await _excluded_data_source(credential, data_source_id)
 
 
 async def _excluded_data_source(credential: Credential, data_source_id: str) -> None:
@@ -835,13 +824,16 @@ async def probe(
     *,
     items: list[dict[str, Any]],
     private: bool = False,
+    excluded: Sequence[str] = (),
     limit_s: float | None = None,
 ) -> Probe:
     """The kind's probe of `items`, with the options `config` holds (`include`, a
     recording's provider and ids, a github source's `GITHUB_ATTESTED`), bounded as a whole,
     its waits for the upstream budget included, by `limit_s`, else
     LOOM_KNOWLEDGE_SOURCE_PROBE_TIMEOUT_S. SourceTimedOut past it. `private`: a slack source
-    of private channels (`_probe_slack`); no other kind takes it."""
+    of private channels (`_probe_slack`); no other kind takes it. `excluded`: the data
+    sources a page store source's add or update keeps out, checked after the probe within
+    its bound (`_check_exclusions`)."""
     if private and kind != "slack":
         raise ValueError(f"a {kind} source has no private channels to probe")
     limit = float(settings.knowledge_source_probe_timeout_s if limit_s is None else limit_s)
@@ -850,7 +842,10 @@ async def probe(
             with upstream_draw.step(deadline=time.monotonic() + limit):
                 if private:
                     return await _probe_slack(items, config, credential, private=True)
-                return await PROBES[kind](items, config, credential)
+                found = await PROBES[kind](items, config, credential)
+                if excluded:
+                    await _check_exclusions(excluded, credential)
+                return found
     except TimeoutError:
         raise SourceTimedOut(
             f"the source did not answer within {limit:g} s", unanswered=True
@@ -913,7 +908,6 @@ __all__ = [
     "Probe",
     "SourceTimedOut",
     "SourceUnreachable",
-    "check_exclusions",
     "probe",
     "resolve",
     "sample",

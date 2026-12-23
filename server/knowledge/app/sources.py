@@ -601,12 +601,14 @@ async def _probe_items(
     """Probe the sample of `items` (`source_probes.sample`); the probe and `items` as
     the store names them, each once (a recursive folder the probe found is a shared
     drive's root becomes that drive). A refusal about one item ends with `suffix`. A page
-    store source's exclusions are checked apart, and are none of the items it samples."""
+    store source's excluded data sources are checked within the probe's bound, and are
+    none of the items it samples."""
     checked = source_probes.sample(items, kind)
+    excluded = domain.item_ids(items, "exclude_data_source")
     with _store_refusals(suffix):
-        found = await source_probes.probe(kind, config, credential, items=checked)
-        if kind == "notion":
-            await source_probes.check_exclusions(items, credential)
+        found = await source_probes.probe(
+            kind, config, credential, items=checked, excluded=excluded
+        )
     if refused := source_probes.unknown_user_refusal(found):
         raise refused
     if found.trashed:

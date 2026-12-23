@@ -1020,7 +1020,8 @@ class KnowledgeSourceTraversal(BaseModel):
     # When the generation started and when it ended, ISO UTC; '' before.
     started_at: str = ""
     done_at: str = ""
-    # The pages, databases, data sources and windows of rows left to read.
+    # The entries left in the queue: databases, data sources, windows of rows, and pages,
+    # 5,000 at most; pages found past them wait outside it, uncounted.
     queue: int = 0
     # When the last pass that left work in the queue ended, ISO UTC; '' before one.
     checkpoint_at: str = ""

@@ -31,7 +31,8 @@ from server.knowledge.domain.sources import (
     notion_item_rules,
     parse_items,
 )
-from tests.unit.test_knowledge_sources import NS, ORG, _add, _Store
+from server.settings import settings
+from tests.unit.test_knowledge_sources import NS, ORG, REAL_PROBE, _add, _Store
 from tests.unit.test_knowledge_sources import fake as fake  # the fixture
 
 TOKEN = "ntn_integration_token_for_tests"
@@ -63,14 +64,16 @@ def fleet(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 @pytest.fixture
 def store_answers(monkeypatch: pytest.MonkeyPatch, fake: _Store) -> list[str]:
     """The page store an exclusion's check reads: `DS` is a data source, `DB` a database
-    holding two; every other id is not shared. Answers the paths read. The probe keeps the
-    items as sent, as the page store's probe does."""
+    holding two; every other id is not shared. Answers the paths read. The kind's probe
+    keeps the items as sent, as the page store's does, and runs under the real `probe`,
+    which checks the exclusions within its bound."""
     read: list[str] = []
 
-    async def _probe(kind: str, config: Any, credential: Any, **_: Any) -> source_probes.Probe:
+    async def _probe(items: Any, config: Any, credential: Any) -> source_probes.Probe:
         return source_probes.Probe(documents=3, sample=["Handbook"])
 
-    monkeypatch.setattr(source_probes, "probe", _probe)
+    monkeypatch.setattr(source_probes, "probe", REAL_PROBE)
+    monkeypatch.setitem(source_probes.PROBES, "notion", _probe)
 
     def handle(request: httpx.Request) -> httpx.Response:
         path = request.url.path.removeprefix("/v1")
@@ -277,6 +280,27 @@ def test_an_add_checks_its_exclusions_apart_from_the_items_its_probe_samples(
     answer = asyncio.run(_added([WORKSPACE, {"type": "exclude_data_source", "id": DS}, creator]))
     assert (answer.probe.checked, answer.probe.sampled) == (1, False)
     assert store_answers == [f"/data_sources/{DS}"]
+
+
+def test_an_add_checks_its_exclusions_within_the_probe_s_bound(
+    fake: _Store, fleet: dict[str, Any], store_answers: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the exclusions are checked under a bound of their own, so an add may
+    take twice LOOM_KNOWLEDGE_SOURCE_PROBE_TIMEOUT_S."""
+    monkeypatch.setattr(settings, "knowledge_source_probe_timeout_s", 0.5)
+
+    async def _probe(items: Any, config: Any, credential: Any) -> source_probes.Probe:
+        await asyncio.sleep(0.3)
+        return source_probes.Probe(documents=3, sample=["Handbook"])
+
+    async def _check(credential: Any, data_source_id: str) -> None:
+        await asyncio.sleep(0.3)
+
+    monkeypatch.setitem(source_probes.PROBES, "notion", _probe)
+    monkeypatch.setattr(source_probes, "_excluded_data_source", _check)
+    detail = _refusal(_added([WORKSPACE, {"type": "exclude_data_source", "id": DS}]))
+    assert detail["code"] == "SOURCE_UNREACHABLE" and "within 0.5 s" in detail["message"]
+    assert fake.rows == {}
 
 
 def test_a_database_s_id_is_refused_with_its_data_sources(

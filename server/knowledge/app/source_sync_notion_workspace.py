@@ -38,7 +38,7 @@ from __future__ import annotations
 import functools
 import logging
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import Enum
@@ -125,6 +125,7 @@ class _WorkspaceTurn:
     token: Credential
     result: sync.TurnResult
     run: sync.Pass
+    # Each page's newest searchable copy (`_newest_copies`): what its handling compares.
     stored: dict[str, dict[str, str]]
     trav: Traversal
     ex: Exclusions
@@ -166,14 +167,14 @@ async def walk(
     """One workspace turn into `result`: the pages a failure put off, the changes since the
     stamp, then the generation as far as the pass's budget lets it go. Its state goes into
     `result.kind_state`."""
-    stored = await sync.stored_copies_with_room(src, result)
+    await sync.stored_copies_with_room(src, result)
     queue = _stored_map(detail.get(QUEUE))
     t = _WorkspaceTurn(
         src,
         token,
         result,
         run,
-        stored,
+        _newest_copies(d for d in result.copies or () if d["searchable"]),
         Traversal.of(detail.get(TRAVERSAL)),
         Exclusions.of(src.items),
         children=_stored_map(detail.get(CHILD_PAGES)),
@@ -213,6 +214,14 @@ async def walk(
     except pages.TurnStop as stop:
         pages.fail_turn(result, stop.error)
     _record(t)
+
+
+def _newest_copies(copies: Iterable[dict[str, str]]) -> dict[str, dict[str, str]]:
+    """Each page's copy of the newest revision, the latest read among those, by page id. A
+    page that moved keeps its old copy while a hold defers that copy's retirement, at an
+    address in any order to the new, so the order the store reads copies in tells none."""
+    ordered = sorted(copies, key=lambda d: (d["source_revision"], d.get("read_at", "")))
+    return {d["file_id"]: d for d in ordered}
 
 
 def _stored_map(raw: Any) -> dict[str, str]:
@@ -886,15 +895,11 @@ async def _retire(t: _WorkspaceTurn) -> None:
         return
     gen = t.generation
     # Each listed page at its newest address: where this turn wrote it, else its newest
-    # copy's. A page that moved keeps its old copy while a hold defers that copy's
-    # retirement, at an address in any order to the new.
-    copies = sorted(
-        t.result.copies or (), key=lambda d: (d["source_revision"], d.get("read_at", ""))
-    )
-    newest = {d["file_id"]: d["source_uri"] for d in copies} | t.written
+    # copy's, searchable or not.
+    newest = {k: d["source_uri"] for k, d in _newest_copies(t.result.copies or ()).items()}
     listed = {
         page_id: uri
-        for page_id, uri in newest.items()
+        for page_id, uri in (newest | t.written).items()
         if kind.state_in(t.children.get(page_id), gen) in LISTED
     }
     await sync.retire_absent(

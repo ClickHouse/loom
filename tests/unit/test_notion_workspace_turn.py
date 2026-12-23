@@ -799,7 +799,8 @@ def test_a_moved_page_s_held_old_copy_is_deferred_and_its_new_copy_kept(
 ) -> None:
     """Fails when a generation lists a page that moved at the address of the old copy a
     hold keeps, in the turn that wrote the new copy or a later one: that copy's deferral
-    is cancelled, or its new copy retired as moved."""
+    is cancelled, or its new copy retired as moved. Fails too when a later generation
+    takes the held old copy for the page's stored one and reads its blocks again."""
     page_id = oid(3)
     world.add_page(page_id, under_page(ROOT))
     _children(world, 30)  # read over a generation's later turns
@@ -833,12 +834,14 @@ def test_a_moved_page_s_held_old_copy_is_deferred_and_its_new_copy_kept(
     world.edit(page_id, iso_utc_ms(world.now - timedelta(minutes=30)))
     # One turn writes the new copy, defers the old and retires.
     assert _generation(world, full=True) == 1
+    reads = world.block_reads(page_id)
     # A later edit elsewhere: past the generation's first turn, no reading of the edits
     # writes the moved page again, and its last turn lists the page from its copies.
     world.now += timedelta(minutes=1)
     world.edit(ROOT, iso_utc_ms(world.now - timedelta(minutes=10)))
     _pace(world, monkeypatch, 15)
     assert _generation(world, full=True) > 1
+    assert world.block_reads(page_id) == reads  # its new copy holds its revision
     assert deferred == {old: "lookup"} and cancelled == []
     assert world.removals == [] and {old, new} <= world.docs.keys()
 
