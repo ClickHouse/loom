@@ -629,8 +629,7 @@ async def _poll(
 async def _retire_keys(ch: Any, *, quiet: bool) -> None:
     """Destroy the governance journal's month keys no restorable backup needs. The backups
     completed whatever happens here."""
-    from server.cli.restore import margin
-    from server.core import governance_journal_keys
+    from server.core import governance_journal_keys, pg
     from server.core import governance_journal_store as journal_store
 
     try:
@@ -638,7 +637,7 @@ async def _retire_keys(ch: Any, *, quiet: bool) -> None:
         if store is None:
             return
         periods = await governance_journal_keys.retire_data_keys(
-            store, ch=ch, now=datetime.now(UTC), margin=margin()
+            store, ch=ch, now=datetime.now(UTC), margin=pg.write_margin()
         )
     except Exception as e:  # noqa: BLE001 — the backups completed; a key kept is retired by the next run
         log.warning("governance journal: data keys not retired: %s", e)

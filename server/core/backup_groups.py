@@ -81,6 +81,7 @@ GOVERNANCE_TABLES: Final[frozenset[str]] = frozenset(
         "loom.knowledge_group_members",
         "loom.code_repos",
         "loom.code_repo_groups",
+        "loom.code_repo_audience",
         "loom.extraction_policies",
         "loom.sql_access",
         "loom.erasure_requests",

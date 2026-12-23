@@ -28,6 +28,7 @@ FIRST_GOVERNANCE: frozenset[str] = frozenset(
         "loom.backup_points",
         "loom.blacklist",
         "loom.blacklist_version",
+        "loom.code_repo_audience",
         "loom.code_repo_groups",
         "loom.code_repos",
         "loom.collections",

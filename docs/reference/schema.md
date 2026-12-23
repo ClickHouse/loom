@@ -172,6 +172,7 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `audit_removal_markers` | `MergeTree` | `(stream, reason, record_ts, record_hash)` | `toYYYYMM(record_ts)` | `drop_after WHERE (reason IN ('erased', 'revoked')) AND (drop_after > toDateTime(0))` |  |
 | `auth_attempts` | `MergeTree` | `(kind, key_sha256, at)` |  | `toDateTime(at) + toIntervalDay(1)` |  |
 | `authority_copy` | `MergeTree` | `tuple()` |  |  |  |
+| `backup_points` | `MergeTree` | `(table_group, point)` |  |  |  |
 | `blacklist` | `ReplacingMergeTree(created_at)` | `(org, namespace, pattern_id)` |  |  |  |
 | `blacklist_version` | `ReplacingMergeTree(updated_at)` | `singleton` |  |  |  |
 | `blob_uploads` | `MergeTree` | `(org, user_id, namespace, sha256)` |  |  |  |

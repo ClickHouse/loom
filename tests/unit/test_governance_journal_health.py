@@ -181,7 +181,7 @@ def test_an_unread_backup_record_reads_as_no_covered_point(
         raise ConnectionError("clickhouse down")
 
     monkeypatch.setattr(backup_points, "first_completed", down)
-    status.add("deploy:workers", 3)
+    status.add("deploy:workers", 3, {"oldest_undrained_seconds": 0})
     h = _health()
     assert (h.ok, h.first_covered_point) == (True, None)
 
