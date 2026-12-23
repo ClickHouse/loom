@@ -67,12 +67,11 @@ from server.knowledge.app import (
     vector_copy_fill,
     vector_index_read,
     vector_ivf_build,
-    vector_ivf_maintenance,
 )
 from server.knowledge.domain import vector_method_reference as reference
 from server.knowledge.domain import vector_search_option as rules
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
-from server.knowledge.store import vector_centroids, vector_recentre
+from server.knowledge.store import vector_centroids
 from server.knowledge.store import vector_index as repo
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.vector_index import INDEX_SPECS
@@ -290,8 +289,8 @@ async def _ivf(org: str, namespace: str, index: vi.IndexState) -> VectorIvfStatu
             DOCUMENT_INDEX,
             [
                 methods.GENERATION_SLOT,
-                vector_ivf_maintenance.MAINTENANCE_SLOT,
-                vector_recentre.RECENTRE_SLOT,
+                methods.MAINTENANCE_SLOT,
+                methods.RECENTRE_SLOT,
             ],
             org=org,
             namespace=namespace,
@@ -300,7 +299,7 @@ async def _ivf(org: str, namespace: str, index: vi.IndexState) -> VectorIvfStatu
     row = rows.get(methods.GENERATION_SLOT) or {}
     generation = methods.generation_of(str(row.get("value") or ""))
     served = row["detail"] if generation else {}
-    upkeep = rows.get(vector_ivf_maintenance.MAINTENANCE_SLOT) or {}
+    upkeep = rows.get(methods.MAINTENANCE_SLOT) or {}
     counted = (upkeep.get("detail") or {}) if generation else {}
     fresh = served.get("fresh_rows")
     if "fresh_rows" in counted and (vi.stamp_ms(counted.get("counted_at")) or 0) >= (
@@ -342,7 +341,7 @@ async def _ivf(org: str, namespace: str, index: vi.IndexState) -> VectorIvfStatu
         fresh_rows=int(fresh or 0),
         recentre_due=bool(upkeep.get("value"))
         or int(counted.get("oversized") or 0) > 0
-        or bool(generation and (rows.get(vector_recentre.RECENTRE_SLOT) or {}).get("value"))
+        or bool(generation and (rows.get(methods.RECENTRE_SLOT) or {}).get("value"))
         or 0 < oldest < generation,
         checked_recall=checked.get("recall"),
         checked_recall_strict=checked.get("recall_strict"),

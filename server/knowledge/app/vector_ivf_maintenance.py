@@ -28,8 +28,9 @@ the clusters it moved as a generation, and the next hold goes on after them: an
 erasure's or a re-verify's next hold while the `generation` row names that generation,
 the upkeep's next turn with the recorded clusters it moved settled, and a split's end
 after the cluster its plan names. A re-centre of every cluster names on the row how far
-it went (`MEMBERS_TO`), so the next hold, whoever's, goes on after it. An erasure takes
-holds until it ends, and deletes its rows in the hold that ends it.
+it went (`MEMBERS_TO`), so the next hold goes on after it whoever takes it, the first
+hold of each run of an erasure aside (below). An erasure takes holds until it ends, and
+deletes its rows in the hold that ends it.
 
 A copy row deleted outside the lease (a purge of retired versions or of a removed
 document, say) leaves no row for an erasure to find, so each such delete records the
@@ -48,7 +49,11 @@ nothing, so a centroid may hold the vector of a row the TTL took, which no erasu
 finds. A user erasure therefore moves every cluster of each namespace that serves a
 generation and holds a document of the user, the erased rows left out (`whole`), and so
 does a namespace erasure under a legal hold in its namespaces. A user whose documents
-the documents' own retention took as well leaves nothing for an erasure to find.
+the documents' own retention took as well leaves nothing for an erasure to find. Such
+an erasure goes on, in a later run of its step, only from the holds of its own saga
+(`MEMBERS_BY`): another writer's mean may hold a vector of the erasure's that the TTL
+took since. A namespace where its own re-centre of every cluster ended (`RECENTRED_BY`)
+and none of its rows is left is not moved again: they went in the hold that ended it.
 
 The `generation` row's `trained_at` is the serve's (`vector_ivf_build.serve_generation`)
 and a re-centre or a split keeps it, so `reverify` finds every copy whose centroids
@@ -79,7 +84,10 @@ under its lease, is counted hourly (`MAINTENANCE_INTERVAL_SECONDS`, from its
 
 Until the switch reads route by the generation before, whose clusters hold every row;
 after it a key read under both ids is read once. A split that stopped before the switch
-deletes its copies and the generation it wrote; one that stopped after goes on. An
+deletes its copies and the generation it wrote; one that stopped after goes on, also
+once a writer outside the lease named a generation without its new ids (an erasure of
+the release before empties the `generation` row): its deletes may have begun, so its
+copies stay under their new ids, which a read of the copy as one cluster scans. An
 erasure's re-centre inside the hold takes a split cluster's mean with the rows it copied
 out: once their deletes are applied, each such cluster is re-centred from its rows.
 
@@ -99,6 +107,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import secrets
 import time
 from collections import Counter
@@ -114,6 +123,7 @@ import numpy as np
 from server.core import leases, org_registry
 from server.core.ch import decision_reads, query_tag, set_query_tag
 from server.core.error_summary import error_summary
+from server.core.hashing import sha256_text
 from server.core.logging_config import log_value
 from server.core.vectors.index import budget, build, ivf, methods
 from server.core.vectors.index import domain as vi
@@ -132,9 +142,6 @@ log = logging.getLogger(__name__)
 
 QUERY_TAG: Final = "worker.knowledge_vector_index.maintenance"
 RECENTRE_TAG: Final = "erasure.chunk_ivf_recentre"
-GENERATION_SLOT: Final = methods.GENERATION_SLOT
-MAINTENANCE_SLOT: Final = methods.MAINTENANCE_SLOT
-COPY_SLOT: Final = methods.COPY_SLOT
 SPLIT: Final = "split"
 COPYING: Final = "copying"
 SWITCHED: Final = "switched"
@@ -173,6 +180,8 @@ SPLIT_TRAIN_SECONDS: Final = 60.0
 MOVED_PAGE_ROWS: Final = 10_000
 # not a setting: the rows an assignment batch moves, which bound the pass's memory
 ASSIGN_BATCH_ROWS: Final = 4_096
+# The key of the `maintenance` row's detail that names when its clusters were last counted.
+_COUNTED_AT: Final = "counted_at"
 
 
 def lease_name(org: str, namespace: str) -> str:
@@ -191,7 +200,7 @@ def clusters_lease(
 async def generation_slot(org: str, namespace: str) -> dict[str, Any]:
     """The namespace's `generation` row as stored, read now; {} with none."""
     rows = await index_state.read_slots(
-        DOCUMENT_INDEX, [GENERATION_SLOT], org=org, namespace=namespace
+        DOCUMENT_INDEX, [methods.GENERATION_SLOT], org=org, namespace=namespace
     )
     return rows[0] if rows else {}
 
@@ -219,7 +228,7 @@ async def _write_generation_row(
         DOCUMENT_INDEX,
         org,
         namespace,
-        GENERATION_SLOT,
+        methods.GENERATION_SLOT,
         value,
         detail=json.dumps(dict(detail), sort_keys=True),
         stamp=stamp,
@@ -229,15 +238,22 @@ async def _write_generation_row(
 
 
 async def _write_maintenance(
-    org: str, namespace: str, value: str, detail: Mapping[str, Any], *, stamp: Sequence[str] = ()
+    org: str,
+    namespace: str,
+    value: str,
+    detail: Mapping[str, Any],
+    *,
+    keep: Sequence[str] = (),
+    stamp: Sequence[str] = (),
 ) -> None:
     await index_state.write_slot(
         DOCUMENT_INDEX,
         org,
         namespace,
-        MAINTENANCE_SLOT,
+        methods.MAINTENANCE_SLOT,
         value,
         detail=json.dumps(dict(detail), sort_keys=True),
+        keep=keep,
         stamp=stamp,
         actor=DOCUMENT_INDEX.actor,
     )
@@ -325,9 +341,14 @@ RECENTRED_AT: Final = "recentred_at"
 OF_MEMBERS: Final = "of_members"
 # On a `generation` row while a re-centre of every cluster goes on over several holds:
 # [generation, cluster], every centroid of that generation up to that cluster a mean of
-# rows its id holds; and when its first hold wrote, which the last names `RECENTRED_AT`.
+# rows its id holds; when its first hold wrote, which the last names `RECENTRED_AT`; and
+# the erasure whose holds alone took those means (`_erasure_key`), none when another
+# writer's are among them.
 MEMBERS_TO: Final = "members_to"
 MEMBERS_SINCE: Final = "members_since"
+MEMBERS_BY: Final = "members_by"
+# On a `generation` row: the erasure whose own re-centre of every cluster ended last.
+RECENTRED_BY: Final = "recentred_by"
 
 
 @dataclass(frozen=True)
@@ -358,14 +379,17 @@ async def _held_until_done[T](hold: Callable[[_Moved | None], Awaitable[T | _Mov
     return left
 
 
-def _members_to(detail: Mapping[str, Any], serving: int, since_ms: int = 0) -> int:
+def _members_to(
+    detail: Mapping[str, Any], serving: int, *, since_ms: int = 0, by: str | None = None
+) -> int:
     """The cluster up to which a re-centre of every cluster that stopped at its budget
-    moved the centroids of `serving`, its first hold written at `since_ms` or later; 0
-    for none."""
+    moved the centroids of `serving`, its first hold written at `since_ms` or later, and
+    with `by` only the erasure's own (`MEMBERS_BY`); 0 for none."""
     match detail.get(MEMBERS_TO):
         case [generation, upto] if int(generation) == serving:
             since = vi.stamp_ms(detail.get(MEMBERS_SINCE)) or 0
-            return int(upto) if since >= since_ms else 0
+            own = by is None or detail.get(MEMBERS_BY) == by
+            return int(upto) if own and since >= since_ms else 0
     return 0
 
 
@@ -374,23 +398,31 @@ def _name_members(
     serving: int,
     new: int,
     *,
+    moved: Sequence[int],
     whole: bool,
     after: int,
     stopped_at: int | None,
+    by: str,
 ) -> tuple[str, ...]:
-    """Name in `detail` how far the centroids of `new`, a re-centre of `serving`, are
-    means of rows their ids hold; the stamps its write takes. `whole`: a re-centre of
-    every cluster past `after`, which moved them all (`stopped_at` None) or stopped at
-    the hold's budget after the cluster `stopped_at`."""
-    _carry_members(detail, serving, new)
+    """Name in `detail` how far the centroids of `new`, a re-centre of `serving` that
+    moved `moved`, are means of rows their ids hold; the stamps its write takes. `whole`:
+    a re-centre of every cluster past `after`, which moved them all (`stopped_at` None)
+    or stopped at the hold's budget after the cluster `stopped_at`. `by`: the erasure
+    whose re-centre it is, '' for another writer."""
+    _carry_members(detail, serving, new, moved=moved, by=by)
     if not whole:
         return ()
+    # the means are all the erasure's when it began them or went on from its own
+    owner = by if not after or detail.get(MEMBERS_BY) == by else ""
     if stopped_at is not None:
         detail[MEMBERS_TO] = [new, max(after, stopped_at)]
+        _name(detail, MEMBERS_BY, owner)
         return () if after else (MEMBERS_SINCE,)
     since = detail.pop(MEMBERS_SINCE, None)
     detail.pop(MEMBERS_TO, None)
+    detail.pop(MEMBERS_BY, None)
     detail[OF_MEMBERS] = new
+    _name(detail, RECENTRED_BY, owner)
     if not after:
         return (RECENTRED_AT,)
     if since:  # every centroid was taken from its first hold on
@@ -398,14 +430,39 @@ def _name_members(
     return ()
 
 
-def _carry_members(detail: dict[str, Any], serving: int, new: int) -> None:
+def _carry_members(
+    detail: dict[str, Any], serving: int, new: int, *, moved: Collection[int], by: str = ""
+) -> None:
     """Name `new` where `detail` names `serving` as of members, wholly or up to a cluster:
-    a generation written from it with clusters moved to the means of their rows, or
-    split into the means of each side, keeps both."""
+    a generation written from it with clusters moved to the means of their rows, or split
+    into the means of each side, keeps both. A re-centre of every cluster under way stays
+    an erasure's own only while no other writer (`by`) moves a cluster it covers: that
+    writer's mean may hold a row of the erasure's that the retention TTL takes before the
+    erasure's next run."""
     if int(detail.get(OF_MEMBERS) or 0) == serving:
         detail[OF_MEMBERS] = new
     if upto := _members_to(detail, serving):
         detail[MEMBERS_TO] = [new, upto]
+        if detail.get(MEMBERS_BY) != by and any(c <= upto for c in moved):
+            detail.pop(MEMBERS_BY, None)
+
+
+def _name(detail: dict[str, Any], key: str, value: str) -> None:
+    """Name `value` under `key` in `detail`, or drop the key for ''."""
+    if value:
+        detail[key] = value
+    else:
+        detail.pop(key, None)
+
+
+def _erasure_key(erasure: str, erased: vector_copy.CopyRows) -> str:
+    """What names an erasure on a `generation` row (`MEMBERS_BY`, `RECENTRED_BY`): a
+    digest of `erasure`, the same in each of its runs (its saga), and of the rows it
+    erases, which its means leave out; one of this call alone when `erasure` is ''."""
+    if not erasure:
+        return secrets.token_hex(16)
+    bound = json.dumps(dict(erased.params), sort_keys=True, default=str)
+    return sha256_text(f"{erasure}\n{erased.where}\n{bound}")[:32]
 
 
 async def erased_models(org: str, erased: vector_copy.CopyRows) -> dict[str, list[str]]:
@@ -429,6 +486,7 @@ async def recentre_and_delete(
     building: Collection[str] = (),
     whole: Collection[str] = (),
     namespaces: Collection[str] | None = None,
+    erasure: str = "",
 ) -> int:
     """Delete the copy rows `erased` names, a namespace at a time under its clusters
     lease, after the clusters of the serving generation that hold one, and those a delete
@@ -444,18 +502,19 @@ async def recentre_and_delete(
     that is in none of these, only the recorded clusters move (`_recentre_recorded`),
     and a build there keeps its progress. A re-centre takes as many holds of the lease
     as it needs, each going on after the clusters the one before moved, and the rows go
-    in the hold that ends it. The rows deleted. LeaseBusy when the lease is held past
-    `ERASURE_WAIT_SECONDS`: nothing more of that namespace is deleted, and the step
-    fails, to be run again; a re-centre of every cluster goes on from the clusters it
+    in the hold that ends it. `erasure`: its saga, the same in each run of the step,
+    so a re-centre of every cluster goes on from the holds of an earlier run, and skips
+    a namespace whose re-centre ended in one, once that namespace holds no erased row;
+    '' outside a saga, for the holds of this call alone. The rows deleted. LeaseBusy
+    when the lease is held past `ERASURE_WAIT_SECONDS`: nothing more of that namespace
+    is deleted, and the step fails, to be run again, going on from the clusters it
     moved."""
     with _erasure_statements():
         found = await erased_models(org, erased) if models is None else models
         recorded = await vector_recentre.due(org, namespaces)
         erasing = {**dict.fromkeys([*building, *whole], ()), **found}
         serving_model = get_embedder().model_name if recorded or whole else ""
-        # a re-centre of every cluster goes on only from holds of this run: one begun
-        # before may have taken a mean of a row the retention TTL has taken since
-        since_ms = int(time.time() * 1000)
+        by = _erasure_key(erasure, erased)
         deleted = 0
         for ns in sorted({*erasing, *recorded}):
             deleted += await _held_until_done(
@@ -468,7 +527,7 @@ async def recentre_and_delete(
                     erasing.get(ns),
                     recorded.get(ns, vector_recentre.Due()),
                     serving_model,
-                    every_since=since_ms if ns in whole else None,
+                    every_by=by if ns in whole else None,
                 )
             )
         return deleted
@@ -484,15 +543,15 @@ async def _erase_in(
     serving_model: str,
     stopped: _Moved | None,
     *,
-    every_since: int | None = None,
+    every_by: str | None = None,
 ) -> int | _Moved:
     """One hold of `recentre_and_delete` in one namespace: the rows deleted, or the
     re-centre that stopped at the hold's budget, which the next hold goes on from
     (`stopped`). `models`: the erased rows' models, None where the erasure deletes
-    nothing. `every_since`: for a namespace whose every cluster moves, when its run
-    began (`_recentre`'s `since_ms`). The record is settled once the serving generation
-    was read: one stored under another model than the embedder's keeps its recorded
-    clusters for the build that replaces it."""
+    nothing. `every_by`: for a namespace whose every cluster moves, the erasure
+    (`_erasure_key`). The record is settled once the serving generation was read: one
+    stored under another model than the embedder's keeps its recorded clusters for the
+    build that replaces it."""
     async with clusters_lease(org, namespace, wait_s=ERASURE_WAIT_SECONDS) as mine:
         if not mine:
             raise leases.LeaseBusy(lease_name(org, namespace))
@@ -504,7 +563,11 @@ async def _erase_in(
             )
             return moved if moved is not None and not moved.done else 0
         read = not serving
-        every = every_since is not None
+        # every cluster moves, but where this erasure's own re-centre of them ended in an
+        # earlier run and none of its rows is left: they went in the hold that ended it,
+        # so no centroid taken since holds one
+        by = every_by if every_by and (models or detail.get(RECENTRED_BY) != every_by) else ""
+        every = bool(by)
         # the erased rows' models, and the serving one for the recorded clusters or for
         # every cluster
         for model in dict.fromkeys([*models, serving_model] if due.clusters or every else models):
@@ -519,7 +582,7 @@ async def _erase_in(
                 spent=spent,
                 also=due.clusters,
                 whole=every,
-                since_ms=every_since or 0,
+                by=by,
                 stopped=stopped,
             )
             if moved is None:
@@ -561,6 +624,7 @@ async def _recentre(
     also: Collection[int] = (),
     whole: bool = False,
     since_ms: int = 0,
+    by: str = "",
     stopped: _Moved | None = None,
 ) -> _Moved | None:
     """Move clusters of the serving generation to the mean of their rows left (those
@@ -577,11 +641,13 @@ async def _recentre(
     not moved again. A re-centre of every cluster that stops names in its generation how
     far it went (`MEMBERS_TO`), so the next hold goes on after it whoever holds it: a
     re-verify only after a first hold written past `since_ms`, its saga's census, since
-    a mean taken before may hold a vector the saga erased, and an erasure that moves
-    every cluster only after one written past its own start, since a mean taken before
-    may hold a vector of the erasure's the retention TTL took since. The generation whose
-    every centroid it moved is named `OF_MEMBERS` and stamped `RECENTRED_AT`, from its
-    first hold. None when no generation serves under `model`."""
+    a mean taken before may hold a vector the saga erased; and the first hold of an
+    erasure's run (`by`, with `stopped` None) only after the erasure's own holds, since
+    another writer's mean may hold a vector of the erasure's the retention TTL has taken
+    since, while its later holds find the row as written since its first. The generation
+    whose every centroid it moved is named `OF_MEMBERS` and stamped `RECENTRED_AT`, from
+    its first hold, and `RECENTRED_BY` names the erasure when every mean was its own.
+    None when no generation serves under `model`."""
     if not serving:
         return None
     generation = await vector_centroids.read_generation(
@@ -592,7 +658,8 @@ async def _recentre(
     ids = [int(c) for c in generation.ids]
     whole = whole or int(detail.get(OF_MEMBERS) or 0) != serving
     # every cluster past `after` moves, and up to it each of `cids`
-    after = _members_to(detail, serving, since_ms) if whole else 0
+    own = by if by and stopped is None else None
+    after = _members_to(detail, serving, since_ms=since_ms, by=own) if whole else 0
     params = dict(erased.params)
     if cids is None:
         touched = await copy_repo.touched_clusters(
@@ -640,7 +707,14 @@ async def _recentre(
     )
     detail.update(clusters=_clusters(generation.ids, matrix), recentred=len(moved), reason=reason)
     stamp = _name_members(
-        detail, serving, new, whole=whole, after=after, stopped_at=None if done else moved[-1]
+        detail,
+        serving,
+        new,
+        moved=moved,
+        whole=whole,
+        after=after,
+        stopped_at=None if done else moved[-1],
+        by=by,
     )
     value = await _write_generation_row(org, namespace, new, detail, stamp=stamp)
     if done:
@@ -668,7 +742,7 @@ async def _stale(
     since a re-centre or a split moves only some), and those that still hold a row of
     `left` (the scope's copy rows written before the census, which a split or an
     assignment beside that erasure could copy back), with the models of each."""
-    rows = await index_state.read_slots(DOCUMENT_INDEX, [GENERATION_SLOT], org=org)
+    rows = await index_state.read_slots(DOCUMENT_INDEX, [methods.GENERATION_SLOT], org=org)
     cut = _epoch_ms(before)
     named = {
         str(r["namespace"])
@@ -821,7 +895,7 @@ async def split_pending(org: str, namespace: str) -> bool:
     ended, so the build's rewrite never moves a split's copies beside the rows they
     were copied from."""
     rows = await index_state.read_slots(
-        DOCUMENT_INDEX, [MAINTENANCE_SLOT], org=org, namespace=namespace
+        DOCUMENT_INDEX, [methods.MAINTENANCE_SLOT], org=org, namespace=namespace
     )
     return bool(rows) and rows[0]["value"] == SPLIT
 
@@ -850,23 +924,23 @@ class _Pass:
 
 # The rows a turn reads: the namespace's serving generation, its copy's state and its
 # upkeep's.
-_TURN_SLOTS: Final = [GENERATION_SLOT, COPY_SLOT, MAINTENANCE_SLOT]
+_TURN_SLOTS: Final = [methods.GENERATION_SLOT, methods.COPY_SLOT, methods.MAINTENANCE_SLOT]
 
 
 def settled(state: IndexState, slots: Callable[[str], Mapping[str, Any]]) -> bool:
     """Whether a namespace's clusters are its upkeep's to change: its method is `ivf`
     with a build that is ready or failed, or `hnsw` with a complete copy, and it has a
     serving generation. A build under way, or a back-fill walk or check, owns them."""
-    if not methods.generation_of(str(slots(GENERATION_SLOT).get("value") or "")):
+    if not methods.generation_of(str(slots(methods.GENERATION_SLOT).get("value") or "")):
         return False
     if state.method == vi.IVF:
         return state.build in (vi.READY, vi.FAILED)
-    return state.method == vi.HNSW and str(slots(COPY_SLOT).get("value") or "") == vi.READY
+    return state.method == vi.HNSW and str(slots(methods.COPY_SLOT).get("value") or "") == vi.READY
 
 
 def _due(p: _Pass, org: str, namespace: str) -> bool:
     """Whether the namespace has a split to finish, or its clusters are due a count."""
-    row = p.row(org, namespace, MAINTENANCE_SLOT)
+    row = p.row(org, namespace, methods.MAINTENANCE_SLOT)
     if row.get("value"):
         return True
     return not row or int(row.get("age_ms") or 0) >= MAINTENANCE_INTERVAL_SECONDS * 1000
@@ -896,7 +970,7 @@ async def run_once(after: build.AfterPass) -> dict[str, int]:
         s
         for s in after.states
         if s.method in (vi.IVF, vi.HNSW)
-        or p.row(s.org, s.namespace, MAINTENANCE_SLOT).get("value") == SPLIT
+        or p.row(s.org, s.namespace, methods.MAINTENANCE_SLOT).get("value") == SPLIT
     ]
     if not asked:
         return {}
@@ -905,7 +979,7 @@ async def run_once(after: build.AfterPass) -> dict[str, int]:
         org, ns = state.org, state.namespace
         if not org_registry.takes_work(org, after.refused):
             continue
-        maintenance = p.row(org, ns, MAINTENANCE_SLOT)
+        maintenance = p.row(org, ns, methods.MAINTENANCE_SLOT)
         if maintenance.get("value") != SPLIT and not settled(state, partial(p.row, org, ns)):
             continue
         p.fresh[(org, ns)] = int(dict(maintenance.get("detail") or {}).get("fresh_rows") or 0)
@@ -940,10 +1014,10 @@ async def _turn(p: _Pass, org: str, namespace: str) -> str:
                 DOCUMENT_INDEX, _TURN_SLOTS, org=org, namespace=namespace
             )
         }
-        generation = rows.get(GENERATION_SLOT) or {}
+        generation = rows.get(methods.GENERATION_SLOT) or {}
         serving = methods.generation_of(str(generation.get("value") or ""))
         served = dict(generation.get("detail") or {})
-        maintenance = rows.get(MAINTENANCE_SLOT) or {"value": "", "detail": {}, "age_ms": 0}
+        maintenance = rows.get(methods.MAINTENANCE_SLOT) or {"value": "", "detail": {}, "age_ms": 0}
         if maintenance["value"] == SPLIT:
             return await _resume(p, org, namespace, serving, served, maintenance)
         state = await index_state.build_state(DOCUMENT_INDEX, org, namespace)
@@ -1032,6 +1106,8 @@ async def _count_and_split(
     split of the largest oversized ones, those a split could not halve left out until
     they grow."""
     sizes = await copy_repo.cluster_sizes(org, namespace, model=p.model)
+    # the count's time: each write that follows the count stamps it, or keeps the stamp
+    detail.pop(_COUNTED_AT, None)
     ids = {int(c) for c in cents.ids}
     fresh = sum(n for c, n in sizes.items() if c not in ids)
     bound = 2 * settings.vector_ivf_target_cluster_rows
@@ -1050,7 +1126,7 @@ async def _count_and_split(
         cids = [c for _n, c in oversized[:SPLITS_PER_PASS]]
         if await _split(p, org, namespace, cents, cids, sizes, detail):
             return "split"
-    await _write_maintenance(org, namespace, "", detail, stamp=("counted_at",))
+    await _write_maintenance(org, namespace, "", detail, stamp=(_COUNTED_AT,))
     return "assigned" if assigned else "counted"
 
 
@@ -1080,8 +1156,9 @@ async def assign(
         )
         if not rows:
             break
-        await rewrite_batch(org, namespace, model=model, cents=cents, rows=rows)
-        after = copy_repo.copy_key(rows[-1])
+        keys = await rewrite_batch(org, namespace, model=model, cents=cents, ids=ids, rows=rows)
+        await copy_repo.delete_rewritten(org, namespace, model=model, keys=keys)
+        after = keys[-1]
         moved += len(rows)
     if moved:
         await copy_repo.delete_rewritten(org, namespace, model=model, keys=[after], wait=True)
@@ -1094,21 +1171,24 @@ async def rewrite_batch(
     *,
     model: str,
     cents: ivf.Centroids,
+    ids: tuple[int, int],
     rows: list[dict[str, Any]],
-) -> None:
+    deadline: float = math.inf,
+) -> list[copy_repo.RewriteKey]:
     """Insert `rows` again, each under its nearest cluster of `cents` and its band, then
-    delete each former row by its literal key and former cluster, after the rows
-    inserted again of those a delete outside the lease took meanwhile (`drop_unheld`). A
-    row whose key a cluster of `cents` holds already, which a pass stopped before its
-    delete was applied moved, is not inserted again (`copy_repo.rewritten_keys`), only its
-    former row deleted."""
+    delete the row inserted again of each whose former row a delete outside the lease
+    took meanwhile (`drop_unheld`): the keys of the former rows, which the caller deletes
+    by literal key and former cluster. A row whose key a cluster of `ids` holds already,
+    which a pass stopped before its delete was applied moved, is not inserted again
+    (`copy_repo.rewritten_keys`). [] with nothing written when the clusters are found
+    past `deadline` (`time.monotonic()`)."""
     keys = [copy_repo.copy_key(r) for r in rows]
     cids, held = await asyncio.gather(
         asyncio.to_thread(ivf.assign_rows, [r["embedding"] for r in rows], cents),
-        copy_repo.rewritten_keys(
-            org, namespace, model=model, ids=(int(cents.ids[0]), int(cents.ids[-1])), keys=keys
-        ),
+        copy_repo.rewritten_keys(org, namespace, model=model, ids=ids, keys=keys),
     )
+    if time.monotonic() > deadline:
+        return []
     inserted = [
         (r, key, cid) for r, key, cid in zip(rows, keys, cids, strict=True) if key not in held
     ]
@@ -1116,7 +1196,7 @@ async def rewrite_batch(
         [vector_copy.rewritten(r, cid, cents.band) for r, _key, cid in inserted]
     )
     await drop_unheld(org, namespace, model=model, moved=[(key, cid) for _r, key, cid in inserted])
-    await copy_repo.delete_rewritten(org, namespace, model=model, keys=keys)
+    return keys
 
 
 async def drop_unheld(
@@ -1158,7 +1238,7 @@ async def _split(
     pairs = [(int(c), first + i) for i, c in enumerate(cids)]
     new = max(g, await vector_centroids.latest_generation(org, namespace, _CLASS, "")) + 1
     plan = {**detail, "pairs": pairs, "generation": new, "model": p.model, "phase": COPYING}
-    await _write_maintenance(org, namespace, SPLIT, plan)
+    await _write_maintenance(org, namespace, SPLIT, plan, stamp=(_COUNTED_AT,))
     began = time.monotonic()
     means: dict[int, copy_repo.Mean] = {}
     kept: list[tuple[int, int]] = []
@@ -1175,7 +1255,7 @@ async def _split(
         return False
     # The pairs split, before the switch: a split resumed after it goes on with these.
     plan.update(detail, pairs=kept)
-    await _write_maintenance(org, namespace, SPLIT, plan)
+    await _write_maintenance(org, namespace, SPLIT, plan, keep=(_COUNTED_AT,))
     at = {int(c): i for i, c in enumerate(cents.ids)}
     matrix = cents.matrix.copy()
     for cid, _to in kept:
@@ -1206,10 +1286,16 @@ async def _split(
         split=len(kept),
         reason="split",
     )
-    _carry_members(served, g, new)  # each side's centroid is the mean of its rows
+    # each side's centroid is the mean of its rows
+    _carry_members(served, g, new, moved=[cid for cid, _to in kept])
     await _write_generation_row(org, namespace, new, served)
     await _write_maintenance(
-        org, namespace, SPLIT, {**plan, "phase": SWITCHED}, stamp=("switched_at",)
+        org,
+        namespace,
+        SPLIT,
+        {**plan, "phase": SWITCHED},
+        keep=(_COUNTED_AT,),
+        stamp=("switched_at",),
     )
     log.info(
         "ivf split %s/%s generation=%d clusters=%d seconds=%.1f",
@@ -1269,23 +1355,30 @@ async def _resume(
     maintenance: Mapping[str, Any],
 ) -> str:
     """Go on with the split the `maintenance` row names: undo one reads never switched
-    to (the serving generation holds none of its new ids), and once no read can route
-    by the generation before, delete the rows it copied from the clusters they left, a
-    page at a time until the pass's budget is spent, when the row names the last key
-    deleted for the next pass to go on after (a page deleted again deletes nothing),
-    then the generations below the serving one. A re-centre since the switch
-    (`served`, the `generation` row) took each split cluster's mean with the rows it
-    copied out: each is re-centred from its rows once every delete is applied, over as
-    many passes as the re-centre takes, the row naming how far it went."""
+    to (its phase `copying`, and the serving generation holding none of its new ids),
+    and once no read can route by the generation before, delete the rows it copied
+    from the clusters they left, a page at a time until the pass's budget is spent,
+    when the row names the last key deleted for the next pass to go on after (a page
+    deleted again deletes nothing), then the generations below the serving one. A
+    re-centre since the switch (`served`, the `generation` row) took each split
+    cluster's mean with the rows it copied out: each is re-centred from its rows once
+    every delete is applied, over as many passes as the re-centre takes, the row naming
+    how far it went. A split that switched goes on though the serving generation no
+    longer holds its new ids (an erasure of the release before empties the `generation`
+    row): its deletes may have begun, so its copies may be the only rows of their keys,
+    and they stay under the new ids, which a read of the copy as one cluster scans and
+    the next training or assignment files."""
     detail = dict(maintenance["detail"])
     pairs = [(int(c), int(t)) for c, t in detail.get("pairs") or ()]
     model = str(detail.get("model") or p.model)
     rest = {k: v for k, v in detail.items() if k not in _PLAN}
-    if not await _switched(org, namespace, model, serving, [t for _c, t in pairs]):
-        await _undo(org, namespace, model, pairs, serving)
-        await _write_maintenance(org, namespace, "", rest, stamp=("counted_at",))
-        return "undone"
-    if detail.get("phase") != SWITCHED:  # switched, but stopped before saying so
+    switched = await _switched(org, namespace, model, serving, [t for _c, t in pairs])
+    if detail.get("phase") != SWITCHED:
+        if not switched:
+            await _undo(org, namespace, model, pairs, serving)
+            await _write_maintenance(org, namespace, "", rest, stamp=(_COUNTED_AT,))
+            return "undone"
+        # switched, but stopped before saying so
         detail["phase"] = SWITCHED
         await _write_maintenance(org, namespace, SPLIT, detail, stamp=("switched_at",))
         return "switched"
@@ -1318,7 +1411,7 @@ async def _resume(
         await copy_repo.delete_moved(
             org, namespace, model=model, cid=last[0], keys=[last[1]], wait=True
         )
-    if serving != int(detail.get("generation") or 0):
+    if switched and serving != int(detail.get("generation") or 0):
         stopped = None
         if recentred := detail.get(_RECENTRED_TO):
             stopped = _Moved(int(recentred[0]), False, int(recentred[1]))

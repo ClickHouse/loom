@@ -708,7 +708,7 @@ async def _clusters_left(
         return await steps_memory.delete_chunk_ivf(org, ns, model, copies)
 
     async def run(*, resume: bool) -> int:
-        left = steps_memory.held(copies)  # inside `beside_holds`' filter, as the delete
+        left = steps_memory.erasable(copies)  # inside `beside_holds`' filter, as the delete
         if resume:
             return await upkeep.reverify(org, namespaces, before=cut, left=left, delete=delete)
         return await upkeep.count_stale(org, namespaces, before=cut, left=left)

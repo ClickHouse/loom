@@ -550,9 +550,9 @@ def held_rows_sql(kind: Kind, *, user: bool = False, unpublished: str = "") -> s
 
 
 # Tables with no document address whose rows of a held namespace the erasure's step
-# computes again from the documents its holds keep (`chunk_ivf.recentre` re-centres each
-# cluster that held an erased row and deletes every other generation): a held
-# namespace's rows of them are no residue.
+# computes again from the documents its holds keep (`chunk_ivf.recentre` re-centres
+# every cluster of the held namespaces from the rows their holds keep and deletes every
+# other generation): a held namespace's rows of them are no residue.
 RETRAINED_TABLES = frozenset({"loom.vector_centroids"})
 
 

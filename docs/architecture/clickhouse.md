@@ -2092,13 +2092,17 @@ clusters past twice that target split in one generation:
 Until the switch reads route by the generation before, whose clusters hold every row;
 after it a key read under both ids is read once. A split that stopped before the switch
 deletes its copies and its generation; one that stopped after goes on with the pairs the
-row names. An erasure's re-centre inside the hold takes a split cluster's mean with the
-rows it copied out, so once their deletes are applied each split cluster is re-centred
-from the rows it holds. A split under way goes on whatever the state of the build or the
-method of the namespace; a build trains, rewrites its rows and serves only once it has
-ended, since its rewrite would move the split's copies back.
-Each split is counted in `loom.vector_ivf.splits`. A split and an assignment keep each
-row's band, so a namespace with no band keeps every row in its shared bucket.
+row names, also once a writer outside the lease named a generation without the new ids
+(an erasure of the release before empties the `generation` row): its deletes may have
+begun, so its copies, which a read of the copy as one cluster scans, stay. A count that
+begins a split stamps `counted_at` on the row, as one that splits nothing does. An
+erasure's re-centre inside the hold takes a split cluster's mean with the rows it copied
+out, so once their deletes are applied each split cluster is re-centred from the rows it
+holds. A split under way goes on whatever the state of the build or the method of the
+namespace; a build trains, rewrites its rows and serves only once it has ended, since
+its rewrite would move the split's copies back. Each split is counted in
+`loom.vector_ivf.splits`. A split and an assignment keep each row's band, so a namespace
+with no band keeps every row in its shared bucket.
 
 **Erasure.** A build batch that writes copy rows first stamps `fill_started_at` on its
 `build` row and reads the state again, and stops at a newer reset. The
@@ -2126,22 +2130,23 @@ a build before those means served, has every cluster moved by its first re-centr
 erasure, the upkeep, a split's end or the re-verify, which reads every row of the copy;
 so can an erasure of a user whose rows are in most clusters, or the clusters a purge
 recorded. Every re-centre therefore reads its clusters in id order, a statement per
-batch, and a hold of the clusters lease starts no means statement after its first
-240 s: it writes the clusters it moved as a generation, and the next hold goes on after
-them. An erasure's or a re-verify's next hold does so while the row names the
-generation the one before wrote, and starts over once another writer named one; the
-upkeep clears from the record (below) the clusters it moved and moves the rest at its
-next pass; a split's end names on its plan how far it went. A re-centre of every
-cluster names on the row how far it went (`members_to`), so the next hold, whoever
-takes it, goes on after it, and the generation it ends is stamped `recentred_at` from
-its first hold. An erasure takes holds until the re-centre ends, and deletes its rows
-in the hold that ends it. The erasure reaches the clusters through the copy rows they
-hold, so a copy row deleted outside the lease (a version the retired-version purge or the
-document purge removes, or a write's own chunks of a document an erasure removed)
-records its cluster first: before and after the delete, the clusters its rows hold are
-added to the namespace's `recentre` state row, under a lease of their own
-(`vector_recentre:<org>:<namespace>`, `server/knowledge/store/vector_recentre.py`), and a
-delete that cannot record deletes nothing. A copy under the clusters lease can read a row before such a delete masks it
+batch, and a hold of the clusters lease starts no means statement after its first 240 s:
+it writes the clusters it moved as a generation, and the next hold goes on after them.
+An erasure's or a re-verify's next hold does so while the row names the generation the
+one before wrote, and starts over once another writer named one; the upkeep clears from
+the record (below) the clusters it moved and moves the rest at its next pass; a split's
+end names on its plan how far it went. A re-centre of every cluster names on the row how
+far it went (`members_to`), so the next hold, whoever takes it, goes on after it, the
+first hold of each run of an erasure aside (below), and the generation it ends is
+stamped `recentred_at` from its first hold. An erasure takes holds until the re-centre
+ends, and deletes its rows in the hold that ends it. The erasure reaches the clusters
+through the copy rows they hold, so a copy row deleted outside the lease (a version the
+retired-version purge or the document purge removes, or a write's own chunks of a
+document an erasure removed) records its cluster first: before and after the delete, the
+clusters its rows hold are added to the namespace's `recentre` state row, under a lease
+of their own (`vector_recentre:<org>:<namespace>`,
+`server/knowledge/store/vector_recentre.py`), and a delete that cannot record deletes
+nothing. A copy under the clusters lease can read a row before such a delete masks it
 and commit after: a split's copy, an assignment batch and a rewrite batch read the rows
 they copied from again once committed, and delete, on every replica, the copies of those
 gone; the delete, which waits until every replica applied it, reads its rows again, and
@@ -2161,22 +2166,28 @@ the upkeep re-centres those clusters once it serves. The copy's retention TTL, t
 chunks' window, deletes rows with no lease and records nothing, so a centroid may hold
 the vector of a row the TTL took: a user erasure therefore moves every cluster of each
 namespace that serves a generation and holds a document of the user, the erased rows
-left out, going on only from holds of its own run, and a namespace erasure under a legal
-hold moves every cluster of its namespaces. So no centroid keeps the vector of a row of
-what an erasure reaches; a user whose documents the documents' own retention took as
-well leaves nothing for an erasure to find. The means are read a statement per batch of clusters
-holding at most 1,000,000 rows by the generation's counts, whose sort key leads to those
-clusters' granules alone. Each re-centre is counted in `loom.vector_ivf.recentres`. A
-namespace erasure with no legal hold deletes the namespace's rows, every generation of
-its centroids and its `generation` and `maintenance` rows under the lease, then the
-clusters it read from its `recentre` row, and `vector_centroids.delete` deletes the
-centroids again. The clusters the copy back-fill trained and no read serves yet, for a
-namespace whose method is not `ivf`, are not re-centred: for each namespace the user
-step touches and each whose trained walk is under way, the step deletes their centroids,
-with no hold's filter, as a centroid belongs to no document, and then forgets them: the
-copy's row loses its generation, then a `generation` row a recall check named meanwhile
-is emptied but for the ids, so the copy is read as one cluster, and a check that names
-the generation later finds the copy's row without it and empties the row again. A saga that stops between the two finds
+left out, and a namespace erasure under a legal hold moves every cluster of its
+namespaces. Such an erasure goes on, at the first hold of a run of its step, only from
+the holds of its own saga, which the row names (`members_by`, a digest of the saga and
+the rows it erases): another writer's mean may hold a vector of the erasure's that the
+TTL took since, and a writer that moves a cluster such a re-centre covers drops the
+name. A namespace where its own re-centre ended (`recentred_by`) and none of its rows is
+left is not moved again: they went in the hold that ended it. So no centroid keeps the
+vector of a row an erasure reaches; a user whose documents the documents' own retention
+took as well leaves nothing for an erasure to find. The means are read a statement per
+batch of clusters holding at most 1,000,000 rows by the generation's counts, whose sort
+key leads to those clusters' granules alone. Each re-centre is counted in
+`loom.vector_ivf.recentres`. A namespace erasure with no legal hold deletes the
+namespace's rows, every generation of its centroids and its `generation` and
+`maintenance` rows under the lease, then the clusters it read from its `recentre` row,
+and `vector_centroids.delete` deletes the centroids again. The clusters the copy
+back-fill trained and no read serves yet, for a namespace whose method is not `ivf`, are
+not re-centred: for each namespace the user step touches and each whose trained walk is
+under way, the step deletes their centroids, with no hold's filter, as a centroid
+belongs to no document, and then forgets them: the copy's row loses its generation, then
+a `generation` row a recall check named meanwhile is emptied but for the ids, so the
+copy is read as one cluster, and a check that names the generation later finds the
+copy's row without it and empties the row again. A saga that stops between the two finds
 the same namespaces again, since their rows still name the generation. A back-fill
 training stamps its start on the `copy/documents` row as a batch does, trains only on a
 sample read within the time a batch has to begin its insert, and trains for a minute at
@@ -2187,10 +2198,10 @@ erasure may write the generation back to the copy's row, and the next walk drops
 again. Once the copy is `ready`, its check first moves the generation to the means of
 the rows each id holds, under the clusters lease, as a new generation the copy's row
 names (and its `of_members` key names), and names it in the `generation` row under the
-lease too, so a generation an erasure deleted meanwhile is not named. Under a legal hold,
-a namespace erasure re-centres every cluster from the rows the hold keeps, and so does the release
-that later deletes the held documents' rows, so the namespace census leaves a held
-namespace's centroids out.
+lease too, so a generation an erasure deleted meanwhile is not named. Under a legal
+hold, a namespace erasure re-centres every cluster from the rows the hold keeps, and so
+does the release that later deletes the held documents' rows, so the namespace census
+leaves a held namespace's centroids out.
 
 `loom erasure-re-verify --completed-since … --resume` re-centres, for a saga whose
 copy step a build before this one ran (`chunk_ivf.delete` in its `steps_completed`,
@@ -2910,13 +2921,14 @@ windows.
   rows of consecutive batches in one delete up to 512 KiB of keys: each begins no batch
   while 8 of a namespace's deletes are unapplied, and a row whose key a cluster already
   holds is not inserted again; the rewrite checks recall only once all are applied. A
-  split deletes the rows it copied from the cluster they left, by literal
-  key, once no search routes by the generation before, or deletes its copies when it
-  stopped before reads switched to it. Each runs with `lightweight_deletes_sync = 0`,
-  but the assignment's last delete of a pass and a split's last moved-row delete, which
-  wait until every replica applied them, so every delete before is applied before the
-  next pass, and before the split's re-centre and its row is cleared. A copy row these inserted again for a row a purge took meanwhile is deleted
-  by key the same way, also waiting for every replica, before a mean reads it.
+  split deletes the rows it copied from the cluster they left, by literal key, once no
+  search routes by the generation before, or deletes its copies when it stopped before
+  reads switched to it. Each runs with `lightweight_deletes_sync = 0`, but the
+  assignment's last delete of a pass and a split's last moved-row delete, which wait
+  until every replica applied them, so every delete before is applied before the next
+  pass, and before the split's re-centre and its row is cleared. A copy row these
+  inserted again for a row a purge took meanwhile is deleted by key the same way, also
+  waiting for every replica, before a mean reads it.
 
 - **Centroids** (`vector_centroids`) leave by lightweight deletes: the `ivf` build
   and a split delete the generations below the one they serve once no search routes by

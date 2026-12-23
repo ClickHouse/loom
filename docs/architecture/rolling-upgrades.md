@@ -16822,8 +16822,12 @@ in ClickHouse as before.
      that begins after N's fill wait can read a row N is deleting and insert it again
      under its cluster, with the row's `created_at`. N's re-centre also deletes the
      generation of a build under way where the erased user wrote; an N-1 build whose
-     generation is gone fails its turn each pass until N's pass trains it again. Once
-     N-1 stops serving,
+     generation is gone fails its turn each pass until N's pass trains it again. N-1's
+     erasure also empties the `generation` row of a namespace where N's split has
+     switched, maybe after its moved-row deletes began: N's split then goes on with them
+     and keeps the rows it copied under their new ids, which a read of the copy as one
+     cluster scans and the next training files, where undoing it would delete the only
+     rows of the keys whose former rows are gone. Once N-1 stops serving,
      `loom erasure-re-verify --completed-since <rollout start> --resume` (rule 14), for
      each completed saga whose `steps_completed` names `chunk_ivf.delete`, re-centres
      every clustered copy of its scope (of every namespace of the org, for a user) whose
@@ -16844,8 +16848,9 @@ in ClickHouse as before.
      record no cluster in the `recentre` state row, which N-1 never reads: a version N-1
      deletes leaves its vector in its cluster's centroid until that cluster is next
      re-centred, split or trained. `tests/unit/test_erasure_ivf_recentre.py` checks the
-     re-verify and the first re-centre of a generation N-1 served, and the mixed-version
-     gate does not check this rule.
+     re-verify and the first re-centre of a generation N-1 served, and
+     `tests/unit/test_ivf_maintenance.py` a split whose `generation` row N-1 emptied
+     after its deletes began; the mixed-version gate does not check this rule.
 
 726. **Content keys stored wrapped** (Postgres migration `154_content_key_wraps.sql`, which
      rebuilds `loom.content_keys` with a `wrap` column and drops

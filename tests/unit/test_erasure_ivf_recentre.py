@@ -20,9 +20,11 @@ re-centred, a re-verify that leaves the centroids an earlier build's erasure lef
 once a later re-centre moved some of them, or re-centres a copy trained since, a
 re-centre of every cluster that starts over at each hold of the lease, or deletes the
 rows before it ends, a re-verify that goes on from one begun before its census, a
-recorded cluster dropped while the serving generation is stored under another model, and
-a centroid left computed from a row of the user the retention TTL took, also where the
-user has no row left.
+recorded cluster dropped while the serving generation is stored under another model, a
+centroid left computed from a row of the user the retention TTL took, also where the
+user has no row left, and an erasure that moves every cluster and, run again, starts
+over, moves again a namespace it ended in, or goes on after another writer moved a
+cluster it had moved.
 """
 
 from __future__ import annotations
@@ -38,7 +40,7 @@ import pytest
 
 from server.core import leases
 from server.core.vectors.index import domain as vi
-from server.core.vectors.index import ivf
+from server.core.vectors.index import ivf, methods
 from server.knowledge.app import vector_ivf_build
 from server.knowledge.app import vector_ivf_maintenance as upkeep
 from server.knowledge.domain.vector_copy import CopyRows
@@ -202,7 +204,7 @@ async def test_a_version_purged_before_the_erasure_leaves_no_centroid_that_holds
     monkeypatch.setattr(upkeep, "get_embedder", lambda: SimpleNamespace(model_name=MODEL))
     for uri in _bobs(w, 1):
         await w.purge(uri)
-    assert w.slots[vector_recentre.RECENTRE_SLOT]["value"] == "1"
+    assert w.slots[methods.RECENTRE_SLOT]["value"] == "1"
 
     await _erase(w, "bob")
 
@@ -210,7 +212,7 @@ async def test_a_version_purged_before_the_erasure_leaves_no_centroid_that_holds
     assert set(w.gens) == {w.serving()} and held.ids.tolist() == [1, 2, 3]
     alice = cw.unit(cw.mean_of(w.vectors(1)))
     assert np.allclose(held.matrix[0], alice, atol=1e-5) and held.rows[1] == 15
-    assert w.slots[vector_recentre.RECENTRE_SLOT]["value"] == ""
+    assert w.slots[methods.RECENTRE_SLOT]["value"] == ""
 
     # bob with no row left anywhere, and no generation but the serving one: the erasure
     # re-centres the recorded clusters alone, deletes the generation before and settles
@@ -223,7 +225,7 @@ async def test_a_version_purged_before_the_erasure_leaves_no_centroid_that_holds
     held = w.gens[w.serving()]
     assert np.allclose(held.matrix[0], cw.unit(cw.mean_of(w.vectors(1))), atol=1e-5)
     assert not held.matrix[1].any() and set(w.gens) == {w.serving()}
-    assert w.slots[vector_recentre.RECENTRE_SLOT]["value"] == ""
+    assert w.slots[methods.RECENTRE_SLOT]["value"] == ""
 
 
 def _expire(w: cw.World, uris: list[str]) -> None:
@@ -232,14 +234,15 @@ def _expire(w: cw.World, uris: list[str]) -> None:
     w.live = {k for k in w.live if k[0] not in uris}
 
 
-def _erase_whole(w: cw.World, user: str) -> object:
-    """The user step's re-centre in a namespace that serves a generation and holds a
-    document of the user (`saga_steps._clustered_of`)."""
+def _erase_whole(w: cw.World, user: str, saga: str = "") -> object:
+    """The user step's re-centre, of `saga` when given, in a namespace that serves a
+    generation and holds a document of the user (`saga_steps._clustered_of`)."""
     return upkeep.recentre_and_delete(
         ORG,
         CopyRows("user_id = {uid:String}", {"uid": user}),
         lambda ns, model: w.delete_user(ns, model, user),
         whole=[NS],
+        erasure=saga,
     )
 
 
@@ -268,7 +271,7 @@ async def test_rows_the_retention_ttl_took_leave_no_centroid_once_every_cluster_
     retention TTL has taken since, recording nothing; his rows of cluster 2 are left, so
     re-centring the clusters that hold one would keep cluster 1 at a mean of his
     vectors. The namespace holds a document of his, so the erasure moves every cluster,
-    and goes on from no re-centre of every cluster begun before it: one may have taken a
+    and goes on from no other writer's re-centre of every cluster: one may have taken a
     mean with a row the TTL took since."""
     monkeypatch.setattr(upkeep, "get_embedder", lambda: SimpleNamespace(model_name=MODEL))
     w = _namespace(monkeypatch)
@@ -294,6 +297,65 @@ async def test_an_erasure_that_finds_no_row_still_moves_every_cluster_of_its_doc
 
     _all_of_members(w)
     assert w.deleted == []
+
+
+async def test_an_erasure_run_again_goes_on_from_its_own_holds_and_reads_each_cluster_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The TTL took every row of bob's, so his erasure moves every cluster and finds none
+    of his. Its step stops between two holds; run again, it goes on after the clusters
+    its first run moved, each centroid taken from that run's first hold on. Run again
+    once it ended, it reads no cluster: his rows went in the hold that ended it. Another
+    saga's erasure of him moves every cluster from the first."""
+    monkeypatch.setattr(upkeep, "get_embedder", lambda: SimpleNamespace(model_name=MODEL))
+    w = _namespace(monkeypatch)
+    _expire(w, sorted(k[2] for k, r in w.copy.items() if r["user_id"] == "bob"))
+    taken = _short_holds(monkeypatch, w, stop=3)
+    sent = _means_read(monkeypatch, w)
+
+    with pytest.raises(cw.Crash):
+        await _erase_whole(w, "bob", "e1")
+    assert sent == [[1], [2]]
+    assert await _erase_whole(w, "bob", "e1") == 0
+    assert sent == [[1], [2], [3]]
+    _all_of_members(w)
+    assert w.slots[cw.GEN]["detail"][upkeep.RECENTRED_AT] == taken[0]
+
+    sent.clear()
+    assert await _erase_whole(w, "bob", "e1") == 0
+    assert sent == []
+    assert await _erase_whole(w, "bob", "e2") == 0
+    assert sent == [[1], [2], [3]]
+    _all_of_members(w)
+
+
+async def test_an_erasure_run_again_starts_over_once_another_writer_moved_its_clusters(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Bob's erasure stopped after moving clusters 1 and 2. A purge then records cluster
+    1, another erasure re-centres it with every row it holds, bob's among them, and the
+    TTL takes his rows there: run again, his step moves every cluster from the first, so
+    cluster 1 holds none of his vectors."""
+    monkeypatch.setattr(upkeep, "get_embedder", lambda: SimpleNamespace(model_name=MODEL))
+    w = _namespace(monkeypatch)
+    del w.gens[5]
+    _short_holds(monkeypatch, w, stop=3)
+    sent = _means_read(monkeypatch, w)
+
+    with pytest.raises(cw.Crash):
+        await _erase_whole(w, "bob", "e1")
+    assert sent == [[1], [2]]
+    assert w.slots[cw.GEN]["detail"][upkeep.MEMBERS_BY]
+    alice = sorted(k[2] for k, r in w.copy.items() if k[1] == 1 and r["user_id"] == "alice")
+    await w.purge(alice[0])
+    assert await _erase(w, "dave") == 0
+    assert upkeep.MEMBERS_BY not in w.slots[cw.GEN]["detail"]
+    _expire(w, _bobs(w, 1))
+
+    sent.clear()
+    assert await _erase_whole(w, "bob", "e1") == 11
+    assert sent == [[1], [2], [3]]
+    _all_of_members(w)
 
 
 async def test_a_build_under_way_where_the_user_wrote_nothing_keeps_its_generation(
@@ -383,7 +445,7 @@ async def test_a_purge_that_cannot_record_its_clusters_deletes_nothing(
     held = dict(w.copy)
     with pytest.raises(leases.LeaseBusy):
         await w.purge(uri)
-    assert w.copy == held and vector_recentre.RECENTRE_SLOT not in w.slots
+    assert w.copy == held and methods.RECENTRE_SLOT not in w.slots
 
 
 async def test_a_namespace_erasure_clears_the_rows_the_centroids_and_the_state(
@@ -402,7 +464,7 @@ async def test_a_namespace_erasure_clears_the_rows_the_centroids_and_the_state(
     assert w.gens == {}
     assert (w.slots[cw.GEN]["value"], w.slots[cw.GEN]["detail"]) == ("", {})
     assert (w.slots[cw.UPKEEP]["value"], w.slots[cw.UPKEEP]["detail"]) == ("", {})
-    assert w.slots[vector_recentre.RECENTRE_SLOT]["value"] == ""
+    assert w.slots[methods.RECENTRE_SLOT]["value"] == ""
 
 
 async def test_a_reverify_recentres_each_copy_an_earlier_erasure_left(

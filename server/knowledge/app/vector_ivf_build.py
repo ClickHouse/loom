@@ -91,7 +91,6 @@ from server.core.vectors.index import state as index_state
 from server.core.vectors.index.domain import IndexState
 from server.embedding import get_embedder
 from server.knowledge.app import ivf_routers, vector_copy_fill, vector_ivf_maintenance
-from server.knowledge.domain import vector_copy
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_centroids
 from server.knowledge.store import vector_copy as copy_repo
@@ -662,11 +661,11 @@ async def _rewrite(t: _Turn) -> str | None:
     A turn stopped between a batch's insert and its delete, or before ClickHouse applied
     the delete, leaves the saved cursor behind rows it moved, and the next turn reads
     them again: a row whose key a cluster of the generation already holds is not
-    inserted again (`copy_repo.rewritten_keys`), only its former row deleted. A former
-    row a delete outside the clusters lease took while its batch was in flight has the
-    row inserted again deleted (`vector_ivf_maintenance.drop_unheld`). Once no row is
-    left, a generation k-means trained moves to the means of its clusters' rows
-    (`_to_members`); a retrain's is one already (`of_members`).
+    inserted again, only its former row deleted, and a former row a delete outside the
+    clusters lease took while its batch was in flight has the row inserted again
+    deleted (`vector_ivf_maintenance.rewrite_batch`, which the assignment shares). Once
+    no row is left, a generation k-means trained moves to the means of its clusters'
+    rows (`_to_members`); a retrain's is one already (`of_members`).
 
     The whole loop holds the namespace's clusters lease, so an erasure's delete never
     lands between the read of a batch and its insert, nor its re-centre between two
@@ -708,22 +707,17 @@ async def _rewrite_held(t: _Turn) -> str | None:
             d["phase"] = vi.PHASE_VERIFY
             await t.write(vi.VERIFYING)
             return None
-        keys = [copy_repo.copy_key(r) for r in rows]
-        cids, held = await asyncio.gather(
-            asyncio.to_thread(ivf.assign_rows, [r["embedding"] for r in rows], cents),
-            copy_repo.rewritten_keys(t.org, t.namespace, model=env.model, ids=(lo, hi), keys=keys),
+        keys = await vector_ivf_maintenance.rewrite_batch(
+            t.org,
+            t.namespace,
+            model=env.model,
+            cents=cents,
+            ids=(lo, hi),
+            rows=rows,
+            deadline=began + vector_copy_fill.INSERT_BY_SECONDS,
         )
-        if time.monotonic() - began > vector_copy_fill.INSERT_BY_SECONDS:
+        if not keys:
             break  # too late to commit inside the fill limit: read again
-        inserted = [
-            (r, key, cid) for r, cid, key in zip(rows, cids, keys, strict=True) if key not in held
-        ]
-        await copy_repo.insert_copy_rows(
-            [vector_copy.rewritten(r, cid, cents.band) for r, _key, cid in inserted]
-        )
-        await vector_ivf_maintenance.drop_unheld(
-            t.org, t.namespace, model=env.model, moved=[(key, cid) for _r, key, cid in inserted]
-        )
         moved += keys
         after = keys[-1]
         *full, moved = copy_repo.rewrite_groups(moved)

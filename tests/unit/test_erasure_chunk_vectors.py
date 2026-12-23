@@ -498,7 +498,7 @@ async def test_a_namespace_erasure_clears_each_namespace_under_its_clusters_leas
     """With no legal hold, each namespace's copy rows go under its lease with every
     centroid and its `generation` and `maintenance` rows, after every fill of the copy
     back-fill and of the index builds that may still commit. No build is reset."""
-    gen, upkeep = vector_ivf_maintenance.GENERATION_SLOT, vector_ivf_maintenance.MAINTENANCE_SLOT
+    gen, upkeep = methods.GENERATION_SLOT, methods.MAINTENANCE_SLOT
     assert await saga_steps._step_delete_chunk_ivf_by_ns("o", ["plain", "kb"]) == 6
     assert copy_step == [
         ("copy wait", ("plain", "kb")),
@@ -554,7 +554,7 @@ async def test_a_held_namespace_erasure_takes_the_recorded_clusters_of_its_names
             {"org": "o", "namespace": ns, "slot": slot, "value": "1", "detail": recorded}
             for ns in ("elsewhere", "kb")
             for slot in slots
-            if slot == vector_recentre.RECENTRE_SLOT and namespace in (None, ns)
+            if slot == methods.RECENTRE_SLOT and namespace in (None, ns)
         ]
 
     @asynccontextmanager
@@ -635,7 +635,8 @@ async def test_every_cluster_moves_where_the_erased_user_wrote_a_document(
     vector of the user's that no copy row holds: the user step has every cluster moved
     in each namespace that serves a generation and holds a document of the user (`idle`
     holds none), beside the build under way where the user wrote one; a namespace
-    erasure under a legal hold, in each of its namespaces."""
+    erasure under a legal hold, in each of its namespaces. Each names its saga, so a
+    run of the step goes on from the clusters an earlier run of it moved."""
 
     async def org_build_states(spec: Any, org: str, *, ch: Any = None) -> list[vi.IndexState]:
         return [
@@ -664,15 +665,18 @@ async def test_every_cluster_moves_where_the_erased_user_wrote_a_document(
     monkeypatch.setattr(index_state, "read_slots", read_slots)
     monkeypatch.setattr(vector_ivf_maintenance, "recentre_and_delete", recentre_and_delete)
 
-    await saga_steps._step_delete_chunk_ivf_by_user("o", "alice")
+    with erasure_mutations.saga_scope("e1"):
+        await saga_steps._step_delete_chunk_ivf_by_user("o", "alice")
     assert ("documents of", "alice", ("growing", "idle", "kb", "served")) in copy_step
     [user] = asked
     assert (user["building"], user["whole"]) == (["growing"], ["kb", "served"])
+    assert user["erasure"] == "e1"
 
     held = DocFilter(mode="exclude", doc_keys=((11, 12),), namespaces=("legal",))
-    with erasure_mutations.doc_filter_scope(held):
+    with erasure_mutations.saga_scope("e2"), erasure_mutations.doc_filter_scope(held):
         await saga_steps._step_delete_chunk_ivf_by_ns("o", ["kb", "plain"])
     assert asked[1]["whole"] == asked[1]["namespaces"] == ["kb", "plain"]
+    assert asked[1]["erasure"] == "e2"
 
 
 async def test_a_user_erasure_fails_with_nothing_deleted_while_the_lease_is_held(

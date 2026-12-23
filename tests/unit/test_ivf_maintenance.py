@@ -7,20 +7,21 @@ the centroid of a cluster with no row left; a new cluster id that is the fresh t
 one in use; a split whose reader misses a row at any point, or that leaves a row twice
 or under no cluster once it ends, whatever call it stopped at, also beside a cluster
 that cannot split; a split beside another lease holder, across a generation that moved,
-or begun in a namespace whose build began again earlier in the same pass; a moved-row
-delete that runs past the pass's budget, or that starts over each pass; a split cluster
-left at a mean an erasure took with the rows it copied out, or a split ended before its
+or begun in a namespace whose build began again earlier in the same pass; a split undone
+once its moved-row deletes began, which leaves a key with no row; a moved-row delete
+that runs past the pass's budget, or that starts over each pass; a split cluster left at
+a mean an erasure took with the rows it copied out, or a split ended before its
 moved-row deletes are applied; a split under way left once the namespace's method moved
 off the clusters; a cluster a purge took rows from left at a mean with them, or a
 re-centre of every cluster that a pass's budget cuts starting over each pass or settling
 the record before it ends; a row a purge took while a split or an assignment copied it
 written back under another cluster; a fresh tier left unassigned past the target; an
 assignment that queues deletes past its bound, or moves a row twice after a pass that
-stopped before its delete; a count missing from the
-`maintenance` row or the gauge; a means statement past its bound of rows; a row
-copied or moved without its set, its label columns, its band or its stamps; and the copy
-rows of namespaces with no band given partitions beyond the shared buckets, or those of
-a banded namespace placed outside its band's partitions.
+stopped before its delete; a count missing from the `maintenance` row or the gauge, or a
+split that keeps the time of the count before; a means statement past its bound of rows;
+a row copied or moved without its set, its label columns, its band or its stamps; and
+the copy rows of namespaces with no band given partitions beyond the shared buckets, or
+those of a banded namespace placed outside its band's partitions.
 """
 
 from __future__ import annotations
@@ -452,7 +453,7 @@ async def test_a_split_waits_while_another_holder_keeps_the_lease(
     w = _namespace(monkeypatch)
     w.lease_free = False
     assert await upkeep._turn(_pass_open(monkeypatch), ORG, NS) == "busy"
-    assert upkeep.MAINTENANCE_SLOT not in w.slots and list(w.gens) == [1]
+    assert methods.MAINTENANCE_SLOT not in w.slots and list(w.gens) == [1]
 
 
 async def test_a_split_across_a_generation_that_moved_is_undone(
@@ -478,6 +479,59 @@ async def test_a_split_across_a_generation_that_moved_is_undone(
         "detail": {"fresh_rows": 0, "oversized": 1, "unsplit": [], "counted_at": cw.STAMPED_AT},
         "age_ms": 0,
     }
+
+
+async def test_a_split_whose_generation_row_was_emptied_after_its_deletes_began_goes_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An erasure of the release before empties the `generation` row once a page of the
+    moved rows left cluster 1: those keys are held under cluster 3 alone. The split is
+    not undone, which would delete their only rows: it ends its deletes and keeps the
+    copies, which a read of the copy as one cluster scans."""
+    w = _namespace(monkeypatch)
+    p = _pass()
+    spent = [False]
+    monkeypatch.setattr(upkeep._Pass, "spent", lambda self: spent[0])
+    monkeypatch.setattr(upkeep, "MOVED_PAGE_ROWS", 10)
+    assert await upkeep._turn(p, ORG, NS) == "split"
+    w.age()
+    spent[0] = True
+    assert await upkeep._turn(p, ORG, NS) == "split_waiting"
+    assert len(w.vectors(1)) == 110
+
+    w.gens.clear()
+    w.slots[cw.GEN] = {"value": "", "detail": {"band": 72}, "age_ms": 0}
+    w.age()
+    spent[0] = False
+    assert await upkeep._turn(p, ORG, NS) == "split_done"
+
+    held = w.cids_of()
+    assert set(held) == w.live and all(len(cids) == 1 for cids in held.values())
+    assert [len(w.vectors(c)) for c in (1, 2, 3)] == [60, 40, 60]
+    assert w.slots[cw.UPKEEP]["value"] == "" and w.gens == {}
+
+
+async def test_a_count_that_begins_a_split_stamps_its_time_on_the_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The status reads the fresh tier of the last count since the serve: the count that
+    begins a split names its own time, which the split's later writes keep."""
+    w = _namespace(monkeypatch)
+    w.slots[cw.UPKEEP] = {
+        "value": "",
+        "detail": {"fresh_rows": 0, "counted_at": cw.SERVED_AT},
+        "age_ms": cw.AGED_MS,
+    }
+    w.clock = "2026-06-02 00:00:00.000"
+    counted = w.clock
+    p = _pass_open(monkeypatch)
+
+    assert await upkeep._turn(p, ORG, NS) == "split"
+    assert w.slots[cw.UPKEEP]["detail"]["counted_at"] == counted
+    w.clock = "2026-06-03 00:00:00.000"
+    w.age()
+    assert await upkeep._turn(p, ORG, NS) == "split_done"
+    assert w.slots[cw.UPKEEP]["detail"]["counted_at"] == counted
 
 
 async def test_the_rows_of_no_cluster_are_assigned_once_they_reach_the_target(
@@ -642,7 +696,7 @@ async def test_the_clusters_a_purge_took_rows_from_are_recentred_before_the_coun
     assert np.allclose(held.matrix[1], cw.unit(cw.mean_of(w.vectors(2))), atol=1e-5)
     assert held.rows[2] == 30
     assert w.slots[cw.GEN]["detail"]["reason"] == "purge"
-    assert w.slots[vector_recentre.RECENTRE_SLOT]["value"] == ""
+    assert w.slots[methods.RECENTRE_SLOT]["value"] == ""
 
 
 async def test_a_recentre_of_every_cluster_goes_on_over_turns_before_the_count(
@@ -725,7 +779,7 @@ async def test_a_pass_counts_each_settled_namespace_into_its_row_and_the_gauge(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     w = _namespace(monkeypatch)
-    w.slots[upkeep.COPY_SLOT] = {"value": vi.READY, "detail": {}, "age_ms": 0}
+    w.slots[methods.COPY_SLOT] = {"value": vi.READY, "detail": {}, "age_ms": 0}
 
     async def nothing_refused() -> list[str]:
         return []
@@ -744,7 +798,7 @@ async def test_a_pass_counts_each_settled_namespace_into_its_row_and_the_gauge(
     # a build under way owns the clusters, and a method of no clusters has none
     assert await _run_once([state(vi.IVF, vi.CLUSTERING)], 0.0) == {}
     assert await _run_once([state("exact")], 0.0) == {}
-    assert upkeep.MAINTENANCE_SLOT not in w.slots
+    assert methods.MAINTENANCE_SLOT not in w.slots
 
     # an hnsw namespace with a complete copy and a serving generation is counted, and
     # its oversized cluster split
@@ -779,7 +833,7 @@ async def test_a_build_begun_again_earlier_in_the_pass_keeps_its_clusters_from_a
     began = [vi.index_state({"org": ORG, "namespace": NS, "method": vi.IVF, "build": vi.READY})]
 
     assert await _run_once(began, time.monotonic()) == {"maintenance.unsettled": 1}
-    assert upkeep.MAINTENANCE_SLOT not in w.slots and set(w.gens) == {1}
+    assert methods.MAINTENANCE_SLOT not in w.slots and set(w.gens) == {1}
     assert w.vectors(1) and not w.vectors(3)
 
 

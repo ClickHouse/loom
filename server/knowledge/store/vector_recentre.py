@@ -42,7 +42,6 @@ from server.core.vectors.index import methods
 from server.core.vectors.index import state as index_state
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 
-RECENTRE_SLOT: Final = methods.RECENTRE_SLOT
 # The lease over the `recentre` row, held for one read and one write of it.
 # not a setting: one read and one write of a row fit it many times over
 LEASE_SECONDS: Final = 60.0
@@ -148,7 +147,7 @@ async def settle(org: str, namespace: str, read: Due) -> None:
 async def due_in(org: str, namespace: str) -> Due:
     """The namespace's `recentre` row, read now."""
     rows = await index_state.read_slots(
-        DOCUMENT_INDEX, [RECENTRE_SLOT], org=org, namespace=namespace
+        DOCUMENT_INDEX, [methods.RECENTRE_SLOT], org=org, namespace=namespace
     )
     return _due(rows[0]["detail"]) if rows else Due()
 
@@ -156,7 +155,7 @@ async def due_in(org: str, namespace: str) -> Due:
 async def due(org: str, namespaces: Collection[str] | None = None) -> dict[str, Due]:
     """Each namespace of the org (of `namespaces` alone, when given) with a cluster to
     re-centre, read now."""
-    rows = await index_state.read_slots(DOCUMENT_INDEX, [RECENTRE_SLOT], org=org)
+    rows = await index_state.read_slots(DOCUMENT_INDEX, [methods.RECENTRE_SLOT], org=org)
     found = {str(r["namespace"]): _due(r["detail"]) for r in rows}
     return {
         ns: d for ns, d in found.items() if d.clusters and (namespaces is None or ns in namespaces)
@@ -174,7 +173,7 @@ async def _write(org: str, namespace: str, seq: int, clusters: Mapping[int, int]
         DOCUMENT_INDEX,
         org,
         namespace,
-        RECENTRE_SLOT,
+        methods.RECENTRE_SLOT,
         str(len(clusters)) if clusters else "",
         detail=json.dumps({"seq": seq, "clusters": sorted(clusters.items())}),
         actor=DOCUMENT_INDEX.actor,

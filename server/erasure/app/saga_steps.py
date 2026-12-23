@@ -1396,11 +1396,12 @@ async def _step_delete_chunk_ivf_by_user(
     where the user wrote a document whose `ivf` build is under way or that serves a
     generation (`_clustered_of`), is re-centred under its clusters lease before the rows
     go (`vector_ivf_maintenance.recentre_and_delete`). A saga that stops inside the step
-    finds the same namespaces again by the rows and documents left."""
+    finds the same namespaces again by the rows and documents left, and goes on from the
+    clusters its earlier runs moved."""
     await _wait_out_fill(DOCUMENT_INDEX, org, None, sleep)
     await _wait_out_copy_fill(org, None, sleep)
     scope = memory_steps.chunk_ivf_of_user(user_id)
-    erased = memory_steps.held(scope)
+    erased = memory_steps.erasable(scope)
     models = await vector_ivf_maintenance.erased_models(org, erased)
     await _forget_centroids(org, await vector_copy_backfill.trained_namespaces(org, models))
     building, serving = await _clustered_of(org, user_id)
@@ -1411,6 +1412,7 @@ async def _step_delete_chunk_ivf_by_user(
         models=models,
         building=building,
         whole=serving,
+        erasure=current_saga()[0],
     )
 
 
@@ -1435,10 +1437,11 @@ async def _step_delete_chunk_ivf_by_ns(
     scope = memory_steps.chunk_ivf_of_namespaces(names)
     return await vector_ivf_maintenance.recentre_and_delete(
         org,
-        memory_steps.held(scope),
+        memory_steps.erasable(scope),
         lambda ns, model: memory_steps.delete_chunk_ivf(org, ns, model, scope),
         whole=names,
         namespaces=names,
+        erasure=current_saga()[0],
     )
 
 

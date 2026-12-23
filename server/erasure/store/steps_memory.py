@@ -993,10 +993,10 @@ async def delete_chunk_ivf_by_namespace(
     )
 
 
-def held(rows: CopyRows) -> CopyRows:
-    """`rows` under the step's legal-hold filter, which `delete_chunk_ivf` gets from
-    `count_then_mutate`: one value, so the rows a re-centre leaves out of its means are
-    the rows `delete_chunk_ivf` deletes."""
+def erasable(rows: CopyRows) -> CopyRows:
+    """Those of `rows` the step's legal-hold filter lets it erase, the filter
+    `delete_chunk_ivf` gets from `count_then_mutate`: one value, so the rows a re-centre
+    leaves out of its means are the rows `delete_chunk_ivf` deletes."""
     held_sql, held_params = doc_filter_sql("loom.chunk_ivf")
     return CopyRows(f"{rows.where}{held_sql}", {**rows.params, **held_params})
 

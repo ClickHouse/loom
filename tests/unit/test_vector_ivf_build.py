@@ -56,7 +56,7 @@ from server.workers import pass_context
 ORG, NS, MODEL, DIM = "acme", "docs", "m1", 8
 BLOBS, PER_BLOB = 4, 100
 GEN, COPY, TABLE = methods.GENERATION_SLOT, methods.COPY_SLOT, methods.TABLE_SLOT
-SPLITTING = vector_ivf_maintenance.MAINTENANCE_SLOT
+SPLITTING = methods.MAINTENANCE_SLOT
 
 
 def _vectors() -> dict[str, np.ndarray]:

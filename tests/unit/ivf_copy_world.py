@@ -2,17 +2,19 @@
 (`server/knowledge/app/vector_ivf_maintenance.py`): its copy rows, its centroid
 generations and its state rows, behind the store functions the upkeep calls.
 
-Every call counts; `crash_at` makes the call of that number raise `Crash` before it
-does anything, as a process that stops there. With `lagging`, a split's moved-row delete
-is only applied at `apply_deletes()`, as an asynchronous lightweight delete is applied
+Every call counts; `crash_at` makes the call of that number raise `Crash` before it does
+anything, as a process that stops there. With `lagging`, a split's moved-row delete is
+only applied at `apply_deletes()`, as an asynchronous lightweight delete is applied
 after it returns. `purge` deletes rows outside the clusters lease, as a purge does, with
 the clusters they held recorded on the `recentre` row. After each call that writes, the
-world checks that a reader finds every live key: by the generation the `generation`
-row names, and by each generation a reader may still route by (the ones named since
-the last `age()`, which stands for the hold after a switch passing). A written state
-row's stamps read `clock`, `STAMPED_AT` unless a test moves it. The centroids are stored
-under `MODEL`, and read under no other. A row added with `retired=True` is of a retired
-version: a sample and a mean leave it out, as their statements read live rows alone.
+world checks that a reader finds every live key: by the generation the `generation` row
+names, and by each generation a reader may still route by (the ones named since the last
+`age()`, which stands for the hold after a switch passing), and a read of the copy as
+one cluster finds a row of each. A written state row's stamps read `clock`, `STAMPED_AT`
+unless a test moves it, and the keys it keeps hold the row's values before. The
+centroids are stored under `MODEL`, and read under no other. A row added with
+`retired=True` is of a retired version: a sample and a mean leave it out, as their
+statements read live rows alone.
 """
 
 from __future__ import annotations
@@ -36,8 +38,8 @@ from server.knowledge.store import vector_centroids, vector_recentre
 from server.knowledge.store import vector_copy as copy_repo
 
 ORG, NS, MODEL, DIM = "acme", "docs", "m1", 8
-GEN = vector_ivf_maintenance.GENERATION_SLOT
-UPKEEP = vector_ivf_maintenance.MAINTENANCE_SLOT
+GEN = methods.GENERATION_SLOT
+UPKEEP = methods.MAINTENANCE_SLOT
 AGED_MS = 10**9
 # What the store's clock stamps under a written row's stamp keys, and the `trained_at`
 # of the generation a test serves.
@@ -165,9 +167,11 @@ class World:
         return out
 
     def check_readers(self) -> None:
-        """Every live key has a row in a cluster each reader probes: the fresh tier, or a
-        cluster of the generation it routes by."""
+        """Every live key has a row, and one in a cluster each reader probes: the fresh
+        tier, or a cluster of the generation it routes by."""
         held = self.cids_of()
+        lost = sorted(self.live - held.keys())
+        assert lost == [], f"the copy holds no row of {lost[:3]}"
         for g, ids in self.readers.items():
             probed = ids | {0}
             lost = sorted(k for k in self.live if not probed & set(held.get(k, ())))
@@ -204,7 +208,9 @@ class World:
         self, spec, org, namespace, slot, value, *, detail, keep=(), stamp=(), actor, ch=None
     ):
         self._call()
-        written = json.loads(detail) | dict.fromkeys(stamp, self.clock)
+        before = (self.slots.get(slot) or {}).get("detail") or {}
+        kept = {k: before[k] for k in keep if before.get(k)}
+        written = kept | json.loads(detail) | dict.fromkeys(stamp, self.clock)
         self.slots[slot] = {"value": value, "detail": written, "age_ms": 0}
         if slot == GEN and value:
             g = methods.generation_of(value)
