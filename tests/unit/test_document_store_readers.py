@@ -78,6 +78,7 @@ READS: dict[str, frozenset[str]] = {
             "fields_under",
             "get_many_by_uris",
             "get_one",
+            "head_columns",
             "head_facts",
             "head_labels",
             "heads_owed_at",
@@ -250,7 +251,9 @@ NOT_READS: dict[str, frozenset[str]] = {
             "mark_docs_superseded",
             "moves_params",  # the bindings of a statement, no statement
             "moves_parts",  # the bindings of a statement, no statement
+            "moves_revision_params",  # the bindings of a statement, no statement
             "retire_versions",
+            "revision_params",  # the bindings of a statement, no statement
         }
     ),
     "knowledge.store.inspect": frozenset(
@@ -305,6 +308,8 @@ APPLIES = frozenset(
         "knowledge.app.inspect._Inspect.named",
         "knowledge.app.inspect._Inspect.one",
         "knowledge.app.inspect._Inspect.withheld",
+        "knowledge.app.item_links_read.resolve",
+        "knowledge.app.item_links_read.visible",
         "knowledge.app.link_targets._not_withheld",
         "knowledge.app.link_targets._usable_targets",
         "knowledge.app.link_targets.newly_replaced",
@@ -434,6 +439,8 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # a sync's catch-up reads the heads it claimed: a copy left out would read as deleted
     # and lose every link, explicit ones too
     "knowledge.app.item_links_write._caught_up": "writer",
+    # the heads a links read resolves an end or an owner to, each then checked by `visible`
+    "knowledge.app.item_links_read._heads": ("inner", "knowledge.app.item_links_read.resolve"),
     # a leak probe checks the canary copy its turn put, read only in the source's mirror
     "knowledge.app.leak_probe._probe": "mirror",
     # the heads a write or the links leg observes a page's sources against, and the live
@@ -679,6 +686,8 @@ TABLE_MODULES: dict[str, str] = {
     # follows it reaches, a withheld copy too.
     "server/knowledge/store/speaker_matches.py": "erasure",
     "server/knowledge/store/tune.py": "store",
+    # The vector copy's rows of the chunks a write copies, picked as the chunk copy picks.
+    "server/knowledge/store/vector_copy.py": "writer",
     "server/knowledge/store/vector_index.py": "writer",
     "server/knowledge/workers/blob_gc.py": "text",
     "server/knowledge/workers/chunk_terms.py": "text",

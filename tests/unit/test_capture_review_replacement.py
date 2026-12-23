@@ -79,8 +79,14 @@ def _head(
     superseded_by: str = "",
     **more: Any,
 ) -> SimpleNamespace:
-    """A peer's current version, as `peer_heads` reads it."""
-    fields = {"pinned": False, "lock_mode": "", "memory_type": "semantic", "agent": "a"}
+    """A peer's current version in namespace `n`, as `peer_heads` reads it."""
+    fields = {
+        "namespace": "n",
+        "pinned": False,
+        "lock_mode": "",
+        "memory_type": "semantic",
+        "agent": "a",
+    }
     return SimpleNamespace(
         memory_id=mid,
         memory_key=key,

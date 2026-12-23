@@ -1,7 +1,8 @@
 """Under Postgres, a search over the caller's namespaces takes the namespaces its grants add
 from the cached grant maps the gate decides on, and sends no grant read of its own
 (`context.resolve_my_namespaces`). A ClickHouse-only deployment keeps its grant read per
-request.
+request, over the spellings the subject's grant map holds (its verified aliases among
+them), a map the gate then reuses.
 
 `grant_cache._read` answers from seeded rows and writes ('map', subject) to one ordered
 log, yields to the loop once, then writes ('mapped', subject): the log shows which map
@@ -49,6 +50,8 @@ class World:
     # lowered subject -> namespace -> rank (0: a row that is not a live grant)
     rows: dict[str, dict[str, int]] = field(default_factory=dict)
     creators: dict[str, str] = field(default_factory=dict)
+    # lowered subject -> the spellings its map holds past itself (a verified alias)
+    held: dict[str, tuple[str, ...]] = field(default_factory=dict)
     active: bool = True
     fail: bool = False
     log: list[tuple[Any, ...]] = field(default_factory=list)
@@ -77,7 +80,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
             raise RuntimeError("ClickHouse is down")
         await asyncio.sleep(0)
         w.log.append(("mapped", subject))
-        return grant_cache.GrantMap(ranks=dict(w.rows.get(subject, {})) if org == ORG else {})
+        return grant_cache.GrantMap(
+            ranks=dict(w.rows.get(subject, {})) if org == ORG else {},
+            held=(subject, *w.held.get(subject, ())) if subject in w.held else (),
+        )
 
     async def _aliases(org: str, subject: str, **_: Any) -> list[str]:
         w.log.append(("aliases", subject))
@@ -294,26 +300,61 @@ def test_auth_off_falls_back_on_the_entry_and_then_answers_503(
         _resolve(None, "alice")
 
 
-def test_clickhouse_only_sends_the_grant_read_before_any_map_read(world: World) -> None:
+def test_clickhouse_only_sends_its_grant_read_on_each_request_over_the_maps_spellings(
+    world: World,
+) -> None:
     world.rows["alice"] = {"b": 1}
     assert _resolve(_flat("*", "a")) == ["a", "b"]
-    assert world.log[:2] == [("aliases", "alice"), ("creator", "alice")]
-    assert _grant_read(world.log[2])
-    assert world.first_map() > 2
+    assert world.log[:4] == [
+        ("map", "alice"),
+        ("mapped", "alice"),
+        ("aliases", "alice"),
+        ("creator", "alice"),
+    ]
+    assert _grant_read(world.log[4])
+    assert world.maps("alice") == 1, "the gate reuses the map the spellings came from"
+    # The next request inside the map's TTL sends the grant read again, and no map read.
+    world.log.clear()
+    assert _resolve(_flat("*", "a")) == ["a", "b"]
+    assert world.maps("alice") == 0 and len(world.grant_statements()) == 1
 
 
-def test_clickhouse_only_sends_a_delegated_tokens_grant_read_before_any_map_read(
+def test_clickhouse_only_lists_a_grant_under_an_alias_the_map_holds(world: World) -> None:
+    """A row under the address of alice's verified alias counts in the per-request grant
+    read, as it does in her map (the gate's rows); an alias the map does not hold counts
+    nowhere."""
+    world.rows["a@old.example"] = {"b": 1}
+    world.rows["a@other.example"] = {"c": 1}
+    world.held["alice"] = ("a@old.example",)
+    assert _resolve(None, "alice") == ["b"]
+    (read,) = world.grant_statements()
+    assert read[2]["subs"] == ["alice", "a@old.example"]
+
+
+def test_clickhouse_only_sends_a_delegated_tokens_grant_read_over_its_creators_map(
     world: World,
 ) -> None:
     world.rows["alice"] = {"b": 1}
     assert _resolve(_delegated("*")) == ["b"]
-    assert world.log[:2] == [("active", "alice"), ("aliases", "alice")]
-    assert _grant_read(world.log[2])
-    assert world.first_map() > 2
+    assert world.log[:4] == [
+        ("active", "alice"),
+        ("map", "alice"),
+        ("mapped", "alice"),
+        ("aliases", "alice"),
+    ]
+    assert _grant_read(world.log[4])
+    assert world.maps("alice") == 1
 
 
-def test_clickhouse_only_with_auth_off_reads_no_map(world: World) -> None:
+def test_clickhouse_only_with_auth_off_reads_the_subjects_map_then_its_grants(
+    world: World,
+) -> None:
     world.rows["alice"] = {"b": 1}
     assert _resolve(None, "alice") == ["b"]
-    assert world.log[:2] == [("aliases", "alice"), ("creator", "alice")]
-    assert len(world.log) == 3 and _grant_read(world.log[2])
+    assert world.log[:4] == [
+        ("map", "alice"),
+        ("mapped", "alice"),
+        ("aliases", "alice"),
+        ("creator", "alice"),
+    ]
+    assert len(world.log) == 5 and _grant_read(world.log[4])

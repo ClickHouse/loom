@@ -18,7 +18,7 @@ import asyncio
 from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -43,12 +43,14 @@ from server.auth.alias_rows import AliasClaim
 from server.auth.namespace_labels import _load as load_label_settings
 from server.auth.namespace_labels import _load_removals
 from server.auth.reader_identity import ReaderIdentity
+from server.code.api.models_repos import CodeRepoAddBranchInput
 from server.code.app import repo_admin
 from server.code.app.index import mirrors, repo_registry, retire
 from server.code.app.index import registry as code_registry
 from server.code.store.index import code_repo_audience
 from server.core import ch, control_state, grant_cache, idempotency, lease_writes
 from server.core.ch_params import chunks
+from server.core.store import governance_outbox
 from server.erasure.app import org_delete, speaker_entries, speaker_saga
 from server.erasure.domain.held_scope import HeldScope, include
 from server.erasure.domain.speaker_match import HashedPerson
@@ -68,6 +70,7 @@ from server.erasure.store.predicates import CONSENT_PERSON
 from server.erasure.store.speaker_items import Item, decision_item
 from server.erasure.store.steps_held import ReleaseKeys
 from server.identity.app import direct_roles, namespace_classification
+from server.identity.store import grants as grants_store
 from server.identity.store import instance_transfers
 from server.insights.store import sql_access as sql_access_store
 from server.knowledge.api.models_access_explain import KnowledgeAccessExplainInput
@@ -462,6 +465,29 @@ async def _list_ties(client: _SettingsRecorder) -> None:
     assert len(client.sent) == 3
 
 
+async def _alias_holders(client: _SettingsRecorder) -> None:
+    """The persons a list of addresses, and the addresses granted on a namespace, name as
+    verified aliases, which fold the grants a reconciler reads before it grants again
+    (`grants.resolve`): the verified aliases at the addresses, then the admission of an
+    alias found."""
+    record = client.query_all
+    keys = ("tie_key", "owner_email", "contact_email", "alias")
+    found = iter([[dict(zip(keys, ("bo@chat.example", "bob", "bo@chat.example", 1), strict=True))]])
+
+    async def query_all(
+        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **kw: Any
+    ) -> list[dict[str, Any]]:
+        rows = await record(sql, params, settings, **kw)
+        return next(found, rows)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", query_all)
+        await aliases.alias_holders(
+            "acme", ["ada@example.com", "bo@chat.example"], granted_on=["docs"], ch=client
+        )
+    assert len(client.sent) == 2
+
+
 async def _org_deletion_count(client: _SettingsRecorder) -> None:
     """The count that closes an org's deletion once it reads zero."""
     record = Deletion(org="acme", stop_from=datetime(2026, 1, 1), d_s=0.0, step=org_delete.COUNT)
@@ -622,12 +648,14 @@ async def _repo_add_registry_read(client: _SettingsRecorder) -> None:
                 git_remote="https://github.com/o/x",
                 provider="github",
                 branch="main",
-                classification="standard",
-                join_policy="open",
-                github_token="",
-                path_prefixes=[],
-                exclude=[],
                 remote_head="abc",
+                entry=repo_admin.EntryKeywords(
+                    classification="standard",
+                    join_policy="open",
+                    github_token="",
+                    path_prefixes=[],
+                    exclude=[],
+                ),
             )
 
 
@@ -789,6 +817,15 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "hold release residue": _hold_release_residue,
+    # The live grants a person's spellings fold onto, which decide the grants a reconciler
+    # writes (`grants.resolve`).
+    "grants a spelling folds onto": lambda c: grants_store.covering(
+        "acme",
+        "docs",
+        ["ada@example.com"],
+        held={"ada2@example.com": "ada"},
+        ch=c,  # type: ignore[arg-type]
+    ),
     # The reads of the legal holds an erasure works beside (`steps_held._read`), whose
     # answers say which documents and originals its steps keep. First the two at the
     # addresses of the held heads committed in Postgres and not yet published: where a
@@ -869,6 +906,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # check an alias write runs.
     "verified aliases": lambda c: aliases.verified_tie("acme", "ada", ch=c),
     "list's verified ties": _list_ties,
+    "aliases a grant fold reads": _alias_holders,
     "alias admission": lambda c: alias_rows.admitted("acme", {("ada", "ada2@example.com")}, c),
     "alias claim check": lambda c: alias_rows.check(
         "acme", [AliasClaim("ada", "ada2@example.com", alias_rows.ADMIN, alias_rows.PENDING)]
@@ -1311,6 +1349,39 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         lane=Lane.TRANSCRIBE,
         ch=c,  # type: ignore[arg-type]
     ),
+    # The governance journal's drainer drops an outbox day once these ids are all held and
+    # the rows it read of the absent ones journalled, and reads a straggler window's ids
+    # only when its count differs.
+    "outbox day ids before the day is dropped": lambda c: governance_outbox.day_ids(
+        date(2026, 3, 1),
+        governance_outbox.FIRST_ID,
+        10,
+        in_pg=False,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "outbox rows of the absent ids before the day is dropped": lambda c: (
+        governance_outbox.rows_by_id(
+            datetime(2026, 3, 1),
+            datetime(2026, 3, 2),
+            [governance_outbox.FIRST_ID],
+            in_pg=False,
+            ch=c,  # type: ignore[arg-type]
+        )
+    ),
+    "outbox straggler window count": lambda c: governance_outbox.window_count(
+        datetime(2026, 3, 1),
+        datetime(2026, 3, 2),
+        in_pg=False,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "outbox straggler window ids": lambda c: governance_outbox.window_ids(
+        datetime(2026, 3, 1),
+        datetime(2026, 3, 2),
+        (datetime(2026, 3, 1), governance_outbox.FIRST_ID),
+        10,
+        in_pg=False,
+        ch=c,  # type: ignore[arg-type]
+    ),
 }
 
 
@@ -1364,6 +1435,30 @@ async def _page_entry_retirement(client: _SettingsRecorder) -> None:
     assert [sql.split()[0] for sql, _ in client.sent] == ["SELECT", "INSERT"]
 
 
+async def _branch_entry_directory_row(client: _SettingsRecorder) -> None:
+    """The directory row of the entry a branch is added from, read for the access the
+    branch takes; the classification snapshot answers with no statement, and the entry's
+    registry row is the caller's to read (none here)."""
+
+    async def unrestricted(org: str, namespace: str) -> bool:
+        return False
+
+    entry = repo_registry.row_to_config({"org": "acme", "namespace": "code-app", "repo": "o/x"})
+    asked = CodeRepoAddBranchInput(
+        org="acme", namespace="code-app", branch="dev", inherits_trunk_access=False
+    )
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(namespace_classification, "is_restricted", unrestricted)
+        await repo_admin._taken_from(asked, entry, None)
+    assert "loom.namespaces" in client.sent[-1][0]
+
+
+async def _repository_directory_row(client: _SettingsRecorder) -> None:
+    """The directory row the repository handlers decide by."""
+    await repo_admin._directory_row(client, "acme", "code-app")
+    assert "loom.namespaces" in client.sent[-1][0]
+
+
 # The registry's other reads that decide, each driven against the recording client, and
 # whether the function reads at sequential consistency itself.
 REGISTRY_READS: dict[str, tuple[Callable[[_SettingsRecorder], Awaitable[Any]], bool]] = {
@@ -1373,6 +1468,17 @@ REGISTRY_READS: dict[str, tuple[Callable[[_SettingsRecorder], Awaitable[Any]], b
     # `code.repo.add_branch` refuses on it, or seals the branch's row from its token.
     "row an access change replaces and a branch add opens": (
         lambda c: repo_registry.live_row(_ENTRY, c),
+        True,
+    ),
+    # A registration takes a name back restricted by it, `code.repo.set_access` holds a
+    # write to it and finds a branch's access in it, and a retirement is refused by it.
+    # Each caller that decides access reads it in order, under its claims or its own
+    # `sequential_reads()`.
+    "directory row the repository handlers decide by": (_repository_directory_row, False),
+    # `code.repo.add_branch` registers the branch restricted or closed by it, and reads
+    # it in order itself: its first read holds no claim.
+    "directory row a branch takes its entry's access from": (
+        _branch_entry_directory_row,
         True,
     ),
     # The registrar registers, opens, narrows or widens the namespace's directory row by

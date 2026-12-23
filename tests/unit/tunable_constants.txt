@@ -316,7 +316,6 @@ server/llm/client.py::_MAX_OVERRIDE_CLIENTS
 server/llm/gateway.py::_MAX_LIFE_S
 server/llm/gateway.py::_RENEW_BEFORE_S
 server/llm/gateway.py::_RETRY_S
-server/llm/traits.py::MAX_NEGOTIATION
 server/memory/api/models_apply.py::MAX_KEYS
 server/memory/api/models_common.py::SET_PEERS_MAX
 server/memory/api/models_context_offload.py::DEFAULT_TTL_SECONDS

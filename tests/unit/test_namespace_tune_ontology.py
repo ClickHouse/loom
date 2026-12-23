@@ -206,6 +206,23 @@ async def test_a_stated_verb_drafts_an_accept_and_a_reject(world: World) -> None
 
 
 @pytest.mark.asyncio
+async def test_a_drafted_form_that_stems_again_says_what_its_entry_covers(world: World) -> None:
+    # Fails when the draft of `found_by` hides that a register stems the name again: the
+    # accepted entry covers `find_by`, not the triples counted, for a cardinality, a
+    # transitive mark and the warnings. A form that stems to itself says nothing of it.
+    world.verbs = [_verb("found_by"), _verb("depend_on")]
+    found, depend = (await _drafts())[0]
+    assert found.limits.endswith(
+        " A registered name is stemmed as a stated verb is, and `found_by` stems again to "
+        "`find_by`, so this entry covers the triples stored as `find_by`, not the ones "
+        "counted here: a cardinality or a transitive mark on it does not reach them, and "
+        "extraction still warns for them. The verb as the memories state it (the spelling "
+        "stored as `found_by`), added as an alias, covers them."
+    )
+    assert depend.limits.endswith("does not end the warning for `founded by`.")
+
+
+@pytest.mark.asyncio
 async def test_a_failed_writers_read_leaves_the_drafts_with_no_agents(world: World) -> None:
     world.verbs = [_verb("depend_on")]
     world.writers_fail = True
@@ -320,6 +337,20 @@ async def test_an_llm_free_read_reads_no_sample_and_calls_no_model(
     assert drafts == [] and world.calls == [] and out.model_used is False
     assert world.typed_with is None
     assert run.skipped == ["ontology.entity_types: LOOM_READS_LLM_FREE makes reads LLM-free"]
+
+
+@pytest.mark.asyncio
+async def test_a_server_with_no_llm_reads_no_sample_and_calls_no_model(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "llm_provider", "none")
+    monkeypatch.setattr(settings, "llm_model", "")
+    drafts, out, run = await _drafts(draft_entity_types=True)
+    assert drafts == [] and world.calls == [] and out.model_used is False
+    assert world.typed_with is None
+    assert run.skipped == [
+        "ontology.entity_types: LOOM_LLM_PROVIDER=none runs no server-side LLM job"
+    ]
 
 
 @pytest.mark.asyncio

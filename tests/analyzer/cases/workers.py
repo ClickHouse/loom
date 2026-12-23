@@ -487,10 +487,11 @@ async def _held_documents(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _retired_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The retired-version purge's statements: the keyset walk over the retired versions,
     the documents of a namespace whose versions may go, whether it holds a posting, the
-    deletes of chunks, postings and retirement rows, the read of unfinished mutations, and
-    the read and delete of the turn maps of revisions no longer served; in a namespace with
-    an active legal hold, the documents read without the held ones. The old-tombstone page,
-    without and with the namespaces whose held documents stay."""
+    deletes of chunks, their vector copies, postings and retirement rows, the read of
+    unfinished mutations, and the read and delete of the turn maps of revisions no longer
+    served; in a namespace with an active legal hold, the documents read without the held
+    ones. The old-tombstone page, without and with the namespaces whose held documents
+    stay."""
     from datetime import datetime
 
     from server.knowledge.domain.legal_holds import held_params
@@ -511,6 +512,7 @@ async def _retired_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await store.holds_postings(ch, ORG, NS)
     await store.delete_chunks(ch, ORG, NS, versions)
+    await store.delete_copies(ch, ORG, NS, versions)
     await store.delete_postings(ch, ORG, NS, versions)
     await store.delete_supersessions(ch, ORG, NS, versions)
     await store.unfinished_mutations(ch)

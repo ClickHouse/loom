@@ -6,13 +6,14 @@ entry, gives the title that names them a neutral one, keeps everyone else's turn
 meeting written after it stores none of the person's turns. The ledger and the list name
 the person by counts and hashes only. A meeting on legal hold keeps the person's turns,
 every row of it, until the hold is released, after which the release leg erases them; and
-a decision quoting the person is purged, its quoting edges included.
+a decision quoting the person is purged, its quoting edges included, with the names only it
+held in the entity alias map.
 
 A defect these fail on: a rewrite that drops another speaker's turn, a purge that leaves
 a row below the rewritten head, a silent attendee left listed, a title left naming the
 person, a later write the suppression entry does not reach, a clear email in the ledger
 or the list, a held meeting rewritten or left whole after its release, and a decision or
-an edge holding the person's words left behind.
+an edge holding the person's words left behind, or the person's name left in the alias map.
 
 CI runs the file under either memory authority (the ClickHouse parts and
 `integration-postgres`). The release leg runs in this process (`hold_waits.run_released`),
@@ -475,7 +476,7 @@ def test_a_decision_quoting_the_person_is_purged_with_its_quoting_edges(
     org, ns = unique_org("speaker-quoted"), f"eng-{uuid.uuid4().hex[:8]}"
     weekly = _speakers.source(org, ns, "Weekly planning", "recording")
 
-    async def seed() -> tuple[str, str]:
+    async def seed() -> tuple[str, str, set[str]]:
         await sources_store.insert_source(weekly)
         planning = await _speakers.meeting(
             weekly, "Planning 2026-11-03", [("Ana Ruiz", SHIP), ("Ben Ortiz", DEMO)], [ANA, BEN]
@@ -486,9 +487,13 @@ def test_a_decision_quoting_the_person_is_purged_with_its_quoting_edges(
         demo, _ = await _speakers.mined(
             org, ns, ns, planning, scenario="demo date", speaker="Ben Ortiz", words=DEMO, turn_id=2
         )
-        return ship, demo
+        await _lineage.reached(org, ns, "ruiz")
+        bens = await _lineage.projected_names(org, ns, demo, "ortiz")
+        return ship, demo, bens
 
-    ship, demo = run(seed)
+    ship, demo, bens = run(seed)
+    before = run(lambda: _lineage.alias_names(org, ns))
+    assert "ruiz" not in bens and all("ruiz" in held for held in before.values()), before
     admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="ada")
     status = _erase_ana(control_plane_url, admin, org, ns)
     assert status["decisions_purged"] == 1, status
@@ -499,3 +504,7 @@ def test_a_decision_quoting_the_person_is_purged_with_its_quoting_edges(
     edges = run(lambda: _lineage.edges(org, namespace=ns))
     assert [(e["memory_key"], e["state"]) for e in edges] == [(demo, "live")], edges
     assert SHIP not in edges[0]["quotes"] and DEMO in edges[0]["quotes"]
+    # Ben's decision is the namespace's one row left: the alias map, its blocking keys and
+    # the degree rows keep only names its rows hold, each table every one it held.
+    after = run(lambda: _lineage.alias_names(org, ns))
+    assert after == {table: held & bens for table, held in before.items()}

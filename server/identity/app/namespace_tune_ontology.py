@@ -291,12 +291,28 @@ async def _verb_drafts(
                     "Once the namespace accepts any verb, extraction answers the agents named "
                     "here with an ontology warning for each verb it uses that is not accepted; "
                     "accepting a verb stemmed twice (`find_by` for `founded by`) does not end "
-                    "the warning for `founded by`."
+                    "the warning for `founded by`." + _stems_again(verb)
                 ),
                 refs=_VERB_REFS,
             )
         )
     return out
+
+
+def _stems_again(verb: str) -> str:
+    """The limit of a drafted form that a register stems again (`found_by` to `find_by`):
+    the entry covers the triples of the second stem, not the ones the draft counts, for
+    what it declares and for the ontology warnings. "" for a form that stems to itself."""
+    again = lemma_relation(verb)
+    if again == verb:
+        return ""
+    return (
+        f" A registered name is stemmed as a stated verb is, and `{verb}` stems again to "
+        f"`{again}`, so this entry covers the triples stored as `{again}`, not the ones "
+        "counted here: a cardinality or a transitive mark on it does not reach them, and "
+        "extraction still warns for them. The verb as the memories state it (the spelling "
+        f"stored as `{verb}`), added as an alias, covers them."
+    )
 
 
 async def _type_drafts(
@@ -307,6 +323,11 @@ async def _type_drafts(
     accepted_keys: set[str],
 ) -> list[TuneProposal]:
     i = run.inp
+    if settings.llm_disabled():
+        run.skipped.append(
+            "ontology.entity_types: LOOM_LLM_PROVIDER=none runs no server-side LLM job"
+        )
+        return []
     if reads_llm_free():
         run.skipped.append("ontology.entity_types: LOOM_READS_LLM_FREE makes reads LLM-free")
         return []

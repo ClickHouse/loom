@@ -976,13 +976,18 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
 | `text-embedding-3-large`          | 3072                         | `OPENAI_API_KEY`                                       |
 | `gemini-embedding-001`            | 3072                         | `GEMINI_API_KEY` (or `GOOGLE_API_KEY`)                 |
 
-| LLM (`LOOM_LLM_PROVIDER`) | Needs                                                          | Default `LOOM_LLM_MODEL` |
-| ------------------------- | -------------------------------------------------------------- | ------------------------ |
-| `fake`                    | nothing; extraction produces nothing                           | `fake-echo-1`            |
-| `openai`                  | `OPENAI_API_KEY`                                               | `gpt-6-luna`             |
-| `anthropic`               | `ANTHROPIC_API_KEY`                                            | `claude-sonnet-5-5`      |
-| `local`                   | a chat-completions server at `LOOM_LOCAL_LLM_BASE_URL`, no key | `qwen2.5:3b`             |
+| LLM (`LOOM_LLM_PROVIDER`) | Needs                                                          | Default `LOOM_LLM_MODEL`        |
+| ------------------------- | -------------------------------------------------------------- | ------------------------------- |
+| `fake`                    | nothing; extraction produces nothing                           | `fake-echo-1`                   |
+| `openai`                  | `OPENAI_API_KEY`                                               | `gpt-6-luna`                    |
+| `anthropic`               | `ANTHROPIC_API_KEY`                                            | `claude-sonnet-5-5`             |
+| `local`                   | a chat-completions server at `LOOM_LOCAL_LLM_BASE_URL`, no key | `qwen3:4b-instruct-2507-q4_K_M` |
+| `none`                    | nothing; no server-side LLM job runs (see below)               | no model; leave it unset        |
 
+- **No server-side LLM.** `none` turns off fact extraction, entity tagging, conflict
+  resolution, summaries and generated answers, and the server refuses to start with a
+  `LOOM_LLM_MODEL` beside it ([no server-side
+  LLM](../getting-started/models-and-keys.md#no-server-side-llm)).
 - **Width.** `LOOM_EMBEDDING_DIM` must equal the model's width. It is fixed when the
   tables are created. The server probes the embedder at boot; a mismatch shows as the
   `embedding_dim_mismatch` problem.

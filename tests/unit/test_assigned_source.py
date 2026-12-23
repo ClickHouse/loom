@@ -393,6 +393,9 @@ _INPUT_FIELDS = (_CONFIG_FIELDS - {"version"}) | {
     "deletion_lag_action",
     # Which per-item content the answer serves: a bool or the word "own", never stored.
     "include_per_item",
+    # Who reads the answer, which every content read takes: everyone, public, group:<id>
+    # or user:<person>, any other text refused 422 (`reach.parse_audience`); never stored.
+    "audience",
 }
 # What an endpoint, a tool call and a credential look like.
 _CARRIED = ["https://tools.example/mcp", "host.example:8443", "Bearer abc.def-ghi", "a b"]

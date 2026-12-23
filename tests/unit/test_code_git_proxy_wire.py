@@ -469,8 +469,17 @@ async def test_git_reads_no_https_url_from_a_scheme_in_upper_case_or_after_white
         "srv/git.example:acme/api.git",
         "file://{root}/srv/git/api.git",
         "file://git.example/srv/git/api.git",
+        "acme/api",
     ],
-    ids=["absolute", "relative", "host-like", "a colon after a slash", "file", "file, a host"],
+    ids=[
+        "absolute",
+        "relative",
+        "host-like",
+        "a colon after a slash",
+        "file",
+        "file, a host",
+        "two-part name",
+    ],
 )
 async def test_a_job_of_a_remote_sorted_as_a_path_asks_for_no_host(
     written: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path

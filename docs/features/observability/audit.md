@@ -117,7 +117,11 @@ the row of the call that stored the issuer, the connection, the domain or the al
 what is gone. A revoke sent again names its token, which the org holds as revoked. The
 name of a live source is an identifier the input bounds to a name's shape, and the ledger
 row of the call holds it as written, so `live.source.remove` names it whatever the call
-found.
+found. `grants.resolve` is the exception: its row keeps a hash of every spelling the call
+sent, matched or not, as the trail of what an admin asked about. Each is keyed by the root
+secret and bound to the row's namespace, so without the secret it cannot be reversed, and
+a guess of it can be confirmed only by an admin of that namespace, who can ask the question
+anyway.
 
 | Op                    | Its row names                                                                                                                                                                                                                                                                                                                                                                    |
 | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -165,6 +169,24 @@ audiences, client ids and domains the rows name, which `org.issuers.get`, `org.s
 and `org.domain.list` answer to an org admin only. A domain that one person holds names
 that person: like the principals above, it stays in `loom.audit_log` in clear after an
 erasure.
+
+`grants.resolve` changes nothing, but its answer tells a namespace admin which member each
+address it sends is the verified email or verified alias of, so each answer writes a row,
+filed under that namespace: the org and the namespace, `asked`, how many spellings the call
+sent, and `spelling_hmac`, the sorted hex HMAC-SHA-256 of each distinct spelling. The
+hashed value is the compact JSON array `["<org>","<namespace>","<spelling>"]`, the spelling
+lower-cased, with no spaces and characters beyond ASCII written as themselves, encoded as
+UTF-8; the key is the HMAC-SHA-256 of the label `grants-resolve-audit` under the root
+secret (`LOOM_JWT_SECRET`; `server.identity.app.grants.resolve_spelling_hmac`,
+`server.observability.audit.keyed`). Without the secret a reader confirms a guessed
+address only by making the server hash it in that org and namespace, which takes a
+`grants.resolve` call there, so the admin role on the namespace: that admin can reproduce
+a value of its rows, and can already ask the question. An admin of another namespace, who
+reads these rows as a viewer, gets other values from their own calls, and the same address
+asked on two namespaces gives two values. Rows written before and after a rotation of the
+root secret no longer match. The row holds nothing of the answer: any viewer of the
+namespace reads it, and a count of the spellings answered would tell, for a call of one
+spelling, whether that address is a member's.
 
 ## The row
 
@@ -285,6 +307,38 @@ chain, and the chain goes on past it. A failed signing call leaves the window un
 and never stops sealing. When the key's history cannot be read, the recount leaves every
 note unchecked, never a break, and counts them in `loom.audit.notes_unchecked`.
 
+### Checkpoints in the governance journal
+
+With a governance journal store configured (`governance_journal_store`, or the store it
+defaults to), each run of the checkpoint leg ends by handing the governance outbox one
+`audit.checkpoint` record per sealed checkpoint it has not handed yet, oldest first, at
+most 1,000 a run: the window's bounds as epoch seconds and its checkpoint row as sealed,
+the signed note and key id included
+([evidence records](../../architecture/governance-journal.md#evidence-records)). The
+progress row keeps the start of the newest window handed and that record's id
+(`journalled_through`, `journalled_record`). The first run after a store is configured
+walks from the oldest checkpoint, unsigned ones included, so the journal comes to hold
+every checkpoint and signature ClickHouse held before it.
+
+The checkpoint row is inserted first and its record follows, in the same run even when
+sealing a later window failed: a pass that stops in between hands the record at the next
+run. An outbox that refuses leaves the progress where the table check below put it, as
+it was or cleared for a walk from the oldest checkpoint, and is noted on the pass; the
+window stays sealed and signed in ClickHouse. A record's id is derived from its
+window and a digest of its whole body, so a window handed again is the same record, and
+a window sealed again with any other contents, after a restore, is another, also when
+only its note or its receipts differ, which `checkpoint_hash` leaves out.
+
+A restore can bring back a progress row newer than the checkpoint table, and the windows
+past the table's end then seal again. So each run checks its progress against the table
+first: when the run sealed a window at or before the newest one handed, or the table no
+longer holds that window's checkpoint with the record id the progress names, the walk
+starts again from the oldest checkpoint, and every record handed again keeps its id. The
+check reads the table rather than trusting the run's own seals, since a run that sealed
+again and then could write neither the records nor its progress row leaves the progress
+where it was. With no store the fields are cleared, so a store configured later walks
+from the oldest checkpoint again.
+
 ### What a recount finds
 
 A recount is classified by `classify_window` in `server/insights/domain/audit_chain.py`,
@@ -321,9 +375,11 @@ Each pass:
    watermark (every closed window before it is verified), the windows queued for a
    re-scan, and the span in progress with the key of the last row verified in it.
 2. Recounts and seals windows as below, at most once per
-   `LOOM_AUDIT_VERIFIER_INTERVAL_SECONDS`. A recount with more rows than the verifier
-   hashed in that window queues the window again. An error here is logged as a partial
-   failure and never blocks the walk.
+   `LOOM_AUDIT_VERIFIER_INTERVAL_SECONDS`, then hands the governance outbox the records of
+   the checkpoints sealed since ([checkpoints in the governance
+   journal](#checkpoints-in-the-governance-journal)). A recount with more rows than the
+   verifier hashed in that window queues the window again. An error here is logged as a
+   partial failure and never blocks the walk.
 3. Walks the oldest closed windows to verify in spans of up to
    `LOOM_AUDIT_VERIFY_SPAN_WINDOWS` (24) contiguous windows, each span one read in
    sort-key order across every org, 10,000 rows a page. It stops at
@@ -345,7 +401,7 @@ the watermark passed it.
 The pass outcome (`rows_checked`, `breaks`, `windows_sealed`, `windows_verified`,
 `windows_closed`, `checkpoint_breaks`, `new_breaks`, `behind`, `windows_unsigned`,
 `notes_unchecked`, `receipts_sealed`, `receipt_seals_failed`, `receipt_recounts_failed`,
-`receipt_recounts_skipped`) is recorded in
+`receipt_recounts_skipped`, `checkpoints_journalled`) is recorded in
 `loom.worker_status` like every worker's, with `lag_seconds`, `pending_windows` and
 `windows_closed` kept on a private pass too; see [workers](../../reference/workers.md).
 
@@ -393,9 +449,16 @@ that `code.repos` lists to the caller and counts the others in `hidden_branches`
 | `event_type` | exact match                                                          |
 | `actor`      | 1 to 20 exact actors; a row of any of them matches                   |
 | `since`      | rows with `ts >= since`                                              |
+| `term_kind`  | only the saves and confirmations of terms of this kind               |
+| `term_name`  | with `term_kind`, only those of the term with this exact name        |
 | `limit`      | 1–500, default 50                                                    |
 | `cursor`     | `next_cursor` from the previous page; pass the filters again with it |
 | `fields`     | project the output rows to these fields                              |
+
+`term_kind` and `term_name` read
+[a team vocabulary term's history](../team-vocabulary.md#a-terms-history). The table lists
+the common filters; the [reference](../../reference/operations/audit.md#auditlist) lists
+every field, the `document` ones included.
 
 `actor` narrows the rows the caller already reads and widens nothing: with it, naming a
 namespace you cannot read still returns an empty page. A principal has two spellings

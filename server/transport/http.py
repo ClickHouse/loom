@@ -331,6 +331,27 @@ def _begin_request(op: Operation, request: Request, response: Response) -> str:
     return request_id
 
 
+def _bind_token_identity(
+    op: Operation, request: Request, auth: AuthInfo | None, request_id: str
+) -> None:
+    """Bind who the verified token names before the body is read, as MCP binds it before
+    validation: a refusal's ledger row reads the token's org and pins from it. The token's
+    org then takes over what the request holds in the process's pools
+    (`admission.identify`): 429 SERVER_BUSY when a pool's tenant reserve refuses it."""
+    from server.auth.context import set_current_auth
+    from server.auth.single_user import bind_http_peer
+
+    set_current_auth(auth)
+    # The peer as uvicorn reports it, after the X-Forwarded-For of a trusted proxy
+    # (`single_user.reachable_only_locally`): whether the single user decides here.
+    bind_http_peer(request.client.host if request.client else "")
+    otel.stamp_token_identity(auth, op.name, request_id)
+    bind_claimed_class(auth)
+    # The token's org holds the request's slot and its body's bytes from here, so a
+    # process pool's tenant reserve refuses a heavy org before its body is read.
+    admission.identify(ratelimit.caller_org(auth))
+
+
 async def _parse_body(op: Operation, request: Request, request_id: str) -> Any:
     """The parsed JSON body, or a 400 (not JSON), ledgered with an empty body: it runs
     before the early rate charge, so it reads no store."""
@@ -1117,20 +1138,7 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
         # learns no field errors, and never touches a tenant's rate-limit
         # bucket by naming its namespace.
         call.auth = auth = await _extract_auth(request)
-        # Bound before the body is read, as MCP binds it before validation:
-        # a refusal's ledger row reads the token's org and pins from it.
-        from server.auth.context import set_current_auth
-        from server.auth.single_user import bind_http_peer
-
-        set_current_auth(auth)
-        # The peer as uvicorn reports it, after the X-Forwarded-For of a trusted proxy
-        # (`single_user.reachable_only_locally`): whether the single user decides here.
-        bind_http_peer(request.client.host if request.client else "")
-        otel.stamp_token_identity(auth, op.name, request_id)
-        bind_claimed_class(auth)
-        # The token's org holds the request's slot and its body's bytes from here, so a
-        # process pool's tenant reserve refuses a heavy org before its body is read.
-        admission.identify(ratelimit.caller_org(auth))
+        _bind_token_identity(op, request, auth, request_id)
         # The parse runs before the charge: the body carries the class hint, so a bench
         # sweep draws the bench bucket. Nothing before the charge reads a store.
         body = await _parse_body(op, request, request_id)

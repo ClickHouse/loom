@@ -124,7 +124,7 @@ it("changes the trunk in one call, which reaches every branch that takes its rea
     { org: "dev", namespace: "code-app", classification: "standard", join_policy: "approval", confirm: "" },
   ]);
   expect(toast.mock.calls[0][0]).toBe(
-    "acme/app: standard, approval — the trunk and the 1 branch that takes its readers; every process follows within a minute",
+    "acme/app: standard, approval — the trunk and the 1 branch it changed; every process follows within a minute",
   );
 });
 

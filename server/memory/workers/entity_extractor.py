@@ -22,12 +22,13 @@ from typing import Any
 
 from server.core import org_registry
 from server.core.background import gather_or_cancel
+from server.core.errors import LLMDisabledError
 from server.llm import customer
 from server.llm.fallback import request_rejected
 from server.memory.app.drops import record_drop
 from server.memory.app.model_attribution import attribution_for
 from server.memory.domain.entity_sentinels import NONE_SENTINEL, PARSE_FAILED_SENTINEL
-from server.memory.domain.graph_quality import canonical_entity_text
+from server.memory.domain.graph_quality import MAX_ROW_ENTITIES, canonical_entity_text
 from server.memory.domain.repair_walk import Key, key_of
 from server.memory.domain.sensitivity import value_reads_high
 from server.memory.store.rows import IDENTITY_COLUMNS, IdentityKey, identity_key
@@ -60,15 +61,15 @@ log = logging.getLogger(__name__)
 
 
 # What one value's entities are; the single and the batched prompt share it.
-_CRITERIA = """\
+_CRITERIA = f"""\
 Prioritize by salience:
   1. people (names), places (cities, regions), organizations / companies
   2. projects, products, tools, technologies
   3. file paths, identifiers (URLs, ticket IDs, commit shas)
 
 Exclude generic English nouns, adjectives, verbs, pronouns, stopwords.
-Deduplicate. At most 8 entities — keeps downstream embedding cost
-bounded; if more than 8 candidates exist, keep the highest-salience ones.
+Deduplicate. At most {MAX_ROW_ENTITIES} entities — keeps downstream embedding cost
+bounded; if more than {MAX_ROW_ENTITIES} candidates exist, keep the highest-salience ones.
 """
 
 _EXTRACT_PROMPT = f"""\
@@ -128,7 +129,8 @@ class EntityExtractorResult:
     # `_none_` so the scan stops picking them up.
     skipped_sensitive: int = 0
     # Rows left for a later pass: their group came due in the second half of the pass's
-    # deadline, or their calls had not finished at three quarters of it.
+    # deadline, their calls had not finished at three quarters of it or were cancelled, or
+    # LOOM_LLM_PROVIDER=none, applied during the pass, refused them a model.
     deferred: int = 0
     # Rows the batch write put on each table.
     rows_written: dict[str, int] = field(default_factory=dict)
@@ -183,7 +185,8 @@ def _parse_entities(text: str) -> list[str] | None:
 
 
 def _entity_list(raw: Any) -> list[str] | None:
-    """A JSON array of names, canonical and deduped, at most 8; None for anything else."""
+    """A JSON array of names, canonical and deduped, at most MAX_ROW_ENTITIES; None for
+    anything else."""
     if not isinstance(raw, list) or not all(isinstance(v, str) for v in raw):
         return None
     out: list[str] = []
@@ -191,7 +194,7 @@ def _entity_list(raw: Any) -> list[str] | None:
         norm = canonical_entity_text(v)
         if norm and norm not in out:
             out.append(norm)
-        if len(out) >= 8:
+        if len(out) >= MAX_ROW_ENTITIES:
             break
     return out
 
@@ -461,6 +464,10 @@ async def _extract_one(
         # Switched off since the scan, or the switch unread: left for later, no sentinel.
         result.skipped_switched_off += 1
         return
+    except LLMDisabledError:
+        # LOOM_LLM_PROVIDER=none applied since the group started: no failure.
+        _defer([r], result)
+        return
     except Exception as e:  # noqa: BLE001 — one call's failure must not stop the pass
         _fail([r], e, result)
         return
@@ -477,8 +484,8 @@ async def _extract_group(
     left out or gave in another shape. A call the provider rejected for what it carries (a
     value its filter refuses, a request too long for the model) sends each value alone, so
     the rejection fails only its own row; any other failure fails every row. Cut by the
-    pass's deadline, the group keeps the answers it has and leaves the other rows for a
-    later pass."""
+    pass's deadline, or refused because LOOM_LLM_PROVIDER=none applied since it started,
+    the group keeps the answers it has and leaves the other rows for a later pass."""
     if len(rows) == 1:
         await _extract_each(who, rows, result, updates)
         return
@@ -490,6 +497,9 @@ async def _extract_group(
         raise
     except customer.HOLDS:
         result.skipped_switched_off += len(rows)
+        return
+    except LLMDisabledError:
+        _defer(rows, result)
         return
     except Exception as e:  # noqa: BLE001 — one call's failure must not stop the pass
         if not request_rejected(e):
@@ -569,13 +579,16 @@ async def _run_calls(
     updates: list[dict[str, Any]],
 ) -> None:
     """The model calls for `groups`, up to `entity_extract_call_concurrency` at once. No
-    group starts at `stop_at` or later, and the calls still running at `cut_at` are cut; the
-    rows of both wait for a later pass."""
+    group starts at `stop_at` or later, or once LOOM_LLM_PROVIDER=none applies, and the calls
+    still running at `cut_at` are cut; the rows of all three wait for a later pass."""
     calls = iter(groups)
 
     async def take_calls() -> None:
         for who, group in calls:
-            if time.monotonic() >= stop_at:
+            # Under a `none` applied mid-pass, a group no call has taken builds no client,
+            # which would refuse, and reads no model-call switch, whose failed read would
+            # end the pass.
+            if time.monotonic() >= stop_at or settings.llm_disabled():
                 _defer(group, result)
             else:
                 await _extract_billed_group(who, group, result, updates)
@@ -599,7 +612,9 @@ async def _run_calls(
 
 
 def _defer(rows: list[dict[str, Any]], result: EntityExtractorResult) -> None:
-    """Rows the pass had no time left for: they wait for a later pass, with no sentinel."""
+    """Rows the pass had no time left for, whose call was cancelled, or that a `none`
+    applied during the pass refused a model: they wait for a later pass, with no
+    sentinel."""
     for r in rows:
         _read_slice_again(r)
     result.deferred += len(rows)
@@ -694,9 +709,15 @@ async def run_pass(
 
     with record_pass("entity_extractor") as rec:
         refused = await org_registry.work_refused()
-        # None: a shut cell gate, nothing may be taken. Each row is checked again after
-        # the read: an org suspended since then waits.
-        rows = [] if refused is None else await _next_candidates(cfg, refused)
+        # None: a shut cell gate, nothing may be taken. Under LOOM_LLM_PROVIDER=none no
+        # value goes to a model, so none is read; the heal below calls no model and keeps
+        # its clock. Each row is checked again after the read: an org suspended since
+        # then waits.
+        rows = (
+            []
+            if refused is None or settings.llm_disabled()
+            else await _next_candidates(cfg, refused)
+        )
         rows = [r for r in rows if org_registry.takes_work(r["org"], refused)]
         if not rows:
             # Nothing to extract — the supervisor sleeps the

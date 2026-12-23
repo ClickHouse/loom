@@ -41,7 +41,8 @@ for _name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
     os.environ.pop(_name, None)
 
 # The unit suite runs as CI does: no dotenv, no LOOM_* or provider keys from
-# the developer's shell. Set before `server.settings` builds its singleton.
+# the developer's shell, and no PYTHON_DOTENV_DISABLED, which turns the CLI's
+# dotenv copy off. Set before `server.settings` builds its singleton.
 # LOOM_UPDATE_* are the snapshot tests' regenerate switches and LOOM_TEST_* other
 # test switches (LOOM_TEST_REQUIRE_SANDBOX), not settings.
 _TEST_SWITCH_PREFIX = ("LOOM_UPDATE_", "LOOM_TEST_")
@@ -52,6 +53,7 @@ for _name in [
     "ANTHROPIC_API_KEY",
     "GEMINI_API_KEY",
     "GOOGLE_API_KEY",
+    "PYTHON_DOTENV_DISABLED",
 ]:
     os.environ.pop(_name, None)
 os.environ["LOOM_ENV_FILE"] = ""
@@ -227,6 +229,32 @@ def _link_writers_closed() -> Iterator[None]:
     item_links_write.may_hold_rows = closed  # type: ignore[assignment]
     yield
     item_links_write.links_open, item_links_write.may_hold_rows = real  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
+def _no_vector_copy_state() -> Iterator[None]:
+    """A chunk write asks whether every replica runs the vector copy's migration, reading
+    the replica list where its process holds none, and when not, whether its namespace's
+    copy has started. A unit test has no replica list and no connected client: here the
+    gate is closed, no copy has started, both with no read, and the process has not seen
+    the gate open. A test of the gate replaces them with
+    `monkeypatch.setattr(chunk_writes, "_replicas_at_copy", ...)` and `"_copy_slot"`.
+    (Not `monkeypatch`, as `_no_usage_meter_state` says.)"""
+    from server.knowledge.app import chunk_writes
+
+    async def closed() -> bool:
+        return False
+
+    async def not_started(org: str, namespace: str) -> str:
+        return ""
+
+    real = chunk_writes._replicas_at_copy, chunk_writes._copy_slot
+    chunk_writes._replicas_at_copy = closed  # type: ignore[assignment]
+    chunk_writes._copy_slot = not_started  # type: ignore[assignment]
+    chunk_writes._copy_seen_open = False
+    yield
+    chunk_writes._replicas_at_copy, chunk_writes._copy_slot = real  # type: ignore[assignment]
+    chunk_writes._copy_seen_open = False
 
 
 @pytest.fixture(autouse=True)

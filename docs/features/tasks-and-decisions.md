@@ -164,7 +164,9 @@ Under the Postgres authority a task is one Postgres row that carries its lease: 
 another create stored first answers with that task, so no create waits on a lease or leaves its `created` event out.
 Text Postgres cannot store (a NUL character or a lone surrogate) in a field a task stores answers 422 before the
 write, naming the task column that would hold it: the caller's `agent` is stored as `from_agent`, `owner` and
-`last_actor`.
+`last_actor`. A task whose org, inbox, poster and idempotency key take more than 2,560 bytes in UTF-8 together, more
+than Postgres indexes, answers 422 and writes nothing, naming `idempotency_key` when a shorter key would fit and
+`from_subject` otherwise.
 
 `namespace` is the poster's own; the first argument names the inbox. `create` also takes `priority` (default 3),
 `deadline`, `not_before`, `origin` and `parent_task_id`. A task with `not_before` is `todo` but hidden from `pull`
@@ -178,6 +180,15 @@ issue its `origin` names with [a receiver it runs](../guides/post-task-results.m
 | Policy denies this poster or kind       | 403 `TASK_POSTER_DENIED`                               |
 | Disclosure not accepted                 | 422, with the accepted values                          |
 | Brief misses a `require_evidence` field | 422, with the missing field names                      |
+| Brief over 256 KiB                      | 422 `VALIDATION_FAILED`, naming `brief`                |
+
+A brief or an outcome is measured as compact JSON in UTF-8, and `task.update`, `task.complete` and `task.fail` hold
+it to the same 256 KiB. `task.accept` takes `constraints` of up to 8,000 characters that keep the brief within it.
+A poster name is at most 512 characters, in `inbox.register`'s `posters`, `inbox.policy_set`'s `poster`, the dev-mode
+`from_subject` of `task.create` and `task.updates`, and `task.list`'s `posted_by`. A task stored with a larger brief
+or outcome still reads, moves and finishes, and an inbox that lists a longer poster name still takes posts from a
+token with that subject; an edit that sends such a value back is refused (422), as is an accept with constraints on a
+brief that has no room for even empty ones.
 
 The kind `namespace_reminder` is reserved for the
 [reminder Loom posts](../architecture/stewardship.md#reminders), and the kind `question` for
@@ -1127,6 +1138,19 @@ loom decisions extract --org O --namespace NS --source-uri URI --repo OWNER/NAME
   stated only when every window says so; it is then read once more without candidates, and counts as no longer stated
   only when every window's second check agrees. Anything else (a check that fails or comes back unreadable, a reply
   that leaves the decision out) gives no verdict, and a check that is lost also loses its window's candidates.
+- **Entities**: the read also names up to 8 entities of each decision (people, places and organizations, then
+  projects, products, tools and technologies, then file paths and identifiers, the kinds the `entity_extractor` worker
+  asks for). A name none of the decision's quotes holds as words of their own, letter case aside, is left out, and so
+  is one that only a quote holding a credential, contact details or another shape the sensitivity check labels writes;
+  the rest are stored on the decision's row in canonical form, which `memory.related` and the entity filters match on
+  ([entity graph](entity-graph.md#how-the-graph-is-built)). They cost no model call of their own, and the worker does
+  not read the decision again. Its `content_sha256` is the text's, so they change no attestation or review. A `high`
+  decision stores none. An outcome, a correction and a later read that writes the row again but names none keep the
+  stored names, except one they take out of the decision's quotes or text; a later read that would take out every name
+  while the text stays keeps them all. None of these stores a name its new text adds while the row keeps another, and
+  the worker does not add it either: it tags only a decision with no name (one the read named none for, one recorded
+  through `decision.record`, one a later write left with none), at a new version that changes nothing else on the row.
+  It skips a superseded or rejected decision, which `memory.related` leaves out.
 - **Image-only sections**: a section whose own text has no words (a heading alone or over an image), or holds an image
   and at most 80 characters of other text (a caption), is not sent to the model and gets the line
   `image-only, rationale not extracted`; a heading alone over its subsections is not one. The text above the first

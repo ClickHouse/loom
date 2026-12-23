@@ -953,6 +953,49 @@ is a turn's own:
 - A turn writes its listed items newest first, so a backfill's newest documents are
   searchable first and an item edited during it is stored at its new revision.
 
+## The governance journal on the document bucket
+
+From this release a deployment whose originals go to S3 (`document_object_store: s3`) keeps
+its [governance journal](./backup-and-recovery.md#governance-journal-store) on the document
+bucket, unless `governance_journal_store` names Postgres. The journal's objects are written
+under compliance-mode object lock, which a bucket without object lock refuses. On such a
+bucket the first append, the journal's genesis, is refused as soon as a workers process of
+this release takes the journal's lease, and until the bucket has object lock:
+
+- readiness lists `governance_journal` as failing, not required, so every replica stays in
+  rotation, and `ops.health` and `loom doctor` fail the check, from the first refused pass;
+- `LoomGovernanceJournalFailing` fires once an outbox row has waited 60 seconds, at once
+  when the outbox keeps an older row, and keeps firing;
+- the outbox keeps every row, as it did before this release, and the drainer journals each
+  one once the bucket takes its writes.
+
+Before the upgrade, give the document bucket object lock, with no default retention rule:
+
+1. Turn on versioning, which object lock needs, if the bucket does not have it:
+
+   ```bash
+   aws s3api put-bucket-versioning --bucket acme-loom-documents \
+     --versioning-configuration Status=Enabled
+   ```
+
+2. Enable object lock on the bucket, with no default rule:
+
+   ```bash
+   aws s3api put-object-lock-configuration --bucket acme-loom-documents \
+     --object-lock-configuration '{"ObjectLockEnabled": "Enabled"}'
+   ```
+
+3. Add the bucket policy and the noncurrent-version lifecycle [the store's
+   setup](./backup-and-recovery.md#governance-journal-store) lists, then check the bucket
+   with `loom doctor`: its `governance_journal` line names each part of the journal's
+   setup, and its `document_bucket_lifecycle` line the lifecycle rule.
+
+A store that cannot enable object lock on the bucket, or does not refuse a second
+create-if-absent write (`If-None-Match: *`), cannot hold the journal. Under the Postgres
+authority, set `governance_journal_store: postgres` to keep it in Postgres. With ClickHouse
+alone there is no other store for it: the alert keeps firing, and the outbox keeps every
+row, until the originals move to a bucket that can hold it.
+
 ## Upgrade procedure
 
 Upgrading to the first release after 1.4 does not roll: it is
@@ -1533,15 +1576,16 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
 
    With cells, a 1.4 router refused only two cells' prefixes that nest in a bucket of the
    same name, and the new build's cells also write under `<prefix>-scip/` and
-   `<prefix>-offloads/`. List the pairs that then share objects, against the router's
-   database:
+   `<prefix>-offloads/`, and with the governance journal on the bucket under
+   `<prefix>-governance-journal/`. List the pairs that then share objects, against the
+   router's database:
 
    ```sql
    SELECT a.cell, a.is_first, a.state, a.placed, a.bucket_prefix,
           b.cell, b.is_first, b.state, b.placed, b.bucket_prefix
    FROM loom_router.cells a
    JOIN loom_router.cells b ON a.bucket = b.bucket AND a.cell <> b.cell
-   CROSS JOIN unnest(ARRAY['-scip', '-offloads']) AS s(suffix)
+   CROSS JOIN unnest(ARRAY['-scip', '-offloads', '-governance-journal']) AS s(suffix)
    WHERE a.bucket <> ''
      AND (a.bucket_prefix = b.bucket_prefix || s.suffix
           OR starts_with(a.bucket_prefix, b.bucket_prefix || s.suffix || '/'))
@@ -1559,16 +1603,17 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    routers, or a cell and a deployment outside its router) pair the same way when one's
    prefix equals, or lies under, the other's `<prefix>-scip` or `<prefix>-offloads`, unless
    both run ClickHouse-only, which lists and writes neither root until it moves to the
-   Postgres authority. Which of the two can then delete the other's objects depends on the
-   case and on each one's document store; treat every such pair as sharing objects, though
-   not every one does. Check those by hand. Back out a later cell of such a pair that is
-   still `attaching` with no placement, as above, and prepare it again under a prefix that
-   pairs with no other deployment (a first cell's prefix holds its deployment's objects,
-   which a new prefix does not move). Otherwise, keep the deployment whose `<prefix>-scip`
-   or `<prefix>-offloads` holds the other's prefix on 1.4, and for a cell its router and
-   that router's cells. The other may upgrade: 1.4 writes nothing under either root, so the
-   new build's sweeps, erasures and lifecycle rules find nothing of the deployment kept on
-   1.4 there.
+   Postgres authority, or the other's `<prefix>-governance-journal` while that one keeps its
+   governance journal on the bucket. Which of the two can then delete the other's objects
+   depends on the case and on each one's document store; treat every such pair as sharing
+   objects, though not every one does. Check those by hand. Back out a later cell of such a
+   pair that is still `attaching` with no placement, as above, and prepare it again under a
+   prefix that pairs with no other deployment (a first cell's prefix holds its deployment's
+   objects, which a new prefix does not move). Otherwise, keep the deployment whose
+   `<prefix>-scip`, `<prefix>-offloads` or `<prefix>-governance-journal` holds the other's
+   prefix on 1.4, and for a cell its router and that router's cells. The other may upgrade:
+   1.4 writes nothing under any of those roots, so the new build's sweeps, erasures and
+   lifecycle rules find nothing of the deployment kept on 1.4 there.
 
 2. Pause the scheduled jobs and maintenance commands that run `loom` (cron jobs, CI,
    scripts), and keep the old image from starting again.
@@ -2141,6 +2186,16 @@ for them to exit before starting the previous build. Keep adds paused until only
 previous build serves. A fleet check can miss an older writer that starts after the
 check. That writer claims only its own namespace and could register the same branch
 twice ([rolling upgrades](../architecture/rolling-upgrades.md), rule 617).
+
+Before rolling back to a build without the coded copy of document vectors, stop every
+process of the newer build and run `TRUNCATE TABLE loom.chunk_ivf`: an erasure the older
+build runs does not reach the copy's rows
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 694).
+
+Before rolling back to a build without the copy's clusters, stop every process of the
+newer build and run `TRUNCATE TABLE loom.vector_centroids`: an erasure the older build
+runs does not reach the centroids
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 698).
 
 Redeploy the previous image; with the pair, `./redeploy.sh --rollback`. Before rolling
 back to a build without the document vector index, turn the indexes off and wait until

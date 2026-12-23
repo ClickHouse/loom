@@ -7,7 +7,7 @@ leg against a stub client that plays back a log.
 from __future__ import annotations
 
 import hashlib
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -178,6 +178,10 @@ def _hash(i: int) -> str:
     return hashlib.sha256(str(i).encode()).hexdigest()
 
 
+def _epoch(ts: datetime) -> int:
+    return int(ts.replace(tzinfo=UTC).timestamp())
+
+
 def _cfg(**kw: Any):
     from server.insights.workers.audit_verifier import AuditVerifierConfig
 
@@ -196,12 +200,18 @@ async def test_first_pass_seals_closed_windows_and_second_pass_finds_them_intact
     r1 = AuditVerifierResult()
     await run_checkpoints(_cfg(), r1, ch=ch, now=now)
     assert (r1.windows_sealed, r1.windows_verified, r1.checkpoint_breaks) == (3, 0, [])
+    assert r1.first_sealed == _epoch(T0)
     counts = [c["row_count"] for c in ch.checkpoints]
     assert counts == [2, 2, 1]
     assert ch.checkpoints[1]["prev_checkpoint_hash"] == ch.checkpoints[0]["checkpoint_hash"]
     r2 = AuditVerifierResult()
     await run_checkpoints(_cfg(), r2, ch=ch, now=now)
     assert (r2.windows_sealed, r2.windows_verified, r2.checkpoint_breaks) == (0, 3, [])
+    assert r2.first_sealed is None
+    # The first window of the pass, not of the chain.
+    r3 = AuditVerifierResult()
+    await run_checkpoints(_cfg(), r3, ch=ch, now=now + timedelta(hours=2))
+    assert (r3.windows_sealed, r3.first_sealed) == (2, _epoch(T0 + timedelta(hours=3)))
 
 
 @pytest.mark.asyncio

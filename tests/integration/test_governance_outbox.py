@@ -1,7 +1,8 @@
 """Each removal op writes one governance outbox row of its kind before it commits, in the
 memory authority's store, whose `change_id` is the call's request id and whose identity
 columns are the call's; none without a journal store, and none for a write that removes
-nothing.
+nothing. An erasure that completes within the call adds its `erasure.receipt` under the
+same request id.
 
 The server and this process share the deployment's settings, so the expected shape comes
 from `governance_journal.outbox_store()`: ClickHouse's `loom.governance_outbox` under the
@@ -220,12 +221,15 @@ async def test_conversation_delete_is_recorded_by_its_session_erasure(
     session = f"sess-{uuid.uuid4().hex[:8]}"
     turn = {"msg_id": uuid.uuid4().hex, "role": "user", "content": "book the venue"}
     await api.ok("conversation.append", agent="planner", thread_id=session, **turn)
-    rid, _ = await api.ok(
+    rid, answer = await api.ok(
         "conversation.delete", agent="planner", thread_id=session, confirm_thread_id=session
     )
     rows = await _recorded(ch_client, rid)
     if rows:
-        assert _kinds(rows) == ["erasure.request"] and "venue" not in rows[0]["body"]
+        # The saga runs within the call, and a completed one adds its receipt.
+        receipt = ["erasure.receipt"] if answer["status"] == "completed" else []
+        assert _kinds(rows) == ["erasure.request", *receipt]
+        assert not any("venue" in r["body"] for r in rows)
 
 
 async def test_knowledge_source_remove(api: _Api, ch_client: Any) -> None:

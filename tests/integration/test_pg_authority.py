@@ -750,6 +750,7 @@ async def test_a_head_that_leaves_out_its_default_fields_is_served_as_the_full_o
             org, ns, "a", "-", ["k"], scope=WHOLE_NAMESPACE
         )
         assert (across["head_status"], across["head_sensitivity"]) == ("active", "")
+        assert across["head_valid_to"] is None
         # A recall-only fold over the sparse head: the evidence keeps its default, not zero.
         await pg_memory.fold_usage([(org, ns, uuid.UUID(before["memory_id"]), 1, 3, None)])
         key = (org, ns, "a", "-", "-", "k")
@@ -761,6 +762,30 @@ async def test_a_head_that_leaves_out_its_default_fields_is_served_as_the_full_o
         assert (exported["source_trace"], exported["sensitivity"]) == ("", "")
     finally:
         await pg.close_pool()
+
+
+@pytest.mark.usefixtures("pg_authority")
+async def test_the_cross_session_heads_read_the_stored_end(call: Any, org: str) -> None:
+    """The heads memory.import decides from carry the end the authority's row stores, in
+    UTC to the second, and none for a row stored without one."""
+    from server.core import pg
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store import pg_memory
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    ended = _set(ns, "ended", "the old office was in Leeds", valid_to="2024-06-01T12:00:00.5+02:00")
+    for body in (ended, _set(ns, "open", "the deploy window is tuesday")):
+        assert (await call("memory.set", body)).status_code == 200
+    try:
+        heads = await pg_memory.key_heads_across_sessions(
+            org, ns, "a", "-", ["ended", "open"], scope=WHOLE_NAMESPACE
+        )
+    finally:
+        await pg.close_pool()
+    assert {h["memory_key"]: h["head_valid_to"] for h in heads} == {
+        "ended": datetime(2024, 6, 1, 10, 0),
+        "open": None,
+    }
 
 
 @pytest.mark.usefixtures("pg_authority")
@@ -3623,7 +3648,7 @@ async def test_activation_keeps_reviewed_links_safe_under_postgres(
             namespace=ns,
             exact=True,
         )
-    heads = await lifecycle.heads_by_ids(org, ns, ids, strong=True)
+    heads = await lifecycle.heads_by_ids_for_write(org, ns, ids, strong=True)
     expected = {mid: heads[mid].content_sha256 for mid in ids}
     changed_value = "Revised"
     changed_hash = sha256_value(changed_value)
@@ -3665,7 +3690,7 @@ async def test_activation_keeps_reviewed_links_safe_under_postgres(
     else:
         assert await settle() == []
 
-    after = await lifecycle.heads_by_ids(org, ns, ids, strong=True)
+    after = await lifecycle.heads_by_ids_for_write(org, ns, ids, strong=True)
     for mid, other in (ids, ids[::-1]):
         assert after[mid].status == ("active" if change == "none" else "conflicted")
         assert after[mid].conflict_with == [other]  # kept, as a resolve leaves it
@@ -3740,7 +3765,7 @@ async def test_bulk_write_rechecks_relabelled_guard_under_postgres(
         expected_sha256=str(new_row.content_sha256),
         peer_sha256={old["memory_id"]: str(old_row.content_sha256)},
     )
-    original_heads = lifecycle.heads_by_ids
+    original_heads = lifecycle.heads_by_ids_for_write
     relabelled = False
     target = new["memory_id"] if relabel_winner else old["memory_id"]
 
@@ -3759,7 +3784,7 @@ async def test_bulk_write_rechecks_relabelled_guard_under_postgres(
             )
         return await original_heads(*args, **kwargs)
 
-    monkeypatch.setattr(lifecycle, "heads_by_ids", relabel_before_guard)
+    monkeypatch.setattr(lifecycle, "heads_by_ids_for_write", relabel_before_guard)
     protected: set[str] = set()
     result = await conflicts_ops._resolve_conflict(
         ConflictsResolveInput(

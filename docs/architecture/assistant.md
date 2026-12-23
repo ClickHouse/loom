@@ -687,18 +687,26 @@ bound on one tool result, the tune card reads them itself, and no chat turn wait
 entity-type model call.
 
 An assistant call of `namespace.worklist` lists one kind at most, five rows of it, with
-every kind's total. A row can still outgrow its share of the bound on one tool result
-(`LOOM_ASSISTANT_MAX_TOOL_RESULT_CHARS`, 20,000): an `upstream_changed` entry carries the
-upstream change and a ready keep call, and a `stale_section` entry its document's open
-drafts. So the connection drops listed rows from the end until the answer fits, and marks
-their kind `truncated`; every kind's total still says how many wait. A kind whose first
-row alone is over the bound comes back with no rows. The tool's one input is `kinds`, an
-array of at most one name. A call that names no kind is sent with an empty list and
-answers the totals alone, which is what the host's first call of a "what waits" question
-reads; the model lists a kind with a second call that names it. A call that names two
-kinds is refused before the handler: over MCP with `VALIDATION_FAILED`, ledgered under
-the assistant's consumer, and in the built-in chat as outside the answer's plan, which
-ends it with `tool_outside_plan` before the call is sent.
+every kind's total. Beside its counts, `kinds` holds for each kind text that is the same
+in every answer: why its rows wait (`reason`), and the op and roles that settle and list
+it (`settle_op`, `settle_role`, `listing_role`). That text is about 500 characters a
+kind, and for every kind together it is over half of the bound on one tool result
+(`LOOM_ASSISTANT_MAX_TOOL_RESULT_CHARS`, 20,000). So an answer that lists rows carries
+that text for the listed kind alone, and every other kind as its counts: `kind`, `total`,
+`truncated`, `capped`, and `groups_total`, `open_conflicts` or `paused_reason` where set.
+Where the op lists no rows, the answer carries the text of every kind. A row can still
+outgrow the bound: an `upstream_changed` entry carries the upstream change and a ready
+keep call, and a `stale_section` entry its document's open drafts. So the connection
+then drops listed rows from the end until the answer fits, and marks their kind
+`truncated`; every kind's total still says how many wait. A kind whose first row alone
+is over the bound comes back with no rows, the other kinds still as their counts. The
+tool's one input is `kinds`, an array of at most one name. A call that names no kind is
+sent with an empty list and answers every kind's total and text and no rows, which is
+what the host's first call of a "what waits" question reads; the model lists a kind
+with a second call that names it. A call that names two kinds is refused before the
+handler: over MCP with `VALIDATION_FAILED`, ledgered under the assistant's consumer,
+and in the built-in chat as outside the answer's plan, which ends it with
+`tool_outside_plan` before the call is sent.
 The worklist tool is offered on every question, so one the rule misses can still read it.
 The op has no citation form: a row carries a key and a version and no value, so the
 instructions have the model name it by key and version in plain words, and a memory
@@ -1560,9 +1568,10 @@ still refuses the answer.
 Tool reservations remain charged to the answer allowance after failure or
 cancellation. Reported charges remain on the tool's own ledger row; sends without
 reported usage leave reservation estimates on the answer ledger, with no invented
-token counts. Known charges are never reported a second time. Reservations are
-conservative and can refuse further work before actual reported spend reaches the
-ceiling. A zero cost ceiling refuses calls.
+token counts. A reported charge settles the latest send, so a model client reports
+each reply before it sends again. Known charges are never reported a second time.
+Reservations are conservative and can refuse further work before actual reported spend
+reaches the ceiling. A zero cost ceiling refuses calls.
 
 ### Prompt caching
 
@@ -1765,10 +1774,11 @@ requests to the provider, so a reasoning block never crosses builds. Set
 this build sends the effort, and only it refuses answers on a route that takes none
 (`effort_unsupported`).
 
-From version 11 on, the analyst's main profile's statements start with the operator's
-profile. A build at version 10 never writes over it, so during the roll the inherited
-profile stays in force, and that build's `insights.query` statements run on the serving
-compute until it is replaced, since it does not read `LOOM_CH_ANALYST_HOST`.
+From version 11 on, the settings of each statement that writes the analyst's main profile
+start with `INHERIT` of the operator's profile. A build at version 10 never writes over it,
+so during the roll the inherited profile stays in force, and that build's `insights.query`
+statements run on the serving compute until it is replaced, since it does not read
+`LOOM_CH_ANALYST_HOST`.
 
 ## Source entry points
 

@@ -2324,11 +2324,11 @@ user's own: `pg_memory_principals.scrub` writes `<erased>` where a memory head o
 row names the user as its verifier, the holder of its lock, who settled a conflict over
 it, or the writer of a memory not their own (a journal row in its payload and its `actor`
 column), and `document_people.scrub` (`scrub_pg_document_people`) where a document head or
-owed row names the user in a people column. Each locks, by key, the heads of the
-organization naming the user and holds the locks until it commits. A commit of one of
-those heads, such as another writer's update of a memory the user checked or locked or of
-a document that names the user, waits for that commit; a commit of any other head does
-not, nor does a commit of a memory whose earlier versions alone name the user.
+owed row names the user in a people column. Each runs in pages: a page locks, by key,
+heads of the organization naming the user and holds the locks until it commits. A commit
+of one of those heads, such as another writer's update of a memory the user checked or
+locked or of a document that names the user, waits for that page; a commit of any other
+head does not, nor does a commit of a memory whose earlier versions alone name the user.
 
 The principal step first reads whose memory each one is, and which memories carry a
 marker naming the user, from the heads, the journal and ClickHouse's history
@@ -2349,9 +2349,24 @@ it, and waits that out with the first page's leases, a redaction's or another er
 fence included. A head that comes to name the user after its key was passed is counted
 by the census, and the resumed saga runs the step again.
 
-The document step is one transaction that holds the locks of every document head naming
-the user, so its hold grows with the number of those heads, not with the scope, and a
-user named in many documents holds those writers' commits for the length of the rewrite.
+The document step's pages are transactions of at most `pg_erasure_page_rows` heads that
+name the user, whatever the time of the name, by key from the last one the page before
+locked (the step waits out the writes at their addresses), and as many owed rows that
+name the user, by (namespace, source_uri, version) in the same way. A page locks and
+rewrites its heads, then its owed rows, in a commit's order. An owed row keeps its
+token: no claim of a knowledge delivery renews its lease, so the lease the page reads
+bounds every send of the row as it was, and the page waits that lease out after its
+commit. The page also keeps the lease in the row's `fenced_until`, which stays while
+that send can land (a publication that landed deletes the row, or settles it until the
+insert bound has passed), and before its first page each run reads the latest
+`fenced_until` of the organization's knowledge deliveries and waits that out with the
+first page's leases: a run that stopped between a page and its wait left a publisher
+sending a row the next run finds rewritten. The read takes the fence of any of the
+organization's knowledge deliveries, so each run waits up to the insert bound past the
+latest one: another erasure's recent rewrite (whose fence is the lease it read), a
+parked delivery or a `loom reconcile` hold in the organization within that bound delays
+the step. The step marks nothing. A head that comes to name the user after its key was
+passed is found by the step's next read, and the step rewrites again.
 
 The audit trail outlives the memory, and the erasure does not wait for ClickHouse to
 take it: the delivery pass publishes the outbox once no publisher of those rows can

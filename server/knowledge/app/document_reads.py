@@ -63,6 +63,7 @@ from server.knowledge.api.models_knowledge import (
     _KnowledgeListEntry,
     _OutlineEntry,
 )
+from server.knowledge.api.models_links import Graph
 from server.knowledge.app import (
     anchor_views,
     copy_freshness,
@@ -73,6 +74,7 @@ from server.knowledge.app import (
     fetch_items,
     fresh_reads,
     hidden_reads,
+    item_links_read,
     legal_holds,
     lifecycle,
     links_read,
@@ -1192,10 +1194,8 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
             await _drafts(input.org, output, row, reads)
         if row is not None and row.namespace == input.namespace:  # a mirrored copy is held by none
             await legal_holds.fill_document_rows(input.org, [output], namespace=row.namespace)
-        # Last, so the page is measured with every other field the answer carries.
-        output._projection = keep
-        _fit_page(output, input)
-        return output
+        output._projection = keep  # before the graph and the page are measured
+        return await _fit_answer(input, row, output)
     finally:
         _drop(marks_task)
         _drop(rules_task)
@@ -1205,10 +1205,13 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
 async def _past_answer(input: KnowledgeGetInput, keep: frozenset[str] | None) -> KnowledgeGetOutput:
     """The namespace's own document as recorded at `known_as_of` or `revision`
     (`past_time.get_past`), projected to `keep`, paged by characters when that is its text
-    and a passage at a time when it is the passages of an earlier ingestion."""
+    and a passage at a time when it is the passages of an earlier ingestion. `links` is
+    named in `ignored_args`: links are read as they stand now."""
     from server.knowledge.app import past_time
 
     output = await past_time.get_past(input)
+    if input.links is not None:  # links are read as they stand now
+        output.ignored_args = ["links"]
     output._projection = keep
     unit = _PAST_UNITS.get(output.as_recorded)
     if unit is not None and input.reply_unit not in (None, unit):
@@ -1221,6 +1224,92 @@ async def _past_answer(input: KnowledgeGetInput, keep: frozenset[str] | None) ->
     elif unit == "passages":
         _fit_passages(output, input)
     return output
+
+
+async def _fit_answer(
+    input: KnowledgeGetInput, row: DocumentRow | None, output: KnowledgeGetOutput
+) -> KnowledgeGetOutput:
+    """`output` with the live `row`'s links when `input.links` asks for them (`_links`),
+    then paged (`_fit_page`): last, so the page is measured with every other field the
+    answer carries."""
+    if input.links is not None and row is not None and row.superseded_at is None:
+        await _links(input, row, output)
+    _fit_page(output, input)
+    return output
+
+
+async def _links(input: KnowledgeGetInput, row: DocumentRow, output: KnowledgeGetOutput) -> None:
+    """The served item's links in `output.graph`, as `input.links` asks, cut to what the
+    reply budget leaves (`_graph_room`). The fields the request alone decides are set
+    first, so the graph is measured beside them: a depth served otherwise in `applied`,
+    the options this build does not serve in `ignored_args`. The namespaces the read
+    leaves unread are counted in `namespaces_unread_count`. The request is priced as the
+    `links` budget shape."""
+    links = input.links
+    assert links is not None
+    note_budget_shape(item_links_read.LINKS_SHAPE)
+    output.applied.extend(item_links_read.applied(links))
+    ignored = [
+        name
+        for name, sent in (
+            ("links.as_of", links.as_of is not None),
+            ("links.derived", links.derived),
+        )
+        if sent
+    ]
+    if ignored:
+        output.ignored_args = [*(output.ignored_args or []), *ignored]
+
+    def room(unread: int) -> item_links_read.Room | None:
+        return _graph_room(output, input, unread)
+
+    output.graph, unread = await item_links_read.read_links(input, row, room, call=_repeated(input))
+    if unread:
+        output.namespaces_unread_count = unread
+
+
+def _graph_room(
+    output: KnowledgeGetOutput, input: KnowledgeGetInput, unread: int
+) -> item_links_read.Room | None:
+    """What the reply budget leaves `output`'s graph once every other field `fields` keeps
+    is measured, the count of `unread` namespaces included, and with text the least page
+    of it (`fetch_page.PAGE_MIN_CHARS`), so the graph never leaves the text no room; None
+    with no budget. A graph's share of the reply is its own measure (`_graph_chars`): it
+    is one value of the measured answer."""
+    budget = current_budget()
+    if budget.chars is None:
+        return None
+    empty = Graph(nodes=[], edges=[])
+    bare = output.model_copy(update={"graph": empty, "namespaces_unread_count": unread or None})
+    served, keep = output._served, output._projection
+    if served is None or (keep is not None and "content" not in keep):
+        rest = budget.chars - units.reply_chars(bare.model_dump(mode="json"))
+    else:
+        req = _page_request(input, served.text)
+        text = _without_text(bare, input, req, fenced=budget.fences_copied_text)
+        rest = budget.chars - text - fetch_page.PAGE_MARGIN_CHARS - fetch_page.PAGE_MIN_CHARS
+    room = rest + units.reply_chars(empty.model_dump(mode="json"))
+    fenced = budget.fences_copied_text
+    return item_links_read.Room(
+        lambda graph: _graph_chars(graph, output.source_class, fenced=fenced) <= room,
+        budget.cut_reason,
+    )
+
+
+def _graph_chars(graph: Graph, source_class: str | None, *, fenced: bool) -> int:
+    """What `graph` takes in an answer of `source_class`, as `units.reply_chars` measures a
+    reply. When the transport sends it `fenced` (`ReplyBudget.fences_copied_text`, MCP),
+    as the reply fences it: a node's title by the node's class, or the answer's when it
+    names none, and every edge's attributes, with the line that says what the markers
+    mean."""
+    sent: Any = graph.model_dump(mode="json")
+    if not fenced:
+        return units.reply_chars(sent)
+    held, count = prompt_fence.fence_untrusted(
+        {"source_class": source_class or "", "graph": sent}, prompt_fence.new_nonce()
+    )
+    note = len(prompt_fence.UNTRUSTED_NOTE) + 1 if count else 0
+    return units.reply_chars(held["graph"]) + note
 
 
 async def _fetched(
@@ -1792,7 +1881,8 @@ def _card_answer(
     card: KnowledgeGetOutput, input: KnowledgeGetInput, keep: frozenset[str] | None
 ) -> KnowledgeGetOutput:
     """The answer of `card`, the catalogue card the read addresses, once the fields a card
-    refuses are checked: projected to `keep` and paged as a document's answer is."""
+    refuses are checked: projected to `keep` and paged as a document's answer is. `links`
+    is named in `ignored_args`: no link names a card."""
     from server.knowledge.app import catalog_fetch
 
     catalog_fetch.check(input)
@@ -1800,6 +1890,8 @@ def _card_answer(
     _check_chars(input)
     if input.fresh:  # Loom's own description of a source: no upstream holds it
         fresh_reads.unbound(card)
+    if input.links is not None:
+        card.ignored_args = ["links"]
     card._projection = keep
     _fit_page(card, input)
     return card
@@ -1948,24 +2040,32 @@ def _without_text(
     return units.reply_chars(sent) - len(_TEXT_STAND_IN) + note
 
 
+def _repeated(input: KnowledgeGetInput) -> dict[str, Any]:
+    """The fields of `input` a continuation repeats, its text's or its links': those every
+    continuation sends again (`fetch_items.carried_arguments`) and those that select the
+    same span."""
+    fields = fetch_items.carried_arguments(input)
+    if input.chars is not None:
+        fields["chars"] = input.chars.model_dump()
+    if input.lines is not None:
+        fields["lines"] = input.lines.model_dump()
+    return fields
+
+
 def _next_call(
     input: KnowledgeGetInput, offset: int, digest: str, unit: Literal["chars", "passages"]
 ) -> NextCall:
     """The call that reads on from `offset` `unit`s into the span (characters) or the
-    passages: the same address, the fields that select the same text and span, the call's
-    own `reply_chars`, and the digest of what this page read. A read at a past time also
-    names the instant and the unit, since the answer there can change form between pages
-    (`KnowledgeGetInput.reply_unit`). It carries no `fresh`: the first page answered what
-    the source holds now, and later pages read the stored copy alone."""
+    passages: the same address, the fields `_repeated` names, and the digest of what this
+    page read. A read at a past time also names the instant and the unit, since the answer
+    there can change form between pages (`KnowledgeGetInput.reply_unit`). It carries no
+    `fresh`: the first page answered what the source holds now, and later pages read the
+    stored copy alone."""
     arguments: dict[str, Any] = {
         "source_uri": input.source_uri,
         "namespace": input.namespace,
-        **fetch_items.carried_arguments(input),
+        **_repeated(input),
     }
-    if input.chars is not None:
-        arguments["chars"] = input.chars.model_dump()
-    if input.lines is not None:
-        arguments["lines"] = input.lines.model_dump()
     # Every page of a read at a past time reads the same instant.
     if input.known_as_of is not None:
         arguments["known_as_of"] = input.known_as_of.isoformat()

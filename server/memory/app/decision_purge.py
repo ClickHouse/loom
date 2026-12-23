@@ -3,17 +3,19 @@ version and copy of the extractor's decisions, under every `memory_id` a key eve
 when the document they were mined from is removed for privacy or a speaker is erased.
 
 Per namespace, in groups of at most `GROUP_KEYS` keys: the ids and records are read
-first; then, inside the rule-256 fence a forget takes (`refusals.forget_fence`), the
-Postgres authority's rows (the memory heads, then the record heads and the record jobs'
-copies, each step waiting out the sends it scrubbed), under Postgres the wait for the
-namespace's content sends in flight, and then every ClickHouse table of
-`DECISION_PURGE_TABLES`; then a residue check, of the Postgres heads too. Once every group
-has run, and under Postgres once the org's content key partition is rewritten
-(`key_rewrite`), the lineage edges of the keys with nothing left are written `deleted`. A
-key whose rows are still readable (a running mutation, a fence that was busy, a delivery
-that landed during the deletes) keeps its edges and is answered unconfirmed, for the
-caller's next call, as is the group while a content send of its namespace may still land. No
-content refusal is recorded: a purged decision is not refused.
+first, and the names only the group's rows hold are pruned from the entity alias map
+(again once its rows are gone); then, inside the rule-256 fence a forget takes
+(`refusals.forget_fence`), the Postgres authority's rows (the memory heads, then the
+record heads and the record jobs' copies, each step waiting out the sends it scrubbed),
+under Postgres the wait for the namespace's content sends in flight, and then every other
+ClickHouse table of `DECISION_PURGE_TABLES`; then a residue check, of the Postgres heads
+too. Once every group has run, and under Postgres once the org's content key partition is
+rewritten (`key_rewrite`), the lineage edges of the keys with nothing left are written
+`deleted`. A key whose rows are still readable (a running mutation, a fence that was
+busy, a delivery that landed during the deletes) keeps its edges and is answered
+unconfirmed, for the caller's next call, as is the group while a content send of its
+namespace may still land. No content refusal is recorded: a purged decision is not
+refused.
 
 `purge_derived` runs the same group steps over the rows any writer derived from a decision
 a provider's terms purge (`removals.TERMS_CAUSES`), each group one identity's keys, with
@@ -46,7 +48,8 @@ from server.core import (
 )
 from server.core.ch import decision_reads, write_limit_s
 from server.core.datetimes import UNIX_EPOCH, as_aware_utc
-from server.memory.app import webhooks
+from server.erasure.app import entity_names
+from server.memory.app import graph_write_marks, webhooks
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.lineage import ERASURE_CAUSE, MemoryKey
 from server.memory.domain.set_chunk_session import set_chunk_session_id
@@ -325,9 +328,12 @@ async def _purge_group(
     # the deletes and the residue check bind one part at a time.
     parts = list(ch_params.chunks_multi(group, widths=_widths(ids, records)))
     sends: list[content_deliveries.InFlight] = []
+    read = {i for held in ids.values() for i in held}
 
     async def deletes(uncertain: Uncertain) -> None:
         nonlocal parts, sends
+        # A write since the prune, which the fence now holds back, may add a name.
+        names.update(await _names_held(org, namespace, identity, parts, ids))
         if pg.enabled():  # 3: the authority first; nothing is sent to ClickHouse yet
             pairs = [(namespace, i) for k in group for i in ids.get(k, ())]
             await pg_memory.delete_pg_memory_keys(org, pairs, rows=rows)
@@ -361,6 +367,9 @@ async def _purge_group(
             mutations.update(deleted)
         uncertain(False)
 
+    await _projections_landed(org, namespace)
+    names = await _names_held(org, namespace, identity, parts, ids)
+    await _prune_names(org, namespace, names, read)
     if not await _fenced(org, namespace, rows, deletes, waiting="the group"):
         return []
     live = [row for ident, row in heads.items() if row.tombstoned_at is None]
@@ -373,6 +382,11 @@ async def _purge_group(
         await webhooks.announce(
             [("memory.tombstoned", memory_change(r, int(r.version))) for r in live]
         )
+    if names:
+        # Again once the rows are gone: a purge of other keys beside this one, whose prune
+        # ran while these rows held its names, left them to this one.
+        await _projections_landed(org, namespace)
+        await _prune_names(org, namespace, names, read)
     if sends:
         # The next call deletes by key what such a send landed, then confirms.
         log.info(
@@ -525,6 +539,58 @@ async def _delete(
             org, namespace, sorted(set().union(*part_ids.values()))
         )
         await store.delete_heads(org, namespace, part, identity=identity)
+
+
+async def _names_held(
+    org: str,
+    namespace: str,
+    identity: store.Identity,
+    parts: Sequence[list[str]],
+    ids: Mapping[str, Collection[str]],
+) -> set[str]:
+    """The names the group's rows hold (`store.names_held`)."""
+    names: set[str] = set()
+    with decision_reads():
+        for part in parts:
+            names.update(
+                await store.names_held(org, namespace, part, _ids_of(part, ids), identity=identity)
+            )
+    return names
+
+
+async def _projections_landed(org: str, namespace: str) -> None:
+    """Wait for the namespace's graph projections in flight, at most `STALE_PENDING_S`: a
+    projection writes its names after its row."""
+    with decision_reads():
+        await graph_write_marks.wait_projections(
+            org, namespace, wait_s=graph_write_marks.STALE_PENDING_S
+        )
+
+
+async def _prune_names(
+    org: str, namespace: str, names: Collection[str], read: Collection[str]
+) -> None:
+    """The names no other row holds and no person decision names, removed from the alias
+    map, its blocking keys, the degree rows and the one-time pass's entries
+    (`entity_names.prune_names`). Neither a row of the ids the purge `read` nor a link row
+    whose memory row is gone (`store.links_without_rows`) holds one, whatever its writer:
+    its mutation is still to run. Under Postgres a row whose publication is pending is in
+    no ClickHouse table yet, so a link row of an id with a live head still holds.
+
+    Run before the fence, while the group's rows exist: a row left naming one raises
+    before any of them goes, so the next call reads the names again. Run again after the
+    deletes, over the names read before and inside the fence. Never inside the fence,
+    whose deadline has no room for the mutations it awaits."""
+    if not names:
+        return
+    with decision_reads():
+        gone = await store.links_without_rows(org, namespace, names)
+        if gone and pg.enabled():
+            gone -= (await pg_memory.heads_by_ids(org, namespace, sorted(gone))).keys()
+        others, params = store.name_holders({*read, *gone})
+        await entity_names.prune_names(
+            org, {(namespace, name) for name in names}, others=others, params=params
+        )
 
 
 async def _clean(

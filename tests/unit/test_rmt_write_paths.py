@@ -225,12 +225,15 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "label_sets": (
         "insert_once",
         "no build writes a label yet (namespace_labels.capability answers pending), so no "
-        "writer inserts a set; an erasure only deletes",
+        "writer inserts a set; an erasure only deletes. The verified clear will re-insert a "
+        "set's key to set `removed`: the change that writes labels reclassifies the table",
     ),
     "label_removals": (
         "insert_once",
         "no build writes a label yet (namespace_labels.capability answers pending), so no "
-        "writer inserts a removal; an erasure only deletes",
+        "writer inserts a removal; an erasure only deletes. The verified clear will re-insert "
+        "a removal's key with its count (`est_rows`) and `cleared`: the change that writes "
+        "labels reclassifies the table",
     ),
     "learnings_queue": ("gap", "memory"),
     "llm_response_cache": ("gap", "platform"),

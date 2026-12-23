@@ -6,8 +6,9 @@
 // query is the prompt of the parent's pending Agent call for the subagent's
 // type, read from the tail of the parent's transcript (subagentQuery,
 // lib/prompt-recall.mjs). The recall is the prompt's (hooks/loom-prompt-recall.mjs),
-// under its switches and LOOM_PROMPT_RECALL_* bounds, with nothing taken as
-// seen: the subagent has seen none of it. Under `first` a subagent's task is
+// under its switches and LOOM_PROMPT_RECALL_* bounds. What the main thread was
+// shown is not in the subagent's context, so the subagent has its own list of
+// shown records (lib/shown-records.mjs). Under `first` a subagent's task is
 // its own first prompt, so every start asks; `off` asks at none. A record given
 // whole is held for the subagent, so its read of the record's file does not
 // print it again (loom-file-context).
@@ -18,7 +19,7 @@
 // the subagent gets none, and a refusal of the token by either removes the
 // session's files; the terms it was told are its own seen set.
 
-import { holdPromptRecords } from "../lib/file-context.mjs";
+import { holdPromptRecords, runLabelHeaders } from "../lib/file-context.mjs";
 import {
   envSwitch,
   okBody,
@@ -46,6 +47,7 @@ import {
   subagentQuery,
 } from "../lib/prompt-recall.mjs";
 import { noRecallNow, offView } from "../lib/session-switches.mjs";
+import { addShown, shown } from "../lib/shown-records.mjs";
 import { parseLines, readTail } from "../lib/transcript.mjs";
 import {
   addSeen,
@@ -71,7 +73,12 @@ async function packRecall(scope, payload, query, token, bound, vocabulary) {
       deadlineMs: bound,
       includeVocabulary: vocabulary,
     }),
-    { token, serverUrl: resolveServerUrl(), timeoutMs: bound, headers: repoHeader(scope) },
+    {
+      token,
+      serverUrl: resolveServerUrl(),
+      timeoutMs: bound,
+      headers: { ...repoHeader(scope), ...runLabelHeaders(payload.session_id) },
+    },
   );
   const res = okBody(sent);
   const refused = refusedToken(sent);
@@ -79,9 +86,22 @@ async function packRecall(scope, payload, query, token, bound, vocabulary) {
   if (!accepted.size) return { res, refused, held: new Set(), text: "" };
   const cwd = payload.cwd || process.cwd();
   const held = await heldCommits(res, cwd);
-  const { text, whole } = renderRecall(res, [], { maxChars, holds: (commit) => held.has(commit), accepted });
-  if (payload.agent_id && envSwitch("LOOM_FILE_CONTEXT", true))
-    holdPromptRecords(payload.session_id, whole, { agentId: payload.agent_id });
+  const { session_id: session, agent_id: agentId } = payload;
+  // Without its id the subagent's records would count as the main thread's.
+  const before = agentId ? shown(session, agentId) : [];
+  const { text, seen, whole } = renderRecall(res, before, {
+    maxChars,
+    holds: (commit) => held.has(commit),
+    accepted,
+  });
+  if (agentId) {
+    addShown(
+      session,
+      agentId,
+      seen.filter((cite) => !before.includes(cite)),
+    );
+    if (envSwitch("LOOM_FILE_CONTEXT", true)) holdPromptRecords(session, whole, { agentId });
+  }
   // A cut definition gave its key, not its text: its term's vocabulary line still comes.
   return { res, refused, held: new Set(whole), text };
 }

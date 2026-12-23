@@ -5,6 +5,7 @@ calls a server up, and how it stops."""
 from __future__ import annotations
 
 import argparse
+import io
 import itertools
 import json
 import os
@@ -13,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import urllib.request
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -83,12 +85,20 @@ def _lite(
     env: dict[str, str] | None = None,
     proc: type[_Proc] = _Proc,
     flags: dict[str, Any] | None = None,
+    local_llm: str | None = None,
+    ollama: bool = False,
+    models: set[str] | None = None,
+    probed: list[str] | None = None,
 ) -> tuple[list[_Proc], list[str], int]:
     """Run `loom lite` on `data` with fake children and a fake answer per health and
     readiness call (the last one repeats). An `instance` of "server" in a health body
     is the server's, the last one started. `flags` replace the start's own (`--port
-    7781` on `data`). The started children, what the running file said while the
-    banner printed, and the exit code."""
+    7781` on `data`, `--local-llm` as `local_llm`). Ollama answers the first-start probe
+    when `ollama`, and the model server lists `models` (None: none answers), so no test
+    reaches a real one; the base URL of each model-server probe is added to `probed`.
+    The server's admin routes, which the banner reads, hold no override and report no
+    model setup. The started children, what the running file said while the banner
+    printed, and the exit code."""
     started: list[_Proc] = []
     shown: list[str] = []
     ready = ready or [(True, [])]
@@ -116,7 +126,22 @@ def _lite(
     monkeypatch.setattr(
         lite, "print_connect", lambda **kw: shown.append((data / "lite.json").read_text())
     )
+    monkeypatch.setattr(lite.local_llm_preset, "ollama_answers", lambda: ollama)
+
+    def served(base_url: str) -> set[str] | None:
+        if probed is not None:
+            probed.append(base_url)
+        return models
+
+    monkeypatch.setattr(lite.local_llm_preset, "served_models", served)
+
+    def admin(request: Any, timeout: float) -> Any:
+        listed = isinstance(request, urllib.request.Request)  # settings.list is a POST
+        return io.BytesIO(json.dumps({"settings": []} if listed else {}).encode())
+
+    monkeypatch.setattr(urllib.request, "urlopen", admin)
     for name in (
+        "LOOM_LOCAL_MODELS",
         "LOOM_INSTANCE_LABEL",
         "LOOM_JWT_SECRET",
         "LOOM_DOCUMENT_EXTRACTOR_URL",
@@ -128,8 +153,8 @@ def _lite(
     monkeypatch.setenv("LOOM_EMBEDDING_MODEL", "fake-ngram-1024")
     for name, value in (env or {}).items():
         monkeypatch.setenv(name, value)
-    args = {"port": 7781, "path": str(data), "open": False} | (flags or {})
-    code = lite.run(argparse.Namespace(**args))
+    args = {"port": 7781, "path": str(data), "open": False, "local_llm": local_llm}
+    code = lite.run(argparse.Namespace(**(args | (flags or {}))))
     return started, shown, code
 
 
@@ -936,25 +961,19 @@ def test_the_local_model_is_fetched_before_the_server_only_when_missing(
     assert lite._fetch_model(hosted, {}) and len(fetched) == 1
 
 
-def test_lite_says_whether_ask_ai_has_its_local_model(monkeypatch: pytest.MonkeyPatch) -> None:
-    import io
-    import urllib.request
-
-    listed: dict[str, Any] | None = {"data": [{"id": "qwen3:8b"}]}
-
-    def urlopen(url: str, timeout: float) -> Any:
-        assert url == "http://localhost:11434/v1/models"
-        if listed is None:
-            raise ConnectionRefusedError
-        return io.BytesIO(json.dumps(listed).encode())
-
-    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
-    base = "http://localhost:11434/v1/"
-    assert "answers with qwen3:8b" in lite._ask_ai(base, "qwen3:8b")
-    listed = {"data": []}
-    assert "does not serve: ollama pull qwen3:8b" in lite._ask_ai(base, "qwen3:8b")
-    listed = None
-    assert "install Ollama" in lite._ask_ai(base, "qwen3:8b")
+def test_a_model_server_line_says_whether_it_serves_the_model() -> None:
+    root = "http://localhost:11434/v1"
+    said = lite._served("Ask AI runs", "qwen3:8b", root, {"qwen3:8b"})
+    assert said == f"  Ask AI runs qwen3:8b at {root}"
+    said = lite._served("Ask AI runs", "qwen3:8b", root, set())
+    assert said == f"! Ask AI runs qwen3:8b, which {root} does not serve: ollama pull qwen3:8b"
+    said = lite._served("Ask AI runs", "qwen3:8b", root, None)
+    assert (
+        said.startswith("! Ask AI runs qwen3:8b on a local model server")
+        and "install Ollama" in said
+    )
+    said = lite._served("The model jobs run", "qwen3:4b", root, {"qwen3:4b"})
+    assert said == f"  The model jobs run qwen3:4b at {root}"
 
 
 @pytest.mark.parametrize("tilde", [False, True])
@@ -1031,10 +1050,7 @@ def test_the_banner_names_ask_ais_model_as_the_server_holds_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A model changed in the dashboard outlives a restart in the server, not in the
-    settings this start read."""
-    import io
-    import urllib.request
-
+    settings this start read, so with no answer there is no model to name."""
     rows: Any = {
         "assistant_": [{"name": "assistant_model", "value": "qwen3:4b", "live": True}],
         "local_llm_": [{"name": "local_llm_base_url", "value": "http://h:1/v1", "live": True}],
@@ -1051,7 +1067,7 @@ def test_the_banner_names_ask_ais_model_as_the_server_holds_it(
     held = lite._held_assistant(start, "http://127.0.0.1:7781")
     assert (held.assistant_model, held.local_llm_base_url) == ("qwen3:4b", "http://h:1/v1")
     rows = None
-    assert lite._held_assistant(start, "http://127.0.0.1:7781") is start
+    assert lite._held_assistant(start, "http://127.0.0.1:7781") is None
 
 
 def test_the_banner_says_what_a_call_without_a_token_gets_only_where_it_gets_it(
@@ -1195,6 +1211,22 @@ def test_apply_without_the_restore_cleanup_is_refused(
 
     monkeypatch.setattr(lite, "run", lambda args: 0)
     assert app.main(["lite", "--path", str(tmp_path / "lite"), "--apply"]) == 2
+
+
+def test_the_local_llm_preset_is_refused_with_the_restore_cleanup(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The cleanup serves nothing, so nothing would read the preset it wrote."""
+    from server.cli import app
+
+    def no_run(args: argparse.Namespace) -> int:
+        raise AssertionError("refused before it runs")
+
+    monkeypatch.setattr(lite, "run", no_run)
+    monkeypatch.setattr(lite, "restore_cleanup", no_run)
+    argv = ["lite", "--path", str(tmp_path / "lite"), "--restore-cleanup", "--local-llm", "off"]
+    assert app.main(argv) == 2
+    assert "--local-llm goes without --restore-cleanup" in capsys.readouterr().err
 
 
 def test_the_directory_lock_is_exclusive_until_close(tmp_path: Path) -> None:

@@ -24,7 +24,9 @@ _GET_CLIENT = ("server.tasks.app.run",)
 
 def _ch(*first: tuple[str, Any]) -> RecordingCH:
     """Routes for every inventory read; `first` routes are tried before them."""
-    ch = RecordingCH()
+    # The verified aliases at the addresses granted on the lineage, which the member count
+    # folds: none.
+    ch = RecordingCH().on("FROM loom.person_aliases FINAL", [])
     for needle, answer in first:
         ch.on(needle, answer)
     return (
@@ -121,14 +123,14 @@ def test_a_collection_counts_the_grant_holders_of_its_whole_lineage(
     )
     (members,) = [p for p in _run(namespace="col-n").populations if p.population == "members"]
     assert (members.total, members.complete) == (2, True)
-    (counted,) = ch.statements("loom.namespace_grants")
+    (counted,) = ch.statements("countIf(status = 'active'")
     assert counted.params["lineage"] == ["col-n", "col-mid", "col-root"]
 
 
 def test_a_plain_namespace_counts_its_own_grants(monkeypatch: pytest.MonkeyPatch) -> None:
     ch = _ch().install(monkeypatch, *_GET_CLIENT)
     _run()
-    (counted,) = ch.statements("loom.namespace_grants")
+    (counted,) = ch.statements("countIf(status = 'active'")
     assert counted.params["lineage"] == ["n"]
 
 
@@ -283,6 +285,16 @@ def test_capabilities_say_what_serves_the_process(
     monkeypatch.setattr(namespace_inventory, "embedder_is_fake", lambda: embedder_fake)
     enabled = {c.name: c.enabled for c in _run().capabilities}
     assert enabled == {"llm": not llm_fake, "embedder": not embedder_fake}
+
+
+def test_a_server_with_no_llm_has_no_llm_capability(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.settings import settings
+
+    _ch().install(monkeypatch, *_GET_CLIENT)
+    monkeypatch.setattr(settings, "llm_provider", "none")
+    monkeypatch.setattr(settings, "llm_model", "")
+    monkeypatch.setattr(namespace_inventory, "embedder_is_fake", lambda: False)
+    assert {c.name: c.enabled for c in _run().capabilities} == {"llm": False, "embedder": True}
 
 
 def test_an_outage_cancels_the_other_reads(monkeypatch: pytest.MonkeyPatch) -> None:
