@@ -2417,6 +2417,9 @@ completed since the reader started, less the clock margin, are two ranges of it,
 write path's reads of the open rows use it too. The row is written before the saga's first
 step and completed after its last, so the fence holds while any step may run, and a
 completion the saga could not record leaves the row open until the recovery pass copies it.
+A request whose registration fails, at the row's own write or at the first ClickHouse
+checkpoint after it, sends the delete of the row before it answers, and a delete that raises is
+logged with the erasure's id.
 The row follows ClickHouse's: each `in_progress` checkpoint of a run clears an abandonment
 after ClickHouse's checkpoint lands, so the recovery pass, which reads ClickHouse with
 sequential consistency, finds none to copy back, and a completion replaces one.
@@ -3296,6 +3299,9 @@ claim's bound cut the commit's wait (`leases.holding`, `leases.holding_all`): th
 carries that error's fields instead. Some writes a failover must not lose are sent alone
 too, among them an erasure's ledger row and a document original's catalog row: for those,
 `outcome_unknown: false` does not say that nothing was written.
+For the ledger row, a request whose registration fails at that write sends the delete of the
+row before it answers, and a delete that raises is logged with the erasure's id
+([erasure](#erasure)).
 
 The settings an org's admin writes commit in a transaction: `org.sso.set`, `org.sso.delete`,
 `org.issuers.set`, `org.issuers.delete`, `org.scim.issue`, `org.scim.revoke`,

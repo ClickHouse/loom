@@ -1355,6 +1355,11 @@ settings:
   # limiter refuses. [live]
   # identity_members_in_per_minute: 60
 
+  # Removal entries of one org a read loads to decide which labelled rows to hide. Past
+  # it every row that carries a removal is hidden from every reader (fails closed).
+  # [live]
+  # label_removals_max: 10000
+
   # --- timeouts, budgets and caches ---
 
   # Seconds a machine issuer's discovery document (its JWKS URL) is cached. [live]

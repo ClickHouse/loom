@@ -393,6 +393,7 @@ def test_boot_registers_every_check(monkeypatch) -> None:
         "revocation",
         "keyring",
         "sealing_root",
+        "label_scope",
         "grant_watermark",
         "tracker_registry",
         "code_registry",

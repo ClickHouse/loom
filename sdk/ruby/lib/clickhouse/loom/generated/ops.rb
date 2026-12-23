@@ -2022,6 +2022,7 @@ module ClickHouse
         end
 
         # `erasure.request` (writer, Idempotency-Key).
+        # Erase one scope's rows everywhere Loom keeps them (the audit trail is kept).
         # Required: org, scope_type, scope_value, requester.
         def request(body = nil, request_options: nil, **fields)
           call_op("erasure.request", body, fields, request_options)

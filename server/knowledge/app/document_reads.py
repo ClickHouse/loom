@@ -20,7 +20,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from server.code.domain import units
-from server.core import ifc, invisible_chars
+from server.core import ifc, invisible_chars, label_scope
 from server.core.cursors import (
     decode_bound_cursor,
     decode_cursor,
@@ -233,12 +233,15 @@ async def document_heads(
     """Each live document's row version, stored `content_sha256`, user and revision,
     read where its last write is and without its title or text; a source with no live
     document is absent, and so is a document a read leaves out: a copy of an assigned
-    source nobody verified within the bound, or a document of a native source withheld
-    past its deletion bound."""
+    source nobody verified within the bound, a document of a native source withheld
+    past its deletion bound, or one whose newest row the label condition leaves out
+    (`documents.label_hidden`), which answers as missing, as `knowledge.get` answers it."""
     from server.knowledge.store import documents as documents_repo
 
     served = await copy_freshness.served(org, namespace, source_uris)
-    return await documents_repo.document_heads(org, namespace, served, own_write=True)
+    heads = await documents_repo.document_heads(org, namespace, served, own_write=True)
+    hidden = await documents_repo.label_hidden(org, namespace, list(heads), own_write=True)
+    return {uri: head for uri, head in heads.items() if uri not in hidden}
 
 
 async def document_counts(org: str, namespaces: list[str]) -> dict[str, int]:
@@ -954,6 +957,8 @@ async def handle_knowledge_outline(input: KnowledgeOutlineInput) -> KnowledgeOut
     if not await copy_freshness.hidden(input.org, input.namespace, input.source_uri):
         with own_write_reads():
             doc = await documents_repo.get_one(input.org, input.namespace, input.source_uri)
+    if doc is not None and not await label_scope.admits_row(input.org, input.namespace, doc):
+        doc = None
     if doc is not None:
         listed, anchors, marks = await asyncio.gather(
             knowledge_repo.list_for_doc(
@@ -1693,14 +1698,18 @@ async def _ordinary_get_row(input: KnowledgeGetInput) -> DocumentRow | None:
 
     if await copy_freshness.hidden(input.org, input.namespace, input.source_uri):
         return None
-    # A get right after an add must see it.
-    return await documents_repo.get_one(
+    # A get right after an add must see it. The keyed read is the one writes share, so
+    # the label condition is applied to the row it returns.
+    row = await documents_repo.get_one(
         input.org,
         input.namespace,
         input.source_uri,
         include_superseded=input.include_superseded,
         own_write=True,
     )
+    if row is None or not await label_scope.admits_row(input.org, input.namespace, row):
+        return None
+    return row
 
 
 def _get_output(

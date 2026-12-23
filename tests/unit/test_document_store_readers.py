@@ -66,6 +66,7 @@ REASONS = {
 READS: dict[str, frozenset[str]] = {
     "knowledge.store.documents": frozenset(
         {
+            "admitted_heads",
             "committed_lists",
             "copies_owed",
             "copies_owed_at",
@@ -83,6 +84,7 @@ READS: dict[str, frozenset[str]] = {
             "heads_owed_in",
             "holds_protected",
             "known_uris",
+            "label_hidden",
             "list_deleted",
             "list_rows_at",
             "list_with_chunk_counts",
@@ -102,6 +104,7 @@ READS: dict[str, frozenset[str]] = {
             "revision_heads",
             "section_slice",
             "set_members",
+            "shared_document_count",
             "shared_document_exists",
             "tags_of",
             "written_outside",
@@ -264,6 +267,7 @@ APPLIES = frozenset(
         "knowledge.app.access_explain._withheld",
         "knowledge.app.citations._compared",
         "knowledge.app.citations._identified",
+        "knowledge.app.citations.first_unshared",
         "knowledge.app.covering._read_page",
         "knowledge.app.covering._rows",
         "knowledge.app.covering.covering_rows",
@@ -285,6 +289,7 @@ APPLIES = frozenset(
         "knowledge.app.document_state.head_states",
         "knowledge.app.download_routes._download",
         "knowledge.app.drafts._replaced",
+        "knowledge.app.drafts.get_reads",
         "knowledge.app.grep.run_grep",
         "knowledge.app.held_items._admitted_item",
         "knowledge.app.held_items._listable",
@@ -310,6 +315,7 @@ APPLIES = frozenset(
         "knowledge.app.list_directory.list_directory",
         "knowledge.app.past_time._get_at",
         "knowledge.app.past_time._get_revision",
+        "knowledge.app.past_time._head",
         "knowledge.app.past_time._kept",
         "knowledge.app.past_time.passages_as_served",
         "knowledge.app.query._live_versions",
@@ -389,6 +395,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.document_reads.document_counts": "count",
     "knowledge.app.document_reads.document_tally": "count",
     "knowledge.app.document_reads.has_shared_document": "count",
+    "knowledge.app.document_reads.shared_document_count": "count",
     # the lineage of a mined decision records its document's head as stored
     "knowledge.app.document_state.head_facts": "writer",
     "knowledge.app.grep.served": ("inner", "knowledge.app.grep.run_grep"),

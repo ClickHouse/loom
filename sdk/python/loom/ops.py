@@ -9036,7 +9036,6 @@ MCP_TOOL_OPS: dict[str, str] = {
     "loom_code_recent_commits": "code.recent_commits",
     "loom_code_rename_plan": "code.rename_plan",
     "loom_code_repo_group_list": "code.repo_group.list",
-    "loom_code_repo_remove": "code.repo.remove",
     "loom_code_repo_set_documents": "code.repo.set_documents",
     "loom_code_repo_set_pr_decisions": "code.repo.set_pr_decisions",
     "loom_code_repo_set_source": "code.repo.set_source",
@@ -9057,7 +9056,6 @@ MCP_TOOL_OPS: dict[str, str] = {
     "loom_code_why": "code.why",
     "loom_collection_budget_set": "collection.budget_set",
     "loom_collection_create": "collection.create",
-    "loom_collection_delete": "collection.delete",
     "loom_collection_list": "collection.list",
     "loom_collection_move": "collection.move",
     "loom_collection_settings_set": "collection.settings_set",
@@ -19071,6 +19069,8 @@ class WaitingOnHold(TypedDict, total=False):
 
 
 class ErasureRequestInput(TypedDict, total=False):
+    "Erase one scope's rows everywhere Loom keeps them (the audit trail is kept)."
+
     org: Required[str]
     scope_type: Required[Literal["user_id", "namespace", "namespace_list", "session", "speaker"]]
     scope_value: Required[str]
@@ -19084,6 +19084,8 @@ class ErasureRequestInput(TypedDict, total=False):
 
 
 class ErasureRequestBody(TypedDict, total=False):
+    "Erase one scope's rows everywhere Loom keeps them (the audit trail is kept)."
+
     org: NotRequired[str]
     scope_type: Required[Literal["user_id", "namespace", "namespace_list", "session", "speaker"]]
     scope_value: Required[str]
