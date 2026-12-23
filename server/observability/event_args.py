@@ -774,7 +774,8 @@ def _declared(model: type[BaseModel]) -> frozenset[str]:
 
 # Identifier keys an argument is kept verbatim under only where the op's model declares
 # the field a fixed set of words (`memory.outcome`'s `outcome`). Under another op the same
-# name holds the caller's text (`decision.record`'s `outcome`), kept as a text is.
+# name holds the caller's text (`decision.record`'s `outcome`), kept as a text is, or an
+# object (`task.complete`'s), which is not rendered.
 _VOCABULARY_KEYS: Final = frozenset({"outcome"})
 
 
@@ -1007,7 +1008,7 @@ def project_args(raw: Any, model: type[BaseModel] | None) -> dict[str, str]:
                 key not in _VOCABULARY_KEYS or key in _vocabulary_fields(model)
             ):
                 rendered = _identifier_of(key, value)
-            elif key in TEXT_KEYS or key in _VOCABULARY_KEYS:
+            elif key in TEXT_KEYS or (key in _VOCABULARY_KEYS and isinstance(value, str)):
                 rendered = _text(value)
             elif key in COUNTED_KEYS:
                 rendered = str(len(value)) if isinstance(value, (list, tuple)) else None

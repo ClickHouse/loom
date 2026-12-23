@@ -19,7 +19,7 @@ from server.core.naming import SENTINEL, named
 from server.memory.domain.conflicts import pinned_peer_text
 from server.memory.domain.files import MAX_FILE_CHARS, MAX_FILES
 from server.memory.domain.past_time import StartBasis, Verdict
-from server.memory.domain.sensitivity import holds_high_text, value_reads_high
+from server.memory.domain.sensitivity import holds_high_text
 from server.operations.base import LedgerWithheld
 
 # Open string at the wire so operators can register custom taxonomies via
@@ -28,29 +28,14 @@ from server.operations.base import LedgerWithheld
 MemoryType = str
 
 
-def _reads_high(value: Any, call: Mapping[Any, Any]) -> bool:
-    return value_reads_high(value)
-
-
 def _holds_high_text(value: Any, call: Mapping[Any, Any]) -> bool:
     return holds_high_text(value)
 
 
-def _an_entry_reads_high(value: Any, call: Mapping[Any, Any]) -> bool:
-    entries = value if isinstance(value, list) else [value]
-    return any(value_reads_high(e.get("value") if isinstance(e, dict) else e) for e in entries)
-
-
-# A value written, with no label, only to a key that holds no row (a reviewer's rewrite),
-# which the row is `high` for when the value reads as high (`value_reads_high`, the test
-# the write's tier applies): the ledger row keeps only its length then. A write that can
-# restate a stored row is `LEDGER_WITHHELD`, since a held row's tier carries over.
-HIGH_VALUE = LedgerWithheld(_reads_high)
-# A batch of point writes to fresh keys whose entries take no label: the row is `high` for
-# an entry whose value reads as high.
-HIGH_ENTRY = LedgerWithheld(_an_entry_reads_high)
 # Text a write keeps out of its listings or refuses when it reads as high (`reads_high`):
-# a conversation turn, a transcript, a correction's reason.
+# a conversation turn, a transcript, a correction's reason. A text written into a memory
+# value is `LEDGER_WITHHELD` instead: a held row's tier carries over to a write that
+# restates it, and a refused write restates it too.
 HIGH_TEXT = LedgerWithheld(_holds_high_text)
 
 

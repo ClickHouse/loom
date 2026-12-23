@@ -59,8 +59,9 @@ class ProfileAppendInput(_Identity):
     label: str
     # Text added at the end of the section; the ledger row keeps only its length.
     addition: Annotated[str, LEDGER_WITHHELD]
-    # Put between the existing text and `addition`; unused when the section is new.
-    separator: str = "\n"
+    # Put between the existing text and `addition`; unused when the section is new. It is
+    # written into the section too, so the ledger row keeps only its length.
+    separator: Annotated[str, LEDGER_WITHHELD] = "\n"
 
 
 class ProfileReplaceInput(_Identity):

@@ -37,9 +37,11 @@ from server.identity.api.models_policy import PolicyCheckInput
 from server.identity.app import history_policy_ops, namespace_classification, policy_gate
 from server.knowledge.domain import screen
 from server.memory.api import models_common
+from server.memory.app.decision import handle_decision_record
+from server.memory.app.write import handle_memory_set
 from server.memory.domain.sensitivity import holds_high_text, receipt_hash, resolve_sensitivity
 from server.observability import events, ledger
-from server.observability.audit import input_subject
+from server.observability.audit import input_subject, names_a_hash
 from server.observability.event_args import IDENTITY_KEYS, WITHHELD_KEY, project_args
 from server.observability.events import AgentEvent, EventEmitter
 from server.observability.instance import stamps
@@ -47,6 +49,7 @@ from server.observability.token_estimate import estimate_value
 from server.operations.base import LEDGER_WITHHELD, WITHHELD_READ_CHARS, LedgerWithheld
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from server.settings import settings
+from tests.unit._call_graph import paths_to
 from tests.unit.ch_fake import RecordingCH
 
 _IDENTITY = {"org": "acme", "namespace": "team", "agent": "a", "user_id": "-", "session_id": "-"}
@@ -248,6 +251,51 @@ def test_a_profile_or_procedure_write_leaves_no_guess_to_confirm(
     assert _confirmed(row, sent) == []
 
 
+def _filled(value: Any, secret: str) -> Any:
+    """`value` with each `{secret}` in it, at any depth, replaced by `secret`."""
+    if isinstance(value, dict):
+        return {key: _filled(item, secret) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_filled(item, secret) for item in value]
+    return secret if value == "{secret}" else value
+
+
+_ASKED = {
+    "question": "{secret}",
+    "context": "{secret}",
+    "options": [{"id": "a", "label": "{secret}", "why": "{secret}"}, {"id": "b", "label": "wait"}],
+    "recommended": "a",
+    "recommended_reason": "{secret}",
+    "links": {"files": ["{secret}"]},
+}
+_ANSWERED = {"question_id": "q1", "choice": "other", "text": "{secret}", "note": "{secret}"}
+
+
+@pytest.mark.parametrize(
+    ("op_name", "body"), [("question.ask", _ASKED), ("question.answer", _ANSWERED)]
+)
+def test_a_question_or_its_answer_leaves_no_guess_to_confirm(
+    stored: Stored, op_name: str, body: dict[str, Any]
+) -> None:
+    """Fails when the row of a question or of its answer, whose texts the question stores
+    masked and the answer writes as a decision's outcome and reasoning, holds a digest of
+    a PIN in them or of the call, or differs with the PIN; or when the audit row of an
+    answer does."""
+
+    def sent(pin: str) -> dict[str, Any]:
+        return {**_SCOPE, "agent": "a", **_filled(body, _SECRET.format(pin=pin))}
+
+    row = stored(op_name, sent("4471"))
+    assert row == stored(op_name, sent("9052")) and WITHHELD_KEY in row
+    assert _confirmed(row, sent) == []
+    model = OPERATIONS_BY_NAME[op_name].input_model
+    subjects = [input_subject(model.model_validate(sent(pin))) for pin in ("4471", "9052")]
+    assert subjects[0] == subjects[1]
+    if op_name == "question.answer":
+        length = {"chars": len(_SECRET.format(pin="4471"))}
+        assert (subjects[0]["text"], subjects[0]["note"]) == (length, length)
+
+
 def _snapshot(text: str) -> dict[str, Any]:
     """A `namespace.restore` payload whose one memory holds `text`."""
     row = {
@@ -296,6 +344,23 @@ _SHAPES: dict[str, Callable[[str], Any]] = {
     "metadata": lambda text: {"note": text},
     "graph": lambda text: {"nodes": [{"id": "n1", "text": text}]},
     "reflection": lambda text: {"what_worked": [text]},
+    "clusters": lambda text: [
+        {
+            "cluster_hash": "a" * 64,
+            "canonical_key": "door",
+            "canonical_value": text,
+            "members": [
+                {"memory_key": key, "memory_id": key, "content_sha256": "b" * 64}
+                for key in ("door-1", "door-2")
+            ],
+        }
+    ],
+    "citations": lambda text: [{"ref": {"key": "door.md", "version": 1}, "quote": text}],
+    "options": lambda text: [{"id": "a", "label": text}, {"id": "b", "label": "wait"}],
+    "links": lambda text: {"files": [text]},
+    "summary": lambda text: {"done": text},
+    "checks": lambda text: [{"name": "pytest", "result": "pass", "command": text}],
+    "commits": lambda text: [{"sha": "c" * 40, "subject": text}],
 }
 # Where an entry of a field holds the text another way than `_SHAPES` gives it.
 _OP_SHAPES: dict[tuple[str, str], Callable[[str], Any]] = {
@@ -328,6 +393,8 @@ _WITHHELD: list[tuple[str, str, str]] = [
     ("decision.record", "reasoning", "always"),
     ("decision.record", "scenario", "always"),
     ("decision.review", "fields", "always"),
+    ("decision.review", "note", "always"),
+    ("decision.review", "reason", "always"),
     ("experiment.record", "conditions", "always"),
     ("experiment.record", "evidence_refs", "always"),
     ("experiment.record", "name", "always"),
@@ -355,17 +422,24 @@ _WITHHELD: list[tuple[str, str, str]] = [
     ("knowledge.upsert", "description", "always"),
     ("knowledge.upsert", "original_bytes_b64", "always"),
     ("knowledge.upsert", "title", "always"),
-    ("learnings.review", "value", "high"),
+    ("learnings.review", "reason", "always"),
+    ("learnings.review", "value", "always"),
     ("memory.amend", "value", "always"),
-    ("memory.append_batch", "entries", "high"),
+    ("memory.append_batch", "entries", "always"),
     ("memory.bulk_set", "entries", "always"),
+    ("memory.consolidate_apply", "clusters", "always"),
     ("memory.import", "entries", "always"),
     ("memory.import_curated", "content", "always"),
     ("memory.move", "value", "always"),
+    ("memory.pin", "citations", "always"),
+    ("memory.pin", "expire_reason", "always"),
     ("memory.pin", "relations", "always"),
     ("memory.pin", "value", "always"),
+    ("memory.set", "citations", "always"),
+    ("memory.set", "expire_reason", "always"),
     ("memory.set", "relations", "always"),
     ("memory.set", "value", "always"),
+    ("memory.set_aside", "note", "high"),
     ("memory.set_from_messages", "messages", "high"),
     ("memory.update", "relations", "always"),
     ("memory.update", "value", "always"),
@@ -380,15 +454,28 @@ _WITHHELD: list[tuple[str, str, str]] = [
     ("procedure.revise", "graph", "always"),
     ("procedure.revise", "reason", "always"),
     ("profile.append", "addition", "always"),
+    ("profile.append", "separator", "always"),
     ("profile.replace", "new", "always"),
     ("profile.replace", "old", "always"),
     ("profile.set", "value", "always"),
+    ("question.answer", "note", "always"),
+    ("question.answer", "text", "always"),
+    ("question.ask", "context", "always"),
+    ("question.ask", "links", "always"),
+    ("question.ask", "options", "always"),
+    ("question.ask", "question", "always"),
+    ("question.ask", "recommended_reason", "always"),
     ("requirement.record", "exception", "always"),
     ("requirement.record", "name", "always"),
     ("requirement.record", "rationale", "always"),
     ("requirement.record", "source", "always"),
     ("requirement.record", "statement", "always"),
+    ("run.complete", "checks", "always"),
+    ("run.complete", "commits", "always"),
+    ("run.complete", "final_response", "always"),
+    ("run.complete", "metadata", "always"),
     ("run.complete", "reflection", "always"),
+    ("run.complete", "summary", "always"),
 ]
 _WITHHELD_IDS = [f"{op}:{field}" for op, field, _ in _WITHHELD]
 
@@ -411,6 +498,108 @@ def test_every_field_an_input_marks_ledger_withheld_is_listed() -> None:
     for op_name, field, kind in _WITHHELD:
         marks = _marks(op_name, field)
         assert (marks == [LEDGER_WITHHELD]) is (kind == "always"), (op_name, field)
+
+
+# What an op whose handler writes a memory value or a decision record takes besides its
+# texts, by field name, with why the ledger row may keep it: no field named here holds
+# text a secret's screen or the `high` tier keeps from a reader of the row. The identity
+# keys, which are columns of the row, and a field named for a SHA-256, which the ledger
+# leaves out, need no entry.
+_KEYS = "a key or an id of a row, a candidate, an offer, a correction or a question"
+_NOT_A_TEXT: dict[str, str] = {
+    **dict.fromkeys(
+        (
+            "memory_key",
+            "from_key",
+            "to_key",
+            "memory_id",
+            "caused_by",
+            "influenced_by",
+            "depends_on",
+            "supersedes",
+            "derived_from",
+            "memories_used",
+            "memories_misled",
+            "memories_likely_used",
+            "memories_delivered",
+            "recalled_keys",
+            "candidate_id",
+            "offer_id",
+            "correction_id",
+            "question_id",
+        ),
+        _KEYS,
+    ),
+    "used_versions": "the version of each used row",
+    "tests": "the key of each hypothesis tested, with an outcome word",
+    "name": "a procedure's name, which its memory key is made of",
+    "new_name": "a procedure's new name, which its memory key is made of",
+    "label": "a profile section's name, which is its memory key",
+    "audience": "who reads the answer: a group, a person, `everyone` or `public`",
+    "from_org": "the org a procedure is forked from",
+    "from_namespace": "the namespace a procedure is forked from",
+    "tags": "a label the row carries beside its value",
+    "extra_tags": "a label each imported row carries beside its value",
+    "entities": "a name the row is found by beside its value",
+    "memory_type": "the row's type",
+    "files": "a repository path the row governs",
+    "source_resource_id": "the path, document id or URL the row was taken from",
+    "source_trace": "the write's provenance tag (`conversation:<id>`)",
+    "source_uri": "the URI of the imported document",
+    "source_class": "a source class a call may declare (`external`, `imported`)",
+    "decision_maker": "who decided, a person or an agent",
+    "approver": "the label a promotion records as its approver",
+    "choice": "an option id, `recommended` or `other`",
+    "answered_via": "how the person answered (`in_session`)",
+}
+
+
+def _holds_text(annotation: Any, seen: frozenset[type] = frozenset()) -> bool:
+    """Whether a field of `annotation` can hold text: a string other than a fixed word, or
+    an object, a list or a model that can hold one."""
+    origin = get_origin(annotation)
+    if origin is Annotated:
+        return _holds_text(get_args(annotation)[0], seen)
+    if origin is Literal:
+        return False
+    if annotation in (str, Any, dict, list):
+        return True
+    if isinstance(annotation, type) and issubclass(annotation, Enum):
+        return False
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        return annotation not in seen and any(
+            _holds_text(info.annotation, seen | {annotation})
+            for info in annotation.model_fields.values()
+        )
+    return any(_holds_text(arg, seen) for arg in get_args(annotation) if arg is not Ellipsis)
+
+
+def _memory_writers() -> dict[str, tuple[str, ...]]:
+    """Each op whose handler reaches `handle_memory_set` or `handle_decision_record`, read
+    from the source however many calls down, with a shortest chain of calls to one."""
+    found = paths_to(
+        [op.handler for op in ALL_OPERATIONS], {handle_memory_set, handle_decision_record}
+    )
+    return {op.name: found[op.handler] for op in ALL_OPERATIONS if op.handler in found}
+
+
+def test_every_text_a_memory_or_decision_write_takes_is_withheld() -> None:
+    """Fails when an op whose handler writes a memory value or a decision record takes a
+    field that can hold text, which its handler can write into the value or the record,
+    and neither marks it `LedgerWithheld` nor names it in `_NOT_A_TEXT`; or when
+    `_NOT_A_TEXT` names a field no such op takes unmarked."""
+    writers = _memory_writers()
+    assert {"memory.set", "decision.record", "question.answer", "run.complete"} <= set(writers)
+    unmarked: dict[str, list[str]] = {}
+    for op_name in sorted(writers):
+        fields = OPERATIONS_BY_NAME[op_name].input_model.model_fields
+        for field, info in fields.items():
+            if field in IDENTITY_KEYS or names_a_hash(field) or not _holds_text(info.annotation):
+                continue
+            if not any(isinstance(m, LedgerWithheld) for m in info.metadata):
+                unmarked.setdefault(field, []).append(op_name)
+    assert {f: ops for f, ops in unmarked.items() if f not in _NOT_A_TEXT} == {}
+    assert sorted(set(_NOT_A_TEXT) - set(unmarked)) == []
 
 
 @pytest.mark.parametrize(("op_name", "field", "kind"), _WITHHELD, ids=_WITHHELD_IDS)
@@ -482,9 +671,9 @@ def test_a_check_that_fails_withholds_the_text(
     def broken(value: Any) -> bool:
         raise RuntimeError("unreadable")
 
-    monkeypatch.setattr(models_common, "value_reads_high", broken)
-    row = stored("learnings.review", {**_SCOPE, "decision": "rewrite", "value": _PLAIN[0]})
-    assert row[WITHHELD_KEY] == f"value={len(_PLAIN[0])}"
+    monkeypatch.setattr(models_common, "holds_high_text", broken)
+    row = stored("conversation.append", {**_SCOPE, "agent": "a", "content": _PLAIN[0]})
+    assert row[WITHHELD_KEY] == f"content={len(_PLAIN[0])}"
 
 
 def test_a_restricted_namespace_keeps_no_prompt_key_of_a_withheld_text(
@@ -645,7 +834,8 @@ def test_memory_verify_keeps_no_trace_of_the_hash_it_checks(stored: Stored) -> N
 
 def test_an_outcome_is_kept_as_a_word_only_where_the_op_declares_one(stored: Stored) -> None:
     """Fails when the row keeps a caller's `outcome` text verbatim, as it keeps
-    `memory.outcome`'s word."""
+    `memory.outcome`'s word, or renders an `outcome` that is not a text
+    (`task.complete`'s object)."""
     assert (
         stored("memory.outcome", {**_SCOPE, "memory_key": "k", "outcome": "used"})["outcome"]
         == "used"
@@ -654,6 +844,8 @@ def test_an_outcome_is_kept_as_a_word_only_where_the_op_declares_one(stored: Sto
     assert project_args({"outcome": text}, None)["outcome"] == _outsider_text_digest(text)
     record = stored("decision.record", {**_SCOPE, "agent": "a", "category": "c", "outcome": text})
     assert "outcome" not in record and "outcome" in _withheld_lengths(record)
+    task = stored("task.complete", {**_SCOPE, "task_id": "t1", "outcome": {"result": text}})
+    assert "outcome" not in task
 
 
 def _placeholder(annotation: Any) -> Any:

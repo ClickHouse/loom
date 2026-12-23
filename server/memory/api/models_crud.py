@@ -659,8 +659,8 @@ class MemorySetInput(_Identity, PerItemInput, AudienceInput):
     # and drops the embeddings, keeping the shell row. Applied by the sweep.
     on_expire: Literal["", "tombstone", "demote", "anonymize"] = ""
     # Why the expiry is set (at most 512 chars, not starting with `blacklist.sweep:`); ''
-    # keeps the row's current reason.
-    expire_reason: str = Field(default="", max_length=512)
+    # keeps the row's current reason. The ledger row keeps only its length.
+    expire_reason: Annotated[str, LEDGER_WITHHELD] = Field(default="", max_length=512)
     # Real-world time the fact became true (distinct from created_at and from
     # temporal_anchor). NULL = unknown; as-of reads fall through to temporal_anchor,
     # then created_at, each only when it is before `valid_to`.
@@ -709,8 +709,9 @@ class MemorySetInput(_Identity, PerItemInput, AudienceInput):
         "accepts it; default false.",
     )
     # The quotes a proposal rests on, checked as `knowledge.citations.check` checks them;
-    # the row keeps a reference to each cited document revision and no quoted text.
-    citations: list[Citation] = Field(
+    # the row keeps a reference to each cited document revision and no quoted text. A
+    # quote is a document's text, so the ledger row keeps only their length.
+    citations: Annotated[list[Citation], LEDGER_WITHHELD] = Field(
         default_factory=list,
         max_length=MAX_PROPOSAL_CITATIONS,
         description=(

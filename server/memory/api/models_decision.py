@@ -320,11 +320,13 @@ class DecisionReviewInput(BaseModel):
     # correct only (refused with another action: fields): the fields you changed.
     fields: Annotated[CorrectFields | None, LEDGER_WITHHELD] = None
     # reject only (refused with another action: reason): why it is wrong (at most 500
-    # characters), shown to writers of the namespace.
-    reason: str = Field(default="", max_length=MAX_REASON_CHARS)
+    # characters), shown to writers of the namespace. It and the note are kept with a
+    # review of a decision whose tier the call cannot tell, so the ledger row keeps only
+    # their lengths.
+    reason: Annotated[str, LEDGER_WITHHELD] = Field(default="", max_length=MAX_REASON_CHARS)
     # A note kept with the review (at most 500 characters), shown to writers of the
     # namespace.
-    note: str = Field(default="", max_length=MAX_NOTE_CHARS)
+    note: Annotated[str, LEDGER_WITHHELD] = Field(default="", max_length=MAX_NOTE_CHARS)
 
 
 class DecisionReviewOutput(BaseModel):

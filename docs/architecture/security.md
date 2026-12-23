@@ -4775,41 +4775,46 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
 - **Ledger arguments.** `loom.agent_events` stores free-text arguments as
   `sha256:<digest>/<length>`, not text (`server/observability/event_args.py`). The digest
   of a call's arguments (`args['_sha256']`) and every entry of the map are built without
-  the fields the op marks as carrying a credential, without every argument that an op
-  which takes a credential does not declare, and without an undeclared argument whose name
-  marks a credential, so they are the same whatever such an argument holds. The digest is
-  unkeyed and names no org or namespace, so the same rule leaves out every field an op
-  marks `LEDGER_HIDDEN`, and every argument such an op does not declare: the addresses of
-  a `grants.resolve` call, the cases of `knowledge.suites.publish` and
+  the fields the op marks as carrying a credential, without every argument that an op which
+  takes a credential does not declare, and without an undeclared argument whose name marks
+  a credential, so they are the same whatever such an argument holds. The digest is unkeyed
+  and names no org or namespace, so the same rule leaves out every field an op marks
+  `LEDGER_HIDDEN`, and every argument such an op does not declare: the addresses of a
+  `grants.resolve` call, the cases of `knowledge.suites.publish` and
   `knowledge.suites.add_draft`, and the `crawl_options` of `knowledge.source.add` and
   `knowledge.source.update`. The op's audit row holds such a value only as a hash keyed by
   the root secret, and the ledger row has other readers and a longer life than the records
   that hold the value: a namespace admin reads the row through `erasure.export` but cannot
-  read a crawl source's selectors, and an erasure keeps the row's `_sha256` after a
-  suite's cases are gone. A reader of the row tests no guess of such a value against it. A
-  field an op marks `LedgerWithheld` holds text that a secret's screen stores masked or
-  the `high` tier keeps from a reader ([Sensitivity](#sensitivity)). Where its mark
-  withholds the text sent there, the map and the digest leave the field out and keep only
-  its length, under `_withheld`, and the row keeps no `out_extract_prompt_keys`, the
-  hashes of prompts that hold the text. A document's text, title, description and bytes,
-  a point write's, a revision's, a batch's or a restore's value and a write's
-  `relations`, the text an op writes into a memory value (a profile section, a
-  procedure, a run's reflection, a curated import), and the text of a decision,
-  hypothesis, requirement or experiment record, are withheld always: the screen reads the
-  source's settings, a write that restates a held row and a revision keep the stored
-  row's tier, and a record's tier reads a statement the server composes, none of which
-  the call tells. A reviewer's rewrite to a fresh key, a conversation's text, a capture's
-  messages and a correction's reason are withheld when they read as high, a label in one
-  message and its value in the next included. The mark decides from the call alone, so the
-  policy gate, a `policy.check` dry run and the stored row agree; it reads at most 4 KiB of
-  a text on the event loop, withholds a longer one unread, and withholds a text its check
-  fails on. An argument named for a SHA-256 (`if_match_sha256`, `approved_sha256`), at any
-  depth, is left out of every call: it holds the hash the server answered of a stored text.
-  Of an answer, only `skill.get`'s row keeps `content_sha256`, which its fetch count reads;
-  on the row of a `memory.get` or a write it would be the hash of a value a viewer may not
-  read. A reader of such a row, a viewer below the tier included, confirms no guess of the
-  withheld text from it; a row an earlier build wrote keeps its digest until the ledger's
-  retention. An `outcome` is kept as a word only where the op declares a fixed set of them.
+  read a crawl source's selectors, and an erasure keeps the row's `_sha256` after a suite's
+  cases are gone. A reader of the row tests no guess of such a value against it. A field an
+  op marks `LedgerWithheld` holds text that a secret's screen stores masked or the `high`
+  tier keeps from a reader ([Sensitivity](#sensitivity)). Where its mark withholds the text
+  sent there, the map and the digest leave the field out and keep only its length, under
+  `_withheld`, and the row keeps no `out_extract_prompt_keys`, the hashes of prompts that
+  hold the text. A document's text, title, description and bytes; every text of a call
+  whose handler writes a memory value or a decision record, but a correction's reason (a
+  point write's value and `relations`, a profile section, a procedure, a run's report, a
+  curated import, a reviewer's rewrite, an answer to a question, the text of a decision,
+  hypothesis, requirement or experiment record, and a review's reason and note); a
+  revision's, a batch's, a merge's or a restore's value; and a question's texts, which its
+  inbox stores masked, are withheld always: the screen reads the source's settings, a write
+  that restates a held row (a refused one included) and a revision keep the stored row's
+  tier, and a record's tier reads a statement the server composes, none of which the call
+  tells. `tests/unit/test_ledger_withheld_text.py` holds each field of an op whose handler
+  reaches `handle_memory_set` or `handle_decision_record` to a mark, or to a reason it
+  holds no such text (a key, an id, a tag, a path). A conversation's text, a capture's
+  messages, a correction's reason and external sources, and a set-aside note are withheld
+  when they read as high, a label in one message and its value in the next included. The
+  mark decides from the call alone, so the policy gate, a `policy.check` dry run and the
+  stored row agree; it reads at most 4 KiB of a text on the event loop, withholds a longer
+  one unread, and withholds a text its check fails on. An argument named for a SHA-256
+  (`if_match_sha256`, `approved_sha256`), at any depth, is left out of every call: it holds
+  the hash the server answered of a stored text. Of an answer, only `skill.get`'s row keeps
+  `content_sha256`, which its fetch count reads; on the row of a `memory.get` or a write it
+  would be the hash of a value a viewer may not read. A reader of such a row, a viewer
+  below the tier included, confirms no guess of the withheld text from it; a row an earlier
+  build wrote keeps its digest until the ledger's retention. An `outcome` is kept as a word
+  only where the op declares a fixed set of them, and as a digest only where it is a text.
   A call left with no argument to digest has no `_sha256`. The identity keys are columns of
   the row, never part of the map. A key the transports read or the mark of a restricted
   namespace stays, whether the op declares it or not, with text, a number, a switch or

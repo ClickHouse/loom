@@ -13,7 +13,7 @@ hypothesis's assessment as `memory.chain` serves it (`KindAssessment`).
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import asdict
 from datetime import datetime
 from typing import Annotated, Any, Literal
@@ -33,9 +33,9 @@ from server.memory.api.models_common import IdentityName
 from server.memory.api.models_upstream import NotLive, SettledNote
 from server.memory.domain import record_kinds
 from server.memory.domain.record_kinds import Kind, Outcome, SetAsideReason
-from server.memory.domain.sensitivity import Sensitivity
+from server.memory.domain.sensitivity import Sensitivity, holds_high_text
 from server.operations.arguments import PerItemInput
-from server.operations.base import LEDGER_WITHHELD
+from server.operations.base import LEDGER_WITHHELD, LedgerWithheld
 
 
 class SetAside(BaseModel):
@@ -275,6 +275,19 @@ class ExperimentRecordOutput(KindRecordOutput, AudienceEcho):
     tests_missing: list[str] = Field(default_factory=list)
 
 
+def _note_reads_high(value: Any, call: Mapping[Any, Any]) -> bool:
+    """Whether a set-aside note reads as high as sent or as the row keeps it
+    (`record_kinds.clean_note`), which is the text the handler refuses."""
+    if isinstance(value, str) and holds_high_text(record_kinds.clean_note(value)):
+        return True
+    return holds_high_text(value)
+
+
+# A set-aside note that reads as high is refused, so only a refused call holds one: its
+# ledger row keeps only the note's length.
+HIGH_NOTE = LedgerWithheld(_note_reads_high)
+
+
 class MemorySetAsideInput(PerItemInput, AudienceInput):
     org: str
     namespace: str
@@ -289,7 +302,7 @@ class MemorySetAsideInput(PerItemInput, AudienceInput):
     # Why: priority, constraint, scope, premise or other; required unless restore.
     reason: SetAsideReason | None = None
     # A note kept on one line and cut to 300 characters; required with reason other.
-    note: str = Field(default="", max_length=2000)
+    note: Annotated[str, HIGH_NOTE] = Field(default="", max_length=2000)
     # True takes the row back: its set-aside is removed and its status stays.
     restore: bool = False
 

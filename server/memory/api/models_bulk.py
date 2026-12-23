@@ -21,7 +21,6 @@ from server.core.naming import SENTINEL
 from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
 from server.memory.api.models_common import (
     AS_OF_HELP,
-    HIGH_ENTRY,
     HIGH_TEXT,
     KNOWN_AS_OF_HELP,
     ChecksHeld,
@@ -70,7 +69,9 @@ class MemoryAppendBatchInput(_Identity, PerItemInput, AudienceInput):
     entry refuses the entire batch; this operation never splits the request.
     """
 
-    entries: Annotated[list[_AppendBatchEntry], HIGH_ENTRY] = Field(
+    # The ledger row keeps only their length: a refused batch can name a key that holds a
+    # row and restate its value, whose tier the call cannot tell.
+    entries: Annotated[list[_AppendBatchEntry], LEDGER_WITHHELD] = Field(
         ..., min_length=1, max_length=MAX_BULK_ENTRIES
     )
 

@@ -482,8 +482,10 @@ class RunCompleteInput(BaseModel):
     run_id: str = Field(min_length=1, max_length=128)
     # How the run ended: `completed`, `failed` or `cancelled`; also picks the default `outcome`.
     status: Literal["completed", "failed", "cancelled"]
-    # The agent's final answer; stored on the run row.
-    final_response: str = Field(default="", max_length=8000)
+    # The agent's final answer; stored on the run row. The ledger row keeps only its
+    # length, and that of the metadata, the summary, the checks and the commits: the
+    # agent's own text, which a check or a commit stores masked.
+    final_response: Annotated[str, LEDGER_WITHHELD] = Field(default="", max_length=8000)
     # The agent's confidence in the result (0–1), stored on the run; 0 records the
     # session outcome label at full confidence.
     confidence: float = Field(default=0.0, ge=0.0, le=1.0)
@@ -539,7 +541,7 @@ class RunCompleteInput(BaseModel):
     # `memories_likely_used`, `retain` and `store_writes`. Only the server writes the first
     # six (one sent is dropped), the close sets `retain` to the retain mode it applied, and
     # it keeps `store_writes` in its shape with the caller as owner (`run_privacy`).
-    metadata: dict[str, Any] = Field(default_factory=dict)
+    metadata: Annotated[dict[str, Any], LEDGER_WITHHELD] = Field(default_factory=dict)
     # Optional process learning, written as a `reflection` memory (see
     # RunReflection), so the ledger row keeps only its length. Omit when nothing reusable
     # was learned.
@@ -554,15 +556,15 @@ class RunCompleteInput(BaseModel):
     retain: Literal["", "keep", "demote", "expire"] = ""
     # What the run did and dropped, stored on the run. Omitted keeps the stored summary,
     # which a session brief saved under the run may have filled; an empty one clears it.
-    summary: RunSummary | None = None
+    summary: Annotated[RunSummary | None, LEDGER_WITHHELD] = None
     # The checks the run ran, at most 50, stored as `run.progress` stores them. Not listed
     # over MCP: a run's client or its CI reports them.
-    checks: list[CheckIn] = Field(
+    checks: Annotated[list[CheckIn], LEDGER_WITHHELD] = Field(
         default_factory=list, max_length=CHECKS_PER_CALL, json_schema_extra=MCP_HIDDEN
     )
     # The commits the run made, at most 50, stored as `run.progress` stores them. Not
     # listed over MCP, as `checks`.
-    commits: list[CommitIn] = Field(
+    commits: Annotated[list[CommitIn], LEDGER_WITHHELD] = Field(
         default_factory=list, max_length=COMMITS_PER_CALL, json_schema_extra=MCP_HIDDEN
     )
     # The pull request the run opened, as `run.progress` takes it; null for none. Not
