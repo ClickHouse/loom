@@ -4325,14 +4325,12 @@ async def test_a_read_of_a_key_holding_a_nul_finds_nothing(pg_conn: Any, org: st
     """Postgres text holds no NUL, so a key carrying one has no head: not found, as the
     ClickHouse authority answers, never a Postgres error."""
     from server.core import pg
-    from server.core.label_scope import LabelScope
     from server.memory.store import pg_memory
 
     scope = type("Scope", (), {"scope": "namespace", "narrowed": False})()
     try:
         key = (org, "n", "a", "-", "-", "k\x00")
-        label = LabelScope(targets=("n",))
-        assert await pg_memory.head_by_key(key, label=label, scope=scope) is None
+        assert await pg_memory.head_by_key(key, scope=scope) is None
         assert await pg_memory.heads_by_keys([key]) == {}
     finally:
         await pg.close_pool()

@@ -1,5 +1,6 @@
 """The read condition of a labelled table: the lapse rule, the condition's SQL forms for
-ClickHouse and Postgres, `admits`, `admits_row`, `kept_rows`, `plain` and `present`."""
+ClickHouse and Postgres, `admits`, `admits_row`, `kept_rows`, `hides`, `plain` and
+`present`."""
 
 from __future__ import annotations
 
@@ -255,7 +256,10 @@ async def test_a_keyed_reads_row_tests_run_under_the_requests_scope() -> None:
     assert await label_scope.admits_row("acme", "a", shown)
     assert not await label_scope.admits_row("acme", "a", hidden)
     assert await label_scope.kept_rows("acme", "a", [hidden, shown, hidden]) == [shown]
-    assert asked == [("acme", ("a",))] * 3
+    assert await label_scope.hides("acme", "a", hidden)
+    assert not await label_scope.hides("acme", "a", shown)
+    assert asked == [("acme", ("a",))] * 5
+    assert not await label_scope.hides("acme", "a", None) and len(asked) == 5
 
 
 def test_only_the_plain_filter_lets_one_readers_rows_serve_another() -> None:

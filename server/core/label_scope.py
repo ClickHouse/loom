@@ -509,12 +509,12 @@ async def kept_rows[R](org: str, namespace: str, rows: Iterable[R]) -> list[R]:
     return [row for row in rows if admits(row, held)]
 
 
-async def hides(org: str, namespace: str, row: Mapping[str, Any] | Any | None) -> bool:
-    """Whether the current request's scope of `namespace` leaves out `row`, a row of it that
-    a write read whatever its caller may read: a read answers such a row as missing, so a
-    refusal over it names none of its content, and of the row at most the id a write that
-    lands above it answers too. False for no row."""
-    return row is not None and not admits(row, await scope(org, [namespace]))
+async def hides(org: str, namespace: str, row: object) -> bool:
+    """Whether `admits_row` leaves out `row`, a row of `namespace` that a write read
+    whatever its caller may read; False for no row (None). A read answers such a row as
+    missing, so a refusal over it names none of its content, and of the row at most the id
+    a write that lands above it answers too."""
+    return row is not None and not await admits_row(org, namespace, row)
 
 
 async def where(

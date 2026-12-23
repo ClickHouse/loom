@@ -571,12 +571,18 @@ async def test_a_postgres_key_read_binds_the_condition_beside_its_terms(
     monkeypatch.setattr(pg, "fetchrow", fetchrow)
     monkeypatch.setattr(pg, "fetch", fetch)
     key = (ORG, NS, "bot", "-", "-", "k")
-    assert await pg_memory.head_by_key(key, label=HIDING, scope=WHOLE_NAMESPACE) is None
+    assert await pg_memory.head_by_key(key, scope=WHOLE_NAMESPACE) is None
     assert await pg_memory.head_by_id(MID, scope=WHOLE_NAMESPACE, org=ORG, namespace=NS) is None
     assert len(calls) == 2
     for sql, args in calls:
         assert "?|" in sql and "namespace = $" not in sql.replace("namespace = ANY", "")
         assert [ENTRY] in args and [NS] in args
+    # A write's read of the head names the key's namespace and leaves no row out.
+    calls.clear()
+    assert await pg_memory.head_by_key(key, scope=WHOLE_NAMESPACE, for_write=True) is None
+    ((sql, args),) = calls
+    assert "?|" not in sql and [NS] in args and [ENTRY] not in args
+    assert hiding == [(ORG, (NS,))] * 2
 
 
 async def test_a_write_reads_the_head_whatever_its_caller_may_read(

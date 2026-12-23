@@ -21,7 +21,6 @@ from typing import Any
 import pytest
 
 from server.core import pg
-from server.core.label_scope import LabelScope
 from server.core.seal import SEALED
 from server.erasure.store import consent, exports, steps_pg
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
@@ -37,7 +36,6 @@ from tests.integration.test_pg_head_readers import _READERS
 pytestmark = pytest.mark.asyncio
 
 KEY = ("o", "n", "a", "u1", "s1", "k")
-PLAIN = LabelScope(targets=("n",))
 OTHER = ("o", "n", "a", "u1", "s2", "j")
 HIGH = ("o", "n", "a", "u2", "s1", "h")
 PROCEDURE = ("o", "n", "a", "u1", "s1", "p")
@@ -320,7 +318,7 @@ async def test_a_reader_serves_the_content_sealed_in_its_rows(
 async def test_a_reader_refuses_a_row_stored_plain(plain: Any) -> None:
     """The boot seals every row stored plain before anything serves; a read of one fails."""
     with pytest.raises(RuntimeError, match="a row stored plain was read; the boot seal"):
-        await pg_memory.head_by_key(KEY, label=PLAIN, scope=WHOLE_NAMESPACE)
+        await pg_memory.head_by_key(KEY, scope=WHOLE_NAMESPACE)
 
 
 async def test_a_value_length_filter_reads_a_sealed_heads_value_len(conn: Any) -> None:
@@ -329,7 +327,7 @@ async def test_a_value_length_filter_reads_a_sealed_heads_value_len(conn: Any) -
 
 
 async def test_a_revision_read_from_history_opens_its_sealed_row(conn: Any) -> None:
-    head = await pg_memory.head_by_key(KEY, label=PLAIN, scope=WHOLE_NAMESPACE)
+    head = await pg_memory.head_by_key(KEY, scope=WHOLE_NAMESPACE)
     assert head is not None
     found = await pg_memory.revisions_at("o", "n", [pg_memory._hydrate(head)])
     assert found[(str(MEMORY_ID), 3)].value == "value of k"
@@ -361,17 +359,17 @@ async def test_a_redaction_stores_the_cleared_values_sealed(conn: Any) -> None:
         (opened,) = await stored_rows(conn, table, "org = 'o' AND memory_id = $1", MEMORY_ID)
         assert opened["row"]["value"] == pg_memory.REDACTED_VALUE
         assert opened["row"]["evidence"] == "" and opened["row"]["redacted_at"]
-    head = await pg_memory.head_by_key(KEY, label=PLAIN, scope=WHOLE_NAMESPACE)
+    head = await pg_memory.head_by_key(KEY, scope=WHOLE_NAMESPACE)
     assert head is not None and head["value"] == pg_memory.REDACTED_VALUE
     # The other memories keep their content.
-    other = await pg_memory.head_by_key(OTHER, label=PLAIN, scope=WHOLE_NAMESPACE)
+    other = await pg_memory.head_by_key(OTHER, scope=WHOLE_NAMESPACE)
     assert other is not None and other["value"] == "x" * 50
 
 
 async def test_a_sealed_row_read_without_its_key_fails(conn: Any) -> None:
     await conn.execute("DELETE FROM loom.content_keys WHERE key_id = $1", MEMORY_ID)
     with pytest.raises(RuntimeError, match="without its content key"):
-        await pg_memory.head_by_key(KEY, label=PLAIN, scope=WHOLE_NAMESPACE)
+        await pg_memory.head_by_key(KEY, scope=WHOLE_NAMESPACE)
 
 
 @pytest.mark.parametrize("reader", ["heads_on_connection", "_judge"])
@@ -461,9 +459,7 @@ async def test_a_namespace_erasure_deletes_its_keys_and_spares_a_restored_copys(
     await seal_as_boot(conn)
     await erase(["n"], None)
     assert await _keys(conn) == {("copy", MEMORY_ID)}
-    head = await pg_memory.head_by_key(
-        copy, label=LabelScope(targets=("copy",)), scope=WHOLE_NAMESPACE
-    )
+    head = await pg_memory.head_by_key(copy, scope=WHOLE_NAMESPACE)
     assert head is not None and head["value"] == "value of k"
 
 
@@ -481,7 +477,7 @@ async def test_a_user_erasure_keeps_the_key_another_identitys_row_holds(
     )
     await erase([], "u1")
     assert await _keys(conn) == {("n", MEMORY_ID), ("n", HIGH_ID)}
-    head = await pg_memory.head_by_key(theirs, label=PLAIN, scope=WHOLE_NAMESPACE)
+    head = await pg_memory.head_by_key(theirs, scope=WHOLE_NAMESPACE)
     assert head is not None and head["value"] == "value of k"
 
 
@@ -534,7 +530,7 @@ async def _commit(conn: Any, row: dict[str, Any]) -> None:
 
 
 async def test_a_commit_stores_its_rows_sealed_under_a_key_postgres_made(conn: Any) -> None:
-    head = await pg_memory.head_by_key(KEY, label=PLAIN, scope=WHOLE_NAMESPACE)
+    head = await pg_memory.head_by_key(KEY, scope=WHOLE_NAMESPACE)
     assert head is not None
     before = await _keys(conn)
     # A new memory under the key, which has no content key yet.
@@ -551,7 +547,7 @@ async def test_a_commit_stores_its_rows_sealed_under_a_key_postgres_made(conn: A
     assert all(SEALED in r["row"] and "value" not in r["row"] for r in stored)
     key = await conn.fetchval("SELECT key FROM loom.content_keys WHERE key_id = $1", new_id)
     assert len(key) == 32
-    written = await pg_memory.head_by_key(KEY, label=PLAIN, scope=WHOLE_NAMESPACE)
+    written = await pg_memory.head_by_key(KEY, scope=WHOLE_NAMESPACE)
     assert written is not None and written["value"] == "the written value"
     # The memory's next commit seals under the same key.
     await _commit(conn, {**written, "value": "written again", "version": 5})
@@ -659,7 +655,7 @@ async def test_after_an_erasure_and_its_rewrite_no_page_holds_the_key(
     from server.core import key_rewrite
     from server.erasure.store import mutations, pg_ledger
 
-    head = await pg_memory.head_by_key(KEY, label=PLAIN, scope=WHOLE_NAMESPACE)
+    head = await pg_memory.head_by_key(KEY, scope=WHOLE_NAMESPACE)
     assert head is not None
     await _commit(conn, {**head, "value": "the written value", "version": 4})
     key = bytes(
@@ -1140,8 +1136,8 @@ async def test_the_boot_clears_the_rejection_reason_an_earlier_redaction_left(
     await plain.execute(reason, MEMORY_ID, {"rejection_reason": left, "redacted_at": redacted_at})
     await plain.execute(reason, OTHER_ID, {"rejection_reason": left})
     await seal_as_boot(plain)
-    redacted = await pg_memory.head_by_key(KEY, label=PLAIN, scope=WHOLE_NAMESPACE)
-    kept = await pg_memory.head_by_key(OTHER, label=PLAIN, scope=WHOLE_NAMESPACE)
+    redacted = await pg_memory.head_by_key(KEY, scope=WHOLE_NAMESPACE)
+    kept = await pg_memory.head_by_key(OTHER, scope=WHOLE_NAMESPACE)
     assert redacted is not None and redacted["rejection_reason"] == ""
     assert kept is not None and kept["rejection_reason"] == left
 

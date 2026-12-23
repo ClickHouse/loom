@@ -616,7 +616,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.blacklist_sweep:sweep_pattern",
             "server.memory.app.conflicts_ops:handle_conflicts_propose_revision",
             "server.memory.app.consolidate:candidates",
-            "server.memory.app.curation:handle_memory_backlinks",
             "server.memory.app.deep_evidence:_links_sql",
             "server.memory.app.edge_links:_restore_kept_links",
             "server.memory.app.edge_links:_rows_still_high",

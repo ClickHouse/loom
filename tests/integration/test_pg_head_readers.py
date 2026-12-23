@@ -14,7 +14,6 @@ from typing import Any
 import pytest
 
 from server.core import pg
-from server.core.label_scope import LabelScope
 from server.erasure.store import consent, steps_pg
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS
@@ -26,7 +25,6 @@ from tests.integration._stored_memory import seal_as_boot
 pytestmark = pytest.mark.asyncio
 
 KEY = ("o", "n", "a", "u1", "s1", "k")
-PLAIN = LabelScope(targets=("n",))
 OTHER = ("o", "n", "a", "u1", "s2", "j")
 MEMORY_ID = uuid.UUID("00000000-0000-4000-8000-000000000001")
 OTHER_ID = uuid.UUID("00000000-0000-4000-8000-000000000002")
@@ -136,9 +134,9 @@ async def _backlog_heads(conn: Any) -> list[dict[str, Any]]:
 
 
 _READERS: dict[str, Callable[[Any], Awaitable[Any]]] = {
-    "head_by_key": lambda c: pg_memory.head_by_key(KEY, label=PLAIN, scope=WHOLE_NAMESPACE),
+    "head_by_key": lambda c: pg_memory.head_by_key(KEY, scope=WHOLE_NAMESPACE),
     "head_by_key under any agent": lambda c: pg_memory.head_by_key(
-        ("o", "n", "*", "-", "-", "k"), label=PLAIN, scope=WHOLE_NAMESPACE
+        ("o", "n", "*", "-", "-", "k"), scope=WHOLE_NAMESPACE
     ),
     "heads_for_identity": lambda c: pg_memory.heads_for_identity(
         ("o", "n", "a", "*", "*"), ["k", "j"], scope=WHOLE_NAMESPACE
@@ -210,7 +208,7 @@ async def test_a_redaction_finds_the_live_head_it_checked(conn: Any) -> None:
         delivered=[],
         profiles=[],
     )
-    scrubbed = await pg_memory.head_by_key(KEY, label=PLAIN, scope=WHOLE_NAMESPACE)
+    scrubbed = await pg_memory.head_by_key(KEY, scope=WHOLE_NAMESPACE)
     assert scrubbed is not None and scrubbed["redacted_at"] == UPDATED
     assert scrubbed["memory_id"] == str(MEMORY_ID) and scrubbed["org"] == "o"
 

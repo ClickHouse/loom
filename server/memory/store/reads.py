@@ -172,7 +172,7 @@ async def get_by_key(
     return await _get_by_key(
         identity,
         memory_key,
-        label=await label_scope.scope(identity.org, [identity.namespace]),
+        for_write=False,
         scope=scope,
         ch=ch,
         include_tombstoned=include_tombstoned,
@@ -202,7 +202,7 @@ async def get_by_key_for_write(
     return await _get_by_key(
         identity,
         memory_key,
-        label=LabelScope(targets=(identity.namespace,)),
+        for_write=True,
         scope=scope,
         ch=ch,
         include_tombstoned=include_tombstoned,
@@ -215,7 +215,7 @@ async def _get_by_key(
     identity: Identity,
     memory_key: str,
     *,
-    label: LabelScope,
+    for_write: bool,
     scope: ReadFilters,
     ch: _CHClient | None,
     include_tombstoned: bool,
@@ -224,7 +224,7 @@ async def _get_by_key(
     include_usage_totals: bool = False,
     include_expired: bool = True,
 ) -> MemoryRow | None:
-    """`get_by_key`'s read under `label`."""
+    """`get_by_key`'s read; `for_write` leaves out no row (`get_by_key_for_write`)."""
     ch = ch or _default_client()
     if pg.enabled():
         head = await pg_memory.head_by_key(
@@ -236,8 +236,8 @@ async def _get_by_key(
                 identity.session_id,
                 memory_key,
             ),
-            label=label,
             scope=scope,
+            for_write=for_write,
             include_tombstoned=include_tombstoned,
             include_expired=include_expired,
         )
@@ -245,6 +245,10 @@ async def _get_by_key(
             return None
         hydrated = _hydrate(head)
         return await _overlay_usage_totals(hydrated, ch) if include_usage_totals else hydrated
+    if for_write:
+        label = LabelScope(targets=(identity.namespace,))
+    else:
+        label = await label_scope.scope(identity.org, [identity.namespace])
     tomb_clause = "" if include_tombstoned else " AND tombstoned_at IS NULL"
     if not include_expired:
         tomb_clause += " AND (expires_at IS NULL OR expires_at > now())"
@@ -511,15 +515,17 @@ async def live_heads(
 ) -> list[IdHead]:
     """The head of each key of `org` whose newest row carries one of `ids`, deleted,
     rejected and redacted heads included: a namespace that holds an id under two keys
-    answers two. `namespaces`: only heads in these and their readable shadows, the same
-    names under either authority, judged by the request's label scope of them; None reads
-    every namespace of `org` but the shadows, under the request's org-wide scope: while
-    it leaves rows out, the heads carry their label columns and each is judged by its own
-    namespace's scope (`_readable`); an empty list none. A head its scope leaves out is
-    absent. An id that is no UUID holds no head. `strong`: read with sequential
-    consistency. More than `LIVE_HEADS_IDS_MAX` ids is a ValueError. On ClickHouse the
-    namespaces go a form field a statement, and each head is judged after its version is
-    resolved (`label_scope.admits`)."""
+    answers two. An id that is no UUID holds no head. `strong`: read with sequential
+    consistency. More than `LIVE_HEADS_IDS_MAX` ids is a ValueError.
+
+    A head the request's label scope leaves out is absent:
+    - `namespaces` given: the heads in these and their readable shadows, the same names
+      under either authority, judged by the request's scope of them; an empty list reads
+      none. On ClickHouse the namespaces go a form field a statement, and each head is
+      judged after its version is resolved (`label_scope.admits`).
+    - None: the heads of every namespace of `org` but the shadows, under the request's
+      org-wide scope. While that scope leaves rows out, the heads carry their label
+      columns and each is judged by its own namespace's scope (`_readable`)."""
     if len(ids) > LIVE_HEADS_IDS_MAX:
         raise ValueError(f"live_heads reads at most {LIVE_HEADS_IDS_MAX} ids a call")
     wanted: set[str] = set()
@@ -713,11 +719,8 @@ async def heads_by_ids(
     ch: _CHClient | None = None,
     strong: bool = False,
 ) -> dict[str, MemoryRow]:
-    """`get_by_id` over the whole namespace for many ids: each live id's head, keyed by each
-    spelling of the id given. An id that is not a UUID, deleted, or no longer the head of
-    its key is absent, and so is a head the namespace's label scope leaves out
-    (`label_scope.admits`, after the heads are resolved). `strong` reads with sequential
-    consistency, as `get_by_id(strong=True)` does."""
+    """`heads_by_ids_for_write`, less the heads the namespace's label scope leaves out
+    (`label_scope.admits`)."""
     heads = await heads_by_ids_for_write(org, namespace, memory_ids, ch=ch, strong=strong)
     label = await label_scope.scope(org, [namespace])
     return {given: head for given, head in heads.items() if label_scope.admits(head, label)}
@@ -731,11 +734,16 @@ async def heads_by_ids_for_write(
     ch: _CHClient | None = None,
     strong: bool = False,
 ) -> dict[str, MemoryRow]:
-    """The heads `heads_by_ids` reads, none left out by the request's label scope: a write
-    path rewrites every head it names, each carrying its label columns into the version
-    written. A read that serves rows calls `heads_by_ids`. On ClickHouse, a statement per
-    slice of ids locates their keys and one per slice of keys reads those keys' heads
-    under FINAL, instead of two per id."""
+    """`get_by_id` over the whole namespace for many ids: each live id's head, keyed by each
+    spelling of the id given. An id that is not a UUID, deleted, or no longer the head of
+    its key is absent. `strong` reads with sequential consistency, as
+    `get_by_id(strong=True)` does.
+
+    No head is left out by the request's label scope: a write path rewrites every head it
+    names, each carrying its label columns into the version written. A read that serves
+    rows calls `heads_by_ids`. On ClickHouse, a statement per slice of ids locates their
+    keys and one per slice of keys reads those keys' heads under FINAL, instead of two per
+    id."""
     canonical: dict[str, str] = {}  # each spelling given -> the id
     for mid in map(str, memory_ids):
         try:

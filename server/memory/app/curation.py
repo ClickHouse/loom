@@ -87,7 +87,7 @@ from server.memory.domain.sensitivity import listed_text, value_reads_high
 from server.memory.domain.suite_gate import served_hash
 from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.domain.webhook_events import memory_change
-from server.memory.store.history import HistoryTarget, HistoryVersion
+from server.memory.store.history import HistoryTarget, HistoryVersion, key_versions
 from server.memory.store.rows import Identity, MemoryRow
 from server.observability import audit as _audit
 from server.observability import degradations
@@ -335,12 +335,7 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
     ch = _get_client()
     base = {"o": input.org, "n": input.namespace, "k": input.memory_key}
     lim = int(input.limit)
-    versions = await ch.query_all(
-        "SELECT version, status, toString(created_at) AS created_at FROM loom.memory_versions "
-        "WHERE org = {o:String} AND namespace = {n:String} AND memory_key = {k:String} "
-        "ORDER BY version DESC LIMIT {lim:UInt32}",
-        {**base, "lim": lim},
-    )
+    versions = await key_versions(input.org, input.namespace, input.memory_key, limit=lim, ch=ch)
     digests = await ch.query_all(
         "SELECT session_id, toString(coalesce(valid_at, created_at)) AS d "
         "FROM loom.session_summaries FINAL "

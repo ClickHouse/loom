@@ -21,7 +21,6 @@ from typing import Any
 import pytest
 
 from server.core import pg
-from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.app import edge_links
 from server.memory.domain.search_types import RowKey
@@ -32,7 +31,6 @@ from tests.integration._stored_memory import seal_as_boot
 pytestmark = pytest.mark.asyncio
 
 OWN_USER = ReadFilters(scope="own_user", user_id="u1", session_id=None)
-PLAIN = LabelScope(targets=("n",))
 CREATED = datetime(2026, 1, 2, 3, 4, 5)
 UPDATED = datetime(2026, 2, 3, 4, 5, 6)
 
@@ -251,12 +249,8 @@ async def test_a_wildcard_key_read_answers_a_served_head_under_a_newer_retired_o
         assert head is not None
         return (str(head["memory_id"]), head["agent"], int(head["version"]), head["status"])
 
-    k = await pg_memory.head_by_key(
-        ("o", "n", "*", "u1", "*", "k"), label=PLAIN, scope=WHOLE_NAMESPACE
-    )
-    j = await pg_memory.head_by_key(
-        ("o", "n", "*", "u1", "*", "j"), label=PLAIN, scope=WHOLE_NAMESPACE
-    )
+    k = await pg_memory.head_by_key(("o", "n", "*", "u1", "*", "k"), scope=WHOLE_NAMESPACE)
+    j = await pg_memory.head_by_key(("o", "n", "*", "u1", "*", "j"), scope=WHOLE_NAMESPACE)
     assert picked(k) == (str(live), "a", 3, "conflicted")
     assert picked(j) == (str(newer), "b", 5, "proposed")
     # The bulk read picks each key's head the same way.
@@ -268,15 +262,13 @@ async def test_a_wildcard_key_read_answers_a_served_head_under_a_newer_retired_o
         "j": picked(j),
     }
     # A read of one agent's row is unchanged: that agent's retired head answers.
-    theirs = await pg_memory.head_by_key(
-        ("o", "n", "b", "u1", "s1", "k"), label=PLAIN, scope=WHOLE_NAMESPACE
-    )
+    theirs = await pg_memory.head_by_key(("o", "n", "b", "u1", "s1", "k"), scope=WHOLE_NAMESPACE)
     assert picked(theirs) == (str(retired), "b", 8, "superseded")
     # A deleted head keeps its status and is no served one: a read that keeps deleted heads
     # answers another agent's newer live retired head over an older deleted active one.
     await _head(conn, "d", 5, memory_id=uuid.uuid4(), agent="c", tombstoned_at=UPDATED)
     await _head(conn, "d", 6, memory_id=retired, agent="b", status="superseded")
     d = await pg_memory.head_by_key(
-        ("o", "n", "*", "u1", "*", "d"), label=PLAIN, scope=WHOLE_NAMESPACE, include_tombstoned=True
+        ("o", "n", "*", "u1", "*", "d"), scope=WHOLE_NAMESPACE, include_tombstoned=True
     )
     assert picked(d) == (str(retired), "b", 6, "superseded")

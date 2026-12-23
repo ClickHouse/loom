@@ -358,6 +358,23 @@ async def versions_by_hashes(
     return {hash_text(r["content_sha256"]): HistoryVersion.from_row(r) for r in rows}
 
 
+async def key_versions(
+    org: str, namespace: str, memory_key: str, *, limit: int, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """The newest `limit` versions of `memory_key` under every identity, newest first: each
+    one's version, status and creation time (`memory.backlinks`). Each version is judged by
+    its own label columns, as `list_history` judges them, so one the namespace's label scope
+    leaves out is absent."""
+    params: dict[str, Any] = {"org": org, "k": memory_key, "lim": limit}
+    in_label = await label_scope.where(params, org=org, targets=[namespace])
+    return await (ch or _default_client()).query_all(
+        "SELECT version, status, toString(created_at) AS created_at FROM loom.memory_versions "
+        f"WHERE org = {{org:String}} AND {in_label} AND memory_key = {{k:String}} "
+        "ORDER BY version DESC LIMIT {lim:UInt32}",
+        params,
+    )
+
+
 async def find_history_target(
     org: str,
     memory_id: str,

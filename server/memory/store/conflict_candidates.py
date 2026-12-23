@@ -50,12 +50,13 @@ async def peer_candidates(
 def _peer_candidates_sql(limit: int, in_scope: str = "", *, quantized: bool | None = None) -> str:
     """Stage A: the namespace's nearest vectors, nothing else read, its namespace
     condition left for `with_label`; `in_scope` is the read-scope clause (`scope_and`),
-    with a move's `not_renamed_key`. Only private
-    vectors: a promoted copy's (`scope = 'shared'`) has no `loom.memory` row, so stage B
-    never keeps it and it would only take a place. No type filter: the memory row's type
-    is the one that counts, and stage B applies it.
-    `quantized` False reads full precision whatever the deployment says; None reads the
-    codes first where they apply (`vector_search_settings`)."""
+    with a move's `not_renamed_key`.
+
+    Only private vectors: a promoted copy's (`scope = 'shared'`) has no `loom.memory` row,
+    so stage B never keeps it and it would only take a place. No type filter: the memory
+    row's type is the one that counts, and stage B applies it. `quantized` False reads
+    full precision whatever the deployment says; None reads the codes first where they
+    apply (`vector_search_settings`)."""
     from server.core.vectors.search_settings import vector_search_settings
 
     return (
