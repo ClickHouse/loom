@@ -2143,71 +2143,70 @@ def sources_moved_for(
     paths: bool = True,
 ) -> SourcesMoved:
     """What a window that changes `changed` and deletes `deleted` moves (`SourcesMoved`):
-    whether it moves an alias the workspace rewrite writes into the configs of the
-    members (`scip_ts_paths.py`) through a file it adds or deletes, the manifests' fields
-    left as they are (`exports_moved` reads those). Without the rewrite (not `paths`) the
+    whether it moves an alias the workspace rewrite writes into the configs of the members
+    (`scip_ts_paths.py`) through a file it adds or deletes, the manifests' fields left
+    as they are (`exports_moved` reads those). Without the rewrite (not `paths`) the
     compiler resolves a package a member reaches through a link in node_modules, in or
     above a directory of its files or below one (`_Links.reaching`), by the importing
-    file's conditions, so the window moves an import of such a package alone, where it adds or
-    deletes a file the compiler can take for one of its entries or changes a link on the
-    way to one (`_resolution_moved`), `src/index.ts` or `src/index.d.ts` beside the `src/index.js`
-    of a `require` export the rewrite does not read among them. The rewrite maps a
-    package's export to the first file it finds of the forms the export's target can
-    have, `src/index.ts` before `src/index/index.ts` for `./dist/index.js`, and a pattern
-    export to each entry of its target's source root
+    file's conditions, so the window moves an import of such a package alone, where it
+    adds or deletes a file the compiler can take for one of its entries or changes a
+    link on the way to one (`_resolution_moved`), `src/index.ts` or `src/index.d.ts`
+    beside the `src/index.js` of a `require` export the rewrite does not read among
+    them. The rewrite maps a package's export to the first file it finds of the forms
+    the export's target can have, `src/index.ts` before `src/index/index.ts` for
+    `./dist/index.js`, and a pattern export to each entry of its target's source root
     (`scip_ts_paths.package_sources`), so moving `src/index.ts` to `src/index/index.ts`
     moves the import of each member that names the package, though the window changes
     none of its files. Each package of the checkout (`workspace_packages`) that a config
     the rewrite patches takes aliases of (`scip_ts_paths.received`) resolves over the
     checkout and over the base (`_FilesAtBase`), and the window moves an alias where the
-    two differ. A config the rewrite cannot read (`scip_ts_paths.in_effect`) it
-    leaves as it is, as it does a project a config references (`_references`) that is not
-    one it patches, so the compiler resolves a package such a config reaches through a
-    link as it does without the rewrite. So does a config the
-    rewrite patches, for an entry it can resolve through a link (`_through_link`): one
-    with no source at an end of the window, or a subpath below an entry of a pattern
-    export, which it never aliases; one an alias in effect for the config takes, its own
-    or one its `extends` chain gives it, which the rewrite leaves as it is and which is
-    not resolved here, so it counts whether it finds a file or not; or one whose alias
-    names a file no module suffix of the config finds, as where they hold no empty entry.
-    The alias of any other entry resolves before a link. With the rewrite or without it,
-    the compiler tries each `moduleSuffixes` entry of each such config, and of each config
-    the rewrite patches, on each name, `src/index.native.ts` before the `src/index.ts` an
-    alias names under `.native`, and under suffixes with no empty entry, where none finds
-    the file, the alias's name with each extension it adds, `src/index.native.tsx` among
-    them, so a file it adds or deletes of such a name moves the import too (`_suffixed`,
-    `_each_extension`). A config's suffixes, resolution and output options are those of
-    the configs the compiler reads, each `extends` entry followed as it follows one
-    (`_compiled_extends`), whatever file a lookup by the entry's path finds; where they
-    are unknown, any module the window adds or deletes below a package the config takes
-    moves the import, through an alias or a link. The configs read are those of
-    `projects`, or without them the ones the indexer builds with no member list: the
-    checkout's `tsconfig.json`, where discovery reads it as one project, whether a
-    `package.json` lies beside it or not, and each package's, which a workspace's listing
-    gives it. The rewrite patches the config of each of `projects`, or without them each
-    package's `tsconfig.json`, so a package no other config takes the aliases of, such as
-    the one package of a checkout, moves no alias. It reads the packages with the stub
-    `package.json` the harness writes into a member that holds neither a `tsconfig.json`
-    nor a `package.json` (`_stubbed`), which owns its generated config then: such a
-    member `packages/lib/examples`, inside `@x/lib`, takes the aliases of `@x/lib`. A
-    changed path the window's diff lists as added is an added one, and without `base`
-    each changed path is. A path the window changes where a link lies at either end of it
-    (`_relinked_at`), a link retargeted, added or deleted, or a file turned into a link or
-    back, moves an alias where a read of the sources the rewrite takes at the head passes
-    it (`_reads_through`): the files the base resolved through it are not read here. Any
-    other edit adds or deletes nothing, and a file no resolution reaches, or under the
-    rewrite one it reaches after the file it takes, moves no alias. The files of a package
-    also import it by its own name, by its `exports`, and a `#` import by its `imports`,
-    with no link and no alias, under the resolutions that read them
-    (`InEffect.package_scoped`, or where a config's options are unknown), and through a
-    link back to it in a `node_modules` inside the package, or in or above its directory or
-    that of a config it holds, from any of its files, one whose nearest `package.json` is
-    another, or one the compiler reads as `{}`, among them: the configs the package
-    holds innermost, whose directory holds it, or whose `include` or `files`, its own or
-    those its `extends` chain gives it, reach into it, reach it so, whether it lies in a
-    plain directory or in a dot-directory (`_self_named`, `_included_elsewhere`,
-    `_DotWalks`), each with its own suffixes, and the window moves their projects' imports
-    where it adds or deletes a file such an import can take (`_resolution_moved`,
+    two differ. A config the rewrite cannot read (`scip_ts_paths.in_effect`) it leaves
+    as it is, as it does a project a config references (`_references`) that is not one it
+    patches, so the compiler resolves a package such a config reaches through a link as
+    it does without the rewrite. So does a config the rewrite patches, for an entry it can
+    resolve through a link (`_through_link`): one with no source at an end of the window,
+    or a subpath below an entry of a pattern export, which it never aliases; one an alias
+    in effect for the config takes, its own or one its `extends` chain gives it, which
+    the rewrite leaves as it is and which is not resolved here, so it counts whether it
+    finds a file or not; or one whose alias names a file no module suffix of the config
+    finds, as where they hold no empty entry. The alias of any other entry resolves before
+    a link. With the rewrite or without it, the compiler tries each `moduleSuffixes`
+    entry of each such config, and of each config the rewrite patches, on each name,
+    `src/index.native.ts` before the `src/index.ts` an alias names under `.native`,
+    and under suffixes with no empty entry, where none finds the file, the alias's name
+    with each extension it adds, `src/index.native.tsx` among them, so a file it adds
+    or deletes of such a name moves the import too (`_suffixed`, `_each_extension`). A
+    config's suffixes, resolution and output options are those of the configs the compiler
+    reads, each `extends` entry followed as it follows one (`_compiled_extends`), whatever
+    file a lookup by the entry's path finds; where they are unknown, any module the window
+    adds or deletes below a package the config takes moves the import, through an alias or
+    a link. The configs read are those of `projects`, or without them the ones the indexer
+    builds with no member list: the checkout's `tsconfig.json`, where discovery reads it
+    as one project, whether a `package.json` lies beside it or not, and each package's,
+    which a workspace's listing gives it. The rewrite patches the config of each of
+    `projects`, or without them each package's `tsconfig.json`, so a package no other
+    config takes the aliases of, such as the one package of a checkout, moves no alias.
+    It reads the packages with the stub `package.json` the harness writes into a member
+    that holds neither a `tsconfig.json` nor a `package.json` (`_stubbed`), which owns
+    its generated config then: such a member `packages/lib/examples`, inside `@x/lib`,
+    takes the aliases of `@x/lib`. A changed path the window's diff lists as added is an
+    added one, and without `base` each changed path is. A path the window changes where a
+    link lies at either end of it (`_relinked_at`), a link retargeted, added or deleted,
+    or a file turned into a link or back, moves an alias where a read of the sources the
+    rewrite takes at the head passes it (`_reads_through`): the files the base resolved
+    through it are not read here. Any other edit adds or deletes nothing, and a file no
+    resolution reaches, or under the rewrite one it reaches after the file it takes, moves
+    no alias. The files of a package also import it by its own name, by its `exports`,
+    and a `#` import by its `imports`, with no link and no alias, under the resolutions
+    that read them (`InEffect.package_scoped`, or where a config's options are unknown),
+    and through a link back to it in a `node_modules` inside the package, or in or above
+    its directory or that of a config it holds, from any of its files, one whose nearest
+    `package.json` is another, or one the compiler reads as `{}`, among them: the configs
+    the package holds innermost, whose directory holds it, or whose `include` or `files`,
+    its own or those its `extends` chain gives it, reach into it, reach it so, whether it
+    lies in a plain directory or in a dot-directory (`_self_named`, `_included_elsewhere`,
+    `_DotWalks`), each with its own suffixes, and the window moves their projects'
+    imports where it adds or deletes a file such an import can take (`_resolution_moved`,
     `by_name`), each form an export can be emitted from among them, or changes a link on
     the way to one."""
     deleted = frozenset(map(posix_path, deleted))
