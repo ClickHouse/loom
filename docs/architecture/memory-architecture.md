@@ -2083,8 +2083,8 @@ were last written at, `''` on a link they are not computed for.
   the new head or at `anchored_commit` cannot be told, and when a callee without a mark
   changed while `deps_more` counts others, which it may be among. A mark made before
   somebody said the memory is still true is replaced when the callee changes again; until
-  then it stays stored below the later ones, while the five have room, and shows again
-  when what they said is revoked.
+  then it stays stored below the later ones, while the five have room (the oldest commits
+  go first), and shows again when what they said is revoked.
 - **A link anchored again** (made from a text the pass revised after a rename, or judged to
   hold) keeps its marks: nobody has read those changes. A mark older than its
   `anchored_commit` stays, whatever the callee's text, until somebody says the memory is
@@ -2105,9 +2105,11 @@ were last written at, `''` on a link they are not computed for.
   callers come from the index, which is at the indexed head by then: a change that pass had
   not reached is not recorded when a later commit renamed its callee's file. A mark names
   the newest commit of its callee's file, not the first that changed the callee, when the
-  file had more versions since than the pass may read. A head already computed costs the
-  read of `memory_deps_checked`. So when a force-push puts the branch back on that head,
-  what a pass that stopped at a later one wrote stays until the indexed head moves again.
+  file had more versions since than the pass may read, or when one of them does not parse.
+  On a link computed whole, such a callee can take the place of a named one, because it is
+  ranked by that commit. A head already computed costs the read of `memory_deps_checked`.
+  So when a force-push puts the branch back on that head, what a pass that stopped at a
+  later one wrote stays until the indexed head moves again.
 - **A force-push.** A range that is no longer in the history, or starts at a head the mirror
   no longer holds, is named in the pass outcome under `skipped`, and every link of the
   repository is computed whole again. A mark made then names the new head when

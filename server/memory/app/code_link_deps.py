@@ -261,9 +261,11 @@ class _Dependencies:
             if marks != _by_place(a["deps_changed"]):
                 hidden = [m for m in marks.values() if m in answered]
                 others = [m for m in marks.values() if m not in hidden]
-                newest, more = await self._newest(others, end, more=shown["deps_more"])
+                named = await self._newest(others, end)
+                more = shown["deps_more"] + len(others) - len(named)
                 # an answered mark shows again once the answer is revoked
-                rows.append((a, [*newest, *hidden][:MARKS], more))
+                named += await self._newest(hidden, end, room=MARKS - len(named))
+                rows.append((a, named, more))
         await store.write_deps(rows, end)
         await store.write_deps(uncomputed, "")
         return left
@@ -338,7 +340,8 @@ class _Dependencies:
             self.result.deps_marked += len(made)
             shown = _by_place(_shown(a, memory)["deps_changed"])
             self.result.deps_cleared += len(shown.keys() - marks.keys())
-            rows.append((a, *await self._newest(marks.values(), head)))
+            named = await self._newest(marks.values(), head)
+            rows.append((a, named, len(marks) - len(named)))
         await store.write_deps(rows, head)
         return left
 
@@ -430,21 +433,21 @@ class _Dependencies:
         return await self.files.is_ancestor(mark["commit"], a["anchored_commit"])
 
     async def _newest(
-        self, marks: Collection[ChangedCallee], head: str, *, more: int = 0
-    ) -> tuple[list[ChangedCallee], int]:
-        """The `MARKS` of `marks` that a link names, and how many there are past them and
-        `more`: those with the newest commits in the history of `head`, of one commit those
-        marked first. The time alone does not tell: a callee that was only counted is marked
-        anew each time its link is computed whole."""
-        if len(marks) <= MARKS:
-            return list(marks), more
+        self, marks: Collection[ChangedCallee], head: str, *, room: int = MARKS
+    ) -> list[ChangedCallee]:
+        """The `room` of `marks` that a link keeps: those with the newest commits in the
+        history of `head`, of one commit those marked first. The time alone does not tell:
+        a link computed whole gets its marks at one time, and a callee that was only counted
+        is marked anew then."""
+        if len(marks) <= room:
+            return list(marks)
         refs = {m["commit"]: await self.files.ranked_commit(m["commit"], head) for m in marks}
 
         def age(m: ChangedCallee) -> tuple[float, datetime, str, str]:
             ref = refs[m["commit"]]
             return ref.rank if ref else inf, m["at"], m["path"], m["name"]
 
-        return sorted(marks, key=age)[:MARKS], more + len(marks) - MARKS
+        return sorted(marks, key=age)[:room]
 
     async def _heads(self, links: Sequence[LinkRow]) -> dict[str, dict[str, Any]]:
         ids = sorted({a["memory_id"] for a in links})

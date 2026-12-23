@@ -714,6 +714,31 @@ async def test_a_link_computed_whole_names_the_callees_with_the_newest_commits(w
     assert world.links[0]["deps_more"] == 1
 
 
+@pytest.mark.parametrize("whole", [False, True], ids=["a pass each", "computed whole"])
+async def test_the_answered_mark_with_the_oldest_commit_gives_its_place_to_a_new_one(world, whole):
+    names = [f"pkg/r{i}.py" for i in range(6)]
+    base = world.repo.commit(dict.fromkeys(names, ONE) | {USE: CALLER})
+    await world.follow(base)
+    for name in names:
+        await world.calls(base, (USE, "apply"), (name, "limit"))
+    await world.link(base, USE, "apply", computed=not whole)
+    commits = []
+    for name in names[:5]:
+        commits.append(world.repo.commit({name: TWO}))
+        if not whole:
+            await world.follow(commits[-1])
+    await world.follow(commits[-1])
+    assert len(world.marks()) == 5
+    for m in world.links[0]["deps_changed"]:
+        m["at"] -= timedelta(seconds=2)
+    world.heads["m"]["confirmed_at"] = naive_utc_now() - timedelta(seconds=1)
+    commits.append(world.repo.commit({names[5]: TWO}))
+    await world.follow(commits[-1])
+    assert world.marks() == [("limit", commits[-1])]
+    world.heads["m"]["confirmed_at"] = None
+    assert world.marks() == [("limit", commit) for commit in commits[:0:-1]]
+
+
 async def test_a_range_a_cut_pass_reads_again_counts_no_callee_twice(world, monkeypatch):
     names = [f"pkg/r{i}.py" for i in range(7)]
     base = world.repo.commit(dict.fromkeys(names, ONE) | {USE: CALLER})
