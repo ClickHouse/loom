@@ -1586,7 +1586,10 @@ shared copies of its key the file names, with the store's next shared version of
 and once it scrubbed them its `memory.redact` row: a later export of the copy carries the
 redaction and those copies from it, so a restore of the same backup again scrubs them
 again, and a later apply of the file finds the version redacted, or scrubs again when the
-last stopped before that row. The corrections and drafts made from the
+last stopped before that row. Of a version the copy holds, the apply's `memory.redact`
+row names those shared copies and the key they were promoted from, which a later export
+reads beside the copy's shared tables: a backup that copied them before the promotion
+holds no row of a copy the redaction call scrubbed. The corrections and drafts made from the
 version are not reached: the store's redaction finds them through the version's own row,
 which the copy lacks (its source trace; a definition's drafts by its text's hash too). A
 redaction may have stopped when its call ended after the backup started, by the store's audit row of the version or

@@ -2192,6 +2192,84 @@ async def test_a_redaction_of_a_version_a_split_backup_lacks_clears_its_rows(
     assert statuses[1] == "skipped: redacted in the copy", statuses
 
 
+async def test_a_redaction_of_a_held_version_carries_its_shared_copy_to_another_restore(
+    control_plane_url: str,
+    mint_test_token: Any,
+    store: Any,
+    ch_client: Any,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The backup copied the shared tables before the version was written, the memory
+    tables after and before its promotion, and the search rows after it, the shared
+    copy's among them. The store then replaced the version and redacted it. The copy holds
+    the version: the apply's redaction call scrubs the shared copy's search row the record
+    names, and its `memory.redact` row names that copy, so a record of the applied copy
+    carries it, and an apply of that record to another restore of the backup scrubs it
+    again."""
+    from server.cli import restore_carry
+    from server.core import instances
+    from server.knowledge.store import connected_accounts
+    from server.memory.domain.provenance import cli_actor, pipeline_actor
+
+    async def no_worker_ran(ch: Any = None) -> int:
+        return 0
+
+    async def none_live(ch: Any, **_: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(connected_accounts, "restore_workers_recent", no_worker_ran)
+    monkeypatch.setattr(instances, "read_live", none_live)
+    o = _Org(control_plane_url, mint_test_token)
+    key = f"promoted-{uuid.uuid4().hex[:8]}"
+    point = datetime.now(UTC).replace(microsecond=0)
+    await asyncio.sleep(1.1)  # the backup starts after the point's second
+    held_late = ("memory", "memory_versions", "memory_embeddings")
+    backup = {t: _rows(ch_client, o.org, t) for t in (*_TABLES, "shared", "shared_versions")}
+    k = {"agent": "a", "user_id": "u", "memory_key": key}
+    first = await o.call("memory.set", {**k, "value": f"the first head: {_HEAD_SECRET}"})
+    backup |= {t: _rows(ch_client, o.org, t) for t in held_late[:2]}  # before the promotion
+    await o.call("memory.promote", k)
+    shared_row = (
+        "SELECT count() FROM loom.memory_embeddings WHERE org = {o:String} AND scope = 'shared' "
+        "AND memory_key = {k:String} AND position(content_excerpt, {s:String}) > 0"
+    )
+
+    def shared_held() -> int:
+        return _count(ch_client, shared_row, o.org, k=key, s=_HEAD_SECRET)
+
+    assert shared_held()
+    backup["memory_embeddings"] = _rows(ch_client, o.org, "memory_embeddings")
+    ended = datetime.now(UTC)
+    await o.set("u", key, "the second head")
+    scrub = {"memory_id": first["memory_id"], "version": str(first["version"]), "reason": "leak"}
+    assert (await o.call("memory.redact", scrub))["redacted"]
+    assert not shared_held()  # the store's scrub
+    _proved(monkeypatch, datetime.now(UTC) - timedelta(days=30))
+
+    async def traced() -> list[str]:
+        body = {"query": _HEAD_SECRET, "top_k": 20, "scope": "shared"}
+        hits = (await o.call("memory.search_trace", body))["results"]
+        return [h["content_excerpt"] for h in hits if _HEAD_SECRET in h["content_excerpt"]]
+
+    record = tmp_path / "carry.jsonl"
+    for n in range(2):  # the store's record, then one of the applied copy
+        assert await restore_carry.export(store, record, orgs={o.org}) == 0
+        for t, rows in backup.items():
+            _put_back(ch_client, o.org, t, rows.result_rows, rows.column_names)
+        assert shared_held() and await traced(), n
+        with pipeline_actor(cli_actor("restore-carry")):
+            rc = await restore_carry.apply_record(
+                record, point, apply=True, ch=store, backup_end=ended, orgs={o.org}
+            )
+        out = capsys.readouterr().out
+        assert rc == 0, out
+        assert not shared_held(), (n, out)
+        assert not await traced(), (n, out)
+        record = tmp_path / f"again-{n}.jsonl"
+
+
 async def test_a_redaction_of_a_decision_s_version_a_split_backup_lacks_deletes_its_record(
     control_plane_url: str,
     mint_test_token: Any,

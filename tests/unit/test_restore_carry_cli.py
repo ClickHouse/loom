@@ -243,6 +243,7 @@ def _store(
     ch.on("AND startsWith(source_trace, {carried:String})", applied or [])
     ch.on("redacted_at IS NOT NULL", [redacted | r for r in (redactions or [{}])])
     ch.on("AS next_shared_version", shared or [])
+    ch.on("JSONExtractString(subject, 'shared_source') AS source", [])
     ch.on(re.compile(r"AS sha FROM loom\.memory_versions\s+WHERE org"), history or [])
     ch.on("GROUP BY namespace, mid, v", kept or [])
     ch.on("FROM loom.memory_record_versions", records or [])
@@ -3622,6 +3623,42 @@ def test_a_held_version_s_call_bounds_a_copy_an_earlier_entry_took_as_the_store_
         assert [f["shared_carried"] for *_, f in copy.absent] == [[("s1", 3, 5)]]
     (call,) = calls
     assert (call["shared_carried"], call["shared_bounds"]) == ([], [("s1", 3, 5)])
+
+
+def test_a_held_version_s_redaction_row_names_the_shared_copies_the_record_carried(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A backup that copied the shared tables before the version's promotion holds no row
+    of the shared copy, which the store's redaction scrubbed: the apply's `memory.redact`
+    row of a version the copy holds names the copies the record carried for its key, with
+    the key they were promoted from, so an export of the copy carries them to another
+    restore (`_scrubbed_shared`). A key the record names none of gets neither."""
+    ch = RecordingCH().on("FROM loom.memory FINAL", []).on("FROM loom.audit_log", [])
+    copy = _Copy(monkeypatch, _copy(ch.on("AND (memory_id, version) IN", _versions(None))))
+    entry = _redaction(AFTER) | {"shared": [["s1", 3, 5]]}
+    for line, named in ((entry, True), (_redaction(AFTER), False)):
+        copy.audits.clear()
+        assert _run(_record(tmp_path, line), apply=True, ch=copy.ch) == 0
+        ((op, row),) = [a for a in copy.audits if a[0] == "memory.redact"]
+        subject = row["subject"]
+        if named:
+            assert subject["shared_source"] == "o/n/a/u1/-/k"
+            assert subject["shared"] == [["s1", 3, 5]]
+        else:
+            assert "shared_source" not in subject and "shared" not in subject
+
+
+def test_the_export_reads_the_shared_copies_an_apply_s_redaction_row_names() -> None:
+    """The shared copies an apply's `memory.redact` row of a held version names are the
+    scrubbed ones of their source, beside those the copy's shared tables hold scrubbed: a
+    copy whose shared tables a backup copied before the promotion holds no row of them."""
+    store = RecordingCH()
+    store.on("AS next_shared_version", [])
+    store.on("AND startsWith(source_trace, {carried:String})", [])
+    named = {"namespace": "n", "source": "o/n/a/u1/-/k", "shared": '[["s1", 3, 5]]'}
+    store.on("JSONExtractString(subject, 'shared_source') AS source", [named])
+    got = asyncio.run(restore_carry._scrubbed_shared(store, "o"))
+    assert got == {("n", "o/n/a/u1/-/k"): [["s1", 3, 5]]}
 
 
 def test_a_redaction_of_a_decision_s_version_the_copy_lacks_deletes_the_records_it_ties(

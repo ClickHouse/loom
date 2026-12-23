@@ -449,6 +449,14 @@ _SCRUBBED_SHARED = (
     "AND value = {redacted:String}) GROUP BY namespace, memory_key, version)) "
     "WHERE scrubbed ORDER BY namespace, memory_key, version"
 )
+# The shared copies an apply's `memory.redact` row of a version its copy held names, with
+# the key they were promoted from (`_redacted`).
+_APPLY_SHARED = (
+    "SELECT namespace, JSONExtractString(subject, 'shared_source') AS source, "
+    "JSONExtractRaw(subject, 'shared') AS shared FROM loom.audit_log "
+    "WHERE org = {org:String} AND event_type = 'memory.redact' "
+    "AND JSONExtractString(subject, 'shared_source') != ''"
+)
 # The history rows an apply wrote of the versions its copy lacked, whose traces name the
 # shared copies the store's redaction scrubbed (`_absent_version`).
 _APPLY_REDACTED = (
@@ -1150,8 +1158,9 @@ async def _scrubbed_shared(ch: Any, org: str) -> dict[tuple[str, str], list[list
     """The shared copies of `org` a redaction scrubbed (`_SCRUBBED_SHARED`), by namespace
     and each source they were promoted from: (key, version, next shared version). With
     those an apply's history row of a version its copy lacked names (`_APPLY_REDACTED`),
-    which a backup that copied the shared tables before the promotion holds no row of,
-    under the store's next version, which the copy may lack."""
+    and its `memory.redact` row of a version its copy held (`_APPLY_SHARED`), which a
+    backup that copied the shared tables before the promotion holds no row of, under the
+    store's next version, which the copy may lack."""
     from server.memory.domain.delete_marks import RESTORE_CARRY_TRACE, restore_carry_redaction
     from server.memory.domain.promotion_source import promotion_source
     from server.memory.store.redaction import REDACTED_VALUE
@@ -1172,6 +1181,14 @@ async def _scrubbed_shared(ch: Any, org: str) -> dict[tuple[str, str], list[list
         source = (str(r["namespace"]), promotion_source(org, str(r["namespace"]), *key))
         for k, v, after in carried.shared:
             by_copy.setdefault(source, {})[(k, v)] = after
+    # The whole audit log's: the rows are an apply's, one a redaction.
+    for r in await ch.query_all(_APPLY_SHARED, params={"org": org}):
+        try:
+            named = [(str(k), int(v), int(after)) for k, v, after in json.loads(r["shared"])]
+        except (TypeError, ValueError):
+            continue  # a row this build did not write
+        for k, v, after in named:
+            by_copy.setdefault((str(r["namespace"]), str(r["source"])), {})[(k, v)] = after
     return {
         source: [[k, v, after] for (k, v), after in sorted(copies.items())]
         for source, copies in by_copy.items()
@@ -2787,14 +2804,20 @@ def _ids(e: dict[str, Any]) -> str:
 
 
 async def _audit(
-    op: str, org: str, namespace: str, input_obj: Any, *, strict: bool = False
+    op: str,
+    org: str,
+    namespace: str,
+    input_obj: Any,
+    *,
+    strict: bool = False,
+    more: dict[str, Any] | None = None,
 ) -> None:
-    """The row the op's transport writes, which an in-process call does not; `strict`
-    raises when it is not written."""
+    """The row the op's transport writes, which an in-process call does not, with `more`
+    beside its input; `strict` raises when it is not written."""
     from server.memory.app.provenance import writer_actor
     from server.observability import audit
 
-    subject = {**audit.input_subject(input_obj), "restore_carry": True}
+    subject = {**audit.input_subject(input_obj), **(more or {}), "restore_carry": True}
     emit = audit.emit_strict if strict else audit.emit
     await emit(op, org=org, namespace=namespace, actor=writer_actor(), subject=subject)
 
@@ -3717,7 +3740,7 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
     run.cleared_keys.add((org, target.memory_key))  # the call deleted its caches
     run.taken.update(_taken_by(e))  # and scrubbed what its key and text select
     await _keep_history(run, e, held, target)
-    await _redacted(e)
+    await _redacted(e, run.shared.get(_entry_key(e), []))
     return ISSUED
 
 
@@ -4058,15 +4081,24 @@ async def _scrubbed_with_earlier(e: dict[str, Any]) -> str:
     return SCRUBBED_WITH
 
 
-async def _redacted(e: dict[str, Any]) -> None:
+async def _redacted(e: dict[str, Any], shared: Sequence[Sequence[Any]] = ()) -> None:
     """The `memory.redact` row of the entry's version. Strict: the row says the
-    redaction ended, and a second apply trusts it."""
+    redaction ended, and a second apply trusts it. With the `shared` copies the record
+    carried for its key, and the key they were promoted from, which an export of the copy
+    reads (`_APPLY_SHARED`): a backup that copied the shared tables before the promotion
+    holds no row of them, and the version's own history row names none."""
     from server.memory.api.models_crud import MemoryRedactInput
+    from server.memory.domain.promotion_source import promotion_source
 
     reason, _, by = str(e["redaction_reason"]).rpartition("|")
     where = {c: e[c] for c in ("org", "memory_id", "version")}
     input_obj = MemoryRedactInput(**where, reason=reason, redacted_by=by)
-    await _audit("memory.redact", str(e["org"]), str(e["namespace"]), input_obj, strict=True)
+    more = None
+    if shared:
+        source = promotion_source(*_entry_key(e))
+        more = {"shared_source": source, "shared": [[str(k), int(v), int(n)] for k, v, n in shared]}
+    org, namespace = str(e["org"]), str(e["namespace"])
+    await _audit("memory.redact", org, namespace, input_obj, strict=True, more=more)
 
 
 def _fingerprint_rows(e: dict[str, Any]) -> list[dict[str, Any]]:
