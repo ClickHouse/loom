@@ -29,6 +29,8 @@ import contextlib
 import json
 import logging
 import time
+import weakref
+from collections.abc import AsyncIterator
 from datetime import datetime
 from typing import Any
 
@@ -37,6 +39,7 @@ from pydantic import ValidationError
 from server.core import readiness
 from server.core.datetimes import naive_utc_now_seconds as _now
 from server.core.secrets_at_rest import SealingUnavailable, resealed, seal, unseal
+from server.core.slots import loop_value
 from server.core.versions import next_version
 from server.observability import degradations
 from server.settings import settings
@@ -199,36 +202,77 @@ async def read_registry() -> bool:
     return await _read(force=True, ch=None)
 
 
-_reading: tuple[asyncio.AbstractEventLoop, asyncio.Lock] | None = None
+# One registry read at a time, so a read's rows are installed only after those of the
+# read that started before it. A lock binds to one event loop: each loop has its own.
+_READS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = (
+    weakref.WeakKeyDictionary()
+)
+# The statements begun, and the number among them of the last forced read that landed.
+_BEGUN = 0
+_FORCED_LANDED = 0
 
 
-def _one_read() -> asyncio.Lock:
-    """One registry read at a time (per event loop: a lock binds to one), so a read's rows
-    are installed only after those of the read that started before it."""
-    global _reading
-    loop = asyncio.get_running_loop()
-    if _reading is None or _reading[0] is not loop:
-        _reading = (loop, asyncio.Lock())
-    return _reading[1]
+@contextlib.asynccontextmanager
+async def _turn() -> AsyncIterator[bool]:
+    """This read's turn at the registry: whether it waited for one. The wait and the
+    statement share the deadline a read statement has here (`class_timeout_s`), so a
+    read costs its caller no longer than its statement alone would: a read that waited
+    runs its statement in what is left, and one whose wait took it all raises."""
+    from server.core.ch import class_timeout_s, statement_timeout
+
+    one_read = loop_value(_READS, asyncio.Lock)
+    waited, limit, asked = one_read.locked(), class_timeout_s("read"), time.monotonic()
+    if limit <= 0:
+        async with one_read:
+            yield waited
+        return
+    try:
+        async with asyncio.timeout(limit):
+            await one_read.acquire()
+    except TimeoutError:
+        raise TimeoutError(f"the reads before this one took its {limit:g} s") from None
+    try:
+        left = limit - (time.monotonic() - asked)
+        if left <= 0:
+            raise TimeoutError(f"the reads before this one took its {limit:g} s")
+        with statement_timeout(left):
+            yield waited
+    finally:
+        one_read.release()
 
 
 async def _read(*, force: bool, ch: Any | None) -> bool:
     """Read the active rows into the snapshot, after every read that started before this
     one: a plain read still in flight when a forced one starts cannot put its older rows
-    back over the forced one's. A plain read that finds a read in flight waits for it and
-    reads nothing more: the snapshot it wanted is the one that read leaves. False when
-    the read failed, noted, or the read waited for did: the last snapshot is kept."""
-    global _LOADED_AT
+    back over the forced one's.
+
+    A read that waited runs no statement when the wait left the snapshot it wanted. A
+    plain read wants any read's: one that landed while it waited. A forced read follows
+    a write, so it wants the rows of a forced read whose statement began after it asked.
+    However many reads ask while one is in flight, two statements serve them.
+
+    False when the read failed, or when a plain read waited and no read landed: noted,
+    and the last snapshot is kept."""
+    global _LOADED_AT, _BEGUN, _FORCED_LANDED
     try:
         from server.core.ch import get_client, sequential_reads, shared_work
 
         client = ch or get_client()
-        one_read = _one_read()
-        waited = one_read.locked()
-        async with one_read:
+        loaded_at, begun = _LOADED_AT, _BEGUN
+        async with _turn() as waited:
+            if force and _FORCED_LANDED > begun:
+                return True
             if waited and not force:
-                return _fresh()
-            now = time.monotonic()
+                if _LOADED_AT != loaded_at:
+                    return True
+                # The read waited for failed or was cut: this answer is the last
+                # snapshot's too, and the next request reads.
+                degradations.partial(
+                    "tracker", "sources_registry_unread", "the read in flight did not land"
+                )
+                return False
+            _BEGUN += 1
+            number, now = _BEGUN, time.monotonic()
             # A forced refresh follows a write (add, rotate, retire)
             # or a miss right after one on another process; on Cloud a plain read
             # can land on a replica that has not seen that write yet. Every request reads
@@ -239,6 +283,8 @@ async def _read(*, force: bool, ch: Any | None) -> bool:
             _warn_of_unopened(read)
             sources.set_registered(read)
             _LOADED_AT = now
+            if force:
+                _FORCED_LANDED = number
             # A source that left the map: its slot and client go with it.
             qa_intel.close_removed()
     except Exception as e:  # noqa: BLE001 — keep the last snapshot
@@ -267,9 +313,10 @@ def find(org: str, name: str) -> DbSource | None:
 
 
 def reset_for_tests(rows: list[DbSource] | None = None) -> None:
-    global _LOADED_AT, _UNOPENED, _reading
+    global _LOADED_AT, _UNOPENED, _BEGUN, _FORCED_LANDED
     _UNOPENED = frozenset()
-    _reading = None
+    _READS.clear()
+    _BEGUN = _FORCED_LANDED = 0
     sources.set_registered(list(rows or []))
     _LOADED_AT = time.monotonic() if rows else 0.0
 
