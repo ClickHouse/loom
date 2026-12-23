@@ -238,11 +238,15 @@ async def _search(namespace: str, query: str, **kw: Any) -> dict[str, str]:
 
 
 async def _links(memory_id: str) -> list[dict[str, str]]:
-    from server.memory.app.code_link_reads import links_of
+    """The links a read serves for `memory_id` from its head, a deleted one's too."""
+    from server.memory.app.code_link_reads import served_link
+    from server.memory.app.code_state import page_states
     from server.memory.store.code_links import memory_heads
 
     heads = await memory_heads(ORG, [memory_id])
-    return [link.model_dump() for link in await links_of(ORG, heads[0])] if heads else []
+    rows = [h | {"memory_id": h["mid"], "content_sha256": h["sha"]} for h in heads[:1]]
+    states = await page_states(ORG, rows, within_s=None)
+    return [served_link(a).model_dump() for s in states.values() for a in s.links]
 
 
 async def _row(memory_id: str) -> Any:
@@ -4342,6 +4346,32 @@ async def test_for_file_reads_links_only_of_the_repository_the_call_names(env) -
     assert await code_state(tags=[repo_tag(REMOTE)]) == "fresh"
     # a path alone names no repository: another repository's `src/k.py` lends nothing
     assert await code_state() is None
+
+
+async def test_for_file_in_the_code_namespace_shows_the_state(env) -> None:
+    from server.memory.api.models_for_file import MemoryForFileInput
+    from server.memory.app.for_file import handle_memory_for_file
+
+    path, body = "src/retry.py", "def retry_delay(n):\n    return n * 2\n"
+    c1 = env.commit({path: body})
+    await _index(TRUNK, env, c1, [path])
+    # the text names the file by its path, so a read with no link to show marks it `unlinked`
+    await _remember(TRUNK, "retry", f"`retry_delay` in {path} doubles the delay")
+    await _pass()
+
+    async def served() -> tuple[str, str]:
+        out = await handle_memory_for_file(MemoryForFileInput(org=ORG, namespace=TRUNK, path=path))
+        (hit,) = out.hits
+        return hit.code_state, out.rendered
+
+    state, _ = await served()
+    assert state == "fresh"
+
+    c2 = env.commit({path: body.replace("n * 2", "n * 3")})
+    await _index(TRUNK, env, c2, [path])
+    await _pass()
+    state, rendered = await served()
+    assert state == "changed" and c2[:7] in rendered
 
 
 async def test_a_function_moved_unchanged_into_another_module_is_moved(env) -> None:

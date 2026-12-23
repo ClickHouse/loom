@@ -77,6 +77,7 @@ class Located:
     tags: tuple[str, ...]
     status: str
     live: bool
+    pinned: bool
     reinforcement_count: int
     updated_at: datetime
 
@@ -100,6 +101,7 @@ SELECT namespace, agent, user_id, session_id, memory_key,
        argMax(tags, version)                  AS head_tags,
        argMax(status, version)                AS head_status,
        argMax(tombstoned_at IS NULL, version) AS head_live,
+       argMax(pinned, version)                AS head_pinned,
        argMax(reinforcement_count, version)   AS head_reinforcement,
        max(updated_at)                        AS last_updated
 FROM loom.memory
@@ -153,6 +155,7 @@ async def locate_repo_keys(
             tags=tuple(r["head_tags"]),
             status=str(r["head_status"]),
             live=bool(r["head_live"]),
+            pinned=bool(r["head_pinned"]),
             reinforcement_count=int(r["head_reinforcement"]),
             updated_at=r["last_updated"],
         )

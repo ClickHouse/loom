@@ -40,8 +40,8 @@ _KEYED = (
     "(`admits`, `documents.label_hidden`) to the rows it returns"
 )
 _LOCATED = (
-    "reads by (memory_id, version) the rows another statement located under the whole "
-    "condition, so it needs the namespace names alone"
+    "reads by (memory_id, version), or by identity and key, the rows another statement "
+    "located under the whole condition, so it needs the namespace names alone"
 )
 _BUILDER = (
     "builds or runs a statement, or a term of one, under the namespace condition its caller "
@@ -187,6 +187,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         (
             "server.memory.store.inspect:view_newest",
             "server.memory.store.proposals:fetch_previews",
+            "server.memory.store.reads:fetch_holds",
             "server.memory.store.reads:get_many_by_keys",
         ),
         _LOCATED,

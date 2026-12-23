@@ -59,7 +59,7 @@ def row_output(
     superseded_by: str,
     **extra: Any,
 ) -> MemoryGetOutput:
-    """`extra` carries what only memory.get computes (code links, `resolved_from`, recall
+    """`extra` carries what only memory.get computes (events, `resolved_from`, recall
     breakdown, conflict verdict)."""
     verification = _trust.verification_state(row.verified_by, row.verified_sha256, sha)
     attested = verification == "human"

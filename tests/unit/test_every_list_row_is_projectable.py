@@ -64,6 +64,30 @@ def test_a_projected_knowledge_row_drops_unrequested_fields() -> None:
         read_projection.resolve(knowledge._KnowledgeListEntry, ["nope"], always=_LIST_ALWAYS)
 
 
+def test_a_projected_memory_entry_keeps_its_code_state() -> None:
+    """A caller names the fields it wants without naming `code_state`, which a replica a
+    build behind would refuse; an entry with no linked code says nothing of it."""
+
+    def entry(**over):
+        row = memory_crud._MemoryListEntry(
+            memory_key="k",
+            memory_type="semantic",
+            confidence=1.0,
+            version=1,
+            created_at="2026-09-19T00:00:00Z",
+            value="v",
+            **over,
+        )
+        row._projection = read_projection.resolve(
+            memory_crud._MemoryListEntry, ["value"], always=read_projection.LIST_ENTRY_ALWAYS
+        )
+        return row.model_dump()
+
+    code = {"code_state": "changed", "changed_since": "c0ffee"}
+    assert entry(**code) == entry() | code
+    assert not code.keys() & entry().keys()
+
+
 def test_knowledge_list_takes_fields() -> None:
     inp = knowledge.KnowledgeListInput(org="o", namespace="n", fields=["title"])
     assert inp.fields == ["title"]

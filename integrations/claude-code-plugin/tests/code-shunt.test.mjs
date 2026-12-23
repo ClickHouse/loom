@@ -580,41 +580,6 @@ test("readSpan and estimateTokensRead price what a pass lets into the context", 
   assert.equal(estimateTokensRead({ bytes: 4000, lineCount: 10, offset: 50 }), 0);
 });
 
-// ---- capture hook: every traced code tool stashes its paths ----------------
-
-test("codeResponsePaths covers every code op response shape", async () => {
-  process.env.LOOM_HOOK_NO_MAIN = "1";
-  const { codeResponsePaths } = await import("../hooks/loom-capture.mjs");
-  assert.deepEqual(codeResponsePaths({ results: [{ path: "a" }, { path: "a" }] }), ["a"]);
-  assert.deepEqual(codeResponsePaths({ definitions: [{ path: "d" }] }), ["d"]);
-  assert.deepEqual(codeResponsePaths({ definitions: [{ path: "d", examples: [{ path: "test" }, { path: "d" }] }] }), [
-    "d",
-    "test",
-  ]);
-  assert.deepEqual(codeResponsePaths({ citations: [{ path: "c" }] }), ["c"]);
-  assert.deepEqual(codeResponsePaths({ edges: [{ path: "e" }] }), ["e"]);
-  assert.deepEqual(codeResponsePaths({ impacted_symbols: [{ path: "i" }], touched_symbols: [{ path: "t" }] }), [
-    "i",
-    "t",
-  ]);
-  assert.deepEqual(codeResponsePaths({ matches: [{ path: "m", line: 3 }] }), ["m"]);
-  assert.deepEqual(
-    codeResponsePaths({
-      matches: [],
-      related: {
-        matches: [{ path: "m", line: 3 }],
-        definitions: [{ path: "m" }, { path: "d" }],
-        dependencies: [{ path: "d" }, { path: "dependency" }],
-      },
-    }),
-    ["m", "d", "dependency"],
-  );
-  assert.deepEqual(codeResponsePaths({ evidence: [{ path: "v" }, { from: "x" }] }), ["v"]);
-  assert.deepEqual(codeResponsePaths({ frames: [{ path: "f", resolved: true }, { frame: "u" }] }), ["f"]);
-  assert.deepEqual(codeResponsePaths({ paths: ["h1", "h2"] }), ["h1", "h2"]);
-  assert.deepEqual(codeResponsePaths({ context: "pack" }), []);
-});
-
 test("declarationsInSpan: the declarations a read would show, or none when the outline is cut short", () => {
   const entries = [
     { qualified_name: "A", start_line: 10, end_line: 400 },

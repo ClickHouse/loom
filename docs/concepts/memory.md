@@ -1020,6 +1020,10 @@ The links are read where the code is:
   where the deployment's default scope is `all_mine` and the call carries a `repo:`
   tag, also the rows the caller wrote in their other namespaces
   ([reading several namespaces](identities-and-namespaces.md#reading-several-namespaces)).
+  It reads the links of the repository an `extra_namespaces` entry names, else of the
+  one the first `repo:` tag names, else of the addressed namespace when that is a code
+  namespace. A call that names no repository, or one that is not indexed, shows no link
+  state.
   A line whose code changed, was not found again or went says so and
   names the first indexed commit at which it read so, and a line whose code is now at
   another path or symbol says where (each hit lists those links as `code_moved`);
@@ -1031,8 +1035,8 @@ The links are read where the code is:
   written against, or of one that names no code. A row of a review brief's `rationale`
   carries the `memory.for_file` line, so its `line` shows no state for a `fresh` link
   either; its `code_state` field holds the state of every row.
-- `memory.get` returns the links as `code` (each with its lines, any `suggestion`, and
-  `was_path` and `was_symbol` when the code moved); `memory.search` hits
+- `memory.get` and `memory.bulk_get` return the links as `code` (each with its lines, any
+  `suggestion`, and `was_path` and `was_symbol` when the code moved); `memory.search` hits
   read from a memory's own row carry its worst link as `code_state` and, when that is
   `changed`, `unresolved` or `missing`, the commit that put it there, when one is known,
   as `code_changed_since`, and the links now at another path or symbol as `code_moved`
@@ -1074,6 +1078,16 @@ The links are read where the code is:
   `memory.for_file` block and a `context.pack` memory block whose lines show no state
   print no sentence. A review brief's `note` explains the `code_state` field of its
   rows, so a section whose rows are all `fresh` keeps it.
+- `memory.get`, `memory.bulk_get`, `memory.get_by_id` and each entry of `memory.list` carry
+  the worst state of the memory's links as `code_state` and, when that is `changed`,
+  `unresolved` or `missing`, the commit that put it there, when one is known, as
+  `changed_since`, with no `rev` and no day. A memory with no link the caller may see
+  carries neither field, and nothing says that a link was left out. One statement reads the
+  links of a whole page, and none runs when no row names an indexed repository. All but
+  `memory.get` read them only when a ClickHouse pool slot is free and wait at most 250 ms:
+  with no free slot, past that wait, or when the read fails, the rows are served without a
+  state and `degraded` names `code_links_dropped`. A read at another time, a `count_only`
+  list, an `unchanged` answer and `procedure.list` read no link.
 - A link compares a memory with the repository as indexed. What a coding session wrote
   of code as it was before a change the session then made (the cause of a bug it fixed,
   its fix record) is marked for a second comparison, which only the caller can make: a

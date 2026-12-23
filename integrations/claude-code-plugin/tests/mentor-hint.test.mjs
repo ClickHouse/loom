@@ -17,7 +17,7 @@ test("isLoomTool: the loom MCP prefix, bare loom_ names, other servers ignored",
   assert.equal(isLoomTool(""), false);
 });
 
-test("extractHint: structuredContent, content[0].text JSON, a bare object, a string; none without a hint", () => {
+test("extractHint: structuredContent, content[0].text JSON, a list of blocks, a bare object, a string; none without a hint", () => {
   const hint = { hint_code: "get_miss", hint: "no row at deploy_window: memory.search recalls by meaning" };
   assert.deepEqual(extractHint({ structuredContent: { found: false, ...hint } }), {
     code: "get_miss",
@@ -27,6 +27,7 @@ test("extractHint: structuredContent, content[0].text JSON, a bare object, a str
     code: "get_miss",
     text: hint.hint,
   });
+  assert.deepEqual(extractHint([{ type: "text", text: JSON.stringify(hint) }]), { code: "get_miss", text: hint.hint });
   assert.deepEqual(extractHint({ ...hint }), { code: "get_miss", text: hint.hint });
   assert.deepEqual(extractHint(JSON.stringify(hint)), { code: "get_miss", text: hint.hint });
   // A hint without a code still shows, under a generic code.
