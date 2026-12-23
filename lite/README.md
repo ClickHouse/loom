@@ -184,12 +184,12 @@ the embedder of a new data directory, and `LOOM_LLM_MODEL` the LLM.
 To embed with a model Ollama serves, use the OpenAI-compatible provider: after
 `ollama pull qwen3-embedding:0.6b`, set `LOOM_EMBEDDING_PROVIDER=compatible`,
 `LOOM_EMBEDDING_BASE_URL=http://localhost:11434/v1`,
-`LOOM_EMBEDDING_MODEL=qwen3-embedding:0.6b`, `LOOM_EMBEDDING_DIM=1024`,
+`LOOM_EMBEDDING_MODEL=qwen3-embedding:0.6b`, `LOOM_EMBEDDING_DIM=1024` and
 `LOOM_EMBEDDING_MAX_INPUT_TOKENS=4096` (Ollama's default context below 24 GiB of GPU
 memory, unless `OLLAMA_CONTEXT_LENGTH` sets another; Ollama cuts a longer input with no
-error) and `LOOM_EMBEDDING_API_KEY=ollama`: Ollama ignores the key, so any value
-works. It sends a query with no instruction, where the
-[model card](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B) asks for one and reports
+error), and leave `LOOM_EMBEDDING_API_KEY` unset: Ollama asks for no key. It sends a
+query with no instruction, where the [model
+card](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B) asks for one and reports
 retrieval about 1% to 5% lower without it. Its vectors differ from `local:qwen3-0.6b`'s,
 which embeds a query after the instruction, so moving between the two is a rebuild.
 
