@@ -17,7 +17,8 @@ batch, so no statement scans every tenant's documents at once. A namespace with 
 active legal hold is skipped whole, as is every namespace of an org whose holds
 cannot be read: once an older row is merged away nothing tells whose an older
 original was, so a held document's could not be spared alone. The holds are read
-for each page of the walk and again next to each delete of a namespace's originals.
+for each page of namespaces the walk lists and again next to each delete of a
+namespace's originals.
 A namespace whose sweep fails is recorded as the pass's failure, and the walk goes
 on to the next.
 
@@ -118,8 +119,8 @@ async def sweep_namespace(org: str, namespace: str, min_age_s: int, *, after: st
         page = await blobs.unreferenced(org, namespace, min_age_s, _BATCH, after=after)
         # Under the Postgres authority the uploads are in Postgres: the page's shas are
         # bound into Postgres; the cursor and the walk's end still follow the whole page.
-        held = await blobs.uploads_holding(org, namespace, page.shas) if page.shas else set()
-        doomed = [s for s in page.shas if s not in owed and s not in held]
+        uploading = await blobs.uploads_holding(org, namespace, page.shas) if page.shas else set()
+        doomed = [s for s in page.shas if s not in owed and s not in uploading]
         if doomed:
             # Read next to the delete: a namespace with an active hold deletes nothing.
             if (org, namespace) in await _held([(org, namespace)]):

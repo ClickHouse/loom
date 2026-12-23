@@ -400,3 +400,31 @@ def test_a_namespace_with_nothing_to_delete_reads_no_hold_of_its_own(
     assert asyncio.run(blob_gc._sweep_namespaces(3600)) == (1, 1)
     assert deleted == [("org-a", "c", ["3"])]
     assert reads == [("org-a", ["a", "b", "c"]), ("org-a", ["c"])]
+
+
+def test_a_page_whose_candidates_an_upload_holds_reads_no_hold_of_its_namespace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the walk reads a namespace's holds for a page with no candidate left to
+    delete: an unexpired upload holds the page's one original."""
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    reads = _held_reads(monkeypatch, {})
+    written: list[str] = []
+
+    async def nothing(*_: Any) -> set[str]:
+        return set()
+
+    async def holding(org: str, ns: str, shas: list[str]) -> set[str]:
+        return set(shas)
+
+    async def put(org: str, consumer: str, ns: str, scope: str, row: Any) -> None:
+        written.append(row.value)
+
+    monkeypatch.setattr(blobs, "owed_originals", nothing)
+    monkeypatch.setattr(blobs, "uploads_holding", holding)
+    monkeypatch.setattr(blob_gc.pg_cursors, "put", put)
+    orphans = {("org-a", "a"): {"1"}}
+    deleted = _originals(monkeypatch, orphans)
+    assert asyncio.run(blob_gc.sweep_namespace("org-a", "a", 3600)) == 0
+    assert deleted == [] and orphans[("org-a", "a")] == {"1"}
+    assert reads == [] and written == []
