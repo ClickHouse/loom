@@ -96,10 +96,10 @@ detail, an `isError` tool result); the decisions in between are made here, once:
 - `handler_refusal`: after the dispatch, a code handler's own refusal of a call that
   names no namespace is told the code namespaces its caller reads, as the gate's is, and
   a provider's refused key or unknown model answers PROVIDER_REFUSED.
-- `code_names_rate_limit`: the budget of that lookup, for both refusals. A call that
-  names no namespace draws no bucket, so the lookup draws code.repos' from a slot of
-  the caller's own. Past it, or when the limiter fails, nothing is read and the refusal
-  names none; the limiter's failure is logged as the others are (`limiter_errors.note`).
+  Over MCP the refusal of a client that says nothing of where it works also says how to
+  bind it. A call that names no namespace draws no bucket, so the lookup draws
+  code.repos' from a slot of the caller's own (`source.code_names_rate_limit`). Past it,
+  or when the limiter fails, nothing is read and the refusal names none.
 """
 
 from __future__ import annotations
@@ -622,7 +622,10 @@ async def authorize(
             # A code call that names no namespace where the deployment sets no default:
             # the refusal names the code namespaces the token reads.
             if target.org and op.name.startswith("code.") and not op.skip_namespace_authz:
-                raise await _naming_readable(e, auth, target.org) from None
+                readable, remedy = await _namespaces_to_name(auth, target.org, transport)
+                raise IdentityIncompleteError(
+                    f"{e.message}; {remedy}", **namespaces_field(readable)
+                ) from None
             raise
         if auth.org not in ("*", target.org):
             raise PermissionError(
@@ -672,6 +675,7 @@ async def _readable_code_namespaces(auth: AuthInfo | None, org: str) -> list[str
     caller's budget for the lookup is spent (`code_names_rate_limit`), which is drawn
     before anything is read, or the listing cannot be read."""
     from server.code.app.repos import readable_namespaces
+    from server.code.app.source import code_names_rate_limit
 
     if not code_names_rate_limit(auth, org):
         return None
@@ -682,21 +686,27 @@ async def _readable_code_namespaces(auth: AuthInfo | None, org: str) -> list[str
         return None
 
 
-async def _naming_readable(
-    refusal: IdentityIncompleteError, auth: AuthInfo, org: str
-) -> IdentityIncompleteError:
-    """A scoped token's `refusal` on a code call in `org` that names no namespace: the
-    same words, then the code namespaces the token reads there (`name_a_namespace`),
-    which the body lists as `namespaces` where they were read, as
-    `NoCodeNamespaceError`'s does."""
+async def _namespaces_to_name(
+    auth: AuthInfo | None, org: str, transport: str
+) -> tuple[list[str] | None, str]:
+    """What the refusal of a code call in `org` that names no namespace ends with: the
+    code namespaces the caller reads there, which its body lists as `namespaces` where they
+    were read, and the words that say to name one (`name_a_namespace`). An MCP client that
+    says nothing of where it works (`unbound_connection`) is told three of them, from the
+    lookup that found it no default, and how to bind it to one."""
+    from server.code.app.source import readable_code, unbound_connection
+    from server.transport.code_answers import bind_remedy
+
+    if transport == "mcp" and unbound_connection():
+        known = await readable_code(auth, org)
+        readable = known.namespaces if known is not None else None
+        return readable, bind_remedy(org, readable)
     readable = await _readable_code_namespaces(auth, org)
-    return IdentityIncompleteError(
-        f"{refusal.message}; {name_a_namespace(readable)}", **namespaces_field(readable)
-    )
+    return readable, name_a_namespace(readable)
 
 
 async def handler_refusal[E: BaseException](
-    op: Operation, error: E, auth: AuthInfo | None
+    op: Operation, error: E, auth: AuthInfo | None, *, transport: str
 ) -> E | NoCodeNamespaceError | ProviderRefusedError:
     """A handler's `error` as its caller is answered: itself, but for a provider's refused
     key or unknown model (`ConfigurationRefused`), which answers PROVIDER_REFUSED, and a
@@ -708,7 +718,8 @@ async def handler_refusal[E: BaseException](
         return provider_refusal(error)
     if not (op.name.startswith("code.") and isinstance(error, NoCodeNamespaceError)):
         return error
-    return NoCodeNamespaceError(error.org, await _readable_code_namespaces(auth, error.org))
+    readable, remedy = await _namespaces_to_name(auth, error.org, transport)
+    return NoCodeNamespaceError(error.org, readable, remedy=remedy)
 
 
 def _note_admitted(target: Target) -> None:
@@ -1276,25 +1287,6 @@ def initialize_rate_limit(auth: AuthInfo | None, org: str) -> CheckResult | None
             person_read=partial(agents.person_read, "context.pack", auth, cls),
         )
         return None
-
-
-def code_names_rate_limit(auth: AuthInfo | None, org: str) -> bool:
-    """Whether the caller's readable code namespaces may be read for a refusal in `org`
-    (`_readable_code_namespaces`). The refused call names no namespace, so it drew no
-    bucket, and the lookup makes code.repos' reads: it draws that op's buckets from a
-    slot of the caller's own (its token's org and subject; one slot for the callers
-    with no token), so no other caller's calls and no namespace's name can use it up,
-    and each lookup still counts against the org's shared bucket. A limiter that fails
-    leaves the names unread, since the refusal needs none, and is logged and listed as
-    the limiter's other failures are (`limiter_errors.note`)."""
-    from server.core.ratelimit import caller_slot, get_limiter
-
-    try:
-        slot = caller_slot("code-namespace-hint", auth)
-        return get_limiter().check(slot, "code.repos", org=org).allowed
-    except Exception as e:  # noqa: BLE001 — a limiter error leaves the names unread
-        limiter_errors.note("hint", "code.repos", e)
-        return False
 
 
 @contextmanager

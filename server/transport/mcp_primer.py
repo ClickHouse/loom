@@ -13,6 +13,7 @@ This module renders them and answers `prompts/*` and `resources/*`;
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import uuid
@@ -21,14 +22,20 @@ from typing import Any
 from server.auth import bot_flags
 from server.auth.fanout import knowledge_search_reads_collections
 from server.auth.jwt import AuthorizationClaims
+from server.code.app.call_identity import code_call_identity
+from server.code.app.common import record_code_connection
 from server.code.domain.scope import current_code_scope
 from server.core import request_work
+from server.core.ch import stops_when_cut
 from server.core.errors import AuthInsufficientError
 from server.core.listed_names import quoted_name
 from server.core.request_ids import bind_request
 from server.memory.domain.prompt_fence import UNTRUSTED_NOTE
+from server.memory.domain.request_repo import current_request_client
+from server.observability import invocation
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.operations.toolsets import resolve_toolset, toolset_parts
+from server.transport import code_answers
 from server.transport._common import begin_call
 from server.transport.mcp_config import (
     _LOOM_PRIMER_RESOURCE_URI,
@@ -700,6 +707,45 @@ async def _emit_initialize_event(auth: Any, client_name: str | None) -> None:
         log.warning("initialize ledger row failed (non-fatal): %s", e)
 
 
+# What one read of the caller's repositories may add to the handshake, which asks for them
+# twice: the first answer is kept (`source.readable_code`).
+_CONNECTION_WAIT_S = 1.0  # not a setting
+
+
+async def _code_connection(
+    auth: Any, toolset: str | None, schema_profile: str | None
+) -> tuple[str, str]:
+    """`code_answers.connection_binding` of a verified caller's connection that lists code tools.
+    ("", "") for any other, and where its reads fail or outlast `_CONNECTION_WAIT_S`."""
+    if (
+        auth is None
+        or _reads_nothing(auth)
+        or plugin_plane(schema_profile) == "memory"
+        or not any(op.name.startswith("code.") for op in listed_ops(toolset))
+    ):
+        return "", ""
+    try:
+        with stops_when_cut():
+            async with asyncio.timeout(_CONNECTION_WAIT_S):
+                return await code_answers.connection_binding(auth)
+    except Exception as e:  # noqa: BLE001 — the handshake never fails on its repository
+        log.warning("the connection's repository is unread: %s: %s", type(e).__name__, e)
+        return "", ""
+
+
+async def count_code_connection(
+    auth: Any, toolset: str | None, schema_profile: str | None, client_name: str | None
+) -> None:
+    """Count an `initialize` in `loom.code.connections`, by the client it names."""
+    binding, _ = await _code_connection(auth, toolset, schema_profile)
+    if binding:
+        named = current_request_client() or _client_name_to_agent(client_name)
+        # No call is in flight, and a client this does not know is one over MCP.
+        with invocation.bind({"transport": "mcp"}):
+            client = code_call_identity(body_client=named).client
+        record_code_connection(client, binding)
+
+
 async def _initialize_instructions(
     auth: Any,
     toolset: str | None = None,
@@ -708,7 +754,8 @@ async def _initialize_instructions(
     client_name: str | None = None,
 ) -> str:
     """Session-start instructions for the `initialize` result: the rules, the
-    code scope, the workspace, then the profile. Coding connections use fixed
+    code scope or what a connection with none is told of its repository
+    (`_code_connection`), the workspace, then the profile. Coding connections use fixed
     wording for implicit scopes and read usage hints during the session. Other
     connections also get their current mentor hint. A connection that lists the
     code plane (`code_only_listing`) carries no memory, workspace or `loom_op` text,
@@ -746,6 +793,8 @@ async def _initialize_instructions(
             else f"\n\n**Code index scope for this connection:** `{scope[0]}/{scope[1]}` — "
             "applied to every loom_code_* call that names no namespace."
         )
+    elif line := (await _code_connection(auth, toolset, schema_profile))[1]:
+        scope_line = f"\n\n{line}"
     # A coding client needs the workspace name only when it must pass one, and the
     # code plane never must: its calls fill in a namespace they leave out, and
     # `loom_search` takes none.

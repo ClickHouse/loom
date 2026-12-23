@@ -133,6 +133,7 @@ from server.transport.mcp_primer import (
     _resources_descriptor,
     audience_bound,
     audience_refusal,
+    count_code_connection,
     inlines_profile,
     must_name_audience,
     profile_withheld,
@@ -394,6 +395,7 @@ async def _dispatch_request(
                 and inlines_profile(toolset, schema_profile)
             ):
                 await _emit_initialize_event(auth, client_name)
+        await count_code_connection(auth, toolset, schema_profile, client_name)
         return _ok(req_id, result)
 
     # These two methods get no answer with or without an `id`; a message with no `id`
