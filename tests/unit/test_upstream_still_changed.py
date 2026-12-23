@@ -202,6 +202,22 @@ async def test_a_confirmation_moves_when_the_row_last_stood(store: Store) -> Non
     assert answer is not None and answer.stood >= confirmed
 
 
+async def test_a_redaction_of_an_older_version_moves_no_time(store: Store) -> None:
+    """Fails when it hides the change, or makes the row stand behind what it says since the
+    redaction, or since the redacted text."""
+    redacted = T0 + timedelta(minutes=60)
+    store.versions[NS] = [
+        ver(NOTE, -30, "n0", redacted_at=redacted),
+        WRITTEN,
+        ver(DECISION, -40, "u0", redacted_at=redacted),
+        STOOD,
+        REVISED,
+    ]
+    answer = await _still()
+    assert answer is not None and answer.stood == WRITTEN.stamped_at
+    assert _said(answer.change) == ("revised", "u2", None)
+
+
 async def test_the_two_may_live_in_different_namespaces(store: Store) -> None:
     """A private note about the team's work lies in its owner's own namespace."""
     answer = await _still(NOTE._replace(namespace=OTHER))

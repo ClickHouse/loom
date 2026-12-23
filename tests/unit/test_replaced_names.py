@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import time
 from datetime import UTC, datetime
 
@@ -16,6 +17,7 @@ from server.memory.domain.replaced_names import (
     names,
     note_text,
     printed,
+    searched_text,
     sentence,
     tokens_of,
 )
@@ -283,6 +285,19 @@ def test_a_note_is_read_as_its_excerpt_holds_it() -> None:
     # The excerpt of the same memory, whole and cut short.
     assert note_text('"Use REDIS_URL." (#setup/env)', "setup/env") == "Use REDIS_URL. (#setup/env)"
     assert note_text('"Set\\nREDIS_URL and th (#k)', "k") == '"Set REDIS_URL and th (#k)'
+    # An object and a list keep their escapes, and none runs into the word after it.
+    (redis,) = dropped("Sessions live in Redis.", None)
+    for steps in ({"steps": "Start it.\nRedis must be up."}, ["Start it:\tRedis"], ["\u2192Redis"]):
+        assert named(note_text(json.dumps(steps), "setup/env"), redis) == "Redis"
+
+
+def test_an_escape_in_a_decision_that_is_an_object_makes_no_name() -> None:
+    """Fails when the new text brings `nRedis`, a name of its own, and so drops Grafana."""
+    old = json.dumps({"rule": "Watch Grafana. Redis holds the sessions."})
+    new = json.dumps({"rule": "Sessions:\nRedis holds them."})
+    assert dropped(searched_text(old), searched_text(new)) == []
+    # A string is decoded once: what it says of a path is no escape.
+    assert searched_text(json.dumps("[C:\\new] Redis")) == "[C:\\new] Redis"
 
 
 def test_the_two_sentences_word_for_word() -> None:

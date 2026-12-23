@@ -14,6 +14,7 @@ import os
 import time
 import uuid
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -117,6 +118,18 @@ async def _delete(ns: str, key: str) -> None:
     await handle_memory_delete(
         MemoryDeleteInput(org=ORG, namespace=ns, agent=AGENT, memory_key=key)
     )
+
+
+async def _redact(written: Any) -> None:
+    from server.memory.api.models_crud import MemoryRedactInput
+    from server.memory.app.curation import handle_memory_redact
+
+    out = await handle_memory_redact(
+        MemoryRedactInput(
+            org=ORG, memory_id=str(written.memory_id), version=written.version, reason="a secret"
+        )
+    )
+    assert out.redacted
 
 
 async def _set_aside(ns: str, **more: Any) -> None:
@@ -250,21 +263,28 @@ async def test_a_deleted_decision_marks_nothing(ns: str) -> None:
 
 
 async def test_a_redacted_text_marks_nothing(ns: str) -> None:
-    from server.memory.api.models_crud import MemoryRedactInput
-    from server.memory.app.curation import handle_memory_redact
-
     first = await _replaced(ns)
     await _listed(ns)
     assert await _marked(ns) == REDIS_URL
-    out = await handle_memory_redact(
-        MemoryRedactInput(
-            org=ORG, memory_id=str(first.memory_id), version=first.version, reason="a secret"
-        )
-    )
-    assert out.redacted
+    await _redact(first)
     assert await _marks(ns) == []
     await _listed(ns)
     assert await _marks(ns) == []
+
+
+async def test_a_redaction_in_between_dates_no_replacement(ns: str) -> None:
+    from server.memory.store.rows import version_time
+
+    await _decide(ns, REDIS)
+    await _set(ns, NOTE, EXPORT)
+    secret = await _decide(ns, "Sessions live in Postgres, password hunter2.")
+    stands = await _decide(ns, POSTGRES)
+    await _next_second()  # a redaction is stamped to the second
+    await _redact(secret)
+    await _listed(ns)
+    (mark,) = await _marks(ns)
+    replaced = datetime.fromisoformat(mark["changed_at"])
+    assert replaced == version_time(stands.version).replace(tzinfo=UTC)
 
 
 async def test_a_moved_decision_marks_nothing(ns: str) -> None:

@@ -25,6 +25,7 @@ declared no edge to, read as their caller reads and raise a failed read.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import logging
 from collections import Counter
 from collections.abc import Collection, Iterable, Mapping, Sequence
@@ -450,13 +451,16 @@ def lagging_ids(
     return {key_id for key_id, head in heads.items() if head not in held.get(key_id, set())}
 
 
-def _states(versions: Mapping[str, list[Version]]) -> tuple[_States, dict[str, list[Version]]]:
-    """Each key's rows as their states, and every row's `memory.amend` corrections."""
+def _states(
+    versions: Mapping[str, list[Version]], *, redactions: bool = True
+) -> tuple[_States, dict[str, list[Version]]]:
+    """Each key's rows as their states, their times as `event_times` gives them, and every
+    row's `memory.amend` corrections."""
     states: _States = {}
     corrections: dict[str, list[Version]] = {}
     for key, vs in versions.items():
         rows = states.setdefault(key, {})
-        held, fixes = event_times(vs)
+        held, fixes = event_times(vs, redactions=redactions)
         for v in held:
             rows.setdefault(v.memory_id, []).append(v)
         for c in fixes:
@@ -486,10 +490,10 @@ def live_identities(read: KeysRead, key: str, now: datetime) -> set[KeyId]:
     return live | {i for i in lagging_ids(read.versions, read.heads) if i[3] == key}
 
 
-def key_rows(read: KeysRead, key: str) -> dict[str, list[Version]]:
+def key_rows(read: KeysRead, key: str, *, redactions: bool = True) -> dict[str, list[Version]]:
     """The rows of `key` in `read` as their states (memory id -> versions in version
-    order, event times set), `memory.amend` corrections left out."""
-    states, _ = _states({key: read.versions.get(key, [])})
+    order, their times as `event_times` gives them), `memory.amend` corrections left out."""
+    states, _ = _states({key: read.versions.get(key, [])}, redactions=redactions)
     return states.get(key, {})
 
 
@@ -607,10 +611,10 @@ async def still_changed(
     org: str, asks: Collection[Ask], *, scope: ReadFilters
 ) -> dict[Ask, Answer]:
     """Each ask judged as an edge `depends_on` from its row to its upstream, written at
-    `since`, would be; the edge exists only here. The two may live in different
-    namespaces. An ask is absent when its row is not live, is set aside, refuted or an
-    event distilled from a run, and when either history is missing or cannot be read
-    whole. Reads as its caller reads and raises a failed read."""
+    `since`, would be, except that a redaction moves no time; the edge exists only here. The
+    two may live in different namespaces. An ask is absent when its row is not live, is set
+    aside, refuted or an event distilled from a run, and when either history is missing or
+    cannot be read whole. Reads as its caller reads and raises a failed read."""
     keys: dict[str, set[str]] = {}
     for ask in asks:
         for ref in (ask.row, ask.upstream):
@@ -619,7 +623,11 @@ async def still_changed(
         *(read_keys(org, ns, sorted(asked), scope=scope) for ns, asked in keys.items())
     )
     held = {
-        ns: _History(_states(read.versions)[0], read.cut, lagging_ids(read.versions, read.heads))
+        ns: _History(
+            _states(read.versions, redactions=False)[0],
+            read.cut,
+            lagging_ids(read.versions, read.heads),
+        )
         for ns, read in zip(keys, reads, strict=True)
     }
     now = datetime.now(UTC)
@@ -649,7 +657,9 @@ def _answer(ask: Ask, own: _History, theirs: _History, now: datetime) -> Answer 
     states = rows_at(ask.upstream.memory_key, theirs.states).get(ask.upstream_id)
     if not states or theirs.lagging & {ask.upstream[1:], states[-1].identity}:
         return None
-    stood = stood_since(claim.run, claim.own_start)
+    # `content_run` reads on through a redacted version, which may have said something else.
+    readable = itertools.takewhile(lambda v: v.redacted_at is None, claim.run[1:])
+    stood = stood_since([claim.run[0], *readable], claim.own_start)
     if not any(v.version == ask.version and v.redacted_at is None for v in states):
         return Answer(stood, None)  # `changes` would compare the versions beside it
     edge = Edge(ask.row.memory_key, ask.upstream.memory_key, "depends_on", written_at=ask.since)

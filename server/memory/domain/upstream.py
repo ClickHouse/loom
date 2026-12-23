@@ -28,7 +28,8 @@ departure; the stamp, the retirement time, the delete time and the redaction tim
 `memory.amend` correction never held the key at a record time, so it is set aside before
 anything else; an upstream correction stamped after `T` still reads `revised`. A state run
 is dated by its first version's stamp: `memory.redact` stamps `redacted_at` on an older
-version in place, which would move every later event time.
+version in place, which would move every later event time. A memory judged against a decision
+it declared no edge to (`still_changed`) leaves `redacted_at` out for that reason.
 
 A claim is a row's content (its hash, then the whitespace-collapsed decoded value) and
 whether it is live (`live`). A redaction or an anonymize marker is no new claim. On a
@@ -230,10 +231,14 @@ def counted(edge: Edge) -> bool:
     return not edge.tombstoned and watches_upstream(edge.relation, edge.from_key, edge.run_id)
 
 
-def event_times(versions: Sequence[Version]) -> tuple[list[Version], list[Version]]:
+def event_times(
+    versions: Sequence[Version], *, redactions: bool = True
+) -> tuple[list[Version], list[Version]]:
     """The states of `versions` (any rows, any order), each with its event time, in version
     order per row; and the `memory.amend` corrections. A correction and the stamp between
-    it and the head's copy two above it never held the key, so neither is a state."""
+    it and the head's copy two above it never held the key, so neither is a state. Without
+    `redactions` no `redacted_at` counts as a time: for when a text was written, whatever
+    was redacted before it since."""
     by_id: dict[str, list[Version]] = {}
     for v in sorted(versions, key=lambda v: v.version):
         by_id.setdefault(v.memory_id, []).append(v)
@@ -248,7 +253,9 @@ def event_times(versions: Sequence[Version]) -> tuple[list[Version], list[Versio
                 continue
             if v.version in between:
                 continue
-            stamps = (v.stamped_at, v.invalid_at, v.tombstoned_at, v.redacted_at)
+            stamps = [v.stamped_at, v.invalid_at, v.tombstoned_at]
+            if redactions:
+                stamps.append(v.redacted_at)
             at = max(at, *(s for s in stamps if s is not None))
             states.append(replace(v, at=at))
     return states, corrections

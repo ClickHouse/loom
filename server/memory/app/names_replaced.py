@@ -59,6 +59,7 @@ from server.memory.domain.replaced_names import (
     named,
     note_text,
     printed,
+    searched_text,
     sentence,
     tokens_of,
 )
@@ -68,7 +69,6 @@ from server.memory.domain.upstream import (
     Version,
     alive,
     anonymized,
-    claim_text,
     counted,
     standing,
     state_run_start,
@@ -253,8 +253,8 @@ async def _build(key: tuple[str, str]) -> None:
     org, namespace = key
     started = time.monotonic()
     before = _LISTS.get(key) or Listed({}, 0.0)
-    listing = await store.replaced_rows(org, namespace, limit=ROWS_READ)
-    rows = {(row.key, row.memory_id): row for row in listing}
+    listing = await store.replaced_rows(org, namespace, limit=ROWS_READ + 1)
+    rows = {(row.key, row.memory_id): row for row in listing[:ROWS_READ]}
     unmoved = {i: j for i, row in rows.items() if (j := before.rows.get(i)) and j.row == row}
     moved = {memory_id for _, memory_id in rows.keys() - unmoved.keys()}
     whole = started - before.judged_at >= REJUDGE_S
@@ -279,7 +279,7 @@ async def _build(key: tuple[str, str]) -> None:
             break
     due = time.monotonic() + REFRESH_S
     _cache(key, Listed(walked, due, started if whole else before.judged_at), started)
-    if len(listing) == ROWS_READ or len(walked) < len(rows):
+    if len(listing) > ROWS_READ or len(walked) < len(rows):
         metrics.record_names_replaced_cut()
 
 
@@ -337,7 +337,8 @@ async def _judge(org: str, namespace: str, rows: Sequence[ReplacedRow]) -> dict[
     keys = sorted({row.key[3] for row in rows})
     read = await upstream.read_keys(org, namespace, keys, scope=WHOLE_NAMESPACE)
     lagging = upstream.lagging_ids(read.versions, read.heads)
-    at_key = {key: upstream.key_rows(read, key) for key in keys}
+    # On the clock of `still_changed`: a redaction replaces no text.
+    at_key = {key: upstream.key_rows(read, key, redactions=False) for key in keys}
     histories = {
         (row.key, row.memory_id): states
         for row in rows
@@ -426,7 +427,9 @@ def _pairs(
     if head.status == "superseded":
         if (stands := successors.get(head.superseded_by)) is None:
             return []
-        left = next(v for v in states if v.version > runs[-1].version and not standing(v))
+        # What came after its last standing version: a departure before that was undone.
+        stood = max(v.version for v in states if standing(v))
+        left = next(v for v in states if v.version > stood)
         ends = [*runs[1:], left]
         return [
             _Pair(row_id, old, end.at, "replaced", stands)
@@ -470,8 +473,8 @@ def _dropped(
 ) -> list[list[Name]]:
     return [
         dropped(
-            claim_text(old.value_text),
-            None if pair.change == "set_aside" else claim_text(new.value_text),
+            searched_text(old.value_text),
+            None if pair.change == "set_aside" else searched_text(new.value_text),
             general=general,
         )
         for pair, old, new in batch

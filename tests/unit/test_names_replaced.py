@@ -72,6 +72,10 @@ class Team:
         )
         self.held.setdefault(key, []).append((version, text))
 
+    def last(self, key: str) -> datetime:
+        """When the newest version of `key` was written."""
+        return self.held[key][-1][0].stamped_at
+
     def supersede(self, key: str, by: str) -> None:
         self.write(key, self.held[key][-1][1], status="superseded", superseded_by=f"id-{by}")
 
@@ -95,14 +99,14 @@ class Team:
             content_sha256=version.content_sha256,
         )
 
-    async def replaced_rows(self, *_: Any, **__: Any) -> list[store.ReplacedRow]:
+    async def replaced_rows(self, *_: Any, limit: int) -> list[store.ReplacedRow]:
         self.sent.append("replaced_rows")
         found = [
             store.ReplacedRow(_id(key), f"id-{key}", held[-1][0].version, 0, len(held))
             for key, held in self.held.items()
             if len(held) > 1
         ]
-        return sorted(found, key=lambda row: row.head, reverse=True)
+        return sorted(found, key=lambda row: row.head, reverse=True)[:limit]
 
     async def read_keys(self, _org: str, _ns: str, keys: Any, **_: Any) -> upstream.KeysRead:
         self.sent.append("read_keys")
@@ -484,6 +488,48 @@ async def test_a_successor_that_took_the_name_back_marks_nothing_before_a_refres
     assert await _named() == []
 
 
+@pytest.mark.parametrize("left", [{"tombstoned_at": T0}, {"status": "superseded"}])
+@pytest.mark.parametrize("back", [{}, {"redacted_at": T0}], ids=["held", "redacted"])
+async def test_a_departure_that_was_undone_dates_no_replacement(
+    team: Team, left: dict[str, Any], back: dict[str, Any]
+) -> None:
+    """Fails when the mark names the day of the first departure, and a memory written after
+    the decision came back carries none."""
+    team.held.clear()
+    team.write(STORE, "Sessions live in Redis.")
+    team.write(STORE, "Sessions live in Redis.", **left)
+    team.write(STORE, "Sessions live in Redis.", **back)
+    team.write(NOTE, EXPORT, "semantic")
+    team.write("decisions/table", "Sessions live in Postgres.")
+    team.supersede(STORE, "decisions/table")
+    (mark,) = (await _marks()).marks
+    assert mark.changed_at == team.last(STORE)
+
+
+async def test_a_redaction_dates_no_replacement(team: Team) -> None:
+    """Fails when the mark names the day of the redaction, and a memory confirmed between
+    the replacement and the redaction is marked."""
+    redacted = T0 + timedelta(days=1)
+    team.held.clear()
+    team.write(STORE, "Sessions live in Redis.")
+    team.write(NOTE, EXPORT, "semantic")
+    team.write(STORE, "", redacted_at=redacted)
+    team.write(STORE, "Sessions live in Postgres.")
+    (mark,) = (await _marks()).marks
+    assert mark.changed_at == team.last(STORE)
+    team.write(NOTE, EXPORT, "semantic", confirmed_at=team.last(STORE) + timedelta(minutes=1))
+    assert await _named() == []
+
+
+async def test_a_redaction_of_the_text_before_hides_no_replacement(team: Team) -> None:
+    team.held.clear()
+    team.write(STORE, "", redacted_at=T0 + timedelta(days=1))
+    team.write(STORE, "Sessions live in Redis.")
+    team.write(NOTE, EXPORT, "semantic")
+    team.write(STORE, "Sessions live in Postgres.")
+    assert await _named() == [("REDIS_URL", "Redis")]
+
+
 async def test_an_erased_name_leaves_the_process_at_the_next_refresh(
     team: Team, clock: Clock
 ) -> None:
@@ -573,13 +619,19 @@ async def test_a_cut_list_is_counted(
     monkeypatch.setattr(names_replaced.metrics, "record_names_replaced_cut", lambda: cut.append(1))
     team.write("decisions/queue", "Queues run on Kafka.")
     team.write("decisions/queue", "Queues run on Pulsar.")
+    monkeypatch.setattr(names_replaced, "ROWS_READ", 2)  # as many as there are
     await _marks()
-    assert cut == []
+    assert _held() == {"kafka", "redis"} and cut == []
     names_replaced._LISTS.clear()
-    monkeypatch.setattr(names_replaced, "REPLACEMENTS_MAX", 1)
+    monkeypatch.setattr(names_replaced, "ROWS_READ", 1)
     await _marks()
     assert _held() == {"kafka"} and cut == [1]
+    names_replaced._LISTS.clear()
+    monkeypatch.setattr(names_replaced, "ROWS_READ", 2)
+    monkeypatch.setattr(names_replaced, "REPLACEMENTS_MAX", 1)
+    await _marks()
+    assert _held() == {"kafka"} and cut == [1, 1]
     team.sent.clear()
     await _refreshed(clock)
     assert team.sent == ["replaced_rows"]
-    assert _held() == {"kafka"} and cut == [1, 1]
+    assert _held() == {"kafka"} and cut == [1, 1, 1]

@@ -444,16 +444,21 @@ def dropped(old: str, new: str | None, *, general: frozenset[str] = frozenset())
 _ESCAPE = re.compile(r"\\(?:u[0-9a-fA-F]{4}|.)", re.S)
 
 
-def note_text(stored: str, memory_key: str) -> str:
-    """The text of a memory whose names count: its stored value or its excerpt, decoded,
-    without the alternatives a decision rejected, and its key after it as the excerpt has it
-    (`excerpt.build_excerpt`). In an excerpt cut short, which is no JSON any more, an escape
-    reads as a space."""
-    suffix = "" if is_import_key(memory_key) else f" (#{memory_key})"
-    stored = stored.removesuffix(suffix)
+def searched_text(stored: str) -> str:
+    """The text of a stored value as its names are read: a string decoded. An object, a list
+    and an excerpt cut short, which is no JSON any more, keep their escapes, and each reads
+    as a space: Redis after an escaped newline is no `nRedis`."""
     text = claim_text(stored)
-    if text is stored and stored[:1] in ('"', "{", "["):
-        text = _ESCAPE.sub(" ", stored)
+    escaped = stored[:1] in ("{", "[") or (stored[:1] == '"' and text is stored)
+    return _ESCAPE.sub(" ", text) if escaped else text
+
+
+def note_text(stored: str, memory_key: str) -> str:
+    """The text of a memory whose names count: its stored value or its excerpt
+    (`searched_text`), without the alternatives a decision rejected, and its key after it as
+    the excerpt has it (`excerpt.build_excerpt`)."""
+    suffix = "" if is_import_key(memory_key) else f" (#{memory_key})"
+    text = searched_text(stored.removesuffix(suffix))
     return _split_rejected(text[:TEXT_MAX])[0] + suffix
 
 
