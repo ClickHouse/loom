@@ -1279,11 +1279,12 @@ same settles. After **Set this aside too** it announces the memory's new label, 
 upstream: Still true's confirm says which notes go, and a line above **Save** says what an
 edit settles (opened with **Edit** from a group of the tab, it names the other upstreams
 the memory rests on). For an upstream replaced at another key, a ticked **Rest on {key}
-instead of {upstream}** re-points the edge first, so its next change is watched. When a
-re-point leaves the edge on the old key because other rows replaced it too, the tab and
-the section offer **Rest on {key} too** for each of them. A row whose upstream notes could
-not be read says "Could not check what this rests on." A superseded memory's status names
-the row that superseded it.
+instead of {upstream}** re-points the edge first, so its next change is watched, and Still
+true's confirm names each re-point. **Verify** in the menu settles the notes and re-points
+nothing. When a re-point leaves the edge on the old key because other rows replaced it too,
+the tab and the section offer **Rest on {key} too** for each of them. A row whose upstream
+notes could not be read says "Could not check what this rests on." A superseded memory's
+status names the row that superseded it.
 
 The **Links** section lists what the memory rests on, each link with the day it was last
 confirmed and **No longer rests on {key}**, which asks first. **Rests on…** searches the

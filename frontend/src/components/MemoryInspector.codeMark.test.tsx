@@ -75,7 +75,7 @@ vi.mock("../api", async (importOriginal) => ({
 }));
 import * as api from "../api";
 import { confirmAction } from "./ConfirmDialog";
-import { toast } from "./Toast";
+import { toast, toastError } from "./Toast";
 
 const bob: WhoAmI = {
   authenticated: true,
@@ -150,6 +150,16 @@ describe("MemoryInspector code mark", () => {
     await waitFor(() => expect(screen.queryByRole("region", { name: "Code mark" })).toBeNull());
   });
 
+  it("shows the verification when the read after Verify fails", async () => {
+    await open(CHANGED);
+    vi.mocked(api.getMemory).mockRejectedValue(new Error("down"));
+    await userEvent.click(screen.getByRole("button", { name: "More actions" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Verify" }));
+    await waitFor(() => expect(toastError).toHaveBeenCalled());
+    await userEvent.click(screen.getByRole("button", { name: "More actions" }));
+    expect(await screen.findByRole("menuitem", { name: "Remove verification" })).toBeInTheDocument();
+  });
+
   it("says what the linked code relies on, with Still true, when only that changed", async () => {
     const mark = await open({
       ...CHANGED,
@@ -189,7 +199,9 @@ describe("MemoryInspector code mark", () => {
     expect(mark).not.toHaveTextContent("Confirm");
     cleanup();
 
-    mark = (await open({ ...DECISION, degraded: ["decision_trust: review_records_unread"] })) as HTMLElement;
+    // A read whose reviews went unread offers no action.
+    const unread = { review_actions: [], degraded: ["decision_trust: review_records_unread"] };
+    mark = (await open({ ...DECISION, ...unread })) as HTMLElement;
     expect(mark).toHaveTextContent(LINE);
     expect(stillTrue(mark)).toBeNull();
     expect(mark).not.toHaveTextContent("Confirm");

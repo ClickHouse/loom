@@ -276,6 +276,15 @@ describe("upstream words", () => {
     expect(U.stillTrueLine(1, "This signs the memory.")).toBe(
       "This signs the memory. It also settles the note from its changed upstream.",
     );
+    // Each ticked re-point is named, with the other writers' rows it settles too.
+    const moved = { ...change(), successor };
+    expect(U.stillTrueLine(1, "", [moved])).toBe(
+      "This signs the text as verified by you and settles the note from its changed upstream. This memory will then rest on assumption/pg2 instead of assumption/pg.",
+    );
+    const cache = { ...moved, key: "u", successor: { ...successor, key: "u2" }, also_settles_other_writers: 2 };
+    expect(U.stillTrueLine(2, "This signs the memory.", [moved, cache])).toBe(
+      "This signs the memory. It also settles the notes from all 2 changed upstreams. This memory will then rest on assumption/pg2 instead of assumption/pg and rest on u2 instead of u (also settles 2 rows of other writers at this key).",
+    );
     expect(U.stillTrueDone(1, { cleared: "the code mark is cleared" })).toBe(
       "Marked still true; the code mark is cleared, and the note from its changed upstream is settled.",
     );

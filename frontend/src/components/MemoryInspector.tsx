@@ -1046,14 +1046,14 @@ export function MemoryInspector({
         return;
       }
       toast(live ? "Verification removed" : `Verified as ${r.verified_by}`, "ok");
-      // A person's attestation decides a row that reads undecided and clears its code and
-      // event marks, and a revoke can undo both: such a row is read again to show it.
-      if (detail.stage || detail.code?.length || detail.events?.length) {
+      if (showing())
+        setDetail({ ...detail, verified_by: r.verified_by, verified_at: r.verified_at, verification: r.verification });
+      // A person's attestation decides a row that reads undecided and clears its code, event
+      // and upstream marks: such a row is read again to show it. So is every row after a
+      // revoke, which can bring back a mark the drawer no longer holds.
+      if (live || detail.stage || detail.code?.length || detail.events?.length || detail.upstream_changes?.length)
         await reread();
-        return;
-      }
-      setDetail({ ...detail, verified_by: r.verified_by, verified_at: r.verified_at, verification: r.verification });
-      onChanged();
+      else onChanged();
     } catch (e) {
       await verifyFailed(e, "Verify failed");
     }
@@ -1084,7 +1084,7 @@ export function MemoryInspector({
     const signs = cleared ? stillTrueMessage(detail.actor ?? "", attester, marks) : "";
     const ok = await confirmAction({
       title: STILL_TRUE_TITLE,
-      message: n > 0 ? stillTrueLine(n, signs) : signs,
+      message: n > 0 ? stillTrueLine(n, signs, repoints.ticked) : signs,
       confirmLabel: "Still true",
     });
     if (!ok) return;
@@ -1105,7 +1105,8 @@ export function MemoryInspector({
         await reread();
         return;
       }
-      setDetail({ ...detail, verified_by: r.verified_by, verified_at: r.verified_at, verification: r.verification });
+      if (showing())
+        setDetail({ ...detail, verified_by: r.verified_by, verified_at: r.verified_at, verification: r.verification });
       if (n > 0 && detail.memory_id && hitRow)
         rememberRow(detail.memory_id, hitRow, parseChTime(r.verified_at)?.getTime() ?? 0);
       toast(n > 0 ? stillTrueDone(n, { cleared, moved }) : `Marked still true; ${cleared}.`, "ok");
@@ -1946,7 +1947,7 @@ export function MemoryInspector({
               <>
                 <TrustPanel detail={detail} conflictCount={conflictCount} />
                 {/* One Still true for both marks: with an event it stands beside Edit and Delete. */}
-                <CodeMark detail={detail} confirmClears={confirmOffered && !reviewsUnreadHere}>
+                <CodeMark detail={detail} confirmClears={confirmOffered}>
                   {!standingMarks(detail).event && stillTrueButton}
                 </CodeMark>
                 <CodeLinks links={detail.code ?? []} />

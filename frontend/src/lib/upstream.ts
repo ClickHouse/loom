@@ -17,7 +17,7 @@ import { inTurn, sharedTurn } from "./inTurn";
 import { parseChTime } from "./chTime";
 import { ApiError } from "./errors";
 import { errorLine } from "./errorWords";
-import { truncate } from "./format";
+import { andList, truncate } from "./format";
 import { displaySubject } from "./grantSubject";
 import { knownUpstreamEdges, shared } from "./sharedReads";
 
@@ -344,15 +344,23 @@ export function refusalLine(err: unknown, upstreamKey: string): string {
  *  the changes past those served (`upstream_changes_more`). */
 export const changedUpstreams = (changes: UpstreamChange[], more = 0) =>
   new Set(changes.map((c) => JSON.stringify([c.key, c.relation]))).size + more;
+const restInstead = (successor: string, up: string, others: number) =>
+  `rest on ${successor} instead of ${up}${others > 0 ? ` (also settles ${rows(others)} of other writers at this key)` : ""}`;
 export const repointBox = (successor: string, up: string, others: number) =>
-  `Rest on ${successor} instead of ${up}${others > 0 ? ` (also settles ${rows(others)} of other writers at this key)` : ""}`;
+  capital(restInstead(successor, up, others));
 export const stopsWatching = (up: string) => `${up} will not change again; this memory stops being watched for it.`;
-/** The Still true confirm's line for `n` changed upstreams, after `signs`, the message for
- *  the other marks on the row, when it has one. */
-export function stillTrueLine(n: number, signs?: string): string {
+/** The Still true confirm's line for `n` changed upstreams: after `signs`, the message for
+ *  the other marks on the row, when it has one, and naming each re-point the press makes
+ *  (`ticked`), whose checkbox can be off screen where the button is pressed. */
+export function stillTrueLine(n: number, signs = "", ticked: (UpstreamChange & { successor: RowRef })[] = []): string {
   const notes =
     n === 1 ? "the note from its changed upstream" : `the notes from all ${n.toLocaleString()} changed upstreams`;
-  return signs ? `${signs} It also settles ${notes}.` : `This signs the text as verified by you and settles ${notes}.`;
+  const line = signs
+    ? `${signs} It also settles ${notes}.`
+    : `This signs the text as verified by you and settles ${notes}.`;
+  if (ticked.length === 0) return line;
+  const moves = ticked.map((c) => restInstead(c.successor.key, c.key, c.also_settles_other_writers));
+  return `${line} This memory will then ${andList(moves)}.`;
 }
 /** Still true's done line: what it settled, after the re-points it made first (`moved`) and
  *  the other marks it `cleared` (`clearedMarks`). */
