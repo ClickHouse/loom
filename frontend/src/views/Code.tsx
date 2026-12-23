@@ -1381,14 +1381,6 @@ const INDEX_NAME_RULE = `Lowercase letters, digits and single hyphens between th
  *  who may READ the index in Loom (open / restricted). The token is asked for only after
  *  the remote refuses — the server probes it before writing anything
  *  (`REMOTE_REFUSED`) — or when the person says up front that the repository is private.
- *  An answer belongs to the value it was asked for. A branch lookup's list or refusal that
- *  arrives while the Repository field holds another value is dropped; one for a value typed
- *  away and back is kept. An add that fails once the field holds another value is said in a
- *  toast that names the value, and an add that went through is applied whatever the field
- *  holds. The token step is on screen only while the field holds the value that was refused.
- *  A token is sent only by a press: Find branches, Enter, the branch search or Add. With
- *  one on screen the Repository field starts no lookup of its own, so leaving the field
- *  lists no branches until a press.
  *  The one user of a single-user server may name a checkout on the server's disk
  *  instead (`isPath`): it takes no token, and a refusal is shown in the server's words.
  *  Under Advanced, a name stands in each index's namespace in place of the repository's
@@ -1418,12 +1410,14 @@ export function AddRepositoryDialog({
   const [refusedRepo, setRefusedRepo] = useState<string | null>(null);
   const [token, setToken] = useState("");
   // The token field takes the focus from the events that take it from where it was, counted
-  // here: the press of the offer and a lookup's refusal while the offer holds the focus,
-  // which both remove the offer, and an add refused for a token, which holds the Add button
-  // that was pressed. It takes none from its mount, so a field that returns when a path
-  // becomes a remote leaves the focus in the Repository field. The focus moves with the
-  // commit that removes the control, before it can fall to the dialog.
+  // here: the press of the offer, which removes it; a lookup's refusal while the offer or the
+  // Add button holds the focus, since the step removes the one and disables the other; and
+  // an add refused for a token, which disables the Add button that was pressed. It takes
+  // none from its mount, so a field that returns when a path becomes a remote leaves the
+  // focus in the Repository field. The focus moves with the commit that takes the control
+  // away, before it can fall to the dialog.
   const offer = useRef<HTMLButtonElement>(null);
+  const add = useRef<HTMLButtonElement>(null);
   const tokenField = useRef<HTMLInputElement>(null);
   const [tokenFocus, setTokenFocus] = useState(0);
   useLayoutEffect(() => {
@@ -1527,9 +1521,10 @@ export function AddRepositoryDialog({
     (remote ? chosen.length > 0 && !overCap : true);
   /** Ask the remote which branches exist (the first 60 matching `q`; default and
    *  indexed always ride); a refusal becomes the token step. A search the shown page
-   *  cannot answer asks the server again with the query. The answer is of the value the
-   *  call was made with: the list and the refusal are dropped once the field holds another.
-   *  A value that is being asked is not asked again, and another value does not wait for it. */
+   *  cannot answer asks the server again with the query. The answer belongs to the value the
+   *  call was made with: the list and the refusal are dropped while the field holds another
+   *  as they arrive, and kept for a value typed away and back. A value that is being asked
+   *  is not asked again, and another value does not wait for it. */
   const lookup = async (q = "") => {
     if (!repoValid || lookingHere) return;
     const asked = cleanRepo;
@@ -1551,8 +1546,9 @@ export function AddRepositoryDialog({
       if (sandboxRefused(err)) onSandboxRefused?.();
       if (held.current !== asked) return;
       if (wantsToken(err)) {
-        // The step replaces the offer: where the offer holds the focus, the field takes it.
-        if (offer.current && offer.current === document.activeElement) setTokenFocus((n) => n + 1);
+        // The step removes the offer and disables Add: from either, the field takes the focus.
+        const at = document.activeElement;
+        if (at !== null && (at === offer.current || at === add.current)) setTokenFocus((n) => n + 1);
         setRefusedRepo(asked);
       } else setError(humanizeError(err, { read: true }));
     } finally {
@@ -1635,13 +1631,15 @@ export function AddRepositoryDialog({
         const unnamed = `${line}. This server did not take the name ${cleanName}: it is one release behind.`;
         toast(unnamed, "info", { durationMs: errorToastMs(unnamed) });
       } else toast(line, "ok");
+      // The index exists whatever the field holds by now: the add is applied.
       onOpenChange(false);
       reset();
       onAdded();
     } catch (err) {
       if (sandboxRefused(err)) onSandboxRefused?.();
-      // The error line names no value. Once the field holds another, or none after Cancel,
-      // a toast that names the value says what the pressed Add came to.
+      // A failure belongs to the value the add was made with, and the error line names no
+      // value. Once the field holds another, or none after Cancel, a toast that names the
+      // value says what the pressed Add came to.
       if (held.current !== asked) {
         toastError(`Couldn't add ${asked}`, err);
         return;
@@ -1696,8 +1694,9 @@ export function AddRepositoryDialog({
                     setError(null);
                   }}
                   onBlur={() => {
-                    // Nobody pressed for this lookup, and only a press sends a token: with
-                    // one on screen it is not made.
+                    // A token is sent only by a press: Find branches, Enter, the branch search
+                    // or Add. Nobody pressed for this lookup, so with a token on screen it is
+                    // not made, and leaving the field lists no branches until a press.
                     if (repoValid && !remote && !sentToken) void lookup();
                   }}
                   onKeyDown={(e) => {
@@ -2051,7 +2050,7 @@ export function AddRepositoryDialog({
           <Button type="secondary" htmlType="button" onClick={() => close(false)}>
             Cancel
           </Button>
-          <Button type="primary" htmlType="submit" iconLeft="plus" loading={busy} disabled={!valid}>
+          <Button ref={add} type="primary" htmlType="submit" iconLeft="plus" loading={busy} disabled={!valid}>
             {refused
               ? "Add with token"
               : remote && chosen.length > 1

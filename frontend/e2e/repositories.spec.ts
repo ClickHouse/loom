@@ -787,6 +787,19 @@ test.describe("Add repository by keyboard, a remote that asks for a token", () =
     expect(errors).toEqual([]);
   });
 
+  test("the token field takes the focus from an Add that a refusal disables", async ({ page }) => {
+    const errors = collectErrors(page);
+    const { dialog, refuse } = await openAddDialog(page);
+    await dialog.getByLabel("Repository").fill("acme/private");
+    // Back from the Repository field: the dialog's Close, then round to Add.
+    for (let i = 0; i < 2; i++) await page.keyboard.press("Shift+Tab");
+    await expect(dialog.getByRole("button", { name: "Add and start indexing" })).toBeFocused();
+    refuse();
+    await expect(dialog.getByRole("alert")).toContainText("will not show acme/private without a token");
+    await expect(dialog.getByLabel("Access token")).toBeFocused();
+    expect(errors).toEqual([]);
+  });
+
   test("the token field takes the focus at the press of the offer", async ({ page }) => {
     const errors = collectErrors(page);
     const { dialog } = await openAddDialog(page);
@@ -825,7 +838,9 @@ test.describe("Add repository, a token on screen", () => {
     const dialog = page.getByRole("dialog");
     const find = dialog.getByRole("button", { name: "Find branches" });
     await dialog.getByLabel("Repository").fill("acme/private");
-    await find.click();
+    // With no token on screen yet, the field asks as the focus leaves it: one call.
+    await page.keyboard.press("Tab");
+    await expect(dialog.getByRole("alert")).toContainText("will not show acme/private without a token");
     await dialog.getByLabel("Access token").fill("github_pat_x");
     await dialog.getByLabel("Repository").fill("acme/other");
     await page.keyboard.press("Tab");

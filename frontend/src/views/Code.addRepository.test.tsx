@@ -10,8 +10,8 @@
  * is sent only by a press: with one on screen the field starts no lookup of its own. A
  * lookup of another value does not wait for one in flight, and the buttons that ask for
  * branches are busy for the value on screen alone. The token field takes the focus from
- * the press of the offer, from a lookup's refusal while the offer holds the focus and from
- * an add refused for a token, never from its mount. Find branches and Search the remote
+ * the press of the offer, from a lookup's refusal while the offer or the Add button holds
+ * the focus and from an add refused for a token, never from its mount. Find branches and Search the remote
  * keep the focus while their lookup runs, and the search field takes it from Search the
  * remote when the answer removes that button.
  * Under Advanced, its compiler tier select sends the producer `code.repo.add` takes.
@@ -106,6 +106,8 @@ const REMOTE = {
   truncated: false,
   query: "",
 };
+/** A remote with more branches than one page holds. */
+const LONG = { ...REMOTE, total: 15898, matched: 15898, truncated: true };
 
 describe("Add repository — fetching versus reading are two questions", () => {
   beforeEach(() => {
@@ -230,9 +232,8 @@ describe("Add repository — fetching versus reading are two questions", () => {
   });
 
   it("a long branch list is bounded: the search box shows, Search the remote asks GitHub with the query", async () => {
-    const big = { ...REMOTE, total: 15898, matched: 15898, truncated: true };
     vi.mocked(remoteBranches)
-      .mockResolvedValueOnce(big)
+      .mockResolvedValueOnce(LONG)
       .mockResolvedValueOnce({
         ...REMOTE,
         branches: [
@@ -264,9 +265,8 @@ describe("Add repository — fetching versus reading are two questions", () => {
   // the page answered, in any case, offers no button even where nothing on the page matches
   // it; a different text that misses offers the remote's full list again.
   it("after one remote search, only a different text that misses offers Search the remote", async () => {
-    const big = { ...REMOTE, total: 15898, matched: 15898, truncated: true };
     vi.mocked(remoteBranches)
-      .mockResolvedValueOnce(big)
+      .mockResolvedValueOnce(LONG)
       .mockResolvedValueOnce({
         ...REMOTE,
         branches: [{ name: "master", sha: "a" }],
@@ -366,10 +366,27 @@ const LOCAL = {
   matched: 2,
 };
 const refused = (code: string, message: string) => new ApiError({ status: 422, code, message });
+const repoField = () => screen.getByLabelText("Repository");
 const findBranches = () => screen.getByRole("button", { name: /Find branches/ });
 const addButton = () => screen.getByRole("button", { name: /Add and start indexing/ });
 const tokenField = () => screen.queryByLabelText("Access token");
 const TOKEN_OFFER = "It is private — add a token now";
+/** The next call of `mock` is not answered until `answer` or `refuse` ends it. */
+function pending<T>(mock: { mockImplementationOnce(fn: () => Promise<T>): unknown }) {
+  let answer: (value: T) => void = () => {};
+  let refuse: (reason: unknown) => void = () => {};
+  mock.mockImplementationOnce(
+    () =>
+      new Promise<T>((resolve, reject) => {
+        answer = resolve;
+        refuse = reject;
+      }),
+  );
+  return {
+    answer: (value: T) => act(async () => answer(value)),
+    refuse: (reason: unknown) => act(async () => refuse(reason)),
+  };
+}
 /** The dialog's texts for a remote, which it keeps wherever the value is not a path. */
 const expectRemoteTexts = () => {
   expect(screen.getByText("Fetching from Git")).toBeTruthy();
@@ -387,7 +404,6 @@ const expectRemoteTexts = () => {
 };
 
 describe("Add repository — an answer goes with the value it was asked for", () => {
-  const repoField = () => screen.getByLabelText("Repository");
   const refusalWords = () => screen.getByRole("alert").textContent;
   const REFUSALS: [string, ApiError][] = [
     ["for a token", refused("REMOTE_REFUSED", "no")],
@@ -457,25 +473,9 @@ describe("Add repository — an answer goes with the value it was asked for", ()
     expect(repoField()).toHaveFocus();
   });
 
-  /** A branch lookup that is still asked when the value changes; `answer` or `refuse` ends it. */
-  const pendingLookup = () => {
-    let answer: (list: typeof REMOTE) => void = () => {};
-    let refuse: (reason: unknown) => void = () => {};
-    vi.mocked(remoteBranches).mockImplementationOnce(
-      () =>
-        new Promise((resolve, reject) => {
-          answer = resolve;
-          refuse = reject;
-        }),
-    );
-    return {
-      answer: (list: typeof REMOTE) => act(async () => answer(list)),
-      refuse: (reason: unknown) => act(async () => refuse(reason)),
-    };
-  };
   /** The lookup, asked for `repo` by Find branches and not answered yet. */
   const askedLookup = async (repo: string) => {
-    const lookup = pendingLookup();
+    const lookup = pending(vi.mocked(remoteBranches));
     mount();
     await fillRepo(repo);
     fireEvent.click(findBranches());
@@ -527,6 +527,7 @@ describe("Add repository — an answer goes with the value it was asked for", ()
     await refuse(refused("REMOTE_REFUSED", "no"));
     expect(refusalWords()).toMatch(/will not show acme\/private without a token/);
     expect(tokenField()).toHaveValue("");
+    expect(remoteBranches).toHaveBeenCalledTimes(1);
   });
 
   it("takes an error off the screen when the value changes", async () => {
@@ -539,29 +540,12 @@ describe("Add repository — an answer goes with the value it was asked for", ()
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  /** An add that is still asked when the value changes; `answer` or `refuse` ends it. */
-  const pendingAdd = () => {
-    let answer: (out: ReturnType<typeof added>) => void = () => {};
-    let refuse: (reason: unknown) => void = () => {};
-    vi.mocked(addCodeRepo).mockImplementationOnce(
-      () =>
-        new Promise((resolve, reject) => {
-          answer = resolve;
-          refuse = reject;
-        }),
-    );
-    return {
-      answer: (out: ReturnType<typeof added>) => act(async () => answer(out)),
-      refuse: (reason: unknown) => act(async () => refuse(reason)),
-    };
-  };
-
   // The person pressed Add: what it came to is said. The dialog's error line names no value,
   // so once the field holds another, a toast that names the value says it.
   it.each(REFUSALS)(
     "says an add's refusal %s that arrives after the value changed in a toast that names the value",
     async (_why, error) => {
-      const { refuse } = pendingAdd();
+      const { refuse } = pending(vi.mocked(addCodeRepo));
       mount();
       await fillRepo("acme/private");
       fireEvent.click(addButton());
@@ -584,7 +568,7 @@ describe("Add repository — an answer goes with the value it was asked for", ()
   );
 
   it("says an add that fails after Cancel in a toast, and leaves the emptied dialog as it is", async () => {
-    const { refuse } = pendingAdd();
+    const { refuse } = pending(vi.mocked(addCodeRepo));
     mount();
     await fillRepo("acme/private");
     fireEvent.click(addButton());
@@ -600,7 +584,7 @@ describe("Add repository — an answer goes with the value it was asked for", ()
 
   // An add that went through is a fact of the server whatever the field holds by then.
   it("applies an add that goes through after the value changed: its toast, the closed dialog and the page's reload", async () => {
-    const { answer } = pendingAdd();
+    const { answer } = pending(vi.mocked(addCodeRepo));
     const { onAdded, onOpenChange } = mount();
     await fillRepo("acme/app");
     fireEvent.click(addButton());
@@ -626,7 +610,7 @@ describe("Add repository — an answer goes with the value it was asked for", ()
   );
 
   it("tells the page of a missing sandbox from a branch lookup's refusal that arrives after the value changed", async () => {
-    const lookup = pendingLookup();
+    const lookup = pending(vi.mocked(remoteBranches));
     const onSandboxRefused = vi.fn();
     mount(onSandboxRefused);
     await fillRepo("acme/app");
@@ -640,7 +624,7 @@ describe("Add repository — an answer goes with the value it was asked for", ()
   });
 
   it("tells the page of a missing sandbox from an add's refusal that arrives after the value changed", async () => {
-    const { refuse } = pendingAdd();
+    const { refuse } = pending(vi.mocked(addCodeRepo));
     const onSandboxRefused = vi.fn();
     mount(onSandboxRefused);
     await fillRepo("acme/app");
@@ -679,6 +663,16 @@ describe("Add repository — an answer goes with the value it was asked for", ()
     expect(tokenField()).toHaveFocus();
   });
 
+  // A lookup's refusal also disables Add, which waits for a token: with the focus on Add,
+  // the field takes it.
+  it("moves the focus from Add to the token field when a lookup's refusal disables Add", async () => {
+    const { refuse } = await askedLookup("acme/private");
+    act(() => addButton().focus());
+    await refuse(refused("REMOTE_REFUSED", "no"));
+    expect(screen.getByRole("button", { name: /Add with token/ })).toBeDisabled();
+    expect(tokenField()).toHaveFocus();
+  });
+
   // Refused, Add waits for a token: the field that takes it has the focus.
   it("puts the focus in the token field when an add is refused for a token", async () => {
     vi.mocked(addCodeRepo).mockRejectedValueOnce(refused("REMOTE_REFUSED", "no"));
@@ -712,7 +706,7 @@ describe("Add repository — an answer goes with the value it was asked for", ()
   // Tab from the Repository field lands on Find branches as the field's own lookup starts: a
   // button that turned disabled there would drop the focus to the page.
   it("keeps Find branches focusable while the lookup the Repository field started runs", async () => {
-    pendingLookup();
+    pending(vi.mocked(remoteBranches));
     const user = userEvent.setup();
     mount();
     await user.type(repoField(), "acme/app");
@@ -726,8 +720,8 @@ describe("Add repository — an answer goes with the value it was asked for", ()
   // A typo corrected while its lookup runs. The corrected value is asked at once, and the
   // button is busy for a value only while the field holds it.
   it("asks a corrected value while the lookup of the first one runs, drops the first answer and shows the second", async () => {
-    const first = pendingLookup();
-    const second = pendingLookup();
+    const first = pending(vi.mocked(remoteBranches));
+    const second = pending(vi.mocked(remoteBranches));
     const user = userEvent.setup();
     mount();
     await user.type(repoField(), "acme/ap");
@@ -758,7 +752,7 @@ describe("Add repository — an answer goes with the value it was asked for", ()
     const first = await askedLookup("acme/app");
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(repoField()).toHaveValue("");
-    const second = pendingLookup();
+    const second = pending(vi.mocked(remoteBranches));
     await fillRepo(next);
     expect(findBranches()).not.toHaveAttribute("aria-busy");
     fireEvent.click(findBranches());
@@ -774,12 +768,11 @@ describe("Add repository — an answer goes with the value it was asked for", ()
 
   // Its own answer removes Search the remote. A button that turned disabled for the lookup
   // would drop the focus to the page at the press; one that left with it, at the answer.
-  const LONG = { ...REMOTE, total: 15898, matched: 15898, truncated: true };
   /** A long list, a text its page misses, and Search the remote pressed by keyboard: the
    *  lookup it started is not answered yet. */
   const pressedSearchRemote = async () => {
     vi.mocked(remoteBranches).mockResolvedValueOnce(LONG);
-    const { answer } = pendingLookup();
+    const { answer } = pending(vi.mocked(remoteBranches));
     const user = userEvent.setup();
     mount();
     await fillRepo();
@@ -824,7 +817,6 @@ describe("Add repository — an answer goes with the value it was asked for", ()
 });
 
 describe("Add repository — a token is sent only by a press", () => {
-  const repoField = () => screen.getByLabelText("Repository");
   const typeToken = (value: string) => fireEvent.change(screen.getByLabelText("Access token"), { target: { value } });
   /** The focus leaves the Repository field, which asks for the branches on its own: no press. */
   const leaveRepoField = () => fireEvent.blur(repoField());
@@ -936,7 +928,7 @@ describe("Add repository — a token is sent only by a press", () => {
   });
 
   it("sends the token with the branch search of a long list", async () => {
-    vi.mocked(remoteBranches).mockResolvedValue({ ...REMOTE, total: 15898, matched: 15898, truncated: true });
+    vi.mocked(remoteBranches).mockResolvedValue(LONG);
     mount();
     fireEvent.click(screen.getByText(TOKEN_OFFER));
     typeToken("github_pat_x");
@@ -1261,20 +1253,14 @@ describe("Add repository — a checkout on a single-user server", () => {
   }, 20_000);
 
   it("a remote's refusal that arrives after a path is typed opens no token step, then or when the path is left", async () => {
-    let refuse: (reason: unknown) => void = () => {};
-    vi.mocked(remoteBranches).mockImplementationOnce(
-      () =>
-        new Promise((_resolve, reject) => {
-          refuse = reject;
-        }),
-    );
+    const { refuse } = pending(vi.mocked(remoteBranches));
     mount();
     const field = screen.getByLabelText("Repository");
     await fillRepo("acme/private");
     fireEvent.click(findBranches());
     await waitFor(() => expect(remoteBranches).toHaveBeenCalledTimes(1));
     await fillRepo(PATH);
-    await act(async () => refuse(refused("REMOTE_REFUSED", "no")));
+    await refuse(refused("REMOTE_REFUSED", "no"));
     // The path keeps its plain Add: the refusal was of the remote typed before it.
     expect(tokenField()).toBeNull();
     expect(screen.queryByRole("button", { name: /Add with token/ })).toBeNull();
