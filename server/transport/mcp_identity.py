@@ -59,8 +59,12 @@ _holder_of = operator.attrgetter("org", "holder", "pinned_user")
 # A client whose MCP `clientInfo.name` differs from the agent id its own hooks
 # write under: Codex's MCP client says `codex-mcp-client`, its
 # plugin hooks say `codex`. One agent per client keeps a key the model saved
-# over MCP and the facts its hooks captured under the same identity.
-_CLIENT_AGENT_ALIASES = {"codex-mcp-client": "codex"}
+# over MCP and the facts its hooks captured under the same identity. The SDKs'
+# generated op tables carry it as `MCP_AGENT_ALIASES`.
+CLIENT_AGENT_ALIASES = {"codex-mcp-client": "codex"}
+# The longest agent id an MCP client name is cut to; the SDKs' generated op tables carry
+# it as `MCP_AGENT_MAX_CHARS`.
+AGENT_MAX_CHARS = 64
 
 
 def _client_name_to_agent(client_name: str | None) -> str:
@@ -68,8 +72,8 @@ def _client_name_to_agent(client_name: str | None) -> str:
     ``_DEFAULT_MCP_AGENT`` when absent or empty."""
     if not client_name:
         return _DEFAULT_MCP_AGENT
-    slug = slugify(client_name, max_len=64) or _DEFAULT_MCP_AGENT
-    return _CLIENT_AGENT_ALIASES.get(slug, slug)
+    slug = slugify(client_name, max_len=AGENT_MAX_CHARS) or _DEFAULT_MCP_AGENT
+    return CLIENT_AGENT_ALIASES.get(slug, slug)
 
 
 def _remember_client_for_session(session: CallerSession, client_name: str | None) -> None:
@@ -114,7 +118,7 @@ def _agent_from_session_id(session_id: str) -> str | None:
         return None
     if any(c not in "0123456789abcdef" for c in head):
         return None
-    return slug if slugify(slug, max_len=64) == slug else None
+    return slug if slugify(slug, max_len=AGENT_MAX_CHARS) == slug else None
 
 
 def session_id_of(header: str | None) -> str | None:

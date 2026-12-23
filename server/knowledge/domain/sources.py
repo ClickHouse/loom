@@ -181,6 +181,10 @@ LINEAR_APP_CREDENTIAL_MIGRATION = 348
 # from one as followed ones or retires their copies, and clears `follow_confirmed` on a
 # source that holds a propose item but no follow item.
 SLACK_NAME_RULES_MIGRATION = 352
+# The migration whose build first keeps a source's recheck age (RECHECK_AFTER_S) in its
+# options: a source stores one only once every live process runs it, since an older
+# build rewrites a native row's options from the keys it knows and would drop it.
+RECHECK_AGE_MIGRATION = 356
 # A follow item's patterns: a channel name's characters, `*` and `?`, and no class.
 MAX_FOLLOW_GLOBS = 20  # not a setting: the add and update ops' wire contract
 MAX_GLOB_CHARS = 100  # not a setting: the add and update ops' wire contract
@@ -396,6 +400,11 @@ class KnowledgeSource:
     # Whether the row's stored mapping does not read, so `reads_as` maps nothing; never
     # stored. A mapping written over it replaces it, `{}` included.
     reads_as_unread: bool = False
+    # Seconds after its source's listing past which one of the source's mirror copies
+    # is rechecked live before it is served (`takes_recheck`), set by a namespace
+    # administrator; 0 is off. Stored under RECHECK_AFTER_S in a native row's options
+    # only when set.
+    recheck_after_s: int = 0
     created_by: str = ""
     active: bool = True
     # On an inactive row: an admin asked for the source's documents to be retired.
@@ -1623,6 +1632,27 @@ class MappedSource(NamedTuple):
     reads_as: dict[str, tuple[str, ...]]
 
 
+# The key of a source's stored options that holds its recheck age, in whole seconds;
+# written only when set, and only once every live process reads it
+# (RECHECK_AGE_MIGRATION).
+RECHECK_AFTER_S = "recheck_after_s"
+
+
+def recheck_after(options: Mapping[str, Any]) -> int:
+    """A row's stored recheck age, from its parsed options: a positive whole number of
+    seconds, else 0 (off)."""
+    value = options.get(RECHECK_AFTER_S)
+    return value if type(value) is int and value > 0 else 0
+
+
+def takes_recheck(src: KnowledgeSource) -> bool:
+    """Whether `src` takes a recheck age: a source the sync writes into its namespace's
+    mirror, whose copies are read per item (`mirror_synced`), through a shared or
+    connected credential, the two a live re-read reads with. A crawl's copies are never
+    re-read live, and a worker's are judged by their own list's bound instead."""
+    return mirror_synced(src) and src.credential_mode in {"shared", "connected"}
+
+
 # Which bound cut a source's last turn short; '' means the turn ran to its end. A closed
 # set: nothing else is written or answered.
 CUT_DOCUMENTS = "documents"  # the turn's document bound (the pass's if mirrored) was spent
@@ -2100,6 +2130,8 @@ __all__ = [
     "REASON_MIRRORED_SOURCES_OFF",
     "REASON_WORKER_COPIES_OFF",
     "REASON_WORKER_PAUSED",
+    "RECHECK_AFTER_S",
+    "RECHECK_AGE_MIGRATION",
     "REPOSITORY_STATUSES",
     "REVOKED_CLOCK_KEYS",
     "REVOKED_PURGE_MIGRATION",
@@ -2175,6 +2207,7 @@ __all__ = [
     "propose_item",
     "reads_as_added",
     "reads_issues",
+    "recheck_after",
     "repositories_shown",
     "require_propose_patterns",
     "revoked_clock_cleared",
@@ -2198,6 +2231,7 @@ __all__ = [
     "sync_shown",
     "sync_shown_state",
     "takes_later_matches",
+    "takes_recheck",
     "turn_mapped",
     "unique_items",
     "unknown_keys",

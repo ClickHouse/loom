@@ -77,7 +77,8 @@ _DEFECT_MESSAGE = re.compile(
     r"^module '[\w.]+' has no attribute"
     r"|unexpected keyword argument"
     r"|missing \d+ required (?:positional|keyword-only) argument"
-    r"|takes \d+ positional arguments? but \d+ (?:was|were) given"
+    r"|takes (?:from \d+ to )?\d+ positional arguments? but \d+ "
+    r"(?:positional arguments? \(and \d+ keyword-only arguments?\) )?(?:was|were) given"
 )
 
 

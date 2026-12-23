@@ -51095,7 +51095,8 @@
                 "declared_rps",
                 "burst",
                 "class_rps",
-                "no_rate_budget"
+                "no_rate_budget",
+                "recheck_after_s"
                ]
               }
              ],
@@ -51782,6 +51783,21 @@
                "required": false,
                "help": "Clear the source's declared rate, its burst and every class rate: each request runs at its documented rate. To drop one class rate or the burst, clear the rate, then declare again what stays",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--recheck-after-s"
+               ],
+               "dest": "recheck_after_s",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "server.cli.knowledge_source:_recheck_seconds",
+               "required": false,
+               "help": "A shared or connected source whose copies are read per item: once a copy's access list is older than this, a read asks the source before serving it and withholds it when the source gives no answer; 0 turns it off. Given alone.",
+               "metavar": "SECONDS"
               }
              ]
             },
@@ -56575,7 +56591,7 @@
             },
             {
              "dest": "update",
-             "help": "Add and remove a source's items, read a Slack channel again, confirm the notice of its followed channels or change its backfill window, change its file kinds or turn its decision mining on or off, the added items probed with the stored credential; pause or resume a worker source; set a source's card; or declare its upstream rate (knowledge.source.update).",
+             "help": "Add and remove a source's items, read a Slack channel again, confirm the notice of its followed channels or change its backfill window, change its file kinds or turn its decision mining on or off, the added items probed with the stored credential; pause or resume a worker source; set a source's card; declare its upstream rate; or set the age past which its copies are rechecked live (knowledge.source.update).",
              "metavar": "update"
             },
             {

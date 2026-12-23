@@ -7779,8 +7779,8 @@ in ClickHouse as before.
 391. **A session's kept agent, reading-rule mark and claimed-run check are kept per
      caller on N** (`POST /mcp`, `DELETE /mcp`; no migration, no stored form): N keeps
      the agent a session's client name gave it, whether the reading rule of
-     `loom_search` was sent and the positive check of a run `X-Loom-Run-Id` claims for
-     the caller and the session id together. The caller is the token's org claim and
+     `loom_search` was sent and the check of a run `X-Loom-Run-Id` claims for the
+     caller and the session id together. The caller is the token's org claim and
      subject and, by the rule on the pinned end user, the end user the token is pinned
      to, and one caller for every request with no verified token. A client that
      sends one token on every request of a session writes as the same agent on both
@@ -15564,7 +15564,51 @@ in ClickHouse as before.
      `tests/unit/test_audit_chain_markers.py` that every receipt delete marks first; the
      mixed-version gate does not check this rule.
 
-681. **An org admin change and an org's default retention say whether the call changed
+681. **An SDK connection's calls take the run they claim, and `initialize` names the
+     listing it applied** (`POST /mcp`; no migration, no stored form): on N a call that
+     names no run or names the claimed one, on a connection that declares
+     `x-loom-caller-type: sdk` as the SDKs' toolset helper does, is filed under the run
+     `X-Loom-Run-Id` claims when that run is an active run of the caller in the
+     connection's default namespace, and a write the session's run would be stamped into
+     carries the claimed run instead. The helper writes the claimed run into each write
+     that names none, so both builds file its writes under that run, as they file any
+     call under the run its input names. N-1 files every other such call but a
+     `decision.record` (rule 324) under the session's `mcp-` run. On N a call that takes
+     its claim, an SDK call or a decision, begins no session run; N-1 begins it on every
+     run-scoped call. While both builds serve, the ledger rows, receipts and exposure
+     rows of an SDK session's calls that name no run, its reads among them, are split
+     between the claimed run, for the calls N answers, and the session's run, which N-1
+     begins, for those N-1 answers. N keeps the result text of a call that declares the
+     `sdk` caller type whatever agent the connection names; N-1 answers an agent that
+     reads the whole result, such as `codex`, with a pointer in place of the text, so a
+     helper whose Agent is so named gets the pointer from an N-1 replica. N's
+     `initialize` answers `_meta.loom` with the toolset the URL resolved to and the
+     reply ceiling it read; N-1 answers none, so the helper's `load()` raises
+     `NotAppliedError` for `toolset` on a session an N-1 replica opens, and a client
+     uses the helper once every replica runs N. Nothing is stored, so a rollback leaves
+     nothing behind. `tests/unit/test_mcp_claimed_run.py`,
+     `tests/unit/test_codex_run.py` and `tests/unit/test_mcp_initialize_meta.py` check
+     N's side; the mixed-version gate does not check this rule.
+
+682. **A source's recheck age** (`356_source_recheck_age_gate.sql`, no statement;
+     `sources.RECHECK_AGE_MIGRATION`). N keeps `recheck_after_s` in the `options_json`
+     of a mirrored native source with a shared or connected credential, and every read
+     on N asks the source live before it serves a copy whose source's listing is older,
+     withholding it when the source gives no answer. A crawl source takes no age, so its
+     strictly parsed options never hold one. N-1 rewrites a native row's options from the
+     keys it knows, which would drop the age. So `knowledge.source.update` stores an age
+     only once `machines.fleet_at` says every live replica runs the migration: until
+     then a call that sends a positive `recheck_after_s` answers 503 `OVERLOADED`
+     (`reason: "rollout_incomplete"`) and writes nothing, while `0` on a source that
+     holds none writes nothing either. An N-1 replica that receives the field names it in
+     `ignored_args` and stores nothing. The new `withheld` reason `recheck_unavailable`
+     is written by N only, in answers N-1 never reads. Rolled back to N-1 with ages
+     stored: N-1 ignores the key and serves each copy within its listing's bound, as
+     before, and its next rewrite of the row drops the age.
+     `tests/unit/test_source_recheck.py` checks the gate; the mixed-version gate does
+     not check this rule.
+
+683. **An org admin change and an org's default retention say whether the call changed
      anything** (no migration; no stored form but keys of an audit row's subject; wire
      change on `org.admin.add`, `org.admin.remove`, `org.set_retention` and
      `org.retention`). N answers `changed` on the first three: false when the account

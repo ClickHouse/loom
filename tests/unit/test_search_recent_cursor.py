@@ -752,7 +752,9 @@ async def test_the_mirrored_pass_continues_after_the_position(
 
         yield rows()
 
-    async def check(batch: list[dict[str, Any]], *, chunks: bool) -> list[Admitted]:
+    async def check(
+        batch: list[dict[str, Any]], *, chunks: bool, live: bool = True
+    ) -> list[Admitted]:
         return [Admitted("docs", row, {"version": 1}) for row in batch]
 
     monkeypatch.setattr(source_search.store, "candidates", candidates)
@@ -820,8 +822,13 @@ def _mirrored(
 
         yield rows()
 
-    async def check(batch: list[dict[str, Any]], *, chunks: bool = False) -> list[Admitted]:
+    async def check(
+        batch: list[dict[str, Any]], *, chunks: bool = False, live: bool = True
+    ) -> list[Admitted]:
         return [Admitted("n", row, {"version": 1}) for row in batch]
+
+    async def confirm(items: list[Admitted]) -> list[Admitted]:
+        return items  # no source sets a recheck age
 
     plan = SimpleNamespace(
         org="o",
@@ -835,6 +842,7 @@ def _mirrored(
         failed=False,
         unread=False,
         check=check,
+        confirm=confirm,
         current=lambda _item: True,
         discoverable=lambda _item: True,
         counting=nullcontext,

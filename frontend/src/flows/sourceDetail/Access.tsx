@@ -37,6 +37,7 @@ import { useStore } from "../../lib/state";
 import { MetaList, MetaRow, SectionHeading } from "../../components/ui";
 import { CutList } from "./CutList";
 import { ExplainAccess } from "./ExplainAccess";
+import { RecheckAge } from "./RecheckAge";
 import { Retirements } from "./Retirements";
 
 /** A served source's retention, read-only: what keeps or deletes its copies, the deletions
@@ -72,7 +73,9 @@ function PrivacySummary({ detail, onEdit }: { detail: KnowledgeSourceDetail; onE
  * Slack source has, then how its documents were retired when the server answers it. Where
  * the source keeps an exclusion list, an excluded document is let back in through
  * `letInButton`. The place's administrator, and a platform administrator, ask there why a
- * person can or cannot read an item (`ExplainAccess`).
+ * person can or cannot read an item (`ExplainAccess`). The place's administrator sets there
+ * the age past which a per-item source's copies are rechecked with the source before they
+ * are shown (`RecheckAge`).
  */
 export function Access({
   org,
@@ -88,6 +91,7 @@ export function Access({
   onEditPrivacy,
   onOpenRule,
   onOpenOptout,
+  onRecheckSaved,
 }: {
   org: string;
   namespace: string;
@@ -107,6 +111,8 @@ export function Access({
   onEditPrivacy: () => void;
   onOpenRule: (ruleId: string) => void;
   onOpenOptout: () => void;
+  /** The server stored a new recheck age: its seconds. */
+  onRecheckSaved: (seconds: number) => void;
 }) {
   const navigate = useStore((s) => s.navigate);
   // Answered to a namespace admin alone: the deletions of its documents that wait on holds.
@@ -136,6 +142,8 @@ export function Access({
       : unchecked.has(t)
         ? `${t} (couldn't be checked: admits nothing for now)`
         : t;
+  // The server answers an age, 0 when off, only for a source that takes one.
+  const recheck = detail.access_rule?.recheck_after_s;
   return (
     <div className="space-y-4">
       <MetaList>
@@ -166,7 +174,7 @@ export function Access({
           </MetaRow>
         ) : null}
         <MetaRow label="Who reads">
-          {[rule.policy, ...rule.limits, rule.bound, rule.token].filter(Boolean).map((line) => (
+          {[rule.policy, ...rule.limits, rule.bound, rule.recheck, rule.token].filter(Boolean).map((line) => (
             <div key={line}>{line}</div>
           ))}
         </MetaRow>
@@ -182,6 +190,9 @@ export function Access({
           </MetaRow>
         )}
       </MetaList>
+      {caller.admin && recheck != null && (
+        <RecheckAge org={org} namespace={namespace} name={detail.name} seconds={recheck} onSaved={onRecheckSaved} />
+      )}
       <ExplainAccess place={{ org, namespace }} caller={caller} />
       {takesControls(detail) ? (
         <PrivacySummary detail={detail} onEdit={onEditPrivacy} />
