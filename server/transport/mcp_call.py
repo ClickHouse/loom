@@ -857,12 +857,11 @@ _UNCLAIMED: TtlCache[tuple[_mcp_runs.CallerSession, str, str, str], bool] = TtlC
 async def _held_claim(call: _AdmittedCall, defaults: dict[str, str] | None) -> str:
     """The run the header claims for a CLAIM_FIRST_OPS call that names no run, or a call
     of an SDK_CALLER connection that names no run of its own (`RUN_ID_NAMES_RUN_READ`) or
-    names that one, when that run
-    is an active run of the caller in the connection's default namespace; '' otherwise. A
-    check's answer is kept CHECK_INTERVAL_S for the caller's MCP session, so a connection
-    that claims its run on every call reads the run once an interval. A CLAIM_FIRST_OPS
-    call checks a negative answer again, so a run begun a moment ago is found; a failed
-    check is never kept."""
+    names that one, when that run is an active run of the caller in the connection's
+    default namespace; '' otherwise. A check's answer is kept CHECK_INTERVAL_S for the
+    caller's MCP session, so a connection that claims its run on every call reads the run
+    once an interval. A CLAIM_FIRST_OPS call checks a negative answer again, so a run
+    begun a moment ago is found; a failed check is never kept."""
     first = call.op.name in CLAIM_FIRST_OPS
     # An SDK's toolset helper sends the run its Agent works under, as the same call over
     # HTTP labels it; a coding-agent plugin's connection and a client that declares no type

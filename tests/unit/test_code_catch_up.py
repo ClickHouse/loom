@@ -558,6 +558,37 @@ async def test_a_run_decision_the_pr_lists_is_receipted_at_its_heads_version(wir
     assert catch_up_items(_input(), out) == [Item(MEMORY, "team-a", "decision:rounding", 4)]
 
 
+@pytest.mark.parametrize("two_prs", [False, True], ids=["one-pr", "two-prs"])
+async def test_a_decision_two_runs_recorded_is_receipted_at_the_printed_refs_version(
+    wired, two_prs: bool
+) -> None:
+    """Two linked runs recorded one decision key, at versions 1 and 2. A pull request lists
+    the key once, from its first run; on two pull requests each lists its own run's. Each
+    printed ref's receipt names the version of the record it printed, never the other
+    run's."""
+    from server.code.app.read_receipts import catch_up_items
+    from server.memory.domain.read_receipts import MEMORY, Item
+
+    def recorded(version: int, line: str) -> dict[str, Any]:
+        key = {"memory_key": "decision:rounding", "namespace": "team-a"}
+        return {**key, "version": version, "scenario": line}
+
+    first = _run(decisions=[recorded(1, "round half up")])
+    second = _run(run_id="run-2", decisions=[recorded(2, "round half to even")])
+    if two_prs:
+        wired.repo.prs = [_pr(812, NOW - timedelta(days=2)), _pr(814, NOW - timedelta(days=1))]
+        wired.views = LinkedViews({812: [first], 814: [{**second, "pr_number": 814}]}, 0, ())
+    else:
+        wired.repo.prs = [_pr(812, NOW - timedelta(days=1))]
+        wired.views = LinkedViews({812: [first, second]}, 0, ())
+    out = await catch_up.handle_code_catch_up(_input())
+    printed = [(r.run_id, r.line) for g in out.groups for pr in g.prs for r in pr.decisions]
+    expected = [("run-1", "round half up"), ("run-2", "round half to even")]
+    assert printed == (expected if two_prs else expected[:1])
+    receipted = [Item(MEMORY, "team-a", "decision:rounding", v) for v in (1, 2)]
+    assert catch_up_items(_input(), out) == (receipted if two_prs else receipted[:1])
+
+
 async def test_runs_are_listed_by_goal_with_their_checks_and_decisions_at_the_pr(wired) -> None:
     wired.repo.prs = [_pr(812, NOW - timedelta(days=1))]
     wired.views = LinkedViews({812: [_run(), _run(run_id="run-2", checks=None)]}, 0, ())

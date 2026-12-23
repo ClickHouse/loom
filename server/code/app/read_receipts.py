@@ -76,7 +76,7 @@ def cited_items(input: Any, out: Any) -> list[Item]:
     trunk a release branch's cached copy was synthesized on, whose units it cites, when
     the caller reads that trunk, else the namespace read. A citation carries no body
     hash."""
-    namespace = str(getattr(out, "_cited_namespace", "") or input.namespace)
+    namespace = out._cited_namespace or input.namespace
     return [
         Item(CODE_UNIT, namespace, str(cited["unit_id"]), 0)
         for cited in out.citations
@@ -102,15 +102,17 @@ def why_items(input: Any, out: Any) -> list[Item]:
 def catch_up_items(input: Any, out: Any) -> list[Item]:
     """code.catch_up: each decision a pull request lists (`decisions`): a row linked to a
     path at the version the path read noted, and one a linked run recorded (`via: run`)
-    at the version of the head its record was read with (`_run_decisions`), not recorded
-    where it has none. The runs themselves are listed without their decisions."""
+    at the version of the head the printed record was read with, by its run
+    (`_run_decisions`), not recorded where it has none. The runs themselves are listed
+    without their decisions."""
     runs = out._run_decisions
     items: list[Item] = []
     for ref in (ref for group in out.groups for pr in group.prs for ref in pr.decisions):
         if ref.via != "run":
             items += keyed_items([(ref.namespace, ref.memory_key)])
         elif ref.namespace and ref.memory_key:
-            namespace, version = runs.get((ref.namespace, ref.memory_key), (ref.namespace, 0))
+            printed = (ref.run_id, ref.namespace, ref.memory_key)
+            namespace, version = runs.get(printed, (ref.namespace, 0))
             items.append(Item(MEMORY, namespace, ref.memory_key, version))
     return items
 

@@ -327,31 +327,17 @@ async def _fill(
         *(["decision_paths_cut"] if paths_cut else []),
     ]
     out.causes = list(dict.fromkeys(causes))
-    out._run_decisions = _run_decisions(runs)
+    # The version of each run decision a pull request lists, kept as it is listed: the
+    # runs are listed without their decisions (`CodeCatchUpOutput._run_decisions`).
+    versions = out._run_decisions
     listed = [
-        _pr(row, target, (heads or {}).get(int(row["pr_number"])), runs, linked, trunk)
+        _pr(row, target, (heads or {}).get(int(row["pr_number"])), runs, linked, trunk, versions)
         for row in rows
     ]
     modules = {int(r["pr_number"]): cu.module_of(kind, scope, r["scope_files"]) for r in rows}
     out.groups = _GROUPS.validate_python(
         [{"module": module, "prs": group} for module, group in cu.group(listed, modules)]
     )
-
-
-def _run_decisions(views: LinkedViews) -> dict[tuple[str, str], tuple[str, int]]:
-    """Each decision the linked runs recorded, by the (namespace, key) its `via: run` ref
-    names (`run_links.run_decision_refs`), as (the namespace that holds the row, the
-    version of the head its record was read with): `_pr` lists each run without its
-    decisions, so this keeps their versions for the read receipts of the refs."""
-    return {
-        (str(run["namespace"]), str(d["memory_key"])): (
-            str(d.get("namespace") or run["namespace"]),
-            int(d.get("version") or 0),
-        )
-        for pr_runs in views.by_pr.values()
-        for run in pr_runs
-        for d in run.get("decisions") or ()
-    }
 
 
 def _top_paths(rows: Sequence[Mapping[str, Any]]) -> tuple[list[str], bool]:
@@ -391,10 +377,12 @@ def _pr(
     views: LinkedViews,
     linked: _Linked,
     trunk: str,
+    versions: dict[tuple[str, str, str], tuple[str, int]],
 ) -> dict[str, Any]:
     """One listed pull request as a `CatchUpPr` dict: the ledger's row, its stored brief's
     headline and changed definitions, its runs in goal form with how many the bounds left
-    out, its decisions and checks."""
+    out, its decisions and checks. `versions` takes the version of each run decision it
+    lists (`run_links.run_decision_refs`)."""
     number, cfg = int(row["pr_number"]), target.cfg
     runs = [LinkedRun.model_validate(run) for run in views.by_pr.get(number, ())]
     return {
@@ -410,7 +398,7 @@ def _pr(
         "callers_changed": _callers(head.get("symbol_rows") if head else ""),
         "runs": [run.model_copy(update=_RUN_PARTS_LISTED_AT_PR) for run in runs],
         "runs_left_out": views.left_out.get(number, 0),
-        "decisions": _decisions(linked.to(row["scope_files"]), runs, trunk),
+        "decisions": _decisions(linked.to(row["scope_files"]), runs, trunk, versions),
         "checks": _checks(runs),
     }
 
@@ -436,11 +424,15 @@ def _callers(raw: object) -> list[dict[str, Any]]:
 
 
 def _decisions(
-    path_rows: Sequence[dict[str, Any]], runs: Sequence[LinkedRun], trunk: str
+    path_rows: Sequence[dict[str, Any]],
+    runs: Sequence[LinkedRun],
+    trunk: str,
+    versions: dict[tuple[str, str, str], tuple[str, int]],
 ) -> list[dict[str, Any]]:
     """The decisions a pull request lists: those of the trunk code namespace linked to
     one of its files in the area (`path_rows`), then those its runs recorded
-    (`run_links.run_decision_refs`), each (namespace, key) once, at most `_DECISIONS`."""
+    (`run_links.run_decision_refs`, which keeps their versions in `versions`), each
+    (namespace, key) once, at most `_DECISIONS`."""
     seen: set[tuple[str, str]] = set()
     refs: list[dict[str, Any]] = []
     for d in path_rows:
@@ -457,7 +449,7 @@ def _decisions(
             line=str(d.get("line") or "")[:300],
         )
         refs.append(ref.model_dump())
-    return [*refs, *run_links.run_decision_refs(runs, seen, _DECISIONS - len(refs))]
+    return [*refs, *run_links.run_decision_refs(runs, seen, _DECISIONS - len(refs), versions)]
 
 
 def _checks(runs: Sequence[LinkedRun]) -> dict[str, Any]:

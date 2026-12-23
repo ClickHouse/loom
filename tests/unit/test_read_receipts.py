@@ -2847,7 +2847,7 @@ def _record_answers(
             }
         ]
     )
-    caught_up._run_decisions = {("n", "d"): ("n", 4)}
+    caught_up._run_decisions = {("r", "n", "d"): ("n", 4)}
     newest = {
         "memory_key": "k",
         "memory_id": "m",

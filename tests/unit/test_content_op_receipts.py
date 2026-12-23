@@ -393,6 +393,68 @@ def test_an_mcp_code_search_receipts_only_the_places_it_sent(
     assert {(r[0], r[2]) for r in _receipts(written)} == {(CODE_UNIT, "u0"), (MEMORY, "k0")}
 
 
+def test_an_mcp_code_search_cut_twice_receipts_the_units_its_ledger_row_counts(
+    monkeypatch: pytest.MonkeyPatch, written: list[list[dict[str, Any]]]
+) -> None:
+    """Through `_call_tool`, a code.search of ten units keeps four places within its
+    `token_budget`, and a reply budget then cuts the places it sends: the units receipted
+    are those sent, as many as the ledger row's `out_served_n` counts."""
+    from server.code.domain.units import estimate_json_tokens
+    from server.observability import invocation
+    from server.observability import ledger as op_ledger
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import mcp_call, mcp_outcome, mcp_tools
+    from server.transport.code_lean import lean_code
+    from tests.unit.mcp_probe import serve_probe
+    from tests.unit.test_read_receipts import _receipts_wrapper
+
+    op = OPERATIONS_BY_NAME["code.search"]
+    probe = serve_probe(monkeypatch)
+    # A long path makes each place weigh what a reply budget can cut.
+    units = [
+        _code_unit(unit_id=f"u{i}", path=f"dir/{'x' * 400}/m{i}.py", lessons=[]) for i in range(10)
+    ]
+
+    async def _search(_input: Any) -> Any:
+        return CodeSearchOutput(results=units, route="hybrid")
+
+    monkeypatch.setattr(_receipts_wrapper(op.handler), "__wrapped__", _search)
+    events: list[Any] = []
+    monkeypatch.setattr(op_ledger, "get_emitter", lambda: SimpleNamespace(emit=events.append))
+    monkeypatch.setattr(op_ledger, "_event_hold", None)
+    monkeypatch.setattr(mcp_outcome, "_emit_mcp_event", mcp_tools._emit_mcp_event)
+    unlimited = {"query": "q", "top_k": 10, "token_budget": 0}
+    answer = CodeSearchOutput(results=units, route="hybrid").model_dump(mode="json")
+    places = lean_code("code.search", answer, unlimited)["results"]
+    arguments = {
+        "org": "acme",
+        "namespace": "n",
+        **unlimited,
+        "token_budget": estimate_json_tokens(places[:4]),
+        "reply_chars": 1_200,
+    }
+
+    async def _go() -> dict[str, Any]:
+        with invocation.mcp_call({}, {}, op.name, toolset="coding"):
+            out = await mcp_call._call_tool(
+                1,
+                {"name": op.mcp_tool_name, "arguments": arguments},
+                auth=probe["tokens"]["alice"],
+                mcp_session_id="conn-9",
+            )
+        await after_write.drain()
+        return out
+
+    out = asyncio.run(_go())
+    assert out["result"]["isError"] is False, out
+    sent = out["result"]["structuredContent"]
+    assert "cut" in sent and 0 < len(sent["results"]) < 4
+    receipted = [r[2] for r in _receipts(written) if r[0] == CODE_UNIT]
+    assert receipted == [f"u{i}" for i in range(len(sent["results"]))]
+    [row] = [e for e in events if e.operation == op.name]
+    assert row.args["out_served_n"] == str(len(receipted))
+
+
 def test_a_lean_prefix_and_the_fits_cut_combine_into_the_answers_kept_items() -> None:
     """The fit cuts the lean reply's list, which holds a prefix of the answer's: the
     receipts follow the items of that prefix the fit kept, of all the answer held."""
