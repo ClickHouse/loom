@@ -2116,8 +2116,8 @@ async def test_a_split_backup_s_chunks_of_a_version_it_lacks_go_under_an_older_h
     from before the older head too. The apply judges the key's memory.set chunks by the
     copy's heads, not by the chunks the copy holds live: the version's entry purges its
     chunks, or the redaction call of that earlier version, which the copy holds, does
-    before it, which the dry run counts and leaves; a second apply finds none, and the
-    version redacted when the first kept its history row."""
+    before it, which the dry run counts and leaves; the apply keeps the version's history
+    row, and a second apply finds the version redacted."""
     from server.cli import restore_carry
     from server.core import instances
     from server.knowledge.store import connected_accounts
@@ -2182,8 +2182,9 @@ async def test_a_split_backup_s_chunks_of_a_version_it_lacks_go_under_an_older_h
         assert held() == (0 if apply else copied), out
     cleared = "only the rows its key and text select: the copy does not hold the version"
     skipped = "skipped: the copy does not hold the version"
-    if older == "kept":  # the apply kept the version's row, which the next finds redacted
-        kept = "skipped: redacted in the copy"
+    # The apply kept the version's row, which the next finds redacted.
+    kept = "skipped: redacted in the copy"
+    if older == "kept":
         assert statuses == [f"would issue, {cleared}", f"issued, {cleared}", kept]
     else:  # the earlier version's call took them, in the dry run as in the apply
-        assert statuses == [skipped] * 3
+        assert statuses == [skipped, skipped, kept]

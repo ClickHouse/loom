@@ -210,7 +210,9 @@ def restore_carry_removed(trace: str | None) -> dict[str, Removed] | None:
     return None if parts is None else parts.types
 
 
-_REDACTION_MARK = "@redaction/"
+# What follows the export time in the trace of a redacted version's history row an apply
+# wrote (`restore_carry_redaction_trace`).
+REDACTION_MARK = "@redaction/"
 
 
 class CarriedRedaction(NamedTuple):
@@ -228,7 +230,7 @@ def restore_carry_redaction_trace(exported_at: str, carried: CarriedRedaction) -
     writes for a redaction of a version the copy lacked:
     `restore-carry:<export time>@redaction/<schemas>/<key>:<version>:<next>,...`, each
     schema and key percent-encoded and each list sorted and joined by `,`."""
-    return f"{RESTORE_CARRY_TRACE}{exported_at}{_REDACTION_MARK}{_redaction_names(carried)}"
+    return f"{RESTORE_CARRY_TRACE}{exported_at}{REDACTION_MARK}{_redaction_names(carried)}"
 
 
 def _redaction_names(carried: CarriedRedaction) -> str:
@@ -245,7 +247,7 @@ def restore_carry_redaction(trace: str | None) -> CarriedRedaction | None:
     trace = trace or ""
     if not trace.startswith(RESTORE_CARRY_TRACE):
         return None
-    _, sep, named = trace.rpartition(_REDACTION_MARK)
+    _, sep, named = trace.rpartition(REDACTION_MARK)
     named_schemas, slash, named_shared = named.partition("/")
     if not (sep and slash):
         return None

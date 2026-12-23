@@ -15622,7 +15622,9 @@ in ClickHouse as before.
      them as decimal text, the second in Unix seconds; N's export counts a clear for a
      tombstone only when its row names the tombstone's second and its version, or the one
      below, and a clear's row N-1 wrote, which names neither, for none, so a tombstone
-     only an N-1 clear asked for is unproven and the apply leaves its key and exits 3.
+     only an N-1 clear asked for is unproven and the apply leaves its key and exits 3. A
+     clear that failed partway writes no audit row on either build, and N's retry names
+     only its own tombstones.
      N-1 answers without those fields, which are optional in every SDK, writes the input
      alone, and reads no subject field N adds. The audit rows are ordinary ones: a
      rollback needs no step.

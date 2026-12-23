@@ -637,6 +637,7 @@ class _Copy:
         # key the copy holds no row of, with its version, type and trace. And the history
         # rows `keep_history_redaction` was asked for, of a version it lacks, with its trace.
         self.tombstones: list[tuple[Any, ...]] = []
+        self.swept: list[str] = []
         self.redacted: list[tuple[Any, ...]] = []
 
         def issuer(name: str, answer: Any = None, *, at: int = 0) -> Any:
@@ -701,9 +702,19 @@ class _Copy:
             self.history.append((key, memory_id, version, self.names()))
 
         async def keep_history_tombstone(
-            key: Any, memory_id: str, version: int, *, memory_type: str, trace: str, **_: Any
+            key: Any,
+            memory_id: str,
+            version: int,
+            *,
+            memory_type: str,
+            expire_reason: str,
+            trace: str,
+            **_: Any,
         ) -> None:
+            if "keep_history_tombstone" in self.fail:
+                raise RuntimeError(f"keep_history_tombstone refused: {SECRET}")
             self.tombstones.append((key, memory_id, version, memory_type, trace))
+            self.swept.append(expire_reason)
 
         async def keep_history_redaction(
             key: Any, memory_id: str, version: int, *, trace: str, **_: Any
@@ -763,7 +774,7 @@ def _revoked() -> Any:
 def _versions(redacted_at: datetime | None) -> Any:
     """The copy's rows of the versions a read asks for, each with `redacted_at`."""
     return lambda sql, params: [
-        {"mid": m, "version": v, "redacted_at": redacted_at} for m, v in params["pairs"]
+        {"mid": m, "version": v, "redacted_at": redacted_at, "kept": 0} for m, v in params["pairs"]
     ]
 
 
@@ -1131,12 +1142,49 @@ def test_a_delete_of_a_key_the_copy_holds_no_live_row_of_retires_what_was_derive
     calls = [(identity, types, 10, versioned, a) for a in (False, True)]
     assert asked == ([] if held is None else calls)
     assert copy.issued == [] and copy.audits == []
-    # Over no row, the apply keeps the newest delete's tombstone in the copy's history,
-    # which a record of the copy reads it from.
+    # Over no row, before the read of what may be held derived from the value retires it,
+    # the apply keeps the newest delete's tombstone in the copy's history, which a record
+    # of the copy reads it from.
     carried = "10" if checked is None else f"10:{checked}"
     trace = f"restore-carry:{_iso(NOW)}@{carried}/0/{memory_type}:10:{DELETED_AT}"
     kept = [(identity, "m-k1", 10, memory_type, trace)]
-    assert copy.tombstones == (kept if retired and not tombstoned else [])
+    assert copy.tombstones == (kept if held is not None and not tombstoned else [])
+    assert copy.swept == [""] * len(copy.tombstones)
+
+
+@pytest.mark.parametrize("swept", ["", "blacklist.sweep:p-1"])
+def test_a_failed_history_tombstone_is_written_again_before_the_rows_are_retired(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    swept: str,
+) -> None:
+    """The copy holds no row of k1 and a search row of its deleted value. The apply keeps
+    the delete's tombstone in the copy's history before it retires that row, with a
+    sweep's marker for a sweep's: when that write fails, the entry fails and retires
+    nothing, and a run again writes it and retires the row."""
+    from server.memory.app import handlers
+
+    retired: list[bool] = []
+
+    async def retire(key: Any, kinds: Any, *, apply: bool, **_: Any) -> int:
+        retired.append(apply)
+        return 1
+
+    key = {"namespace": "n", "agent": "a", "user_id": "u1", "session_id": "-", "memory_key": "k1"}
+    ch = _copy(RecordingCH().on("AS lowest FROM loom.memory_embeddings", [key | {"lowest": 3}]))
+    copy = _Copy(monkeypatch, ch)
+    copy.heads = {"k1": None}
+    monkeypatch.setattr(handlers, "retire_headless", retire)
+    path = _record(tmp_path, _delete(AFTER, "k1", version=10) | {"swept": swept})
+    copy.fail.add("keep_history_tombstone")
+    assert _run(path, apply=True, ch=copy.ch) == 1
+    assert "v10 at " in (out := capsys.readouterr().out) and ": failed: " in out
+    assert retired == [] and copy.tombstones == []
+    copy.fail.clear()
+    assert _run(path, apply=True, ch=copy.ch) == 0
+    assert f"v10 at {_iso(AFTER)}: {_RETIRED}\n" in capsys.readouterr().out
+    assert retired == [True] and len(copy.tombstones) == 1 and copy.swept == [swept]
 
 
 def test_a_key_the_copy_holds_no_row_of_retires_what_each_of_its_deletes_removed(
@@ -1817,7 +1865,7 @@ def test_a_delete_the_record_does_not_prove_leaves_its_key_and_exits_3(
         assert copy.names() == (["memory.delete"] if apply else [])
     ((_, head),) = copy.issued
     assert head is copy.heads["k2"]
-    assert restore_carry._newest_deletes(path) == {("o", "n", "a", "u1", "-", "k2"): (10, None)}
+    assert restore_carry._newest_deletes(path)[0] == {("o", "n", "a", "u1", "-", "k2"): (10, None)}
     # Its key tombstoned in the copy since: nothing is left.
     copy.heads["k1"] = _head(1, tombstoned=True)
     assert _run(path, apply=True, ch=copy.ch) == 0
@@ -2538,7 +2586,9 @@ def test_the_copy_s_head_keeps_the_value_the_store_serves_and_loses_what_its_red
     from server.observability import audit
 
     def versions(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        return [{"mid": m, "version": v, "redacted_at": None} for m, v in params["pairs"]]
+        return [
+            {"mid": m, "version": v, "redacted_at": None, "kept": 0} for m, v in params["pairs"]
+        ]
 
     def heads(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         return [
@@ -2652,7 +2702,9 @@ def test_the_copy_s_head_loses_the_typed_records_the_store_s_redaction_deleted(
     from server.memory.domain.redaction_lineage import RecordStamp, Version
 
     def versions(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        return [{"mid": m, "version": v, "redacted_at": None} for m, v in params["pairs"]]
+        return [
+            {"mid": m, "version": v, "redacted_at": None, "kept": 0} for m, v in params["pairs"]
+        ]
 
     def heads(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         row = {"served": '"approved"', **_NOTHING_BESIDE}
@@ -2802,9 +2854,9 @@ def test_the_copy_s_heads_read_tells_what_each_holds_beside_its_value() -> None:
     ("held", "head", "target", "unscrubbed", "keeps", "status"),
     [
         ([], False, True, True, 0, "skipped: the copy does not hold the version"),
-        ([{"redacted_at": NOW}], False, True, True, 0, "skipped: redacted in the copy"),
+        ([{"redacted_at": NOW, "kept": 0}], False, True, True, 0, "skipped: redacted in the copy"),
         (
-            [{"redacted_at": None}],
+            [{"redacted_at": None, "kept": 0}],
             False,
             False,
             True,
@@ -2814,20 +2866,20 @@ def test_the_copy_s_heads_read_tells_what_each_holds_beside_its_value() -> None:
         # A mark on one physical row of a version the copy's history serves unmarked, a
         # marked row followed by an unmarked copy of it: `find_history_target` prefers the
         # marked row, and no earlier entry of this run scrubbed it, so it is scrubbed.
-        ([{"redacted_at": None}], False, True, False, 0, "issued"),
-        ([{"redacted_at": None}], False, True, True, 0, "issued"),
-        ([{"redacted_at": None}], True, True, True, 0, "issued"),
+        ([{"redacted_at": None, "kept": 0}], False, True, False, 0, "issued"),
+        ([{"redacted_at": None, "kept": 0}], False, True, True, 0, "issued"),
+        ([{"redacted_at": None, "kept": 0}], True, True, True, 0, "issued"),
         # The store's head serves the version's text: the copy's head keeps it, and the
         # copy's history does not.
         (
-            [{"redacted_at": None}],
+            [{"redacted_at": None, "kept": 0}],
             True,
             True,
             True,
             1,
             "issued, its value kept, which the store's head still serves",
         ),
-        ([{"redacted_at": None}], False, True, True, 1, "issued"),
+        ([{"redacted_at": None, "kept": 0}], False, True, True, 1, "issued"),
     ],
 )
 def test_a_carried_redaction_scrubs_a_version_the_copy_serves_unscrubbed(
@@ -2915,7 +2967,8 @@ def test_a_carried_redaction_scrubs_a_version_the_copy_serves_unscrubbed(
         would = "would issue"
     assert f"v4 at {_iso(AFTER)}: {would}\n" in dry
     read = copy.ch.statements("AND (memory_id, version) IN")[0]
-    assert read.params == {"org": "o", "pairs": [(entry["memory_id"], 4)]}
+    marks = {"carried": "restore-carry:", "kept": "@redaction/"}
+    assert read.params == {"org": "o", "pairs": [(entry["memory_id"], 4)], **marks}
     if status == "issued":
         ((args, kwargs),) = calls
         assert args[0] == "o" and args[2] == 4
@@ -2935,12 +2988,63 @@ def test_a_carried_redaction_scrubs_a_version_the_copy_serves_unscrubbed(
         }
         (audit,) = [a for op, a in copy.audits if op == "memory.redact"]
         assert audit["subject"]["redacted_by"] == "human:erin" and audit["namespace"] == "n"
-    elif status.startswith(("skipped: scrubbed with", "issued, its value kept")):
-        # The kept head's row: a later export carries it by that row (`_KEPT_HEADS`).
+    elif status.startswith(("skipped: scrubbed with", "issued, its value kept")) or not held:
+        # The kept head's row: a later export carries it by that row (`_KEPT_HEADS`); of a
+        # version the copy lacks, the row the apply kept of it ends it.
         (audit,) = [a for op, a in copy.audits if op == "memory.redact"]
         assert calls == [] and audit["subject"]["version"] == 4
+        assert len(copy.redacted) == (0 if held else 1)
     else:
         assert calls == [] and copy.audits == []
+
+
+@pytest.mark.parametrize("ended", [False, True])
+def test_a_kept_row_of_a_version_the_copy_lacked_is_scrubbed_again_until_its_redaction_ended(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    ended: bool,
+) -> None:
+    """The copy holds the version only by the history row an earlier apply kept of it,
+    which it writes before it scrubs. With no `memory.redact` row of that apply's, which
+    it writes once they are scrubbed, it stopped in between: the apply scrubs what the
+    version's key and text select again, and ends it. With that row, it finds the version
+    redacted."""
+    import server.memory.store as memory_repo
+
+    mid = _redaction(AFTER)["memory_id"]
+
+    def versions(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [
+            {"mid": m, "version": v, "redacted_at": AFTER, "kept": 1} for m, v in params["pairs"]
+        ]
+
+    def done(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [{"mid": mid, "version": 4, "last": NOW + timedelta(minutes=1)}] if ended else []
+
+    async def no_cache(org: str, memory_key: str, **_: Any) -> int:
+        return 0
+
+    ch = RecordingCH().on("FROM loom.memory FINAL", []).on("FROM loom.audit_log", done)
+    copy = _Copy(monkeypatch, _copy(ch.on("AND (memory_id, version) IN", versions)))
+    for name in (
+        "delete_llm_response_cache_by_key",
+        "delete_code_answers_by_key",
+        "delete_ask_precedents_by_key",
+    ):
+        monkeypatch.setattr(memory_repo, name, no_cache)
+    key = ("o", "n", "a", "u1", "-", "k")
+    copy.texts[key] = (True, set())
+    assert _run(_record(tmp_path, _redaction(AFTER)), apply=True, ch=copy.ch) == 0
+    out = capsys.readouterr().out
+    if ended:
+        assert f"v4 at {_iso(AFTER)}: skipped: redacted in the copy\n" in out
+        assert copy.absent == [] and copy.audits == []
+        return
+    only = "only the rows its key and text select: the copy does not hold the version"
+    assert f"v4 at {_iso(AFTER)}: issued, {only}\n" in out
+    assert len(copy.absent) == 1 and copy.texts[key] == (False, set())
+    assert [op for op, _ in copy.audits] == ["memory.redact"]
 
 
 def test_a_carried_redaction_of_a_version_the_copy_lacks_scrubs_what_its_key_and_text_select(
@@ -2955,7 +3059,8 @@ def test_a_carried_redaction_of_a_version_the_copy_lacks_scrubs_what_its_key_and
     and shared copies the record names in its trace, and its `memory.redact` row; the dry
     run counts them and writes nothing; the next apply finds none and skips the entry, as
     the dry run does. A copy of its text on the key that the redaction marked too is an
-    entry of its own, whose rows the first entry's run already took."""
+    entry of its own, whose rows the first entry's run already took, and whose row the
+    apply keeps too."""
     import server.memory.store as memory_repo
 
     held = {
@@ -3000,15 +3105,18 @@ def test_a_carried_redaction_of_a_version_the_copy_lacks_scrubs_what_its_key_and
     assert asked == each * 2 and copy.texts[key] == (False, {"shared-k"})
     assert copy.absent[1:] == [(key, entry["memory_id"], "c" * 64, {"apply": True, **flags})]
     trace = f"restore-carry:{_iso(NOW)}@redaction//"
-    assert copy.redacted == [(key, entry["memory_id"], 4, trace)]
-    ((op, audit),) = copy.audits
-    assert op == "memory.redact" and audit["subject"]["version"] == 4
+    assert copy.redacted == [(key, entry["memory_id"], v, trace) for v in (4, 5)]
+    assert [(op, a["subject"]["version"]) for op, a in copy.audits] == [
+        ("memory.redact", 4),
+        ("memory.redact", 5),
+    ]
     for apply in (True, False):
         assert _run(path, apply=apply, ch=copy.ch) == 0
         out = capsys.readouterr().out
         assert f"{line}{skipped}" in out and f"{copied}{skipped}" in out
-    assert len(copy.absent) == 4 and len(copy.audits) == 1 and copy.issued == []
-    assert len(copy.redacted) == 1
+    # This copy's reads do not see the rows it kept: each apply keeps them again.
+    assert len(copy.absent) == 4 and len(copy.audits) == 4 and copy.issued == []
+    assert len(copy.redacted) == 4
 
 
 def test_a_record_of_a_copy_carries_a_redaction_an_apply_kept_of_a_version_it_lacked(
@@ -3208,7 +3316,11 @@ def test_a_held_version_s_call_bounds_a_copy_an_earlier_entry_took_as_the_store_
     from server.memory.app import curation
 
     def versions(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        return [{"mid": m, "version": v, "redacted_at": None} for m, v in params["pairs"] if v == 5]
+        return [
+            {"mid": m, "version": v, "redacted_at": None, "kept": 0}
+            for m, v in params["pairs"]
+            if v == 5
+        ]
 
     async def none(*_: Any, **__: Any) -> int:
         return 0
@@ -3374,7 +3486,11 @@ def test_a_key_s_caches_an_earlier_entry_takes_leave_none_for_a_version_the_copy
     from server.memory.app import curation
 
     def versions(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        return [{"mid": m, "version": v, "redacted_at": None} for m, v in params["pairs"] if v == 4]
+        return [
+            {"mid": m, "version": v, "redacted_at": None, "kept": 0}
+            for m, v in params["pairs"]
+            if v == 4
+        ]
 
     def heads(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         if first != "beside":
@@ -3833,7 +3949,15 @@ def test_the_export_carries_a_head_an_earlier_apply_kept_with_what_it_cleared(
 )
 def test_the_copy_s_version_read_takes_each_version_s_newest_row() -> None:
     """On clickhouse-local. A version written again without the mark, which serves its
-    text again, reads unmarked, and one whose newest row holds the mark reads marked."""
+    text again, reads unmarked, and one whose newest row holds the mark reads marked. One
+    whose only row is the one an apply kept of a version its copy lacked reads `kept`;
+    one another row of holds it too does not."""
+    from server.memory.domain.delete_marks import (
+        REDACTION_MARK,
+        RESTORE_CARRY_TRACE,
+        CarriedRedaction,
+        restore_carry_redaction_trace,
+    )
     from tests.unit import clickhouse_local
 
     s = "a" * 64
@@ -3841,12 +3965,23 @@ def test_the_copy_s_version_read_takes_each_version_s_newest_row() -> None:
         _version_row("ns1", "k1", _M, 2, s, **cols)
         for cols in ({}, {"redacted_at": "2026-01-02 00:00:00"})
     )
-    params = {"org": "o", "pairs": [(_M, 2)]}
-    for rows, want in (((marked, text), None), ((text, marked), "2026-01-02 00:00:00")):
+    trace = restore_carry_redaction_trace(_iso(NOW), CarriedRedaction((), ()))
+    kept = _version_row(
+        "ns1", "k1", _M, 2, s, redacted_at="2026-01-02 00:00:00", source_trace=trace
+    )
+    other = _version_row("ns1", "k1", _M, 2, s, agent="b")
+    marks = {"carried": RESTORE_CARRY_TRACE, "kept": REDACTION_MARK}
+    params = {"org": "o", "pairs": [(_M, 2)], **marks}
+    for rows, want, held in (
+        ((marked, text), None, 0),
+        ((text, marked), "2026-01-02 00:00:00", 0),
+        ((kept,), "2026-01-02 00:00:00", 1),
+        ((kept, other), "2026-01-02 00:00:00", 0),
+    ):
         setup = [clickhouse_local.ddl("memory_versions")]
         setup += [_insert("memory_versions", r) for r in rows]
         (got,) = clickhouse_local.run(setup, restore_carry._COPY_VERSIONS, params)
-        assert (got["version"], got["redacted_at"]) == (2, want)
+        assert (got["version"], got["redacted_at"], got["kept"]) == (2, want, held)
 
 
 @pytest.mark.skipif(
@@ -5056,7 +5191,9 @@ def test_a_redaction_that_may_have_stopped_before_its_derived_rows_runs_again(
 
     def versions(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         mark = redacted_at.replace(tzinfo=None)
-        return [{"mid": m, "version": v, "redacted_at": mark} for m, v in params["pairs"]]
+        return [
+            {"mid": m, "version": v, "redacted_at": mark, "kept": 0} for m, v in params["pairs"]
+        ]
 
     last = redacted_at + timedelta(minutes=1)
     done = [{"mid": entry["memory_id"], "version": 4, "last": last}] if ended else []
@@ -5137,7 +5274,7 @@ class _Marks:
 
     def versions(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         return [
-            {"mid": m, "version": v, "redacted_at": self.marks[(m, v)]}
+            {"mid": m, "version": v, "redacted_at": self.marks[(m, v)], "kept": 0}
             for m, v in params["pairs"]
             if (m, v) in self.marks
         ]
@@ -5299,7 +5436,9 @@ def test_a_dry_run_lists_a_copy_only_by_a_real_hash_and_not_one_scrubbed_again(
 ) -> None:
     def versions(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         at = {4: None, 5: mark.replace(tzinfo=None) if mark else None}
-        return [{"mid": m, "version": v, "redacted_at": at[v]} for m, v in params["pairs"]]
+        return [
+            {"mid": m, "version": v, "redacted_at": at[v], "kept": 0} for m, v in params["pairs"]
+        ]
 
     ch = RecordingCH().on("FROM loom.memory FINAL", []).on("AND (memory_id, version) IN", versions)
     copy = _Copy(monkeypatch, _copy(ch))
@@ -5323,7 +5462,9 @@ def test_a_redaction_that_ended_after_the_point_by_the_stores_audit_runs_again(
 
     def versions(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         mark = marked.replace(tzinfo=None)
-        return [{"mid": m, "version": v, "redacted_at": mark} for m, v in params["pairs"]]
+        return [
+            {"mid": m, "version": v, "redacted_at": mark, "kept": 0} for m, v in params["pairs"]
+        ]
 
     ch = RecordingCH().on("FROM loom.memory FINAL", [])
     copy = _Copy(monkeypatch, _copy(ch.on("AND (memory_id, version) IN", versions)))
@@ -5480,7 +5621,9 @@ def test_a_second_apply_leaves_the_redactions_an_apply_ended_in_every_org(
 
     def versions(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         mark = marked.replace(tzinfo=None)
-        return [{"mid": m, "version": v, "redacted_at": mark} for m, v in params["pairs"]]
+        return [
+            {"mid": m, "version": v, "redacted_at": mark, "kept": 0} for m, v in params["pairs"]
+        ]
 
     other = "00000000-0000-0000-0000-0000000000a2"
     ids = {"o": _redaction(AFTER)["memory_id"], "p": other}
@@ -5539,7 +5682,10 @@ def test_a_copy_s_head_is_scrubbed_by_its_own_mark_and_gets_a_missing_history_ro
         return [{"mid": m, "version": v} | head for m, v in params["pairs"]]
 
     def versions(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        rows = [{"mid": m, "version": v, "redacted_at": redacted_at} for m, v in params["pairs"]]
+        rows = [
+            {"mid": m, "version": v, "redacted_at": redacted_at, "kept": 0}
+            for m, v in params["pairs"]
+        ]
         return rows if history else []
 
     ch = RecordingCH().on("FROM loom.memory FINAL", heads)
@@ -5596,7 +5742,9 @@ def test_a_kept_head_without_its_history_row_gets_one_once_cleared(
         return [{"mid": m, "version": v} | head for m, v in params["pairs"]]
 
     def versions(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        rows = [{"mid": m, "version": v, "redacted_at": None} for m, v in params["pairs"]]
+        rows = [
+            {"mid": m, "version": v, "redacted_at": None, "kept": 0} for m, v in params["pairs"]
+        ]
         return rows if history else []
 
     def ended(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:

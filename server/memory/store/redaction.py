@@ -461,6 +461,21 @@ _HISTORY_FROM_HEAD = (
 )
 
 
+def _version_params(key: IdentityKey, memory_id: str, version: int) -> dict[str, Any]:
+    """The parameters of `_VERSION_OF_KEY` for `key`'s version `(memory_id, version)`."""
+    org, namespace, agent, user_id, session_id, memory_key = key
+    return {
+        "org": org,
+        "ns": namespace,
+        "agent": agent,
+        "u": user_id,
+        "sid": session_id,
+        "key": memory_key,
+        "mid": memory_id,
+        "v": version,
+    }
+
+
 async def keep_history_row(
     key: IdentityKey, memory_id: str, version: int, *, ch: _CHClient | None = None
 ) -> None:
@@ -473,17 +488,7 @@ async def keep_history_row(
     the head too (`restore_carry._KEPT_HEADS`, `restore_carry._REDACTIONS`), and for a head
     before its delete's tombstone, which a redaction of the version reaches through it."""
     ch = ch or _default_client()
-    org, namespace, agent, user_id, session_id, memory_key = key
-    params = {
-        "org": org,
-        "ns": namespace,
-        "agent": agent,
-        "u": user_id,
-        "sid": session_id,
-        "key": memory_key,
-        "mid": memory_id,
-        "v": version,
-    }
+    params = _version_params(key, memory_id, version)
     held = await ch.query_one(_HISTORY_HELD, params)
     if held is None or not int(held["n"]):
         await ch.execute(_HISTORY_FROM_HEAD, params)
@@ -495,8 +500,9 @@ _IDENTITY_PARAMS = (
 _HISTORY_TOMBSTONE = (
     "INSERT INTO loom.memory_versions (org, namespace, agent, user_id, session_id, "
     "memory_key, memory_type, value, memory_id, version, status, tombstoned_at, created_at, "
-    f"updated_at, source_trace) SELECT {_IDENTITY_PARAMS}, {{type:String}}, '', {{mid:UUID}}, "
-    "{v:UInt64}, 'tombstoned', {at:DateTime}, {at:DateTime}, {at:DateTime}, {trace:String}"
+    f"updated_at, expire_reason, source_trace) SELECT {_IDENTITY_PARAMS}, {{type:String}}, '', "
+    "{mid:UUID}, {v:UInt64}, 'tombstoned', {at:DateTime}, {at:DateTime}, {at:DateTime}, "
+    "{reason:String}, {trace:String}"
 )
 
 
@@ -506,31 +512,23 @@ async def keep_history_tombstone(
     version: int,
     *,
     memory_type: str,
+    expire_reason: str,
     at: datetime,
     trace: str,
     ch: _CHClient | None = None,
 ) -> None:
     """Write a tombstone of `key` at `(memory_id, version)` and `at` (naive UTC) with
-    `trace` into loom.memory_versions alone, holding no value, when it holds no row of that
-    version: `loom restore-carry apply` writes it for a delete of a key a restored copy
-    holds no row of, once it retired what the copy held derived from the deleted value, so
-    a later export of the copy reads the delete from it (`restore_carry._DELETES`). A head
-    in loom.memory would serve nothing either, and its key's next write lands above it."""
+    `trace`, and a sweep's marker as `expire_reason` for a sweep's, into
+    loom.memory_versions alone, holding no value, when it holds no row of that version:
+    `loom restore-carry apply` writes it for a delete of a key a restored copy holds no row
+    of, before it retires what the copy holds derived from the deleted value, so a later
+    export of the copy reads the delete from it (`restore_carry._DELETES`). A head in
+    loom.memory would serve nothing either, and its key's next write lands above it."""
     ch = ch or _default_client()
-    org, namespace, agent, user_id, session_id, memory_key = key
-    params = {
-        "org": org,
-        "ns": namespace,
-        "agent": agent,
-        "u": user_id,
-        "sid": session_id,
-        "key": memory_key,
-        "mid": memory_id,
-        "v": version,
-    }
+    params = _version_params(key, memory_id, version)
     held = await ch.query_one(_HISTORY_HELD, params)
     if held is None or not int(held["n"]):
-        row = params | {"type": memory_type, "at": at, "trace": trace}
+        row = params | {"type": memory_type, "at": at, "reason": expire_reason, "trace": trace}
         await ch.execute(_HISTORY_TOMBSTONE, row)
 
 
@@ -561,17 +559,7 @@ async def keep_history_redaction(
     a restored copy lacks, once it scrubbed what the copy held of the version's text, so a
     later export of the copy reads the redaction from it (`restore_carry._REDACTIONS`)."""
     ch = ch or _default_client()
-    org, namespace, agent, user_id, session_id, memory_key = key
-    params = {
-        "org": org,
-        "ns": namespace,
-        "agent": agent,
-        "u": user_id,
-        "sid": session_id,
-        "key": memory_key,
-        "mid": memory_id,
-        "v": version,
-    }
+    params = _version_params(key, memory_id, version)
     held = await ch.query_one(_HISTORY_HELD, params)
     if held is None or not int(held["n"]):
         row = params | {"value": REDACTED_VALUE, "sha": content_sha256, "at": at}
