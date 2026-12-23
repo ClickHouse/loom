@@ -1499,6 +1499,60 @@ async def test_an_ask_marks_a_memory_set_passage_by_the_heads_of_its_parent_key(
     assert asked == [("o", "ns", ["incident"], None, None)]
 
 
+@pytest.mark.asyncio
+async def test_memory_get_of_a_memory_set_passage_reads_the_heads_of_its_parent_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when reading back a passage `memory.ask` cited as due answers `recheck_due`
+    false: `memory.get` of a memory.set chunk reads the heads of its key as the ask does,
+    and a conversation's passage, which holds no fact, reads none."""
+    from server.memory.api.models_crud import MemoryGetInput
+    from server.memory.app import handlers
+    from server.memory.store import reads
+    from server.observability import degradations
+
+    passed = _NOW - timedelta(days=1)
+    asked: list[Any] = []
+
+    async def parents(org: str, namespace: str, keys: list[str], **kw: Any) -> list[Any]:
+        asked.append((org, namespace, keys, kw.get("agent"), kw.get("user_id")))
+        return [
+            {"memory_key": "incident", "status": "active", "recheck_at": None},
+            {"memory_key": "incident", "status": "active", "recheck_at": passed},
+        ]
+
+    class _Chunks:
+        async def query_all(self, *_: Any, **__: Any) -> list[dict[str, Any]]:
+            return [
+                {"chunk_index": 2, "content": "a race", "parent_memory_key": "", "embedding_dim": 2}
+            ]
+
+    monkeypatch.setattr(handlers, "get_client", lambda: _Chunks())
+    monkeypatch.setattr(handlers, "naive_utc_now", lambda: _NOW)
+    monkeypatch.setattr(reads, "key_recheck_heads", parents)
+
+    def read(key: str) -> Any:
+        return handlers._get_chunk_with_neighbors(
+            MemoryGetInput(org="o", namespace="ns", agent="a", memory_key=key)
+        )
+
+    out = await read("chunk:memory.set:incident:2")
+    assert out.recheck_due and out.recheck_at == passed
+    assert asked == [("o", "ns", ["incident"], None, None)]
+    turn = await read("chunk:s:2")
+    assert not turn.recheck_due and turn.recheck_at is None and len(asked) == 1
+
+    async def fails(*_: Any, **__: Any) -> list[Any]:
+        raise TimeoutError
+
+    monkeypatch.setattr(reads, "key_recheck_heads", fails)
+    with degradations.scoped():
+        unread = await read("chunk:memory.set:incident:2")
+        noted = degradations.current()
+    assert unread.found and not unread.recheck_due
+    assert any("recheck_state_unread" in n for n in noted)
+
+
 def test_a_hit_whose_guidance_was_dropped_still_keeps_the_precedent_check() -> None:
     from server.memory.app.precedents import _has_recheck_time
 

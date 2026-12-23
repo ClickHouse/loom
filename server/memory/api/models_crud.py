@@ -273,7 +273,8 @@ class MemoryGetOutput(
     recheck_after_seconds: int = 0
     # True once `recheck_at` has passed on a row served as current: check it at its source
     # and confirm it (memory.verify, or a restatement) or replace it. False on an answer
-    # for another time.
+    # for another time. A passage of a long value's chunks answers its key's: true when a
+    # row of the key the caller may read is, beside the earliest `recheck_at` they hold.
     recheck_due: bool = False
     # Date the fact is ABOUT (distinct from valid_at) and how precisely the
     # source pinned it (0..1 per the extraction rubric; 0 = unscored).

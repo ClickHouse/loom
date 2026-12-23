@@ -387,6 +387,25 @@ async def test_a_memory_set_passage_reads_the_live_heads_of_its_key(
 
 
 @pytest.mark.asyncio
+async def test_reading_back_a_passage_an_ask_cited_as_due_says_it_is_due(ns: _Ns) -> None:
+    """`memory.get` of a passage of a due fact's memory.set chunks that `memory.ask` named
+    under `recheck_due_keys` answers `recheck_due` too."""
+    key = "incident/race"
+    text = "observed event. " * 110 + "The root cause of bug 109741 was a race."
+    await ns.call("memory.set", memory_key=key, value=text, recheck_at=_at(days=-1))
+
+    async def cited() -> list[str] | None:
+        out = await ns.call(
+            "memory.ask", query="The root cause of bug 109741", allow_synthesis=False
+        )
+        return [k for k in out["recheck_due_keys"] if k.startswith("chunk:")] or None
+
+    for passage in await eventually(cited, description="a due passage cited"):
+        read = await ns.get(passage)
+        assert read["found"] and read["recheck_due"] is True, passage
+
+
+@pytest.mark.asyncio
 async def test_lapsed_heads_with_earlier_times_leave_the_due_head_in_the_read(
     ns: _Ns, control_plane_url: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:

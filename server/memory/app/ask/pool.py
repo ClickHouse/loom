@@ -939,12 +939,10 @@ async def _mark_recheck(run: _AskRun) -> None:
             h._recheck_at, h._recheck_read = head.get("recheck_at"), True
             h.recheck_due = recheck.read_fields(head, now)["recheck_due"]
     for place, hits in passages.items():
-        held = parents.get(place, [])
-        times = [t for head in held if (t := head.get("recheck_at")) is not None]
-        due = any(recheck.read_fields(head, now)["recheck_due"] for head in held)
+        fields = recheck.passage_fields(parents.get(place, []), now)
         for h in hits:
-            h._recheck_at, h._recheck_read = min(times, default=None), True
-            h.recheck_due = due
+            h._recheck_at, h._recheck_read = fields["recheck_at"], True
+            h.recheck_due = fields["recheck_due"]
 
 
 async def _tag_belt(ranked: list[Any], search_input: Any) -> list[Any]:

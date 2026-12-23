@@ -347,6 +347,7 @@ async def _get_chunk_with_neighbors(input: MemoryGetInput) -> MemoryGetOutput:
         )
     rows = [r for r in rows if r is target or not held(r)]
     stitched = "\n\n".join(str(r["content"]) for r in rows)
+    passage = await _passage_recheck(input, chunk_parent_key(input.memory_key), bound)
 
     return MemoryGetOutput(
         found=True,
@@ -363,7 +364,33 @@ async def _get_chunk_with_neighbors(input: MemoryGetInput) -> MemoryGetOutput:
         pinned=False,
         tags=[],
         entities=[],
+        **passage,
     )
+
+
+async def _passage_recheck(
+    input: MemoryGetInput, parent: str, user_id: str | None
+) -> dict[str, Any]:
+    """The recheck state a read of a passage of `parent`'s memory.set chunks serves, read as
+    memory.ask reads it for a passage it cites (`ask.pool._mark_recheck`): from the live
+    heads of the key under each writer of `user_id` (the chunks' own bound) the request may
+    read. Nothing for a conversation's passage. Fail-open: the state is advisory."""
+    if not parent:
+        return {}
+    from server.memory.app.search.dispute_mark import MARK_TIMEOUT_S
+    from server.memory.store.reads import key_recheck_heads
+
+    try:
+        heads = await asyncio.wait_for(
+            key_recheck_heads(
+                input.org, input.namespace, [parent], scope=request_scope(), user_id=user_id
+            ),
+            MARK_TIMEOUT_S,
+        )
+    except Exception as e:  # noqa: BLE001 — the recheck state is advisory
+        degradations.partial("memory.get", "recheck_state_unread", e)
+        return {}
+    return recheck.passage_fields(heads, naive_utc_now())
 
 
 def same_user(row: Any, identity: Any) -> bool:

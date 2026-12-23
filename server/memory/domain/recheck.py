@@ -18,7 +18,7 @@ What a version writes (`next_columns`):
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
@@ -88,6 +88,17 @@ def read_fields(row: Any, now: datetime) -> dict[str, Any]:
     return {
         **columns,
         "recheck_due": state(columns["recheck_at"], now) == "due" and current(row, now),
+    }
+
+
+def passage_fields(heads: Sequence[Any], now: datetime) -> dict[str, Any]:
+    """What a read of a passage of a key's memory.set chunks serves about its recheck time,
+    from the live heads of that key (`reads.key_recheck_heads`): the writers of the key
+    share the chunks, so it is due when one of them is, at the earliest time they hold."""
+    times = [at for head in heads if (at := held(head)["recheck_at"]) is not None]
+    return {
+        "recheck_at": min(times, default=None),
+        "recheck_due": any(read_fields(head, now)["recheck_due"] for head in heads),
     }
 
 
