@@ -707,7 +707,8 @@ async def _emit_initialize_event(auth: Any, client_name: str | None) -> None:
 
 
 # What reading the caller's repositories may add to the handshake.
-_CONNECTION_WAIT_S = 1.0  # not a setting
+# not a setting: a read that outlasts it leaves the instructions without a repository
+_CONNECTION_WAIT_S = 1.0
 
 
 async def _code_connection(
