@@ -1137,10 +1137,10 @@ search, the **Status** and **Agent** selects, the tag filter and the drawer. For
 reader and a maintainer alike it leaves out **Add memory**, **Expire by filter**,
 **Insights**, the namespace guide, the getting-started checklist, row selection,
 **Restore** under recently deleted rows, the **Clean up**, **Recall** and **Copy rules**
-tabs, and the top bar's **New**. A trunk with no memory says "No memories in acme/shop yet" and that
-its rows are the file rules and team decisions agents save for the repository and, with
-**Read decisions from merged PR descriptions** on, the decisions those pull requests
-state.
+tabs, and the top bar's **New**. A trunk with no memory says "No memories in acme/shop
+yet" and that its rows are the file rules and team decisions agents save for the
+repository and, with **Read decisions from merged PR descriptions** on, the decisions
+those pull requests state.
 
 In the drawer a reader reads the value, provenance, evidence, links and history, the
 upstream changes of the rows it rests on (with **Open upstream** and **Compare**), and
@@ -3515,13 +3515,12 @@ The To decide tabs, in order:
 - **Learnings**: learnings proposed for promotion, with the curator's drafted answers.
 - **Other**: what waits in the worklist kinds that have no tab of their own (memories a
   person contradicted, misleading memories, evidence that changed, stale document
-  sections, team vocabulary terms and verifications, overdue stewardship reviews, suite drafts and questions), a section per kind that says
-  why its rows wait, each row opening where it is settled: a misleading memory opens
-  [Clean up](#clean-up) at its row. A question is named by its
-  text, as on the Worklist card, and a question whose text could not be read by its
-  inbox. A kind whose count was cut
-  short before it found any is named ("Evidence changed: the count was cut short before
-  it found any.").
+  sections, team vocabulary terms and verifications, overdue stewardship reviews, suite
+  drafts and questions), a section per kind that says why its rows wait, each row opening
+  where it is settled: a misleading memory opens [Clean up](#clean-up) at its row. A
+  question is named by its text, as on the Worklist card, and a question whose text could
+  not be read by its inbox. A kind whose count was cut short before it found any is named
+  ("Evidence changed: the count was cut short before it found any.").
 
 The Browse tabs, each shown to a role that reads it; an address that names one the role
 cannot read opens it with what the role needs. After them come the To decide tabs above

@@ -63,8 +63,15 @@ const REPORT_ROWS = 1000;
 const NO_IDS: ReadonlySet<string> = new Set();
 const NO_ROWS: CleanUpRow[] = [];
 
-/** The `data-focus-key` of a memory's row, which a link to it names too. */
-const focusKey = (memoryId: string) => `clean-up:${memoryId}`;
+/** The `data-focus-key` of a memory's row, which a link to it names too: two groups can list
+ *  one memory. */
+const focusKey = (group: CleanUpGroup, memoryId: string) => `clean-up:${group}:${memoryId}`;
+
+/** The memory a link opens the page at, by its key and, where the link has it, its id. */
+interface Link {
+  key: string;
+  id: string | null;
+}
 
 interface GroupRead {
   name: CleanUpGroup;
@@ -72,9 +79,9 @@ interface GroupRead {
   list: CleanUpPage | null;
   error: unknown;
   loadingMore: boolean;
-  /** Reads on until `enough` of the rows or the last page, `limit` rows at a time. Answers
-   *  the list then, or null when a page could not be read. */
-  extend: (enough: (rows: CleanUpRow[]) => boolean, limit?: number) => Promise<CleanUpPage | null>;
+  /** Reads on to the last page, or until `more`, the number of rows to read next, is 0.
+   *  Answers the list then, or null when a page could not be read. */
+  extend: (more: (rows: CleanUpRow[]) => number) => Promise<CleanUpPage | null>;
   /** Reads the rows on screen again. */
   refresh: () => void;
   retry: () => void;
@@ -92,13 +99,26 @@ function useGroup(name: CleanUpGroup): GroupRead {
   const onScreen = useRef(0);
   onScreen.current = list?.rows.length ?? 0;
 
+  const readOn = async (from: CleanUpPage, more: (rows: CleanUpRow[]) => number, signal?: AbortSignal) => {
+    let all = from;
+    for (let limit = more(all.rows); all.next && limit > 0; limit = more(all.rows)) {
+      const page: CleanUpPage = await readCleanUp({ org, namespace }, name, { limit, cursor: all.next, signal });
+      // A report made between two pages can list a row again.
+      const have = new Set(all.rows.map((r) => r.memory_id));
+      all = { ...all, rows: [...all.rows, ...page.rows.filter((r) => !have.has(r.memory_id))], next: page.next };
+    }
+    return all;
+  };
+
   useAbortableEffect(
     async (signal, live) => {
-      const limit = Math.min(PAGE_MAX, Math.max(PAGE, onScreen.current));
+      const shown = onScreen.current;
+      const limit = Math.min(PAGE_MAX, Math.max(PAGE, shown));
       try {
         const first = await readCleanUp({ org, namespace }, name, { limit, signal });
+        const all = await readOn(first, (rows) => Math.min(PAGE_MAX, shown - rows.length), signal);
         if (!live()) return;
-        setList(first);
+        setList(all);
         setError(null);
       } catch (e) {
         if (live()) setError(e);
@@ -107,18 +127,11 @@ function useGroup(name: CleanUpGroup): GroupRead {
     [org, namespace, name, memoriesVersion, asked],
   );
 
-  const extend: GroupRead["extend"] = async (enough, limit = PAGE) => {
+  const extend: GroupRead["extend"] = async (more) => {
     if (!list) return null;
-    let all = list;
     setLoadingMore(true);
     try {
-      while (all.next && !enough(all.rows)) {
-        const page: CleanUpPage = await readCleanUp({ org, namespace }, name, { limit, cursor: all.next });
-        // A report made between two pages can list a row again.
-        const have = new Set(all.rows.map((r) => r.memory_id));
-        all = { ...all, rows: [...all.rows, ...page.rows.filter((r) => !have.has(r.memory_id))], next: page.next };
-      }
-      const read = all;
+      const read = await readOn(list, more);
       setList((was) => (was === list ? read : was));
       return read;
     } catch (e) {
@@ -146,6 +159,17 @@ const rowsLeft = (list: CleanUpPage, expired: ReadonlySet<string>) =>
 const countOf = (list: CleanUpPage, rows: readonly CleanUpRow[]) =>
   list.next || list.total > REPORT_ROWS ? list.total - (list.rows.length - rows.length) : rows.length;
 
+/** The link in the address until its lookup ends, and what ends it. */
+function useLink(): [Link | null, (link: Link) => void] {
+  const key = useUrlParam("key");
+  const id = useUrlParam("id");
+  const navSeq = useStore((s) => s.navSeq);
+  // An object for each navigation: the same link opened again is looked up again.
+  const link = useMemo(() => (key ? { key, id } : null), [key, id, navSeq]);
+  const [ended, setEnded] = useState<Link | null>(null);
+  return [link === ended ? null : link, setEnded];
+}
+
 export function CleanUp() {
   const { org, namespace } = useIdentity();
   // Keyed by the namespace: nothing read or changed in one is drawn under another.
@@ -165,8 +189,7 @@ function Report() {
     const set = action === "expire" ? setExpired : setLowered;
     set((ids) => new Set([...ids, ...rows.map((r) => r.memory_id)]));
   }, []);
-  const linkKey = useUrlParam("key");
-  const linkId = useUrlParam("id");
+  const [link, endLink] = useLink();
 
   const absent = groups.some((g) => isOpAbsent(g.error));
   const nothing = groups.every(
@@ -199,8 +222,8 @@ function Report() {
               expired={expired}
               lowered={lowered}
               onApplied={onApplied}
-              linkKey={group.name === "misleading" ? linkKey : null}
-              linkId={linkId}
+              link={group.name === "misleading" ? link : null}
+              onLinkEnd={endLink}
             />
           ))}
         </div>
@@ -214,16 +237,16 @@ function Group({
   expired,
   lowered,
   onApplied,
-  linkKey,
-  linkId,
+  link,
+  onLinkEnd,
 }: {
   group: GroupRead;
   expired: ReadonlySet<string>;
   lowered: ReadonlySet<string>;
   onApplied: (action: CleanUpAction, rows: readonly CleanUpRow[]) => void;
-  /** The memory a link opens the group at, by its key and, where the link has it, its id. */
-  linkKey: string | null;
-  linkId: string | null;
+  /** The link to look up in the group. */
+  link: Link | null;
+  onLinkEnd: (link: Link) => void;
 }) {
   const { name, list, error, loadingMore } = group;
   const identity = useIdentity();
@@ -252,7 +275,7 @@ function Group({
   const [marked, setMarked] = useState<string | null>(null);
   const [landing, setLanding] = useState<string | null>(null);
   useLayoutEffect(() => {
-    const row = landing && keyedTarget(focusKey(landing));
+    const row = landing && keyedTarget(focusKey(name, landing));
     if (!row) return;
     setLanding(null);
     row.closest(".list-row")?.scrollIntoView?.({ block: "nearest" });
@@ -262,28 +285,35 @@ function Group({
 
   const read = list !== null && error === null;
   useEffect(() => {
-    if (!linkKey || !read) return;
-    const isLinked = (r: CleanUpRow) => (linkId ? r.memory_id === linkId : r.memory_key === linkKey);
+    if (!link || !read) return;
+    let live = true;
+    const isLinked = (r: CleanUpRow) => (link.id ? r.memory_id === link.id : r.memory_key === link.key);
     void group
-      .extend((all) => all.some(isLinked), PAGE_MAX)
+      .extend((all) => (all.some(isLinked) ? 0 : PAGE_MAX))
       .then((all) => {
-        if (!mounted.current) return;
+        if (!live) return;
         const row = all?.rows.find(isLinked);
         if (row) {
           setMarked(row.memory_id);
           setLanding(row.memory_id);
-        } else if (all) setSaid(notListed(linkKey));
-        // The address names the memory until it is found: other pages own `key` too.
-        setViewParam("key", null);
-        setViewParam("id", null);
+        } else if (all) setSaid(notListed(link.key));
+        // A link whose page could not be read stays in the address, for a reload to look up.
+        if (all) {
+          setViewParam("key", null);
+          setViewParam("id", null);
+        }
+        onLinkEnd(link);
       });
-  }, [linkKey, linkId, read]);
+    return () => {
+      live = false;
+    };
+  }, [link, read]);
 
   const loadMore = async () => {
     const from = document.activeElement;
     const shown = new Set(rows.map((r) => r.memory_id));
     const isNew = (r: CleanUpRow) => !shown.has(r.memory_id) && !expired.has(r.memory_id);
-    const all = await group.extend((read) => read.some(isNew));
+    const all = await group.extend((read) => (read.some(isNew) ? 0 : PAGE));
     // A person who moved on while the page was read keeps the focus; the last page takes the
     // button, and its focus, with it.
     const at = document.activeElement;
@@ -348,7 +378,7 @@ function Group({
       <p role="status" className="m-0 mb-2 text-sm empty:m-0">
         {said}
       </p>
-      {linkKey && linkId && <span hidden data-focus-pending={focusKey(linkId)} />}
+      {link?.id && error === null && <span hidden data-focus-pending={focusKey(name, link.id)} />}
       {error !== null ? (
         <ListState kind="error" things={GROUP_THINGS[name]} error={error} onRetry={group.retry} />
       ) : list === null ? (
@@ -378,6 +408,7 @@ function Group({
             {rows.map((r) => (
               <Row
                 key={r.memory_id}
+                group={name}
                 row={r}
                 namespace={identity.namespace}
                 active={isOpen(r) || r.memory_id === marked}
@@ -410,6 +441,7 @@ function Group({
 /** One memory: its key, which opens it, why it is listed, when it was last served and what
  *  it was written from. Memoised, so a tick draws one row again. */
 const Row = memo(function Row({
+  group,
   row,
   namespace,
   active,
@@ -418,6 +450,7 @@ const Row = memo(function Row({
   onToggle,
   onOpen,
 }: {
+  group: CleanUpGroup;
   row: CleanUpRow;
   namespace: string;
   active: boolean;
@@ -431,7 +464,7 @@ const Row = memo(function Row({
   const whyId = useId();
   return (
     <ListRow
-      data-focus-key={focusKey(row.memory_id)}
+      data-focus-key={focusKey(group, row.memory_id)}
       active={active}
       checked={checked}
       leading={

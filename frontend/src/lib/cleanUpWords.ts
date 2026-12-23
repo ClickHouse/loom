@@ -27,9 +27,15 @@ export const GROUP_THINGS: Record<CleanUpGroup, string> = {
 const DAY = { day: "numeric", month: "long" } as const;
 const localDay = new Intl.DateTimeFormat("en-GB", DAY);
 const utcDay = new Intl.DateTimeFormat("en-GB", { ...DAY, timeZone: "UTC" });
+const utcDayAndYear = new Intl.DateTimeFormat("en-GB", { ...DAY, year: "numeric", timeZone: "UTC" });
 
-/** A UTC day (`2026-11-03`) in words. */
-const dayOf = (day: string) => utcDay.format(new Date(day));
+const DAY_MS = 86_400_000;
+
+/** A UTC day (`2026-11-03`) in words, and with its year once that day has come round again. */
+function dayOf(day: string): string {
+  const at = Date.parse(day);
+  return (Date.now() - at >= 365 * DAY_MS ? utcDayAndYear : utcDay).format(at);
+}
 
 /** Why a group that needs 90 days of kept reads is not judged; `since` is "" where the
  *  server keeps none. */
@@ -48,9 +54,7 @@ export const LOWERED = "Confidence lowered";
 
 const RESTORE_DAYS = 14;
 const restoreUntil = (n: number) =>
-  `You can restore ${n === 1 ? "it" : "them"} until ${localDay.format(
-    Date.now() + RESTORE_DAYS * 24 * 60 * 60 * 1000,
-  )} from Memories > Recently deleted.`;
+  `You can restore ${n === 1 ? "it" : "them"} until ${localDay.format(Date.now() + RESTORE_DAYS * DAY_MS)} from Memories > Recently deleted.`;
 
 interface ActionWords {
   /** The button, with the number of memories selected. */

@@ -1,7 +1,7 @@
 /** The settings dialog shows and saves a memory namespace's proposal policy, its review
- *  rule, its coverage sweep and its daily clean-up. Each save is one register call that carries the whole
- *  policy (or the rule, or the sweep, null included) beside the settings a re-registration
- *  would otherwise reset. */
+ *  rule, its coverage sweep and its daily clean-up. Each save is one register call that
+ *  carries the whole policy (or the rule, or the sweep, null included) beside the settings
+ *  a re-registration would otherwise reset. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";

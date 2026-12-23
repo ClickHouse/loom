@@ -69,10 +69,10 @@ import { useCardSection } from "./section";
  * wait opens on Regression suites, a correction opens its record on the queue's
  * Corrections tab, a possibly stale section opens its document in the Library at the
  * section's callout, a possibly stale term opens Settings → Structure at its row, and a
- * misleading memory opens Memories → Clean up at its row. A
- * kind the answer did not read for the caller is one line with no number. Under the sections one line names the newest correction the
- * card's read found, where it found the kind listed. The card settles nothing: it links to
- * where a person does.
+ * misleading memory opens Memories → Clean up at its row. A kind the answer did not read
+ * for the caller is one line with no number. Under the sections one line names the newest
+ * correction the card's read found, where it found the kind listed. The card settles
+ * nothing: it links to where a person does.
  *
  * What the answer left out stands first, in the server's notes, and an answer with a note
  * never reads as empty. A kind that holds more than the card read says how many of it show
@@ -245,7 +245,7 @@ const KINDS: Record<string, KindSpec> = {
       view: "clean-up",
       query: { key: e.target_key, id: e.ref },
       name: `Open ${e.label} in Clean up`,
-      arriveFocus: `clean-up:${e.ref}`,
+      arriveFocus: `clean-up:misleading:${e.ref}`,
     }),
     stateWords: () => WAITING_FOR_REVIEW,
   },

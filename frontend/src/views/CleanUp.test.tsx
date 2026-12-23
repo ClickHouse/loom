@@ -206,6 +206,16 @@ describe("Clean up", () => {
     });
   });
 
+  it("writes a day's year once the day has come round again, as the server's reasons do", async () => {
+    report.misleading[""].rows = [
+      memory("deploy/window", { last_served_on: "2025-12-24" }),
+      memory("db/port", { last_served_on: "2025-12-23" }),
+    ];
+    page();
+    expect(await screen.findByText("Last served 24 December")).toBeInTheDocument();
+    expect(screen.getByText("Last served 23 December 2025")).toBeInTheDocument();
+  });
+
   it("expires the selected rows with one call for each writer, at the versions listed", async () => {
     report.misleading[""].rows = [
       memory("deploy/window"),
@@ -322,6 +332,42 @@ describe("Clean up", () => {
     expect(group("Misleading").getByRole("checkbox", { name: "Select ci/runner" })).toBeChecked();
   });
 
+  // Fails when "Load more" lands on the first row of the memory in the document: a memory
+  // that misled and was never reported used is in both groups.
+  it("focuses the row of the group it loaded where another group lists the memory too", async () => {
+    report.unused[""] = { rows: [memory("api/limit")], total: 2, next_cursor: "c1" };
+    report.unused.c1 = { rows: [memory("db/port")], total: 2 };
+    page();
+    await screen.findByRole("button", { name: "api/limit" });
+    await userEvent.click(group("No use reported").getByRole("button", { name: "Load more" }));
+    await waitFor(() => expect(group("No use reported").getByRole("button", { name: "db/port" })).toHaveFocus());
+  });
+
+  // Fails when a memory changed in the drawer folds a long list back to one read's rows.
+  it("reads every row on screen again, and keeps the selection, past the most one read takes", async () => {
+    const rows = Array.from({ length: 230 }, (_, i) => memory(`key/${i}`));
+    report.misleading[""] = { rows: rows.slice(0, 200), total: 300, next_cursor: "c1" };
+    report.misleading.c1 = { rows: rows.slice(200), total: 300, next_cursor: "c2" };
+    const { container } = page();
+    const drawn = () => container.querySelectorAll("[data-row-open]").length;
+    await waitFor(() => expect(drawn()).toBe(200));
+    await userEvent.click(screen.getByText("Load more"));
+    await waitFor(() => expect(drawn()).toBe(230));
+    await userEvent.click(screen.getByLabelText("Select key/229"));
+    reads.length = 0;
+    act(() => useStore.getState().bumpMemoriesVersion());
+    // As many as were on screen, and no more.
+    await waitFor(() =>
+      expect(reads.filter((r) => r.group === "misleading")).toMatchObject([
+        { limit: 200 },
+        { limit: 30, cursor: "c1" },
+      ]),
+    );
+    await act(async () => {});
+    expect(drawn()).toBe(230);
+    expect(screen.getByLabelText("Select key/229")).toBeChecked();
+  });
+
   it("opens at a linked memory on a later page, then drops it from the address", async () => {
     report.misleading[""] = { rows: [memory("deploy/window")], total: 3, next_cursor: "c1" };
     const namesake = memory("db/port", { memory_id: "id-other", agent: "codex" });
@@ -335,11 +381,38 @@ describe("Clean up", () => {
     expect(window.location.search).toBe("?namespace=team");
   });
 
-  it("says when a linked memory is no longer listed", async () => {
-    window.history.replaceState(null, "", "/clean-up?key=old%2Fkey");
+  it("opens at the same link again while the page is open", async () => {
+    const query = { key: "db/port", id: "id-db/port" };
+    window.history.replaceState(null, "", `/clean-up?${new URLSearchParams(query)}`);
     page();
+    const row = await screen.findByRole("button", { name: "db/port" });
+    await waitFor(() => expect(row).toHaveFocus());
+    act(() => row.blur());
+    act(() => useStore.getState().navigate("clean-up", { query }));
+    await waitFor(() => expect(row).toHaveFocus());
+    expect(new URLSearchParams(window.location.search).has("key")).toBe(false);
+  });
+
+  // The span makes the shell's arrival wait for the row: one left behind holds the focus
+  // back from the heading.
+  it("says when a linked memory is no longer listed, and lets the arrival go on", async () => {
+    window.history.replaceState(null, "", "/clean-up?key=old%2Fkey&id=id-old");
+    const { container } = page();
+    const pending = () => container.querySelector("[data-focus-pending]");
+    expect(pending()).toHaveAttribute("data-focus-pending", "clean-up:misleading:id-old");
     expect(await screen.findByText("old/key is no longer on this list.")).toHaveAttribute("role", "status");
+    expect(pending()).toBeNull();
     expect(window.location.search).toBe("");
+  });
+
+  it("keeps a linked memory in the address when a page of the list could not be read", async () => {
+    report.misleading[""] = { rows: [memory("deploy/window")], total: 2, next_cursor: "c1" };
+    report.misleading.c1 = { degraded: ["memory.clean_up: misleading_unread"] };
+    window.history.replaceState(null, "", "/clean-up?key=db%2Fport&id=id-db%2Fport");
+    const { container } = page();
+    expect(await screen.findByText(/^Couldn't load more/)).toBeInTheDocument();
+    expect(container.querySelector("[data-focus-pending]")).toBeNull();
+    expect(window.location.search).toBe("?key=db%2Fport&id=id-db%2Fport");
   });
 
   it("shows a viewer the rows with the actions unavailable", async () => {

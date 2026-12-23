@@ -1,10 +1,10 @@
-// The line and actions under a deleted or expired memory in Memories → Recently deleted. A decision
-// the cascade deleted for good (its document was removed for privacy) offers nothing; one
-// it retired with its document offers that document's restore, which brings the decision
-// back with it, before a restore of the decision alone. A row whose text is refused (its
-// trace says so, or the server refused its restore) says that, drops the document's
-// restore, which would not bring it back either, and keeps its own Restore in place,
-// unavailable with that reason.
+// The line and actions under a deleted or expired memory in Memories → Recently deleted. A
+// decision the cascade deleted for good (its document was removed for privacy) offers
+// nothing; one it retired with its document offers that document's restore, which brings
+// the decision back with it, before a restore of the decision alone. A row whose text is
+// refused (its trace says so, or the server refused its restore) says that, drops the
+// document's restore, which would not bring it back either, and keeps its own Restore in
+// place, unavailable with that reason.
 import { Button } from "@clickhouse/click-ui/Button";
 import { useEffect, useState } from "react";
 import { listKnowledge, type KnowledgeEntry, type MemoryListEntry, restoreKnowledge } from "../../api";
