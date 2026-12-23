@@ -27,7 +27,9 @@ def test_flattened_puts_each_included_routers_routes_in_its_place() -> None:
 def test_every_route_holds_the_routes_of_each_router_the_server_builds() -> None:
     """Fails when a module of the server builds a router whose routes the walk misses: one
     attached only where a setting is on that `attached_by_a_setting` does not name, whose
-    routes no test that reads every route would then see."""
+    routes no test that reads every route would then see. It judges the modules the app
+    and that list import, so a router in a module only a setting's branch imports is seen
+    only where another test imported it."""
     walked = {id(route) for route in every_route()}  # imports the app, and so each router
     missed = sorted(
         f"{name}.{attribute}"

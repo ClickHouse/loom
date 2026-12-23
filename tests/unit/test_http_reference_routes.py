@@ -6,14 +6,13 @@ its row; a row whose route is gone fails too."""
 from __future__ import annotations
 
 import re
-from pathlib import Path
 
 from server.identity.app.dashboard_routes import PAGE_SEGMENTS
 from server.operations.registry import ALL_OPERATIONS
-from tests.unit._docs_tables import cells, section
+from tests.unit._docs_tables import ROOT, cells, section
 from tests.unit.served_routes import every_route
 
-PAGE = Path(__file__).resolve().parents[2] / "docs/reference/http-api.md"
+PAGE = ROOT / "docs" / "reference" / "http-api.md"
 
 # How a row names a route, in its first cell: the method and the path in one code span
 # (`GET /v1/health`). A path served under several methods may give the earlier ones a
@@ -57,15 +56,18 @@ def _served() -> set[str]:
     """`"<METHOD> <path>"` of every route that is not an op route. A `HEAD` the framework
     answers on a `GET` route is not a route of its own, and a route with no method list (a
     mount) is named `* <path>`."""
-    op_paths = {op.http_path for op in ALL_OPERATIONS}
     served: set[str] = set()
     for route in every_route():
         methods = set(getattr(route, "methods", None) or {"*"})
         if "GET" in methods:
             methods.discard("HEAD")
-        if route.path not in op_paths:
-            served |= {f"{method} {route.path}" for method in methods}
-    return served
+        served |= {f"{method} {route.path}" for method in methods}
+    return served - _op_routes()
+
+
+def _op_routes() -> set[str]:
+    """`"POST <path>"` of every op route, which the op row stands for."""
+    return {f"POST {op.http_path}" for op in ALL_OPERATIONS}
 
 
 def test_every_route_that_is_not_an_op_route_has_a_row() -> None:
@@ -79,9 +81,8 @@ def test_every_row_names_a_route_the_server_serves() -> None:
     """Fails when a row names a method and path no route serves: a route that is gone, or
     a path the row misspells. The op row and the entries that stand for other routes are
     the only patterns."""
-    ops = {f"POST {op.http_path}" for op in ALL_OPERATIONS}
     patterns = {OP_ROW} | {entry for entry, _ in COVERED.values()}
-    unserved = sorted(_listed() - _served() - ops - patterns)
+    unserved = sorted(_listed() - _served() - _op_routes() - patterns)
     assert not unserved, f"{PAGE.name} lists routes the server does not serve: {unserved}"
 
 
