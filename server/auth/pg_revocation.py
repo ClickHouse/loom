@@ -27,6 +27,7 @@ from server.auth.revocation import (
     ORG_SCIM_PREFIX,
     SCIM_PREFIX,
     Revocation,
+    in_org_key,
 )
 from server.core import governance_journal, pg
 
@@ -40,9 +41,9 @@ _KINDS = (
     (ORG_SCIM_PREFIX, "org_scim"),
     (IN_ORG_PREFIX, "in_org"),
 )
-# A revocation in one org and its cutoff are keyed `<org>/<subject>`, the org a DNS label:
-# the subject is past the first `/`. A read by subject walks the two kinds' range of the
-# primary key, which holds only subjects revoked in one org.
+# A revocation in one org and its cutoff are keyed `<org>/<subject>`, the org encoded with
+# no `/` (`revocation.in_org_key`), so the subject is past the first `/`. A read by subject
+# walks the two kinds' range of the primary key: only subjects revoked in one org.
 _IN_ORG_SUBJECT = "substr(key, strpos(key, '/') + 1)"
 _IN_ORG_KINDS = "kind IN ('in_org', 'in_org_cutoff')"
 _PREFIX = {kind: prefix for prefix, kind in _KINDS}
@@ -268,10 +269,10 @@ async def active(
     if keys is not None:
         kinds, stored_keys = _pairs(keys)
         args += [kinds, stored_keys, pg.escape_text(subject or "")]
-        # An org's key is the org, a `/` and the subject. An org SCIM token's org and that of
-        # a revocation in one org are DNS labels, so the first `/` ends the org; an org admin
-        # removal's org may hold `/`, and every key that ends in `/` and the subject cuts it
-        # off in some org.
+        # An org's key is the org, a `/` and the subject. An org SCIM token's org (a DNS
+        # label) and that of a revocation in one org (encoded) hold no `/`, so the first `/`
+        # ends the org; an org admin removal's org may hold `/`, and every key that ends in
+        # `/` and the subject cuts it off in some org.
         where.append(
             f"({_IN_KEYS} OR (kind = 'org_scim' AND substr(key, strpos(key, '/') + 1) = $3) "
             f"OR ({_IN_ORG_KINDS} AND {_IN_ORG_SUBJECT} = $3) "
@@ -311,18 +312,19 @@ async def outright_among(lowered: Sequence[str]) -> list[dict[str, Any]]:
 async def org_outright_among(pairs: Sequence[tuple[str, str]]) -> list[dict[str, Any]]:
     """Those of the (org, subject) pairs (subjects lower-cased by Python) revoked outright in
     the org alone, by a revocation there or by the org's own SCIM token, each with its
-    `org`, `subject` and `reason` (`loom instance export`). Each such org is a DNS label
-    (`revocation.subject_org`, `revocation.scim_org`), so the first `/` of a key ends its
-    org."""
+    `org`, `subject` and `reason` (`loom instance export`). Both keys are the org as
+    `revocation.in_org_key` writes it, a `/` and the subject: an org SCIM token's org is a
+    DNS label, which that encoding leaves as it is."""
+    wanted = {in_org_key(org, s).removeprefix(IN_ORG_PREFIX).lower(): (org, s) for org, s in pairs}
     rows = await pg.fetch(
         "SELECT folded, reason FROM loom.revoked_tokens "
         "WHERE folded = ANY($1::text[]) AND issued_before IS NULL "
         f"AND kind IN ('org_scim', 'in_org') AND {_UNEXPIRED}",
-        [pg.escape_text(f"{org}/{subject}") for org, subject in pairs],
+        [pg.escape_text(k) for k in wanted],
     )
     found = []
     for r in rows:
-        org, _, subject = pg.unescape_text(r["folded"]).partition("/")
+        org, subject = wanted[pg.unescape_text(r["folded"])]
         found.append({"org": org, "subject": subject, "reason": pg.unescape_text(r["reason"])})
     return found
 

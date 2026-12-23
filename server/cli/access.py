@@ -661,7 +661,9 @@ def _cmd_revoke_token(args: argparse.Namespace) -> int:
     minted for S before T, so a token re-minted after the leak keeps working;
     with `--scim` it narrows SCIM's revocation of S instead (a subject a
     deactivation caught that is someone else's), waiting up to 10 s while SCIM
-    changes S. `--list` prints the unexpired revocations. A `--subject`
+    changes S. `--jti S --issued-before T` narrows the row keyed S itself, such as a
+    subject's row from before revocations named their org, which holds in every org.
+    `--list` prints the unexpired revocations. A `--subject`
     revocation with neither `--issued-before` nor `--expires-at` is for good,
     as `POST /v1/admin/revoke_subject` writes it (`server.auth.subject_revocation`):
     the tokens the subject made are also listed revoked. Run again, it writes
@@ -692,6 +694,9 @@ def _cmd_revoke_token(args: argparse.Namespace) -> int:
         # durable record: in the org a subject is revoked in, an end user's in their
         # org, and one that names no org (a jti, SCIM's) the deployment's ('-').
         audit_org = end_user_org or org or "-"
+        if org and (problem := await subject_revocation.unknown_org(org, token_id)):
+            print(f"  ✗ {problem}", file=sys.stderr)
+            return 2
         counts: dict[str, int] = {}
         kept = False
         if args.scim:
@@ -759,8 +764,10 @@ def _revoke_token_times(args: argparse.Namespace) -> tuple[Any, Any]:
         raise ValueError(
             f"--expires-at / --issued-before must be ISO-8601 (e.g. 2027-01-31T00:00:00Z): {e}"
         ) from e
-    if issued_before is not None and not args.subject:
-        raise ValueError("--issued-before narrows a --subject revocation; pass --subject")
+    if issued_before is not None and not (args.subject or args.jti):
+        raise ValueError("--issued-before narrows a --subject or --jti revocation; pass one")
+    if args.scim and not args.subject:
+        raise ValueError("--scim narrows SCIM's revocation of a subject; pass --subject")
     subject = (args.subject or "").strip()
     problem = principals.revocation_refusal(subject) if args.subject is not None else None
     if problem:
@@ -860,7 +867,7 @@ def _print_revoked(
     where = (
         f"in org {held_in}" if held_in else "that org's end user" if end_user else "in every org"
     )
-    if kind == "subject" and issued_before is not None:
+    if issued_before is not None:
         print(
             f" for tokens issued before {issued_before.isoformat()}Z "
             f"({where}; a token minted after that stays valid)",
@@ -942,15 +949,16 @@ def _add_revoke_token_parser(sub: Any) -> None:
         help="With --subject: the org whose subject it is, where the revocation holds: a "
         "subject name is unique only within an org, so the same name's account in another "
         "org keeps working. Run once per org to revoke a person in each. Required, except "
-        "for an end user's <org>/user:<id>, an `sa:` subject and --scim. In an org whose "
-        "name is not a DNS label it holds in every org.",
+        "for an end user's <org>/user:<id>, an `sa:` subject and --scim. An org this "
+        "deployment does not know is refused.",
     )
     p_revoke.add_argument(
         "--issued-before",
         default=None,
         metavar="ISO-8601",
         help="With --subject: revoke only the tokens issued (`iat`) before this "
-        "instant, so a token re-minted after a leak keeps working.",
+        "instant, so a token re-minted after a leak keeps working. With --jti: narrow the "
+        "row of that exact key the same way, such as a subject's row that names no org.",
     )
     p_revoke.add_argument(
         "--scim",

@@ -39,7 +39,6 @@ at boot and every `jwt_revocation_full_read_seconds`.
 from __future__ import annotations
 
 import asyncio
-import functools
 import heapq
 import logging
 import math
@@ -50,6 +49,7 @@ from collections.abc import AsyncIterator, Iterable, Mapping, Sequence, Set
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any, NamedTuple
+from urllib.parse import unquote
 
 from server.core import governance_journal, mode_steps, org_names, pg, readiness
 from server.core.principals import ID_PATTERN, SERVICE_ACCOUNT, USER, org_of_end_user_revocation
@@ -115,9 +115,9 @@ _revoked_before: dict[str, int] = {}
 CUTOFF_PREFIX = "\x00cutoff:"
 # Their snapshot, read beside `_revoked_before`.
 _cut_off: dict[str, int] = {}
-# The keys of the revocations in one org (`IN_ORG_PREFIX`, without `CUTOFF_PREFIX`) under
-# their subject lower-cased, for a token of no one org, which a revocation in any org refuses
-# (`_anywhere`). It may still hold a key no longer revoked: a reader looks each up above.
+# The keys of the revocations in one org (`IN_ORG_PREFIX`, cutoffs' without their prefix)
+# by subject lower-cased, for judging a token of no one org (`_anywhere`). A key may outlive
+# its row here, so a reader still looks each one up in the sets above.
 _in_orgs: Mapping[str, Set[str]] = {}
 # SCIM's revocation of a subject (server/auth/scim.py) is stored under
 # SCIM_PREFIX + subject, also beside the subject's own row, so an operator's
@@ -140,15 +140,14 @@ ORG_ADMIN_PREFIX = "\x00org_admin:"
 # the Postgres authority, where org SCIM tokens exist, and only for an org whose name is a
 # DNS label (`scim_org`), so the first `/` ends the org.
 ORG_SCIM_PREFIX = "\x00org_scim:"
-# A subject's revocation in one org (`/v1/admin/revoke_subject`, `loom revoke-token --subject
-# --org`) is stored under IN_ORG_PREFIX + "<org>/<subject>", and its cutoff under
-# CUTOFF_PREFIX + that key: a subject name is unique only within an org, so another org's
-# account of that name is untouched. The token check compares it with the token's org
-# (`jwt._check_revoked_in_org`), and a reader given the org takes it as the subject's own row
-# (`_own_keys`). Only an org whose name is a DNS label takes one (`subject_org`), so the first
-# `/` ends the org. A subject's own row, with no org, holds in every org: one written before
-# these keys existed, and one for an org of another name.
+# A subject's revocation in one org (`/v1/admin/revoke_subject`, `loom revoke-token
+# --subject --org`) is stored under `in_org_key`, its cutoff under CUTOFF_PREFIX + that
+# key: a subject name is unique only within an org, so another org's account of that name
+# is not touched (`jwt._check_revoked_in_org`). A subject's own row, which names no org,
+# holds in every org.
 IN_ORG_PREFIX = "\x00in_org:"
+# The orgs a revocation for every org names: none, or any.
+_EVERY_ORG = ("", "*")
 # The kinds of key that name an org, `<org>/<subject>` past the prefix.
 _ORG_KINDS = (
     (CUTOFF_PREFIX + ORG_ADMIN_PREFIX, "org_admin"),
@@ -337,52 +336,44 @@ def scim_org(org: str) -> str:
     return org if pg.enabled() and not org_names.label_refusal(org) else ""
 
 
-@functools.lru_cache(maxsize=4096)  # every token check asks it of the token's org
-def subject_org(org: str) -> str:
-    """The org a subject's revocation in `org` holds in alone: `org` when its name is a DNS
-    label; '' for any other ('', `*`, `-`, a name kept from before the rule), whose
-    revocation holds in every org: such a name may hold the `/` that ends the org in
-    `in_org_key`."""
-    return "" if org_names.label_refusal(org) else org
-
-
 def in_org_key(org: str, subject: str) -> str:
-    """The key of `subject`'s revocation in `org` alone."""
-    return f"{IN_ORG_PREFIX}{org}/{subject}"
+    """The key of `subject`'s revocation in `org` alone. The org's `%` and `/` are
+    percent-encoded, so the key's first `/` ends the org whatever its name."""
+    return f"{IN_ORG_PREFIX}{org.replace('%', '%25').replace('/', '%2F')}/{subject}"
 
 
 def subject_key(org: str, subject: str) -> str:
-    """The key a revocation of `subject` in `org` is stored under: its key in that org alone,
-    or the subject itself, which holds in every org, in an org `subject_org` keeps none for
-    and for a name that is no one org's: an end user's key (`<org>/user:<id>`), which names
-    its org, and an `sa:` subject (a bot, one of its agents, a token's own), which is unique
-    in the deployment."""
-    if not subject_org(org) or subject.startswith(SERVICE_ACCOUNT):
+    """The key a revocation of `subject` in `org` is stored under. An `sa:` name is unique
+    in the deployment and an end user's key names its org, so both keep their own key, as
+    does a revocation for every org ('' or `*`)."""
+    if (
+        org in _EVERY_ORG
+        or subject.startswith(SERVICE_ACCOUNT)
+        or org_of_end_user_revocation(subject)
+    ):
         return subject
-    return subject if org_of_end_user_revocation(subject) else in_org_key(org, subject)
+    return in_org_key(org, subject)
 
 
 def in_org_of(key: str) -> str:
-    """The org a subject's revocation key, or its cutoff's key, holds in alone; '' for one
-    that holds in every org."""
+    """The org a revocation key (or its cutoff's) holds in alone; '' for every org."""
     key = key.removeprefix(CUTOFF_PREFIX)
     if not key.startswith(IN_ORG_PREFIX):
         return ""
-    return key.removeprefix(IN_ORG_PREFIX).partition("/")[0]
+    return unquote(key.removeprefix(IN_ORG_PREFIX).partition("/")[0])
 
 
 def token_scope(org: str) -> str:
-    """The org a token's subjects are judged revoked in: the token's own, or `*`, any org,
-    for a token of no one org ('' or `*`), which may act in every org."""
-    return org if org not in ("", "*") else "*"
+    """The org a token's subjects are judged revoked in: the token's own, or `*` for a token
+    of no one org, which acts in every org and so is refused by a revocation in any."""
+    return "*" if org in _EVERY_ORG else org
 
 
 def _own_keys(subject: str, org: str) -> tuple[str, ...]:
-    """The keys that revoke `subject` as its own row does: its own, SCIM's and, in `org`, its
-    revocation in that org (`subject_org`) and, for an org `scim_org` names, that org's own
-    SCIM's."""
+    """The keys that revoke `subject` as its own row does: its own, SCIM's and, in one
+    `org`, its revocation there and, for an org `scim_org` names, that org's own SCIM's."""
     keys = [subject, SCIM_PREFIX + subject]
-    if subject_org(org):
+    if org not in _EVERY_ORG:
         keys.append(in_org_key(org, subject))
     if scim_org(org):
         keys.append(org_scim_key(org, subject))
@@ -429,25 +420,21 @@ def is_revoked(jti: str, *, issued_at: int | None = None, org: str = "") -> bool
 def revoked_in(subject: str, org: str, *, issued_at: int | None) -> bool:
     """`is_revoked` by `subject`'s revocation in `org` alone (with `*`, in any org), outright
     or by a cutoff before `issued_at`. Sync, hot-path safe."""
-    keys = [in_org_key(org, subject)] if subject_org(org) else _anywhere(subject, org)
+    keys = _anywhere(subject, org) if org == "*" else [in_org_key(org, subject)]
     return any(is_revoked(key, issued_at=issued_at) for key in keys)
 
 
-async def revoked_outright(jti: str, *, org: str = "") -> bool:
+async def revoked_outright(jti: str) -> bool:
     """`is_revoked` read from loom.revoked_tokens itself, for a check that
-    cannot wait for this process's copy to catch up with another's write. With `org`, a
-    subject's revocation in that org counts too (`subject_org`)."""
+    cannot wait for this process's copy to catch up with another's write."""
     from server.core.ch import decision_reads, get_client, own_write_reads
 
-    keys = [jti, SCIM_PREFIX + jti]
-    if subject_org(org):
-        keys.append(in_org_key(org, jti))
-    if any(key in _revoked_jtis for key in keys):
+    if is_revoked(jti):
         return True
     if pg.enabled():
         from server.auth import pg_revocation
 
-        return await pg_revocation.revoked_outright(keys, jti)
+        return await pg_revocation.revoked_outright([jti, SCIM_PREFIX + jti], jti)
     # Written a moment ago, maybe through another replica; a short read admits a revoked token.
     with own_write_reads(), decision_reads():
         row = await get_client().query_one(
@@ -459,7 +446,7 @@ async def revoked_outright(jti: str, *, org: str = "") -> bool:
             WHERE record_type = 'revocation_owed' AND id = {j:String}
               AND expires_at > toUInt32(now())
             """,
-            params={"j": jti, "keys": keys},
+            params={"j": jti, "keys": [jti, SCIM_PREFIX + jti]},
         )
     return row is not None
 
@@ -1019,7 +1006,7 @@ def _keys_of(subjects: list[str], org: str = "") -> list[str]:
     """Every key a revocation of `subjects` is stored under, in `org`: their own keys
     (`_own_keys`), and the cutoffs beside their own rows and their rows in `org`."""
     keys = {k for s in subjects for k in (CUTOFF_PREFIX + s, *_own_keys(s, org))}
-    if subject_org(org):
+    if org not in _EVERY_ORG:
         keys |= {CUTOFF_PREFIX + in_org_key(org, s) for s in subjects}
     return sorted(keys)
 
@@ -1029,7 +1016,7 @@ def _subject_of(key: str) -> str:
     names one."""
     key = key.removeprefix(CUTOFF_PREFIX).removeprefix(SCIM_PREFIX)
     if key.startswith((IN_ORG_PREFIX, ORG_SCIM_PREFIX)):
-        return key.partition("/")[2]  # the org is a DNS label: its first `/` ends it
+        return key.partition("/")[2]  # no org in these keys holds a `/`
     return key
 
 
@@ -1046,7 +1033,7 @@ async def _read_revocations(keys: list[str], anywhere: Sequence[str] = ()) -> li
     where = "jti IN {keys:Array(String)}"
     params: dict[str, Any] = {"keys": keys}
     if anywhere:
-        # An org's key is the org, a `/` and the subject, and the org is a DNS label.
+        # A key of one org is the org, a `/` and the subject, and the org holds no `/`.
         where = (
             f"({where} OR ((startsWith(jti, {{in_org:String}}) OR startsWith(jti, "
             "{in_org_cutoff:String})) AND substring(jti, position(jti, '/') + 1) IN "
@@ -1074,15 +1061,15 @@ def _as_pattern(prefix: str) -> str:
 
 
 # The org a stored key names, over `jti`: the org of an org admin removal or of a subject's
-# revocation in one org (or its cutoff), else the org of an end user's key
-# (`<org>/user:<id>`, under its own key, an operator cutoff's or SCIM's), else ''. It
-# answers what `list_active` gives a row as `org` and what
+# revocation in one org (or its cutoff, decoded as `in_org_key` encoded it), else the org of
+# an end user's key (`<org>/user:<id>`, under its own key, an operator cutoff's or SCIM's),
+# else ''. It answers what `list_active` gives a row as `org` and what
 # `principals.org_of_end_user_revocation` gives its subject. A key of one org with no org to
 # read, which no writer stores, answers NULL: it equals no org, so a listing kept to a
 # caller's orgs leaves the row out. `_key_org` reads it in Python.
 _NAMED_ORG = (
     "multiIf(match(jti, {oa:String}), nullIf(extract(jti, {oa_re:String}), ''),"
-    " match(jti, {io:String}), nullIf(extract(jti, {io_re:String}), ''),"
+    " match(jti, {io:String}), nullIf(decodeURLComponent(extract(jti, {io_re:String})), ''),"
     " extract(jti, {user_re:String}))"
 )
 _IN_ORG_PATTERN = f"^(?:{_as_pattern(CUTOFF_PREFIX)})?{_as_pattern(IN_ORG_PREFIX)}"
@@ -1119,13 +1106,24 @@ _REVOKER_PREFIXES = ("admin:", "process:", "human:")
 _REVOKER_BOT_PARAMS = {"by_re": f"^(?:{'|'.join(_REVOKER_PREFIXES)})?sa:([^:]+)"}
 
 
+def _org_key(key: str) -> tuple[str, str, str, str] | None:
+    """The kind, org, `/` and subject of a key `_ORG_KINDS` names, else None. The org of a
+    revocation in one org is read back as `in_org_key` encoded it."""
+    for prefix, kind in _ORG_KINDS:
+        if key.startswith(prefix):
+            org, slash, subject = key.removeprefix(prefix).partition("/")
+            if prefix.endswith(IN_ORG_PREFIX):
+                org = unquote(org)
+            return kind, org, slash, subject
+    return None
+
+
 def _key_org(key: str) -> str | None:
     """`_NAMED_ORG` of a stored key, for the rows Postgres holds under its authority; an org
     SCIM token's revocation names its org as an org admin removal does."""
-    for prefix, _kind in _ORG_KINDS:
-        if key.startswith(prefix):
-            org, slash, _ = key.removeprefix(prefix).partition("/")
-            return org if slash and org else None
+    if (parts := _org_key(key)) is not None:
+        _, org, slash, _ = parts
+        return org if slash and org else None
     return org_of_end_user_revocation(key.removeprefix(CUTOFF_PREFIX).removeprefix(SCIM_PREFIX))
 
 
@@ -1157,8 +1155,8 @@ def _active_where(subject: str | None, since: datetime | None) -> tuple[str, dic
     params: dict[str, Any] = {}
     if subject is not None:
         # An org admin key is the org, a `/` and the subject, and an org name may hold `/`:
-        # every key that ends in `/` and the subject cuts it off in some org. A revocation in
-        # one org is keyed the same, its org a DNS label, so its first `/` ends the org.
+        # every key that ends in `/` and the subject cuts it off in some org. A revocation
+        # in one org is keyed the same, but its org holds no `/`, so its first `/` ends it.
         where += (
             " AND (jti IN {keys:Array(String)} OR (startsWith(jti, {org_admin:String})"
             " AND endsWith(jti, concat('/', {subject:String})))"
@@ -1277,10 +1275,9 @@ def _listed(r: dict[str, Any]) -> dict[str, Any]:
     """A row as `list_active` answers it: its subject as `jti`, its `kind`, and the `org`
     of a key that names one."""
     key = str(r["jti"])
-    for prefix, kind in _ORG_KINDS:
-        if key.startswith(prefix):
-            org, _, subject = key.removeprefix(prefix).partition("/")
-            return {**r, "jti": subject, "kind": kind, "org": org}
+    if (parts := _org_key(key)) is not None:
+        kind, org, _, subject = parts
+        return {**r, "jti": subject, "kind": kind, "org": org}
     kind = "revocation"
     if key.startswith(CUTOFF_PREFIX):
         kind = "cutoff"

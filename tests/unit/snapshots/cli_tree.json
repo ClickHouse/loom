@@ -67905,7 +67905,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "With --subject: the org whose subject it is, where the revocation holds: a subject name is unique only within an org, so the same name's account in another org keeps working. Run once per org to revoke a person in each. Required, except for an end user's <org>/user:<id>, an `sa:` subject and --scim. In an org whose name is not a DNS label it holds in every org.",
+       "help": "With --subject: the org whose subject it is, where the revocation holds: a subject name is unique only within an org, so the same name's account in another org keeps working. Run once per org to revoke a person in each. Required, except for an end user's <org>/user:<id>, an `sa:` subject and --scim. An org this deployment does not know is refused.",
        "metavar": null
       },
       {
@@ -67920,7 +67920,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "With --subject: revoke only the tokens issued (`iat`) before this instant, so a token re-minted after a leak keeps working.",
+       "help": "With --subject: revoke only the tokens issued (`iat`) before this instant, so a token re-minted after a leak keeps working. With --jti: narrow the row of that exact key the same way, such as a subject's row that names no org.",
        "metavar": "ISO-8601"
       },
       {

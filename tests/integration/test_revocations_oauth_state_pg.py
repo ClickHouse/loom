@@ -6,7 +6,8 @@ ClickHouse's refresh grants; a revocation written in Postgres is seen by another
 next refresh and at once by `revoked_outright`; a subject's revocation in one org holds
 there alone; an outage past the max stale refuses every bearer and a refresh recovers;
 registration is bounded per address and deployment-wide; the sweeps and the reads use
-their indexes; and ClickHouse is sent no statement on either table (`server/auth/pg_revocation.py`, `server/auth/pg_oauth_store.py`)."""
+their indexes; and ClickHouse is sent no statement on either table
+(`server/auth/pg_revocation.py`, `server/auth/pg_oauth_store.py`)."""
 
 from __future__ import annotations
 
@@ -467,6 +468,19 @@ async def test_a_cutoff_holds_in_the_org_it_names(
     await in_one_org.a_cutoff_in_one_org(in_one_org.forget(monkeypatch))
     [(kind, _)] = await _stored(admin)
     assert kind == "in_org_cutoff"
+
+
+async def test_an_org_named_before_the_label_rule_keeps_its_revocation_to_itself(
+    admin: Any, ch: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As under ClickHouse alone; the listing kept to the org reads the bots Postgres holds,
+    which the upgrade's boot moved there first."""
+    await _boot(ch, "table_copied:service_accounts")
+    await _boot(ch, "table_copied:machine_identities")
+    legacy = await in_one_org.an_org_named_before_the_label_rule(in_one_org.forget(monkeypatch))
+    [(kind, key)] = await _stored(admin)
+    encoded = legacy.replace("%", "%25").replace("/", "%2F")
+    assert kind == "in_org" and key.startswith(f"{encoded}/ed-")
 
 
 async def test_a_row_from_before_the_upgrade_holds_in_every_org(

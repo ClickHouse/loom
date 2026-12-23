@@ -17041,15 +17041,17 @@ in ClickHouse as before.
      gate does not check this rule.
 
 733. **A subject's revocation names its org**
-     (`pg_migrations/154_revocations_in_one_org.sql`, which adds the kinds `in_org` and
+     (`pg_migrations/156_revocations_in_one_org.sql`, which adds the kinds `in_org` and
      `in_org_cutoff` under the Postgres authority; no ClickHouse migration, as the key is a
      `jti` string): N writes a subject's revocation and its cutoff in one org under
-     `revocation.in_org_key`, `\x00in_org:<org>/<subject>`, and refuses a token by the
-     revocations of its own org. N-1 reads no such key (a Postgres row of a kind it does not
-     know reads as a bare key no token carries), so a revocation N writes holds only on N's
-     replicas: N ships in the first release after 1.4, whose full stop covers it. The rows
-     N-1 wrote name no org and keep holding in every org on N, so the upgrade needs no step.
-     A rollback to N-1 stops enforcing the revocations in one org: before it, list them
+     `revocation.in_org_key`, `\x00in_org:<org>/<subject>` with the org's `%` and `/`
+     percent-encoded, and refuses a token by the revocations of its own org. N-1 reads no
+     such key (a Postgres row of a kind it does not know reads as a bare key no token
+     carries), so a revocation N writes holds only on N's replicas: N ships in the first
+     release after 1.4, whose full stop covers it. The rows N-1 wrote name no org and keep
+     holding in every org on N, so the upgrade needs no step;
+     `loom revoke-token --jti <subject> --issued-before <now>` narrows one of them. A
+     rollback to N-1 stops enforcing the revocations in one org: before it, list them
      (`loom revoke-token --list` shows each one's `org`) and block each subject at the
      identity provider, or revoke it in every org with `loom revoke-token --jti <subject>`,
      which also refuses the same name's account in every other org.

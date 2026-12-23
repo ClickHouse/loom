@@ -321,9 +321,10 @@ docker exec loom-server loom mint-token --subject oz@example.com --org acme \
 loom mint-token --subject triage --org acme \
   --namespace-role priv=admin --namespace-role pub=viewer --json
 
-# Retire one token, or every token of a subject issued before an instant
+# Retire one token, or every token of a subject in an org issued before an instant
 docker exec loom-server loom revoke-token --jti <jti> --reason "leaked"
-docker exec loom-server loom revoke-token --subject my-bot --issued-before 2030-01-01T00:00:00Z
+docker exec loom-server loom revoke-token --subject lee --org acme \
+  --issued-before 2030-01-01T00:00:00Z
 ```
 
 A permanent revocation cannot be given an expiry or narrowed to restore tokens

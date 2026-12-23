@@ -1259,11 +1259,12 @@ directly or through their tokens, that it ends. A subject name is an org's, so
 the revocation holds in `org` alone: the same name's account in another org keeps
 working, and a person with accounts in several orgs is revoked by one request per
 org. A token of no one org (`*`) is refused by its subject's revocation in any
-org; an `sa:` subject's revocation, one in an org whose name is not a DNS label
-and one written before revocations named their org hold in every org
-([tokens](../architecture/security.md#tokens)). `org` also picks the directory
-the spellings come from and the audit log each `token.revoked` row lands in, and
-an end user's subject, `<org>/user:<id>`, must name its own org. When the directory
+org; an `sa:` subject's revocation and one written before revocations named their
+org hold in every org ([tokens](../architecture/security.md#tokens)). An `org`
+this deployment does not know answers 422 and nothing is revoked, since a
+revocation there would refuse no token. `org` also picks the directory the
+spellings come from and the audit log each `token.revoked` row lands in, and an
+end user's subject, `<org>/user:<id>`, must name its own org. When the directory
 cannot be read, nothing is revoked and the request fails. A repeat answers the
 same and writes nothing more, so a caller retries until it gets a 200; a failure
 after the revocations landed (marking the tokens did not finish) is finished by
@@ -1311,6 +1312,14 @@ them as `agent.deployment.routes.revocations(params={"subject": ...})`. To let a
 person revoked outright back in, narrow the revocation rather than remove it:
 with `loom revoke-token --subject <it> --org <org> --issued-before <now>`, tokens
 made from then on work and everything from before stays dead.
+
+A subject's revocation written before revocations named their org (listed with no
+`org`) still holds in every org, and a revocation in one org leaves it as it is.
+To let another org's account of that name back in, first revoke the subject in
+the org it was meant for (`loom revoke-token --subject <it> --org <that org>`),
+then narrow the old row: `loom revoke-token --jti <it> --issued-before <now>`.
+Tokens issued before that instant stay dead in every org, and later ones are
+refused only in the org revoked.
 
 ## Session revocation events
 

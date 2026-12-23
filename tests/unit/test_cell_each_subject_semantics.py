@@ -33,6 +33,10 @@ def test_ordinary_cli_subject_is_recorded_and_finished_without_org_expansion(
     def no_org_expansion(*args: Any, **kwargs: Any) -> Any:
         raise AssertionError("the global command must not use org alias expansion")
 
+    async def known(org: str, subject: str) -> str:
+        return ""
+
+    monkeypatch.setattr(subject_revocation, "unknown_org", known)
     monkeypatch.setattr(subject_revocation, "record", record)
     monkeypatch.setattr(subject_revocation, "finish", finish)
     monkeypatch.setattr(subject_revocation, "revoke_in_org", no_org_expansion)

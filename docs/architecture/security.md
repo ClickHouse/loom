@@ -238,10 +238,13 @@ A subject name is an org's, as `user:<id>` is: a subject's revocation and its cu
 the org they hold in (`revocation.subject_key`), so the same name's account in another org
 keeps working, and a token is refused by the revocations in its own org of its subject and
 of the subjects it was made from. A token of no one org (`*`) is refused by its subject's
-revocation in any org. Three kinds of row still hold in every org: an `sa:` subject's, since
-a bot's name is unique in the deployment; one in an org whose name is not a DNS label; and
+revocation in any org. The key holds the org with its `%` and `/` percent-encoded, so an org
+name from before the DNS-label rule gets a revocation of its own too. Two kinds of row still
+hold in every org: an `sa:` subject's, since a bot's name is unique in the deployment, and
 one written before revocations named their org, which is never narrowed, since the directory
-cannot list every org a subject holds tokens in.
+cannot list every org a subject holds tokens in. A revocation in an org the deployment does
+not know (no configuration names it, no namespace of it is registered and the cell does not
+hold it) is refused, since it would refuse no token (`subject_revocation.unknown_org`).
 
 Operator cutoffs only advance. Every cutoff writer holds the same subject lease while
 reading and writing the cutoff. Revoking an account records every directory spelling
@@ -2408,10 +2411,9 @@ installs or clears it: any other answers 403 `AUTH_INSUFFICIENT`, the same for e
 name, and 503 while the orgs or a decision cannot be read. A subject's own revocation
 and its operator cutoff (`/v1/admin/revoke_subject`) hold in the org they name, but also
 refuse the subject's tokens of no one org, which act in every org, and hold in every org
-for an `sa:` subject or an org whose name is not a DNS label, so only such a caller
-writes them: any other answers 403 `AUTH_INSUFFICIENT`, the same for every subject and
-`issued_before` that are valid (422 otherwise), in a body whose org is active here and
-admits the caller, with
+for an `sa:` subject, so only such a caller writes them: any other answers 403
+`AUTH_INSUFFICIENT`, the same for every subject and `issued_before` that are valid
+(422 otherwise), in a body whose org is active here and admits the caller, with
 nothing written, and 503 while the orgs or a decision cannot be read. An end user's
 key, `<org>/user:<id>`, names its org, so it is decided in that org alone and revoked
 alone, with no spelling of the directory. An `sso.adopt` that applies

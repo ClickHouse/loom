@@ -1,7 +1,7 @@
 """Two orgs, each with an account named `ida`: revoking the subject in one org refuses that
 org's tokens, the tokens made from them there and its sign-in, and leaves the other org's
-account working, in either storage mode. The callers pass `fresh`, which makes this process
-another one that has read no revocation yet."""
+account working, in either storage mode, whatever the org's name. The callers pass `fresh`,
+which makes this process another one that has read no revocation yet."""
 
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ def _refused(token: str) -> bool:
 
 async def _signs_in(subject: str, org: str) -> bool:
     """Whether a sign-in of `subject` to `org` now gets tokens, read from the store as the
-    sign-in reads it (`oauth._finish_signin`)."""
+    dashboard sign-in reads it (`oauth._dashboard_signed_in`)."""
     return not await revocation.subjects_revoked([subject], issued_at=int(time.time()), org=org)
 
 
@@ -80,6 +80,27 @@ async def a_cutoff_in_one_org(fresh: Fresh) -> None:
     assert await revocation.cutoffs([bo], org=acme) == {}
     listed = await revocation.list_active(subject=bo)
     assert [(r["kind"], r.get("org")) for r in listed] == [("cutoff", initech)]
+
+
+async def an_org_named_before_the_label_rule(fresh: Fresh) -> str:
+    """An org name from before the DNS-label rule, here with a space, a capital, `/` and
+    `%`, gets a revocation of its own: `in_org_key` encodes its `%` and `/`, and every
+    reader, the listing's statement included, names the org as it is spelt. Returns it."""
+    legacy, acme = f"Initech Corp/{uuid.uuid4().hex[:6]}%", unique_org("acme")
+    ed = f"ed-{uuid.uuid4().hex[:8]}"
+    await subject_revocation.revoke_subject(ed, by="admin:test", org=legacy)
+    await fresh()
+    await revocation.refresh()
+    now = int(time.time())
+    assert _refused(_token(ed, legacy, issued_at=now))
+    assert not _refused(_token(ed, acme, issued_at=now))
+    assert not await _signs_in(ed, legacy)
+    assert await _signs_in(ed, acme)
+    listed = await revocation.list_active(subject=ed, orgs=[legacy])
+    assert [(r["kind"], r.get("org"), r["jti"]) for r in listed] == [("revocation", legacy, ed)]
+    assert await revocation.list_active(subject=ed, orgs=[acme]) == []
+    assert await revocation.named_orgs(subject=ed) == [legacy]
+    return legacy
 
 
 async def a_row_from_before_the_upgrade(fresh: Fresh) -> None:

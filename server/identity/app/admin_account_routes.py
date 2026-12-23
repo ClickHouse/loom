@@ -108,9 +108,9 @@ _BOT_ACTS_IN_EVERY_ORG = (
     "on the host"
 )
 _REVOKING_ASKS_EVERY_ORG = (
-    "a subject is revoked only for a caller every org admits, and an org refuses the subject "
-    "this token acts for: send it as a caller every org admits, or run "
-    "`loom revoke-token --subject --org` on the host"
+    "a subject's revocation also refuses its tokens that act in every org, so every org must "
+    "admit the caller, and an org refuses the subject this token acts for: send it as a "
+    "caller every org admits, or run `loom revoke-token --subject --org` on the host"
 )
 
 
@@ -688,10 +688,10 @@ async def revoke_subject(input: RevokeSubjectInput, info: Admin) -> dict[str, An
     tokens it made there revoked (see `loom revoke-token --subject`). A subject name is
     unique only within an org, so the same name's account in another org keeps working:
     revoking a person in every org is one request per org. A token of no one org (`*`) is
-    refused by its subject's revocation in any org. In an org whose name is not a DNS label
-    (one from before the rule) the revocation holds in every org, as one written before
-    revocations named their org does; an `sa:` subject (a bot, its agents, a token's own)
-    is unique in the deployment and is revoked by its name alone.
+    refused by its subject's revocation in any org. An `sa:` subject (a bot, its agents, a
+    token's own) is unique in the deployment and is revoked by its name alone. An `org`
+    this deployment does not know answers 422, since a revocation there would refuse no
+    token (`subject_revocation.unknown_org`).
 
     Outright by default; with `issued_before`, only those issued before it on any
     replica (to its next second, plus the clock skew replicas may have; an
@@ -727,6 +727,8 @@ async def revoke_subject(input: RevokeSubjectInput, info: Admin) -> dict[str, An
         raise _invalid(ValueError(problem))
     if not end_user_org:
         await _in_every_org(info, _REVOKING_ASKS_EVERY_ORG)
+        if problem := await subject_revocation.unknown_org(org, subject):
+            raise _invalid(ValueError(problem))
     # Taken once: an instant ahead of the server is clamped to its clock.
     at = None if input.issued_before is None else subject_revocation.cutoff(input.issued_before)
     if end_user_org:

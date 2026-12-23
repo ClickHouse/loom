@@ -1197,13 +1197,14 @@ releases the extra one.
 
 To offboard a JIT user, revoke their subject in its org
 (`loom revoke-token --subject <namespace> --org <org>`) and delete their account: JIT
-refuses while any inactive account in the org still naming their email is revoked outright. Deleting alone is not offboarding (its owner can do it),
-and removing the domain from `LOOM_OIDC_JIT_EMAIL_DOMAINS` stops only new accounts from it,
-not the sign-in of an account that exists; removing the person at the IdP stops both. A
+refuses while any inactive account in the org still naming their email is revoked
+outright. Deleting alone is not offboarding (its owner can do it), and removing the
+domain from `LOOM_OIDC_JIT_EMAIL_DOMAINS` stops only new accounts from it, not the
+sign-in of an account that exists; removing the person at the IdP stops both. A
 revocation of a subject has no undo and lasts ten years: to let an offboarded person back
-in, `loom claim-release` the revoked account, which clears its contact so it names no one.
-That is also what a release does to an offboarded account tidied up later: it lets the
-person sign up again, under a new subject.
+in, `loom claim-release` the revoked account, which clears its contact so it names no
+one. That is also what a release does to an offboarded account tidied up later: it lets
+the person sign up again, under a new subject.
 
 **An aggregator acting for its users.** A subject listed in `LOOM_TRUSTED_CALLERS` may send
 `X-Loom-On-Behalf-Of: <subject>`: the call runs as that subject and every ledger row records
@@ -1216,24 +1217,24 @@ with no Loom account. `-` is refused too (403): it stands for no caller, and a
 call that names it is not run as the trusted caller itself. A grant principal's spelling
 is no directory address either, nor is a service account's subject (`sa:`, in any case):
 `loom sso link` refuses it (422), and a sign-in whose provider sends it has no verified
-email. A subject revoked outright
-(`loom revoke-token --subject`) or
-deprovisioned through SCIM is not acted for (403), nor is a bot that `loom bot disable` has
-disabled, or one of its agents (`sa:<bot>`, `sa:<bot>:<agent>`): a disable leaves the
-agents' grants and ends the bot's tokens with a cutoff. Revoking a bot outright refuses
-acting for its agents too. Any other `sa:` subject (a dashboard token's, an agent sign-up
-token's, or one `loom mint-token` minted) is never acted for: it is a token's own subject,
-and its grants must not outlive the token. A token minted under a subject without `sa:`
+email. A subject revoked outright in the org a call acts in
+(`loom revoke-token --subject <it> --org <org>`) or deprovisioned through SCIM is not acted
+for (403), nor is a bot that `loom bot disable` has disabled, or one of its agents
+(`sa:<bot>`, `sa:<bot>:<agent>`): a disable leaves the agents' grants and ends the bot's
+tokens with a cutoff. Revoking a bot outright refuses acting for its agents too. Any other
+`sa:` subject (a dashboard token's, an agent sign-up token's, or one `loom mint-token`
+minted) is never acted for: it is a token's own subject, and its grants must not outlive the
+token. A token minted under a subject without `sa:`
 (`loom mint-token --subject support-bot`) reads to the server like a person's, so a trusted
-caller may act for it until `loom revoke-token --subject` revokes it outright. Mint a token
-that holds direct grants under an `sa:` name that no bot holds and that has no `:` in it,
-since a bot's subject and its agents' (`sa:<bot>:<agent>`) are acted for while the bot is
-active. A cutoff (`--issued-before`) ends a subject's own tokens but not a trusted caller's
-calls for a subject it still acts for (a person, an active bot or one of its agents). Empty
-disables the header. With self-signup open, act for email subjects (a sign-up name cannot
-spell one) or grant each handle in `LOOM_SELF_SIGNUP_ORG` before acting for it: a handle
-nothing reserves there is open to sign-up, and acting for it from a service account or
-another org grants nothing there.
+caller may act for it until `loom revoke-token --subject support-bot --org <org>` revokes it
+outright there. Mint a token that holds direct grants under an `sa:` name that no bot holds
+and that has no `:` in it, since a bot's subject and its agents' (`sa:<bot>:<agent>`) are
+acted for while the bot is active. A cutoff (`--issued-before`) ends a subject's own tokens
+but not a trusted caller's calls for a subject it still acts for (a person, an active bot or
+one of its agents). Empty disables the header. With self-signup open, act for email subjects
+(a sign-up name cannot spell one) or grant each handle in `LOOM_SELF_SIGNUP_ORG` before
+acting for it: a handle nothing reserves there is open to sign-up, and acting for it from a
+service account or another org grants nothing there.
 
 ## Bot flags
 
@@ -1423,12 +1424,15 @@ A subject name is an org's: `--org` names the org the revocation holds in, and t
 name's account in another org keeps working, so revoking a person in every org is one run
 per org. A token of no one org (`*`) is refused by its subject's revocation in any org. An
 end user's key (`<org>/user:<id>`) names its org, and an `sa:` name is unique in the
-deployment, so neither takes `--org`
-([revocation](../architecture/security.md#tokens)). `--issued-before` keeps a token
-re-minted after a leak working. Without `--expires-at` the
-row is kept for ten years. Revoking a service account from the dashboard
-(`/v1/me/service_accounts.revoke`) revokes its subject the same way, along with the grants
-the token held.
+deployment, so neither takes `--org` ([revocation](../architecture/security.md#tokens)). An
+org the deployment does not know is refused, since a revocation there would refuse no token.
+A subject's row from before revocations named their org still holds in every org; to free
+another org's account of that name, revoke the subject in the org meant, then narrow the old
+row with `loom revoke-token --jti <subject> --issued-before <now>`
+([deprovisioning](../operations/sso.md#deprovisioning-without-scim)). `--issued-before`
+keeps a token re-minted after a leak working. Without `--expires-at` the row is kept for ten
+years. Revoking a service account from the dashboard (`/v1/me/service_accounts.revoke`)
+revokes its subject the same way, along with the grants the token held.
 
 A `--subject` revocation with neither `--issued-before` nor `--expires-at` is for good: it
 also marks revoked, in their token lists, the service accounts and MCP tokens the subject

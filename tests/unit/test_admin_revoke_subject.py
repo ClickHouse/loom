@@ -2,12 +2,12 @@
 
 A platform admin revokes every token and sign-in session of a subject through
 the code `loom revoke-token --subject` runs (`server.auth.subject_revocation`):
-the subject's row refuses its tokens and the tokens it made, those tokens are
-listed revoked as a SCIM deactivation lists them, the revocation is audited in
-the org the request names, and a repeat answers the same. A subject's own
-revocation and its cutoff name no org and hold in every org, so with auth on
-they are written only for a caller every org admits; an end user's key names
-its org and is decided there.
+the subject's row in the org the request names refuses its tokens there and the
+tokens it made there, those tokens are listed revoked as a SCIM deactivation
+lists them, the revocation is audited in that org, and a repeat answers the same.
+The row also refuses the subject's tokens of no one org, so with auth on it is
+written only for a caller every org admits; an end user's key names its org and
+is decided there.
 """
 
 from __future__ import annotations
@@ -87,6 +87,7 @@ class _Store:
         self.audits: list[dict[str, Any]] = []
         self.busy_names: set[str] = set()  # a token name whose revoked row cannot be written
         self.directory_down = False
+        self.orgs = {"acme", "initech", "globex"}  # the orgs a namespace is registered in
 
     connected = False
 
@@ -126,6 +127,8 @@ class _Store:
             return next((r for r in live if r["name"] == p["name"]), None)
         if "reason, revoked_by, issued_before" in sql:  # a subject's own row
             return self.revoked().get(p["j"])
+        if "FROM loom.namespaces WHERE org = {org:String} LIMIT 1" in sql:  # a known org
+            return {"x": 1} if p["org"] in self.orgs else None
         return revocation_read(self.revocations, sql, params)
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
@@ -488,9 +491,9 @@ def _wrote_nothing(store: _Store) -> None:
 
 
 _REFUSED_BY_AN_ORG = (
-    "a subject is revoked only for a caller every org admits, and an org refuses the subject "
-    "this token acts for: send it as a caller every org admits, or run "
-    "`loom revoke-token --subject --org` on the host"
+    "a subject's revocation also refuses its tokens that act in every org, so every org must "
+    "admit the caller, and an org refuses the subject this token acts for: send it as a "
+    "caller every org admits, or run `loom revoke-token --subject --org` on the host"
 )
 
 
@@ -748,6 +751,7 @@ def test_an_email_reaches_the_login_handle_its_account_signs_in_with(store: _Sto
     assert [a["subject"]["token_id"] for a in store.audits] == ["lee@acme.io", "u-lee-1a2b"]
     assert {a["org"] for a in store.audits} == {"acme"}
     # Only the org named resolves spellings: elsewhere the email stands alone.
+    store.orgs.add("other")
     other = _client().post("/v1/admin/revoke_subject", json={**body, "org": "other"}).json()
     assert other["subjects"] == ["lee@acme.io"]
 
@@ -1016,6 +1020,108 @@ def test_the_cli_revokes_a_subject_in_the_org_it_names(
     assert cli.main(["revoke-token", "--subject", "acme/user:u-1", "--org", "globex"]) == 2
     assert cli.main(["revoke-token", "--subject", "sa:ci-0a1b2c"]) == 0  # the deployment's
     assert "sa:ci-0a1b2c" in store.revoked()
+
+
+@pytest.mark.parametrize(
+    ("org", "subject", "key"),
+    [
+        ("acme", "ida", "\x00in_org:acme/ida"),
+        ("Acme Corp", "ida", "\x00in_org:Acme Corp/ida"),  # a name from before the label rule
+        ("a/b%c", "ida", "\x00in_org:a%2Fb%25c/ida"),  # its first `/` still ends the org
+        ("acme", "b/c", "\x00in_org:acme/b/c"),
+        ("acme", "sa:ci-0a1b2c", "sa:ci-0a1b2c"),  # unique in the deployment
+        ("acme", "acme/user:u-1", "acme/user:u-1"),  # names its org
+        ("", "ida", "ida"),  # the cell's own, for every org
+        ("*", "ida", "ida"),
+    ],
+)
+def test_a_revocation_is_keyed_by_the_org_it_holds_in(org: str, subject: str, key: str) -> None:
+    """Fails when a subject's key names another org than the one it is revoked in, when
+    an `sa:` name, an end user's key or a revocation for every org is keyed by an org, or
+    when the org read back from the key or its cutoff's is not the org as it is spelt."""
+    assert revocation.subject_key(org, subject) == key
+    held_in = org if key != subject else ""
+    assert revocation.in_org_of(key) == held_in
+    assert revocation.in_org_of(revocation.CUTOFF_PREFIX + key) == held_in
+    if held_in:
+        assert revocation._listed({"jti": key}) == {
+            "jti": subject,
+            "kind": "revocation",
+            "org": org,
+        }
+        assert revocation._key_org(revocation.CUTOFF_PREFIX + key) == org
+
+
+def test_an_org_this_deployment_does_not_know_revokes_nothing(
+    store: _Store, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A misspelt org would hold a revocation that refuses no token. Fails when the route
+    or the CLI writes one, answers it as done, or refuses an `sa:` name or an end user's
+    key, which hold whatever org is named."""
+    initech = mint_token("ida", "initech", ["ns"], ["writer"])
+    answer = _client().post("/v1/admin/revoke_subject", json={"org": "initec", "subject": "ida"})
+    assert answer.status_code == 422 and "knows no org 'initec'" in answer.text
+    assert cli.main(["revoke-token", "--subject", "ida", "--org", "initec"]) == 2
+    assert "knows no org 'initec'" in capsys.readouterr().err
+    assert cli.main(["revoke-token", "--subject", "ida", "--org", "-"]) == 2
+    assert store.revocations == [] and store.audits == []
+    assert verify_token(initech).subject == "ida"
+    assert cli.main(["revoke-token", "--subject", "sa:ci-0a1b2c", "--org", "initec"]) == 0
+    body = {"org": "initec", "subject": "initec/user:u-1"}
+    assert _client().post("/v1/admin/revoke_subject", json=body).status_code == 200
+    assert sorted(store.revoked()) == ["initec/user:u-1", "sa:ci-0a1b2c"]
+
+
+def test_an_org_named_before_the_label_rule_keeps_its_revocation_to_itself(
+    store: _Store,
+) -> None:
+    """An org name that is not a DNS label, which may hold `/`, still gets a revocation of
+    its own. Fails when its key holds in every org, when its org is listed under another
+    spelling, or when another org's account of that name is refused."""
+    legacy = "Acme Corp/eu"
+    store.orgs.add(legacy)
+    answer = _client().post("/v1/admin/revoke_subject", json={"org": legacy, "subject": "ida"})
+    assert answer.status_code == 200, answer.text
+    assert list(store.revoked()) == ["\x00in_org:Acme Corp%2Feu/ida"]
+    with pytest.raises(TokenError, match="revoked"):
+        verify_token(mint_token("ida", legacy, ["ns"], ["writer"]))
+    assert verify_token(mint_token("ida", "acme", ["ns"], ["writer"])).org == "acme"
+    with pytest.raises(TokenError, match="revoked"):
+        verify_token(mint_token("ida", "*", ["ns"], ["writer"]))
+    listed = asyncio.run(revocation.list_active(subject="ida"))
+    assert [(r["kind"], r["org"], r["jti"]) for r in listed] == [("revocation", legacy, "ida")]
+
+
+def test_a_row_from_before_the_upgrade_is_narrowed_by_its_jti(
+    store: _Store, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A subject's row that names no org locks the name out of every org. Revoking it in
+    the org meant and narrowing the old row lets another org's account of that name back
+    in. Fails when the narrowing is refused, restores a token issued before it, or lets
+    the revoked org's account back in."""
+    from server.auth.jwt import _check_not_revoked, _check_revoked_in_org
+    from server.cli.access import _revocation_floor
+    from server.core.datetimes import as_aware_utc
+
+    def refused(org: str, iat: int) -> bool:
+        try:
+            _check_not_revoked({"sub": "ida", "iat": iat})
+            _check_revoked_in_org({"sub": "ida", "iat": iat}, org)
+        except TokenError:
+            return True
+        return False
+
+    asyncio.run(revocation.revoke("ida", reason="left", revoked_by="cli:root"))
+    assert cli.main(["revoke-token", "--subject", "ida", "--org", "initech"]) == 0
+    floor = as_aware_utc(_revocation_floor(store.revoked()["ida"]))
+    narrowing = ["revoke-token", "--jti", "ida", "--issued-before", floor.isoformat()]
+    assert cli.main(narrowing) == 0
+    assert "for tokens issued before" in capsys.readouterr().out
+    before, after = int(floor.timestamp()) - 1, int(floor.timestamp())
+    assert not refused("acme", after)
+    assert refused("acme", before) and refused("initech", before) and refused("initech", after)
+    scim = ["revoke-token", "--jti", "ida", "--scim", "--issued-before", floor.isoformat()]
+    assert cli.main(scim) == 2 and "pass --subject" in capsys.readouterr().err
 
 
 def test_a_cli_revocation_that_lapses_leaves_the_token_list_alone(

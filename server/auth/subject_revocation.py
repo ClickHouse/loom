@@ -1,20 +1,15 @@
 """Revoking a subject: what `loom revoke-token` and `POST /v1/admin/revoke_subject`
 share, so the two cannot drift.
 
-A subject is revoked in one org: a subject name is unique only within an org, so another
-org's account of that name keeps working. Outright, the subject's row in that org in
-loom.revoked_tokens (`revocation.revoke` with the org, keyed by `revocation.subject_key`)
-refuses every token of the org whose `sub` is the subject, every token of the org it made
-or that descends from one of its tokens (their `creator` and `parent_subjects`), and every
-refresh of its sign-in sessions there. Up to an instant, a cutoff does the same for what was
-issued before it, so a later sign-in works; it is written beside that row
-(`revocation.record_cutoff`), so whatever that row says stays in force. An end user's key,
-which names its org, and an `sa:` name, unique in the deployment, are keyed by the subject
-alone, and so is a revocation for no one org (the cell's own, `org` ''), which holds in
-every org as a row written before the org-keyed rows does. Every mint and refresh reads
-revocations from their store, so neither makes the subject a token it refuses. The tokens it
-ends are then marked revoked in their token lists, freeing their names, as a SCIM
-deactivation does (`service_accounts.revoke_created_by`).
+A subject is revoked in one org (`revocation.subject_key`), since a subject name is unique
+only within an org. Outright, its row refuses that org's tokens whose `sub` is the subject,
+the tokens it made there or that descend from one of its tokens (their `creator` and
+`parent_subjects`), and every refresh of its sign-in sessions there. Up to an instant, a
+cutoff does the same for what was issued before it, so a later sign-in works; it is written
+beside that row (`revocation.record_cutoff`), so whatever that row says stays in force.
+Every mint and refresh reads revocations from their store, so neither makes the subject a
+token it refuses. The tokens it ends are then marked revoked in their token lists, freeing
+their names, as a SCIM deactivation does (`service_accounts.revoke_created_by`).
 
 `record` writes the revocation (or finds one that already covers it) and
 `finish` counts and marks what it ends and audits it: a failure in `record`
@@ -31,6 +26,8 @@ from typing import Any
 
 from server.auth import revocation
 from server.core.datetimes import as_aware_utc
+from server.core.errors import BackendUnavailableError, LoomServerError
+from server.core.listed_names import quoted_name
 from server.core.principals import org_of_end_user_revocation
 from server.observability import audit
 
@@ -44,6 +41,35 @@ def cutoff(issued_before: datetime) -> datetime:
     clocks would refuse sign-ins still to come."""
     at = revocation.past_every_token_before(as_aware_utc(issued_before))
     return min(at, revocation.from_now_on())
+
+
+async def unknown_org(org: str, subject: str) -> str:
+    """Why `subject` is not revoked in `org` ('' when it is): a revocation in an org this
+    deployment does not know would refuse no token, so a misspelt org is refused rather
+    than answered as done. An org is known when the configuration names it, a namespace of
+    it is registered, or this cell holds it. An `sa:` name and an end user's key are not
+    keyed by `org` (`revocation.subject_key`), so they are never refused here. Raises 503
+    when the org cannot be looked up."""
+    from server.auth import identity_index, tenancy
+    from server.core import cell
+    from server.settings import settings
+
+    if revocation.subject_key(org, subject) == subject:
+        return ""
+    try:
+        if org in cell.configured_orgs_here() or await identity_index.holds_registry_rows(org):
+            return ""
+        if settings.cell and await tenancy.is_held(org, unread_raises=True):
+            return ""
+    except LoomServerError:
+        raise
+    except Exception as e:  # re-raised as 503: an org not looked up revokes nothing
+        raise BackendUnavailableError(f"org {quoted_name(org)} could not be looked up") from e
+    return (
+        f"this deployment knows no org {quoted_name(org)}, so a revocation there would refuse "
+        "no token: check the name (a token of an org that holds nothing yet is revoked by its "
+        "jti)"
+    )
 
 
 async def audit_revocation(

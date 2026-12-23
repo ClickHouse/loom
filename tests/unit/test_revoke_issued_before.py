@@ -127,6 +127,8 @@ class _FakeCH:
         self.disconnected += 1
 
     async def query_one(self, sql: str, params: Any = None, **_: Any) -> dict[str, Any] | None:
+        if "FROM loom.namespaces WHERE org" in sql:  # acme holds a namespace
+            return {"x": 1} if params["org"] == "acme" else None
         return revocation_read(self.rows, sql, params)
 
     async def insert(self, table: str, rows: list[dict[str, Any]]) -> None:
@@ -181,11 +183,11 @@ def test_cutoff_cells_from_ch_parse_as_datetime_or_epoch() -> None:
 # ---- CLI ----------------------------------------------------------------------
 
 
-def test_cli_issued_before_needs_subject(
+def test_cli_issued_before_needs_a_subject_or_jti(
     fake_ch: _FakeCH, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    rc = cli.main(["revoke-token", "--jti", "abc", "--issued-before", "2026-09-17T16:30:00Z"])
-    assert rc == 2 and "--subject" in capsys.readouterr().err
+    rc = cli.main(["revoke-token", "--list", "--issued-before", "2026-09-17T16:30:00Z"])
+    assert rc == 2 and "--subject or --jti" in capsys.readouterr().err
     assert fake_ch.inserts == [] and fake_ch.connects == 0
 
 

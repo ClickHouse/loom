@@ -197,6 +197,8 @@ class _FakeCH:
         self.disconnected += 1
 
     async def query_one(self, sql: str, params: Any = None, **_: Any) -> dict[str, Any] | None:
+        if "FROM loom.namespaces WHERE org" in sql:  # acme holds a namespace
+            return {"x": 1} if params["org"] == "acme" else None
         return revocation_read(self.rows, sql, params)
 
     async def insert(self, table: str, rows: list[dict[str, Any]], *a: Any, **kw: Any) -> None:
