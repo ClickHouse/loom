@@ -43,6 +43,7 @@ from server.knowledge.app.item_links_write import links_open as gate_of_the_buil
 from server.knowledge.app.item_links_write import may_hold_rows as rows_of_the_build
 from server.knowledge.app.source_governance import PassReads
 from server.knowledge.domain.addresses import key
+from server.knowledge.domain.assigned_source import assigned_uri
 from server.knowledge.domain.item_links import (
     _SOURCE_KINDS,
     FAILED_ALONE,
@@ -74,6 +75,7 @@ from server.knowledge.domain.sources import (
     turn_lease_name,
 )
 from server.knowledge.store import item_links as store
+from server.knowledge.store import source_rules as source_rules_store
 from server.knowledge.store.documents import DocumentRow
 from server.knowledge.store.item_links import DerivationRecord
 from server.settings import settings
@@ -99,6 +101,13 @@ class Store:
         # (namespace, source key, bound) of each read of pending items
         self.pending_reads: list[tuple[str, str, int]] = []
         self.tags: list[str] = []
+        # the live profile rows of every source, and each read's (namespace, names)
+        self.profiles: list[dict[str, Any]] = []
+        self.profile_reads: list[tuple[str, list[str]]] = []
+        # the id each (namespace, source name) is registered under, as the registry holds it
+        self.registered: dict[tuple[str, str], str] = {}
+        # the (namespace, source name) keys of each read of the registry by name
+        self.kind_reads: list[list[tuple[str, str]]] = []
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> Store:
         for name in (
@@ -114,6 +123,8 @@ class Store:
             "insert_derivations",
         ):
             monkeypatch.setattr(store, name, self._tagged(getattr(self, name)))
+        monkeypatch.setattr(source_rules_store, "profile_rows", self.profile_rows)
+        monkeypatch.setattr(item_links_write.sources_store, "source_kinds", self.source_kinds)
         return self
 
     def _tagged(self, call: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
@@ -122,6 +133,26 @@ class Store:
             return await call(*args, **kwargs)
 
         return tagged
+
+    async def source_kinds(
+        self, org: str, names: Sequence[tuple[str, str]], ids: Sequence[str], **_: Any
+    ) -> list[tuple[str, str, str, str]]:
+        self.kind_reads.append(list(names))
+        return [
+            (ns, n, self.registered[(ns, n)], "gdrive")
+            for ns, n in names
+            if (ns, n) in self.registered
+        ]
+
+    async def profile_rows(
+        self, org: str, namespace: str, names: Sequence[str], kinds: Sequence[str], **_: Any
+    ) -> list[dict[str, Any]]:
+        self.profile_reads.append((namespace, sorted(names)))
+        return [
+            r
+            for r in self.profiles
+            if r["namespace"] == namespace and r["source_name"] in names and r["kind"] in kinds
+        ]
 
     def _insert(self, table: str, into: list[dict[str, Any]], rows: list[dict[str, Any]]) -> None:
         if table in self.fail:
@@ -428,7 +459,7 @@ def refs_of(i: DeriveInput) -> Contribution:
     )
 
 
-REFS = Contributor(("field:",), refs_of)
+REFS = Contributor("links", ("field:",), refs_of)
 
 
 @pytest.fixture
@@ -905,7 +936,9 @@ async def test_contributors_run_off_the_loop_past_the_threshold(
         ran_on.append(threading.get_ident())
         return Contribution()
 
-    monkeypatch.setattr(item_links_write, "_CONTRIBUTORS", (Contributor(("field:",), step),))
+    monkeypatch.setattr(
+        item_links_write, "_CONTRIBUTORS", (Contributor("links", ("field:",), step),)
+    )
     await on_wave([stored(doc("kb://docs/big.md", content="x" * 20_000))])
     await on_wave([stored(doc("kb://docs/small.md", content="x" * 1_000))])
     loop_thread = threading.get_ident()
@@ -949,10 +982,27 @@ async def test_pushed_documents_are_not_derived(
         called.append(i.item.owner_uri)
         return Contribution()
 
-    monkeypatch.setattr(item_links_write, "_CONTRIBUTORS", (Contributor(("field:",), spy),))
+    monkeypatch.setattr(
+        item_links_write, "_CONTRIBUTORS", (Contributor("links", ("field:",), spy),)
+    )
     await on_wave([stored(doc("kb://docs/p.md", actor="agent:bot"))])
     await on_wave([stored(doc("kb://docs/q.md", tags=()))])
     assert called == []
+
+
+async def test_a_worker_copy_derives_no_link_of_its_text(links: Store) -> None:
+    """A worker source takes no profile and its items are its worker's: its copy's text
+    states no link, where a synced item's does under the defaults, and the copy still
+    takes its current record."""
+    text = "The guide is at https://docs.example.com/guide."
+    synced = doc("kb://docs/n.md", content=text)
+    copy = doc(assigned_uri(SID, "doc-1"), content=text, tags=("source:helper",))
+    await on_wave([stored(synced), stored(copy)])
+    assert list(links.live(synced.source_uri)) == [
+        ("stated:text", "references", "https://docs.example.com/guide")
+    ]
+    assert links.live(copy.source_uri) == {}
+    assert links.record(copy.source_uri)["state"] == "current"
 
 
 MIRRORED = f"kb://docs/m.md#{SID}"
@@ -1502,7 +1552,9 @@ def _fails_on(monkeypatch: pytest.MonkeyPatch, failing: Callable[[str], bool]) -
 
     deferred: list[int] = []
     monkeypatch.setattr(item_links_write, "record_links_deferred", deferred.append)
-    monkeypatch.setattr(item_links_write, "_CONTRIBUTORS", (Contributor(("field:",), contribute),))
+    monkeypatch.setattr(
+        item_links_write, "_CONTRIBUTORS", (Contributor("links", ("field:",), contribute),)
+    )
     return deferred
 
 

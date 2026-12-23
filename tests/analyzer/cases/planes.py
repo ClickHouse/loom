@@ -21,6 +21,7 @@ from dataclasses import replace
 from typing import Any
 
 from server.auth.context import OrgScopeFilter
+from server.core import label_scope
 from server.core.label_scope import LabelScope
 from server.core.naming import not_reserved_sql
 from server.core.tag_sql import TagFilter
@@ -1294,7 +1295,6 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store import shared as SH
     from server.memory.store.definition_claims import definition_claims, definition_heads
     from server.memory.store.definition_exceptions import definition_exceptions
-    from server.memory.store.sql import with_label
 
     ew = fact_scope.EVERYWHERE_KEY
     f = c["filters"]
@@ -1380,7 +1380,7 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
     label = LabelScope((NS,))
     for method in ("exact", "codes_first"):
         await conflict_candidates.peer_candidates(ch, _peer, "", 50, label=label, method=method)
-    peer_rows = with_label(conflict_candidates._PEER_ROWS_SQL, label, _peer)
+    peer_rows = label_scope.fill(conflict_candidates._PEER_ROWS_SQL, label, _peer)
     await ch.query_all(peer_rows, params={**_peer, "ids": [(NS, AGENT, "-", "-", "k2")]})
     # A writer bounded to one user: its peers in its scope, others' pinned rows.
     one_user = ReadFilters(scope="own_user", user_id="u1", session_id=None)
@@ -3166,7 +3166,7 @@ async def _copy_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
         )
     pairs = [("k1", "a" * 64), ("k2", "b" * 64)]
     await receipt_reads.readers_by_key(ORG, NS, pairs, since=_DT, ch=ch)
-    await rows_at_keys(ORG, "n2", ["k1", "k2"], ch=ch)
+    await rows_at_keys(ORG, "n2", ["k1", "k2"], label=LabelScope(targets=("n2",)), ch=ch)
     source_id = "00000000-0000-4000-8000-000000000001"
     await store.copies(ORG, "n2", "runbooks", NS, [source_id], listed=100, ch=ch)
 

@@ -331,6 +331,7 @@ APPLIES = frozenset(
         "knowledge.app.search._held_where",
         "knowledge.app.search._where",
         "knowledge.app.source_corpus.load",
+        "knowledge.app.source_profile._readable",
         "knowledge.app.tune._chunking",
         "knowledge.app.tune._routes",
         "knowledge.app.vector_index_read.plan",
@@ -440,6 +441,9 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # a sync's catch-up reads the heads it claimed: a copy left out would read as deleted
     # and lose every link, explicit ones too
     "knowledge.app.item_links_write._caught_up": "writer",
+    # a move reads the old address's identity columns, of a retired head too, for the
+    # aliases it writes under the new one
+    "knowledge.app.item_links_write.record_move": "writer",
     # the heads a links read finds the items it starts from at, or resolves an end or an
     # owner to, and those a search's expansion places each hit's item by, each then
     # checked by `visible`

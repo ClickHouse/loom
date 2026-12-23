@@ -1,5 +1,6 @@
 """What a code call over MCP answers where Loom has no answer about the repository or the
-symbol asked for, and what it says first when the answer is about another repository.
+symbol asked for, and what it says first when the answer is about a repository the
+client may not be in. What `initialize` says to a client that names no repository.
 
 An agent that reads an error tries again or drops the tool. A repository no index holds, a
 name that is no index and a symbol no index holds are therefore plain answers: `isError`
@@ -11,16 +12,28 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Final
 
-from server.auth import bot_flags
-from server.auth.authz import may_act_in_org
-from server.code.app.source import CodeSource, resolve_code_source
+from server.auth import bot_flags, tenancy
+from server.auth.authz import check_acted_for, may_act_in_org
+from server.code.app.common import name_a_namespace
+from server.code.app.repo_scope import namespace_repo_tag
+from server.code.app.source import (
+    CodeSource,
+    readable_code,
+    resolve_code_source,
+    unbound_connection,
+)
 from server.code.app.symbol.not_found import SymbolNotFoundError, near_names
 from server.code.domain.clients import listed
 from server.code.domain.index.repos import registry_unread
+from server.code.domain.scope import current_code_scope
+from server.core.errors import OrgNotFoundError, OrgSuspendedError
 from server.core.invisible_chars import json_literal
+from server.core.naming import present
 from server.transport import gates
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from server.auth.jwt import AuthInfo
     from server.code.api.models_history import CodeSymbolHistoryOutput
     from server.operations.base import Operation
@@ -41,6 +54,33 @@ OTHER_REPOSITORY: Final = (
     "This answer is about `{repo}`: its paths and lines are not in your files."
 )
 READ_THE_CHECKOUT: Final = "Use grep and Read for this checkout."
+DEFAULTED: Final = (
+    "From {place}, {which}. If your checkout is {another}, these paths and lines are not in "
+    "your files: use grep and Read."
+)
+# By the basis of a repository that no header and no argument named.
+WHICH: Final = {
+    "only_readable": "the only repository you can read here",
+    "deployment_default": "this server's default repository",
+}
+ONE_REPO: Final = (
+    "Code tools answer from {place}, the only repository you can read here. If your checkout "
+    "is {another}, use grep and Read."
+)
+ONE_REPO_TAG: Final = "Put the tag `{tag}` on memories about its code."
+UNBOUND: Final = (
+    "This connection is not bound to a repository, so Loom cannot tell which one you are in. "
+    "You can read {repos}. Only when you work in one of these, pass its `namespace` to code "
+    "tools and put its tag on memories about its code. In any other repository use grep and "
+    "Read."
+)
+BIND: Final = (
+    "Tell the user: to bind this client to a repository, set the header "
+    "`X-Loom-Code-Scope: {org}/{namespace}` in the project's own MCP config, not in a "
+    "user-wide one."
+)
+# The most repositories a client that names none is told of.
+REPOS_NAMED: Final = 3
 UNKNOWN_NAME: Final = (
     "No code index is named `{name}`. Did you mean {near}? Send one of them as `namespace`."
 )
@@ -79,7 +119,9 @@ async def bind_source(
     argument by now, whether or not the caller is told of the repository it names. None
     where the call goes on as it is: another kind of call, one the gate refuses whatever
     it names (an org the caller may not act in, a grants-only bot), so that no answer
-    confirms a name, and a registry that is not read yet."""
+    confirms a name, and a registry that is not read yet. The audience is known only once
+    the arguments are validated, so a call that names one, or whose token does, gets no
+    `only_readable`: its refusal names what the audience reads too."""
     if not reads_a_repository(op, arguments):
         return None
     org = gates.org_for_op(op.name, arguments.get("org"), auth)
@@ -87,8 +129,9 @@ async def bind_source(
         return None
     if auth is not None and (not may_act_in_org(auth, org) or bot_flags.refuses_op(auth, op)):
         return None
-    source = await resolve_code_source(org, named, auth)
-    if source.basis == "scope":
+    audience = present(arguments.get("audience")) or (auth is not None and auth.aud_principal)
+    source = await resolve_code_source(org, named, auth, for_audience=bool(audience))
+    if source.basis in ("scope", "only_readable"):
         arguments["namespace"] = source.namespace
     elif source.basis != "named":
         arguments.pop("namespace", None)  # the gate fills the default in, or refuses
@@ -97,25 +140,93 @@ async def bind_source(
 
 def with_source(body: dict[str, Any], source: CodeSource | None) -> dict[str, Any]:
     """`body` led by what the reader has to know of the repository it is about: a
-    `source_note` where that is not the checkout's, and `source_basis` for a repository
-    the caller did not name. A note the body has follows the source's."""
+    `source_note` where that is not the checkout's or may not be, and `source_basis` for a
+    repository the caller did not name. A note the body has follows the source's."""
     if source is None or source.basis == "named":
         return body
-    note = " ".join(filter(None, (_other_repository(source), body.get("source_note"))))
+    note = " ".join(filter(None, (_about_the_source(source), body.get("source_note"))))
     lead = {"source_note": note} if note else {}
     rest = {k: v for k, v in body.items() if k != "source_note"}
     return {**lead, "source_basis": source.basis, **rest}
 
 
-def _other_repository(source: CodeSource) -> str:
+def _about_the_source(source: CodeSource) -> str:
+    repo = source.repo or source.namespace
     if not (source.other or source.unindexed):
-        return ""
-    sentences = [OTHER_REPOSITORY.format(repo=source.repo or source.namespace)]
+        which = WHICH.get(source.basis)
+        return DEFAULTED.format(which=which, **_place(repo, source.branch)) if which else ""
+    sentences = [OTHER_REPOSITORY.format(repo=repo)]
     if source.unindexed:
         sentences.insert(0, CHECKOUT_NOT_INDEXED)
     if source.basis != "scope":  # a person who scoped the connection wants that repository
         sentences.append(READ_THE_CHECKOUT)
     return " ".join(sentences)
+
+
+def _place(repo: str, branch: str) -> dict[str, str]:
+    """The words for what a namespace indexes, and for a checkout of anything else. A
+    `branch` that is no trunk is named: an agent in a checkout of the trunk would else take
+    its paths and lines for its own."""
+    if branch:
+        return {
+            "place": f"branch `{branch}` of `{repo}`",
+            "another": "another repository or branch",
+        }
+    return {"place": f"`{repo}`", "another": "another one"}
+
+
+async def connection_binding(auth: AuthInfo, *, for_audience: bool) -> tuple[str, str]:
+    """Where the code reads of this connection that name no namespace are sent, for its
+    `initialize`: the binding `record_code_connection` counts, and what to tell the agent,
+    "" where the connection names its checkout or each answer says it, and where its
+    answers are `for_audience`, which may not read what the caller does. ("", "") while the
+    registry is not read, and where what the caller reads is not known. Raises where the
+    org's cell or state cannot be read."""
+    if registry_unread():
+        return "", ""
+    scope = current_code_scope()
+    org = scope[0] if scope else gates.org_for_op("code.search", None, auth)
+    if not org or not may_act_in_org(auth, org):
+        return "refused", ""
+    # What `tenancy.acted_for_and_held` refuses at each call. A handshake places and
+    # records no org, so one its first call would place counts as refused too.
+    try:
+        await check_acted_for(auth, org)
+        if not await tenancy.is_held(org, unread_raises=True):
+            return "refused", ""
+        await tenancy.check_registry(org)
+    except (PermissionError, OrgSuspendedError, OrgNotFoundError):
+        return "refused", ""
+    source = await resolve_code_source(org, "", auth, for_audience=for_audience)
+    if source.basis == "scope":
+        return "bound", ""
+    if source.basis == "only_readable":
+        said = [ONE_REPO.format(**_place(source.repo, source.branch))]
+        if tag := namespace_repo_tag(org, source.namespace):
+            said.append(ONE_REPO_TAG.format(tag=tag))
+        return "defaulted", " ".join(said)
+    if source.basis == "deployment_default":
+        return "defaulted", ""
+    if for_audience or not unbound_connection():
+        return "refused", ""
+    readable = await readable_code(auth, org)
+    if readable is None:
+        return "", ""
+    if not readable.repositories:
+        return "refused", ""
+    repos = [
+        f"{_place(r.repo, r.branch)['place']} (namespace `{r.namespace}`"
+        f"{f', tag `{r.tag}`' if r.tag else ''})"
+        for r in readable.repositories[:REPOS_NAMED]
+    ]
+    return "refused", UNBOUND.format(repos=listed(repos))
+
+
+def bind_remedy(org: str, readable: Sequence[str] | None) -> str:
+    """What a client that names no repository is told to do about a code call that names no
+    namespace: name one of `readable`, and bind the client, with the first as the example."""
+    remedy = name_a_namespace(readable, shown=REPOS_NAMED)
+    return f"{remedy}. {BIND.format(org=org, namespace=readable[0])}" if readable else remedy
 
 
 def not_indexed(name: str = "") -> dict[str, Any]:
