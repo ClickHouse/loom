@@ -45,6 +45,7 @@ from server.memory.app import identity as identity_app
 from server.memory.app import webhooks
 from server.memory.app.decision_trust import apply_head_trust
 from server.memory.app.learning_access import candidate_visible
+from server.memory.app.read_receipts import note_selected
 from server.memory.domain import assistant_rules
 from server.memory.domain.definitions import DEFINITION_DRAFT_KINDS
 from server.memory.domain.delete_marks import trace_body
@@ -507,6 +508,9 @@ async def handle_memory_related(input: MemoryRelatedInput) -> MemoryRelatedOutpu
         reason = "source_not_found" if src is None else "source_has_no_entities"
         return MemoryRelatedOutput(results=[], source_entities=[], reason=reason)
 
+    # A related row's receipt takes the version read here, with no hash: the statement
+    # selects none.
+    note_selected(input.namespace, rows)
     hits = [
         _MemoryRelatedHit(
             memory_key=r["memory_key"],

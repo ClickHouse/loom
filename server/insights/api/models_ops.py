@@ -171,10 +171,6 @@ class OpCapability(BaseModel):
     # Additive: every MCP toolset whose listing carries the op; empty for a hidden op
     # off the assistant roster.
     toolsets: list[str] = Field(default_factory=list)
-    # Additive: whether the op's answer carries content (`Operation.returns_content`). Such
-    # an op writes a read receipt for each item it serves, or the build names why not
-    # (`NO_RECEIPT`). None (absent: an older build): not stated.
-    returns_content: bool | None = None
 
 
 class ExtractorRoute(BaseModel):

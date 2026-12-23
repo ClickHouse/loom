@@ -41,6 +41,11 @@ CODE_UNIT = "code_unit"
 # `audit_reads_required` covers it: a value other than "off" waits until every live
 # process runs it, since an older one serves those reads with no receipt committed.
 RECEIPT_COMMIT_MIGRATION: Final = 340  # not a setting: the number of the gate migration
+# The migration of the release that receipts the history, grep, live, code, decision,
+# timeline, related and inspect reads and a write's conflict check: an older process
+# serves them with no receipt, so `audit_reads_required` waits on their receipts only once
+# every live process runs it (`records_receipts`' `required_from`).
+RECEIPT_COVERAGE_MIGRATION: Final = 364  # not a setting: the number of the gate migration
 # A locator past this many characters is kept as its digest (`sha256:<hex>`).
 # not a setting: bounds one key, alike on every deployment
 LOCATOR_MAX: Final = 1024

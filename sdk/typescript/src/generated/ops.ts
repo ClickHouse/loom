@@ -22010,7 +22010,6 @@ export interface OpCapability {
   request_fields?: string[];
   response_fields?: string[];
   toolsets?: string[];
-  returns_content?: boolean | null;
 }
 
 export interface ExtractorRoute {

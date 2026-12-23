@@ -73,6 +73,10 @@ _LABELLED_READS = frozenset(
         "code.edit_context",
         "code.trace",
         "code.ask",
+        "code.why",
+        "code.catch_up",
+        "code.review_brief",
+        "memory.inspect",
     }
 )
 

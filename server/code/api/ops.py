@@ -154,7 +154,6 @@ from server.code.app.backport_gaps import handle_code_backport_gaps
 from server.code.app.bisect import handle_code_bisect_candidates
 from server.code.app.blame import handle_code_blame_range
 from server.code.app.branch_diff import handle_code_branch_diff
-from server.code.app.catch_up import handle_code_catch_up
 from server.code.app.changed_paths import handle_code_changed_paths
 from server.code.app.citations import handle_code_verify_citations
 from server.code.app.context import (
@@ -189,10 +188,13 @@ from server.code.app.pr_check import handle_code_pr_check
 from server.code.app.read import handle_code_read
 from server.code.app.read_receipts import (
     receipted_code_ask,
+    receipted_code_catch_up,
     receipted_code_edit_context,
+    receipted_code_review_brief,
     receipted_code_search,
     receipted_code_symbol,
     receipted_code_trace,
+    receipted_code_why,
 )
 from server.code.app.repo_admin import (
     handle_code_repo_add,
@@ -209,7 +211,6 @@ from server.code.app.repo_admin import (
     repo_set_access_audit_subject,
 )
 from server.code.app.repos import handle_code_repos
-from server.code.app.review_brief import handle_code_review_brief
 from server.code.app.settings import handle_code_setting_facts
 from server.code.app.symbol import (
     handle_code_callees,
@@ -223,7 +224,6 @@ from server.code.app.symbol import (
     handle_code_verify,
 )
 from server.code.app.symbol_history import handle_code_symbol_history
-from server.code.app.why import handle_code_why
 from server.operations.base import Operation, Role
 from server.operations.reply_shape import OFFSET, ReplyShape
 
@@ -371,7 +371,7 @@ OPERATIONS: list[Operation] = [
         maturity="experimental",
         input_model=CodeWhyInput,
         output_model=CodeWhyOutput,
-        handler=handle_code_why,
+        handler=receipted_code_why,
         idempotent=True,
         required_role=Role.VIEWER,
         skip_namespace_authz=True,
@@ -384,7 +384,7 @@ OPERATIONS: list[Operation] = [
         maturity="experimental",
         input_model=CodeCatchUpInput,
         output_model=CodeCatchUpOutput,
-        handler=handle_code_catch_up,
+        handler=receipted_code_catch_up,
         idempotent=True,
         required_role=Role.VIEWER,
         skip_namespace_authz=True,
@@ -449,7 +449,7 @@ OPERATIONS: list[Operation] = [
         maturity="experimental",
         input_model=CodeReviewBriefInput,
         output_model=CodeReviewBriefOutput,
-        handler=handle_code_review_brief,
+        handler=receipted_code_review_brief,
         idempotent=True,
         required_role=Role.VIEWER,
     ),

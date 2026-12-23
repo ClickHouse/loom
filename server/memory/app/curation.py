@@ -76,6 +76,7 @@ from server.memory.app import webhooks
 from server.memory.app.decision_trust import apply_head_trust
 from server.memory.app.past_time import HistoryGuard, history_guard
 from server.memory.app.provenance import writer_actor
+from server.memory.app.read_receipts import note_selected
 from server.memory.app.upstream_worklist import dependents_total
 from server.memory.domain.decision_schema import SCHEMA_NAME, is_decision, is_decision_key
 from server.memory.domain.delete_marks import trace_body
@@ -738,7 +739,7 @@ async def fetch_timeline(
     # so count + page is one round-trip.
     sql = f"""
     SELECT
-        memory_key, memory_type, content_excerpt,
+        memory_key, memory_type, content_excerpt, version,
         valid_at, created_at, namespace, agent, user_id, session_id{named},
         count() OVER () AS total_matching
     FROM loom.memory_embeddings FINAL
@@ -793,6 +794,9 @@ async def handle_memory_timeline(input: MemoryTimelineInput) -> MemoryTimelineOu
         scope=scope,
     )
 
+    # An event's receipt takes the version of the search document read here. The statement
+    # selects no hash: a redacted row's stored hash is the removed text's.
+    note_selected(input.namespace, rows)
     events = [
         _MemoryTimelineEntry(
             memory_key=str(r["memory_key"]),

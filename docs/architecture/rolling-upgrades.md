@@ -16035,25 +16035,40 @@ in ClickHouse as before.
      `tests/integration/test_speaker_erasure.py` check N's side; the mixed-version gate
      does not check this rule.
 
-701. **Receipts of `memory.history`, `knowledge.grep`, `live.query` and the code reads**
-     (rows of `loom.read_receipts` and `loom.read_receipts_private`, no migration, no
-     column): N writes a `memory` receipt for each version `memory.history` lists, a
-     `document` receipt for each document a `knowledge.grep` line was served from,
-     `live_op` and `live_item` receipts for the legs `live.query` ran, and a `code_unit`
-     receipt for each unit of code `code.search`, `code.symbol`, `code.edit_context`,
-     `code.trace` and `code.ask` serve or cite, with a `memory` receipt for each lesson
-     printed beside one ([read receipts](read-receipts.md#kinds)); over MCP it labels
-     each of those ops with the session's run. N-1 writes none of those rows and labels
-     none of those ops. While both serve, such a read has receipts or none by the replica
-     that answered, and a missing receipt means "not recorded". The `kind` column is a
-     string with no check on its value, so N-1 stores and reads a `code_unit` row as any
-     receipt: both builds erase it by namespace and by reader, and neither build's
-     `run.reliance` lists it (`RECALLED_KINDS`). N's `ops.capabilities` names each op's
-     `returns_content`; N-1 answers without it, which the SDKs read as not stated. No gate
-     holds the rollout and a rollback has nothing to undo.
-     `tests/unit/test_read_receipts.py`, `tests/unit/test_content_op_receipts.py` and
-     `tests/unit/test_mcp_session_runs.py` check N's side; the mixed-version gate does not
-     check this rule.
+701. **Receipts of the history, grep, live, code, decision, timeline, related and inspect
+     reads and of a write's conflict check** (rows of `loom.read_receipts` and
+     `loom.read_receipts_private`; migration 364 holds no statement): N writes a
+     `memory` receipt for each version `memory.history` lists, each event, related row
+     and listed row of `memory.timeline`, `memory.related` and `memory.inspect`, each
+     decision `decision.pr_block`, `code.why`, `code.catch_up` and `code.review_brief`
+     print, and each close row the conflict check of `memory.set`, `memory.pin`,
+     `memory.bulk_set`, `memory.append_batch` and `memory.set_from_messages` serves as
+     `peers`; a `document` receipt for each document a `knowledge.grep` line was served
+     from; `live_op` and `live_item` receipts for the legs `live.query` served; and a
+     `code_unit` receipt for each unit of code `code.search`, `code.symbol`,
+     `code.edit_context`, `code.trace` and `code.ask` serve or cite
+     ([read receipts](read-receipts.md#kinds)). N-1 writes none of those rows. Over MCP
+     both builds label `memory.history`, `memory.timeline`, `memory.related` and
+     `decision.pr_block` with the session's run and stamp it into the writes, through
+     their `run_id` field (`takes_run`); N also labels `knowledge.grep`, `live.query`,
+     `memory.inspect` and the eight code reads by name, so on N the first of them in a
+     session begins its run (`mcp_runs.ensure` writes the run's row), and a session of
+     code reads alone has a run on N and none on N-1. While both serve, such a read has
+     receipts or none by the replica that answered, and a missing receipt means "not
+     recorded". The `kind` column is a string with no check on its value, so N-1 stores
+     and reads a `code_unit` row as any receipt: both builds erase it by namespace and by
+     reader, and neither build's `run.reliance` lists it (`RECALLED_KINDS`). Under
+     `audit_reads_required` `bots` or `all`, N-1 serves those reads with nothing
+     committed, so N commits their receipts before the reply, and answers 503
+     `read_receipts_unavailable` when it cannot, only once no live process is known to
+     run below migration 364 (`RECEIPT_COVERAGE_MIGRATION`, `required_from` on
+     `records_receipts`); until then N queues them, as N-1 serves none. N's write queues
+     the receipts of its `peers` and is never refused for them, and its dry run commits
+     them as a covered read does. No gate holds the rollout, and a rollback
+     has nothing to undo. `tests/unit/test_read_receipts.py`,
+     `tests/unit/test_read_receipts_required.py`, `tests/unit/test_content_op_receipts.py`
+     and `tests/unit/test_mcp_session_runs.py` check N's side; the mixed-version gate does
+     not check this rule.
 
 ## What checks them
 

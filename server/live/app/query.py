@@ -861,16 +861,39 @@ async def handle_live_query(input: LiveQueryInput) -> LiveQueryOutput:
         fitted = await _plan(
             out, done, budget, store=lambda cut: _store_handles(input.org, cut, owner, ttl_s)
         )
-        fitted._live_legs = _served_legs(fitted, leg_results)
+        fitted._live_legs = _served_legs(leg_results, done)
         return fitted
 
 
-def _served_legs(out: LiveQueryOutput, legs: Sequence[LegResult]) -> tuple[LegResult, ...]:
-    """The legs the answer served from, for its read receipts: every leg but that of a call
-    the reply budget refused (`reply_budget_too_small`), whose reply holds none of what it
-    read. A leg that answered nothing writes no receipt either (`live_receipt_items`)."""
-    refused = {c.id for c in out.calls if c.reason == "reply_budget_too_small"}
-    return tuple(leg for leg in legs if leg.id not in refused)
+def _served_legs(legs: Sequence[LegResult], done: Sequence[_Done]) -> tuple[LegResult, ...]:
+    """The legs the answer served from, for its read receipts: the leg of each call whose
+    answer holds what it read (`done`, the calls the planner filled in), less one the
+    reply budget refused (`reply_budget_too_small`). A call that answers none of its rows
+    drops its leg: a reduction whose rows could not be stored (`unavailable: budget`),
+    whose handle was gone (`not_found: handle_not_found`) or whose statement stopped. A
+    call whose reply carries its first `inline` rows, the rest stored for its `next`,
+    keeps those alone (`_first_rows`), as a reply cut of `search.query`'s live list does;
+    a reduction's groups stand for every row its leg read. A leg that answered nothing
+    writes no receipt either (`live_receipt_items`)."""
+    filled = {d.base.id: d for d in done if d.refusal is None}
+    served: list[LegResult] = []
+    for leg in legs:
+        d = filled.get(leg.id)
+        if d is None:
+            continue
+        served.append(leg if d.reduced is not None else _first_rows(leg, d.table, d.inline))
+    return tuple(served)
+
+
+def _first_rows(leg: LegResult, table: ResultTable, n: int) -> LegResult:
+    """`leg` serving only the first `n` rows of `table`, the rows it read, counting them
+    and their bytes as the leg counted them (`ResultTable.sizes`), and the hits of those
+    rows where it names one for each row; `leg` itself when `n` covers them."""
+    rows = len(table.rows)
+    if n >= rows:
+        return leg
+    locators = leg.locators[:n] if len(leg.locators) == rows else leg.locators
+    return replace(leg, rows=n, bytes=sum(table.sizes[:n]), locators=locators)
 
 
 # ---- answers

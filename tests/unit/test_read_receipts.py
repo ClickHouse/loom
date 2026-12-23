@@ -48,15 +48,29 @@ from tests.unit._search_plan import SEARCHED
 from tests.unit.bot_auth_shapes import person, service_token
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.clock_fake import ManualClock, idle_time
+from tests.unit.receipt_fakes import INPUT as _INPUT
+from tests.unit.receipt_fakes import OTHER_SHA, SHA, captured_inserts
+from tests.unit.receipt_fakes import code_unit as _code_unit
+from tests.unit.receipt_fakes import live_leg as _live_leg
+from tests.unit.receipt_fakes import notes as _notes
+from tests.unit.receipt_fakes import receipt as _receipt
+from tests.unit.receipt_fakes import receipts_of as _receipts
+from tests.unit.receipt_fakes import run as _run
 
 ROOT = Path(__file__).resolve().parents[2]
-SHA = "a" * 64
-OTHER_SHA = "b" * 64
 MIRROR = "acl-" + "0" * 24
 STORE = "crs-" + "0" * 24
 # When a redacted row was redacted: any time, since a note reads only that it is set.
 _REDACTED_AT = datetime(2026, 1, 1, tzinfo=UTC)
 
+# The receipted writes: their receipts are the close rows their conflict check served.
+_WRITES = {
+    "memory.set",
+    "memory.pin",
+    "memory.bulk_set",
+    "memory.append_batch",
+    "memory.set_from_messages",
+}
 # Every op whose answer is receipted.
 RECEIPTED = {
     "memory.search",
@@ -83,14 +97,15 @@ RECEIPTED = {
     "code.edit_context",
     "code.trace",
     "code.ask",
+    "code.why",
+    "code.catch_up",
+    "code.review_brief",
+    "decision.pr_block",
+    "memory.timeline",
+    "memory.related",
+    "memory.inspect",
+    *_WRITES,
 }
-
-
-def _notes(*noted: tuple[str, str, str, Noted]) -> Notes:
-    notes: Notes = {}
-    for kind, namespace, key, revision in noted:
-        add_note(notes, kind, namespace, key, revision)
-    return notes
 
 
 # ------------------------------------------------------------------- pairing rules
@@ -419,26 +434,11 @@ def test_the_insert_is_a_background_async_insert(
 
 # ------------------------------------------------------------------- the wrapper
 
-_INPUT = SimpleNamespace(org="o", namespace="n", agent="codex")
-
 
 @pytest.fixture
 def written(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[list[dict[str, Any]]]]:
     """Receipts on and every live replica able to erase them: the rows of each insert."""
-    batches: list[list[dict[str, Any]]] = []
-
-    async def _insert(rows: list[dict[str, Any]], **_kw: Any) -> None:
-        batches.append(rows)
-
-    monkeypatch.setattr(rr.RECEIPTS, "insert", _insert)
-    monkeypatch.setattr(instances, "live_rows", lambda: [{"schema_version": store.MIGRATION_V2}])
-    monkeypatch.setattr(settings, "read_receipts_enabled", True)
-    monkeypatch.setattr(read_batch, "_SEND_INTERVAL_S", 0)  # the sender sends at its next turn
-    rr._reset_for_tests()
-    read_batch._reset_for_tests()
-    yield batches
-    rr._reset_for_tests()
-    read_batch._reset_for_tests()
+    yield from captured_inserts(monkeypatch)
 
 
 @pytest.fixture
@@ -455,15 +455,6 @@ def private_written(
     return batches
 
 
-def _run(handler: Any, input: Any = _INPUT) -> Any:
-    async def _go() -> Any:
-        out = await handler(input)
-        await after_write.drain()
-        return out
-
-    return asyncio.run(_go())
-
-
 def _op(note: Callable[[], None], out: Any = None, items_of: Any = None) -> Any:
     """A receipted op whose handler makes `note`'s notes and answers `out`."""
 
@@ -476,34 +467,6 @@ def _op(note: Callable[[], None], out: Any = None, items_of: Any = None) -> Any:
 
 def _note_k() -> None:
     rr.note_memory("n", "k", version=3, sha256=SHA)
-
-
-def _receipt(
-    kind: str,
-    namespace: str,
-    key: str,
-    version: int,
-    sha256: str = "",
-    doc_version: int = 0,
-    chunk_idx: int = -1,
-) -> tuple[Any, ...]:
-    return (kind, namespace, key, version, sha256, doc_version, chunk_idx)
-
-
-def _receipts(written: list[list[dict[str, Any]]]) -> list[tuple[Any, ...]]:
-    return [
-        _receipt(
-            r["kind"],
-            r["namespace"],
-            r["item_key"],
-            r["version"],
-            r["content_sha256"],
-            r["doc_version"],
-            r["chunk_idx"],
-        )
-        for rows in written
-        for r in rows
-    ]
 
 
 def test_an_op_writes_a_row_for_each_noted_item_of_its_answer(
@@ -999,7 +962,16 @@ def test_the_served_fragment_names_every_inspecting_consumer() -> None:
 
 
 # The receipted code reads.
-_CODE_READS = ("code.search", "code.symbol", "code.edit_context", "code.trace", "code.ask")
+_CODE_READS = (
+    "code.search",
+    "code.symbol",
+    "code.edit_context",
+    "code.trace",
+    "code.ask",
+    "code.why",
+    "code.catch_up",
+    "code.review_brief",
+)
 
 
 def test_the_receipted_ops_without_a_user_or_session_field_are_the_ones_the_page_names() -> None:
@@ -1022,6 +994,8 @@ def test_the_receipted_ops_without_a_user_or_session_field_are_the_ones_the_page
         "memory.for_file",
         "skill.get",
         "live.query",
+        "decision.pr_block",
+        "memory.inspect",
         *_CODE_READS,
     }
     assert {name for name in unnamed if not lacks(name, "agent")} == {"search.query", *_CODE_READS}
@@ -2670,6 +2644,7 @@ def _answers() -> dict[str, tuple[Any, Any, Callable[[], None], list[tuple[Any, 
             [_receipt(MEMORY, "n", "k", 7)],
         ),
         **_content_answers(note_row, note_document, row, document),
+        **_record_answers(note_row, row),
     }
 
 
@@ -2678,37 +2653,6 @@ _MID = "00000000-0000-0000-0000-000000000001"
 
 def _no_note() -> None:
     """A read that notes nothing: the answer carries every revision it records."""
-
-
-def _live_leg(locators: tuple[str, ...] = ()) -> Any:
-    from server.live.domain import digests
-    from server.live.domain.model import LegResult
-
-    return LegResult(
-        id="c0",
-        namespace="n",
-        registration_id="src-live",
-        source_name="warehouse",
-        engine="clickhouse",
-        operation_id="orders_by_region",
-        credential_mode="service",
-        state="searched",
-        reason=None,
-        rows=2,
-        bytes=90,
-        locators=locators,
-        digest=digests.op_digest("orders_by_region", {"region": "eu"}),
-    )
-
-
-def _code_unit(**fields: Any) -> Any:
-    """A served unit of code `u1` of `a.py`, its body hashed, with lesson `k`."""
-    from server.code.domain.units import CodeUnit
-
-    lesson = {"memory_key": "k", "namespace": "n", "excerpt": "e", "path": "a.py"}
-    return CodeUnit(
-        **{"unit_id": "u1", "path": "a.py", "body_hash": OTHER_SHA, "lessons": [lesson], **fields}
-    )
 
 
 def _content_answers(
@@ -2780,6 +2724,159 @@ def _content_answers(
     }
 
 
+def _record_answers(
+    note_row: Callable[[], None], row: list[tuple[Any, ...]]
+) -> dict[str, tuple[Any, Any, Callable[[], None], list[tuple[Any, ...]]]]:
+    """`_answers` for the ops that print memory rows they name by key (decisions, events,
+    related rows, a write's close rows): each row at the revision its read noted, or not
+    recorded where no read of the request noted one (a decision's record, a write's
+    conflict check). A decision a linked run lists is at its head's version, and a row
+    memory.inspect lists at the version it lists."""
+    from server.code.api.models_history import (
+        CodeCatchUpInput,
+        CodeCatchUpOutput,
+        CodeWhyInput,
+        CodeWhyOutput,
+    )
+    from server.code.api.models_review import CodeReviewBriefInput, CodeReviewBriefOutput
+    from server.memory.api.models_bulk import (
+        MemoryAppendBatchInput,
+        MemoryBulkSetInput,
+        MemoryBulkSetOutput,
+        MemorySetFromMessagesInput,
+        MemorySetFromMessagesOutput,
+    )
+    from server.memory.api.models_crud import MemorySetInput, MemorySetOutput
+    from server.memory.api.models_graph import MemoryRelatedInput, MemoryRelatedOutput
+    from server.memory.api.models_inspect import MemoryInspectInput, MemoryInspectOutput
+    from server.memory.api.models_pr_block import DecisionPrBlockInput, DecisionPrBlockOutput
+    from server.memory.api.models_temporal import MemoryTimelineInput, MemoryTimelineOutput
+
+    ident = {"org": "o", "namespace": "n", "agent": "codex"}
+    ref = {"memory_key": "k", "namespace": "n"}
+    run = {"run_id": "r", "namespace": "n", "decisions": [{"memory_key": "d", "version": 4}]}
+    linked = [_receipt(MEMORY, "n", "d", 4)]
+    unrecorded = [_receipt(MEMORY, "n", "k", 0)]
+    peer = {"memory_id": "p", "memory_key": "k", "excerpt": "x", "similarity": 0.9}
+    written = MemoryBulkSetOutput.model_validate(
+        {"written": [{"memory_key": "w", "version": 1, "memory_id": "m", "peers": [peer]}]}
+    )
+    entries = [{"memory_key": "w", "value": "v"}]
+    write = MemorySetInput(**ident, memory_key="w", value="v")
+    brief = CodeReviewBriefOutput(
+        sections={
+            "rationale": {"rows": [{"memory_key": "k"}], "run_rows": []},
+            "symbols": {"steps": [{"decisions": [{**ref, "memory_key": "e"}]}]},
+        }
+    )
+    brief._rationale_namespace = "n"
+    newest = {
+        "memory_key": "k",
+        "memory_id": "m",
+        "version": 7,
+        "memory_type": "semantic",
+        "status": "active",
+        "source_class": "agent",
+        "agent": "codex",
+        "user_id": "-",
+        "session_id": "-",
+        "actor": "a",
+        "updated_at": _REDACTED_AT,
+        "sensitivity": "",
+        "content_sha256": SHA,
+    }
+    inspect = MemoryInspectOutput.model_validate(
+        {
+            "org": "o",
+            "namespace": "n",
+            "subject": "user",
+            "id": "u",
+            "computed_at": _REDACTED_AT,
+            "own": {"definition": "own", "newest": [newest]},
+            "others": {"definition": "others"},
+            "activity": {"window_seconds": 1},
+            "settings": {},
+        }
+    )
+    event = {"memory_key": "k", "memory_type": "semantic", "content_excerpt": "x"}
+    related = {**event, "overlap_count": 1, "shared_entities": []}
+    path = {"path": "a.py", "start_line": 1, "end_line": 2}
+    return {
+        # A decision the path names, at the version the path read noted, and one a linked
+        # run lists.
+        "code.why": (
+            CodeWhyInput(org="o", namespace="n", **path),
+            CodeWhyOutput(related_decisions=[ref], runs=[run]),
+            note_row,
+            row + linked,
+        ),
+        "code.catch_up": (
+            CodeCatchUpInput(org="o", namespace="n"),
+            CodeCatchUpOutput(
+                groups=[
+                    {"module": "m", "prs": [{"pr_number": 1, "decisions": [ref], "runs": [run]}]}
+                ]
+            ),
+            note_row,
+            row + linked,
+        ),
+        # A rationale row names its key alone, in the trunk it was read from.
+        "code.review_brief": (
+            CodeReviewBriefInput(org="o", namespace="n"),
+            brief,
+            note_row,
+            row + [_receipt(MEMORY, "n", "e", 0)],
+        ),
+        "decision.pr_block": (
+            DecisionPrBlockInput(org="o", namespace="n"),
+            DecisionPrBlockOutput(
+                decisions=[{"key": "k", "namespace": "n", "stage": "decided", "line": "- k"}]
+            ),
+            _no_note,
+            unrecorded,
+        ),
+        "memory.timeline": (
+            MemoryTimelineInput(**ident),
+            MemoryTimelineOutput(events=[{**event, "created_at": _REDACTED_AT, "namespace": "n"}]),
+            note_row,
+            row,
+        ),
+        "memory.related": (
+            MemoryRelatedInput(**ident, memory_key="s"),
+            MemoryRelatedOutput(results=[related], source_entities=[]),
+            note_row,
+            row,
+        ),
+        # The hash a listed row carries is the one memory.get serves, never recorded.
+        "memory.inspect": (
+            MemoryInspectInput(org="o", namespace="n", subject="user", id="u"),
+            inspect,
+            _no_note,
+            [_receipt(MEMORY, "n", "k", 7)],
+        ),
+        "memory.set": (write, MemorySetOutput(version=1, peers=[peer]), _no_note, unrecorded),
+        "memory.pin": (write, MemorySetOutput(version=1, peers=[peer]), _no_note, unrecorded),
+        "memory.bulk_set": (
+            MemoryBulkSetInput(**ident, entries=entries),
+            written,
+            _no_note,
+            unrecorded,
+        ),
+        "memory.append_batch": (
+            MemoryAppendBatchInput(**ident, entries=entries),
+            written,
+            _no_note,
+            unrecorded,
+        ),
+        "memory.set_from_messages": (
+            MemorySetFromMessagesInput(**ident, messages=[{"role": "user", "content": "x"}]),
+            MemorySetFromMessagesOutput.model_validate(written.model_dump(include={"written"})),
+            _no_note,
+            unrecorded,
+        ),
+    }
+
+
 def _receipts_wrapper(handler: Any) -> Any:
     """The `records_receipts` wrapper among a handler's wrappers, or None (a wrapper
     keeps the handler's name, so it is told by the file its code is in)."""
@@ -2791,9 +2888,9 @@ def _receipts_wrapper(handler: Any) -> Any:
     return None
 
 
-def test_exactly_the_recall_and_list_ops_are_receipted() -> None:
-    """A read that inspects (memory.keys, an export) and a search an op runs for its own
-    use carry no wrapper; neither does a write."""
+def test_exactly_the_receipted_ops_carry_the_wrapper() -> None:
+    """A read the census exempts (an export, a lineage) and a search an op runs for its
+    own use carry no wrapper; neither does a write whose answer serves no close row."""
     from server.operations.registry import OPERATIONS_BY_NAME
 
     receipted = {
@@ -2819,35 +2916,20 @@ def test_every_content_op_writes_receipts_or_names_why_not() -> None:
     assert set(NO_RECEIPT.values()) <= REASONS
 
 
-def test_the_catalogue_names_the_ops_that_answer_content() -> None:
-    """`ops.capabilities` serves each op's `returns_content` from the op itself, so a
-    client lists the content ops off the wire: those, less NO_RECEIPT, are the ops that
-    write receipts."""
-    from server.insights.api.models_ops import OpCapability
-    from server.operations.capabilities import capability_snapshot
-    from server.operations.receipt_census import NO_RECEIPT
-    from server.operations.registry import OPERATIONS_BY_NAME
-
-    served = {
-        name: OpCapability(name=name, **spec).returns_content
-        for name, spec in capability_snapshot()["ops"].items()
-    }
-    assert served == {name: op.returns_content for name, op in OPERATIONS_BY_NAME.items()}
-    assert {name for name, content in served.items() if content} - set(NO_RECEIPT) == RECEIPTED
-
-
 def test_an_mcp_sessions_run_labels_every_receipted_op() -> None:
     """Over MCP the session's run is bound for an op whose input has `run_id`, and by
     name for a receipted op whose input has none. A receipt is filed under the label of
     its request and cannot take one later, so no receipted op is left without it: the
-    design page names the ops labelled by name. A receipted op is labelled, never
-    stamped: a `run_id` the transport added would narrow the read to that run's rows."""
+    design page names the ops labelled by name. A receipted read is labelled, never
+    stamped: a `run_id` the transport added would narrow the read to that run's rows. A
+    receipted write is stamped, and its receipts take the run it names."""
     from server.operations.registry import OPERATIONS_BY_NAME
     from server.transport.mcp_runs import _LABELLED_READS, stamps_run, takes_run
 
     ops = OPERATIONS_BY_NAME
     assert {name for name in RECEIPTED if not takes_run(ops[name])} == set()
-    assert {name for name in RECEIPTED if stamps_run(ops[name])} == set()
+    assert {name for name in RECEIPTED if stamps_run(ops[name])} == _WRITES
+    assert {name for name in RECEIPTED if not ops[name].read_only} == _WRITES
     without_field = {n for n in RECEIPTED if "run_id" not in ops[n].input_model.model_fields}
     assert (
         without_field
@@ -2863,6 +2945,7 @@ def test_an_mcp_sessions_run_labels_every_receipted_op() -> None:
             "procedure.match",
             "skill.get",
             "live.query",
+            "memory.inspect",
             *_CODE_READS,
         }
     )

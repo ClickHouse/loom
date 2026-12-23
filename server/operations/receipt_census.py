@@ -17,10 +17,6 @@ ASSISTANT = (
     "filed under the answer"
 )
 WRITE = "a write or state change: the answer is the record the call wrote or changed"
-WRITE_CHECK = (
-    "a write: the excerpts it answers are the close rows its conflict check compared the "
-    "caller's own write with"
-)
 CONFIG = (
     "configuration a namespace's or org's writers and administrators set (a source and its "
     "card, a rule, policy, schema, vocabulary, guide, hold, group, assignment or "
@@ -65,12 +61,12 @@ OWN = "content the caller offloaded in its own session, served back to it"
 DATASET_QUERY = (
     "a query over structured datasets: its answer's `receipt` names the snapshots it read"
 )
-# Interim only: an op that serves stored items the receipt store models and does not
-# receipt them yet. The change that gives it receipts deletes its entry.
-LATER = "not receipted yet: a later change receipts the stored items it serves"
+# Interim only: an op that serves items a receipt can name and does not receipt them yet.
+# The change that gives it receipts deletes its entry.
+LATER = "not receipted yet: a later change receipts the items it serves"
 
 REASONS = frozenset({
-    ASSISTANT, WRITE, WRITE_CHECK, CONFIG, DIRECTORY, OTHER_RECORD, CODE_HISTORY, DERIVED,
+    ASSISTANT, WRITE, CONFIG, DIRECTORY, OTHER_RECORD, CODE_HISTORY, DERIVED,
     GRAPH, INSPECT, EVIDENCE, STATUS, EXPORT, WORKER, OWN, DATASET_QUERY, LATER,
 })  # fmt: skip
 
@@ -99,11 +95,6 @@ _WRITE_OPS: Final = (
     "session.brief_save", "skill.decide", "skill.fork", "skill.save", "stewardship.review",
 )  # fmt: skip
 
-_WRITE_CHECK_OPS: Final = (
-    "memory.append_batch", "memory.bulk_set", "memory.pin", "memory.set",
-    "memory.set_from_messages",
-)  # fmt: skip
-
 _CONFIG_OPS: Final = (
     "blacklist.list", "code.repo.set_documents", "code.repo_group.list", "code.repo_group.set",
     "conflicts.allowlist_list", "inbox.register", "knowledge.catalog",
@@ -129,33 +120,30 @@ _OTHER_RECORD_OPS: Final = (
     "conversation.get", "conversation.list", "conversation.list_saved_messages",
     "conversation.search", "conversation.search_saved_messages", "conversation.threads",
     "knowledge.corrections.apply", "knowledge.corrections.cancel",
-    "knowledge.corrections.checkpoint", "knowledge.corrections.close",
-    "knowledge.corrections.get", "knowledge.corrections.list", "knowledge.corrections.open",
-    "knowledge.dataset_get", "knowledge.reports.get", "knowledge.reports.list", "memory.recall",
-    "memory.record.conflicts", "memory.record.history", "memory.record.query", "run.active",
-    "run.get", "run.list", "session.brief_get", "session.brief_list", "task.accept",
-    "task.block", "task.cancel", "task.claim", "task.complete", "task.create", "task.defer",
-    "task.fail", "task.get", "task.heartbeat", "task.history", "task.list", "task.progress",
-    "task.pull", "task.reassign", "task.reopen", "task.resume", "task.unblock", "task.update",
-    "task.updates", "task.wont_do", "tracker.answer", "tracker.component", "tracker.contract",
-    "tracker.duplicate_check", "tracker.flaky", "tracker.item", "tracker.links",
-    "tracker.release", "tracker.similar", "tracker.test_signal", "working_memory.get",
-    "working_memory.render",
+    "knowledge.corrections.checkpoint", "knowledge.corrections.close", "knowledge.corrections.get",
+    "knowledge.corrections.list", "knowledge.corrections.open", "knowledge.dataset_get",
+    "knowledge.reports.get", "knowledge.reports.list", "memory.record.conflicts",
+    "memory.record.history", "memory.record.query", "run.active", "run.get", "run.list",
+    "session.brief_list", "task.accept", "task.block", "task.cancel", "task.claim", "task.complete",
+    "task.create", "task.defer", "task.fail", "task.get", "task.heartbeat", "task.history",
+    "task.list", "task.progress", "task.pull", "task.reassign", "task.reopen", "task.resume",
+    "task.unblock", "task.update", "task.updates", "task.wont_do", "tracker.answer",
+    "tracker.component", "tracker.contract", "tracker.duplicate_check", "tracker.flaky",
+    "tracker.item", "tracker.links", "tracker.release", "tracker.similar", "tracker.test_signal",
+    "working_memory.get", "working_memory.render",
 )  # fmt: skip
 
 _CODE_HISTORY_OPS: Final = (
     "code.backport_gap", "code.backport_gaps", "code.bisect_candidates", "code.blame_range",
-    "code.branch.diff", "code.catch_up", "code.changed_paths", "code.context_packs",
-    "code.first_build", "code.history", "code.recent_commits", "code.symbol_history",
-    "code.why",
+    "code.branch.diff", "code.changed_paths", "code.context_packs", "code.first_build",
+    "code.history", "code.recent_commits", "code.symbol_history",
 )  # fmt: skip
 
 _DERIVED_OPS: Final = (
-    "code.agent_use", "code.conventions", "code.coverage_claim", "code.diagram",
-    "code.draft_doc", "code.draft_targets", "code.map", "code.path_guards", "code.pr_check",
-    "code.rename_plan", "code.review_brief", "code.setting_facts", "code.test_gate",
-    "code.test_home", "code.tests_for", "code.verify", "code.verify_citations",
-    "decision.pr_block", "insights.query", "knowledge.citations.check", "memory.aggregate",
+    "code.agent_use", "code.conventions", "code.coverage_claim", "code.diagram", "code.draft_doc",
+    "code.draft_targets", "code.map", "code.path_guards", "code.pr_check", "code.rename_plan",
+    "code.setting_facts", "code.test_gate", "code.test_home", "code.tests_for", "code.verify",
+    "code.verify_citations", "insights.query", "knowledge.citations.check", "memory.aggregate",
     "memory.digests", "memory.instructions_plan", "memory.outline", "namespace.try_ontology",
     "namespace.tune", "namespace.validate", "skill.check",
 )  # fmt: skip
@@ -169,12 +157,11 @@ _GRAPH_OPS: Final = (
 
 _INSPECT_OPS: Final = (
     "code.session_timeline", "conflicts.list", "conflicts.propose_revision", "curator.status",
-    "decision.review_queue", "entity.history", "erasure.speaker_preview",
-    "knowledge.dedup_list", "knowledge.gaps.list", "knowledge.inspect", "knowledge.source.held",
-    "learnings.list", "memory.auto_retirements", "memory.backlinks", "memory.chain",
-    "memory.definitions.disputes", "memory.inspect", "memory.lineage", "memory.proposals",
-    "memory.provenance", "memory.related", "memory.search_trace", "memory.search_trace_log",
-    "memory.suggestions", "memory.timeline", "memory.user_corrections.list",
+    "decision.review_queue", "entity.history", "erasure.speaker_preview", "knowledge.dedup_list",
+    "knowledge.gaps.list", "knowledge.inspect", "knowledge.source.held", "learnings.list",
+    "memory.auto_retirements", "memory.backlinks", "memory.chain", "memory.definitions.disputes",
+    "memory.lineage", "memory.proposals", "memory.provenance", "memory.search_trace",
+    "memory.search_trace_log", "memory.suggestions", "memory.user_corrections.list",
     "namespace.worklist", "procedure.list", "run.reliance",
 )  # fmt: skip
 
@@ -186,14 +173,10 @@ _STATUS_OPS: Final = (
 )  # fmt: skip
 
 _EXPORT_OPS: Final = (
-    "compliance.export", "erasure.export", "instance.bundle.get_part", "memory.export_evidence",
-    "namespace.snapshot",
+    "erasure.export", "instance.bundle.get_part", "memory.export_evidence", "namespace.snapshot",
 )  # fmt: skip
 
-_WORKER_OPS: Final = (
-    "knowledge.source.live",
-    "knowledge.source.worker_resources",
-)
+_WORKER_OPS: Final = ("knowledge.source.worker_resources",)
 
 _OWN_OPS: Final = ("context.fetch",)
 
@@ -201,15 +184,15 @@ _DATASET_QUERY_OPS: Final = ("knowledge.query",)
 
 _LATER_OPS: Final = (
     "code.callees", "code.callers", "code.context_pack", "code.enclosing", "code.examples",
-    "code.files", "code.grep", "code.impact", "code.outline", "code.read",
-    "decision.precedents", "knowledge.covering", "knowledge.outline", "knowledge.synthesize",
-    "memory.demonstrate", "procedure.locate", "profile.render", "profile.structured",
+    "code.files", "code.grep", "code.impact", "code.outline", "code.read", "decision.precedents",
+    "knowledge.covering", "knowledge.outline", "knowledge.source.live", "knowledge.synthesize",
+    "memory.demonstrate", "memory.recall", "procedure.locate", "profile.render",
+    "profile.structured", "session.brief_get",
 )  # fmt: skip
 
 NO_RECEIPT: Final[dict[str, str]] = _named_once(
     (ASSISTANT, _ASSISTANT_OPS),
     (WRITE, _WRITE_OPS),
-    (WRITE_CHECK, _WRITE_CHECK_OPS),
     (CONFIG, _CONFIG_OPS),
     (DIRECTORY, _DIRECTORY_OPS),
     (OTHER_RECORD, _OTHER_RECORD_OPS),

@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal
 
-from pydantic import Field, SerializerFunctionWrapHandler, model_serializer
+from pydantic import Field, PrivateAttr, SerializerFunctionWrapHandler, model_serializer
 
 from server.code.api.models_common import _CodeIdentity, _drop_unset_overlay, _PrPostImage
 from server.core.content_tag import CONTENT
@@ -248,6 +248,9 @@ class CodeReviewBriefOutput(AudienceEcho):
     # The order the symbols section was served in: `reading` when the request asked for it
     # and the section was served (its `steps`), else `stored`, which is left off the wire.
     order: Literal["stored", "reading"] = "stored"
+    # The trunk code namespace the rationale's rows were read from, for their read receipts
+    # (each row names its key alone); '' when the rationale was not read.
+    _rationale_namespace: str = PrivateAttr(default="")
     # The runs linked to the PR (by the run naming it, a `Loom-Run:` trailer, its branch or
     # its head) in namespaces the caller reads, ordered by start, at most 10: each with its
     # summary, its requirements and whether checks cover them, its check results and its

@@ -162,6 +162,9 @@ def test_writes_stamp_reads_label_and_the_ledger_and_code_writes_never() -> None
         "code.edit_context",
         "code.trace",
         "code.ask",
+        "code.why",
+        "code.catch_up",
+        "code.review_brief",
     }
     # A question is asked on the run the call names or claims, never the session's.
     assert not mcp_runs.takes_run(ops["question.ask"])

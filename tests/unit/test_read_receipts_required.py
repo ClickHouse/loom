@@ -22,7 +22,7 @@ from server.core.read_envelope import ReplyBudget, bind_budget
 from server.memory.app import after_write, read_batch, receipt_commit
 from server.memory.app import read_receipts as rr
 from server.memory.app.receipt_commit import ReceiptsUnavailable, receipt_required
-from server.memory.domain.read_receipts import MEMORY, Item
+from server.memory.domain.read_receipts import MEMORY, RECEIPT_COVERAGE_MIGRATION, Item
 from server.memory.store import read_receipts as store
 from server.observability import metrics
 from server.settings import settings
@@ -85,12 +85,12 @@ def _op(note: Callable[[], None] = _note_k, out: Any = None, items_of: Any = Non
     return rr.records_receipts(items_of)(handler)
 
 
-def _read(auth: AuthInfo | None, op: Any = None) -> Any:
+def _read(auth: AuthInfo | None, op: Any = None, input: Any = _INPUT) -> Any:
     """One read through `op` (a read of memory `k`) by `auth`, then the writes it queued."""
 
     async def go() -> Any:
         set_current_auth(auth)
-        out = await (op or _op())(_INPUT)
+        out = await (op or _op())(input)
         await after_write.drain()
         return out
 
@@ -109,6 +109,97 @@ def test_the_gate_constant_names_its_migration() -> None:
     migrations = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
     [path] = migrations.glob("*_receipt_commit_gate.sql")
     assert int(path.name.split("_")[0]) == RECEIPT_COMMIT_MIGRATION
+
+
+def test_the_coverage_gate_constant_names_its_migration() -> None:
+    from pathlib import Path
+
+    migrations = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
+    [path] = migrations.glob("*_receipt_coverage_gate.sql")
+    assert int(path.name.split("_")[0]) == RECEIPT_COVERAGE_MIGRATION
+
+
+def _registered(monkeypatch: pytest.MonkeyPatch, name: str, answer: Any) -> Any:
+    """The registered op `name`, its read stood in by one that notes memory `k` and
+    answers `answer`."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    op = OPERATIONS_BY_NAME[name].handler
+
+    async def read(_input: Any) -> Any:
+        _note_k()
+        return answer
+
+    monkeypatch.setattr(op, "__wrapped__", read)
+    return op
+
+
+def _live_at(monkeypatch: pytest.MonkeyPatch, *versions: int) -> None:
+    rows = [{"schema_version": v} for v in versions]
+    monkeypatch.setattr(instances, "live_rows", lambda: rows)
+
+
+def _timeline(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Any, Any]:
+    """memory.timeline, receipted from the coverage migration on, its read answering an
+    event of memory `k`: (the op, its input, its answer)."""
+    from server.memory.api.models_temporal import MemoryTimelineInput, MemoryTimelineOutput
+
+    event = {"memory_key": "k", "memory_type": "semantic", "content_excerpt": "x"}
+    event |= {"created_at": "2026-01-01T00:00:00Z", "namespace": "n"}
+    answer = MemoryTimelineOutput.model_validate({"events": [event], "total_matching": 1})
+    timeline = MemoryTimelineInput(org="o", namespace="n", agent="codex")
+    return _registered(monkeypatch, "memory.timeline", answer), timeline, answer
+
+
+def test_a_read_an_older_release_serves_unreceipted_commits_first_once_none_is_live(
+    stored: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a bot's read of memory.timeline waits on its receipts while an older
+    process is live, which serves the op with none, or does not wait once every live
+    process receipts it."""
+    op, timeline, answer = _timeline(monkeypatch)
+    bot = auth_shapes("b1")["own"]
+    monkeypatch.setattr(settings, "read_receipts_enabled", True)
+    _live_at(monkeypatch, RECEIPT_COVERAGE_MIGRATION, RECEIPT_COVERAGE_MIGRATION - 1)
+    assert _read(bot, op, timeline) is answer
+    assert stored.committed == [] and [_keys(rows) for rows in stored.queued] == [["k"]]
+    _live_at(monkeypatch, RECEIPT_COVERAGE_MIGRATION, RECEIPT_COVERAGE_MIGRATION)
+    assert _read(bot, op, timeline) is answer
+    assert [_keys(rows) for _, rows in stored.committed] == [["k"]]
+    assert len(stored.queued) == 1 and stored.refused == []
+
+
+def test_a_read_an_older_release_serves_unreceipted_is_refused_with_no_process_list(
+    stored: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no read of the live processes, such a read is refused as every covered read
+    is: whether an older process is live is not known."""
+    op, timeline, _ = _timeline(monkeypatch)
+    _live_at(monkeypatch)
+    with pytest.raises(ReceiptsUnavailable):
+        _read(auth_shapes("b1")["own"], op, timeline)
+    assert stored.committed == [] and stored.queued == [] and stored.refused == [store.TABLE]
+
+
+def test_a_write_queues_the_receipts_of_its_check_and_a_dry_run_commits_them(
+    stored: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A write's receipts are the close rows its conflict check served (`peers`). Fails
+    when a bot's write waits on them, which a refusal would answer after the write landed,
+    or when its dry run, a similarity read that writes nothing, does not."""
+    from server.memory.api.models_common import MemorySetPeer
+    from server.memory.api.models_crud import MemorySetInput, MemorySetOutput
+
+    peer = MemorySetPeer(memory_id="m", memory_key="k", excerpt="x", similarity=0.9)
+    op = _registered(monkeypatch, "memory.set", MemorySetOutput(version=1, peers=[peer]))
+    write = MemorySetInput(org="o", namespace="n", agent="codex", memory_key="w", value="v")
+    bot = auth_shapes("b1")["own"]
+    monkeypatch.setattr(settings, "read_receipts_enabled", True)
+    _live_at(monkeypatch, RECEIPT_COVERAGE_MIGRATION)
+    _read(bot, op, write)
+    assert stored.committed == [] and [_keys(rows) for rows in stored.queued] == [["k"]]
+    _read(bot, op, write.model_copy(update={"dry_run": True}))
+    assert [_keys(rows) for _, rows in stored.committed] == [["k"]]
 
 
 @pytest.mark.parametrize("table", [store.TABLE, store.PRIVATE_TABLE])

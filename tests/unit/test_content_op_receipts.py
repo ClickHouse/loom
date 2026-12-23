@@ -1,19 +1,26 @@
-# ruff: noqa: F811 — the `written` fixture is imported from test_read_receipts and named in signatures
 """Read receipts of the code reads, `knowledge.grep`, `memory.history` and `live.query`:
 one row for each item an answer serves, at the revision the answer or its read holds."""
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
+from collections.abc import Iterator
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
+
 from server.code.api.models_search import CodeSearchInput, CodeSearchOutput
 from server.code.app import read_receipts as code_receipts
+from server.code.app import result_lessons
 from server.knowledge.app import grep
 from server.knowledge.store.document_grep import GrepKey, GrepRow
-from server.live.api.models import LiveCallResult, LiveQueryOutput
+from server.live.api.models import LiveCallResult, LiveHandleRef
 from server.live.app import query
+from server.live.domain import jsonrows
+from server.live.domain.model import ResultTable
 from server.memory.app import read_receipts as rr
 from server.memory.domain.read_receipts import (
     CODE_UNIT,
@@ -21,20 +28,23 @@ from server.memory.domain.read_receipts import (
     MEMORY,
     Item,
     Noted,
+    live_receipt_items,
     receipts,
     revision_of,
 )
-from tests.unit.test_read_receipts import (  # noqa: F401 — fixture reuse
-    OTHER_SHA,
-    SHA,
-    _code_unit,
-    _live_leg,
-    _notes,
-    _receipt,
-    _receipts,
-    _run,
-    written,
-)
+from tests.unit.receipt_fakes import OTHER_SHA, SHA, captured_inserts
+from tests.unit.receipt_fakes import code_unit as _code_unit
+from tests.unit.receipt_fakes import live_leg as _live_leg
+from tests.unit.receipt_fakes import notes as _notes
+from tests.unit.receipt_fakes import receipt as _receipt
+from tests.unit.receipt_fakes import receipts_of as _receipts
+from tests.unit.receipt_fakes import run as _run
+
+
+@pytest.fixture
+def written(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[list[dict[str, Any]]]]:
+    """Receipts on and every live replica able to erase them: the rows of each insert."""
+    yield from captured_inserts(monkeypatch)
 
 
 def test_an_answers_hash_is_recorded_where_no_note_of_the_version_holds_one() -> None:
@@ -60,6 +70,50 @@ def test_a_fanned_out_searchs_unit_is_filed_under_the_namespace_that_served_it()
         Item(CODE_UNIT, "b", "u1", 0, sha256=OTHER_SHA),
         Item(CODE_UNIT, "a", "u2", 0),
     ]
+
+
+def test_a_search_of_a_group_with_one_member_is_filed_under_that_member(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A repository group left with one indexed member is searched as that member: the
+    answer names it (`_served_namespace`), which the input does not, and its units'
+    receipts, and the lessons read for its files, are filed there."""
+    from server.code.app.search import handler
+
+    group = CodeSearchInput(org="o", namespace="n", repo_group="g", query="q")
+    narrowed = group.model_copy(update={"namespace": "member", "repo_group": ""})
+    searched: list[str] = []
+
+    async def fan_out_or_single(_input: Any) -> Any:
+        return None, narrowed
+
+    async def single_search(_input: Any, _org: str, ns: str, _started: float) -> Any:
+        searched.append(ns)
+        return CodeSearchOutput(results=[_code_unit(lessons=[])], route="hybrid")
+
+    monkeypatch.setattr(handler, "require_code_intel", lambda: None)
+    monkeypatch.setattr(handler, "_fan_out_or_single", fan_out_or_single)
+    monkeypatch.setattr(handler, "resolve_code_identity", lambda org, ns: (org, ns))
+    monkeypatch.setattr(handler, "_single_search", single_search)
+    out = asyncio.run(handler.handle_code_search(group))
+    assert searched == ["member"] and out._served_namespace == "member"
+    assert code_receipts.unit_items(group, out) == [
+        Item(CODE_UNIT, "member", "u1", 0, sha256=OTHER_SHA)
+    ]
+    assert result_lessons.searched_namespace(group, out) == "member"
+
+
+def test_a_cited_answer_reused_from_the_trunk_cites_the_trunks_units() -> None:
+    """A release branch that served its trunk's cached answer (`cache`
+    `reused_from:<trunk>`) cites units of the trunk's index."""
+    from server.code.api.models_search import CodeAskInput, CodeAskOutput
+
+    ask = CodeAskInput(org="o", namespace="release", question="q")
+    citations = [{"unit_id": "u1", "path": "a.py"}]
+    reused = CodeAskOutput(citations=citations, source="synthesized", cache="reused_from:trunk")
+    assert code_receipts.cited_items(ask, reused) == [Item(CODE_UNIT, "trunk", "u1", 0)]
+    own = CodeAskOutput(citations=citations, source="synthesized", cache="hit")
+    assert code_receipts.cited_items(ask, own) == [Item(CODE_UNIT, "release", "u1", 0)]
 
 
 def test_a_lesson_its_read_did_not_note_has_no_receipt() -> None:
@@ -107,21 +161,71 @@ def test_a_history_page_receipts_each_version_it_lists(
     assert _receipts(written) == [_receipt(MEMORY, "n", "k", 9), _receipt(MEMORY, "n", "k", 4)]
 
 
+def test_a_timeline_receipts_each_event_at_the_version_its_statement_read(
+    monkeypatch: pytest.MonkeyPatch, written: list[list[dict[str, Any]]]
+) -> None:
+    """Through the registered op: the statement selects each event's version and no hash,
+    so the receipt holds the version alone."""
+    from server.memory.api.models_temporal import MemoryTimelineInput
+    from server.memory.app import curation
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    row = {"memory_key": "k", "memory_type": "semantic", "content_excerpt": "x", "version": 7}
+    row |= {"valid_at": None, "created_at": _NOW, "namespace": "n", "total_matching": 1}
+
+    async def fetch_timeline(**_kw: Any) -> list[dict[str, Any]]:
+        return [row]
+
+    async def no_trust(*_a: Any) -> None:
+        return None
+
+    monkeypatch.setattr(curation, "fetch_timeline", fetch_timeline)
+    monkeypatch.setattr(curation, "apply_head_trust", no_trust)
+    monkeypatch.setattr(curation, "request_scope", lambda: None)
+    timeline = MemoryTimelineInput(org="o", namespace="n", agent="a", tags=["t"])
+    out = _run(OPERATIONS_BY_NAME["memory.timeline"].handler, timeline)
+    assert [e.memory_key for e in out.events] == ["k"]
+    assert _receipts(written) == [_receipt(MEMORY, "n", "k", 7)]
+
+
+_OP = "n/warehouse/orders_by_region"
+# When a stored handle expires: any time, since nothing reads it.
+_NOW = datetime(2026, 1, 1, tzinfo=UTC)
+
+
+def _filled(id: str, table: ResultTable, inline: int, **fields: Any) -> Any:
+    """A call the planner filled in with the first `inline` rows of `table`."""
+    base = LiveCallResult(id=id, op=_OP, status="ok")
+    return query._Done(at=0, base=base, table=table, fmt="objects", inline=inline, **fields)
+
+
 def test_live_query_hands_on_the_legs_of_the_calls_its_reply_answers() -> None:
-    """A call the reply budget refused served none of what its leg read: its leg leaves
-    no receipt."""
-    served = _live_leg()
+    """A call the reply budget refused, and one that answers none of what its leg read (a
+    reduction whose rows could not be stored or whose handle was gone, which the planner
+    never fills in), served nothing: their legs leave no receipt. A reduction's groups
+    stand for every row its leg read."""
+    table = jsonrows.table_of([("region", "String")], [("eu",), ("us",)], exact=True)
+    served = _live_leg(table=table)
     refused = dataclasses.replace(served, id="c1")
-    out = LiveQueryOutput(
-        request_id="r",
-        calls=[
-            LiveCallResult(id="c0", op="n/warehouse/orders_by_region", status="ok"),
-            LiveCallResult(
-                id="c1",
-                op="n/warehouse/orders_by_region",
-                status="refused",
-                reason="reply_budget_too_small",
-            ),
-        ],
-    )
-    assert query._served_legs(out, [served, refused]) == (served,)
+    unstored = dataclasses.replace(served, id="c2")
+    reduced = dataclasses.replace(served, id="c3")
+    groups = jsonrows.table_of([("n", "UInt64")], [(2,)], exact=True)
+    done = [
+        _filled("c0", table, 2),
+        _filled("c1", table, 0, refusal={"min_reply_chars": 9}),
+        _filled("c3", groups, 1, reduced=LiveHandleRef(id="h", expires_at=_NOW, bytes=9)),
+    ]
+    legs = [served, refused, unstored, reduced]
+    assert query._served_legs(legs, done) == (served, reduced)
+
+
+def test_a_live_call_cut_into_a_handle_receipts_the_rows_its_reply_carries() -> None:
+    """A call whose reply holds its first rows, the rest stored for its `next`, served
+    those alone: its leg counts them, their bytes and their hits."""
+    table = jsonrows.table_of([("region", "String")], [("eu",), ("us",), ("ap",)], exact=True)
+    leg = _live_leg(table=table, rows=3, bytes=sum(table.sizes), locators=("a", "b", "c"))
+    (cut,) = query._served_legs([leg], [_filled("c0", table, 1)])
+    assert (cut.rows, cut.bytes, cut.locators) == (1, table.sizes[0], ("a",))
+    assert live_receipt_items([cut])[0].rows == 1
+    # a reply that carries every row serves the leg as it read them
+    assert query._served_legs([leg], [_filled("c0", table, 3)]) == (leg,)

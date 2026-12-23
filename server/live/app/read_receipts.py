@@ -11,5 +11,8 @@ from __future__ import annotations
 
 from server.live.app.query import handle_live_query
 from server.memory.app.read_receipts import live_query_items, records_receipts
+from server.memory.domain.read_receipts import RECEIPT_COVERAGE_MIGRATION
 
-receipted_live_query = records_receipts(live_query_items)(handle_live_query)
+receipted_live_query = records_receipts(live_query_items, required_from=RECEIPT_COVERAGE_MIGRATION)(
+    handle_live_query
+)

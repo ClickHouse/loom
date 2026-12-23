@@ -69,7 +69,11 @@ from server.memory.app.query import (
     handle_memory_list_op,
     handle_memory_statuses,
 )
-from server.memory.app.read_receipts import memory_list_items, records_receipts
+from server.memory.app.read_receipts import (
+    memory_list_items,
+    records_receipts,
+    records_write_check,
+)
 from server.memory.app.restore import handle_memory_restore
 from server.memory.app.update import handle_memory_update, handle_memory_update_by_id
 from server.memory.app.verify import handle_memory_verify
@@ -95,7 +99,7 @@ memory_set = Operation(
     session_content=True,
     input_model=MemorySetInput,
     output_model=MemorySetOutput,
-    handler=handle_memory_set,
+    handler=records_write_check(handle_memory_set),
     idempotent=True,  # idempotent on (identity tuple, memory_key)
     required_role=Role.WRITER,
     audit=False,
@@ -106,7 +110,7 @@ memory_pin = Operation(
     maturity="experimental",
     input_model=MemorySetInput,  # reuses set's input shape
     output_model=MemorySetOutput,
-    handler=handle_memory_pin,
+    handler=records_write_check(handle_memory_pin),
     idempotent=True,
     required_role=Role.WRITER,
     audit=False,

@@ -168,10 +168,11 @@ async def handle_code_review_brief(input: Any) -> Any:
     decisions: dict[str, bool] = {}
     order: Literal["stored", "reading"] = "stored"
     runs: list[LinkedRun] = []
+    trunk = ""
     # (verdict, verdict_causes); '' when no brief was found
     answer: tuple[rb.BriefVerdict | Literal[""], list[str]] = ("", [])
     if payload is not None:
-        sections, tokens_used, budget, served, order, runs = await _serve(
+        sections, tokens_used, budget, served, order, runs, trunk = await _serve(
             repo, org, ns, payload, input, tier=tier, pr_number=pr_number, is_open=is_open
         )
         decisions = dict(payload.get("decisions") or rb.decisions_of(payload.get("sections") or {}))
@@ -223,7 +224,7 @@ async def handle_code_review_brief(input: Any) -> Any:
         abstain=payload is None,
         consumer=input.consumer,
     )
-    return CodeReviewBriefOutput(
+    out = CodeReviewBriefOutput(
         verdict=answer[0],
         verdict_causes=answer[1],
         pr_number=pr_number,
@@ -254,12 +255,17 @@ async def handle_code_review_brief(input: Any) -> Any:
         runs=runs,
         **overlay_fields,
     )
+    # The namespace of the rationale's rows, which name their keys alone: their receipts
+    # are filed there.
+    out._rationale_namespace = trunk
+    return out
 
 
 class _Sections(NamedTuple):
     """One read of a stored brief: the sections served, their tokens, the budget, the
     payload whose sections the verdict reads (the stored ones and this read's rationale),
-    the order the symbols section was served in, and the PR's linked runs."""
+    the order the symbols section was served in, the PR's linked runs, and the trunk code
+    namespace the rationale was read from ('' when it was not read)."""
 
     sections: dict[str, dict[str, Any]]
     tokens_used: int
@@ -267,6 +273,7 @@ class _Sections(NamedTuple):
     served: dict[str, Any]
     order: Literal["stored", "reading"]
     runs: list[LinkedRun]
+    trunk: str = ""
 
 
 async def _serve(
@@ -320,12 +327,12 @@ async def _serve(
         cited = sections[rb.RATIONALE]
         cited["run_rows"] = _run_rows(runs, cited["rows"], trunk)
     if reading is None:
-        return _Sections(sections, tokens_used, budget, served, "stored", runs)
+        return _Sections(sections, tokens_used, budget, served, "stored", runs, trunk)
     # the steps take at most what the sections leave of a budget
     room = budget - tokens_used if budget else None
     tokens_used += add_steps(sections["symbols"], payload, *reading, room=room)
     note_budget_shape("reading")
-    return _Sections(sections, tokens_used, budget, served, "reading", runs)
+    return _Sections(sections, tokens_used, budget, served, "reading", runs, trunk)
 
 
 async def _linked_runs(org: str, ns: str, pr_number: int) -> list[LinkedRun]:

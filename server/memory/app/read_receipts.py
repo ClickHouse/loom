@@ -37,7 +37,8 @@ them one insert an interval, so receipts hold a fixed insert rate whatever the r
 and a slow store drops receipts instead of refusing reads. A missing receipt reads as "not
 recorded". A read `audit_reads_required` covers is the exception: it commits its rows
 before the reply and is refused when it cannot, whatever `read_receipts_enabled` says
-(`receipt_commit`).
+(`receipt_commit`). A write's answer, and an op an older live process serves with no
+receipt, queue theirs (`_commits_first`).
 """
 
 from __future__ import annotations
@@ -70,6 +71,7 @@ from server.memory.domain.read_receipts import (
     DOCUMENT,
     LIST_ENTRY,
     MEMORY,
+    RECEIPT_COVERAGE_MIGRATION,
     SKILL,
     SOURCE_COPY,
     Item,
@@ -164,6 +166,8 @@ class _Answer:
     # Made under private work: committed under it too, so it goes to the private store as
     # a receipt committed as the answer is made does.
     private: bool
+    # Committed before the reply, and the read refused when it cannot be (`_commits_first`).
+    required: bool
 
 
 @dataclasses.dataclass
@@ -223,6 +227,7 @@ async def flush_deferred(
                     answer.out,
                     answer.items_of,
                     answer.bag,
+                    required=answer.required,
                     keep=keep,
                     kept=kept,
                 )
@@ -473,21 +478,29 @@ class _KeepsSignature(Protocol):
     ) -> Callable[[I], Awaitable[O]]: ...
 
 
-def records_receipts(items_of: ItemsOf | None = None) -> _KeepsSignature:
+def records_receipts(
+    items_of: ItemsOf | None = None, *, required_from: int | None = None, writes: bool = False
+) -> _KeepsSignature:
     """Wrap an op's handler so each item of its answer (`items_of`) gets a receipt, and so
     does each live leg it served from. With no `items_of`, or one that answers None, the
     answer is every row the handler noted: a key lookup notes exactly the rows it
-    serves."""
+    serves.
+
+    `required_from` is the gate migration of the first release that receipts the op:
+    `audit_reads_required` waits on its receipts only once every live process is at it,
+    since an older one serves the op with none (None: every release that honours the
+    setting receipts it). An op that `writes` receipts the rows its check compared the
+    write with, which queue after the answer whatever `audit_reads_required` says, since
+    refusing the reply would not undo the write; a dry run (`dry_run`) writes nothing and
+    is a read like any other (`_commits_first`)."""
 
     def wrap[I, O](handler: Callable[[I], Awaitable[O]]) -> Callable[[I], Awaitable[O]]:
         @functools.wraps(handler)
         async def handle(input: I) -> O:
+            required = _commits_first(input, required_from, writes=writes)
             # Through `__wrapped__` (the handler, set by functools.wraps), so a test can
             # stand in the answer of a registered op and check what the op records.
-            if _notes.get() is not None or not (
-                settings.read_receipts_enabled
-                or receipt_commit.receipt_required(auth_context.current_auth())
-            ):
+            if _notes.get() is not None or not (settings.read_receipts_enabled or required):
                 # Inside a receipted op, that op writes what its own answer carries.
                 # While the setting is off, nothing is noted either, unless the read
                 # must commit its receipts.
@@ -505,16 +518,38 @@ def records_receipts(items_of: ItemsOf | None = None) -> _KeepsSignature:
             # for the fitted reply as a call under a budget does.
             if scope is not None and (current_budget().chars is not None or continues(input)):
                 held = _Answer(
-                    handler.__name__, input, out, items_of, bag.copy(), private=codes_only()
+                    handler.__name__,
+                    input,
+                    out,
+                    items_of,
+                    bag.copy(),
+                    private=codes_only(),
+                    required=required,
                 )
                 scope.answers.append(held)
             else:
-                await _commit_answer(handler.__name__, input, out, items_of, bag)
+                await _commit_answer(handler.__name__, input, out, items_of, bag, required=required)
             return out
 
         return handle
 
     return wrap
+
+
+def _commits_first(input: Any, required_from: int | None, *, writes: bool) -> bool:
+    """Whether a call commits its receipts before its reply (`receipt_commit`): its caller
+    is one `audit_reads_required` covers, the call reads (a write's answer queues its
+    receipts, a dry run's commits them), and no live process is known to run a release
+    older than `required_from`, which would serve the op with no receipt. With no read of
+    the live processes the call commits, and `_commit_answer` refuses it as it refuses
+    any covered read then."""
+    if not receipt_commit.receipt_required(auth_context.current_auth()):
+        return False
+    if writes and not getattr(input, "dry_run", False):
+        return False
+    if required_from is None or not (live := instances.live_rows()):
+        return True
+    return instances.every_live_replica_at(required_from, live)
 
 
 def recording() -> bool:
@@ -575,17 +610,18 @@ async def _commit_answer(
     items_of: ItemsOf | None,
     bag: _Bag,
     *,
+    required: bool,
     keep: Callable[[Item], bool] | None = None,
     kept: Mapping[str, tuple[int, int, int]] | None = None,
 ) -> None:
     """The one step after a receipted answer, held or not, for the items `keep` accepts,
-    read from `out` cut as `kept` names (`_kept_view`). A read `audit_reads_required`
-    covers waits until its receipts are committed, and is refused (ReceiptsUnavailable)
-    when they cannot be built, not every live replica is known to be able to erase them,
-    or the store does not take them; any other read queues them (`_record`). The rows are
-    built before the first await, so a note a background task of the request makes later
-    is not this answer's."""
-    if not receipt_commit.receipt_required(auth_context.current_auth()):
+    read from `out` cut as `kept` names (`_kept_view`). A `required` read (one
+    `audit_reads_required` covers, `_commits_first`) waits until its receipts are
+    committed, and is refused (ReceiptsUnavailable) when they cannot be built, not every
+    live replica is known to be able to erase them, or the store does not take them; any
+    other answer queues them (`_record`). The rows are built before the first await, so a
+    note a background task of the request makes later is not this answer's."""
+    if not required:
         _record(name, input, out, items_of, bag, keep=keep, kept=kept)
         return
     view, served, private = _built_or_refused(
@@ -1188,6 +1224,75 @@ def live_query_items(input: Any, out: Any) -> list[Item]:
     """live.query: no stored item. Each live leg its calls ran has its rows (`_live_legs`
     on the answer), which the wrapper adds; a page read of a stored result ran none."""
     return []
+
+
+def keyed_items(pairs: Iterable[tuple[str, str]]) -> list[Item]:
+    """The stored rows an answer names by (namespace, key): each at the revision a read
+    of the request noted, and where none did (a row served from a stored brief, from a
+    decision's record or from a write's conflict check, none of which reads a version),
+    at version 0, not recorded, so the row still has its receipt (`receipts` leaves the
+    unrecorded one out beside a recorded one)."""
+    return [
+        item
+        for namespace, key in pairs
+        if namespace and key
+        for item in (Item(MEMORY, namespace, key), Item(MEMORY, namespace, key, 0))
+    ]
+
+
+def run_decision_items(runs: Iterable[Any]) -> list[Item]:
+    """The decisions linked runs list (`LinkedRun.decisions`), each the row under its key
+    at the version of the head its record was read with, not recorded where it has none."""
+    return [
+        Item(MEMORY, d.namespace or run.namespace, d.memory_key, d.version or 0)
+        for run in runs
+        for d in run.decisions or ()
+        if d.memory_key and (d.namespace or run.namespace)
+    ]
+
+
+def timeline_items(input: Any, out: Any) -> list[Item]:
+    """memory.timeline: each event's row, at the version its read noted."""
+    return keyed_items((e.namespace or input.namespace, e.memory_key) for e in out.events)
+
+
+def related_items(input: Any, out: Any) -> list[Item]:
+    """memory.related: each related row, in the namespace read, at the version its read
+    noted."""
+    return keyed_items((input.namespace, hit.memory_key) for hit in out.results)
+
+
+def inspect_items(input: Any, out: Any) -> list[Item]:
+    """memory.inspect: the newest rows of each view, at the version each lists. The hash
+    a row lists is the one memory.get serves, not the stored one a receipt holds."""
+    return [
+        Item(MEMORY, input.namespace, row.memory_key, row.version)
+        for view in (out.own, out.others)
+        for row in view.newest
+        if row.memory_key
+    ]
+
+
+def peer_items(input: Any, out: Any) -> list[Item]:
+    """memory.set, memory.pin, memory.bulk_set, memory.append_batch and
+    memory.set_from_messages: the close rows each write's conflict check served as its
+    `peers`, a dry run's included. The check reads no version, so none is recorded."""
+    namespace = str(getattr(out, "namespace", "") or input.namespace)
+    peers = [*getattr(out, "peers", ())]
+    peers += [p for written in getattr(out, "written", ()) for p in written.peers]
+    return keyed_items((namespace, p.memory_key) for p in peers)
+
+
+# The wrapper of a write that runs the conflict check: its receipts are its `peers`.
+records_write_check: Final = records_receipts(
+    peer_items, required_from=RECEIPT_COVERAGE_MIGRATION, writes=True
+)
+
+
+def pr_block_items(input: Any, out: Any) -> list[Item]:
+    """decision.pr_block: each decision its block prints. A decision is read from its
+    record, which holds no version of the row, so none is recorded."""
+    return keyed_items((d.namespace, d.key) for d in (*out.decisions, *out.added))
 
 
 async def delete_for_source(org: str, namespace: str, source_id: str, *, mark: MarkRemoved) -> None:

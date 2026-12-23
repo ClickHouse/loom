@@ -78,9 +78,13 @@ async def _scoped_lesson_paths(
     return sorted(paths, key=lambda path: path not in linked)[:limit]
 
 
-def searched_namespace(input: Any) -> str:
-    """The code namespace the answer was read from: a one-entry `namespaces` list is
-    searched in place of `namespace` (code.search's fan-out normalisation)."""
+def searched_namespace(input: Any, out: Any = None) -> str:
+    """The code namespace the answer was read from: the one a code.search answer names
+    (`_served_namespace`, a repository group's one member left included), else a one-entry
+    `namespaces` list, searched in place of `namespace` (code.search's fan-out
+    normalisation)."""
+    if served := getattr(out, "_served_namespace", ""):
+        return str(served)
     names = list(getattr(input, "namespaces", None) or [])
     return str(names[0] if len(names) == 1 else input.namespace)
 
@@ -119,16 +123,18 @@ async def lessons_for(
     query: str = "",
     matched_symbols: dict[str, set[str]] | None = None,
     source: path_lessons.SourceSpans | None = None,
+    namespace: str = "",
 ) -> path_lessons.Lessons:
     """The completed lessons for the answer's top `paths`; none when off, narrowed,
     past the call's deadline, or unable to read the scope. `started` is the call's
-    monotonic start."""
+    monotonic start; `namespace` the code namespace the answer was read from, when the
+    input does not name it (`searched_namespace`)."""
     offered_paths = _result_paths(paths)
     if not (offered_paths and lessons_read(input)):
         return path_lessons.Lessons([])
 
     async def scope() -> tuple[str, list[str], str, bool]:
-        org, ns = common.resolve_code_identity(input.org, searched_namespace(input))
+        org, ns = common.resolve_code_identity(input.org, namespace or searched_namespace(input))
         trunk = memory_links.trunk_namespace(org, ns) or ns
         nss = await code_plane_reads.lesson_namespaces(org, ns, input.lesson_namespaces)
         # another repository's code namespace would bring its links to a same-named file
@@ -214,6 +220,7 @@ class WithLessons:
             query=query,
             matched_symbols=symbols,
             source=source,
+            namespace=searched_namespace(input, out),
         )
         out.lessons, out.lessons_left_out = code_lessons.validate_python(found.rows), found.left_out
         return out

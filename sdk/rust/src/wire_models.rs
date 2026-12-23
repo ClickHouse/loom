@@ -13880,8 +13880,6 @@ pub struct OpCapability {
     pub response_fields: Vec<String>,
     #[serde(default = "default_op_capability_toolsets")]
     pub toolsets: Vec<String>,
-    #[serde(default = "default_op_capability_returns_content")]
-    pub returns_content: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -143188,9 +143186,6 @@ fn default_op_capability_response_fields() -> Vec<String> {
 }
 fn default_op_capability_toolsets() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
-}
-fn default_op_capability_returns_content() -> Option<bool> {
-    serde_json::from_str("null").expect("schema default")
 }
 fn default_ops_capabilities_output_ops() -> Vec<OpCapability> {
     serde_json::from_str("[]").expect("schema default")

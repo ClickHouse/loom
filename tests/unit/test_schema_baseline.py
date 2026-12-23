@@ -440,6 +440,7 @@ def test_the_journal_files() -> None:
         "361_chunk_ivf.sql",
         "362_security_canaries.sql",
         "363_vector_centroids.sql",
+        "364_receipt_coverage_gate.sql",
     ]
 
 

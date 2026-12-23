@@ -19,10 +19,13 @@ from server.memory.app.read_receipts import (
     knowledge_list_items,
     records_receipts,
 )
+from server.memory.domain.read_receipts import RECEIPT_COVERAGE_MIGRATION
 
 receipted_knowledge_search = records_receipts(knowledge_items)(handle_knowledge_search)
 # A get notes the namespace's own document it serves, and names a source's copy.
 receipted_knowledge_get = records_receipts(knowledge_get_items)(handle_knowledge_get)
 receipted_knowledge_list = records_receipts(knowledge_list_items)(handle_knowledge_list)
 # A grep's scan notes each document whose text it read, at the revision it read.
-receipted_knowledge_grep = records_receipts(grep_items)(handle_knowledge_grep)
+receipted_knowledge_grep = records_receipts(grep_items, required_from=RECEIPT_COVERAGE_MIGRATION)(
+    handle_knowledge_grep
+)

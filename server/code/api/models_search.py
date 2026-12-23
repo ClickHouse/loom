@@ -389,6 +389,10 @@ class CodeSearchOutput(_LessonsOut, AudienceEcho):
     # The ranked pool the results were served from (`search_cursor.ServedPool`), where a
     # reply budget's cut continues; None for an answer served from no pool.
     _pool: Any = PrivateAttr(default=None)
+    # The code namespace a single-namespace search read, set on its answer: a repository
+    # group left with one member is searched on that member; '' for a fanned-out answer,
+    # whose units each name theirs.
+    _served_namespace: str = PrivateAttr(default="")
 
 
 # ============================================================
