@@ -80,7 +80,8 @@ def write_delta_file(
     relative to (default the index's own project root; "" reads none). `full`: the
     index covers the whole repository. `path_prefix`: the repository directory of the
     module the index was built in (one scip-go run per `go.mod`): every path of the delta
-    is then repository-relative, `changed_files` and `deleted_files` are too, and
+    is then repository-relative, `changed_files` and `deleted_files` are too (a path
+    outside the module's directory is not the index's and is left out), and
     `source_root` names the repository checkout (ValueError without one).
     `exclude_generated`: leave out the documents whose source says they are generated (Go's
     `// Code generated … DO NOT EDIT.`, a leading `@generated`), as the entry's own

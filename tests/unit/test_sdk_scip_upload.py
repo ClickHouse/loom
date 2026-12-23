@@ -787,6 +787,49 @@ def test_a_module_below_the_root_converts_as_the_harness_converts_it(
     )
 
 
+def test_a_window_path_outside_the_module_is_not_the_modules(tmp_path: Path) -> None:
+    """Root `main.go` changed and root `untouched.go` deleted, both names also files of
+    the module in `services/api`: neither is the module's, so the delta neither converts
+    the module's `main.go` nor tombstones its `untouched.go`; the module's own deletion
+    stays. The harness's command line writes the same delta."""
+    repo, index = _go_index(
+        tmp_path,
+        "services/api",
+        {
+            "main.go": "package main\n\nfunc Run() {}\n",
+            "untouched.go": "package main\n\nfunc Keep() {}\n",
+        },
+    )
+    changed = ["main.go"]
+    deleted = ["untouched.go", "services/api/gone.go"]
+    out = tmp_path / "sdk.json"
+    write_delta_file(
+        index,
+        out,
+        commit=SHA,
+        producer="scip-go",
+        changed_files=changed,
+        deleted_files=deleted,
+        source_root=repo,
+        path_prefix="services/api",
+    )
+    sdk = json.loads(out.read_text())
+    assert _rows(sdk) == ({}, ["services/api/gone.go"], [])
+    harness = _converter_cli(
+        tmp_path,
+        index,
+        "--path-prefix",
+        "services/api",
+        "--source-root",
+        str(repo),
+        "--changed-files",
+        str(_lines(tmp_path, "changed.txt", changed)),
+        "--deleted-files",
+        str(_lines(tmp_path, "deleted.txt", deleted)),
+    )
+    assert _rows(harness) == _rows(sdk)
+
+
 def test_a_path_prefix_without_the_repository_checkout_is_refused(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

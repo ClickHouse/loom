@@ -2387,14 +2387,19 @@ def open_stream(
 ) -> DeltaStream:
     """The stream of a module's index, as the harness's command line opens it and the
     SDK's `write_delta_file` too: `changed` and `deleted` are repository-relative paths;
-    under `path_prefix` (the module's directory) a changed path is matched against the
-    index's module-relative ones, and every emitted, skipped and deleted path carries the
-    prefix. `options`: the rest of `DeltaStream`'s keywords."""
+    under `path_prefix` (the module's directory) only the paths under it are the module's,
+    as the harness's window lists only those: a changed one is matched against the index's
+    module-relative ones, a path outside the module is left out of both lists, and every
+    emitted, skipped and deleted path carries the prefix. `options`: the rest of
+    `DeltaStream`'s keywords."""
     prefix = path_prefix.strip("/")
-    wanted = (
-        None if changed is None else {_strip_prefix(n, prefix) if prefix else n for n in changed}
-    )
-    gone = [f"{prefix}/{_strip_prefix(d, prefix)}" if prefix else d for d in deleted]
+    wanted = None if changed is None else set(changed)
+    gone = list(deleted)
+    if prefix:
+        head = prefix + "/"
+        if wanted is not None:
+            wanted = {n[len(head) :] for n in wanted if n.startswith(head)}
+        gone = [d for d in gone if d.startswith(head)]
     if next(_utf8_names([os.fsencode(prefix)]), None) is None:
         # a directory that is not UTF-8 surrogate-escaped: no name under it is UTF-8
         # either, so the delta converts none of the module's files and lists none
@@ -2488,12 +2493,6 @@ def upload(
                 return 1
         print("timed out waiting for apply (worker enabled?)", file=sys.stderr)
         return 1
-
-
-def _strip_prefix(path: str, prefix: str) -> str:
-    """A repository-relative changed path as the module-relative one the index
-    knows; a path outside the module is left as is (it matches nothing)."""
-    return path[len(prefix) + 1 :] if path.startswith(prefix + "/") else path
 
 
 def _utf8_names(names: Iterable[bytes]) -> Iterator[str]:
