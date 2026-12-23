@@ -274,9 +274,13 @@ async def test_a_revoke_ends_the_tokens_then_records_then_writes_its_tombstone(
     assert _steps(store) == []
 
 
-async def test_an_opt_out_revokes_first_then_writes_its_row_once(store: Store) -> None:
+async def test_an_opt_out_revokes_first_then_writes_its_row_once(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
     c, _ = await _set()
     del store.log[:]
+    now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    monkeypatch.setattr(consent, "naive_utc_now_ms", lambda: now)
     assert await consent.opt_out("acme", "helpdesk", "ada", admin_consent_id=c.consent_id)
     oid = consent.opt_out_id("acme", "helpdesk", "ada")
     assert _steps(store) == [
@@ -289,11 +293,10 @@ async def test_an_opt_out_revokes_first_then_writes_its_row_once(store: Store) -
     assert store.log[0][1][0] == 'consent:["acme", "helpdesk", "ada"]'
     token_id, kw = store.log[1][1]
     assert token_id == oid and kw["revoked_by"] == "ada"
-    left = kw["expires_at"] - datetime.now(UTC)
     # Past every token issued before the change lands, under any replica's leeway.
     lands = grant_claims.TTL_S + revocation.CLOCK_SKEW_S
     lasts = consent.TOKEN_TTL_MAX_S + setting_cap("jwt_leeway_seconds") + lands
-    assert timedelta(seconds=lasts - 5) < left <= timedelta(seconds=lasts)
+    assert kw["expires_at"] == now.replace(tzinfo=UTC) + timedelta(seconds=lasts)
     row = store.log[3][1]
     assert (row["kind"], row["person_id"], row["consent_id"], row["group_name"]) == (
         "opt_out",

@@ -977,12 +977,12 @@ async def test_an_approval_bound_to_audiences_ends_the_group_consent_tokens_befo
     nothing."""
     from server.auth import oauth
 
-    later = timedelta(0)
+    start, later = datetime.now(UTC), timedelta(0)
 
     class Clock(datetime):
         @classmethod
         def now(cls, tz: tzinfo | None = None) -> datetime:  # type: ignore[override]
-            return datetime.now(tz) + later
+            return start + later
 
     async def shown(m: machines.Machine) -> list[tuple[str, str]]:
         nonlocal later
@@ -1011,11 +1011,10 @@ async def test_an_approval_bound_to_audiences_ends_the_group_consent_tokens_befo
     token_id, kw = store.log[0][1]
     assert token_id == consent.opt_out_id("acme", "helpdesk", "ada")
     assert (kw["reason"], kw["revoked_by"]) == ("delegation_bound", "ada")
-    left = kw["expires_at"] - Clock.now(UTC)
     # Past every token issued before the change lands, under any replica's leeway.
     lands = grant_claims.TTL_S + revocation.CLOCK_SKEW_S
     lasts = consent.TOKEN_TTL_MAX_S + setting_cap("jwt_leeway_seconds") + lands
-    assert timedelta(seconds=lasts - 5) < left <= timedelta(seconds=lasts)
+    assert kw["expires_at"] - Clock.now(UTC) == timedelta(seconds=lasts)
     del store.log[:]
     link = consent.read_link(_link(), now=_now())
     await consent.approve(link, person="ada", signed_in_at=_iat(), **approval)

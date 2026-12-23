@@ -803,9 +803,10 @@ First step: the outcome that rose.
   exchange for a member whose group-consent tokens are revoked while no live consent of
   their own binds them: within about 21 minutes of approving a consent bound to audiences
   that has since been revoked or approved again without them, or whose approval failed
-  after the revocation, or before an opt-out's row lands. Both clear on their own, within
-  those 21 minutes or once the row lands; a bot that keeps asking for such a person should
-  read for them through their own consent. A disabled bot's redemption and exchange answer
+  after the revocation, or before an opt-out's row lands. Each such refusal stops within
+  those 21 minutes, or once the opt-out row lands, when it counts as `opted_out`; a bot
+  that needs the person sooner shows them a consent link (the refusal's `consent_link`, or
+  `delegation.consent_link`). A disabled bot's redemption and exchange answer
   `invalid_client` at its key proof, and with the setting off the token endpoint answers
   `unauthorized_client` before any key is proved: neither is counted. Once the revocation
   list holds a disabled bot or a SCIM deactivation, the request answers `revoked` instead
