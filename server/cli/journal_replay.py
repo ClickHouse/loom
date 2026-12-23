@@ -21,7 +21,7 @@ Governed writes run before removals, so holds and revocations are in force befor
 is removed. A selected record is made again in the store that was restored:
 - a governed write's record through `governance_replay`, which writes a version only over
   a restored row written before the record and not holding its values, on a ClickHouse
-  head or a Postgres head with the ClickHouse table's key;
+  head or a Postgres head with the ClickHouse table's key and a version column;
 - an erasure through `erasure_replay.replay`, then its residue census on a deployment with
   no Postgres authority; a redaction through `replay_redaction`; a `memory.clear` through
   `bulk_tombstone_scope` bounded by the clear's time;
@@ -30,8 +30,9 @@ is removed. A selected record is made again in the store that was restored:
   is carried by it;
 - any other is listed `re-issue`: a removal with no replay step here (a delete of a memory
   or a document retires what was derived from it, which only its own path does), a row
-  created with its key alone, a Postgres head keyed apart from its record. The operator
-  makes it again before serving, and the recovery target is not met (exit 3).
+  created with its key alone, a Postgres head keyed apart from its record or holding no
+  version. The operator makes it again before serving, and the recovery target is not met
+  (exit 3).
 
 A legal hold this run does not make again is not in the restored store, and an erasure's
 steps keep only the documents the holds they read name: every erasure of the hold's org
@@ -100,10 +101,6 @@ NO_STEP: Final = "this build has no replay of this removal: make it again"
 # A record whose body lacks what its replay reads, which only a writer's fault leaves: it
 # is listed, never taken as held.
 UNREADABLE: Final = "the record holds nothing the replay can read: make the change again"
-PG_KEYED_APART: Final = (
-    "its Postgres head is keyed apart from its record and written by its own path alone: "
-    "make the change again"
-)
 REPUBLISHED_HEADS: Final = (
     "the republication writes its rows again from their Postgres heads, which hold it"
 )
@@ -414,10 +411,13 @@ class JournalRun:
         ch: Any,
         from_ledger: Iterable[str] = (),
         ledger_redactions: Iterable[tuple[str, int]] = (),
+        ahead: Mapping[str, Iterable[Mapping[str, Any]]] | None = None,
     ) -> int:
         """Every selected record made again, or in a dry run listed: how many failed.
         `from_ledger` and `ledger_redactions` are the erasures and redactions the
-        reconcile's own steps run, which run once, from their richer entries."""
+        reconcile's own steps run, which run once, from their richer entries. `ahead`
+        holds, by table, the rows an apply writes before its replay (the legal holds
+        written back): a dry run reads them as restored, so it lists what the apply does."""
         if not self.replays:
             return 0
         run = _Run(
@@ -429,6 +429,11 @@ class JournalRun:
             ledger_redactions=frozenset(ledger_redactions),
             erased=self.erased,
             unplaced=self.unplaced,
+            ahead={
+                (table, governance_replay.key_of(table, row)): row
+                for table, rows in (ahead or {}).items()
+                for row in rows
+            },
         )
         failed = 0
         for record in sorted((r for r in self.records if selected(r, self.points)), key=_order):
@@ -759,6 +764,9 @@ class _Run:
     )
     pg_written: set[str] = field(default_factory=set)
     registry_read: bool = False
+    # A dry run's (table, key) -> the row an apply's step before the replay writes there,
+    # which the dry run plans over as restored.
+    ahead: dict[tuple[str, tuple[Any, ...]], Mapping[str, Any]] = field(default_factory=dict)
 
     @property
     def memory_store(self) -> Literal["clickhouse", "postgres"]:
@@ -797,8 +805,8 @@ class _Run:
         where = governance_replay.head_store(table)
         if where != self.restored:
             return "skipped", f"its head is in {where}, which was not restored"
-        if where == "postgres" and not governance_replay.pg_writable(table):
-            return "re-issue", PG_KEYED_APART
+        if where == "postgres" and (why := governance_replay.pg_unwritable(table)):
+            return "re-issue", why
         if table not in self.types:
             self.types[table] = await governance_replay.column_types(table, ch=self.ch)
         plans: list[governance_replay.Planned] = []
@@ -814,6 +822,7 @@ class _Run:
                 keyed.append((governance_replay.key_of(table, entry["key"]), entry))
         unread = {k: e["key"] for k, e in keyed if (table, k) not in self.planned}
         found = await governance_replay.heads(table, list(unread.values()), ch=self.ch)
+        found |= {k: dict(self.ahead[(table, k)]) for k in unread if (table, k) in self.ahead}
         versions: dict[tuple[Any, ...], governance_replay.Planned] = {}
         for key, entry in keyed:
             own = self.planned.get((table, key))
@@ -936,9 +945,14 @@ class _Run:
     async def clear(self, record: Opened) -> RecordOutcome:
         import server.memory.store as memory_repo
 
+        body = record.body
+        user_id, agent = _axis(body.get("user_id")), _axis(body.get("agent"))
+        # `memory.clear` names someone on one axis; a record that names no one would
+        # tombstone the whole namespace.
+        if all(v in (None, "-") for v in (user_id, agent)):
+            return "re-issue", UNREADABLE
         if self.memory_store != self.restored:
             return "skipped", f"memory is in {self.memory_store}, which was not restored"
-        body = record.body
         try:
             before = datetime.fromisoformat(str(body.get("before")))
         except ValueError:
@@ -949,8 +963,8 @@ class _Run:
             counts = await memory_repo.bulk_tombstone_scope(
                 org=record.org,
                 namespace=record.namespace,
-                user_id=_axis(body.get("user_id")),
-                agent=_axis(body.get("agent")),
+                user_id=user_id,
+                agent=agent,
                 written_before=before,
                 ch=self.ch,
             )

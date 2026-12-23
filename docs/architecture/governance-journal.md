@@ -640,10 +640,11 @@ second reads as older and the tie goes to the restriction. The new version is th
 time in that unit, kept above the restored one, so a change made after the restore sorts
 above it. Every later entry a run plans for a key, a second page of the same change or a
 later record, is planned over the version the run planned for it, so a change paged into
-several entries lands as one row. A Postgres head with the ClickHouse table's key takes the
-changed columns as an update guarded by the version, one transaction a record; a Postgres
-head keyed apart (a token revocation, a SCIM user, a machine identity, a principal group)
-is written by its own path alone and listed. A value the record holds by its digest, a row
+several entries lands as one row. A Postgres head with the ClickHouse table's key and a
+version column takes the changed columns as an update guarded by the version, one
+transaction a record; a Postgres head keyed apart (a token revocation, a SCIM user, a
+machine identity, a principal group) or holding no version column (a service account, an
+SSO link, an org admin, an invitation) is written by its own path alone and listed. A value the record holds by its digest, a row
 it names by its key alone (a hold placed, a revocation, an exclusion rule added: only a
 keep-out entry's record carries its row), a row it deleted whole and a lowered runtime
 override the restored store lacks or holds cleared (no override is the default, wider than
@@ -678,7 +679,9 @@ redaction or a clear runs.
 
 Each replay runs inside `governance_journal.replaying(record_id)`: `record` writes no
 outbox row and answers that record's id, so a change made again is not journalled a second
-time.
+time. A `--journal-read-only` drill runs whole inside `governance_journal.drilling()`:
+`record` writes no outbox row at all, so no change the drill makes over its restored copies
+reaches, through a drainer of its outbox, the journal it reads.
 
 ## Erasure
 
@@ -693,7 +696,7 @@ the saga's first write, and its receipt before its completed row. `loom reconcil
 erasure's record before it runs the erasure again or requeues it (after a Postgres restore,
 once the erasure's refusal rows are copied back), and a redaction it runs again writes a
 `memory.redact` record before it scrubs a version, whether the version is below the head or
-is the restored copy's head.
+is the restored copy's head; a drill writes neither.
 
 ## Rolling upgrades
 

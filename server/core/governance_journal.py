@@ -1110,6 +1110,8 @@ FAILED: Counter[str] = Counter()
 _WARNED: dict[str, float] = {}
 # The record id of the journalled change a reconcile is making again (`replaying`).
 _replaying: ContextVar[str] = ContextVar("governance_replaying", default="")
+# Whether a restore drill is running (`drilling`).
+_drilling: ContextVar[bool] = ContextVar("governance_drilling", default=False)
 
 
 @contextmanager
@@ -1122,6 +1124,19 @@ def replaying(record_id: str) -> Iterator[None]:
         yield
     finally:
         _replaying.reset(token)
+
+
+@contextmanager
+def drilling() -> Iterator[None]:
+    """Inside the block a restore drill (`loom reconcile --journal-read-only`) runs over
+    restored copies of the stores: `record` writes no outbox row and answers the ids it
+    would have written, so nothing the drill changes reaches, through a drainer of its
+    outbox, the journal it reads."""
+    token = _drilling.set(True)
+    try:
+        yield
+    finally:
+        _drilling.reset(token)
 
 
 def _row(change: Change, n: int) -> dict[str, Any]:
@@ -1159,8 +1174,8 @@ async def record(changes: Change | Sequence[Change], *, pg_conn: Any = None) -> 
     if replayed := _replaying.get():
         return [replayed] * len(batch)
     rows = [_row(c, n) for n, c in enumerate(batch)]
-    if not rows:
-        return []
+    if not rows or _drilling.get():
+        return [r["record_id"] for r in rows]
     try:
         if where == "postgres":
             await outbox.insert_pg(rows, conn=pg_conn)

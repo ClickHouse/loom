@@ -627,8 +627,9 @@ the code repository registry among them, which comes after the mirror steps) or 
 too, with `completed` false and no listed counts when the run stopped before listing. A
 run on a ClickHouse-only deployment, which has no other store to list from, writes no
 listed counts either. The run exits 1 when the outbox refuses it. A dry run writes none,
-nor does a `--journal-read-only` drill, which appends nothing to the journal it reads, or
-a run refused before it changes anything ([restoring one store](#restoring-one-store)).
+nor does a run refused before it changes anything. A `--journal-read-only` drill writes
+none either, nor any other outbox row: a drainer of its outbox would append them to the
+journal it reads ([restoring one store](#restoring-one-store)).
 
 ## Undoing changes inside a namespace
 
@@ -1511,9 +1512,10 @@ Before anything is applied the reconcile:
    does not hold: in a restored outbox, a change committed before the point that the
    drainer had not appended yet; in one that was not, a change it had not appended when the
    workers stopped. With `--apply` it appends them under the drainer's lease and verifies
-   them; with `--journal-read-only`, as a restore drill runs, it appends nothing, and the
-   run leaves no `restore.reconciled` record. Either way it makes them again from the
-   outbox rows. A journal store that fails during the append stops the run (exit 2) and may
+   them; with `--journal-read-only`, as a restore drill runs, it appends nothing, and no
+   step of the run leaves an outbox row, its `restore.reconciled` record and the erasures
+   and redactions it runs again included. Either way it makes them again from the outbox
+   rows. A journal store that fails during the append stops the run (exit 2) and may
    have taken some of the rows: the next run reads those back as journal records.
 
 It then takes each selected record, every governed write before any removal, so holds and
@@ -1525,11 +1527,10 @@ revocations are in force first, each in journal order:
   reversal, and is left as it is. The pages of one change, and later records of the same
   row, are planned over the version the run planned before, so they land as one row. A
   ClickHouse row takes the version as an insert; under the Postgres authority after a
-  Postgres restore, a head with the ClickHouse table's key (grants, namespaces, collections,
-  sources, service accounts, SSO links, code repositories, org admins and retention,
-  invitations, runtime overrides) takes the changed columns as an update guarded by the
-  version, and the namespaces' and code repositories' mirrors are rebuilt from their heads
-  after;
+  Postgres restore, a head with the ClickHouse table's key and a version column (grants,
+  namespaces, collections, sources, code repositories, retention, runtime overrides) takes
+  the changed columns as an update guarded by the version, and the namespaces' and code
+  repositories' mirrors are rebuilt from their heads after;
 - `erasure.request` runs the erasure again in the restored store. Without the Postgres
   authority its residue census follows, counted as the erasure's own census counts it and
   bounded at the second the erasure was recorded in: what the person wrote after asking is
@@ -1561,15 +1562,18 @@ The run lists for the operator (`re-issue`):
 - a row a record names by its key alone, which it cannot create again: a hold placed, a
   token or subject revocation, an exclusion rule added. Their records carry the key, not
   the row's columns;
-- a Postgres head keyed apart from its record, written by its own path alone: a token
-  revocation, a SCIM user, a machine identity, a principal group;
+- a Postgres head keyed apart from its record, or holding no version column to guard an
+  update by, each written by its own path alone: a token revocation, a SCIM user, a
+  machine identity, a principal group; a service account, an SSO link, an org admin, an
+  invitation;
 - a value the record holds by its digest, a row it deleted whole, and a lowered runtime
   override the restored store lacks or holds cleared: no override is the default, wider
   than the limit.
 
-A dry run lists each record with what an apply would do. A record listed `re-issue`, a
-journal held in the Postgres that was restored, a journal that does not cover the replay
-start, or no journal store at all leave the recovery target not met: the run prints
+A dry run lists each record with what an apply would do, reading the legal holds the apply
+writes back before its replay as restored. A record listed `re-issue`, a journal held in the
+Postgres that was restored, a journal that does not cover the replay start, or no journal
+store at all leave the recovery target not met: the run prints
 [the re-issue checklist](#the-re-issue-checklist) and exits 3 when nothing else failed. A
 run that ends with exit 1, 2 or 4 leaves it not met too, and its report says why.
 

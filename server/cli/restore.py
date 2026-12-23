@@ -49,6 +49,7 @@ if TYPE_CHECKING:
     from server.cli.journal_replay import GroupPoint, JournalRun
     from server.cli.restore_report import RestoreReport
     from server.erasure.app.replay import Restored
+    from server.knowledge.app.legal_holds_boot import Brought
 
 # Under the Postgres authority, the steps `--allow-live` leaves out, each failing the run.
 THREADS_NOT_REBUILT_LIVE = (
@@ -474,8 +475,12 @@ async def reconcile(
     """The command's body; returns its exit code. Each step it runs is added to `steps`, and
     their times print at its end. `point` is the earliest restore point; `journal` the
     governance journal's side of the run, verified and drained before any other step and
-    replayed before the other store's erasures (without the Postgres authority, alone)."""
-    from server.core import pg
+    replayed before the other store's erasures (without the Postgres authority, alone). A
+    drill (`--journal-read-only`) runs under `governance_journal.drilling`: no step it
+    runs, the erasures, redactions and its own `restore.reconciled` record among them,
+    leaves an outbox row, which a drainer of its outbox would append to the journal it
+    reads."""
+    from server.core import governance_journal, pg
 
     latest = max(p.point for p in journal.points) if journal is not None else None
     why = await _refusal(
@@ -485,22 +490,26 @@ async def reconcile(
         print(f"loom reconcile: refused: {why}", file=sys.stderr)
         return 2
     store: Restored = "clickhouse" if restored == "clickhouse" else "postgres"
+    drill = journal is not None and journal.read_only
     try:
-        if journal is not None and (
-            code := await _journal_ready(journal, restored, apply, ch, steps)
-        ):
-            return code
-        if store == "postgres" and not await _originals_kept(ch, apply=apply, steps=steps):
-            return 2
-        if apply:
-            code = await _applied(store, point, live=live, ch=ch, steps=steps, journal=journal)
-        elif journal is not None and not pg.enabled():
-            code = await _journal_alone(journal, apply=False, ch=ch, steps=steps)
-        else:
-            if store == "postgres":
-                await _relink_originals(ch, apply=False, steps=steps)
-            code = await _reconcile(store, point, live=live, ch=ch, steps=steps, journal=journal)
-        return journal.exit_code(code) if journal is not None else code
+        with governance_journal.drilling() if drill else contextlib.nullcontext():
+            if journal is not None and (
+                code := await _journal_ready(journal, restored, apply, ch, steps)
+            ):
+                return code
+            if store == "postgres" and not await _originals_kept(ch, apply=apply, steps=steps):
+                return 2
+            if apply:
+                code = await _applied(store, point, live=live, ch=ch, steps=steps, journal=journal)
+            elif journal is not None and not pg.enabled():
+                code = await _journal_alone(journal, apply=False, ch=ch, steps=steps)
+            else:
+                if store == "postgres":
+                    await _relink_originals(ch, apply=False, steps=steps)
+                code = await _reconcile(
+                    store, point, live=live, ch=ch, steps=steps, journal=journal
+                )
+            return journal.exit_code(code) if journal is not None else code
     finally:
         _print_times(steps)
 
@@ -516,9 +525,8 @@ async def _applied(
 ) -> int:
     """The applied run past its refusals, then its `restore.reconciled` record, written
     however the run ended: after a step that failed, stopped the run or raised too, with
-    `completed` false, since the steps before it may have changed a store. A drill
-    (`--journal-read-only`) writes none: it appends nothing to the journal it reads, and a
-    drainer of that journal would append a record left in the drill's outbox."""
+    `completed` false, since the steps before it may have changed a store. A drill's
+    record reaches no outbox (`reconcile`)."""
     from server.core import pg
 
     tally = _Tally()
@@ -538,8 +546,7 @@ async def _applied(
                 store, point, live=live, ch=ch, steps=steps, tally=tally, journal=journal
             )
     finally:
-        drill = journal is not None and journal.read_only
-        mark = 0 if drill else await _restore_mark(store, point, tally, completed=code == 0)
+        mark = await _restore_mark(store, point, tally, completed=code == 0)
     return max(code, mark)
 
 
@@ -596,9 +603,11 @@ async def _journal_replay(
     steps: list[StepTime],
     erasures: Sequence[Mapping[str, Any]] = (),
     redactions: Sequence[Mapping[str, Any]] = (),
+    ahead: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
 ) -> int:
-    """The journal's restrictive records made again (listed in a dry run), then the
-    erasure residue census: how many failed, the census's residue counting one."""
+    """The journal's restrictive records made again (listed in a dry run, over the rows
+    `ahead` an apply writes first), then the erasure residue census: how many failed, the
+    census's residue counting one."""
     if not journal.replays:
         return 0
     with timed(steps, "journal_replay") as step:
@@ -608,6 +617,7 @@ async def _journal_replay(
             ch=ch,
             from_ledger=[str(e["id"]) for e in erasures],
             ledger_redactions=[(str(r["memory_id"]), int(r["version"])) for r in redactions],
+            ahead=ahead,
         )
         step.rows = len(journal.report.restrictive)
     if apply and journal.erased:
@@ -812,7 +822,7 @@ async def _reconcile(
     ):
         return 1
     # Before the erasures: a replay runs beside the legal holds the restored store holds.
-    if not await _legal_holds(ch, store, apply=True, steps=steps):
+    if await _legal_holds(ch, store, apply=True, steps=steps) is None:
         return 1
     unfinished = 0
     if journal is not None:
@@ -983,7 +993,8 @@ async def _dry_run(
         failed = await _private_sources(ch, apply=False, restored=store)
     if store == "postgres" and not failed:
         await _source_requests(after, apply=False, ch=ch, steps=steps)
-    if not await _legal_holds(ch, store, apply=False, steps=steps):
+    holds = await _legal_holds(ch, store, apply=False, steps=steps)
+    if holds is None:
         return 1
     await _records(after, apply=False, ch=ch, steps=steps)
     if journal is not None:
@@ -995,6 +1006,9 @@ async def _dry_run(
             steps=steps,
             erasures=[*erasures, *still_open],
             redactions=redactions,
+            # The holds an apply writes back before its replay: read as restored, so the
+            # list is the apply's.
+            ahead={"loom.legal_holds": holds.rows},
         )
         journal.hold_back(erasures)
     return max(min(failed, 1), await _transfers(ch, store, apply=False, live=live, steps=steps))
@@ -1305,34 +1319,38 @@ async def _copy_refusals_back(
     return True
 
 
-async def _legal_holds(ch: Any, store: Restored, *, apply: bool, steps: list[StepTime]) -> bool:
+async def _legal_holds(
+    ch: Any, store: Restored, *, apply: bool, steps: list[StepTime]
+) -> Brought | None:
     """The restored store brought up to the other's newer row of each legal hold, before
     any erasure runs again: after a ClickHouse restore the recorded rows ClickHouse lacks
     or holds at an older version are inserted there, after a Postgres restore the
     ClickHouse rows the record lacks or holds at an older version are recorded
-    (`server.knowledge.app.legal_holds_boot`). The dry run lists them. False, with the
-    failure printed, when they were not all brought forward; then nothing else runs."""
+    (`server.knowledge.app.legal_holds_boot`). The dry run lists them. What it found, or
+    None, with the failure printed, when they were not all brought forward; then nothing
+    else runs."""
     from server.erasure.store import org_deletions
     from server.knowledge.app import legal_holds_boot
 
     with timed(steps, "legal_holds") as step:
+        found: Brought | str
         if store == "clickhouse":
             found = await _run_entry(legal_holds_boot.write_back(ch, apply=apply))
         else:
             found = await _run_entry(
                 legal_holds_boot.record_behind(ch, org_deletions.past_batches, apply=apply)
             )
-        if found == "failed":
+        if isinstance(found, str):  # "failed"
             print(
                 "loom reconcile: the legal holds were not brought forward, and no erasure "
                 "was run again; run again",
                 file=sys.stderr,
             )
-            return False
+            return None
         step.rows = len(found.behind)
         for line in legal_holds_boot.lines(found, store, apply=apply):
             print(line)
-    return True
+    return found
 
 
 async def _listed(

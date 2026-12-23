@@ -1087,7 +1087,8 @@ def _committed(
     return {**new, **omitted} if omitted else new
 
 
-def _decoded(value: Any) -> Any:
+def decoded(value: Any) -> Any:
+    """A JSON text's value, None for a text that does not parse; any other value as is."""
     if isinstance(value, str | bytes):
         try:
             return json.loads(value)
@@ -1109,7 +1110,7 @@ def _read(rule: FieldRule, name: str, row: Mapping[str, Any] | None) -> Any:
         return row.get(name, rule.default)
     value: Any = row.get(rule.json_path[0])
     for key in rule.json_path[1:]:
-        value = _decoded(value)
+        value = decoded(value)
         if not isinstance(value, Mapping) or key not in value:
             return rule.default
         value = value[key]
@@ -1124,14 +1125,14 @@ def members(rule: FieldRule, value: Any) -> set[str]:
         return {v.strip() for v in str(value).split(",") if v.strip()}
     if rule.items == "json_pairs":
         # A list value is one pair per item: a source's reads_as maps a label to several.
-        pairs = _decoded(value)
+        pairs = decoded(value)
         if not isinstance(pairs, Mapping):
             return set()
         return {
             f"{k}:{v}" for k, vs in pairs.items() for v in (vs if isinstance(vs, list) else [vs])
         }
     if rule.items == "jwks":
-        keys = (_decoded(value) or {}).get("keys") or []
+        keys = (decoded(value) or {}).get("keys") or []
         return {_digest(k) for k in keys} if isinstance(keys, list) else {_digest(value)}
     return {v if isinstance(v, str) else json.dumps(canon(v), sort_keys=True) for v in value}
 
@@ -1305,7 +1306,7 @@ def override_value(
     With no row, or a cleared one, `default`, the value in force with no override, which
     the writer passes; else a setting's own default, or UNREAD."""
     if row is not None and not _truthy(row.get("deleted")):
-        value = _decoded(row.get("value"))
+        value = decoded(row.get("value"))
     elif default is not UNREAD:
         value = default
     else:

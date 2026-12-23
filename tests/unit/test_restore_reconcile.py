@@ -749,31 +749,119 @@ def test_an_applied_clickhouse_only_reconcile_leaves_its_restore_record(
     assert (body["listed"], body["failed"], body["completed"]) == (None, 2, False)
 
 
-def test_a_journal_read_only_reconcile_leaves_no_restore_record(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("postgres", [False, True])
+def test_a_journal_read_only_reconcile_leaves_no_outbox_row(
+    monkeypatch: pytest.MonkeyPatch, postgres: bool
 ) -> None:
     """A drill appends nothing to the journal it reads, and its outbox, which a drainer of
-    that journal would append, gets no record either."""
+    that journal would append, takes no row: not its restore record, nor under the
+    Postgres authority the record of a redaction it runs again from the other store. The
+    same run that is no drill leaves both."""
     from server.cli import journal_replay
-    from server.core import pg
+    from server.core import governance_journal
+    from server.memory.app import restore_reconcile
     from tests.fixtures.governance import MemoryJournalStore
 
-    monkeypatch.setattr(pg, "enabled", lambda: False)
-    rows = _outbox(monkeypatch)
-    monkeypatch.setattr(cli_restore, "_restore_private_sources", AsyncMock(return_value=None))
+    _timed_steps(monkeypatch, ManualClock(t=100.0))
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    rows = _outbox(monkeypatch, into="insert_pg" if postgres else "insert_ch")
+
+    async def redacted(entry: dict[str, Any], store: str) -> str:
+        body = {"ids": [entry["memory_id"]], "version": entry["version"]}
+        async with governance_journal.removal("memory.redact", org="o", namespace="n", body=body):
+            return "redacted"
+
+    monkeypatch.setattr(restore_reconcile, "replay_redaction", redacted)
     monkeypatch.setattr(cli_restore, "_journal_replay", AsyncMock(return_value=0))
     monkeypatch.setattr(cli_restore, "_refusal", AsyncMock(return_value=""))
     monkeypatch.setattr(cli_restore, "_journal_ready", AsyncMock(return_value=0))
     points = journal_replay.parse_points([_now().isoformat()])
-    report = journal_replay.new_report("clickhouse", points, apply=True, store="bucket")
-    journal = journal_replay.JournalRun(
-        points, report, MemoryJournalStore(read_only=True), read_only=True
+    left = ["memory.redact", "restore.reconciled"] if postgres else ["restore.reconciled"]
+    for drill, kinds in ((False, left), (True, [])):
+        rows.clear()
+        report = journal_replay.new_report("clickhouse", points, apply=True, store="bucket")
+        store = MemoryJournalStore(read_only=drill)
+        journal = journal_replay.JournalRun(points, report, store, read_only=drill)
+        run = cli_restore.reconcile(
+            "clickhouse", _now(), apply=True, ch=_CH(), steps=[], journal=journal
+        )
+        assert asyncio.run(run) == 0
+        assert [r["kind"] for r in rows] == kinds
+
+
+def test_a_dry_run_lists_what_the_apply_does_over_a_hold_it_writes_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority after a ClickHouse restore, the apply writes back the
+    legal hold Postgres records before its journal replay, which then finds the hold
+    placed after the point present: the erasure of its org after it runs. The dry run
+    writes nothing back and reads the same hold as restored, so its list is the apply's,
+    `would apply` for `applied`."""
+    from server.cli import journal_replay
+    from server.core import governance_journal, governance_replay
+    from server.core import governance_journal_store as journal_store
+    from tests.fixtures.governance import (
+        MemoryJournalStore,
+        genesis_pending,
+        journal_env,
+        outbox_row,
     )
-    run = cli_restore.reconcile(
-        "clickhouse", _now(), apply=True, ch=_CH(), steps=[], journal=journal
+
+    _timed_steps(monkeypatch, ManualClock(t=100.0))
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(journal_replay, "_missing_rows", AsyncMock(return_value=[]))
+    point = _now() - timedelta(hours=1)
+    placed = point + timedelta(minutes=30)
+    key = {"org": "acme", "namespace": "team", "hold_no": 1}
+    hold = outbox_row(
+        placed, body={"rows": [{"key": key, "fields": {"row": {"set": True}}}]}, kind="legal_holds"
     )
-    assert asyncio.run(run) == 0
-    assert _marks(rows) == []
+    erasure_id = "e-after"
+    erase = outbox_row(
+        placed + timedelta(minutes=1),
+        body={"erasure_id": erasure_id, "scope_type": "user_id", "scope_value": "ada"},
+        kind="erasure.request",
+        record_id=governance_journal.erasure_record_id(erasure_id),
+    )
+    st = MemoryJournalStore()
+    genesis = genesis_pending(
+        journal_env(monkeypatch), coverage_start="2026-01-01T00:00:00.000000Z"
+    )
+    pending = [journal_store.Pending.from_row(r) for r in (hold, {**erase, "namespace": ""})]
+    asyncio.run(st.append([genesis, *pending]))
+
+    recorded = {**key, "state": "active", "version": 7}
+    restored: dict[tuple[Any, ...], dict[str, Any]] = {}
+
+    async def write_back(ch: Any, *, apply: bool) -> legal_holds_boot.Brought:
+        if apply:
+            restored[governance_replay.key_of("loom.legal_holds", recorded)] = recorded
+        behind = legal_holds_boot.Behind("acme", "team", 1, "active", legal_holds_boot.LACKS)
+        return legal_holds_boot.Brought(1, [behind], (recorded,))
+
+    async def heads(table: str, keys: Any, *, ch: Any) -> dict[tuple[Any, ...], Any]:
+        wanted = {governance_replay.key_of(table, k) for k in keys}
+        return {k: row for k, row in restored.items() if k in wanted}
+
+    monkeypatch.setattr(legal_holds_boot, "write_back", write_back)
+    monkeypatch.setattr(governance_replay, "heads", heads)
+    monkeypatch.setattr(governance_replay, "column_types", AsyncMock(return_value={}))
+    points = journal_replay.parse_points([point.isoformat()])
+
+    def listed(apply: bool) -> list[tuple[str, str]]:
+        report = journal_replay.new_report("clickhouse", points, apply=apply, store=st.kind)
+        journal = journal_replay.JournalRun(points, report, st)
+        run = cli_restore.reconcile(
+            "clickhouse", point, apply=apply, ch=_CH(), steps=[], journal=journal
+        )
+        assert asyncio.run(run) == 0
+        assert report.recovery_target_met
+        return [(r.kind, r.status) for r in report.restrictive]
+
+    dry = listed(apply=False)
+    assert restored == {}
+    assert dry == [("legal_holds", "held"), ("erasure.request", "would apply")]
+    assert listed(apply=True) == [(k, "applied" if s == "would apply" else s) for k, s in dry]
 
 
 def test_the_report_counts_the_document_indexes_an_apply_reset(

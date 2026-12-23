@@ -4,9 +4,11 @@
 On ClickHouse, a grant restored from before its revocation is revoked again at the record's
 version, read whole under FINAL, typed from `system.columns` and inserted as a new version,
 while another org's row of the same key is left as it is; a bounded `memory.clear`
-tombstones only the rows written before it. Under the Postgres authority, on a database of
-the test's own, the outbox rows the journal lacks are appended under the drainer's lease,
-and the grant's Postgres head takes the revocation as an update guarded by its version.
+tombstones only the rows written before it; a user's erasure runs again in-process and its
+residue census counts nothing left; and a dry run of all three leaves every table of the
+org as it was. Under the Postgres authority, on a database of the test's own, the outbox
+rows the journal lacks are appended under the drainer's lease, and the grant's Postgres head
+takes the revocation as an update guarded by its version.
 
 The journal is a bucket store whose objects are held in memory (`tests/fixtures/governance`),
 signed and sealed as on a bucket.
@@ -15,6 +17,7 @@ signed and sealed as on a bucket.
 from __future__ import annotations
 
 import json
+import uuid
 from collections.abc import AsyncIterator, Iterator, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
@@ -25,7 +28,7 @@ from server.cli import journal_replay
 from server.cli.journal_replay import JournalRun
 from server.core import governance_journal, pg
 from server.core import governance_journal_store as journal_store
-from server.core.ch import CHClient
+from server.core.ch import CHClient, get_client
 from server.core.governance_fields import classify, record_key
 from server.settings import settings
 from tests.fixtures.governance import MemoryJournalStore, genesis_pending, journal_env, outbox_row
@@ -43,6 +46,7 @@ COVERED = "2026-01-01T00:00:00.000000Z"
 # The backup's point, and when the revocation it lacks was committed.
 POINT = datetime.now(UTC).replace(microsecond=0) - timedelta(hours=1)
 REVOKED_AT = POINT + timedelta(minutes=30, milliseconds=250)
+ERASED_AT = REVOKED_AT + timedelta(minutes=5)
 
 
 def _ns(at: datetime) -> int:
@@ -62,6 +66,61 @@ def _grant(org: str) -> dict[str, Any]:
         "version": _ns(POINT - timedelta(days=1)),
         "status": "active",
     }
+
+
+def _write_memory(
+    ch_client: Any, org: str, key: str, written: datetime, *, user_id: str = "reader"
+) -> None:
+    """A memory row of `user_id` that the backup holds, written at `written`."""
+    row = {
+        "org": org,
+        "namespace": NAMESPACE,
+        "agent": "writer",
+        "user_id": user_id,
+        "session_id": "session",
+        "memory_key": key,
+        "value": json.dumps(key),
+        "version": _ns(written),
+        "updated_at": written.replace(microsecond=0, tzinfo=None),
+    }
+    ch_client.insert("loom.memory", [list(row.values())], column_names=list(row))
+
+
+def _live_memory(ch_client: Any, org: str) -> list[tuple[str, str]]:
+    return ch_client.query(
+        "SELECT user_id, memory_key FROM loom.memory FINAL WHERE org = {org:String} "
+        "AND tombstoned_at IS NULL ORDER BY user_id, memory_key",
+        parameters={"org": org},
+        settings={"select_sequential_consistency": 1},
+    ).result_rows
+
+
+def _erasure(org: str, erasure_id: str, user_id: str) -> dict[str, Any]:
+    """The record of `user_id`'s erasure, as its saga writes it once it starts."""
+    body = {"erasure_id": erasure_id, "scope_type": "user_id", "scope_value": user_id}
+    record_id = governance_journal.erasure_record_id(erasure_id)
+    row = outbox_row(ERASED_AT, body=body, kind="erasure.request", record_id=record_id)
+    return {**row, "org": org, "namespace": ""}
+
+
+def _counts(ch_client: Any, org: str) -> dict[str, int]:
+    """The rows of `org`, every version counted, in each table with an `org` column."""
+    tables = ch_client.query(
+        "SELECT DISTINCT c.table FROM system.columns AS c INNER JOIN system.tables AS t "
+        "ON t.database = c.database AND t.name = c.table "
+        "WHERE c.database = currentDatabase() AND c.name = 'org' "
+        "AND t.engine LIKE '%MergeTree'"
+    ).result_rows
+    counts = {}
+    for (table,) in tables:
+        (n,) = ch_client.query(
+            f"SELECT count() FROM loom.{table} WHERE org = {{org:String}}",
+            parameters={"org": org},
+            settings={"select_sequential_consistency": 1},
+        ).result_rows[0]
+        if n:
+            counts[table] = n
+    return counts
 
 
 def _revocation(org: str) -> dict[str, Any]:
@@ -170,41 +229,71 @@ async def test_a_bounded_clear_tombstones_only_the_rows_written_before_it(
 ) -> None:
     org = unique_org("reconcile-clear")
     cleared_at = REVOKED_AT
-    for key, written in (
-        ("old", cleared_at - timedelta(minutes=5)),
-        ("same_second", cleared_at - timedelta(milliseconds=200)),
-        ("new", cleared_at + timedelta(milliseconds=100)),
-    ):
-        row = {
-            "org": org,
-            "namespace": NAMESPACE,
-            "agent": "writer",
-            "user_id": "reader",
-            "session_id": "session",
-            "memory_key": key,
-            "value": json.dumps(key),
-            "version": _ns(written),
-            "updated_at": written.replace(microsecond=0, tzinfo=None),
-        }
-        ch_client.insert("loom.memory", [list(row.values())], column_names=list(row))
+    _write_memory(ch_client, org, "old", cleared_at - timedelta(minutes=5))
+    _write_memory(ch_client, org, "same_second", cleared_at - timedelta(milliseconds=200))
+    _write_memory(ch_client, org, "new", cleared_at + timedelta(milliseconds=100))
+    st = await _journal([_clear(org, cleared_at)], monkeypatch)
+    assert _statuses(await _replayed(st, "clickhouse", apply=True, ch=ch)) == ["applied"]
+    # Rows store whole seconds: the version stamp tells the rows of the clear's own
+    # second apart.
+    assert _live_memory(ch_client, org) == [("reader", "new")]
+
+
+def _clear(org: str, cleared_at: datetime) -> dict[str, Any]:
+    """The record of a `memory.clear` of user `reader`'s rows, run at `cleared_at`."""
     body = {
         "agent": "*",
         "user_id": "reader",
         "session_id": "*",
         "before": cleared_at.replace(tzinfo=None).isoformat(),
     }
-    clear = {**outbox_row(cleared_at, body=body, kind="memory.clear"), "org": org}
-    st = await _journal([clear], monkeypatch)
-    assert _statuses(await _replayed(st, "clickhouse", apply=True, ch=ch)) == ["applied"]
-    live = ch_client.query(
-        "SELECT memory_key FROM loom.memory FINAL WHERE org = {org:String} "
-        "AND tombstoned_at IS NULL ORDER BY memory_key",
-        parameters={"org": org},
-        settings={"select_sequential_consistency": 1},
-    ).result_rows
-    # Rows store whole seconds: the version stamp tells the rows of the clear's own
-    # second apart.
-    assert live == [("new",)]
+    return {**outbox_row(cleared_at, body=body, kind="memory.clear"), "org": org}
+
+
+async def test_an_erasure_runs_again_and_its_census_finds_nothing_left(
+    clickhouse_only: None, ch: CHClient, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On a ClickHouse-only deployment the restore took back an erasure: its record runs it
+    again, which takes the user's rows the backup held and leaves another user's, and the
+    residue census, bounded at the second the erasure was recorded in, counts none."""
+    await get_client().connect()
+    org = unique_org("reconcile-erase")
+    _write_memory(ch_client, org, "theirs", POINT - timedelta(hours=1), user_id="ada")
+    _write_memory(ch_client, org, "kept", POINT - timedelta(hours=1))
+    erasure_id = str(uuid.uuid4())
+    st = await _journal([_erasure(org, erasure_id, "ada")], monkeypatch)
+    run = await _replayed(st, "clickhouse", apply=True, ch=ch)
+    assert _statuses(run) == ["applied"]
+    assert await run.census() == 0
+    assert [(c.erasure_id, c.rows) for c in run.report.census] == [(erasure_id, 0)]
+    assert _live_memory(ch_client, org) == [("reader", "kept")]
+
+
+async def test_a_dry_run_leaves_every_table_the_apply_writes_as_it_was(
+    clickhouse_only: None, ch: CHClient, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A dry run of a grant revocation, a bounded clear and a user's erasure lists each and
+    leaves the rows of every table of the org as they were, counted version by version; the
+    apply then writes the grant's version, the clear's tombstones and the erasure's ledger
+    rows."""
+    await get_client().connect()
+    org = unique_org("reconcile-dry")
+    grant = _grant(org)
+    ch_client.insert(GRANTS, [list(grant.values())], column_names=list(grant))
+    _write_memory(ch_client, org, "old", REVOKED_AT - timedelta(minutes=5))
+    revoke = {**outbox_row(REVOKED_AT, body=_revocation(org), kind="namespace_grants"), "org": org}
+    records = [revoke, _clear(org, REVOKED_AT), _erasure(org, str(uuid.uuid4()), "ada")]
+    st = await _journal(records, monkeypatch)
+    before = _counts(ch_client, org)
+
+    dry = await _replayed(st, "clickhouse", apply=False, ch=ch)
+    assert _statuses(dry) == ["would apply"] * 3
+    assert _counts(ch_client, org) == before
+
+    assert _statuses(await _replayed(st, "clickhouse", apply=True, ch=ch)) == ["applied"] * 3
+    after = _counts(ch_client, org)
+    grew = {t for t, n in after.items() if n > before.get(t, 0)}
+    assert {"namespace_grants", "memory", "erasure_requests"} <= grew
 
 
 @pytest.fixture

@@ -15,6 +15,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -47,7 +48,7 @@ from tests.fixtures.governance import (
     journal_env,
     outbox_row,
 )
-from tests.unit.schema_ddl import ddl, tables
+from tests.unit.schema_ddl import ddl, pg_column_lines, tables
 
 # Every governance table whose row records carry the row.
 CARRIED = sorted(
@@ -580,6 +581,9 @@ def test_an_entry_whose_key_or_carried_row_does_not_fit_its_record_is_never_writ
         ("service_accounts", {"rows": ["ci-bot"]}),
         ("erasure.request", {"scope_type": "user_id", "scope_value": "ada"}),
         ("memory.redact", {"ids": [], "version": 3}),
+        # A clear that names no one would tombstone the whole namespace.
+        ("memory.clear", {"agent": "*", "before": "2026-03-01T10:01:00"}),
+        ("memory.clear", {"agent": "*", "user_id": "-", "before": "2026-03-01T10:01:00"}),
     ],
 )
 def test_a_record_that_holds_nothing_its_replay_reads_is_listed_never_held(
@@ -587,10 +591,14 @@ def test_a_record_that_holds_nothing_its_replay_reads_is_listed_never_held(
 ) -> None:
     """A signed record whose body lacks what its replay reads is a writer's fault: the
     operator makes the change again, and the run does not report it as held."""
+    import server.memory.store as memory_repo
+
+    cleared = AsyncMock()
+    monkeypatch.setattr(memory_repo, "bulk_tombstone_scope", cleared)
     heads = _Heads(monkeypatch, _sa_head())
     run = _run(_journal(ring, [outbox_row(T0 + timedelta(minutes=1), body=body, kind=kind)]))
     assert _replayed(run) == [(kind, "re-issue")]
-    assert heads.written == []
+    assert heads.written == [] and not cleared.called
     assert not run.report.recovery_target_met
 
 
@@ -1243,7 +1251,7 @@ def test_a_hold_not_made_again_holds_back_the_erasures_of_its_org(
     at = T0 + timedelta(minutes=2)
     clear = outbox_row(
         at + timedelta(minutes=3),
-        body={"agent": "*", "before": at.isoformat()},
+        body={"agent": "*", "user_id": "u-1", "before": at.isoformat()},
         kind="memory.clear",
     )
     rows = [
@@ -1442,12 +1450,12 @@ def test_a_postgres_restore_writes_the_heads_postgres_holds(
         body={"rows": [{"key": {"jti": "t-1"}, "fields": {"row": {"set": True}}}]},
         kind="revoked_tokens",
     )
-    store = _journal(ring, [disable, token])
+    store = _journal(ring, [disable, token, _revoke(AT)])
     heads = _PgHeads(monkeypatch, {"active": "Bool", "updated_at": "DateTime"}, ns_head)
     points = parse_points([T0.isoformat()])
     for restored, statuses in (
-        ("clickhouse", ["skipped", "skipped"]),
-        ("postgres", ["applied", "re-issue"]),
+        ("clickhouse", ["skipped"] * 3),
+        ("postgres", ["applied", "re-issue", "re-issue"]),
     ):
         report = journal_replay.new_report(restored, points, apply=True, store=store.kind)
         run = JournalRun(points, report, store)
@@ -1458,7 +1466,23 @@ def test_a_postgres_restore_writes_the_heads_postgres_holds(
     assert table == "loom.namespaces"
     assert planned.sets == {"active": False, "updated_at": T0 + timedelta(minutes=1, seconds=1)}
     assert heads.mirrors == ["namespaces"]
-    assert run.report.restrictive[1].detail == journal_replay.PG_KEYED_APART
+    _, token_out, account_out = run.report.restrictive
+    assert token_out.detail == governance_replay.PG_KEYED_APART
+    # The service account head holds no version: an update of it would be unguarded.
+    assert account_out.detail == governance_replay.PG_NO_VERSION
+
+
+@pytest.mark.parametrize("table", sorted(t for t, spec in TABLE_KEYS.items() if spec.in_postgres))
+def test_a_postgres_head_takes_a_version_only_when_it_holds_its_version_column(
+    table: str,
+) -> None:
+    """An update of a Postgres head is guarded by the table's version column in
+    schemas/pg_migrations: a head with none is listed, never written unguarded."""
+    held = {name for name, _ in pg_column_lines(table)}
+    assert held, f"{table} has no Postgres head in schemas/pg_migrations"
+    versioned = governance_replay.version_column(table) in held
+    assert (governance_replay.pg_unwritable(table) == "") == versioned
+    assert (table in governance_replay.PG_UNVERSIONED) != versioned
 
 
 # -- the report ----------------------------------------------------------------------------

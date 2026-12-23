@@ -19,8 +19,9 @@ later record of the same key sorts above it.
 
 A ClickHouse head takes the row as an insert. A Postgres head under the Postgres authority
 takes the changed columns as an update guarded by the version, when the head has the
-ClickHouse table's key and columns (`TABLE_KEYS` `in_postgres`); a head keyed apart is
-not written here (`pg_writable`).
+ClickHouse table's key and columns (`TABLE_KEYS` `in_postgres`) and its version column; a
+head keyed apart, or one with no version to guard by, is not written here
+(`pg_unwritable`).
 
 What a record cannot carry back is answered `re-issue` with the reason: a value recorded by
 its digest, a row created with its key alone, a row deleted whole, or a runtime override
@@ -31,7 +32,6 @@ plane.
 
 from __future__ import annotations
 
-import json
 import math
 import re
 import uuid
@@ -49,6 +49,7 @@ from server.core.governance_fields import (
     TABLE_KEYS,
     FieldRule,
     canon,
+    decoded,
     members,
     rows_by_key,
 )
@@ -71,6 +72,14 @@ _NEW_ROW_TICKS: Final = 10**9
 _WRAPPER: Final = re.compile(r"^(?:Nullable|LowCardinality)\((.*)\)$")
 _TYPE: Final = re.compile(r"^(\w+)(?:\((.*)\))?$")
 
+# The Postgres heads with the ClickHouse table's key (`TABLE_KEYS` `in_postgres`) that hold
+# no version column: each is rewritten in place by its own path, so an update of it has no
+# version to guard by (tests/unit/test_journal_replay.py ties the set to
+# `schemas/pg_migrations`).
+PG_UNVERSIONED: Final = frozenset(
+    {"loom.namespace_invites", "loom.org_admins", "loom.service_accounts", "loom.sso_links"}
+)
+
 HELD_NO_ROW: Final = "no restored row: the change has nothing to narrow"
 HELD_SAME: Final = "the restored row holds the change"
 HELD_NEWER: Final = "the restored row was written at or after the change"
@@ -78,6 +87,15 @@ HELD_PRESENT: Final = "the restored table holds the row"
 # A runtime override with no row is its default, which is wider than the limit the
 # record set: the override is made again by hand, as a cleared one is.
 NO_OVERRIDE: Final = "no restored override: the default it lowered is in force"
+# Why a Postgres head takes no planned version (`pg_unwritable`).
+PG_KEYED_APART: Final = (
+    "its Postgres head is keyed apart from its record and written by its own path alone: "
+    "make the change again"
+)
+PG_NO_VERSION: Final = (
+    "its Postgres head holds no version to guard an update by and is written by its own "
+    "path alone: make the change again"
+)
 
 
 class NotReplayable(ValueError):
@@ -107,11 +125,14 @@ def head_store(table: str) -> Literal["clickhouse", "postgres"]:
     return "clickhouse"
 
 
-def pg_writable(table: str) -> bool:
-    """Whether a Postgres head of `table` has the ClickHouse table's key and columns, so a
-    planned version writes as an update of it; the other Postgres heads (a revocation keyed
-    by its kind, a directory row) are written by their own paths alone."""
-    return TABLE_KEYS[table].in_postgres
+def pg_unwritable(table: str) -> str:
+    """Why a planned version of `table` is not written to its Postgres head, or '': the
+    head is keyed apart from the ClickHouse table (a revocation keyed by its kind, a
+    directory row), or holds no version column to guard the update by. Either is written
+    by its own path alone."""
+    if not TABLE_KEYS[table].in_postgres:
+        return PG_KEYED_APART
+    return PG_NO_VERSION if table in PG_UNVERSIONED else ""
 
 
 # -- versions -------------------------------------------------------------------------------
@@ -245,20 +266,11 @@ def _digested(value: Any) -> bool:
     return isinstance(value, Mapping) and set(value) == {"sha256", "length"}
 
 
-def _decoded(text: Any) -> Any:
-    if not isinstance(text, str | bytes):
-        return text
-    try:
-        return json.loads(text) if text else None
-    except ValueError:
-        return None
-
-
 def _with_path(doc: Any, path: Sequence[str], value: Any) -> Any:
     """`doc` with the key `path` names set to `value`. A JSON text met on the way is
     decoded and written back as text, as `governance_fields` reads it."""
     if isinstance(doc, str | bytes):
-        inner = _decoded(doc) if doc else {}
+        inner = decoded(doc) if doc else {}
         if not isinstance(inner, Mapping):
             raise NotReplayable("the restored JSON column holds no object at the field's path")
         return governance_journal.dumps(_with_path(inner, path, value))
@@ -298,14 +310,14 @@ def _set_diff(rule: FieldRule, fragment: Mapping[str, Any], current: Any, kind: 
         raise NotReplayable("an added member of an encoded set is not replayed")
     if rule.items == "comma":
         return ",".join(v for v in str(current or "").split(",") if v.strip() not in named)
-    decoded = _decoded(current) or {}
-    if not isinstance(decoded, Mapping):
+    doc = decoded(current) or {}
+    if not isinstance(doc, Mapping):
         raise NotReplayable("the restored column holds no object")
     if rule.items == "json_pairs":
-        kept = {k: v for k, v in decoded.items() if not members(rule, {k: v}) & named}
+        kept = {k: v for k, v in doc.items() if not members(rule, {k: v}) & named}
         return governance_journal.dumps(kept)
-    keys = [k for k in decoded.get("keys") or () if not members(rule, {"keys": [k]}) & named]
-    return governance_journal.dumps({**decoded, "keys": keys})
+    keys = [k for k in doc.get("keys") or () if not members(rule, {"keys": [k]}) & named]
+    return governance_journal.dumps({**doc, "keys": keys})
 
 
 def _field_updates(
@@ -361,7 +373,7 @@ def _override_value(fragment: Mapping[str, Any], head: Mapping[str, Any]) -> str
     limit = OVERRIDE_LIMITS.get(str(head.get("kind")))
     parts = limit[0] if limit else ()
     if parts:
-        stored = _decoded(head.get("value"))
+        stored = decoded(head.get("value"))
         if not isinstance(stored, Mapping):
             raise NotReplayable("the restored override holds no object")
         value = {**stored, parts[0]: value} if len(parts) == 1 else {**stored, **value}
@@ -464,9 +476,9 @@ def _comparable(value: Any) -> Any:
     """A column value as a replay compares it: a JSON text by what it holds, so a value
     written back with its keys sorted is the same value."""
     if isinstance(value, str) and value[:1] in ("{", "["):
-        decoded = _decoded(value)
-        if decoded is not None:
-            return canon(decoded)
+        held = decoded(value)
+        if held is not None:
+            return canon(held)
     return canon(value)
 
 
