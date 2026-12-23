@@ -28,22 +28,25 @@ carries; its other alias, `jina-v1-turbo`, is served once `LOOM_LOCAL_RERANKERS`
 and needs network when first named
 ([reranker](../concepts/retrieval-and-ranking.md#the-rank-expression)). The fake LLM
 does not produce meaningful extracted facts, summaries or generated answers. A
-checkout's `.env` selects `fake-ngram-3072` embeddings, which match on character
-overlap. An upgraded installation keeps the embedder its `~/.loom/.env` names; switching
-it to `local` requires [rebuilding stored embeddings](#apply-changes-and-check-the-result).
+checkout's stock `.env` selects the same `local` embedder; a server run from source needs
+the `local-embedder` extra for it, and refuses to start without one. An existing `.env`
+keeps the embedder it names (`fake-ngram-*` matches on character overlap); switching it to
+`local` requires [rebuilding stored embeddings](#apply-changes-and-check-the-result).
 
 To choose another embedding model, configure a supported local or hosted provider and
 [evaluate retrieval on your content](evaluate.md). For automatic fact extraction,
 summaries and generated answers, configure an LLM too. An LLM alone does not replace an
 embedding model; an embedding model alone does not generate answers. With no embedding
-configured, a checkout's server uses its fake embedder; it does not skip embedding.
+model set at all, a server uses the catalog's fake embedder (`fake-ngram-3072`); it does
+not skip embedding.
 
-Some hosted providers also fall back to fakes when their key is missing. Check
-`fake_embedding`, `fake_llm`, `providers_degraded` and `problems` in `/v1/health`, then
-save and retrieve a test fact and try an answer. An invalid key or inaccessible model can
-still cause provider calls to fail; a running server is not proof of working model access.
-Use `LOOM_REQUIRE_REAL_PROVIDERS=true` in environment-based deployments to make fake or
-keyless providers a degraded-health condition.
+A hosted embedder whose key is missing refuses to start, and its log line names the key;
+a hosted LLM whose key is missing falls back to the fake LLM. Check `fake_embedding`,
+`fake_llm`, `providers_degraded` and `problems` in `/v1/health`, then save and retrieve a
+test fact and try an answer. An invalid key or inaccessible model can still cause
+provider calls to fail; a running server is not proof of working model access.
+Use `LOOM_REQUIRE_REAL_PROVIDERS=true` in environment-based deployments to make a fake
+provider or a keyless LLM a degraded-health condition.
 
 ## Choose a setup
 
@@ -110,7 +113,8 @@ models per job**. Choosing a model here leaves the conflict resolver's switch al
 except over [`LOOM_LLM_PROVIDER=none`](#no-server-side-llm).
 
 The dashboard's embedding choices are the hosted providers and the local models
-(`local`, `local:bge-base`, `local:minilm`), which run on the server with no key. The
+(`local`, `local:bge-base`, `local:minilm`, `local:arctic-m-v2`, `local:qwen3-0.6b`,
+compared [below](#local-models)), which run on the server with no key. The
 image carries `local`; the first check of another local model downloads its files into
 `LOOM_LOCAL_EMBEDDING_MODEL_DIR`, which must be writable. Under the Helm chart's
 read-only root filesystem that is a directory under `/app/var`, which then holds every
@@ -147,7 +151,8 @@ Replace existing entries instead of appending duplicate keys. These settings are
 startup baseline. Saved dashboard overrides take precedence. After editing the file,
 [apply the changes](#apply-changes-and-check-the-result). For an existing stack, keep
 its vector width when the model supports it. For example, `text-embedding-3-large`
-accepts `LOOM_EMBEDDING_DIM=384` on the released stack as well as the 3072 below.
+accepts the `LOOM_EMBEDDING_DIM=384` of a stock `.env` (the released stack's or a
+checkout's) as well as the 3072 below.
 
 ### OpenAI for both roles
 
@@ -204,6 +209,28 @@ extra and downloads missing model files on first use, or reads them from a direc
 copied in ([run with no network](../operations/run-with-no-network.md)). On the released
 stack it is already the embedder ([keep it](#recommended-use-the-dashboard)).
 
+#### Local models
+
+| `LOOM_EMBEDDING_MODEL`     | Model                                   | Width | Input limit (tokens) | Languages    | Download | Licence    | Matryoshka widths |
+| -------------------------- | --------------------------------------- | ----- | -------------------- | ------------ | -------- | ---------- | ----------------- |
+| `local`, `local:bge-small` | BAAI/bge-small-en-v1.5                  | 384   | 512                  | English      | 67 MB    | MIT        | none              |
+| `local:bge-base`           | BAAI/bge-base-en-v1.5                   | 768   | 512                  | English      | 210 MB   | MIT        | none              |
+| `local:minilm`             | sentence-transformers/all-MiniLM-L6-v2  | 384   | 256                  | English      | 90 MB    | Apache-2.0 | none              |
+| `local:arctic-m-v2`        | Snowflake/snowflake-arctic-embed-m-v2.0 | 768   | 512                  | multilingual | 1.23 GB  | Apache-2.0 | 256               |
+| `local:qwen3-0.6b`         | Qwen/Qwen3-Embedding-0.6B, 8-bit        | 1024  | 2048                 | multilingual | 1.12 GB  | Apache-2.0 | 32 to 1024        |
+
+The two multilingual models are larger and slower. `local:arctic-m-v2` takes about
+2.2 GB in each server process once loaded, and its files state 512 tokens, not the 8192
+its card names. `local:qwen3-0.6b` takes about 2 GB in each server process and pins 2048
+of the 32,768 tokens its files state, since a longer input needs gigabytes of memory on
+a CPU. Size the memory for them by the [deployment
+guide](../operations/deployment.md#local-embedding-models), which gives each server
+process about 4 GiB for `local:qwen3-0.6b` and 4.5 GiB for `local:arctic-m-v2`. Both
+embed a search query with the instruction their card gives and a stored text as it is.
+The Matryoshka column names the widths a `prefix:<dim>:` vector leg keeps the model's
+quality at ([second vector
+legs](../architecture/llm-architecture.md#protocol-and-paths)).
+
 For another service that implements the OpenAI embeddings API, configure its API
 root, model ID and native output width:
 
@@ -212,6 +239,7 @@ LOOM_EMBEDDING_PROVIDER=compatible
 LOOM_EMBEDDING_BASE_URL=https://embedding-provider.example/v1
 LOOM_EMBEDDING_MODEL=your-embedding-model
 LOOM_EMBEDDING_DIM=768
+# Only when the endpoint asks for a key; without one Loom sends no Authorization header:
 LOOM_EMBEDDING_API_KEY=<your embedding provider API key>
 # Enable only if the endpoint accepts the optional dimensions parameter:
 LOOM_EMBEDDING_SEND_DIMENSIONS=false
@@ -226,13 +254,52 @@ sent whole.
 
 The base URL is the API root; Loom appends `/embeddings`. Use HTTPS for remote services.
 HTTP is supported for private self-hosted endpoints, but transmits the key and content
-unencrypted. Compatibility requires indexed float-array responses with the configured
-width; a provider using a different API needs its own adapter. [Rebuild existing
+unencrypted. An endpoint without a key, or over HTTP, at a host that is not loopback gets
+no call for a restricted namespace until `LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED` lists the
+host with a reason: until then such a call answers 503 `MODEL_ENDPOINT_INSECURE`, which
+the Models & keys validation does not show, since it runs as the deployment ([model
+endpoint posture](../architecture/security.md#model-endpoint-posture)). Compatibility
+requires indexed float-array responses with the configured width; a provider using a
+different API needs its own adapter. [Rebuild existing
 embeddings](../architecture/llm-architecture.md#changing-the-embedder) when changing the
 embedding space. If a replacement endpoint serves different weights under the same model
 ID, configure it to expose a distinct model ID and use that ID for the rebuild. The
 re-embed command skips rows already labeled with the configured model ID; changing only
 the endpoint does not rewrite those rows, even if the vectors differ at the same width.
+
+#### Embeddings from Ollama
+
+Ollama serves the OpenAI embeddings API, so the compatible provider uses it. Pull the
+model first (`ollama pull qwen3-embedding:0.6b`), then:
+
+```dotenv
+LOOM_EMBEDDING_PROVIDER=compatible
+# From the Docker stack; a source checkout or Loom Lite uses http://localhost:11434/v1
+LOOM_EMBEDDING_BASE_URL=http://host.docker.internal:11434/v1
+LOOM_EMBEDDING_MODEL=qwen3-embedding:0.6b
+LOOM_EMBEDDING_DIM=1024
+# Ollama asks for no key, so LOOM_EMBEDDING_API_KEY stays unset.
+# The context Ollama runs the model with; 4096 tokens below 24 GiB of GPU memory:
+LOOM_EMBEDDING_MAX_INPUT_TOKENS=4096
+```
+
+Set `LOOM_EMBEDDING_MAX_INPUT_TOKENS` to the context Ollama runs the model with. Ollama's
+[context length guide](https://docs.ollama.com/context-length) sets its default by GPU
+memory, 4096 tokens below 24 GiB and more on a larger GPU, and `OLLAMA_CONTEXT_LENGTH` on
+`ollama serve` sets another. Ollama's `/v1/embeddings` cuts a longer input to fit with no
+error: its [embed API](https://docs.ollama.com/api/embed) truncates unless a request sets
+`truncate` to false, which that endpoint never does. Loom keeps its inputs within 0.8 of
+the limit. The call is plain HTTP with no key, so a namespace holding restricted
+content reaches a host other than `localhost` only when
+`LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED` lists it, as in the
+[local LLM preset](#a-model-server-on-your-machine-no-api-key), which also covers reaching
+the host from a container. In the dashboard, choose **Other (OpenAI-compatible API)**.
+
+Loom sends a query and a stored text to this endpoint as they are, with no instruction.
+The [model card](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B) asks for one before a
+query and reports retrieval about 1% to 5% lower without it. These vectors are not
+`local:qwen3-0.6b`'s, which embeds a query after the instruction, so moving between the
+two is a change of embedding space and a rebuild.
 
 ### Amazon Bedrock
 
@@ -1077,10 +1144,9 @@ multiple servers, follow [the replica procedure](../operations/replicas.md#confi
    ```
 
    If you only changed the LLM or rotated a working API key, skip publication and
-   re-embedding. Adding a missing embedding key can switch the server from the fake
-   embedder to the configured model without drift. If `fake_embedding` changed from
-   true to false and there is no drift, skip publication and rebuild the stored
-   vectors in step 4.
+   re-embedding. Adding the key of an embedder that refused to start without it
+   changes no published setting: skip publication, and rebuild any vectors stored
+   under `fake-ngram-*` in step 4.
    If an unexpected setting differs, especially `LOOM_JWT_SECRET`, restore it and
    recreate the container.
 
@@ -1142,7 +1208,9 @@ curl -sS "$LOOM_BASE_URL/v1/health" | jq '{status, fake_llm, fake_embedding, llm
 ```
 
 The HTTP status checks ClickHouse availability; it does not prove model access.
-`fake_llm` and `fake_embedding` expose configured fakes or missing-key fallbacks.
+`fake_llm` exposes a configured fake LLM or an LLM's missing-key fallback;
+`fake_embedding` a fake embedder, an embedder whose key is missing, or a local one without
+`fastembed`, so nothing embeds.
 They can both be false while a real provider fails: inspect `providers_degraded`, each
 provider's `failing` and `last_error`, and the fixes in `problems`.
 `llm_jobs_enabled` is false only under `LOOM_LLM_PROVIDER=none`, where the server runs

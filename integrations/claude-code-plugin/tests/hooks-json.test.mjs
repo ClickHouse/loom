@@ -312,13 +312,17 @@ test("the launcher runs each waited script for the tools it is for, in a mode th
   assert.deepEqual(after("Read", "both"), ["loom-file-context"]);
   assert.deepEqual(after("Grep", "both"), ["loom-file-context"]);
   assert.deepEqual(after("mcp__plugin_clickhouse-loom_loom__loom_search", "both"), ["loom-mentor-hint"]);
+  assert.deepEqual(after("mcp__plugin_clickhouse-loom_loom__loom_code_grep", "both"), [
+    "loom-mentor-hint",
+    "loom-code-note",
+  ]);
   assert.deepEqual(after("mcp__other__tool", "both"), []);
   assert.deepEqual(after("Glob", "both"), []);
   // A mode loads its own plane's scripts alone.
   assert.deepEqual(after("Bash", "code"), ["loom-test-gate"]);
   assert.deepEqual(after("Read", "code"), []);
   assert.deepEqual(after("Edit", "code"), ["loom-blast-radius"]);
-  assert.deepEqual(after("mcp__plugin_clickhouse-loom_loom__loom_code_grep", "code"), []);
+  assert.deepEqual(after("mcp__plugin_clickhouse-loom_loom__loom_code_grep", "code"), ["loom-code-note"]);
   assert.deepEqual(after("Bash", "memory"), ["loom-file-context"]);
   assert.deepEqual(after("Edit", "memory"), []);
   const at = (event, mode, env = {}) => waitedScripts(event, {}, { LOOM_MODE: mode, ...env });

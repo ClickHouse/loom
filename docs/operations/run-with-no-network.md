@@ -53,8 +53,9 @@ which `LOOM_LOCAL_EMBEDDING_MODEL_DIR` names:
 | The server image | `/app/models`, which holds `bge-small` and the `jina-v1-tiny` reranker as built |
 
 An embedding model's files are in `<directory>/<alias>/<revision>/`, and a reranker's in
-`<directory>/rerank/<alias>/<revision>/`. Each file is pinned by its sha256 and checked
-at every load: one that does not match is refused, so a damaged copy is never loaded.
+`<directory>/rerank/<alias>/<revision>/`. Each file is pinned by its sha256, which a
+process checks at its first load and again once the file's stat changes
+([providers](deployment.md#providers)): one that does not match is refused.
 
 Fill the directory on a machine that has the network:
 
@@ -68,9 +69,9 @@ Fill the directory on a machine that has the network:
 
   Each command fetches the alias's files at their pinned revision, checks them, runs the
   model once and prints its directory. `fetch` takes `bge-small` (the model
-  `LOOM_EMBEDDING_MODEL=local` names), `bge-base` or `minilm`; `fetch-reranker` takes
-  `jina-v1-tiny` or `jina-v1-turbo`. Without the variable the files go to `var/models`
-  under the working directory.
+  `LOOM_EMBEDDING_MODEL=local` names), `bge-base`, `minilm`, `arctic-m-v2` or
+  `qwen3-0.6b`; `fetch-reranker` takes `jina-v1-tiny` or `jina-v1-turbo`. Without the
+  variable the files go to `var/models` under the working directory.
 
 - **On Loom Lite**, one start with the network fetches the embedding model before the
   server starts. A reranker is fetched by the first search that names `builtin:local`
@@ -131,17 +132,21 @@ What each install starts with:
 
 - Loom Lite's defaults and the stack's `.env` already name the local model
   (`LOOM_EMBEDDING_MODEL=local`).
-- A server from source embeds with a fake embedder until that line is set
+- A server from source reads the same lines from a `.env` made from `.env.example`
+  (`LOOM_EMBEDDING_MODEL=local`, `LOOM_EMBEDDING_DIM=384`), and needs the
+  `local-embedder` extra for them; with no embedding model set at all it embeds with a
+  fake one
   ([what works without provider keys](../getting-started/models-and-keys.md#what-works-without-provider-keys)).
-  With it, leave `LOOM_EMBEDDING_DIM` unset or set it to 384: a width that is set is
-  kept, the `.env` made from `.env.example` sets 3072, and Health lists
-  `embedding_dim_mismatch` for a width that is not the model's. The width is fixed when
-  the tables are created, so set it before the first start; after a change of embedder
-  a namespace with rows needs `loom reembed` ([providers](deployment.md#providers)).
+  An existing `.env` keeps the embedder it names, and its tables keep their width. To
+  move it to `local`, choose that model in Settings → Models & keys, which rebuilds the
+  vector tables at its width, or set both lines and recreate the local database
+  (`make down-all`, or a fresh `dev/ci_start_clickhouse.sh` container): editing
+  `LOOM_EMBEDDING_DIM` alone leaves the tables at the old width
+  ([a model of another width](maintenance.md#re-embed-and-re-extract)).
 - The Helm chart sets `LOOM_EMBEDDING_MODEL` and `LOOM_EMBEDDING_DIM` from
   `embedding.model` and `embedding.dim`, by default a hosted model
   (`text-embedding-3-large`, 3072). Under the four lines that embedder's calls are
-  refused when its key is set, and without the key it is the fake embedder. To embed
+  refused when its key is set, and without the key the server refuses to start. To embed
   locally, leave `embedding.provider` empty and set `embedding.model: local` and
   `embedding.dim: 384`, the width of `bge-small`: the chart always sets the dimension,
   which has to be the model's. The image holds that model's files in `/app/models`, so

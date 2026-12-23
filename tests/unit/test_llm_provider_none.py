@@ -848,6 +848,7 @@ def _first_version(row: dict[str, Any], *, value: str, **fields: Any) -> dict[st
         "temporal_confidence": 0.0,
         "char_limit": None,
         "pinned": 0,
+        "pinned_by": "",
         "requires_review": 0,
         "evidence_count": 1,
         "reinforcement_count": 1,
@@ -858,6 +859,8 @@ def _first_version(row: dict[str, Any], *, value: str, **fields: Any) -> dict[st
         "verified_by": "",
         "verified_at": None,
         "verified_sha256": "",
+        "verified_via": "",
+        "confirmed_at": None,
         "cross_promoted_from_memory_id": None,
         "cross_promoted_from_namespace": "",
         "lock_mode": "",
@@ -1402,7 +1405,11 @@ async def test_a_judge_queue_filled_before_none_drains_with_no_client(
 
 
 async def test_every_plane_keeps_the_local_reranker(
-    search_env, llm_attempts, no_llm: Any, monkeypatch: pytest.MonkeyPatch
+    search_env,
+    llm_attempts,
+    no_llm: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    fastembed_installed: Any,
 ) -> None:
     # builtin:local is a cross-encoder in this process, not an LLM: none keeps it as a
     # memory search's reranker, named by the request or the namespace, as code.search's
@@ -1421,6 +1428,7 @@ async def test_every_plane_keeps_the_local_reranker(
     async def namespace_rerank(org: str, ns: str) -> tuple[str, str]:
         return ("builtin:local", "")
 
+    fastembed_installed(True)
     monkeypatch.setattr(rerank_mod, "_rerank_with_builtin_local", local)
     await _run(search_env, rerank="builtin:local")
     assert len(scored) == 1

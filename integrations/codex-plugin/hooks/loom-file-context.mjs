@@ -166,11 +166,12 @@ import {
   withoutHeld,
 } from "../lib/file-context.mjs";
 import { hookClient } from "../lib/hook-client.mjs";
+import { mayRecall } from "../lib/recall-gate.mjs";
 import { readCache } from "../lib/repo-due.mjs";
 import { resolveIndexedRepo } from "../lib/repo-scope.mjs";
 import { runLedgerEnabled } from "../lib/run-hook.mjs";
 import { firstEditIntent } from "../lib/run-intent.mjs";
-import { noRecallNow, offView } from "../lib/session-switches.mjs";
+import { offView } from "../lib/session-switches.mjs";
 import { clearShown } from "../lib/shown-records.mjs";
 import { readSessionState, writeSessionState } from "../lib/tmp-state.mjs";
 import {
@@ -705,11 +706,11 @@ async function answer(wait) {
   const payload = await readStdinJson();
   // Off the record too: records shown before the switch leave the context as well.
   if (EVENT === "PreCompact") clearShown(payload.session_id);
-  // Off the record: nothing else. A tool call of a `loom: no-recall` prompt: no
-  // lookup, while the run still records what it edits.
+  // Off the record: nothing else. A call that may read no memory (lib/recall-gate.mjs):
+  // no lookup, while the run still records what it edits.
   const view = offView(payload);
   if (view.off) return undefined;
-  const recall = ENABLED && (EVENT === "PreCompact" || !noRecallNow(payload, view, EVENT));
+  const recall = ENABLED && (EVENT === "PreCompact" || mayRecall({ payload, kind: "file", view }).ok);
   if (EVENT === "PostToolUse") return recall ? afterRead(payload, token, wait) : undefined;
   if (EVENT !== "PreCompact") return beforeEdit(payload, token, { intent: firstEdit, recall });
   // Every agent context is told the team vocabulary terms again.

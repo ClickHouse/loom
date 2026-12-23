@@ -36,9 +36,13 @@ from server.code.app.anchor_reads import RepoReads, Turnover
 from server.code.domain.anchor import Definition
 from server.code.domain.declaration import fingerprint_version
 from server.code.domain.symbol_prints import PRINTS_VERSION, Prints
+from server.core.errors import PreconditionFailedError
+from server.identity.api.models_ontology_confirm import NamespaceConfirmOntologyInput
+from server.identity.app import namespace_ontology_confirm as confirm
 from server.identity.app import ontology_refs_follow as follow
 from server.identity.app import ontology_refs_pass as refs_pass
 from server.identity.app.code_refs import ResolvedRef
+from server.identity.app.namespace_ontology import RefView
 from server.identity.app.ontology_refs import pending_row
 from server.identity.app.ontology_refs_follow import OntologyRefs, settle_owed
 from server.identity.app.ontology_refs_pass import RefsResult
@@ -852,6 +856,47 @@ async def test_a_class_moved_to_another_file_reads_current_at_its_new_path(
         "",
         0,
     )
+
+
+async def test_a_change_names_its_commit_in_a_pass_over_several(
+    table: RefsTable, repo: _Repo
+) -> None:
+    c0 = repo.commit({"a.py": ACCOUNT})
+    await _baselined(table, c0, "a.py", "Account", kind="class", def_kind="container")
+    edited = ACCOUNT.replace("def close(self)", "def close(self, now)")
+    c1 = repo.commit({"a.py": edited})
+    c2 = repo.commit({"a.py": edited + "\n\nLIMIT = 3\n"})
+    row, _ = await _followed(table, c0, c2)
+    assert (row["shown_state"], row["last_change_commit"]) == ("changed", c1)
+    # deleted, then its file edited again
+    c3 = repo.commit({"a.py": "LIMIT = 3\n"})
+    c4 = repo.commit({"a.py": "LIMIT = 4\n"})
+    row, _ = await _followed(table, c2, c4)
+    assert (row["shown_state"], row["last_change_commit"]) == ("missing", c3)
+
+
+async def test_a_ref_changed_twice_in_one_pass_is_confirmed_at_the_second_change(
+    table: RefsTable, repo: _Repo
+) -> None:
+    """The first edit is to a docstring alone, which is no change of the ref's: naming it
+    would hide the change of the head."""
+    c0 = repo.commit({"a.py": ACCOUNT})
+    await _baselined(table, c0, "a.py", "Account", kind="class", def_kind="container")
+    documented = ACCOUNT.replace("A billing account", "One account")
+    c1 = repo.commit({"a.py": documented})
+    edited = documented.replace("def close(self)", "def close(self, now)")
+    c2 = repo.commit({"a.py": edited})
+    c3 = repo.commit({"a.py": edited + "\n\nLIMIT = 3\n"})
+    row, _ = await _followed(table, c0, c3)
+    assert (row["shown_state"], row["last_change_commit"]) == ("changed", c2)
+
+    view = RefView(readable=frozenset({RID}), names={RID: "acme/billing"})
+    entry = {"org": ORG, "namespace": NS, "kind": "entity_type", "name": "customer"}
+    stale: Any = [row]
+    with pytest.raises(PreconditionFailedError) as refused:
+        confirm._check(NamespaceConfirmOntologyInput(**entry, seen_commits=[c1]), stale, view)
+    assert refused.value.extra["unseen"] == [{"ref": "acme/billing:a.py#Account", "commit": c2}]
+    confirm._check(NamespaceConfirmOntologyInput(**entry, seen_commits=[c2]), stale, view)
 
 
 async def test_a_file_ref_never_reads_changed_and_reads_missing_once_removed(

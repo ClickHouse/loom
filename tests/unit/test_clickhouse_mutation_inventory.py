@@ -390,3 +390,18 @@ def test_governance_adds_no_in_place_path() -> None:
             ("server/erasure/store/steps_index_vectors.py", "memory_vectors", "DROP PARTITION"): 1,
         }
     )
+
+
+_FOLD_RE = re.compile(r"ALTER\s+TABLE\s+\S+\s+APPLY\s+PATCHES\b")
+
+
+def test_only_the_patch_parts_module_folds_patches() -> None:
+    """A fold of patch parts is a mutation of every part a patch changes: one statement,
+    `patch_parts.fold`, which the fold worker and `loom backup` share."""
+    folds = Counter(
+        path.as_posix()
+        for path in Path("server").rglob("*.py")
+        for literal in literals(ast.parse(path.read_text()))
+        if _FOLD_RE.search(literal.text)
+    )
+    assert folds == Counter({"server/core/patch_parts.py": 1})

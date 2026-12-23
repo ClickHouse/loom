@@ -8,6 +8,7 @@ import functools
 import json
 import sys
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from server import __version__
@@ -16,6 +17,7 @@ from server.core.ch_names import database, qualify, quote
 
 if TYPE_CHECKING:
     from server.core.object_store import ReplicaRule
+    from server.embedding.embedder import SavedEmbedder
 
 
 def _version() -> str:
@@ -273,7 +275,8 @@ def _doctor_keyring_check(settings: Any) -> tuple[str, str, str]:
         try:
             rows = _doctor_pg_read(pg_keyring.rows)
         except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
-            return ("signing_keyring", WARN, f"could not read loom.signing_keys in Postgres: {e}")
+            why = _read_failure(e, _DOCTOR_PG_READ_S)
+            return ("signing_keyring", WARN, f"could not read loom.signing_keys in Postgres: {why}")
     else:
         try:
             rows = _doctor_ch_query(settings, keyring.READ_SQL + " FORMAT JSONEachRow", {})
@@ -541,6 +544,9 @@ def _doctor_ch_trusted_proxies_check(settings: Any) -> tuple[str, str, str]:
     )
 
 
+_DOCTOR_PG_READ_S = 10.0  # not a setting: a bound on one diagnostic read, not on serving
+
+
 def _doctor_pg_read[T](read: Callable[[Any], Awaitable[T]]) -> T:
     """`read(conn)` on a session of this deployment's Postgres, each statement bounded."""
     import asyncio
@@ -559,7 +565,7 @@ def _doctor_pg_read[T](read: Callable[[Any], Awaitable[T]]) -> T:
         finally:
             await disconnect(ch)
 
-    return asyncio.run(asyncio.wait_for(go(), timeout=10))
+    return asyncio.run(asyncio.wait_for(go(), timeout=_DOCTOR_PG_READ_S))
 
 
 def _doctor_pg_trusted_proxies_check() -> tuple[str, str, str]:
@@ -573,7 +579,8 @@ def _doctor_pg_trusted_proxies_check() -> tuple[str, str, str]:
             lambda conn: pg_attempts.address_spread(conn, _ADDRESS_KINDS, _PROXY_COUNT_ROWS)
         )
     except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
-        return ("trusted_proxies", WARN, f"could not read loom.auth_attempts in Postgres: {e}")
+        why = _read_failure(e, _DOCTOR_PG_READ_S)
+        return ("trusted_proxies", WARN, f"could not read loom.auth_attempts in Postgres: {why}")
     if n < _PROXY_MIN_ATTEMPTS or other or top in {_digest(a) for a in _LOOPBACK}:
         return ("trusted_proxies", PASS, f"default; {n} address-keyed attempt(s) in the last hour")
     return (
@@ -883,19 +890,32 @@ _SESSION_SEARCH_READ_S = 10.0  # not a setting: a bound on one diagnostic read, 
 
 def _doctor_session_search_checks() -> list[tuple[str, str, str]]:
     """The `session_search` lines `ops.health` reports, each with its fix: one WARN per
-    gap in past-session search (the extraction worker off, no embedder, old parts
+    gap in past-session search (the extraction worker off, no search by meaning, old parts
     without the text indexes, which `scripts/ops/materialize_partitions.py` builds), or
-    one PASS line when there is none."""
+    one PASS line when there is none. No search by meaning is graded on the embedder that
+    serves (`_doctor_models_served`): the environment's, or the saved configuration's
+    where that serves and opens. A WARN marked not checked where the saved configuration
+    does not open, or where the doctor cannot read which serves, whatever the
+    environment's embedder, with what stopped the read: its fix names the embedder's
+    `problem:` line where there is one, and is `UNREAD_REPAIR` otherwise. While the
+    gateway check refuses the saved configuration, the gap names
+    `model_configuration_refused`, whose hold stops model work, with that problem's fix."""
     import asyncio
 
     from server.core.ch import get_client
     from server.insights.app.ops import session_search_checks
 
-    async def read() -> list[Any]:
+    async def read(served: _Served) -> list[Any]:
         client = get_client()
         try:
             await connect_declared(client, org_free=reads("loom doctor reads session search"))
-            return await session_search_checks(client)
+            return await session_search_checks(
+                client,
+                models_served=served.models_served,
+                saved_embedder=served.saved_embedder,
+                models_unread=served.unread,
+                refused=served.refused,
+            )
         finally:
             first = sys.exception()
             try:
@@ -905,10 +925,12 @@ def _doctor_session_search_checks() -> list[tuple[str, str, str]]:
                     raise
 
     try:
-        checks = asyncio.run(asyncio.wait_for(read(), timeout=_SESSION_SEARCH_READ_S))
+        served = _doctor_models_served()  # outside the read: it runs its own event loop
+        checks = asyncio.run(asyncio.wait_for(read(served), timeout=_SESSION_SEARCH_READ_S))
     except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
-        reason = str(e) or f"no answer within {_SESSION_SEARCH_READ_S:g} s"
-        return [("session_search", WARN, f"not checked: {type(e).__name__}: {reason}")]
+        return [
+            ("session_search", WARN, f"not checked: {_read_failure(e, _SESSION_SEARCH_READ_S)}")
+        ]
     return [
         (
             check.name,
@@ -924,8 +946,8 @@ _SOURCES_CAPPED_READ_S = 5.0  # not a setting: a bound on one diagnostic read, n
 
 def _in_force(snapshot: Any, name: str) -> Any:
     """Setting `name`'s value as the server applies it, its stored override in `snapshot`
-    (`runtime_overrides.load()`) first, read without adopting the overrides, so every
-    other line grades as it would without the one that reads it."""
+    (`runtime_overrides.load()`) first, read on the reading line's own connection, so a
+    failed read says so on that line rather than leaving the environment's value."""
     import contextlib
 
     from server.core import runtime_overrides, settings_overrides
@@ -962,9 +984,9 @@ def _doctor_overrides_read[T](
     purpose: str, timeout_s: float, read: Callable[[Any, Any], Awaitable[T]]
 ) -> T:
     """`read(client, snapshot)` on a client of the deployment the doctor checks
-    (`check_authority`), `snapshot` being its stored overrides (`runtime_overrides.load()`)
-    for `_in_force`, all within `timeout_s`. Raises what the read raises, kept when the
-    close raises too."""
+    (`check_authority`), `snapshot` being its stored overrides (`runtime_overrides.load()`),
+    which `read` takes in (`_in_force`, `_doctor_overrides`' adopt), all within `timeout_s`.
+    Raises what the read raises, kept when the close raises too."""
     import asyncio
 
     from server.core import runtime_overrides
@@ -980,18 +1002,20 @@ def _doctor_overrides_read[T](
 
 
 def _not_checked(name: str, e: Exception, timeout_s: float) -> tuple[str, str, str]:
-    """The WARN line `name` answers when its read raised `e` or ran past `timeout_s`."""
-    reason = str(e) or f"no answer within {timeout_s:g} s"
-    return (name, WARN, f"not checked: {type(e).__name__}: {reason}")
+    """The WARN line `name` answers when its read raised `e` or ran past `timeout_s`, its
+    reason as `_read_failure` writes it, so no Postgres driver text, which can quote
+    LOOM_PG_DSN, reaches the line."""
+    return (name, WARN, f"not checked: {_read_failure(e, timeout_s)}")
 
 
 def _doctor_sources_capped_check() -> tuple[str, str, str]:
     """The `sources_capped` doctor line: how many mirrored sources assigned to a worker
     store a `permission_lag_bound_s` above the deployment's cap, so every read applies the
     cap to them instead, and whether the cap is below the least bound an assignment may
-    set. The cap is the one the server applies, its stored override first, read without
-    adopting the overrides, so every other line grades as it would without this one. A
-    WARN while either holds, never a FAIL: the cap is the narrower bound."""
+    set. The cap is the one the server applies, its stored override first, read on this
+    line's own connection, so a failed read says so on this line rather than leaving the
+    environment's cap. A WARN while either holds, never a FAIL: the cap is the narrower
+    bound."""
     from server.knowledge.domain.assigned_source import bound_floor_s
     from server.knowledge.store import sources as source_store
     from server.settings import PERMISSION_LAG_CAP_SETTING as CAP
@@ -1081,12 +1105,14 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
                     "sources_capped",
                     "settings_notices",
                     "governance_journal",
+                    "backups",
                 )
             ),
         ]
     return [
         _doctor_otel_erasure_index_check(settings),
-        # Before the keyring's: a key-manager root it unwraps opens the signing keys.
+        # Before the keyring's and the session search's: a key-manager root it unwraps opens
+        # the signing keys and a saved model configuration (`_doctor_models_served`).
         _doctor_sealing_check(),
         _doctor_keyring_check(settings),
         _doctor_trusted_proxies_check(settings),
@@ -1099,7 +1125,28 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
         _doctor_sources_capped_check(),
         _doctor_settings_notices_check(),
         _doctor_governance_journal_check(),
+        _doctor_backups_check(settings),
     ]
+
+
+def _doctor_backups_check(settings: Any) -> tuple[str, str, str]:
+    """The `backups` doctor line: the migration head `loom backup restore` can take every
+    group at, each group's age from its backup there and its recovery point
+    (`backup_groups.backups_check`), as `ops.health` reports it. Loom Lite takes no native
+    backup: its data directory is its backup."""
+    from server.core import backup_groups, backup_points
+    from server.core.datetimes import naive_utc_now
+
+    if settings.storage == "chdb":
+        return ("backups", PASS, backup_groups.LITE)
+    try:
+        rows = _doctor_ch_query(settings, backup_points.RESTORABLE_SQL + " FORMAT JSONEachRow", {})
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return ("backups", WARN, f"could not read loom.backup_points: {e}")
+    reading = backup_groups.restorable_set(backup_points.head_rows(rows))
+    status, detail, repair = backup_groups.backups_check(reading, naive_utc_now())
+    text = f"{detail}: {repair}" if repair else detail
+    return ("backups", _DOCTOR_GRADE[status], text)
 
 
 _GOVERNANCE_JOURNAL_READ_S = 30.0  # not a setting: a bound on one diagnostic read
@@ -1198,22 +1245,47 @@ def _doctor_reader_probe(settings: Any) -> tuple[str, str]:
     return "ok", ""
 
 
+@functools.cache  # read once a run: every line that needs them asks
+def _doctor_overrides() -> None:
+    """Adopt the deployment's runtime setting overrides, read once from its stores
+    (`_doctor_overrides_read`), as a server's refresh adopts them, so a LIVE setting
+    reads what a running server reads. The deployment check runs first, so overrides are
+    read only from the stores of the deployment this configuration names
+    (`pg_profile.check_configured`). Bounded at 5 s; where ClickHouse is not configured,
+    the check refuses or the read fails, the environment's values stand, as at a server's
+    boot before its first refresh."""
+    from server.core import settings_overrides
+    from server.settings import settings
+
+    if not settings.ch_host:
+        return
+
+    async def adopt(_client: Any, snapshot: Any) -> None:
+        settings_overrides.adopt(snapshot)
+
+    try:
+        _doctor_overrides_read("loom doctor reads the runtime setting overrides", 5, adopt)
+    except Exception:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return
+
+
 @functools.cache  # `--json` builds the problem list twice; read once
 def _doctor_tier_failures() -> tuple[Any, ...] | None:
     """The failing code-index tiers as `/v1/health` reports them, read once from
     ClickHouse; None when they cannot be read (ClickHouse down or slow past 5 s, or the
     registry unread): the doctor then says nothing of them. The same read fills the
-    out-of-date coverage gaps (`event_coverage_gaps.gaps`)."""
+    out-of-date coverage gaps (`event_coverage_gaps.gaps`), graded with the deployment's
+    runtime overrides (`_doctor_overrides`)."""
     import asyncio
 
     from server.code.app.index import repo_registry, tier_health
-    from server.core import settings_overrides
     from server.core.ch import get_client
     from server.memory.app import event_coverage_gaps
     from server.settings import settings
 
     if not settings.code_intel_enabled or not settings.ch_host:
         return None  # nothing runs a tier, or no ClickHouse to read
+    _doctor_overrides()  # the thresholds `/v1/health` grades with
 
     async def read() -> tuple[Any, ...] | None:
         client = get_client()
@@ -1221,7 +1293,6 @@ def _doctor_tier_failures() -> tuple[Any, ...] | None:
             await connect_declared(client, org_free=reads("reads"))
             if not repo_registry.registry_read():
                 return None  # which entries are configured is unknown: say nothing
-            await settings_overrides.refresh()  # the thresholds `/v1/health` grades with
             await tier_health.refresh_failing()
             await event_coverage_gaps.refresh()
             return tier_health.problem_rows()
@@ -1303,14 +1374,149 @@ def _doctor_egress() -> tuple[tuple[Any, ...], bool]:
         return (), False
 
 
+@dataclass(frozen=True)
+class _Served:
+    """Which model configuration serves, as the doctor grades it: whether the environment's
+    settings do (`HealthState.models_served`); where a saved configuration serves instead
+    (False), its embedder, None where no root this environment holds opens it;
+    why the gateway check refuses the saved configuration ('' when it does not); and,
+    where which serves is unknown (None), why the read failed
+    (`HealthState.models_unread`)."""
+
+    models_served: bool | None
+    saved_embedder: SavedEmbedder | None = None
+    refused: str = ""
+    unread: str = ""
+
+
+@functools.cache  # `--json` builds the problem list twice; read once
+def _doctor_models_served() -> _Served:
+    """Which configuration serves, from the committed row of what
+    `_doctor_saved_configurations` reads, as the server picks it at boot
+    (`provider_runtime.load_active_configuration`): the environment's settings with none
+    saved or a reset to them, else the saved configuration, whose envelope is opened in
+    memory with the roots this environment holds, as the server opens it, to read its
+    embedder and which keys it holds; no key's value leaves this function. An envelope
+    sealed under a sealing root this environment does not hold (the `sealing_root` line,
+    which runs first, asks the key manager) leaves which serves unread. Read whatever
+    the environment's embedder is, as the saved one replaces it. Where the gateway check
+    refuses the saved configuration the server keeps the environment's settings, holds
+    model work and starts without the embedder check, so they are graded as served. That
+    check reads LIVE settings, such as `model_endpoint_insecure_allowed`, so the
+    deployment's runtime overrides are adopted first (`_doctor_overrides`), whichever doctor
+    line asks first: it grades as a running server's configuration refresh does, while a
+    boot checks before it adopts them."""
+    from server.auth import sealing
+    from server.core.secrets_at_rest import SealingUnavailable
+    from server.insights.app.provider_credentials import open_configuration
+    from server.insights.app.provider_runtime import gateway_refusal, setup_embedder
+    from server.insights.domain.provider_setup import committed_configuration
+
+    _doctor_overrides()  # first: the gateway check reads LIVE settings
+    rows = _doctor_saved_configurations()
+    if isinstance(rows, str):
+        return _Served(None, unread=rows)
+    saved = committed_configuration(rows)
+    if saved is None or saved["state"] == "environment":  # the environment's settings serve
+        return _Served(True)
+    try:
+        setup = open_configuration(str(saved["envelope"]), warn=False)
+    except ValueError:
+        return _Served(False)
+    except SealingUnavailable as e:
+        # A refused sealing configuration says why, as `sealing_root` names it.
+        return _Served(None, unread=sealing.configuration_refusal() or str(e))
+    if refusal := gateway_refusal(setup):
+        return _Served(True, refused=refusal)
+    return _Served(False, setup_embedder(setup))
+
+
+_SAVED_CONFIGURATIONS_READ_S = 5.0  # not a setting: a bound on one diagnostic read
+
+
+def _doctor_saved_configurations() -> list[dict[str, Any]] | str:
+    """The model provider configurations, newest first, as the boot reads them
+    (`boot.held_configuration_rows`): an empty list before the migrations or the first
+    boot. Where they cannot be read, why (`_read_failure`, or the setting that is not
+    set). The read returns the rows as stored, each envelope sealed, so its errors carry
+    no provider key, and `_read_failure` prints no Postgres driver text, which can quote
+    LOOM_PG_DSN; `_doctor_models_served` opens the envelope and prints nothing of it.
+    A ClickHouse that records another authority than the configured one is unread, as the
+    boot refuses it. Which store holds them:
+    docs/architecture/llm-architecture.md#selection."""
+    import asyncio
+
+    from server.boot import held_configuration_rows
+    from server.core import pg, pg_profile
+    from server.core.ch import BEFORE_MIGRATIONS_CODES, get_client
+    from server.core.ch_errors import error_code
+    from server.settings import settings
+
+    if not settings.ch_host:
+        return "LOOM_CH_HOST is not set"
+
+    async def read() -> list[dict[str, Any]]:
+        client = get_client()
+        try:
+            await connect_declared(
+                client, org_free=reads("loom doctor reads the saved model configuration")
+            )
+            # The record first in either mode: one naming another authority than this
+            # configuration's is refused, as the boot refuses it.
+            recorded = await pg_profile.recorded_authority(client)
+            if pg.enabled():
+                # No boot has recorded it (`loom migrate` ran, nothing booted): none saved.
+                if recorded is None:
+                    return []
+                await pg_profile.check_configured(client)
+            return await held_configuration_rows(client)
+        finally:
+            first = sys.exception()
+            try:
+                await disconnect(client)
+            except BaseException:  # keep the diagnostic failure when close also fails
+                if first is None:
+                    raise
+
+    try:
+        return asyncio.run(asyncio.wait_for(read(), timeout=_SAVED_CONFIGURATIONS_READ_S))
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        # The connection or the authority record: no database or table yet, so the first
+        # boot migrates and finds nothing saved; anything else, or the bound, unknown.
+        if error_code(e) in BEFORE_MIGRATIONS_CODES:
+            return []
+        return _read_failure(e, _SAVED_CONFIGURATIONS_READ_S)
+
+
+def _read_failure(e: Exception, bound_s: float) -> str:
+    """Why a diagnostic read failed, on one line: `<ExceptionType>: <message>` for an error
+    whose text ClickHouse, Loom's Postgres checks or the operating system writes; the type
+    and the code `error_summary` gives (a ClickHouse code, an HTTP status or a SQLSTATE)
+    alone for any other, whose text may quote a setting's value (a malformed LOOM_PG_DSN
+    quotes part of its password); the bound for a read that did not answer."""
+    from clickhouse_connect.driver.exceptions import DatabaseError
+
+    from server.core.error_summary import error_summary
+    from server.core.pg import AuthorityMismatch, PostgresUnavailableError
+
+    if isinstance(e, TimeoutError) and not str(e):
+        return f"TimeoutError: no answer within {bound_s:g} s"
+    text = " ".join(str(e).split())
+    if text and isinstance(
+        e, (DatabaseError, AuthorityMismatch, PostgresUnavailableError, OSError)
+    ):
+        return f"{type(e).__name__}: {text}"
+    return error_summary(e)
+
+
 def _doctor_problems() -> list[Any]:
     """The shared problem list as the doctor sees it: settings, and the failing
     code-index tiers, out-of-date coverage gaps and calls to unlisted outbound hosts read
-    once from ClickHouse, with their repositories, forge hosts and outbound hosts named —
-    no probed dim, breaker or lease before boot. When the code-index read runs (code
-    intelligence on, ClickHouse and the registry read) it first adopts the deployment's
-    runtime setting overrides, so every problem is graded as the server grades it;
-    otherwise the environment's values.
+    once from ClickHouse, with their repositories, forge hosts and outbound hosts named,
+    and whether a saved model configuration serves instead of the environment's —
+    no probed dim, breaker or lease before boot. It first adopts the deployment's runtime
+    setting overrides (`_doctor_overrides`), so every problem is graded as a running server
+    grades it; with ClickHouse unconfigured or not answering, the environment's values.
     Empty when settings do not load (the `settings_load` check already says so)."""
     try:
         from server.code.app.index.sandbox import job_owed, layout_refusal, sandbox_available
@@ -1320,8 +1526,10 @@ def _doctor_problems() -> list[Any]:
         from server.observability.problems import HealthState, Problem, collect_problems
         from server.settings import OUTBOUND_HOSTS_MODE_SETTING, settings
 
-        tiers = _doctor_tier_failures()  # first: it adopts the runtime overrides
+        _doctor_overrides()  # first: every problem is graded with them
+        tiers = _doctor_tier_failures()
         status, detail = _doctor_reader_probe(settings)
+        served = _doctor_models_served()
         egress_refusals, egress_pending = _doctor_egress()
         # Probed on every host: the probe's warning, printed above the checks, is where a
         # refused add sends the operator. A problem only where a repository job is owed.
@@ -1343,6 +1551,14 @@ def _doctor_problems() -> list[Any]:
                 egress_names="hosts",
                 egress_pending=egress_pending,
                 egress_mode_ignored=settings_overrides.ignored(OUTBOUND_HOSTS_MODE_SETTING),
+                # The settings and keys graded are the environment's; a saved
+                # configuration, when one serves, is graded by what it holds.
+                models_served=served.models_served,
+                models_unread=served.unread,
+                saved_embedder=served.saved_embedder,
+                refused_configuration=served.refused,
+                # graded as a restart reads it: the boot refuses before the overrides apply
+                rerank_refusal_at_boot=settings_overrides.as_started().rerank_default_refusal(),
             ),
         )
         if status == "not_probed" and detail:
@@ -1500,6 +1716,9 @@ def _run_live_checks(allowed_roles: tuple[str, ...] = ()) -> list[tuple[str, str
     return checks
 
 
+_SQL_SURFACE_READ_S = 60.0  # not a setting: a bound on one diagnostic read, not on serving
+
+
 def _sql_surface_checks() -> list[tuple[str, str, str]]:
     """Under the Postgres authority, the SQL surface as each replica reads it
     (`sql_surface_pg.doctor_checks`); nothing under ClickHouse-only."""
@@ -1523,9 +1742,9 @@ def _sql_surface_checks() -> list[tuple[str, str, str]]:
     try:
         # Each request of the probe's login and read, in a thread, times out within
         # LOGIN_WITHIN_S (30 s), so the thread ends soon after this gives up.
-        return asyncio.run(asyncio.wait_for(go(), timeout=60))
+        return asyncio.run(asyncio.wait_for(go(), timeout=_SQL_SURFACE_READ_S))
     except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
-        return [("sql_surface", WARN, f"not checked: {type(e).__name__}: {e}")]
+        return [("sql_surface", WARN, f"not checked: {_read_failure(e, _SQL_SURFACE_READ_S)}")]
 
 
 def _stray_org_checks(budget_s: float) -> list[tuple[str, str, str]]:

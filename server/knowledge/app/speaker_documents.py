@@ -539,7 +539,8 @@ async def resolve_slack_org(
     whose token cannot read emails, or whose workspace did not answer, is a miss of its
     namespace; one whose workspace did not answer, or that holds no usable token, is
     `unanswered`. A token's calls draw from the budget of the served source with the
-    lowest id that holds it."""
+    lowest id that holds it, one its admin did not pause first. A paused source's token is
+    still asked, since an erasure must not lose a person's member ids to a pause."""
     wanted = sorted(set(emails))
     if not wanted and not names_wanted:
         return SlackResolution({})
@@ -548,7 +549,9 @@ async def resolve_slack_org(
     unanswered = {(s.namespace, s.name) for s in srcs.slack} - read
     if not tokens:
         return SlackResolution({}, unanswered=tuple(sorted(unanswered)))
-    drawers = {token: min(held, key=lambda s: s.source_id) for token, held in tokens.items()}
+    drawers = {
+        token: min(held, key=lambda s: (s.paused, s.source_id)) for token, held in tokens.items()
+    }
     answers = await asyncio.gather(
         *(_workspace(token, drawers[token], deadline) for token in tokens)
     )

@@ -424,6 +424,11 @@
           "type": "string",
           "description": "Which processes run the WorkerSupervisor: auto = the one process of the deployment holding the `workers_supervisor` lease (a KeeperMap key under ClickHouse-only, a loom.leases row under the Postgres authority; server/workers/leader.py), and none outside the deployment (no LOOM_DEPLOYMENT); on = always (under the Postgres authority, only while the cell gate lets the process serve); off = never (a pure web replica)."
         },
+        "backup_destination": {
+          "default": "",
+          "type": "string",
+          "description": "Where `loom backup run` writes: `s3:<named collection>` (the deployment's own bucket) or `disk:<backup disk>`. Empty: `loom backup run` refuses. Read at startup."
+        },
         "bedrock_region": {
           "default": "",
           "type": "string",
@@ -2398,7 +2403,7 @@
           "default": 4096,
           "minimum": 512,
           "type": "integer",
-          "description": "Heap (MiB) of each JVM the build starts: Maven's, the javac it forks, scip-java's, sbt's, and Gradle's build JVM when the repository's org.gradle.jvmargs sets no -Xmx. Capped at three quarters of code_sandbox_memory_mb, which bounds each process's data memory. Maven keeps a -Xmx that the repository's .mvn/jvm.config sets, and sbt one that its .jvmopts, or a -J option of its .sbtopts, sets."
+          "description": "Heap (MiB) of each JVM the build starts: Maven's, the javac it forks, scip-java's, sbt's, and Gradle's build JVM when the repository's org.gradle.jvmargs sets no -Xmx. Inside the sandbox on Linux it is capped at three quarters of code_sandbox_memory_mb, each process's data limit there. Maven keeps a -Xmx that the repository's .mvn/jvm.config sets, and sbt one that its .jvmopts, or a -J option of its .sbtopts, sets."
         },
         "code_scip_lock_dir": {
           "default": "var/cron/locks",
@@ -2439,7 +2444,7 @@
         "code_scip_py_heap_mb": {
           "default": 16384,
           "type": "integer",
-          "description": "Node heap size (MiB) given to scip-python; Pyright dies silently at 8 GB."
+          "description": "Node heap size (MiB) given to scip-python. Inside the sandbox on Linux it is capped at three quarters of code_sandbox_memory_mb, each process's data limit there. A tree whose index needs more fails with node's \"JavaScript heap out of memory\": raise it, inside the sandbox together with code_sandbox_memory_mb."
         },
         "code_scip_python_path": {
           "default": "scip-python",
@@ -2469,7 +2474,7 @@
         "code_scip_ts_node_heap_mb": {
           "default": 8192,
           "type": "integer",
-          "description": "Node heap size (MiB) given to scip-typescript."
+          "description": "Node heap size (MiB) given to scip-typescript. Inside the sandbox on Linux it is capped at three quarters of code_sandbox_memory_mb, each process's data limit there."
         },
         "code_scip_ts_paths": {
           "default": true,
@@ -3474,7 +3479,7 @@
         "embedding_model": {
           "default": "fake-ngram-3072",
           "type": "string",
-          "description": "Embeddings for memories, queries and code chunks. fake-ngram-3072 needs no network or key; production uses text-embedding-3-* (OPENAI_API_KEY). Change it together with `embedding_dim`; a new embedding space needs a full re-embed."
+          "description": "Embeddings for memories, queries and code chunks. fake-ngram-3072 needs no network or key and ranks by character overlap; the stack's env files name local (bge-small on CPU), and text-embedding-3-* needs OPENAI_API_KEY, without which the server refuses to start. Change it together with `embedding_dim`; a new embedding space needs a full re-embed."
         },
         "embedding_provider": {
           "default": "",
@@ -4392,6 +4397,13 @@
           "minimum": 60,
           "type": "integer",
           "description": "Seconds one pass, which runs one job, may take before it is cancelled: the extractor's timeout plus embedding the largest source. A job cut off runs again from its start and counts toward its attempts."
+        },
+        "knowledge_links_expand_max": {
+          "default": 10,
+          "maximum": 100,
+          "minimum": 0,
+          "type": "integer",
+          "description": "The most linked items one search hit carries under `expand.links`, 0 to 100; a larger request `limit` is served at this value and named in `applied`, and 0 turns expansion off."
         },
         "knowledge_links_hub_degree": {
           "default": 200,
@@ -5437,7 +5449,7 @@
           "default": 16,
           "minimum": 1,
           "type": "integer",
-          "description": "Texts per local ONNX inference batch; smaller values reduce peak memory. Every input is still embedded, in order; this does not limit input count or length. `loom code backfill --embed` embeds one text per inference whatever this says."
+          "description": "Texts per local ONNX inference batch; smaller values reduce peak memory. Every input is still embedded, in order; this does not limit input count or length. A model with a pinned token budget (`local:qwen3-0.6b`) splits a batch to fit it. `loom code backfill --embed` embeds one text per inference whatever this says, except with such a model."
         },
         "local_embedding_model_dir": {
           "default": "var/models",
@@ -6598,7 +6610,7 @@
             }
           ],
           "default": null,
-          "description": "Recall-equivalents one `harm` event (a relied-on row in a run that ended badly) subtracts. Floored at the write-time base: harm cancels earned reinforcement, never ranks below cosine and never deletes. None = the `used` weight; 0 = counted in memory.health, not charged."
+          "description": "What one `harm` event (a relied-on row in a run that ended badly) subtracts. Floored at the write-time base: harm cancels earned reinforcement, never ranks below cosine and never deletes. None = the `used` weight; 0 = counted in memory.health, not charged."
         },
         "memory_instructions_locate_max_rows_to_read": {
           "default": 10000000,
@@ -6886,7 +6898,7 @@
         "memory_search_embed_bound_s": {
           "default": 2.5,
           "type": "number",
-          "description": "Per-attempt bound (seconds) on every embed a memory search makes and on a knowledge search's query embed. After the retries a query embed answers 503 EMBED_TIMEOUT (memory.ask drops its knowledge read), a side leg's embed (sub-query, set-expansion phrase, date-difference operand) drops its leg, and an entity's embed drops that entity's boost. 0 = unbounded."
+          "description": "Per-attempt bound (seconds) on every embed a memory search makes, on a knowledge search's query and rewrite embeds and on the query embed of `loom_search`'s catalogue section. After the retries a query embed answers 503 EMBED_TIMEOUT (memory.ask drops its knowledge read), a side leg's embed (sub-query, set-expansion phrase, date-difference operand) drops its leg, and an entity's embed drops that entity's boost. `local:qwen3-0.6b`'s query lane keeps a cancelled try's inference, and its vector, for the retry for one bound. 0 = unbounded."
         },
         "memory_search_entity_boost_max_pairs": {
           "default": 400,
@@ -7128,7 +7140,7 @@
         "memory_search_reinforcement_weight": {
           "default": 0.15,
           "type": "number",
-          "description": "Weight of the decayed-reinforcement rank term (recalls and positive memory.outcome signals, fading with time since last reinforcement). 0 disables; the term is capped below relevance."
+          "description": "Weight of the decayed-reinforcement rank term (reported use, citations and positive memory.outcome signals, fading with time since the last one), in every search mode but semantic. 0 disables; the term is capped below relevance."
         },
         "memory_search_rerank_timeout_s": {
           "default": 8.0,
@@ -7298,12 +7310,12 @@
             }
           ],
           "default": null,
-          "description": "Recall-equivalents one `used_cited` event (memory.ask crediting the keys its answer cited) adds; `used` stays for labels an agent wrote. None = the `used` weight; 0 = recorded, not ranking."
+          "description": "What one `used_cited` event (memory.ask crediting the keys its answer cited) adds; `used` stays for labels an agent wrote. None = the `used` weight; 0 = recorded, not ranking."
         },
         "memory_used_reinforcement_weight": {
           "default": 2,
           "type": "integer",
-          "description": "Recall-equivalents one `used` event (run.complete memories_used, memory.outcome \"used\") adds to search-side reinforcement; the boost follows use, not exposure. 0 = recorded, not reinforcing."
+          "description": "What one `used` event (run.complete memories_used, memory.outcome \"used\") adds to a memory's reinforcement count, where a positive memory.outcome adds 1 and being returned adds nothing. 0 = recorded, not reinforcing."
         },
         "memory_user_corrections_enabled": {
           "default": true,
@@ -8579,7 +8591,7 @@
         "require_real_providers": {
           "default": false,
           "type": "boolean",
-          "description": "A fake or key-less provider is a `warn` in /v1/health `problems`; true (production) makes it an `error` and `status: degraded`, which preflight and monitors catch. Never changes the HTTP code (503 is ClickHouse-only). LOOM_LLM_PROVIDER=none is no fake and lists nothing."
+          "description": "A fake provider or a key-less LLM is a `warn` in /v1/health `problems`; true (production) makes it an `error` and `status: degraded`, which preflight and monitors catch. An embedder without its key refuses to start whatever this says. LOOM_LLM_PROVIDER=none is no fake and lists nothing. Never changes the HTTP code (503 is ClickHouse-only)."
         },
         "rerank_endpoint_options_json": {
           "default": "{}",
@@ -8659,12 +8671,6 @@
           "default": 0,
           "type": "integer",
           "description": "Days `loom.memory_usage_events` rows are kept, for every namespace (a namespace's retention_days does not reach it); 0 = forever, else at least 31. Its readers count only credits of the last N - 1 days, and only while the credit's label is kept; the usage totals keep their whole history. The table drops whole parts of its monthly partitions, so a row stays up to about N + 32 days. After N is set or lowered, the retention_recalc worker recalculates every partition's expiry, so rows written before also leave. A change of N can leave out or count again credits between the two windows' starts until the larger N has passed, never below zero."
-        },
-        "retention_patch_fold_age_s": {
-          "default": 604800,
-          "minimum": 86400,
-          "type": "integer",
-          "description": "Seconds a lightweight update's patch part may stay unfolded before the restamp worker recalculates its partition, which folds it into the parts."
         },
         "retention_read_receipts_days": {
           "default": 190,

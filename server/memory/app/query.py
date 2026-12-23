@@ -43,12 +43,13 @@ from server.memory.api.models_search import (
     _AggregateRow,
 )
 from server.memory.app import scope_ended, serve_line
+from server.memory.app.code_state import read_states, set_states, wants_states
 from server.memory.app.decision_trust import apply_page_trust, wanted_trust_fields
 from server.memory.app.get_output import duplicate_of_shown, reads_usage_totals, row_output
 from server.memory.app.provenance import writer_actor
 from server.memory.app.serve_line import person_label
 from server.memory.app.served_superseded import ServedFlags, shown_successors
-from server.memory.domain import memory_stage
+from server.memory.domain import memory_stage, usage_score
 from server.memory.domain import trust as _trust
 from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.entity_sentinels import public_entities
@@ -69,8 +70,6 @@ def _wants_usage(keep: frozenset[str] | None) -> bool:
 
 # The length of the preview the store keeps of a value.
 VALUE_PREVIEW_BYTES = 2048
-# A recall's weight against one evidence in the score list's order.
-_RECALL_WEIGHT = 0.5
 
 
 def _preview_chars(input: MemoryListInput) -> int:
@@ -129,9 +128,12 @@ def _decode_value(raw: Any) -> Any:
         return raw
 
 
-async def handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
+async def handle_memory_list(
+    input: MemoryListInput, *, code_states: bool = False
+) -> MemoryListOutput:
     """memory.list, then one exposure-ledger row for the keys it returned: the list op is the
-    widest read a token can make. Under Postgres it reads once ClickHouse holds every memory
+    widest read a token can make. With `code_states` each entry of today's list carries the
+    state of the code it is linked to. Under Postgres it reads once ClickHouse holds every memory
     row the namespace committed (503 PROJECTION_BEHIND past the wait): a write answers at
     its commit, and the caller's own write is listed. With a time field the list is read
     from the version history (`past_time_list`), which waits there as every read of
@@ -148,7 +150,7 @@ async def handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
     else:
         await pg_validation.admit(input.org, [input.namespace], owed=pg_memory.MEMORY_ROW)
         with own_write_reads():
-            out = await _handle_memory_list(input)
+            out = await _handle_memory_list(input, code_states=code_states)
     _record_read_exposure("memory.list", input, [e.memory_key for e in out.entries])
     return out
 
@@ -339,11 +341,13 @@ async def _hidden_under_prefix(
     }
 
 
-async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
+async def _handle_memory_list(
+    input: MemoryListInput, *, code_states: bool = False
+) -> MemoryListOutput:
     """List entries under an identity tuple.
 
-    sort_by="score" orders by `evidence_count + recall_count*0.5` DESC with an
-    optional per-memory_type `quotas` cap; otherwise newest-first. Both filter
+    sort_by="score" orders by how much each memory helped (`usage_score`), most first, with
+    an optional per-memory_type `quotas` cap; otherwise newest-first. Both filter
     tombstoned rows. `truncated` flags that more rows would have returned.
     """
     import server.memory.store as memory_repo
@@ -374,7 +378,8 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
         ids = await _memory_id_filter(input)
         if ids is None:
             return _project_entries(MemoryListOutput(entries=[], truncated=False), keep)
-        return _project_entries(await _list_by_score(input, tag_filter, _served, ids), keep)
+        out = await _list_by_score(input, tag_filter, _served, ids, code_states=code_states)
+        return _project_entries(out, keep)
 
     # The namespace's newest version is the change watermark. A poller that sends the one it
     # has learns "nothing moved" from this one small read instead of the page, the total and the
@@ -504,16 +509,19 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
     )
     want = wanted_trust_fields(input.fields)
     await apply_page_trust(input.org, list(zip(out.entries, rows, strict=True)), want=want)
+    if code_states:
+        set_states(out.entries, await read_states("memory.list", input.org, rows))
     return _project_entries(out, keep)
 
 
 async def handle_memory_list_op(input: MemoryListInput) -> MemoryListOutput:
-    """The memory.list op: `handle_memory_list`, with today's session and branch entries
-    off the request's line marked as ended when they are (`scope_ended.mark_ended`). Under
-    `applies="ended"` every entry is: the filter listed only those. Only the op marks
-    them: procedure.list lists through `handle_memory_list` and serves no such mark. An
-    entry of a list at another time keeps the state it had then."""
-    out = await handle_memory_list(input)
+    """The memory.list op: `handle_memory_list`, with the code state of today's entries
+    (unless only their count is asked), and its session and branch entries off the
+    request's line marked as ended when they are (`scope_ended.mark_ended`). Under
+    `applies="ended"` every entry is: the filter listed only those. Only the op does both:
+    procedure.list lists through `handle_memory_list` and serves neither. An entry of a
+    list at another time keeps the state it had then."""
+    out = await handle_memory_list(input, code_states=not input.count_only)
     today = [e for e in out.entries if e.verdict is None]
     if input.applies == "ended":
         for e in today:
@@ -638,9 +646,11 @@ async def _list_by_score(
     tag_filter: TagFilter | None,
     served: ServedFlags,
     ids: MemoryIdFilter,
+    *,
+    code_states: bool = False,
 ) -> MemoryListOutput:
-    """sort_by="score": `evidence_count + recall_count*0.5` DESC with the optional
-    per-memory_type `quotas` cap; tags match in any case."""
+    """sort_by="score": the most helpful first (`usage_score.helped_sql`), then the newest,
+    with the optional per-memory_type `quotas` cap; tags match in any case."""
     import server.memory.store as memory_repo
 
     params: dict[str, Any] = {
@@ -705,24 +715,23 @@ async def _list_by_score(
         params["lim"] = sum(input.quotas.values()) * 4 + 1
     # Cap value preview at 2 KB so long documents-as-memories don't bloat
     # the response; callers needing full value round-trip via memory.get.
-    # The ORDER BY reads the counters as last folded, from the writer's rows of the fold's
+    # The ORDER BY reads the score as last folded, from the writer's rows of the fold's
     # table; the rows served are raised to their usage totals, or under Postgres take
     # their heads' counter rows.
-    score = f"{usage_counters.EVIDENCE_COUNT} + {usage_counters.RECALL_COUNT} * {_RECALL_WEIGHT}"
     sql = f"""
         SELECT
             memory_id, memory_key, memory_type, confidence, version,
             created_at, expires_at, valid_at, pinned, status,
             evidence_count, recall_count, last_recalled_at,
-            tags, entities, source_trace, sensitivity,
-            verified_by, verified_sha256, verified_at, content_sha256,
+            tags, entities, files, source_trace, sensitivity,
+            verified_by, verified_sha256, verified_at, confirmed_at, content_sha256,
             agent, user_id, session_id, actor, redacted_at,
             value_preview AS value,
             value_len > 2048 AS value_truncated
         FROM loom.memory FINAL
         {usage_counters.folded_join(" AND ".join(writer))}
         WHERE {" AND ".join(where)}
-        ORDER BY ({score}) DESC, created_at DESC
+        ORDER BY {usage_score.helped_sql()} DESC, created_at DESC
         LIMIT {{lim:UInt64}}
     """
     rows_dict = await get_client().query_all(sql, params=params)
@@ -745,41 +754,41 @@ async def _list_by_score(
     )
     return MemoryListOutput(
         total=score_total,
-        entries=await _score_entries(input, rows_dict, refs),
+        entries=await _score_entries(input, rows_dict, refs, code_states=code_states),
         truncated=truncated,
         rows_read=rows_read,
     )
 
 
 async def _score_entries(
-    input: MemoryListInput, rows: list[dict[str, Any]], refs: dict[str, list[InstructionRef]]
+    input: MemoryListInput,
+    rows: list[dict[str, Any]],
+    refs: dict[str, list[InstructionRef]],
+    *,
+    code_states: bool,
 ) -> list[_MemoryListEntry]:
-    """The score list's entries, a decision's with its trust fields."""
+    """The score list's entries, a decision's with its trust fields and, with
+    `code_states`, each with the state of the code it is linked to."""
     entries = [_score_entry(r, refs.get(str(r["memory_id"]), [])) for r in rows]
     pairs = list(zip(entries, rows, strict=True))
     await apply_page_trust(input.org, pairs, want=wanted_trust_fields(input.fields))
+    if code_states:
+        set_states(entries, await read_states("memory.list", input.org, rows))
     return entries
 
 
 async def _counted_page(input: MemoryListInput, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The score list's page with the usage counters it serves. Under Postgres the head
-    read that checks each row is still served carries the counter row the same fold
-    wrote, so the page serves those counts and is ordered by them as its statement orders
-    rows, newest first on a tie. On ClickHouse each row is raised to its usage totals."""
+    """The score list's page, in its statement's order, with the usage counters it serves:
+    under Postgres those of the head read that checks each row is still served, on
+    ClickHouse the row's raised to its usage totals."""
     import server.memory.store as memory_repo
 
     if pg.enabled():
-        rows = await memory_repo.served_rows_counted(rows)
-        return sorted(rows, key=lambda r: (_score(r), r["created_at"]), reverse=True)
+        return await memory_repo.served_rows_counted(rows)
     totals = await memory_repo.usage_totals_by_id(
         input.org, input.namespace, [str(r["memory_id"]) for r in rows], ch=get_client()
     )
     return [{**r, **usage_counters.raised(r, totals.get(str(r["memory_id"])))} for r in rows]
-
-
-def _score(r: dict[str, Any]) -> float:
-    """A row's score, as the score list's statement computes it."""
-    return int(r["evidence_count"]) + int(r["recall_count"]) * _RECALL_WEIGHT
 
 
 def _within_quotas(
@@ -1135,8 +1144,8 @@ async def handle_memory_bulk_get(
     canonical = await _canonical_keys_for_rows(input.org, input.namespace, rows)
     successors = await shown_successors(input.org, input.namespace, rows)
     # Same answer as memory.get, so a bulk reader (the OKF exporter, the dashboard preload)
-    # sees identity, lifecycle, sensitivity and attestation without N gets. The conflict
-    # verdict and code links cost a read per row and are left to memory.get.
+    # sees identity, lifecycle, sensitivity, attestation and code links without N gets. The
+    # conflict verdict is left to memory.get.
     fetched: dict[str, tuple[MemoryRow, MemoryGetOutput]] = {}
     for r in rows:
         canonical_key = canonical.get(r.memory_key)
@@ -1193,6 +1202,9 @@ async def handle_memory_bulk_get(
 
     for r in answered.values():
         note_row(r)
+    if wants_states(input.fields):
+        states = await read_states("memory.bulk_get", input.org, list(answered.values()))
+        set_states(results.values(), states)
     missing = [k for k in input.memory_keys if k not in results]
     return MemoryBulkGetOutput(results=results, missing=missing)
 

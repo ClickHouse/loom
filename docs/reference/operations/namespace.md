@@ -359,7 +359,7 @@ What one namespace holds and who appears in it, with what was not counted.
 | `scope` | `InventoryScope` | The boundary every count was read under. |
 | `sections` | `list[InventorySection]` | One per plane, in a fixed order: memories, records, documents, runs, integrations. |
 | `populations` | `list[InventoryPopulation]` | Members, then the agents, authors and subjects observed on live memory rows. |
-| `capabilities` | `list[InventoryCapability]` | Whether a real model and a real embedder serve this process (a keyed model without its key is served by the fake). |
+| `capabilities` | `list[InventoryCapability]` | Whether a real model and a real embedder serve this process (an LLM without its key is served by the fake; an embedder without its key, or the local one without fastembed, serves nothing). |
 | `computed_at` | `datetime` | When the reads started. |
 
 ## `namespace.join`
@@ -806,8 +806,8 @@ Aggregated read-only metadata for one namespace, for a single-shot dashboard til
 | `top_entities` | `list[_NamespaceTopEntity]` | Entities with the highest co-occurrence degree over live graph edges. |
 | `recent_writes` | `int` | memory write calls in the activity window |
 | `recent_recalls` | `int` | memory.search calls in the window |
-| `distinct_agents` | `int` | Distinct agents with a ledger row in the activity window; the dashboard's and the assistant toolset's calls are left out, as they are of the recalls above, except a change to a memory (a set, a delete, a pin). |
-| `last_activity_at` | `datetime \| None` | Time of the newest ledger row in the activity window, the same calls left out. |
+| `distinct_agents` | `int` | Distinct agents with a call in the activity window; the dashboard's and the assistant toolset's calls are left out, as they are of the recalls above, except a change to a memory (a set, a delete, a pin). |
+| `last_activity_at` | `datetime \| None` | Time of the newest call in the activity window, the same calls left out. |
 | `served_7d` | `int \| None` | Memories this namespace served to agents in the last seven days: one for each memory an agent's read returned, context packs included. |
 
 ## `namespace.taxonomy`

@@ -159,3 +159,69 @@ async def test_each_receipt_names_the_bot_the_person_and_the_audience(world: Wor
     await saga_steps._step_delete_read_receipts_by_user(w.org, handle)
     assert set(await _rows(w, "loom.read_receipts", ["actor"], ids)) == {rid["bot"]}
     assert await _rows(w, "loom.read_receipts_private", ["actor"], ids) == {}
+
+
+async def test_a_label_scopes_nothing(world: World) -> None:
+    """Fails when a search that declares the conversation of another caller's session
+    answers with other memories than the same search without the label, or is credited as
+    one that names the session is; or when the ledger row or a receipt of an MCP search
+    that declares it is not filed under that conversation."""
+    from server.observability.events import get_emitter
+
+    set_query_tag("test.receipt_identity")
+    w = world
+    await _grant_ada(w, w.ordinary)
+    tag = uuid.uuid4().hex[:8]
+    session, word = f"conv-{tag}", f"zqlabel{tag}"
+    writer = w.mint(org=w.org, namespaces=[w.ordinary], roles=["writer"], subject=w.bob)
+    place = {"org": w.org, "namespace": w.ordinary}
+    held = {"in_the_session": {"session_id": session}, "in_no_session": {}}
+    text = {key: f"the {word} desk {key} closes at noon" for key in held}
+    for key, scope in held.items():
+        note = {"agent": "w", "memory_key": key, "value": text[key]}
+        r = await call_op(w, writer, "memory.set", {**place, **scope, **note})
+        assert r.status_code == 200, r.text[:400]
+
+    ada = w.session(w.ada)
+    asked = {**place, "query": word, "consumer": f"probe-{tag}"}
+    label = {"X-Loom-Conversation-Id": session}
+
+    async def search(body: dict[str, Any], **headers: str) -> tuple[set[str], str]:
+        r = await call_op(w, ada, "memory.search", body, **headers)
+        assert r.status_code == 200, r.text[:400]
+        found = r.json()
+        return {hit["memory_key"] for hit in found["results"]}, found["reinforcement"]
+
+    unlabelled = await search(asked)
+    assert unlabelled[0] == set(held)
+    assert unlabelled[1].startswith("not_credited")
+    assert await search(asked, **label) == unlabelled
+    named = await search({**asked, "session_id": session})
+    assert named == ({"in_the_session"}, "credited")
+
+    call = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "loom_search", "arguments": {"query": text["in_no_session"]}},
+    }
+    r = await w.client.post("/mcp", json=call, headers={"Authorization": f"Bearer {ada}", **label})
+    assert not r.json()["result"]["isError"], r.text[:400]
+    await get_emitter().flush_now()
+    [row] = await w.ch.query_all(
+        "SELECT request_id, session_id FROM loom.agent_events"
+        " WHERE org = {org:String} AND operation = 'search.query' AND transport = 'mcp'",
+        params={"org": w.org},
+    )
+    assert row["session_id"] == session
+
+    async def receipts() -> set[tuple[str, str]]:
+        rows = await w.ch.query_all(
+            "SELECT session_id, actor FROM loom.read_receipts"
+            " WHERE org = {org:String} AND request_id = {rid:String}",
+            params={"org": w.org, "rid": row["request_id"]},
+        )
+        return {(r["session_id"], r["actor"]) for r in rows}
+
+    landed = await eventually(receipts, max_wait=30, description="the search's receipts")
+    assert landed == {(session, w.ada)}

@@ -791,7 +791,9 @@ async def team_owner_standing(src: KnowledgeSource) -> bool:
     return role is not None and role >= Role.WRITER
 
 
-async def _source_standing(source: KnowledgeSource, account: ConnectedAccount) -> None:
+async def _source_standing(source: KnowledgeSource, account: ConnectedAccount) -> KnowledgeSource:
+    """Refuse unless `account` still stands behind `source` as it was read; answer the
+    source's row as it is now, which holds `source`'s items and config."""
     from server.knowledge.app import sources as source_ops
 
     if (
@@ -844,11 +846,13 @@ async def _source_standing(source: KnowledgeSource, account: ConnectedAccount) -
     await source_ops._require_source_namespace(source.org, source.namespace)
     await source_ops._require_no_erasure(source.org, source.namespace)
     await _require_source_fence(account)
+    return current
 
 
 @asynccontextmanager
-async def publication_guard(source: KnowledgeSource) -> AsyncIterator[None]:
-    """Fence a durable publication against disconnect and source replacement.
+async def publication_guard(source: KnowledgeSource) -> AsyncIterator[KnowledgeSource]:
+    """Fence a durable publication against disconnect and source replacement, yielding
+    the source's row as it is now.
 
     Provider and model waits precede this guard; only the bounded store commit holds
     both leases, in the same account-before-namespace order as local retirement.
@@ -860,8 +864,7 @@ async def publication_guard(source: KnowledgeSource) -> AsyncIterator[None]:
             account = await store.get(source.org, source.owner_subject, source.kind)
             if account is None:
                 raise unavailable()
-            await _source_standing(source, account)
-            yield
+            yield await _source_standing(source, account)
 
 
 async def _draft_standing(source: KnowledgeSource, account: ConnectedAccount) -> None:

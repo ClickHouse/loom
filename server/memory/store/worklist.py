@@ -78,12 +78,14 @@ def _statement(
            w.source_class AS source_class, w.sensitivity AS sensitivity,
            w.updated_at AS updated_at,
            w.verified_by AS verified_by, w.verified_at AS verified_at,
+           w.confirmed_at AS confirmed_at,
            ifNull(s.served, 0) AS served_count, ifNull(s.agents, 0) AS served_agents,
            if(s.served > 0, s.last_at, NULL) AS last_served_at,
            count() OVER (PARTITION BY w.kind) AS total
     FROM (
         SELECT memory_id, memory_key, agent, user_id, session_id, version, redacted_at,
                memory_type, source_class, sensitivity, updated_at, verified_by, verified_at,
+               confirmed_at,
                arrayJoin(arrayFilter(k -> k != '', [{kinds}])) AS kind
         FROM loom.memory FINAL
         WHERE org = {{org:String}} AND {names} AND tombstoned_at IS NULL

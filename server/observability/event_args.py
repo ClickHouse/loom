@@ -24,9 +24,10 @@ keeps. Three classes, by field NAME, independent of operation:
 Every event also carries `_sha256`: a digest of the whole argument object
 with the identity fields removed, so an exact repeat of a call is one
 equality on the map. The fields the op marks as carrying a credential are
-left out first, and so is an argument that could be one under another name
-(`read_args`): the digest and the entries are the same whatever such an
-argument holds.
+left out first, and so are the fields it marks `LEDGER_HIDDEN`, whose value
+its other records hold only as a keyed hash, and an argument that could be
+either under another name (`read_args`): the digest and the entries are the
+same whatever such an argument holds.
 
 Pure: no I/O, never raises on odd input (a projection failure must not drop
 the event). Bounded: at most `_MAX_ENTRIES` keys, each value bounded.
@@ -34,6 +35,7 @@ the event). Bounded: at most `_MAX_ENTRIES` keys, each value bounded.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import re
@@ -44,11 +46,12 @@ from typing import Any
 from pydantic import BaseModel
 
 from server.auth.directory import DirectoryNotWired, directory
-from server.core.credential_fields import without_credentials
+from server.core.credential_fields import alias_keys, without_credentials
 from server.core.fresh import outcome as fresh_outcome
 from server.core.operation_privacy import PRIVATE_STATUSES
 from server.observability.audit import marks_credential
 from server.operations.arguments import IDENTITY_KEYS, TRANSPORT_KEYS, known_fields
+from server.operations.base import LEDGER_HIDDEN
 from server.operations.toolsets import ASSISTANT_FOUND_FIELD, named_toolset
 from server.settings.catalog import DOC_SETS_CEILING
 
@@ -712,20 +715,24 @@ def text_digest(value: Any) -> str:
 _RESTRICTED = "_restricted"
 
 
+def namespace_is_restricted(org: str, namespace: str) -> bool:
+    """Whether a ledger row of (`org`, `namespace`) keeps no text: the directory's cached
+    check (no I/O). A process with no directory wired cannot tell, and says True."""
+    try:
+        return directory().is_restricted_cached(org, namespace)
+    except DirectoryNotWired:
+        return True
+
+
 def redact_args(raw_args: dict[str, Any] | None, org: str, namespace: str) -> dict[str, Any] | None:
     """The request arguments with every text-class value removed when the
     addressed namespace is restricted; unchanged otherwise. Identifiers
     (memory_key, path, pattern, …) stay: they are names, not content, and
-    the ledger needs them to attribute the read. The check is the
-    directory's cached one (no I/O); a process with no directory wired
-    cannot tell, and redacts."""
+    the ledger needs them to attribute the read. The check is
+    `namespace_is_restricted`."""
     if not raw_args or not org or not namespace:
         return raw_args
-    try:
-        restricted = directory().is_restricted_cached(str(org), str(namespace))
-    except DirectoryNotWired:
-        restricted = True
-    if not restricted:
+    if not namespace_is_restricted(str(org), str(namespace)):
         return raw_args
     out = {k: v for k, v in raw_args.items() if k not in TEXT_KEYS}
     out[_RESTRICTED] = 1
@@ -754,26 +761,42 @@ def _declared(model: type[BaseModel]) -> frozenset[str]:
     return known_fields(model, include_forbidden=True) or frozenset()
 
 
+@functools.cache  # by the model class: its fields are fixed once it is defined
+def _ledger_hidden(model: type[BaseModel]) -> frozenset[str]:
+    """The keys of the fields of `model` marked `LEDGER_HIDDEN`: each under its name and
+    each key an alias of it reads."""
+    return frozenset(
+        key
+        for name, info in model.model_fields.items()
+        if any(m is LEDGER_HIDDEN for m in info.metadata)
+        for key in (name, *alias_keys(info.alias), *alias_keys(info.validation_alias))
+    )
+
+
 def read_args(raw: dict[Any, Any], model: type[BaseModel] | None) -> dict[Any, Any]:
     """The arguments `raw` of a call that the map of its row is built from, `model` being
     the input model of the op called. Left out: the fields `model` marks as carrying a
-    credential, at any depth; every argument `model` does not declare, when it carries a
-    credential; and, whatever `model` carries, an argument it does not declare whose name
-    marks a credential (`audit.marks_credential`). The last two are where a credential
-    sent under another name than its field's lands. A key of `_ANY_OP_KEYS` stays, whether
-    `model` declares it or not, with a value the server reads there (`_read_of_any_op`),
-    and is left out with any other. With no `model`, `raw` as it is."""
+    credential, at any depth, and the fields it marks `LEDGER_HIDDEN`, whose value the
+    op's other records hold only as a keyed hash; every argument `model` does not
+    declare, when it carries a credential or marks such a field; and, whatever `model`
+    carries, an argument it does not declare whose name marks a credential
+    (`audit.marks_credential`). The undeclared ones are where such a value sent under
+    another name than its field's lands. A key of `_ANY_OP_KEYS` stays, whether `model`
+    declares it or not, with a value the server reads there (`_read_of_any_op`), and is
+    left out with any other. With no `model`, `raw` as it is."""
     sent: dict[Any, Any] = without_credentials(model, raw, keep=_ANY_OP_KEYS)
     if model is None:
         return sent
     known = _declared(model)
+    hidden = _ledger_hidden(model)
     return {
         key: value
         for key, value in sent.items()
-        if (
+        if key not in hidden
+        and (
             _read_of_any_op(key, value)
             if key in _ANY_OP_KEYS
-            else key in known or not (isinstance(key, str) and marks_credential(key))
+            else key in known or not (hidden or (isinstance(key, str) and marks_credential(key)))
         )
     }
 
@@ -799,10 +822,10 @@ def held_args(raw: dict[Any, Any], model: type[BaseModel]) -> dict[Any, Any]:
     )
 
 
-# The fields of a links read (`knowledge.get` with `links`) its row keeps: knobs, and how
-# many relations it named; never a relation name, an address or the cursor. A knob is
-# kept only with a value `LinksRequest` takes, one of its choices or a whole number, so a
-# refused request's text never reaches the row.
+# The fields of a links read (`knowledge.get` with `links`, a search's `expand.links`) its
+# row keeps: knobs, and how many relations it named; never a relation name, an address or
+# the cursor. A knob is kept only with a value `LinksRequest` takes, one of its choices or
+# a whole number, so a refused request's text never reaches the row.
 _LINKS_CHOICES: dict[str, tuple[str, ...]] = {
     "authority": ("strong", "all"),
     "direction": ("out", "in", "both"),
@@ -856,6 +879,8 @@ def project_args(raw: Any, model: type[BaseModel] | None) -> dict[str, str]:
             rendered: str | None
             if key == "links":
                 rendered = _links_arg(value)
+            elif key == "expand":  # a search's links request, under `links`
+                rendered = _links_arg(value.get("links")) if isinstance(value, dict) else None
             elif key in IDENTIFIER_KEYS:
                 rendered = _identifier_of(key, value)
             elif key in TEXT_KEYS:

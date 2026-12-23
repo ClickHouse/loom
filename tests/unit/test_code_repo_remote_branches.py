@@ -276,8 +276,8 @@ async def test_add_without_branch_uses_remote_default(monkeypatch) -> None:
             remote=kw["git_remote"],
             provider=kw["provider"],
             branch=kw["branch"],
-            join_policy=kw["join_policy"],
-            classification=kw["classification"],
+            join_policy=kw["entry"]["join_policy"],
+            classification=kw["entry"]["classification"],
         )
 
     monkeypatch.setattr(admin, "_register", _register)
@@ -420,8 +420,8 @@ async def test_add_registers_every_chosen_branch_and_skips_per_branch(monkeypatc
             namespace=kw["namespace"],
             repo=kw["repo"],
             branch=kw["branch"],
-            join_policy=kw["join_policy"],
-            classification=kw["classification"],
+            join_policy=kw["entry"]["join_policy"],
+            classification=kw["entry"]["classification"],
             index_stage="queued",
             remote_head=kw["remote_head"],
         )
@@ -471,7 +471,8 @@ async def test_add_registers_every_chosen_branch_and_skips_per_branch(monkeypatc
     )
     assert [r["branch"] for r in registered] == ["master", "26.8", "26.7"]
     # every extra index inherits rule, token and paths from the add
-    assert all(r["github_token"] == "ghp_t" and r["join_policy"] == "open" for r in registered)
+    entries = [r["entry"] for r in registered]
+    assert all(e["github_token"] == "ghp_t" and e["join_policy"] == "open" for e in entries)
     # the quota applies per branch: at 9 of 10 only the primary fits; every extra is refused
     count["n"] = 9
     out2 = await admin.handle_code_repo_add(

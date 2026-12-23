@@ -16,7 +16,7 @@ import server.memory.store as memory_repo
 from server.core.errors import BackendUnavailableError, LoomServerError
 from server.core.hashing import sha256_value
 from server.core.label_scope import LabelScope
-from server.memory.api.models_bulk import MemoryBulkSetInput
+from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry
 from server.memory.app import bulk_set, conflicts, pg_admission, pipeline, value_updates
 from server.memory.app.extract import line_isolation
 from server.memory.app.pipeline_state import WorkflowState
@@ -1034,7 +1034,9 @@ def test_restatement_under_other_scope_revises() -> None:
 
     state = _BulkWriteState()
     state.existing_rows["k"] = _memory("k", [])
-    same = NS(memory_key="k", tags=["code"], sensitivity="", pinned=False, ttl_seconds=None)
+    same = _BulkSetEntry(memory_key="k", value="v", tags=["code"])
     assert _restates_stored_row(state, same)
-    scoped = NS(memory_key="k", tags=SESSION, sensitivity="", pinned=False, ttl_seconds=None)
-    assert not _restates_stored_row(state, scoped)
+    assert not _restates_stored_row(state, same.model_copy(update={"tags": SESSION}))
+    # The same bytes that name no scope keep the one stored.
+    state.existing_rows["k"] = _memory("k", SESSION)
+    assert _restates_stored_row(state, same)

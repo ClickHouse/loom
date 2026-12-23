@@ -433,7 +433,11 @@ curl -s "$LOOM_BASE_URL/v1/grants.create" -H "Authorization: Bearer $ADMIN_TOKEN
   account is active with a verified email and no other account holds the address. An
   address with a letter beyond ASCII is the exception: grant it again once the alias is
   verified, which writes the grant under the person's login name. A removal of the alias
-  ends it as a revoke does, within `LOOM_ACL_WATERMARK_POLL_SECONDS` in every process.
+  ends it as a revoke does, within `LOOM_ACL_WATERMARK_POLL_SECONDS` in every process. A
+  registry row whose write moves no grants watermark (a first write's registration,
+  `loom namespaces-adopt`, a new collection's directory row, `collections._write_new`)
+  ends it within `LOOM_GRANT_CACHE_TTL_SECONDS` (10 s) instead when its owner is the
+  address.
 - **Registering is owning.** `namespace.register` makes the caller the namespace's `admin`.
   With self-signup (`LOOM_IDENTITY_PROVIDER=trust-network`) the first principal to claim a
   name owns it; `loom claim-release --org <org> --namespace <ns>` revokes its grants,
@@ -606,11 +610,15 @@ in the Python SDK sends the same call.
   audit row, `grants.resolve`, holding the number of spellings asked and an HMAC of each
   distinct spelling, keyed by the root secret and bound to the org and the namespace; it
   holds no spelling and nothing of the answer
-  ([audit](../features/observability/audit.md)). A reader of the row without the root
-  secret can confirm a guessed address only by calling `grants.resolve` on that namespace,
-  which takes the admin role there and answers the question anyway; an admin of another
-  namespace gets other values from their own calls. `grants.list`, which a viewer may
-  call, shows a member's alias address in `also` when a row is stored under it.
+  ([audit](../features/observability/audit.md)). The call's ledger row keeps nothing of
+  the spellings, so the ledger rows `erasure.export` returns hold no value to test a guess
+  against. A reader of the row without the root secret can confirm a guessed address only
+  by calling `grants.resolve` on that namespace, which takes the admin role there. Such an
+  admin can tell which of the addresses they guess were asked about on the namespace, by
+  whom and when, and each call that tests guesses writes an audit row of its own, which
+  names that admin as its actor; an admin of another namespace gets other values from
+  their own calls. `grants.list`, which a viewer may call, shows a member's alias address
+  in `also` when a row is stored under it.
 - **A failed read fails the call.** When the grants or the account directory cannot be
   read, the answer is 503 `BACKEND_UNAVAILABLE` with `reason: "grant_directory_unread"`
   and `retryable: true`. A ClickHouse that is unreachable answers 503
