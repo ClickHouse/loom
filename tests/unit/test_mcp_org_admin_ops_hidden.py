@@ -61,9 +61,14 @@ ORG_ADMINISTRATION: tuple[str, ...] = (
     "person.alias_remove",
 )
 
-# The ops the census counts that MCP serves, each with why an agent calls it: both read
-# one value of the org and change nothing.
+# The ops the census counts that MCP serves, each with why an agent calls it: each reads
+# what the org holds and changes nothing.
 AGENT_CALLABLE: dict[str, str] = {
+    "delegation.admin_consent.list": (
+        "reads the org's live group consents, cut to the caller's view of the org, which an "
+        "agent tells an org admin who asks which groups a bot reads for; granting one and "
+        "ending one stay hidden"
+    ),
     "org.model_calls": (
         "reads whether the org's data may go to a model, which an agent tells the user when "
         "a model feature answers that it is switched off"
