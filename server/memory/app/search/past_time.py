@@ -717,11 +717,12 @@ async def _stored_vectors(
     model: str,
 ) -> None:
     """Gives each of `hits` that only the words leg returned the distance of its text's
-    stored vector, when the text has one: the vector leg ranked it past its limit. The
-    hit is then scored by its `vector` (`matched_on`) at that similarity, as one the leg
-    returned, and keeps its place; a hit left `words` has no measured similarity, which
-    the precision floor reads (`answer_first.similarity_unmeasured`). One read of each kind,
-    of the served hits alone."""
+    stored vector, when the text has one: the vector leg ranked it past its limit, or the
+    codes-first shortlist (`store.codes_settings`) left it out. The hit is then scored by
+    its `vector` (`matched_on`) at that similarity, as one the leg returned, and keeps its
+    place; a hit left `words` has no measured similarity, which the precision floor reads
+    (`answer_first.similarity_unmeasured`). One read of each kind, of the served hits
+    alone, a form field's worth of them per statement."""
     words = [h for h in hits if h.matched_on == "words"]
     if vector is None or not words:
         return

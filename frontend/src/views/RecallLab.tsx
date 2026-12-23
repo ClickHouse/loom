@@ -354,7 +354,8 @@ const ASK_HEADERS = [
   { label: <span className="sr-only">Assistant</span>, width: "96px" },
 ];
 
-// How a hit of a search at another time was measured, in the badge's words and its tooltip's.
+// How the similarity of a hit of a search at another time was measured, in the badge's words
+// and its tooltip's.
 const MATCHED_ON: Record<string, { text: string; tip: string }> = {
   vector: { text: "by meaning", tip: "scored by the stored vector of a text unchanged since" },
   words: { text: "by words", tip: "found by the words of the text held then, with no similarity measured" },
