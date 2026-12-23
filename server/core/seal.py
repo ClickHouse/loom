@@ -4,9 +4,9 @@
 A sealed row keeps its metadata plain and holds the fields it seals as one ciphertext in
 `enc`. Every row a writer stores is sealed, and the boot seals the rows an earlier build or
 the authority copy stored plain (`server/core/content_keys.py`), so a reader opens one
-form. The key is a row of `loom.content_keys`, or for a replay answer the row of
-`loom.answer_keys` of its org and of the day of its claim (`server/core/idempotency.py`).
-Pure: no I/O.
+form. The key is a row of `loom.content_keys`, stored wrapped under its org's wrap key and
+unwrapped by the statement that reads it, or for a replay answer the row of `loom.answer_keys`
+of its org and of the day of its claim (`server/core/idempotency.py`). Pure: no I/O.
 """
 
 from __future__ import annotations
@@ -27,6 +27,38 @@ SEALED = "enc"
 _NONCE_BYTES = 12
 # A content id's key, a row of `loom.content_keys`: its (org, namespace, key_id).
 KeyRef = tuple[str, str, UUID]
+# How a row of `loom.content_keys` stores its key: encrypted under its org's wrap key of the
+# generation it names (`loom.content_key_wraps`), with pgcrypto. AES-256 in CBC mode with no
+# padding wraps a random 32-byte key deterministically; the AES-GCM tag of the content
+# sealed under it gives integrity.
+WRAP_MODE = "aes-cbc/pad:none"
+
+
+def wrap_key_sql(row: str) -> str:
+    """The key of the wrap that the row `row` of `loom.content_keys` names, in a sub-select
+    of its own, which Postgres plans apart, run once a key row, as a probe of the wraps'
+    primary key (a seq scan while the table fits in a few pages, which costs less). A join
+    would let the planner hash the whole wraps table, or probe the key partition by org
+    alone, since the org is equal across the three relations."""
+    return (
+        f"(SELECT ckw.key FROM loom.content_key_wraps ckw "
+        f"WHERE ckw.org = {row}.org AND ckw.generation = {row}.wrap)"
+    )
+
+
+def unwrapped_key_sql(where: str) -> str:
+    """The plain content key of the row `ck` of `loom.content_keys` that `where` selects,
+    unwrapped in SQL under its wrap (`wrap_key_sql`); NULL when it has none, or its wrap is
+    gone. No caller names its own rows `ck` or `ckw`, which `where` would then match.
+
+    The key row is read in a sub-select of its own, which `LIMIT 1` keeps Postgres from
+    merging into this one, so the unwrap runs once, above the scan of the 64 partitions.
+    Merged, it would run in each partition's scan, with 64 copies of the wrap's sub-select
+    in the plan every pooled session caches for the statement."""
+    return (
+        f"(SELECT decrypt(ck.key, {wrap_key_sql('ck')}, '{WRAP_MODE}') FROM "
+        f"(SELECT ck.org, ck.wrap, ck.key FROM loom.content_keys ck WHERE {where} LIMIT 1) ck)"
+    )
 
 
 def seal_content(content: Any, key: bytes) -> str:

@@ -596,6 +596,10 @@ repository access (`permissions: contents: read`).
 | `sdk-python-adapters`  | `make test-sdk-adapters`: for each adapter whose framework is an SDK extra, in a venv of its own with that framework, outside `uv.lock`, its tests and `mypy --strict` on its module and on the adapters that need no extra (`__init__.py`, `langgraph.py`, `strands.py`); on Python 3.12 at the newest release each extra allows, and on Python 3.11 with every direct requirement (the SDK's own, the extra's, pytest) at its lower bound                                                                                                                                                                                                                                                                                                                                          |
 | `sdk-python-package`   | builds the SDK wheel with uv, installs it into a clean venv and runs `scripts/gates/sdk_wheel_smoke.py`, on Python 3.11, 3.12 and 3.14, plus 3.11 and 3.14 with every declared dependency at its lower bound                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 
+After its fence is read, `no-network` starts a second server outside it on the same model
+and database and runs the small set of `bench/memory_degradation.py`: recall under noise
+([noise tiers](../benchmarks/methodology.md#noise-tiers)).
+
 `.github/workflows/plugin-platforms.yml` runs when a change touches `integrations/`, a
 plugin marketplace, `.gitattributes` or the workflow itself: the plugin and grep-shim
 suites on Linux (x86_64, arm64, Alpine), macOS (Apple silicon, Intel), Windows (x86_64,

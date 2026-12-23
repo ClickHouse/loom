@@ -37,7 +37,10 @@ def record_bound_ns(instant: datetime) -> int:
     """The last nanosecond of the microsecond `instant` names, as an epoch-nanosecond
     stamp (a naive value is UTC). A version stamped inside that microsecond is at or
     below the bound, so a read or a rollback at a version's recorded time holds it."""
-    elapsed = as_aware_utc(instant) - UNIX_EPOCH
+    # An aware instant is subtracted under its own offset: converted to UTC first, the
+    # first or last day a datetime holds would leave its range.
+    aware = instant if instant.tzinfo else instant.replace(tzinfo=UTC)
+    elapsed = aware - UNIX_EPOCH
     micros = (elapsed.days * 86_400 + elapsed.seconds) * 1_000_000 + elapsed.microseconds
     return micros * 1_000 + 999
 

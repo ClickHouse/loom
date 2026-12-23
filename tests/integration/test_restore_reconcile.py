@@ -49,9 +49,13 @@ pytestmark = pytest.mark.asyncio
 _SEQUENTIAL = {"select_sequential_consistency": 1}
 # The ClickHouse tables one org's memory lives in, the copy a drill restores.
 _CH_TABLES = ("memory", "memory_versions", "memory_embeddings", "erasure_requests")
-# The Postgres tables that hold an org's rows. The journal holds the revisions. The content
-# keys go with the rows sealed under them: a restore brings both back.
+# The Postgres tables that hold an org's rows. The journal holds the revisions, and the
+# content keys, their wraps and the org's retirement row open the sealed rows the restore
+# brings back.
 _PG_TABLES = (
+    "content_key_retirements",
+    "content_key_wraps",
+    "content_keys",
     "scope_generations",
     "memory_current",
     "memory_deliveries",
@@ -67,7 +71,6 @@ _PG_TABLES = (
     "erasure_ledger",
     "memory_refusals",
     "corrections",
-    "content_keys",
 )
 _SECRET = "the vault code is 4417"
 # The source a drill's legal hold covers.
