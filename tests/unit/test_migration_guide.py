@@ -1,15 +1,17 @@
-"""docs/guides/migrate-agent-framework.md against the code. Its closing table names every
-op, setting, SDK name, command and field the guide uses: each op is registered and listed
+"""docs/guides/migrate-agent-framework.md against the code. Its closing table names the ops,
+settings, SDK names, commands and fields the guide uses: each op is registered and listed
 where the table says, each setting is in the settings catalog, each SDK name resolves on an
-Agent built without a server, each command parses with its flags, and each field is in its
-op's input or answer. Every dotted name and setting the prose names is a row, each step
-ends with the surface it uses, the prose names no product, and the worked example's code is
-the example file's. docs/guides/headless-bots.md states the writer rule of each credential.
-Pure: no server, no network."""
+Agent built without a server or is an option of its constructor, each command parses, and
+each field is in its op's input or answer. Every dotted name, setting and command the prose
+names is a row, each step ends with the surface it uses, the prose names no product, and
+the worked example's code is the example file's. docs/guides/headless-bots.md states the
+writer rule the server computes for each credential's token. Pure: no server, no network."""
 
 from __future__ import annotations
 
 import functools
+import inspect
+import itertools
 import re
 import shlex
 import textwrap
@@ -21,7 +23,7 @@ from typing import Any, Literal, get_args
 import loom
 from loom import cli
 
-from server.memory.domain.labels import WriterRule
+from server.memory.domain.labels import Claims, writer_of
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.operations.toolsets import SYNTHETIC_TOOL_OPS, hidden_from_mcp
 from server.settings import Settings
@@ -80,16 +82,27 @@ ALLOWED_PROPER = frozenset(
     }
 )
 HEADLESS_TABLE = "### Which writer rule a credential follows"
-WRITER_RULES: Mapping[str, str] = {
-    "`loom init --agent`": "bot",
-    "plugin self-signup": "bot",
-    "`loom mint-token`": "bot",
-    "Settings → Tokens, Standard token": "bot",
-    "Settings → Tokens, My coding agent": "person",
-    "`loom token create`": "bot",
-    "`loom token create --personal`": "person",
-    "`loom bot create`": "bot",
-    "sign-in and OAuth": "person",
+PERSON = "ana@example.com"
+# What the writer rule reads of the token each credential issues: a service account's flag,
+# the person who made it and whether it reads as them, a registered bot's flags, and the
+# person behind a sign-in or a person's own root token.
+CREDENTIALS: Mapping[str, Claims] = {
+    "`loom init --agent`": Claims("sa:ci-reviewer-a1b2c3", is_service_account=True),
+    "plugin self-signup": Claims("sa:laptop-a1b2c3", is_service_account=True),
+    "`loom mint-token`": Claims("sa:ci-reviewer", is_service_account=True),
+    "`loom mint-token --user-token`": Claims(PERSON, person=PERSON),
+    "Settings → Tokens, Standard token": Claims(
+        "sa:ci-d4e5f6", is_service_account=True, creator=PERSON
+    ),
+    "Settings → Tokens, My coding agent": Claims(
+        "sa:laptop-d4e5f6", is_service_account=True, creator=PERSON, reads_as_creator=True
+    ),
+    "`loom token create`": Claims("sa:ci-d4e5f6", is_service_account=True, creator=PERSON),
+    "`loom token create --personal`": Claims(
+        "sa:laptop-d4e5f6", is_service_account=True, creator=PERSON, reads_as_creator=True
+    ),
+    "`loom bot create`": Claims("sa:nightly-triage", is_service_account=True, bot_flagged=True),
+    "sign-in and OAuth": Claims(PERSON, person=PERSON),
 }
 
 _NUMBERED = re.compile(r"^## (\d+)\. .+$", re.MULTILINE)
@@ -98,11 +111,8 @@ _LINK = re.compile(r"(?<!!)\[([^\]]*)\]\([^)\s]+\)")
 _ITEM = re.compile(r"^(?:[-*]|\d+\.)\s+")
 _WORD = re.compile(r"[A-Za-z][A-Za-z0-9-]*")
 _SENTENCE_END = re.compile(r"[.!?][\"')]*\s+")
-# A TypeScript class body to its closing brace, or an object literal on one line.
-_TS_SCOPE = r"^export (?:class {0}\b.*?^\}}|const {0} = \{{.*?\}})"
-# A member of a class body (a method, a getter or a property) or of an object literal, with
-# the type a getter returns or the name a property is set to.
-_TS_MEMBER = r"(?:^  (?:readonly |async |get )*|[{{,] ){0}\b(?:\(\): (\w+)| = (\w+))?"
+# A span that sets a field, such as `order: "recent"`.
+_SETS = re.compile(r"([a-z][a-z0-9_]*): ")
 
 
 @dataclass(frozen=True, slots=True)
@@ -164,10 +174,26 @@ def dotted(span: str) -> str | None:
     return None
 
 
+def command(span: str) -> str | None:
+    """The command a `loom` span runs: its words before the first flag or placeholder."""
+    if not span.startswith("loom "):
+        return None
+    return " ".join(itertools.takewhile(lambda w: not w.startswith(("-", "<")), span.split()))
+
+
+def stands_for(span: str) -> str | None:
+    """The name a span stands for beside itself: the dotted name it calls, the command it
+    runs, or the field it sets."""
+    if found := dotted(span) or command(span):
+        return found
+    sets = _SETS.match(span)
+    return sets.group(1) if sets else None
+
+
 def named(body: str) -> set[str]:
-    """What a body names: its code spans, and the dotted name each one calls."""
+    """What a body names: its code spans, and the name each one stands for."""
     spans = code_spans(body)
-    return {*spans, *(d for span in spans if (d := dotted(span)))}
+    return {*spans, *(name for span in spans if (name := stands_for(span)))}
 
 
 @functools.cache
@@ -249,18 +275,33 @@ def capitalised(text: str) -> list[str]:
     return found
 
 
-def ts_reaches(source: str, path: list[str]) -> bool:
-    """Whether the TypeScript `Agent` in `source` reaches `path` member by member, each name
+def _ts_scope(name: str) -> re.Pattern[str]:
+    """A TypeScript class or interface body to its closing brace, or an object literal on
+    one line."""
+    n = re.escape(name)
+    body = r"^export (?:(?:class|interface) " + n + r"\b.*?^\}|const " + n + r" = \{.*?\})"
+    return re.compile(body, re.M | re.S)
+
+
+def _ts_member(name: str) -> re.Pattern[str]:
+    """A member of a body (a method, a getter or a property) or of an object literal, with
+    the type a getter returns or the name a property is set to."""
+    lead = r"(?:^  (?:readonly |async |get )*|[{,] )"
+    return re.compile(lead + re.escape(name) + r"\b(?:\(\): (\w+)| = (\w+))?", re.M)
+
+
+def ts_reaches(source: str, path: list[str], scope: str = "Agent") -> bool:
+    """Whether the TypeScript `scope` in `source` reaches `path` member by member, each name
     camel-cased: every member before the last a getter or a property whose type or value is
     a class or an object the source declares."""
-    scope: str | None = "Agent"
+    at: str | None = scope
     for part in path:
-        body = re.search(_TS_SCOPE.format(scope), source, re.M | re.S) if scope else None
+        body = _ts_scope(at).search(source) if at else None
         camel = re.sub(r"_(\w)", lambda m: m.group(1).upper(), part)
-        member = re.search(_TS_MEMBER.format(camel), body.group(0), re.M) if body else None
+        member = _ts_member(camel).search(body.group(0)) if body else None
         if member is None:
             return False
-        scope = member.group(1) or member.group(2)
+        at = member.group(1) or member.group(2)
     return True
 
 
@@ -311,12 +352,18 @@ def test_every_sdk_row_resolves() -> None:
         for path in sorted(TS_SDK.glob("*.ts"))
         if not path.name.endswith(".test.ts")
     )
+    options = inspect.signature(loom.Agent).parameters
     for row in _of("SDK"):
-        assert row.name.startswith("agent.") and row.where in SDKS, row
-        path = row.name.split(".")[1:]
-        assert callable(functools.reduce(getattr, path, agent)), row
+        assert row.where in SDKS, row
+        if row.name.startswith("agent."):
+            path, scope = row.name.split(".")[1:], "Agent"
+            assert callable(functools.reduce(getattr, path, agent)), row
+        else:
+            # An option of the constructor, which TypeScript takes in the Agent's options.
+            path, scope = [row.name], "AgentOptions"
+            assert row.name in options, row
         if "TypeScript" in row.where:
-            assert ts_reaches(typescript, path), f"{row.name}: not on the TypeScript Agent"
+            assert ts_reaches(typescript, path, scope), f"{row.name}: not on the TypeScript {scope}"
 
 
 def test_the_typescript_walk_follows_the_agents_members() -> None:
@@ -333,21 +380,27 @@ def test_the_typescript_walk_follows_the_agents_members() -> None:
         "}\n"
         "export const coverage = { askerNote } as const;\n"
         "export function tools(): void {}\n"
+        "export interface AgentOptions {\n"
+        "  membershipCacheS?: number;\n"
+        "}\n"
     )
     for path in ("with_audience", "audience.check_members", "coverage.asker_note"):
         assert ts_reaches(source, path.split(".")), path
-    # A function outside the Agent, and a method of another class, are not its members.
-    for path in ("tools", "check_members", "with_audience.check_members"):
+    assert ts_reaches(source, ["membership_cache_s"], "AgentOptions")
+    # A function outside the Agent, a method of another class and an option are not its
+    # members.
+    for path in ("tools", "check_members", "with_audience.check_members", "membership_cache_s"):
         assert not ts_reaches(source, path.split(".")), path
 
 
 def test_every_command_row_parses() -> None:
     for row in _of("command"):
         words = shlex.split(row.name)
-        assert words[0] == "loom", row
+        # A row is a command; the prose's spans give its flags.
+        assert words[0] == "loom" and command(row.name) == row.name, row
         assert row.where == ("SDK CLI" if words[1] in cli.COMMANDS else "server CLI"), row
-    # test_without_dashboard_guide checks the commands and flags of every guide; its
-    # console lines are parsed only on the pages that test lists.
+    # test_without_dashboard_guide checks the commands and flags every guide prints, its
+    # inline spans included; its console lines are parsed only on the pages that test lists.
     assert not console_faults(GUIDE)
 
 
@@ -369,6 +422,11 @@ def test_every_field_row_is_in_its_op() -> None:
 def test_every_dotted_name_in_the_prose_is_a_table_row() -> None:
     names = {d for span in code_spans(TEXT) if (d := dotted(span))}
     assert not names - {row.name for row in ROWS}
+
+
+def test_every_command_named_inline_is_a_command_row() -> None:
+    commands = {c for span in code_spans(TEXT) if (c := command(span))}
+    assert not commands - {row.name for row in _of("command")}
 
 
 def test_every_setting_named_inline_is_a_setting_row() -> None:
@@ -416,5 +474,4 @@ def test_the_guide_is_linked() -> None:
 def test_headless_bots_states_the_writer_rule_per_credential_kind() -> None:
     found = table(HEADLESS, HEADLESS_TABLE, ["Credential", "Made by", "Writer rule"])
     rules = {row["Credential"]: _unquoted(row["Writer rule"]) for row in found}
-    assert rules == WRITER_RULES
-    assert set(rules.values()) <= set(get_args(WriterRule))
+    assert rules == {cell: writer_of(claims)[0] for cell, claims in CREDENTIALS.items()}

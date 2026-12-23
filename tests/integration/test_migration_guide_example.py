@@ -122,6 +122,7 @@ async def test_the_worked_example_runs_as_printed(
         assert _instant(entry["valid_at"]) == _instant(row["valid_at"]), entry
         assert entry["source_trace"] == row["source_trace"], entry
         got = call(world, "memory.get", {"agent": world.agent, "memory_key": key})
+        assert got["value"] == row["value"] and sorted(got["tags"]) == sorted(row["tags"]), got
         assert got["source_class"] == "imported", got
 
     # The preview finds the three rows as one cluster.

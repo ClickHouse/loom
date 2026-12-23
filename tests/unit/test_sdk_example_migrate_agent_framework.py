@@ -60,7 +60,7 @@ class Server:
         uri = body.get("source_uri", "")
         if op == "knowledge.upsert":
             if self.refuses:
-                detail = {"code": "VALIDATION_ERROR", "reason": "derivation_required"}
+                detail = {"code": "VALIDATION_FAILED", "reason": "derivation_required"}
                 return httpx.Response(422, json={"detail": detail})
             if key in self.replies and not self.ignores_key:
                 return httpx.Response(200, json=self.replies[key])

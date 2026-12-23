@@ -6,8 +6,8 @@ a time. This guide takes the steps in order: inventory the read tools, replace t
 the `context` toolset, map raw SQL and live reads, move the memory stores and the
 reports, read the evidence, give each surface a bot principal, measure, cut over, post
 under an audience and write under labels. Each step ends with the surface it uses. A
-worked example runs at the end, and a table names every op, setting, SDK name, command
-and field the guide uses.
+worked example runs at the end, and a table names every op, setting, SDK name and command
+the guide uses, and the fields its steps rest on.
 
 ## 1. Inventory the read tools
 
@@ -104,17 +104,17 @@ addresses ([live queries](../features/live-queries.md#call-an-operation)).
 Export each memory store as JSON lines, one memory a line, with `value` and, as each row
 has them, `tags`, `valid_at`, `source_trace`, `category` and `sensitivity`. Then:
 
-1. `loom memory import` with `--dry-run` makes every check of `memory.import` and writes
+1. `loom memory import --dry-run` makes every check of `memory.import` and writes
    nothing. It prints the rows, the duplicates and the rows held for a credential, which
    are never sent.
-2. `loom memory import` without it sends the rows in batches of 200, each with an
-   idempotency key, and records each answered batch in a checkpoint. A stopped import
-   goes on with `--resume`, and no row is stored twice
+2. Then `loom memory import` sends the rows in batches of 200, each with an idempotency
+   key, and records each answered batch in a checkpoint. A stopped import goes on with
+   `loom memory import --resume`, and no row is stored twice
    ([importing a file](../features/memory/writing.md#importing-a-file-with-the-cli)).
-3. `loom memory consolidate` with `--out` previews the merges of near-duplicates through
-   `memory.consolidate` as a dry run, and writes nothing. Imported rows are new, so pass
-   `--min-age-seconds 0`.
-4. `loom memory consolidate` with `--apply` and `--only` merges the clusters chosen by
+3. `loom memory consolidate --min-age-seconds 0 --out <file>` previews the merges of
+   near-duplicates through `memory.consolidate` as a dry run, and writes nothing. An age of
+   0 takes in the imported rows, which are new.
+4. `loom memory consolidate --apply <file> --only <hash>` merges the clusters chosen by
    their hash through `memory.consolidate_apply`.
 
 Do not store every report the framework writes as memory: a report is a document (step 6).
@@ -151,11 +151,11 @@ Step 12 says what a report declares about where it came from.
 
 Register one bot for each surface the framework runs, a chat bot, a scheduled job, a
 review agent, with `loom bot create`: its namespace roles are its ceiling. A bot that
-answers people reads as each person who approved it (`--delegation consented`), and a bot
-whose answers reach other people names an audience on every read
-(`--require-audience`). A headless agent that writes from what it read registers with
-`loom bot create` too, so its writes follow the bot rules: which rule each credential
-follows is in
+answers people reads as each person who approved it
+(`loom bot create --delegation consented`), and a bot whose answers reach other people
+names an audience on every read (`loom bot create --require-audience`). A headless agent
+that writes from what it read registers with `loom bot create` too, so it carries the
+bot's flags and can name a companion writer. The writer rule each credential follows is in
 [which writer rule a credential follows](headless-bots.md#which-writer-rule-a-credential-follows).
 A person's own scripts use a token of their own (`loom token create`).
 
@@ -255,9 +255,9 @@ A refused write stores nothing:
 - 503 with reason `derivation_pending`, and `rollout_incomplete` while an upgrade reaches
   every server, is sent again after `Retry-After`.
 
-A bot's read is refused 503 with reason `run_label_unavailable` when the record of what it
-served could not be stored: nothing the read found reached the bot. Read again after
-`Retry-After`.
+A read by a bot that can write is refused 503 with reason `run_label_unavailable` when the
+record of what it served could not be stored: nothing the read found reached the bot. Read
+again after `Retry-After`.
 
 Two writes that miss their derivation are refused 422 `derivation_required` by
 `knowledge.upsert` and stored by `memory.set`, which is stable: a bot's write that
@@ -331,61 +331,81 @@ Follow each reply's `cut.next` until `complete` is true and the `range` ends at
 
 ## Ops and settings this guide names
 
-| Name                                | Kind    | Where                 | Steps   |
-| ----------------------------------- | ------- | --------------------- | ------- |
-| `knowledge.source.list`             | op      | `loom_op`             | 1       |
-| `search.query`                      | op      | `loom_search`         | 2, 3, 7 |
-| `knowledge.get`                     | op      | `loom_fetch`          | 2, 7    |
-| `live.query`                        | op      | `loom_query`          | 2, 4    |
-| `insights.query`                    | op      | `loom_op`             | 3       |
-| `knowledge.query`                   | op      | `loom_op`             | 3       |
-| `live.source.add`                   | op      | —                     | 4       |
-| `live.source.set_spec`              | op      | `loom_op`             | 4       |
-| `live.source.approve`               | op      | —                     | 4       |
-| `live.source.list`                  | op      | `loom_op`             | 4       |
-| `memory.import`                     | op      | `loom_op`             | 5       |
-| `memory.consolidate`                | op      | `loom_op`             | 5       |
-| `memory.consolidate_apply`          | op      | `loom_op`             | 5       |
-| `knowledge.upsert`                  | op      | `loom_op`             | 6, 12   |
-| `identity.members_in`               | op      | `loom_op`             | 11      |
-| `ops.capabilities`                  | op      | `loom_op`             | 11, 12  |
-| `run.begin`                         | op      | `loom_op`             | 12      |
-| `memory.set`                        | op      | `loom_memory_set`     | 12      |
-| `mcp_reply_max_chars`               | setting | —                     | 2       |
-| `mcp_toolset`                       | setting | —                     | 2       |
-| `identity_members_in_per_minute`    | setting | —                     | 11      |
-| `agent.tools`                       | SDK     | Python and TypeScript | 2       |
-| `agent.client.knowledge.upsert`     | SDK     | Python                | 6       |
-| `agent.with_audience`               | SDK     | Python and TypeScript | 11      |
-| `agent.audience.check_members`      | SDK     | Python and TypeScript | 11      |
-| `agent.coverage.asker_note`         | SDK     | Python and TypeScript | 11      |
-| `loom memory import`                | command | SDK CLI               | 5       |
-| `loom memory consolidate`           | command | SDK CLI               | 5       |
-| `loom bot create`                   | command | server CLI            | 8       |
-| `loom bot create --audience-groups` | command | server CLI            | 11      |
-| `loom token create`                 | command | SDK CLI               | 8       |
-| `loom parity run`                   | command | SDK CLI               | 9, 10   |
-| `cut.next`                          | field   | `knowledge.get`       | 2, 7    |
-| `body_total`                        | field   | `knowledge.get`       | 7       |
-| `range`                             | field   | `knowledge.get`       | 7       |
-| `complete`                          | field   | `knowledge.get`       | 7       |
-| `coverage.withheld`                 | field   | `search.query`        | 7       |
-| `coverage.legs`                     | field   | `search.query`        | 7       |
-| `audience`                          | field   | `ops.capabilities`    | 11      |
-| `write_labels`                      | field   | `ops.capabilities`    | 12      |
-| `parent_run`                        | field   | `run.begin`           | 12      |
-| `labels`                            | field   | `memory.set`          | 12      |
-| `derived_from`                      | field   | `memory.set`          | 12      |
-| `derived_from_run`                  | field   | `memory.set`          | 12      |
-| `derived_from_complete`             | field   | `memory.set`          | 12      |
-| `label_checked`                     | field   | `memory.set`          | 12      |
-| `label_unchecked_reason`            | field   | `memory.set`          | 12      |
-| `input_namespaces`                  | field   | `memory.set`          | 12      |
+| Name                             | Kind    | Where                 | Steps   |
+| -------------------------------- | ------- | --------------------- | ------- |
+| `knowledge.source.list`          | op      | `loom_op`             | 1       |
+| `search.query`                   | op      | `loom_search`         | 2, 3, 7 |
+| `knowledge.get`                  | op      | `loom_fetch`          | 2, 7    |
+| `live.query`                     | op      | `loom_query`          | 2, 4    |
+| `insights.query`                 | op      | `loom_op`             | 3       |
+| `knowledge.query`                | op      | `loom_op`             | 3       |
+| `live.source.add`                | op      | —                     | 4       |
+| `live.source.set_spec`           | op      | `loom_op`             | 4       |
+| `live.source.approve`            | op      | —                     | 4       |
+| `live.source.list`               | op      | `loom_op`             | 4       |
+| `memory.import`                  | op      | `loom_op`             | 5       |
+| `memory.consolidate`             | op      | `loom_op`             | 5       |
+| `memory.consolidate_apply`       | op      | `loom_op`             | 5       |
+| `knowledge.upsert`               | op      | `loom_op`             | 6, 12   |
+| `identity.members_in`            | op      | `loom_op`             | 11      |
+| `ops.capabilities`               | op      | `loom_op`             | 11, 12  |
+| `run.begin`                      | op      | `loom_op`             | 12      |
+| `memory.set`                     | op      | `loom_memory_set`     | 12      |
+| `mcp_reply_max_chars`            | setting | —                     | 2       |
+| `mcp_toolset`                    | setting | —                     | 2       |
+| `identity_members_in_per_minute` | setting | —                     | 11      |
+| `agent.tools`                    | SDK     | Python and TypeScript | 2       |
+| `agent.client.knowledge.upsert`  | SDK     | Python                | 6       |
+| `agent.with_audience`            | SDK     | Python and TypeScript | 11      |
+| `agent.audience.check_members`   | SDK     | Python and TypeScript | 11      |
+| `agent.coverage.asker_note`      | SDK     | Python and TypeScript | 11      |
+| `membership_cache_s`             | SDK     | Python and TypeScript | 11      |
+| `loom memory import`             | command | SDK CLI               | 5       |
+| `loom memory consolidate`        | command | SDK CLI               | 5       |
+| `loom bot create`                | command | server CLI            | 8, 11   |
+| `loom token create`              | command | SDK CLI               | 8       |
+| `loom parity run`                | command | SDK CLI               | 9, 10   |
+| `cut.next`                       | field   | `knowledge.get`       | 2, 7    |
+| `query`                          | field   | `search.query`        | 3       |
+| `top_k`                          | field   | `search.query`        | 3       |
+| `sources`                        | field   | `search.query`        | 3       |
+| `kinds`                          | field   | `search.query`        | 3       |
+| `tags`                           | field   | `search.query`        | 3       |
+| `order`                          | field   | `search.query`        | 3       |
+| `match`                          | field   | `search.query`        | 3       |
+| `contains`                       | field   | `search.query`        | 3       |
+| `contains_whole`                 | field   | `search.query`        | 3       |
+| `since`                          | field   | `search.query`        | 3       |
+| `until`                          | field   | `search.query`        | 3       |
+| `date`                           | field   | `search.query`        | 3       |
+| `bodies`                         | field   | `search.query`        | 3       |
+| `collapse_documents`             | field   | `search.query`        | 3       |
+| `fields`                         | field   | `search.query`        | 3       |
+| `format`                         | field   | `search.query`        | 3       |
+| `source_uri`                     | field   | `knowledge.get`       | 3       |
+| `chars`                          | field   | `knowledge.get`       | 3       |
+| `lines`                          | field   | `knowledge.get`       | 3       |
+| `doc_sets`                       | field   | `insights.query`      | 3       |
+| `body_total`                     | field   | `knowledge.get`       | 7       |
+| `range`                          | field   | `knowledge.get`       | 7       |
+| `complete`                       | field   | `knowledge.get`       | 7       |
+| `coverage.withheld`              | field   | `search.query`        | 7       |
+| `coverage.legs`                  | field   | `search.query`        | 7       |
+| `audience`                       | field   | `ops.capabilities`    | 11      |
+| `write_labels`                   | field   | `ops.capabilities`    | 12      |
+| `parent_run`                     | field   | `run.begin`           | 12      |
+| `labels`                         | field   | `memory.set`          | 12      |
+| `derived_from`                   | field   | `memory.set`          | 12      |
+| `derived_from_run`               | field   | `memory.set`          | 12      |
+| `derived_from_complete`          | field   | `memory.set`          | 12      |
+| `label_checked`                  | field   | `memory.set`          | 12      |
+| `label_unchecked_reason`         | field   | `memory.set`          | 12      |
+| `input_namespaces`               | field   | `memory.set`          | 12      |
 
 `Where` is the MCP tool an op is listed as on `?toolset=core+context` (`loom_op` when the
 listing leaves it to `loom_op`, `—` when MCP does not serve it), the op whose input or
-answer carries a field, the SDKs that have an SDK name, the command line a command
-belongs to, and `—` for a setting.
+answer carries a field, the SDKs that have an SDK name (a member of the `Agent`, or an
+option of its constructor), the command line a command belongs to, and `—` for a setting.
 
 ## Related
 

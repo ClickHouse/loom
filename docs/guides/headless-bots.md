@@ -84,17 +84,18 @@ groups is a replace (`--replace`), which ends the bot's earlier tokens.
 A write's label is computed under one of two writer rules, and the credential decides
 which:
 
-| Credential                         | Made by                                                         | Writer rule |
-| ---------------------------------- | --------------------------------------------------------------- | ----------- |
-| `loom init --agent`                | the bot itself, on a server with self-signup                    | `bot`       |
-| plugin self-signup                 | a coding-agent plugin's first run, on a server with self-signup | `bot`       |
-| `loom mint-token`                  | an operator                                                     | `bot`       |
-| Settings → Tokens, Standard token  | a person, for a script, a CI job or a shared bot                | `bot`       |
-| Settings → Tokens, My coding agent | a person, for a coding agent that acts as them                  | `person`    |
-| `loom token create`                | a person, from a terminal                                       | `bot`       |
-| `loom token create --personal`     | a person, for a coding agent that acts as them                  | `person`    |
-| `loom bot create`                  | an operator, registering the bot                                | `bot`       |
-| sign-in and OAuth                  | a person signing in to the dashboard, the CLI or an MCP client  | `person`    |
+| Credential                         | Made by                                                               | Writer rule |
+| ---------------------------------- | --------------------------------------------------------------------- | ----------- |
+| `loom init --agent`                | the bot itself, on a server with self-signup                          | `bot`       |
+| plugin self-signup                 | a coding-agent plugin's first run, on a server with self-signup       | `bot`       |
+| `loom mint-token`                  | an operator                                                           | `bot`       |
+| `loom mint-token --user-token`     | an operator, as a person's own token not pinned with `--read-user-id` | `person`    |
+| Settings → Tokens, Standard token  | a person, for a script, a CI job or a shared bot                      | `bot`       |
+| Settings → Tokens, My coding agent | a person, for a coding agent that acts as them                        | `person`    |
+| `loom token create`                | a person, from a terminal                                             | `bot`       |
+| `loom token create --personal`     | a person, for a coding agent that acts as them                        | `person`    |
+| `loom bot create`                  | an operator, registering the bot                                      | `bot`       |
+| sign-in and OAuth                  | a person signing in to the dashboard, the CLI or an MCP client        | `person`    |
 
 Under the bot rules a write made from what the bot read carries the label of what it read,
 so the bot declares `labels: []` only for content from outside Loom. Under the person rules
