@@ -19,6 +19,9 @@ ROOT = Path(__file__).resolve().parents[2]
 GUIDE_PAGE = "docs/guides/migrate-agent-framework.md"
 GUIDE = ROOT / GUIDE_PAGE
 EXAMPLE = ROOT / "sdk/python/examples/migrate_agent_framework.py"
+WORKED_EXAMPLE = "## Worked example"
+# The report's length: a reply of 4,000 characters serves it in several pages.
+REPORT_CHARS = 12_000
 
 _FENCED = re.compile(r"^```(\S*)\n(.*?)^```", re.MULTILINE | re.DOTALL)
 
@@ -42,9 +45,10 @@ def guide_world(base: str, mint_test_token: Any) -> GuideWorld:
     return GuideWorld(base, org, namespace, "framework", token)
 
 
-def blocks(lang: str, *, section: str = "## Worked example") -> list[str]:
-    """The fenced blocks of `lang` under the guide's `section` heading, in page order."""
-    return [body for tag, body in _FENCED.findall(page_section(GUIDE, section)) if tag == lang]
+def blocks(lang: str) -> list[str]:
+    """The fenced blocks of `lang` in the guide's worked example, in page order."""
+    fenced = _FENCED.findall(page_section(GUIDE, WORKED_EXAMPLE))
+    return [body for tag, body in fenced if tag == lang]
 
 
 def call(world: GuideWorld, op: str, body: dict[str, Any]) -> dict[str, Any]:
@@ -63,8 +67,8 @@ def mcp_tool(
     tool: str,
     arguments: dict[str, Any],
     *,
-    toolset: str = "context",
-    reply_chars: int = 4000,
+    toolset: str,
+    reply_chars: int,
 ) -> dict[str, Any]:
     """The structured answer of `tool` on a connection opened with `?toolset=` and
     `?reply_chars=`. An error answer, or one that names an ignored argument, fails."""
@@ -93,12 +97,12 @@ def mcp_tool(
     return answer
 
 
-def report_body(chars: int = 12_000) -> str:
-    """A report of exactly `chars` characters, the same on every call: numbered paragraphs,
-    long enough that a reply of 4,000 characters serves it in several pages."""
+def report_body() -> str:
+    """A report of exactly `REPORT_CHARS` characters, the same on every call: numbered
+    paragraphs."""
     text = "\n\n".join(
         f"Shard {n}: the upload failed once and was retried after five minutes."
-        for n in range(1, chars // 40)
+        for n in range(1, REPORT_CHARS // 40)
     )
-    head = text[:chars].rstrip()
-    return head + "." * (chars - len(head))
+    head = text[:REPORT_CHARS].rstrip()
+    return head + "." * (REPORT_CHARS - len(head))

@@ -603,11 +603,11 @@ For a bot that is code rather than a coding agent, skip MCP and call the operati
 from loom import Agent
 
 async with Agent(org="acme", namespace="agent-nightly-triage", agent="nightly-triage") as a:
-    # A CI webhook payload, never read through Loom: its label is empty.
+    # From a CI webhook payload, never read through Loom: its label is empty.
     await a.client.memory.set(
         {
             "memory_key": "flaky/ingest_retry_test",
-            "value": failure["summary"],
+            "value": "Times out against the storage mock.",
             "tags": ["failure", "ingest"],
             "labels": [],
         }
@@ -812,8 +812,8 @@ unlabelled whatever the option, so a bot writes derived content through the thre
 [labels](../architecture/labels.md#storing-a-labelled-write) how the row is stored.
 
 A headless agent that writes from what it read registers with `loom bot create`
-([bot flags](tokens-and-grants.md#bot-flags)): a bot's own token reads under the bot rules,
-and only a registered bot can name a companion writer whose runs that writer cites with
+([bot flags](tokens-and-grants.md#bot-flags)). Only a bot registered with `loom bot create`
+can name a companion writer (`--companion-writer`), which then cites that bot's runs with
 `derived_from_run`. The
 [migration guide's labels step](migrate-agent-framework.md#12-write-under-labels) has the
 full rules.

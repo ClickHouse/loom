@@ -85,8 +85,8 @@ An agent that wrote SQL over a search index sends a typed call instead. The comm
 A count over a text predicate is a document set of `insights.query`, never caller SQL
 over text.
 
-**Surface:** `search.query`, `insights.query` and `knowledge.query`, each through
-`loom_op` on a `context` connection, or over HTTP.
+**Surface:** `search.query` through `loom_search`, and `insights.query` and
+`knowledge.query` through `loom_op`, on a `context` connection, or over HTTP.
 
 ## 4. Move live reads to named operations
 
@@ -247,20 +247,28 @@ Whatever the row, an output that cites items also sends them as `derived_from`.
 
 A refused write stores nothing:
 
-- 422 with reason `derivation_required`, `derivation_unknown` or `label_too_wide` is a
-  bug in what the write declares: alert, and never send it again as it is.
+- 422 with reason `derivation_required`, `derivation_unknown`, `label_too_wide` or
+  `label_shadow` is a bug in what the write declares: alert, and never send it again as
+  it is. `memory.set` stores a write that misses its derivation instead (below).
 - 422 with reason `derived_from_mirror` means the content may not be stored: its label
   would name a mirrored source's items.
-- 503 with reason `run_label_unavailable` or `derivation_pending`, and `rollout_incomplete`
-  while an upgrade reaches every server, is sent again after `Retry-After`.
+- 503 with reason `derivation_pending`, and `rollout_incomplete` while an upgrade reaches
+  every server, is sent again after `Retry-After`.
 
-`memory.set` is stable: a bot's write that declares nothing after reading nothing is
-stored with `label_checked: false` and `label_unchecked_reason`, where `knowledge.upsert`
-refuses it 422 `derivation_required`.
+A bot's read is refused 503 with reason `run_label_unavailable` when the record of what it
+served could not be stored: nothing the read found reached the bot. Read again after
+`Retry-After`.
+
+Two writes that miss their derivation are refused 422 `derivation_required` by
+`knowledge.upsert` and stored by `memory.set`, which is stable: a bot's write that
+declares nothing after reading nothing, and `labels: []` after the run read another
+namespace. `memory.set` stores each without a label, so every reader of the target is
+served it, and answers `label_checked: false` with `label_unchecked_reason`
+`derivation_required`. A client treats that answer as the 422.
 
 **Surface:** `run.begin` (`parent_run`), `memory.set` and `knowledge.upsert` (`labels`,
 `derived_from`, `derived_from_run`, `derived_from_complete`, `label_checked`,
-`input_namespaces`).
+`label_unchecked_reason`, `input_namespaces`).
 
 ## What stays with the framework
 
@@ -291,14 +299,11 @@ loom memory consolidate --namespace <namespace> --agent <agent> --apply clusters
 
 `<hash>` is the hash the preview printed for the cluster.
 
-Publish the framework's report. It was written from outside Loom, so it declares an empty
-label:
+Publish the framework's report:
 
 ```python
 async def publish_report(agent: Agent, source_uri: str, title: str, body: str) -> dict[str, Any]:
-    # The report came from outside Loom (a framework run that read nothing through Loom),
-    # so it declares an empty label. A report written from Loom reads sends no labels and
-    # is written with the run that read.
+    # The report was written outside Loom, so its label is empty.
     return await agent.client.knowledge.upsert(
         {"source_uri": source_uri, "title": title, "content": body, "labels": []},
         idempotency_key=f"report:{source_uri}",
@@ -374,11 +379,13 @@ Follow each reply's `cut.next` until `complete` is true and the `range` ends at
 | `derived_from_run`                  | field   | `memory.set`          | 12      |
 | `derived_from_complete`             | field   | `memory.set`          | 12      |
 | `label_checked`                     | field   | `memory.set`          | 12      |
+| `label_unchecked_reason`            | field   | `memory.set`          | 12      |
 | `input_namespaces`                  | field   | `memory.set`          | 12      |
 
 `Where` is the MCP tool an op is listed as on `?toolset=core+context` (`loom_op` when the
-listing leaves it to `loom_op`), the op whose input or answer carries a field, the SDKs
-that have an SDK name, and the command line a command belongs to.
+listing leaves it to `loom_op`, `—` when MCP does not serve it), the op whose input or
+answer carries a field, the SDKs that have an SDK name, the command line a command
+belongs to, and `—` for a setting.
 
 ## Related
 

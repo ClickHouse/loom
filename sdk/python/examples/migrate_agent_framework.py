@@ -26,9 +26,7 @@ BODY = "\n\n".join(f"{n}. The upload of shard {n} failed once and was retried." 
 
 
 async def publish_report(agent: Agent, source_uri: str, title: str, body: str) -> dict[str, Any]:
-    # The report came from outside Loom (a framework run that read nothing through Loom),
-    # so it declares an empty label. A report written from Loom reads sends no labels and
-    # is written with the run that read.
+    # The report was written outside Loom, so its label is empty.
     return await agent.client.knowledge.upsert(
         {"source_uri": source_uri, "title": title, "content": body, "labels": []},
         idempotency_key=f"report:{source_uri}",

@@ -39,14 +39,15 @@ def printed_calls(page: str, ops: frozenset[str] | None = None) -> list[list[str
     ]
 
 
-def printed_commands(page: str, prefix: str = "loom ", *, section: str) -> list[list[str]]:
-    """The arguments after `prefix` of each command the shell blocks under the `section`
-    heading print, in page order, a line ending in `\\` joined to the next and split as a
-    shell splits it; a line that does not start with `prefix` is left out."""
+def printed_commands(page: str, *, section: str) -> list[list[str]]:
+    """The arguments after `loom` of each `loom` command the shell blocks under the
+    `section` heading print, in page order, a line ending in `\\` joined to the next and
+    split as a shell splits it."""
     blocks = _SHELL_BLOCK.findall(page_section(ROOT / page, section))
     joined = "\n".join(blocks).replace("\\\n", " ")
     lines = (line.strip().removeprefix("$ ") for line in joined.splitlines())
-    return [shlex.split(c[len(prefix) :], comments=True) for c in lines if c.startswith(prefix)]
+    commands = (line for line in lines if line.startswith("loom "))
+    return [shlex.split(c.removeprefix("loom "), comments=True) for c in commands]
 
 
 def filled(argv: list[str], values: dict[str, str]) -> list[str]:

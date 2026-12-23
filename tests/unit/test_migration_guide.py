@@ -29,7 +29,7 @@ from server.transport.mcp_tools import listed_tool_names
 from tests.unit._docs_tables import cells, section, table
 from tests.unit._docs_tables import code_spans as spans_in
 from tests.unit.markdown_links import FENCE, HEADING, links
-from tests.unit.test_without_dashboard_guide import command_faults, console_faults, flag_faults
+from tests.unit.test_without_dashboard_guide import console_faults
 
 ROOT = Path(__file__).resolve().parents[2]
 GUIDE = ROOT / "docs/guides/migrate-agent-framework.md"
@@ -98,6 +98,11 @@ _LINK = re.compile(r"(?<!!)\[([^\]]*)\]\([^)\s]+\)")
 _ITEM = re.compile(r"^(?:[-*]|\d+\.)\s+")
 _WORD = re.compile(r"[A-Za-z][A-Za-z0-9-]*")
 _SENTENCE_END = re.compile(r"[.!?][\"')]*\s+")
+# A TypeScript class body to its closing brace, or an object literal on one line.
+_TS_SCOPE = r"^export (?:class {0}\b.*?^\}}|const {0} = \{{.*?\}})"
+# A member of a class body (a method, a getter or a property) or of an object literal, with
+# the type a getter returns or the name a property is set to.
+_TS_MEMBER = r"(?:^  (?:readonly |async |get )*|[{{,] ){0}\b(?:\(\): (\w+)| = (\w+))?"
 
 
 @dataclass(frozen=True, slots=True)
@@ -244,6 +249,21 @@ def capitalised(text: str) -> list[str]:
     return found
 
 
+def ts_reaches(source: str, path: list[str]) -> bool:
+    """Whether the TypeScript `Agent` in `source` reaches `path` member by member, each name
+    camel-cased: every member before the last a getter or a property whose type or value is
+    a class or an object the source declares."""
+    scope: str | None = "Agent"
+    for part in path:
+        body = re.search(_TS_SCOPE.format(scope), source, re.M | re.S) if scope else None
+        camel = re.sub(r"_(\w)", lambda m: m.group(1).upper(), part)
+        member = re.search(_TS_MEMBER.format(camel), body.group(0), re.M) if body else None
+        if member is None:
+            return False
+        scope = member.group(1) or member.group(2)
+    return True
+
+
 def _allowed(word: str) -> bool:
     return word in ALLOWED_PROPER or (word.endswith("s") and word[:-1] in ALLOWED_PROPER)
 
@@ -286,15 +306,39 @@ def test_every_setting_row_is_in_the_catalog() -> None:
 def test_every_sdk_row_resolves() -> None:
     # Built without a server: the lazy parts (`audience`, `coverage`, `client`) send nothing.
     agent = loom.Agent("o", "n", "a", base_url="http://127.0.0.1:9", api_key="x", auto_run=False)
-    typescript = "\n".join(path.read_text(encoding="utf-8") for path in TS_SDK.glob("*.ts"))
+    typescript = "\n".join(
+        path.read_text(encoding="utf-8")
+        for path in sorted(TS_SDK.glob("*.ts"))
+        if not path.name.endswith(".test.ts")
+    )
     for row in _of("SDK"):
         assert row.name.startswith("agent.") and row.where in SDKS, row
-        reached = functools.reduce(getattr, row.name.split(".")[1:], agent)
-        assert callable(reached), row
+        path = row.name.split(".")[1:]
+        assert callable(functools.reduce(getattr, path, agent)), row
         if "TypeScript" in row.where:
-            last = row.name.rsplit(".", 1)[1]
-            camel = re.sub(r"_(\w)", lambda m: m.group(1).upper(), last)
-            assert re.search(rf"\b{camel}\s*[<(]", typescript), f"{row.name}: no TypeScript {camel}"
+            assert ts_reaches(typescript, path), f"{row.name}: not on the TypeScript Agent"
+
+
+def test_the_typescript_walk_follows_the_agents_members() -> None:
+    source = (
+        "export class Agent {\n"
+        "  readonly coverage = coverage;\n"
+        "  get audience(): MembershipCheck {\n"
+        "    return new MembershipCheck();\n"
+        "  }\n"
+        "  async withAudience<T>(audience: string): Promise<T> {}\n"
+        "}\n"
+        "export class MembershipCheck {\n"
+        "  async checkMembers(group: string): Promise<boolean> {}\n"
+        "}\n"
+        "export const coverage = { askerNote } as const;\n"
+        "export function tools(): void {}\n"
+    )
+    for path in ("with_audience", "audience.check_members", "coverage.asker_note"):
+        assert ts_reaches(source, path.split(".")), path
+    # A function outside the Agent, and a method of another class, are not its members.
+    for path in ("tools", "check_members", "with_audience.check_members"):
+        assert not ts_reaches(source, path.split(".")), path
 
 
 def test_every_command_row_parses() -> None:
@@ -302,19 +346,23 @@ def test_every_command_row_parses() -> None:
         words = shlex.split(row.name)
         assert words[0] == "loom", row
         assert row.where == ("SDK CLI" if words[1] in cli.COMMANDS else "server CLI"), row
-    # Every command and flag the page prints, the rows' spans among them, is the CLI's.
-    assert not command_faults(GUIDE)
-    assert not flag_faults(GUIDE)
+    # test_without_dashboard_guide checks the commands and flags of every guide; its
+    # console lines are parsed only on the pages that test lists.
     assert not console_faults(GUIDE)
+
+
+@functools.cache
+def _schemas(name: str) -> tuple[Mapping[str, Any], ...]:
+    """The schemas of the op's input and of its answer's declared fields: a model that
+    serializes itself has no serialization schema to walk."""
+    op = OPERATIONS_BY_NAME[name]
+    models = [op.input_model, *([op.output_model] if op.output_model else [])]
+    return tuple(model.model_json_schema() for model in models)
 
 
 def test_every_field_row_is_in_its_op() -> None:
     for row in _of("field"):
-        op = OPERATIONS_BY_NAME[row.where]
-        # The answer's declared fields: a model that serializes itself has no
-        # serialization schema to walk.
-        models = [op.input_model, *([op.output_model] if op.output_model else [])]
-        schemas = [model.model_json_schema() for model in models]
+        schemas = _schemas(row.where)
         assert any(schema_has(s, row.name) for s in schemas), f"{row.where} has no {row.name}"
 
 

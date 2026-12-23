@@ -27,6 +27,8 @@ from tests.integration._migration_guide import (
     EXAMPLE,
     GUIDE,
     GUIDE_PAGE,
+    REPORT_CHARS,
+    WORKED_EXAMPLE,
     GuideWorld,
     blocks,
     call,
@@ -38,7 +40,6 @@ from tests.unit._docs_tables import section
 
 pytestmark = pytest.mark.slow
 
-SECTION = "## Worked example"
 # The connection the guide opens for the search and the fetch.
 _CONNECTION = re.compile(r"`\?toolset=([\w+]+)&reply_chars=(\d+)`")
 MAX_PAGES = 20
@@ -55,8 +56,8 @@ def _listed(world: GuideWorld, prefix: str = "") -> dict[str, dict[str, Any]]:
     return {e["memory_key"]: e for e in call(world, "memory.list", body)["entries"]}
 
 
-def _health(base: str) -> dict[str, Any]:
-    return dict(httpx.get(f"{base}/v1/health", timeout=10).json())
+def _storage_authority(base: str) -> str:
+    return str(httpx.get(f"{base}/v1/health", timeout=10).json().get("storage_authority"))
 
 
 def _saved_notes(folder: Path) -> dict[str, dict[str, Any]]:
@@ -80,6 +81,7 @@ def _example() -> Any:
     return module
 
 
+@pytest.mark.usefixtures("require_fake_llm")
 async def test_the_worked_example_runs_as_printed(
     control_plane_url: str,
     mint_test_token: Any,
@@ -92,17 +94,14 @@ async def test_the_worked_example_runs_as_printed(
     from server.core import pg
     from server.memory.app.pg_delivery import deliver_namespace
 
-    health = _health(control_plane_url)
-    if not (health.get("fake_llm") or health.get("llm_provider") == "fake"):
-        pytest.skip("the merge preview makes a model call: run the server on the fake model")
-    under_pg = health.get("storage_authority") == "postgres" and pg.enabled()
+    under_pg = _storage_authority(control_plane_url) == "postgres" and pg.enabled()
     world = guide_world(control_plane_url, mint_test_token)
     loom = LoomCall(world.base, world.token, monkeypatch, tmp_path, capsys)
     monkeypatch.chdir(tmp_path)
     rows = _saved_notes(tmp_path)
     assert len(rows) == 3
     words = {"namespace": world.namespace, "agent": world.agent}
-    dry_run, imported, preview, merge = printed_commands(GUIDE_PAGE, section=SECTION)
+    dry_run, imported, preview, merge = printed_commands(GUIDE_PAGE, section=WORKED_EXAMPLE)
 
     # The dry run makes every check and writes nothing.
     out = (await loom.run_text(filled(dry_run, words))).splitlines()
@@ -166,7 +165,7 @@ async def test_the_worked_example_runs_as_printed(
     assert doc is not None and doc["revision"] == 1, doc
 
     # The search finds it, and the fetch reads it whole a page at a time.
-    match = _CONNECTION.search(section(GUIDE, SECTION))
+    match = _CONNECTION.search(section(GUIDE, WORKED_EXAMPLE))
     assert match, "the worked example opens no connection"
     toolset, reply_chars = match.group(1), int(match.group(2))
     values = {"report title": example.TITLE, "namespace": world.namespace, "source_uri": source_uri}
@@ -191,4 +190,4 @@ async def test_the_worked_example_runs_as_printed(
     assert len(pages) >= 3, [p.get("range") for p in pages]
     assert not any(p["complete"] for p in pages[:-1]) and pages[-1]["complete"] is True
     assert "".join(p["content"] for p in pages) == body
-    assert pages[-1]["range"]["char_end"] == pages[-1]["body_total"] == len(body)
+    assert pages[-1]["range"]["char_end"] == pages[-1]["body_total"] == REPORT_CHARS
