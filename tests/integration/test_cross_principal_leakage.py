@@ -7690,6 +7690,7 @@ def test_set_access_inheritance_answers_a_caller_without_rights_as_an_unknown_na
                 hidden, unknown = call(token, branch, **body), call(token, ghost, **body)
                 assert hidden.status_code == unknown.status_code, (who, body, hidden.text[:300])
                 assert hidden.text.replace(branch, ghost) == unknown.text, (who, body)
+                assert trunk not in unknown.text, (who, body)
         assert _in_process.run(stored) == inheritance.NO
     finally:
         _in_process.run(unregister)

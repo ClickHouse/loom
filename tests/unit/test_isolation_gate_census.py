@@ -21,7 +21,10 @@ census reads ci.yml and the two files and fails when:
   under the Postgres authority), never derived from a ClickHouse copy;
 - an isolation file excuses an op from a walk (`_UNBUILDABLE`), or runs an event loop
   of its own (`asyncio.run`) instead of `tests/integration/_in_process.py`, which
-  closes the Postgres pool a store call opens.
+  closes the Postgres pool a store call opens;
+- an isolation file defines a top-level function or class name twice: the later one
+  replaces the earlier for every caller, and ruff's F811 says nothing once the name is
+  used between the two.
 """
 
 from __future__ import annotations
@@ -202,6 +205,12 @@ def violations(source: str) -> list[str]:
                 found.append(f"{node.lineno}: an insert into {table.value}")
             if func.attr == "run" and isinstance(owner, ast.Name) and owner.id == "asyncio":
                 found.append(f"{node.lineno}: asyncio.run")
+    defined: set[str] = set()
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            if node.name in defined:
+                found.append(f"{node.lineno}: {node.name} defined again")
+            defined.add(node.name)
     return sorted(set(found))
 
 
@@ -218,6 +227,8 @@ SQL = "insert into loom.memory SELECT * FROM loom.memory FINAL"
 asyncio.run(main())
 ch_client.insert("loom.memory", rows, column_names=names)
 ch_client.insert("loom.memory_embeddings", rows, column_names=names)
+def _rows(): return _source()
+async def _rows(): return []
 """
     assert violations(source) == [
         "2: an excused op list",
@@ -226,6 +237,7 @@ ch_client.insert("loom.memory_embeddings", rows, column_names=names)
         "5: asyncio.run",
         "6: an insert into loom.memory",
         "7: an insert into loom.memory_embeddings",
+        "9: _rows defined again",
     ]
     allowed = """
 ch.query("SELECT 1")

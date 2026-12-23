@@ -46,6 +46,7 @@ import pytest
 from server.core import pg
 from server.erasure.api.models_speaker import ErasureSpeakerPreviewInput, SpeakerIdentifiersInput
 from server.identity.api.models import NamespaceSnapshotOutput
+from server.identity.api.models_members_in import IdentityMembersInInput
 from server.knowledge.api.models_reports import RemovalTarget
 from server.knowledge.api.models_suites import SuiteCaseDraft
 from server.memory.api.models_apply import ApplyTarget, MemoryApplyInput
@@ -72,8 +73,7 @@ _OK = {200, 404}
 # a consolidation's previewed clusters, a tune's selected drafts, a comparison's two
 # versions, a plan's repository, an import's batch id, a hook's events, an offer's id, a
 # legal hold's id, a suppression entry's id, a removal's target, a hold's targets, the
-# namespaces named, a speaker's identifiers, a membership check's persons, a group
-# consent's end).
+# namespaces named, a speaker's identifiers, a group consent's end).
 _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     # A schema's fields, or a record's values by field name (memory.record.write).
     "fields": {list: [{"name": "canary"}], dict: {"canary": {"value": "canary"}}},
@@ -85,8 +85,6 @@ _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     # knowledge.source.worker_approve: the modes it approves. The assignment ops' optional
     # `modes` is a map of data sets, left unset.
     "modes": {list: ["live"]},
-    # identity.members_in: the conversation's members it checks.
-    "persons": {list: [f"{V}@example.com"]},
     # delegation.admin_consent.set: when the group consent ends, which must be ahead.
     "expires_at": {datetime: "2099-01-01T00:00:00+00:00"},
     # knowledge.suites.publish: the gate refuses it before any rule on the document.
@@ -224,6 +222,9 @@ _MODEL_FIELDS: dict[type, dict[str, Any]] = {
     # found=false. test_writes_aimed_at_vs_rows_never_answer_or_change_them also sends it at
     # each of V's facts by their exact agent, session and version.
     MemoryDeleteVersionInput: {"agent": "a"},
+    # identity.members_in names its group as a grant does, where the consent ops' `group` is
+    # the bare id, and the conversation's members it checks.
+    IdentityMembersInInput: {"group": "group:canary", "persons": [f"{V}@example.com"]},
 }
 
 
@@ -540,11 +541,6 @@ def _payload(model: type, seed: _Seed, user_id: str) -> dict[str, Any] | None:
             continue
         if name == "key" and "report_id" in fields:
             out[name] = "canary"  # an op taking either names an item by key
-            continue
-        if name == "group" and "persons" in fields:
-            # identity.members_in names its group as a grant does; the consent ops' `group`
-            # is the bare id
-            out[name] = "group:canary"
             continue
         if name == "namespace_scope" and _literal_without(f.annotation, hints[name]):
             # context.pack names only a wider scope: unset, it reads the deployment's
