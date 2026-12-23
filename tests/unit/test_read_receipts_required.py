@@ -27,7 +27,7 @@ from server.memory.store import read_receipts as store
 from server.observability import metrics
 from server.settings import settings
 from tests.unit.bot_auth_shapes import auth_shapes, person
-from tests.unit.test_read_receipts import _WRITES, _answers, _receipts_wrapper
+from tests.unit.test_read_receipts import _WRITES, RECEIPTED, _answers, _receipts_wrapper
 
 SHA = "a" * 64
 # The commit through the client, which the `stored` fixture stands in for.
@@ -152,21 +152,66 @@ def _timeline(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Any, Any]:
     return _registered(monkeypatch, "memory.timeline", answer), timeline, answer
 
 
+# The reads receipted before the coverage migration: every live process that honours
+# `audit_reads_required` receipts them.
+_RECEIPTED_BEFORE = {
+    "memory.search",
+    "memory.ask",
+    "memory.brief",
+    "search.query",
+    "memory.get",
+    "memory.get_by_id",
+    "memory.bulk_get",
+    "context.pack",
+    "memory.stack",
+    "memory.for_file",
+    "procedure.match",
+    "knowledge.search",
+    "knowledge.get",
+    "knowledge.list",
+    "memory.list",
+    "skill.get",
+}
+# The reads receipted from the coverage migration on (`RECEIPT_COVERAGE_MIGRATION`),
+# which an older release serves with no receipt.
+_GATED_READS = sorted(RECEIPTED - _WRITES - _RECEIPTED_BEFORE)
+
+
+def test_the_gated_reads_are_the_newly_receipted_ones() -> None:
+    assert len(_GATED_READS) == 16 and _RECEIPTED_BEFORE <= RECEIPTED
+
+
+@pytest.mark.parametrize("name", _GATED_READS)
 def test_a_read_an_older_release_serves_unreceipted_commits_first_once_none_is_live(
-    stored: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+    stored: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
-    """Fails when a bot's read of memory.timeline waits on its receipts while an older
-    process is live, which serves the op with none, or does not wait once every live
-    process receipts it."""
-    op, timeline, answer = _timeline(monkeypatch)
+    """Fails when a bot's read of a newly receipted op waits on its receipts while an
+    older process is live, which serves the op with none (`required_from` dropped from
+    its wrapper), or does not wait once every live process receipts it."""
+    from server.memory.store import served
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    input, answer, note, expected = _answers()[name]
+    keys = [receipt[2] for receipt in expected]
+    op = OPERATIONS_BY_NAME[name].handler
+
+    async def read(_input: Any) -> Any:
+        note()
+        return answer
+
+    async def no_served_rows(*_a: Any, **_kw: Any) -> int:
+        return 0
+
+    monkeypatch.setattr(_receipts_wrapper(op), "__wrapped__", read)
+    monkeypatch.setattr(served, "record_served", no_served_rows)
     bot = auth_shapes("b1")["own"]
     monkeypatch.setattr(settings, "read_receipts_enabled", True)
     _live_at(monkeypatch, RECEIPT_COVERAGE_MIGRATION, RECEIPT_COVERAGE_MIGRATION - 1)
-    assert _read(bot, op, timeline) is answer
-    assert stored.committed == [] and [_keys(rows) for rows in stored.queued] == [["k"]]
+    assert _read(bot, op, input) is answer
+    assert stored.committed == [] and [_keys(rows) for rows in stored.queued] == [keys]
     _live_at(monkeypatch, RECEIPT_COVERAGE_MIGRATION, RECEIPT_COVERAGE_MIGRATION)
-    assert _read(bot, op, timeline) is answer
-    assert [_keys(rows) for _, rows in stored.committed] == [["k"]]
+    assert _read(bot, op, input) is answer
+    assert [_keys(rows) for _, rows in stored.committed] == [keys]
     assert len(stored.queued) == 1 and stored.refused == []
 
 

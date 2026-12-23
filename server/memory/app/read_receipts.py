@@ -170,7 +170,8 @@ class _Answer:
     # Made under private work: committed under it too, so it goes to the private store as
     # a receipt committed as the answer is made does.
     private: bool
-    # Committed before the reply, and the read refused when it cannot be (`_commits_first`).
+    # Whether its caller and the fleet call for its receipts before the reply
+    # (`_commits_first`), asked as the call starts, before its write test (`wrote`).
     required: bool
     # The test of an answer whose call writes only sometimes (`writes` on
     # `records_receipts`), asked when the answer is committed: a write the call leaves
@@ -178,9 +179,15 @@ class _Answer:
     wrote: Callable[[Any], bool] | None = None
 
     def commits_first(self) -> bool:
-        """Whether the answer's receipts are committed before the reply, asked as they
-        are: a call that has written by then queues them."""
-        return self.required and not (self.wrote is not None and self.wrote(self.out))
+        """Whether the answer's receipts are committed before the reply (`_first_at_commit`)."""
+        return _first_at_commit(self.required, self.wrote, self.out)
+
+
+def _first_at_commit(required: bool, wrote: Callable[[Any], bool] | None, out: Any) -> bool:
+    """Whether an answer's receipts are committed before the reply, asked as they are
+    committed: its caller and the fleet call for it (`required`), and its call has not
+    written by then (`wrote`, the test of `writes` on `records_receipts`)."""
+    return required and not (wrote is not None and wrote(out))
 
 
 @dataclasses.dataclass
@@ -620,8 +627,8 @@ def records_receipts(
                 )
                 scope.answers.append(held)
             else:
-                required = required and not (wrote is not None and wrote(out))
-                await _commit_answer(handler.__name__, input, out, items_of, bag, required=required)
+                first = _first_at_commit(required, wrote, out)
+                await _commit_answer(handler.__name__, input, out, items_of, bag, required=first)
             return out
 
         # The census of content ops finds the receipted handlers by this mark.
@@ -637,8 +644,8 @@ def _commits_first(input: Any, required_from: int | None, *, writes: bool) -> bo
     receipts, a dry run's commits them), and no live process is known to run a release
     older than `required_from`, which would serve the op with no receipt. With no read of
     the live processes the call commits, and `_commit_answer` refuses it as it refuses
-    any covered read then. An op whose answer says whether it wrote is asked again once
-    it answers (`records_receipts`)."""
+    any covered read then. An op whose answer says whether it wrote is asked again when
+    its receipts are committed (`_first_at_commit`)."""
     if not receipt_commit.receipt_required(auth_context.current_auth()):
         return False
     if writes and not getattr(input, "dry_run", False):

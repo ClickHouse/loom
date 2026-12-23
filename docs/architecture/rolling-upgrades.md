@@ -16979,7 +16979,8 @@ in ClickHouse as before.
      committed, so N commits their receipts before the reply, and answers 503
      `read_receipts_unavailable` when it cannot, only once no live process is known to
      run below migration 374 (`RECEIPT_COVERAGE_MIGRATION`, `required_from` on
-     `records_receipts`); until then N queues them, as N-1 serves none. N's write, and a
+     `records_receipts`); until then N queues them while `read_receipts_enabled` is on,
+     and writes none while it is off, as N-1 serves none. N's write, and a
      `code.catch_up` that has kept its position (`remembered`) when its receipts are
      committed, queues its receipts while `read_receipts_enabled` is on and is never
      refused for them, and a write's dry run commits them as a covered read does. No

@@ -1729,22 +1729,23 @@ Not every receipted op is covered alike. `memory.history`, `knowledge.grep`,
 `memory.related` and `memory.inspect` are receipted from `RECEIPT_COVERAGE_MIGRATION`
 (`374_receipt_coverage_gate.sql`) on, and an older release serves them with no receipt.
 While a live process is known to run one, a covered read of those ops queues its
-receipts as at `off`; once every live process runs this release it commits them, and
-with no recent read of the replica list it commits or is refused as any covered read is
-(`required_from` on `records_receipts`, `_commits_first`). A write that runs the
-conflict check (`memory.set`, `memory.pin`, `memory.bulk_set`,
-`memory.set_from_messages`), `decision.record`, and a `code.catch_up` that has kept its
-caller's position (`remembered: true`) when its receipts are committed, never commits
-its receipts first: it queues them as an uncovered read does, and writes none while
-`read_receipts_enabled` is off. The write, or the position, has landed by then, and a
-refusal would not undo it; a refused catch-up would leave the position past pull
-requests it never served. A catch-up keeps its position once its reply may leave
-(`once_served`): where the transport holds its receipts for the run record, after it
-commits them, so a refusal keeps nothing; under a reply budget, before the flush that
-commits them, which then queues them. A catch-up that asks with `remember` and keeps
-nothing (`remembered: false`) moved nothing, and commits as a covered read does. A
-write's dry run (`dry_run` on `memory.set` and `memory.pin`) writes nothing, and commits
-them as a covered read does.
+receipts as at `off` while `read_receipts_enabled` is on, and writes none while it is
+off; once every live process runs this release it commits them, and with no recent read
+of the replica list it commits or is refused as any covered read is (`required_from` on
+`records_receipts`, `_commits_first`). A write that runs the conflict check
+(`memory.set`, `memory.pin`, `memory.bulk_set`, `memory.set_from_messages`),
+`decision.record`, and a `code.catch_up` that has kept its caller's position
+(`remembered: true`) when its receipts are committed, never commits its receipts first:
+it queues them as an uncovered read does, and writes none while `read_receipts_enabled`
+is off. The write, or the position, has landed by then, and a refusal would not undo it;
+a refused catch-up would leave the position past pull requests it never served. A
+catch-up keeps its position once its reply may leave (`once_served`): where the
+transport holds its receipts for the run record, after it commits them, so a refusal
+keeps nothing; under a reply budget, before the flush that commits them, which then
+queues them. A catch-up that asks with `remember` and keeps nothing
+(`remembered: false`) moved nothing, and commits as a covered read does. A write's dry
+run (`dry_run` on `memory.set` and `memory.pin`) writes nothing, and commits them as a
+covered read does.
 
 A value other than `off` is refused at save with 409 `PRECONDITION_FAILED`, reason
 `fleet_not_ready`, until every live process runs the release that commits receipts
@@ -2245,8 +2246,9 @@ code reads with the session's run, so a session of code reads alone begins no ru
 that answered it, and a missing receipt means "not recorded". A `code_unit` row has the
 columns of any receipt, so both builds erase it by namespace and by reader, and neither
 build's `run.reliance` lists it. Under `audit_reads_required` those ops queue their
-receipts until no older process is live ([required receipts](#required-receipts)). No
-gate holds the rollout, and a rollback has nothing to undo.
+receipts until no older process is live while `read_receipts_enabled` is on, and write
+none while it is off ([required receipts](#required-receipts)). No gate holds the
+rollout, and a rollback has nothing to undo.
 
 An older build files the receipt of an op run whole under private work under `-` for
 each of the agent, user and session that the request named to the transport alone
