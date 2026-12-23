@@ -1152,7 +1152,8 @@ working memory, profile, pins or a guide change.
   key and agent, and its user and session where they are not `-`.
 - `tokens_estimate` and `fill_ratio` report budget pressure. `tokens_estimate` counts all of `rendered`;
   `fill_ratio` is the tokens without the `skills`, `other_namespaces`, `taken_up_memories`, `private_notes` and
-  `vocabulary` sections over `token_budget`, so it is the same figure with and without them.
+  `vocabulary` sections over `token_budget`, so it is the same figure with and without them. Nor does it count what
+  the lines say of a replaced decision.
 - `session_id` names the session that reads. The working-memory and stack sections read the rows filed under it. The
   memories, decisions and procedures sections read every session's rows, so a new session is served what earlier ones
   wrote; `read_scope: own_session` keeps them to the request's session.

@@ -170,7 +170,8 @@ async def test_a_pack_prints_the_same_lines_with_and_without_marks(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a mark, or its part of the legend, is charged to the budget of a section or
-    of the pack: it then cuts the text of the note it is about, or pushes a line out."""
+    of the pack: it then cuts the text of the note it is about, pushes a line out, or moves
+    `fill_ratio`."""
     plain = await _pack(monkeypatch, marked=False)
     marked = await _pack(monkeypatch, marked=True)
     for name in ("memories", "private_notes"):
@@ -181,12 +182,14 @@ async def test_a_pack_prints_the_same_lines_with_and_without_marks(
     assert plain.sections["private_notes"].count("[cut here") == 3
     cut = plain.sections["decisions"].removesuffix("\n...[truncated]")
     assert _without_marks(marked.sections["decisions"]).startswith(cut)
+    assert marked.fill_ratio == plain.fill_ratio
     # The pack's own cut.
     plain = await _pack(monkeypatch, marked=False, token_budget=400)
     marked = await _pack(monkeypatch, marked=True, token_budget=400)
     assert plain.truncated and marked.truncated
     cut = plain.rendered.removesuffix("\n...[truncated]")
     assert _without_marks(marked.rendered).startswith(cut)
+    assert marked.fill_ratio == plain.fill_ratio <= 1.0
 
 
 def _file_block(*rows: dict[str, Any], budget: int = 300) -> list[str]:

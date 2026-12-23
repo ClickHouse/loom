@@ -349,7 +349,8 @@ class ContextPackOutput(HoldsPrivateNotes, AudienceEcho):
     tokens_estimate: int = 0
     # The pack's tokens without the `skills`, `other_namespaces`, `taken_up_memories`,
     # `private_notes` and `vocabulary` sections over `token_budget`, to three places: the
-    # same figure with and without them.
+    # same figure with and without them. What the lines say of a replaced decision is not
+    # counted.
     fill_ratio: float = 0.0
     # The leading run of `rendered` that does not depend on `query` or
     # `situation` — the same bytes for every question this identity asks

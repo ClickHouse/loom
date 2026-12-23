@@ -654,16 +654,18 @@ async def test_a_first_list_still_being_built_marks_by_what_it_holds_and_says_so
     team.write("decisions/queue", "Queues run on Kafka.")
     team.write("decisions/queue", "Queues run on Pulsar.")
     monkeypatch.setattr(names_replaced, "BUILD_SLICE", 1)
-    monkeypatch.setattr(names_replaced, "COLD_WAIT_S", 0.01)
-    go = asyncio.Event()
+    reached, go = asyncio.Event(), asyncio.Event()
     replacements = names_replaced._replacements
 
     async def second_waits(*asked: Any) -> Any:
         if _held() != {""}:
+            reached.set()
             await go.wait()
         return await replacements(*asked)
 
     monkeypatch.setattr(names_replaced, "_replacements", second_waits)
+    assert names_replaced.prepare(*KEY) is None
+    await reached.wait()
     text = "Set REDIS_URL and KAFKA_URL."
     assert await _named(text) == [("KAFKA_URL", "Kafka")]
     assert degraded == [(OP, names_replaced.UNREAD)]

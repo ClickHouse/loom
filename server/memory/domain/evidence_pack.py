@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field, replace
-from typing import Any
+from typing import Any, Final
 
 from server.memory.domain import code_change, served_label, session_change
 from server.memory.domain.context_layout import (
@@ -184,13 +184,17 @@ def _stored(text: str) -> int:
     return len(escape_data(text))
 
 
+# The part of the legend that explains what a line says of a replaced decision, with what
+# joins it.
+NAMES_LEGEND_CHARS: Final = len(served_label.REPLACED_PART) + len("; ")
+
+
 def names_room(leads: Iterable[str]) -> int:
     """The characters, as a section stores them, of what its lines say of a replaced decision:
-    each of `leads` (`replaced_names.lead`), and the part of the legend that explains them with
-    what joins it. A section holds them past its budget, so that a mark cuts no text and pushes
-    no line out."""
+    each of `leads` (`replaced_names.lead`), and `NAMES_LEGEND_CHARS`. A section holds them past
+    its budget, so that a mark cuts no text and pushes no line out."""
     said = [_stored(lead) for lead in leads if lead]
-    return sum(said) + len(served_label.REPLACED_PART) + len("; ") if said else 0
+    return sum(said) + NAMES_LEGEND_CHARS if said else 0
 
 
 def _stored_prefix(text: str, room: int) -> int:

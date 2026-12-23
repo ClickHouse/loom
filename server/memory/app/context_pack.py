@@ -129,6 +129,7 @@ from server.memory.domain.decision_statement import memory_value, states_reason
 from server.memory.domain.definitions import written_names
 from server.memory.domain.entity_identity import hidden_name_line
 from server.memory.domain.evidence_pack import (
+    NAMES_LEGEND_CHARS,
     EvidenceItem,
     OtherDefinitions,
     PackedEvidence,
@@ -3003,6 +3004,10 @@ def _added_budget(
     for name, chars in added.items():
         section_meta[name]["added_chars"] = chars
     past = sum(st.extra_chars.get(name, 0) for name, body in ordered if body and name not in added)
+    # Every section with a mark holds the legend of those words; the pack prints it once
+    # (`served_label.legend_once`).
+    repeated = max(0, sum(served_label.REPLACED_PART in body for _, body in ordered) - 1)
+    past -= repeated * NAMES_LEGEND_CHARS
     return added, int(st.input.token_budget) * 4 + sum(added.values()) + past
 
 
@@ -3086,7 +3091,11 @@ def _render_checked_pack(
         token_budget=input.token_budget,
         mode=input.mode,
         tokens_estimate=_tokens_estimate(text),
-        fill_ratio=round(home_tokens(text, present, added) / input.token_budget, 3)
+        fill_ratio=round(
+            home_tokens(text, present, added, char_budget - input.token_budget * 4)
+            / input.token_budget,
+            3,
+        )
         if input.token_budget
         else 0.0,
         stable_sections=stable_sections,
