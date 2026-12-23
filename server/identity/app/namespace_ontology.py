@@ -1323,8 +1323,9 @@ def _relation_map(org: str, namespace: str, index: RelationIndex) -> RelationMap
     """The relation map of the namespace's own verbs; an entry of a seed name that sets no
     relation field carries the seed's aliases and inverse (`relations.inherited`). A form
     the map leaves out declares no cardinality and refuses a closure, and nothing else
-    shows it: one warning per snapshot build names the first, so the line repeats at most
-    once per cache lifetime."""
+    shows it: one warning per snapshot build names the first, so the line repeats about
+    once per `namespace_ontology_cardinality_ttl_s` per process, and on every build that
+    races a register or another miss."""
     rmap = relation_map.build(d for d in index.relations.values() if d.origin == "namespace")
     if rmap.collisions:
         stored, names = min(rmap.collisions.items())

@@ -159,8 +159,9 @@ async def require_transitive(input: FactsTraverseInput) -> Closure:
     relation map, which must be marked transitive. The verb's name or an alias walks in
     the direction asked, its inverse the other way, each over the stored forms of the
     verb's name and aliases. Refuse (422) a closure that does not follow one relation, or
-    whose relation names no accepted verb marked transitive with a form in the map. A
-    failed read of the namespace's ontology raises: a closure never guesses."""
+    whose relation names no accepted verb marked transitive with a form in the map, or
+    a verb whose name or an alias stores as a collision (`_collided`). A failed read of
+    the namespace's ontology raises: a closure never guesses."""
     if len(input.relations) != 1 or input.labeled:
         raise ValidationError(NEEDS_ONE_RELATION, reason="closure_needs_one_relation")
     sent = input.relations[0].strip()
@@ -169,7 +170,7 @@ async def require_transitive(input: FactsTraverseInput) -> Closure:
     hit = rmap.resolve(sent)
     if hit is not None and rmap.defs[hit.canonical].transitive:
         forms = rmap.forward.get(hit.canonical)
-        if forms:
+        if forms and _collided(hit.canonical, rmap) is None:
             asked = input.closure
             assert asked is not None  # only a closure is checked
             return Closure(tuple(sorted(forms)), _REVERSED[asked] if hit.is_inverse else asked)
@@ -190,10 +191,24 @@ def _refusal_text(
         )
     if not rmap.defs[hit.canonical].transitive:
         return _unmarked_text(hit.canonical, namespace), hit.canonical
-    # Marked and asked by its inverse, while the map holds no form of its name or aliases.
-    refusal = _left_out_text(hit.canonical, rmap, namespace)
-    assert refusal is not None  # the verb's name has no form in the map
-    return refusal
+    # Marked, and a spelling of its name or aliases is a collision, or none stores a verb.
+    refusal = _left_out_text(_collided(hit.canonical, rmap) or hit.canonical, rmap, namespace)
+    assert refusal is not None  # a collision, or the verb's name stores as no verb
+    return refusal[0], hit.canonical
+
+
+def _collided(name: str, rmap: RelationMap) -> str | None:
+    """The first spelling of verb `name`'s name and aliases whose stored form is a
+    collision; None for none. A walk would miss the facts stored under that form, so the
+    verb is refused however it is asked, not answered with a closure that looks whole."""
+    return next(
+        (
+            s
+            for s, inverse in rmap.defs[name].spellings()
+            if not inverse and stored_form(s) in rmap.collisions
+        ),
+        None,
+    )
 
 
 def _left_out_text(spelling: str, rmap: RelationMap, namespace: str) -> tuple[str, str] | None:

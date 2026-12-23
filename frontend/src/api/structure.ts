@@ -169,7 +169,9 @@ export interface RelationAttribute {
   required: boolean;
 }
 
-/** What a relation verb says about links; memory verbs ignore them. */
+/** What a relation verb says about links. A memory verb's aliases count for declared
+ *  cardinality and for a closure, and a closure also reads its inverse; the other fields
+ *  apply to links only. */
 export interface RelationFields {
   /** The relation's name read from the other end; "" for none. */
   inverse: string;

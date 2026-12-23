@@ -116,7 +116,7 @@ def server(monkeypatch: pytest.MonkeyPatch):
 def _walk_counter(monkeypatch: pytest.MonkeyPatch, server: _Server) -> dict[str, Any]:
     state: dict[str, Any] = {"walks": 0, "sequential": [], "graph": ["alice"], "read_at": []}
 
-    async def fake_walk(inp: FactsTraverseInput, follow: Any = None) -> FactsTraverseOutput:
+    async def fake_walk(inp: FactsTraverseInput, *, follow: Any) -> FactsTraverseOutput:
         state["walks"] += 1
         state["sequential"].append(ch_mod.sequential_reads_active())
         state["read_at"].append(server.now())
@@ -170,7 +170,7 @@ async def test_another_processs_write_retires_the_memo_whatever_this_hosts_clock
     server.skew_s = 60.0
     state = _walk_counter(monkeypatch, server)
     await facts_handler.handle_facts_traverse(_walk())
-    kept = facts_handler._walks.get(facts_handler._traverse_key(_walk()))
+    kept = facts_handler._walks.get(facts_handler._traverse_key(_walk(), follow=None))
     assert kept is not None
     stamp = kept.started
     assert stamp <= state["read_at"][0]  # stamped before the graph was read
@@ -829,7 +829,7 @@ def counted(monkeypatch: pytest.MonkeyPatch, server: _Server) -> _Server:
 
 def _kept() -> Any:
     """The walk `_walk()` remembered, or None."""
-    return facts_handler._walks.get(facts_handler._traverse_key(_walk()))
+    return facts_handler._walks.get(facts_handler._traverse_key(_walk(), follow=None))
 
 
 @pytest.mark.asyncio

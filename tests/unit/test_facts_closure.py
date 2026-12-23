@@ -267,12 +267,20 @@ async def test_an_inverse_or_alias_outside_the_map_is_refused_in_its_relations_n
 
 
 DEPENDS = RelationDef("depends_on", inverse="needed_by", transitive=True)
+REQUIRES = replace(DEPENDS, aliases=("requires",))
+OWNS = RelationDef("owns", inverse="owned_by", aliases=("own_by",), transitive=True)
 IS_A = RelationDef("is_a", inverse="has_instance", transitive=True)
 RETIRE = "`loom ontology retire {} --kind relation_verb --namespace n --apply`"
 COLLISION = (
     "depend_on and depends_on are stored as the same verb depend_on in namespace n; a "
     "closure follows none of them until all but one are retired: "
     f"{RETIRE.format('depend_on')} or {RETIRE.format('depends_on')}"
+)
+OWN_BY = (
+    "relation owns stores own_by and its inverse owned_by as the same verb own_by in "
+    "namespace n, so a closure cannot tell which way those facts read; an admin "
+    "removes own_by from its aliases with `loom ontology set owns --kind "
+    "relation_verb --remove-alias own_by --namespace n --apply`"
 )
 NO_VERB = (
     "relation is_a stores as no verb, so no fact is stored under it for a closure to "
@@ -289,16 +297,13 @@ NO_VERB = (
         # otherwise walk no form.
         ((DEPENDS, RelationDef("depend_on")), "depends_on", "depends_on", COLLISION),
         ((DEPENDS, RelationDef("depend_on")), "needed_by", "depends_on", COLLISION),
-        # One verb reading a form both ways: the fix is on that verb.
-        (
-            (RelationDef("owns", inverse="owned_by", aliases=("own_by",), transitive=True),),
-            "owned_by",
-            "owns",
-            "relation owns stores own_by and its inverse owned_by as the same verb own_by in "
-            "namespace n, so a closure cannot tell which way those facts read; an admin "
-            "removes own_by from its aliases with `loom ontology set owns --kind "
-            "relation_verb --remove-alias own_by --namespace n --apply`",
-        ),
+        # A verb whose name collides is refused by an alias or the inverse too, which
+        # would otherwise walk the alias's facts alone and look whole.
+        ((REQUIRES, RelationDef("depend_on")), "requires", "depends_on", COLLISION),
+        ((REQUIRES, RelationDef("depend_on")), "needed_by", "depends_on", COLLISION),
+        # One verb reading a form both ways: the fix is on that verb, however it is asked.
+        ((OWNS,), "owned_by", "owns", OWN_BY),
+        ((OWNS,), "owns", "owns", OWN_BY),
         (
             (RelationDef("precedes", inverse="preceded", transitive=True),),
             "precedes",
@@ -373,6 +378,22 @@ async def test_a_closure_walks_the_forms_its_memo_entry_is_keyed_by(
 
 
 @pytest.mark.asyncio
+async def test_a_closure_without_its_resolved_relation_is_not_walked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fails when the walk tests `follow` instead of the input: a closure that reaches it
+    # without `require_transitive` would run a typed walk over `relations` and look whole.
+    ch = ClosureCH(GRAPH)
+    monkeypatch.setattr(facts_handlers, "get_client", lambda: ch)
+    walk = FactsTraverseInput(
+        **SCOPE, seed_entity="checkout", relations=["depends_on"], closure="out"
+    )
+    with pytest.raises(AssertionError):
+        await facts_handlers._handle_facts_traverse_uncached(walk, follow=None)
+    assert not ch.calls
+
+
+@pytest.mark.asyncio
 async def test_a_closure_walks_four_hops_unless_max_hops_is_sent(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -386,28 +407,26 @@ async def test_a_closure_walks_four_hops_unless_max_hops_is_sent(
     assert facts_handlers.walk_hops(plain) == 2
 
 
+def _key(**kw: Any) -> tuple[Any, ...]:
+    """The memo key of a walk from checkout over depends_on, a closure keyed by what
+    `require_transitive` resolves it to."""
+    walk = FactsTraverseInput(**SCOPE, seed_entity="checkout", relations=["depends_on"], **kw)
+    follow = facts_closure.Closure(("depend_on",), walk.closure) if walk.closure else None
+    return facts_handlers._traverse_key(walk, follow=follow)
+
+
 def test_the_memo_keys_a_closure_by_the_hops_it_walks() -> None:
     # Fails when a closure that sent no max_hops shares an entry with a 2-hop one, or
     # misses the entry of one that sent 4, or a plain walk's key changes.
-    def key(**kw: Any) -> tuple[Any, ...]:
-        return facts_handlers._traverse_key(
-            FactsTraverseInput(**SCOPE, seed_entity="checkout", relations=["depends_on"], **kw)
-        )
-
-    assert key(closure="out") == key(closure="out", max_hops=4)
-    assert key(closure="out") != key(closure="out", max_hops=2)
-    assert key(closure="out") != key(closure="in")
-    assert key() == key(max_hops=2) != key(closure="out", max_hops=2)
+    assert _key(closure="out") == _key(closure="out", max_hops=4)
+    assert _key(closure="out") != _key(closure="out", max_hops=2)
+    assert _key(closure="out") != _key(closure="in")
+    assert _key() == _key(max_hops=2) != _key(closure="out", max_hops=2)
 
 
 def test_the_memo_keys_a_closure_without_the_fields_it_ignores() -> None:
     # Fails when two closures that differ only in the per-hop top-K, the hub policy or the
     # rank each walk again, or when a plain walk stops keying by them.
-    def key(**kw: Any) -> tuple[Any, ...]:
-        return facts_handlers._traverse_key(
-            FactsTraverseInput(**SCOPE, seed_entity="checkout", relations=["depends_on"], **kw)
-        )
-
     ignored: list[dict[str, Any]] = [
         {"top_k_per_hop": 3},
         {"hub_degree": 5},
@@ -415,10 +434,10 @@ def test_the_memo_keys_a_closure_without_the_fields_it_ignores() -> None:
         {"rank_by": "specificity"},
     ]
     for kw in ignored:
-        assert key(closure="out", **kw) == key(closure="out")
-        assert key(**kw) != key()
-    assert key(closure="out", min_co_occur=2) != key(closure="out")
-    assert key(closure="out", max_nodes=10) != key(closure="out")
+        assert _key(closure="out", **kw) == _key(closure="out")
+        assert _key(**kw) != _key()
+    assert _key(closure="out", min_co_occur=2) != _key(closure="out")
+    assert _key(closure="out", max_nodes=10) != _key(closure="out")
 
 
 @pytest.mark.asyncio

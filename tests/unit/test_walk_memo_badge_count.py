@@ -38,7 +38,7 @@ async def test_the_same_walk_within_a_minute_is_answered_from_the_memo(
 ) -> None:
     walks = 0
 
-    async def fake_walk(inp: FactsTraverseInput, follow: Any = None) -> FactsTraverseOutput:
+    async def fake_walk(inp: FactsTraverseInput, *, follow: Any) -> FactsTraverseOutput:
         nonlocal walks
         walks += 1
         return FactsTraverseOutput(seed=inp.seed_entity, nodes=[], truncated=False)

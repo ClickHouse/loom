@@ -566,7 +566,7 @@ _walks: TtlCache[tuple[Any, ...], _Walked] = TtlCache(
 
 
 async def _remembered_walk(
-    input: FactsTraverseInput, follow: Closure | None = None
+    input: FactsTraverseInput, *, follow: Closure | None
 ) -> FactsTraverseOutput:
     """The walk, from the memo when one is kept; `follow` is what a closure's relation
     resolved to, None for a walk that is not a closure."""
@@ -579,9 +579,9 @@ async def _remembered_walk(
     except Exception as e:  # noqa: BLE001 — a walk never fails on its memo's marks
         degradations.partial("facts.traverse", "graph_marks_unread", e)
         log.warning("facts.traverse: graph marks unread (%s); walking without the memo", e)
-        return await _handle_facts_traverse_uncached(input, follow)
+        return await _handle_facts_traverse_uncached(input, follow=follow)
     started = marks.started
-    key = _traverse_key(input, follow)
+    key = _traverse_key(input, follow=follow)
     hit = _walks.get(key)
     if (
         hit is not None
@@ -596,9 +596,9 @@ async def _remembered_walk(
     with degradations.unit():
         if settling and read_your_writes_enabled() and not sequential_reads_active():
             with sequential_reads():
-                out = await _handle_facts_traverse_uncached(input, follow)
+                out = await _handle_facts_traverse_uncached(input, follow=follow)
         else:
-            out = await _handle_facts_traverse_uncached(input, follow)
+            out = await _handle_facts_traverse_uncached(input, follow=follow)
         whole = degradations.keepable()  # a walk a read left smaller is not kept
     # A seed too long to be an entity is not kept either: no writer stores a node of that
     # length, and the walk answers the seed as sent.
@@ -627,7 +627,7 @@ def walk_hops(input: FactsTraverseInput) -> int:
     return int(input.max_hops)
 
 
-def _traverse_key(input: FactsTraverseInput, follow: Closure | None = None) -> tuple[Any, ...]:
+def _traverse_key(input: FactsTraverseInput, *, follow: Closure | None) -> tuple[Any, ...]:
     """A digest of the walk's seed and arguments, so the key does not follow the arguments
     a request sent; the org and the namespace stay as text. The hops are those the walk
     takes, so a closure that sent no `max_hops` and one that sent 4 share an entry. A
@@ -679,11 +679,11 @@ async def handle_facts_traverse(input: FactsTraverseInput) -> FactsTraverseOutpu
         from server.memory.app.facts_closure import require_transitive
 
         follow = await require_transitive(input)
-    return _dated(await _remembered_walk(input, follow), input)
+    return _dated(await _remembered_walk(input, follow=follow), input)
 
 
 async def _handle_facts_traverse_uncached(
-    input: FactsTraverseInput, follow: Closure | None = None
+    input: FactsTraverseInput, *, follow: Closure | None
 ) -> FactsTraverseOutput:
     """N-hop entity graph walk, one bounded ClickHouse query per hop; a hop under the
     support test whose window cannot answer is read a second time (`_supported_rows`).
@@ -717,10 +717,12 @@ async def _handle_facts_traverse_uncached(
     what `handle_facts_traverse` resolved its relation to (`facts_closure.closure_walk`).
     """
     ch = get_client()
-    if follow is not None:
+    if input.closure:
         # Imported here: the closure module imports this one.
         from server.memory.app.facts_closure import closure_walk
 
+        # Never a typed walk over `relations`: that would answer a different question.
+        assert follow is not None, "handle_facts_traverse resolves every closure's relation"
         return await closure_walk(input, follow, ch)
     setup = await walk_setup(input, ch)
     if setup.hidden:
