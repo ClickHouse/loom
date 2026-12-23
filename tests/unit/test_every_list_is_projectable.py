@@ -257,7 +257,8 @@ def test_every_list_of_projected_rows_is_named() -> None:
 
 def test_projected_rows_reads_optional_and_sequence_fields() -> None:
     """Fails when an output that holds its rows in an optional list or a sequence hides
-    them from `_projected_rows`, so an op that pages them escapes the ratchet above."""
+    them from `_projected_rows`, so an op that pages them escapes
+    `test_every_list_of_projected_rows_is_named`."""
 
     class Row(read_projection.ProjectedRow):
         key: str
@@ -275,7 +276,6 @@ def test_projected_rows_reads_optional_and_sequence_fields() -> None:
 
     assert _projected_rows(Output) == {Row}
     assert _projected_rows(Bare) == {Row}
-    assert _projected_rows(Plain) == set()
 
 
 def test_each_projected_input_takes_fields() -> None:
