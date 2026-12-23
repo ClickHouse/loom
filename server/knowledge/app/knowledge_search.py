@@ -70,6 +70,7 @@ from server.knowledge.app import (
     hit_priors,
     lexical_leg,
     lifecycle,
+    links_expand,
     links_read,
     live_search,
     permission_recheck,
@@ -313,6 +314,7 @@ class _SearchRenderer:
                 *(self.clamp.applied if self.clamp is not None else ()),
                 *applied,
                 *_literal_applied(self.input),
+                *self.vector.applied(),
                 *hit_priors.unapplied(self.input, self.preferred, documents=self.document_fields),
                 *rewrite_leg.applied(self.rewrite, dropped=self.lexical.rewrite_dropped),
             ],
@@ -646,14 +648,19 @@ def _literal_split(hits: list[_SearchHit]) -> tuple[list[_SearchHit], list[_Sear
     return pinned, [h for h in hits if "literal" not in h.matched_by]
 
 
-def _covered(input: KnowledgeSearchInput, output: KnowledgeSearchOutput) -> Coverage:
+def _covered(
+    input: KnowledgeSearchInput,
+    output: KnowledgeSearchOutput,
+    expanded: LegCoverage | None,
+) -> Coverage:
     """The coverage (`input.coverage`) of a knowledge.search answer, read once its every
-    read ended: its documents leg (`knowledge_leg`), the sources of the namespaces it
-    read, the copies its reads left out for their state and the chunks they left out for
-    the audience (`coverage_tally`), and the notes its producers added to the output,
-    naming only the hits it serves. The leg reads partly searched for the audience only
-    when part of what the audience cost it went uncounted: its reads count every namespace
-    the audience cut from its scope, and the mirrored copies it cost them, which no count
+    read ended: its documents leg (`knowledge_leg`) and the leg of its hits' linked items
+    when it has one (`links_expand`), the sources of the namespaces it read, the copies
+    its reads left out for their state and the chunks they left out for the audience
+    (`coverage_tally`), and the notes its producers added to the output, naming only the
+    hits it serves. The documents leg reads partly searched for the audience only when
+    part of what the audience cost it went uncounted: its reads count every namespace the
+    audience cut from its scope, and the mirrored copies it cost them, which no count
     covers, mark the tally (`note_audience_mirrors`)."""
     leg = knowledge_leg(
         output._lexical,
@@ -671,8 +678,11 @@ def _covered(input: KnowledgeSearchInput, output: KnowledgeSearchOutput) -> Cove
         ("no_created_at", output._no_created_at),
     )
     trimmed = {reason: n for reason, n in counts if n}
+    legs = [audience_marked(leg, coverage_tally.audience_uncounted())]
+    if expanded is not None:
+        legs.append(expanded)
     return present_coverage(
-        [audience_marked(leg, coverage_tally.audience_uncounted())],
+        legs,
         sources=output._sources,
         withheld=coverage_tally.withheld(),
         trimmed=trimmed or None,
@@ -926,9 +936,16 @@ async def _knowledge_search(input: KnowledgeSearchInput) -> KnowledgeSearchOutpu
     rechecks, recheck_applied = permission_recheck.clamp(input.recheck_permissions)
     if recheck_applied is not None:
         input = input.model_copy(update={"recheck_permissions": rechecks})
+    expanding = await links_expand.prepare(
+        input.org,
+        input.namespace,
+        input.expand,
+        op="knowledge.search",
+        reads=functools.partial(_expansion_reads, input),
+    )
     # Every read below counts the copies it leaves out for their state into the answer's
     # coverage, and the rechecks of every render of the page count their asks together.
-    with coverage_tally.collect(), permission_recheck.one_page():
+    with coverage_tally.collect() as tally, permission_recheck.one_page():
         if input.glossary:
             from server.knowledge.app import glossary_search
 
@@ -939,12 +956,21 @@ async def _knowledge_search(input: KnowledgeSearchInput) -> KnowledgeSearchOutpu
             output = await _ordinary_search(input)
         if recheck_applied is not None:
             output = output.model_copy(update={"applied": [*output.applied, recheck_applied]})
-        coverage = _covered(input, output)
+    # After the glossary's passages, and outside the tally: the linked items move no hit,
+    # and the copies their reads leave out count nowhere in the answer.
+    with private_work() if request_work.mirror_marked() else nullcontext():
+        expanded = await links_expand.decorate(
+            input.org, input.namespace, expanding, output.results, op="knowledge.search"
+        )
+    # The coverage reads the search's own tally again.
+    with coverage_tally.collect(tally):
+        coverage = _covered(input, output, expanded)
     metrics.record_coverage("knowledge.search", coverage)
     # on the reply, not the render: a checked search can render again, and the glossary
     # adds and drops hits
     request_work.note_served_hits(hit_marks.served_key(hit) for hit in output.results)
-    return output.model_copy(update={"coverage": coverage})
+    applied = [*output.applied, *(expanding.applied if expanding is not None else ())]
+    return output.model_copy(update={"coverage": coverage, "applied": applied})
 
 
 async def _ordinary_search(
@@ -1207,6 +1233,15 @@ def _scoped_for_caller(input: KnowledgeSearchInput) -> KnowledgeSearchInput:
     if is_end_user(current_auth()) and "namespace_scope" not in input.model_fields_set:
         return input.model_copy(update={"namespace_scope": "this"})
     return input
+
+
+async def _expansion_reads(input: KnowledgeSearchInput) -> list[str]:
+    """Every readable namespace of the scope of a search of `input` (`_search_scope`),
+    those its namespace limit left unread among them, since a source filter reads a
+    selected source there in place of a namespace that holds none (`resolve_scope`): the
+    namespaces whose hits its expansion may decorate, and maybe more."""
+    (read, skipped), _cut = await _search_scope(_scoped_for_caller(input))
+    return [*read, *skipped]
 
 
 async def _search_scope(input: KnowledgeSearchInput) -> tuple[Split, AudienceCut]:
@@ -1593,9 +1628,10 @@ def _close() -> float:
 def _rerank_endpoint(input: KnowledgeSearchInput) -> str:
     """The reranker this call uses: the request's, else the deployment default; '' for
     none ("none" turns the default off). An LLM-free read reranks only as its request
-    names, and never with the builtin LLM reranker; a default that is not a reranker a
-    request may name (a URL, an unconfigured name, Cohere behind a gateway) is none."""
-    from server.core.llm_free import reads_llm_free
+    names, and never with the builtin LLM reranker, which LOOM_LLM_PROVIDER=none drops
+    too; a default that is not a reranker a request may name (a URL, an unconfigured
+    name, Cohere behind a gateway) is none."""
+    from server.core.llm_free import no_llm_call, reads_llm_free
     from server.memory.domain.rerank_names import BUILTIN_OPENAI, check_rerank_name
 
     endpoint = input.rerank
@@ -1606,7 +1642,7 @@ def _rerank_endpoint(input: KnowledgeSearchInput) -> str:
             if _BAD_DEFAULT_LOGGED.first(settings.knowledge_search_rerank_default):
                 log.warning("knowledge_search_rerank_default is not used: %s", e)
             endpoint = ""
-    if endpoint == "none" or (endpoint.startswith(BUILTIN_OPENAI) and reads_llm_free()):
+    if endpoint == "none" or (endpoint.startswith(BUILTIN_OPENAI) and no_llm_call()):
         return ""
     return endpoint
 

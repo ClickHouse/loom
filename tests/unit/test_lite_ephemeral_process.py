@@ -155,6 +155,16 @@ with lite.ephemeral() as url:
     time.sleep(120)
 """
 
+# An application that holds an ephemeral Lite on the local LLM and never leaves the block.
+_LOCAL_APPLICATION = """
+import sys, time
+from loom import lite
+
+lite.command = lambda: [sys.executable, *sys.argv[1:3]]
+with lite.ephemeral(local_llm="ollama") as url:
+    time.sleep(120)
+"""
+
 # What `uvx` is to Lite: a process that starts the command and waits for it.
 _LAUNCHER = """
 import subprocess, sys
@@ -175,7 +185,8 @@ class _Run:
         self.pids = tmp_path / _PIDS
         self.lite = [self.script("lite", _LITE), self.script("server", _SERVER, records=False)]
         # None of the session's Loom settings, and no network: a fake embedder, no
-        # bundled extractor, no local model server to ask about.
+        # bundled extractor, no local model server to ask about (a closed port where the
+        # local-LLM preset's start asks whether the model is pulled).
         kept = {k: v for k, v in os.environ.items() if not k.startswith("LOOM_")}
         self.env = kept | {
             "PYTHONPATH": os.pathsep.join([str(ROOT), str(ROOT / "sdk" / "python")]),
@@ -184,6 +195,7 @@ class _Run:
             "LOOM_ENV_FILE": "",
             "LOOM_EMBEDDING_MODEL": "fake-ngram-1024",
             "LOOM_DOCUMENT_EXTRACTOR_URL": "http://127.0.0.1:9",
+            "LOOM_LOCAL_LLM_BASE_URL": "http://127.0.0.1:9/v1",
             "LOOM_ASSISTANT_ENABLED": "false",
             "OTEL_SDK_DISABLED": "true",
             "STAND_IN_READY": "1" if ready else "0",
@@ -645,5 +657,45 @@ def test_an_ephemeral_lite_stops_when_the_application_holding_it_is_killed(
         if forks:
             # Still running. The cleanup stops it, and checks that it did.
             assert _runs(forked)
+    finally:
+        _end(holder)
+
+
+def test_an_ephemeral_lite_on_the_local_llm_takes_the_preset_for_that_run_alone(
+    tmp_path: Path,
+) -> None:
+    """`loom.lite.ephemeral(local_llm="ollama")`: the preset is written into the directory
+    Lite made, the banner names that file as the settings read at start, and once the
+    application is killed the directory is gone and the stand-in server answers no more."""
+    from dotenv import dotenv_values
+
+    from server.cli.local_llm_preset import PULL, lite_preset, model
+
+    run = _Run(tmp_path)
+    del run.env["LOOM_ENV_FILE"]  # Lite writes the preset into its own directory's file
+    application = run.script("application", _LOCAL_APPLICATION)
+    holder = run.start([application, *run.lite])
+    try:
+        ready = run.until("Lite did not serve", lambda: list(run.tmp.glob("*/ready.json")), holder)
+        known = _serving(ready[0])
+        (data,) = run.directories()
+        assert data == Path(known["path"]) and _answers(known["url"])
+        settings_file = data.resolve() / "loom.env"
+        assert dotenv_values(settings_file) == lite_preset()
+        (output,) = run.tmp.glob("loom-lite-sdk-*/lite.log")
+        # The banner ends with a flush, after the ready file is written.
+        said = run.until("no banner", lambda: "Ctrl-C" in (t := output.read_text()) and t, holder)
+        assert f"  Written to {settings_file}\n" in said
+        assert f"Settings:   {settings_file} (read at start)" in said
+        # The environment's base URL, a closed port, wins over the file's, and no model
+        # server answered with the model. Which one the check asks is pinned in
+        # test_lite_local_llm.py.
+        assert "! LOOM_LOCAL_LLM_BASE_URL in Lite's environment wins over loom.env\n" in said
+        assert PULL.format(model=model()) in said
+        holder.kill()
+        holder.wait()
+        run.until("Lite outlived the application", lambda: not run.directories())
+        assert not ready[0].exists() and not _answers(known["url"])
+        assert list(run.home.iterdir()) == []
     finally:
         _end(holder)

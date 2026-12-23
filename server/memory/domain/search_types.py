@@ -12,6 +12,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
 
+from server.core.label_scope import LabelScope
+
 if TYPE_CHECKING:
     from clickhouse_connect.driver.external import ExternalData
 
@@ -150,7 +152,7 @@ class SearchQuery:
     lexical_compounds: tuple[str, ...] = ()
     # Decayed-reinforcement boost: weight * log1p(reinforcement_count-1) *
     # exp(-days_since_last_reinforced / half_life), capped. 0 disables. Makes
-    # recall + positive-outcome signals feed ranking, and fade over time.
+    # reported use and evidence feed ranking, and fade over time.
     reinforcement_weight: float = 0.0
     # Rank-relative recency over the fused pool on a
     # recency-intent query; 0.0 = off.
@@ -238,6 +240,11 @@ class SearchQuery:
     # Under the Postgres authority, the namespace's revisions ClickHouse may not hold yet,
     # scored beside the fact leg (`Overlay`). None = the fact leg reads ClickHouse alone.
     overlay: Overlay | None = None
+    # What the request may read of the namespace (`label_scope.scope`), loaded once where the
+    # search starts (`retrieval.label.labelled`); every leg renders its namespace condition
+    # from it. None = not loaded yet: `labelled` fills it, and a leg refuses it while a
+    # loader is installed (unit tests and the CLI read the plain filter).
+    label: LabelScope | None = None
     # Recency-intent boost. When the query is asking about
     # CURRENT state ("what is my latest X", "where do I work now",
     # "what is my most recent Y"), bias the rank_score toward rows

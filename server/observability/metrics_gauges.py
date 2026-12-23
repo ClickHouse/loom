@@ -143,6 +143,15 @@ _compaction_due_until = 0.0
 _live_probe_failing = 0
 _live_probe_failing_until = 0.0
 
+# The security canary's newest round as each server process's Health snapshot last read it
+# (`server/insights/app/security_canary.py`): its checks that failed or did not run (None
+# with the canary off), when the newest round that passed started (Unix seconds, None
+# when none did), and the monotonic time the reading stops being reported, under their lock.
+_canary_lock = threading.Lock()
+_canary_failing: int | None = None
+_canary_last_pass: float | None = None
+_canary_until = 0.0
+
 # (table, rows queued, seconds the oldest queued row has waited or None) of each table a
 # process batches after a read's answer; `read_batch` registers its reader, which this
 # module may not import.
@@ -455,6 +464,30 @@ def _register_index_cache_gauges(meter: Any, probe: Callable[[], CodeSeries] | N
         "replica: one graph a part, so a read misses once for each part whose graph the "
         "replica did not hold",
         unit="{miss}",
+    )
+
+
+def _register_backup_gauges(meter: Any, probe: Callable[[], CodeSeries] | None) -> None:
+    """Each table group's age from its newest restorable backup, and its recovery point,
+    which `LoomBackupOld` compares. No probe, no gauges; a group with no backup row has no
+    series. Cached one minute."""
+    if probe is None:
+        return
+    cache = _TTLCache(60.0, probe)
+    meter.create_observable_gauge(
+        name="loom.backup.point_age_seconds",
+        callbacks=[_cached_series(cache, "backup_point_age_seconds")],
+        description="Seconds since the newest restorable backup of a table group: its newest "
+        "completed point at the newest migration head every group has one at, else its "
+        "oldest point of any status",
+        unit="s",
+    )
+    meter.create_observable_gauge(
+        name="loom.backup.recovery_point_seconds",
+        callbacks=[_cached_series(cache, "backup_recovery_point_seconds")],
+        description="The recovery point of a table group: the most data a restore of its "
+        "newest restorable backup may lose",
+        unit="s",
     )
 
 
@@ -1891,6 +1924,27 @@ def _register_health_gauges(meter: Any) -> None:
             description=description,
             unit=unit,
         )
+    # Read from the fold worker's last pass in the lease holder, per table.
+    for name, description, unit in (
+        (
+            "rows_unfolded",
+            "Rows of a table's lightweight-update patch parts written after the last fold "
+            "of their partition",
+            "{row}",
+        ),
+        (
+            "oldest_unfolded_age_seconds",
+            "Seconds since the oldest patch part of a table that no fold covers was "
+            "written; 0 once every one is folded",
+            "s",
+        ),
+    ):
+        meter.create_observable_gauge(
+            name=f"loom.patch.{name}",
+            callbacks=[_retention(f"patch_{name}")],
+            description=description,
+            unit=unit,
+        )
     meter.create_observable_counter(
         name="loom.retention.patch_refusals",
         callbacks=[_retention("patch_refusals")],
@@ -1946,6 +2000,7 @@ def register_state_gauges(
     requalify_probe: Callable[[], CodeSeries] | None = None,
     recording_stall_probe: Callable[[], CodeSeries] | None = None,
     permission_recheck_probe: Callable[[], CodeSeries] | None = None,
+    backup_probe: Callable[[], CodeSeries] | None = None,
 ) -> None:
     """Register observable gauges for system state.
 
@@ -1964,6 +2019,9 @@ def register_state_gauges(
 
     `permission_recheck_probe` feeds the share of permission rechecks that failed, by
     source kind, from the rechecks' audit rows, on the lease holder.
+
+    `backup_probe` feeds each table group's backup age and recovery point, from one read
+    of `loom.backup_points` on the lease holder.
     """
     try:
         cache = _TTLCache(30.0, ch_probe)
@@ -1979,6 +2037,7 @@ def register_state_gauges(
         _register_recording_stall_gauge(meter, recording_stall_probe)
         _register_permission_recheck_gauge(meter, permission_recheck_probe)
         _register_index_cache_gauges(meter, index_cache_probe)
+        _register_backup_gauges(meter, backup_probe)
         _register_backlog_gauges(meter, reading)
         _register_process_gauges(meter)
         _register_read_batch_gauges(meter)
@@ -1997,9 +2056,89 @@ def register_state_gauges(
         _register_success_gauges(meter)
         _register_health_gauges(meter)
         _register_code_tier_gauges(meter)
+        _register_security_canary_gauges(meter)
+        _register_governance_journal_gauges(meter)
         log.info("loom state gauges registered")
     except Exception as e:  # noqa: BLE001 — gauge wiring must not stop startup
         log.warning("state gauge registration failed: %s", e)
+
+
+def _register_governance_journal_gauges(meter: Any) -> None:
+    """The governance outbox's drain, as this process's drainer passes last left it: a
+    process that holds no journal lease, waits for the genesis, has no journal store or
+    may no longer run passes reports no reading, so `LoomGovernanceJournalFailing` has no
+    series without a store. The straggler and refused-write counts are this process's own
+    since it started."""
+    from opentelemetry.metrics import Observation
+
+    def _drained(name: str) -> Callable[[Any], Any]:
+        def cb(_options: Any) -> Any:
+            from server.workers import governance_journal_drainer as drainer
+            from server.workers import leader
+
+            # A process whose workers lease went stale runs no more passes: the holder's
+            # reading counts, until the supervisor's stop drops this one's. `fresh`, not
+            # `held`: a workers child, where the drainer runs by default, never holds it.
+            lease = leader.current()
+            if lease is not None and not lease.fresh():
+                return []
+            state = drainer.state()
+            return [Observation(int(getattr(state, name)))] if state.measured else []
+
+        return cb
+
+    def _stragglers_cb(_options: Any) -> Any:
+        from server.workers import governance_journal_drainer as drainer
+
+        state = drainer.state()
+        return [Observation(state.stragglers_total)] if state.configured else []
+
+    def _failed_cb(_options: Any) -> Any:
+        from server.core import governance_journal
+
+        if governance_journal.store() is None:
+            return []
+        return [
+            Observation(governance_journal.FAILED[effect], attributes={"effect": effect})
+            for effect in ("restrictive", "widening")
+        ]
+
+    meter.create_observable_gauge(
+        name="loom.governance.outbox_undrained",
+        callbacks=[_drained("undrained")],
+        description="Governance outbox rows committed after the journal's watermark, as "
+        "the drainer's last pass counted them",
+        unit="{row}",
+    )
+    meter.create_observable_gauge(
+        name="loom.governance.outbox_oldest_undrained_seconds",
+        callbacks=[_drained("oldest_undrained_seconds")],
+        description="Seconds the oldest governance outbox row has waited for the journal, "
+        "a straggler appended late included; above 60 the store is down or the drainer "
+        "does not run",
+        unit="s",
+    )
+    meter.create_observable_gauge(
+        name="loom.governance.journal_lag_seconds",
+        callbacks=[_drained("lag_seconds")],
+        description="The longest a record of the drainer's last pass with appends waited "
+        "between its commit and its append",
+        unit="s",
+    )
+    meter.create_observable_counter(
+        name="loom.governance.outbox_stragglers",
+        callbacks=[_stragglers_cb],
+        description="Outbox rows this process's drainer found behind its hold-back and "
+        "appended late, since it started: a replica lagged past its measured delay",
+        unit="{row}",
+    )
+    meter.create_observable_counter(
+        name="loom.governance.outbox_failed",
+        callbacks=[_failed_cb],
+        description="Governance outbox writes this process saw refused since it started, by "
+        "effect; each refusal refused its change",
+        unit="{write}",
+    )
 
 
 def process_fd_reading() -> tuple[int, int]:
@@ -2062,9 +2201,20 @@ def set_worker_success(name: str, finished: float | None, objective_s: float) ->
 
 
 def clear_worker_success(name: str) -> None:
-    """Stop exporting a worker's success age: this process runs it no more."""
+    """Stop exporting a worker's success age: this process runs it no more, or not while
+    it is held for an LLM."""
     with _worker_failure_lock:
         _worker_success.pop(_short_label(name), None)
+
+
+def start_worker_success(name: str, at: float, objective_s: float) -> None:
+    """Publish a worker's success age from `at` (Unix seconds) unless one is exported: a
+    worker whose hold for an LLM ended starts a new age then. Never raises."""
+    try:
+        with _worker_failure_lock:
+            _worker_success.setdefault(_short_label(name), (float(at), float(objective_s)))
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
 
 
 def set_source_freshness(
@@ -2222,6 +2372,53 @@ def set_live_probe_failing_operations(count: int, *, fresh_for: float) -> None:
             _live_probe_failing_until = time.monotonic() + float(fresh_for)
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
+
+
+def set_security_canary(
+    failing: int | None, last_pass_at: float | None, *, fresh_for: float
+) -> None:
+    """Record the security canary's failing checks (None with the canary off) and when its
+    newest passing round started (Unix seconds, None when none did), reported for
+    `fresh_for` seconds. Never raises."""
+    global _canary_failing, _canary_last_pass, _canary_until
+    try:
+        with _canary_lock:
+            _canary_failing = None if failing is None else int(failing)
+            _canary_last_pass = None if last_pass_at is None else float(last_pass_at)
+            _canary_until = time.monotonic() + float(fresh_for)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def _canary_reading(which: str) -> Callable[[Any], Any]:
+    def _cb(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        with _canary_lock:
+            if time.monotonic() >= _canary_until:
+                return []
+            value = _canary_failing if which == "failing" else _canary_last_pass
+        return [] if value is None else [Observation(value)]
+
+    return _cb
+
+
+def _register_security_canary_gauges(meter: Any) -> None:
+    meter.create_observable_gauge(
+        name="loom.security_canary.failing_checks",
+        callbacks=[_canary_reading("failing")],
+        description="Checks of the security canary's newest round that failed or did not "
+        "run; 0 while security_canary_org is empty, absent with the canary off",
+        unit="{check}",
+    )
+    meter.create_observable_gauge(
+        name="loom.security_canary.last_pass_timestamp",
+        callbacks=[_canary_reading("last_pass")],
+        description="Unix seconds at which the newest security canary round whose every "
+        "check passed started; absent when none did within the canary's read window (two "
+        "intervals, a round and an hour)",
+        unit="s",
+    )
 
 
 def _purge_lag_age(_options: Any) -> Any:

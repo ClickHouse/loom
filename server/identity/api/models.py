@@ -159,9 +159,10 @@ class NamespaceRegisterInput(BaseModel):
     # Every setting left None (or omitted) keeps the stored value, and a fresh row takes the
     # default named here, so a re-register that sends only what it changes resets nothing.
     description: str | None = None  # A fresh row takes ''.
-    # None = keep the existing row's kind (a fresh row is classified by name:
-    # `bench` under a bench prefix, else `memory`), so a settings-only
-    # re-register never demotes a code namespace to memory.
+    # None keeps a registered namespace's kind, and a new name takes `bench` for a bench
+    # `traffic_class` or prefix, else `memory`; `bench` is given to a new name only, and a
+    # registered namespace of another kind refuses it with 422. A call that sends
+    # settings alone never changes what a namespace is.
     kind: NamespaceKindStr | None = None
     # Labels on the namespace: omitted or null keeps the stored ones, a list sent replaces
     # them whole and `[]` clears them. The `auto-registered` marker stays the row's.
@@ -174,7 +175,8 @@ class NamespaceRegisterInput(BaseModel):
     # The class requests into this namespace run as when the
     # token carries no `traffic_class` claim. Stored on the row as the tag
     # `traffic_class:<value>` (the onboarding kit's spelling); a bench class
-    # with no explicit `kind` registers the namespace as `kind = bench`.
+    # with no explicit `kind` registers a new namespace as `kind = bench` and
+    # leaves a registered namespace's kind.
     traffic_class: TrafficClassStr | None = None
     active: bool | None = None  # fresh: True; True reactivates a soft-deleted row
     # None = preserve the current value (a privacy toggle must not be silently
@@ -840,6 +842,7 @@ class _SnapshotMemoryRow(BaseModel):
     confidence: float
     source_trace: str
     pinned: bool
+    pinned_by: str = ""
     expires_at: datetime | None = None
     entities: Annotated[list[str], CONTENT] = Field(default_factory=list, fail_fast=True)
     # Kept so a restore is faithful. `version` and
@@ -853,6 +856,8 @@ class _SnapshotMemoryRow(BaseModel):
     verified_by: str = ""
     verified_at: datetime | None = None
     verified_sha256: str = ""
+    verified_via: str = ""
+    confirmed_at: datetime | None = None
     grounding: str = ""
     evidence: Annotated[str, CONTENT] = ""
     tags: Annotated[list[str], CONTENT] = Field(default_factory=list, fail_fast=True)

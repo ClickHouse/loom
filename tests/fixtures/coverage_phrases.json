@@ -306,6 +306,7 @@
     {"leg": "catalog", "state": "unavailable", "reason": null, "phrase": "the catalogue (unavailable)"},
     {"leg": "skills", "state": "unavailable", "reason": null, "phrase": "skills (unavailable)"},
     {"leg": "live", "state": "unavailable", "reason": null, "phrase": "live sources (unavailable)"},
+    {"leg": "links_expand", "state": "unavailable", "reason": null, "phrase": "linked items (unavailable)"},
     {"leg": "other_namespaces", "state": "unavailable", "reason": null, "phrase": "other namespaces (unavailable)"},
     {"leg": "working_memory", "state": "unavailable", "reason": null, "phrase": "working memory (unavailable)"},
     {"leg": "namespace_health", "state": "unavailable", "reason": null, "phrase": "namespace health (unavailable)"},

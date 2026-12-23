@@ -31,6 +31,12 @@ _REVIEWED: dict[str, dict[str, str]] = {
     "loom.org_model_calls": {"reason": "the org admin's note on switching model calls off"},
     "loom.runtime_overrides": {"value": "a rate limit or latency budget as JSON numbers"},
     "loom.frontend_assets": {"body": "the dashboard's own built JS, CSS and fonts"},
+    "loom.audit_checkpoints": {
+        "note": "a window's times, chain position, receipt count and digests "
+        "(`audit_chain.note_text`) and the audit key's signature over them; only the audit "
+        "verifier writes it"
+    },
+    "loom.audit_removal_markers": {"reason": "a fixed code: `erased`, `revoked` or `expired`"},
     "loom.control_state": {"body": "a feature's control state as JSON: names, ids and revisions"},
     "loom.governance_outbox": {
         "body": "ids, versions, filters and org-salted person hashes, and an erasure's scope "
@@ -56,6 +62,10 @@ _REVIEWED: dict[str, dict[str, str]] = {
     "loom.policy_decisions": {"detail": "rule ids and error codes, no memory text"},
     "loom.qa_link_candidates": {"bm25_body": "titles of the public tracker record"},
     "loom.revoked_tokens": {"reason": "why a token was revoked"},
+    "loom.security_canaries": {
+        "detail": "a status code and a bounded refusal code (`security_canary.detail`), or a "
+        "fixed word for why a check did not run, naming a canary namespace found taken"
+    },
     "loom.usage_meter": {"value": "an org's count of requests or its model spend for a day"},
     "loom.worker_status": {"detail": "a bounded worker error text"},
 }

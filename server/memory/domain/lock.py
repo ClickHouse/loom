@@ -92,18 +92,25 @@ def lock_state(row: Any, *, now: datetime | None = None) -> dict[str, Any]:
     }
 
 
-def refusal(row: Any, action: str, *, op: str, mode: str) -> HTTPException:
-    until = _naive(getattr(row, "lock_until", None))
-    reason = str(getattr(row, "lock_reason", "") or "")
-    by = str(getattr(row, "locked_by", "") or "")
+def refusal(row: Any, action: str, *, op: str, mode: str, hidden: bool = False) -> HTTPException:
+    """The 423 of `action` on `row`, which the lock in force (`mode`) refuses. `hidden`: the
+    caller's label scope leaves `row` out, and a read by key answers it as missing, so the
+    refusal names none of its lock's reason, locker or expiry. Its id is named while a
+    write can land above the row and answer that id; under a lock that refuses every
+    value none can, and the refusal names no id either."""
+    shown = None if hidden else row
+    named = not hidden or "value" not in REFUSES.get(mode, frozenset())
+    until = _naive(getattr(shown, "lock_until", None))
+    reason = str(getattr(shown, "lock_reason", "") or "")
+    by = str(getattr(shown, "locked_by", "") or "")
     key = str(getattr(row, "memory_key", "") or "")
     return HTTPException(
         status_code=423,
         detail={
             "code": "LOCKED",
             "message": (
-                f"{op} refused: memory {key!r} is locked {mode} "
-                f"({reason or 'no reason recorded'})"
+                f"{op} refused: memory {key!r} is locked {mode}"
+                + ("" if hidden else f" ({reason or 'no reason recorded'})")
                 + (f" by {by}" if by else "")
                 + (f" until {until.isoformat()}Z" if until is not None else "")
                 # Say who can act and what the caller does
@@ -117,7 +124,7 @@ def refusal(row: Any, action: str, *, op: str, mode: str) -> HTTPException:
                 "another route, token or credential to unlock it yourself."
             ),
             "memory_key": key,
-            "memory_id": str(getattr(row, "memory_id", "") or ""),
+            "memory_id": str(getattr(row, "memory_id", "") or "") if named else "",
             "lock_mode": mode,
             "lock_reason": reason,
             "locked_by": by,
@@ -134,13 +141,16 @@ def refuses(row: Any, action: LockAction) -> bool:
     return bool(mode) and action in REFUSES[mode]
 
 
-def assert_unlocked(row: Any, action: LockAction, *, op: str, now: datetime | None = None) -> None:
-    """Raise 423 LOCKED when the lock in force on `row` refuses `action`."""
+def assert_unlocked(
+    row: Any, action: LockAction, *, op: str, now: datetime | None = None, hidden: bool = False
+) -> None:
+    """Raise 423 LOCKED when the lock in force on `row` refuses `action`; `hidden` as for
+    `refusal`."""
     if row is None:
         return
     mode = effective_mode(row, now=now)
     if mode and action in REFUSES[mode]:
-        raise refusal(row, action, op=op, mode=mode)
+        raise refusal(row, action, op=op, mode=mode, hidden=hidden)
 
 
 def locked_predicate(alias: str = "", now: str = "now()") -> str:

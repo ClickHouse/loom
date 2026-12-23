@@ -518,6 +518,69 @@ address that is no copy address in a namespace whose card read failed with no la
 or whose registry, clocks or tags read failed. Copy stamps that cannot be read leave out
 copy addresses alone, as they always do.
 
+### A paused source
+
+A namespace admin pauses a native source with `knowledge.source.update` (`paused: true`)
+for a rollback or an incident: while the flag holds, Loom starts no sync turn, probe or
+live read of the source, except for the calls named after the list below, and the copies
+already written are served as their clocks allow. The flag is one key of the row's
+`options_json` (`sources.PAUSED`), written only as true, beside a crawl source's
+selectors as the discovery switch is, so every process reads it from the registry read
+it already makes: the sync pass's work list, a prompt turn's fresh read and a read's
+coverage projection. No statement is added per turn.
+
+- **Turns.** The sync pass leaves a paused source out of the sources it turns
+  (`source_sync._usable`), and a turn whose fresh read under the sources lease finds the
+  source paused since the pass read it does not start (`NotDue`). A turn already running
+  runs to its end within the pass's budget. A prompt turn's start clears the marker of a
+  paused source with no turn.
+- **Requests.** `sync_now` refuses a paused source (`SOURCE_PAUSED`, 409). A verified
+  change notification, a fresh read that found an item changed, an item update or an
+  archive import records its request in the sync state as it does for any source, and
+  `start_soon` writes no marker, so the request waits. The resume marks it for the
+  request worker under the sources lease, and the first pass after the resume turns
+  requested sources first too.
+- **Other upstream calls.** The probes, the store check and the turn backfill leave the
+  source out of their candidates, and the change-notification renewal skips its
+  channels, which lapse and are watched again by the first renewal after the resume. A
+  pass that read its candidates before the pause landed may still ask the source once.
+- **Live legs.** A live search leaves a paused connected source out and answers it
+  `unavailable` when the request names it; a fresh read answers `unavailable`
+  (`fresh._reread`, after every refusal of the read, so another person, a read for an
+  audience and a copy whose reader reads no access list still read `not_permitted` or
+  `no_binding`, as for an unpaused source). So a permission recheck serves the hit as
+  last synced and names it in `recheck_unavailable`, and a copy past the source's
+  recheck age is withheld as `recheck_unavailable`, as for a source that gives no
+  answer. A live leg is an upstream call like a turn's, and a pause is used when the
+  upstream must not be called.
+- **Copies.** A pause stops no clock, and a paused source takes no listing. A mirrored
+  source's copies are served only while its last listing started within
+  `knowledge_source_acl_stale_seconds` (`ReadPlan.listing_current`), so a pause longer
+  than that withholds them until the first listing after the resume; the pause's answer
+  says so with `copies` `withheld_after_acl_bound`. A namespace source's copies follow
+  its card's `deletion_lag_action` once its last complete listing passes the deletion
+  bound, and the catalogue's clocks still raise its `deletion_lag` contract incident.
+- **State.** A pause and a resume change the registry row alone: the sync state, its
+  cursors, the waits of its files and any request stay as they are, so the first turn
+  after the resume goes on from the stored cursor. The health rule reads the source
+  `paused` with no bound (`coverage_state`), list and inspect answer `paused: true`, and
+  the freshness gauges leave it out.
+- **Governance.** A pause and a resume are a namespace admin's, sent alone
+  (`paused_alone`, or the other change's own reason when it is one set alone), and a
+  crawl source's need its current operator too, as every change of one does. The row's
+  governed write records the field `sync_paused`, a pause as restrictive and a resume as
+  widening, and the update's audit row names `paused`. A connected item update writes
+  over the row it reads under its publication guard, so a pause stored during its probe
+  is kept.
+
+An act that names the source (an item update's probe, `check`, `push_configure`, a
+credential rotation's probe) calls the upstream as it does for any source. So does a
+speaker erasure's preview (`erasure.speaker_preview`), which looks up a person's chat
+member ids with a paused Slack source's token, since an erasure must not miss a person's
+messages for a pause; its calls draw on the budget of a source not paused when one holds
+the same token. A worker source keeps its own pause in its registration or assignment
+([a worker subject's turn](#a-worker-subjects-turn)).
+
 ## A source a worker syncs for an agent
 
 An agent that runs beside an account host has no person to own a source and no
@@ -2376,7 +2439,14 @@ return included, and `namespace.register` and `namespace.restore` refuse the for
 `erasure.request` refuses an `acl-` name in its scope for every caller but a platform
 admin with auth on, and `erasure.export` for every caller; with auth off both refuse it
 for everyone. So no token searches, reads or exports a mirror, and the threat model's
-rows hold for every token. A mirror has no directory row and appears in no namespace
+rows hold for every token. A platform admin's `audit.list` that names a namespace with
+`mirror_purges` also reaches the `knowledge.document.purged` rows of every mirror the
+namespace has had, a forgotten one included, each answered under the namespace with
+`mirror: true`, never under the mirror's name. A row names its document by the sha256 of its address, its cause and the
+pass that purged it (an erasure's id), so an operator can take the documents an erasure
+purged in a mirror out of backups and snapshots kept outside Loom. Every other caller,
+and every caller with auth off, is refused the field with the same 403 whatever the
+namespace. A mirror has no directory row and appears in no namespace
 listing or usage view; a deleted name keeps its mirror and counts as in use
 (`namespace_census.in_use`, with the same code as any other reason, whatever the mirror
 holds) until a namespace erasure, or the mirror-erase command, writes its
@@ -2612,7 +2682,10 @@ the public fallback. No reranking provider receives the provisional pools.
   with agent and operation `-`. `sql_v1_agent_events` and the signed
   `analysis_agent_events` view mask every field that can depend on an admitted item
   before predicates run: model, tokens, cost, work, `llm_calls`, success, error code
-  and status class. Trusted budget and history-policy reads cover both streams too.
+  and status class, and the view's `returned_items` and `error_class`, which it computes
+  from the masked argument map and which read NULL and '' on a marked row; the view's
+  `mirror_marked` names the row as marked. Trusted budget and history-policy reads cover
+  both streams too.
   User erasure scrubs both stores under `agent_events.scrub`; the private store has
   the ordinary ledger's retention and tiering policy. The
   [storage cutover](rolling-upgrades.md#analyst-event-storage-cutover) preserves
@@ -3041,6 +3114,11 @@ A reader sees a mirrored document when all of these hold:
    document's owning source read within `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS` (by
    its `source-id` tag), or that email's domain is in its `domains`, or its `anyone` is
    set.
+4. When the source sets a `recheck_after_s` and its last complete listing started longer
+   ago than that, the source, asked live for this reader once the read has closed its
+   mirror streams, admits the reader. A copy the source denies is left out, and one it
+   gives no answer for is withheld
+   ([a source's recheck age](../features/knowledge.md#a-sources-recheck-age)).
 
 Search and listing ask one thing more of a copy the list admits only through `domains`
 or `anyone`, an org-wide or link-shared one: unless the source sets `discover_org_wide`,
@@ -3161,6 +3239,57 @@ read of a cited copy checks the list it reads now for the bot the same way. Only
 mirrored source holds a mapping: an assignment that switches a source to namespace
 access drops it, and a retired row keeps none.
 
+A mapping never names a person: a bot reads as a person only through that person's
+consented delegation. `knowledge.source.update` refuses a `user:` target the mapping adds
+that is an account's verified email or login handle, or a verified alias of one, with
+422 `reads_as_person`, reading the directory as a decision read, a few addresses at a
+time; an address it cannot resolve to one account counts as a person, and a directory it
+cannot read refuses the call. A target the source already maps is not read again, so a
+change that only removes targets reads no directory. A target that becomes a person
+after it was mapped admits nothing: the read path drops each mapped email
+`reader_identity.persons_among` answers, on a fresh read of a copy only for the mapped
+emails its list names. Its `check_persons` keeps each answer per process for
+`LOOM_GRANT_CACHE_TTL_SECONDS` under the org's alias generation, which a link, an unlink
+or an alias change bumps; the write path's `refused_persons` reads uncached. A failed
+lookup admits nothing and is not cached, but is not taken for a person: `check_persons`
+answers it apart. `knowledge.source.inspect` lists the targets Loom knows as persons in
+`reads_as_person` and those it could not look up in `reads_as_unchecked`, and the
+source's details in the dashboard mark both.
+
+Each mapping that adds a target is a confirmed widening. A dry run (`dry_run`) writes
+nothing and answers, for each label, each target with the number of the source's copies
+in the namespace's live mirror whose list names it, counted in one statement over the
+mirror's rows of `loom.documents`, and a `preview_sha256` that hashes the source's
+identity (org, namespace, name and source id) with the mapping. A target the source
+already maps that admits nothing counts no copy and is marked `refused`:
+`reads_as_person`, or `unchecked` when its lookup failed. A group target counts every
+copy whose list names it, whether or not the source's members row of the group is current
+now: the source's next read of the group can make it current, so the count shows what the
+mapping opens and hides no copy that read admits. A copy's source id is a suffix of its
+URI, so the statement reads the mirror whole, about 260 bytes a row; it reads at most
+`LOOM_KNOWLEDGE_SOURCE_READS_AS_COUNT_MAX_ROWS_TO_READ` (5,000,000) rows, and past them
+ClickHouse refuses it from the parts' index before reading, and each count of that mirror
+is `null`. The hash does not depend on the counts, so it confirms the mapping all the
+same. The call that stores a mapping adding a target must carry that hash: without it it
+answers 409 `preview_required`, and with a hash of another mapping, or of a source
+removed and added again since, 409 `preview_changed`. A change that only removes targets
+needs no dry run, though a hash sent with it is still checked. The governance journal
+records each `<label>:<target>` pair added as widening and each removed as restrictive.
+`bots.create` with `dry_run` (`loom bot create --dry-run`) answers the same counts for
+each source that maps the bot's labels within the caller's org-wide view, at most
+`READS_AS_SOURCES_MAX` (1,000) of them, one statement per mirror under the same bound and
+a few mirrors at a time, so a mirror past the bound answers `null` for its own sources
+only. It counts the first 8 mirrors by namespace that hold a target to count, and answers
+`null` for the rest, so one dry run reads at most 8 times the bound however many
+namespaces map the labels. It marks the targets that admit nothing the same way, and
+saves nothing; Users → Bots counts them for a platform admin who asks.
+
+A replica of a build that stores `reads_as` but does not know `dry_run` stores a mapping
+sent with `dry_run`, unchecked, and names `dry_run` in `ignored_args`. The SDKs raise
+their not-applied error on that answer (`APPLIED_FIELDS`), so a dry run that reaches such
+a replica during a rolling upgrade is reported as a stored mapping, never as a preview;
+remove the mapping again if it was not meant to be stored.
+
 The check fails closed. A stale listing, an `unread` list, an unexpanded or stale group,
 a link-only permission, a permission the store marks deleted (its address may now belong
 to someone else), a grant to one view of the file only (`view`), and a permission type
@@ -3277,7 +3406,7 @@ against a live Workspace. `LOOM_KNOWLEDGE_SOURCE_PROBE_TIMEOUT_S` can be raised 
 | A person leaves the org and their connected sources keep syncing                  | SCIM deactivation and disconnect stop the sources and clear the credential, then revoke it at the store; each turn's owner check skips a source whose owner is revoked, deactivated or no longer a writer.                                                                                                                                                                                                                                                                                                                              | `server/auth/scim.py`; the sync's turn                                                 |
 | A crawl reads more than its registrant meant, or can write                        | An org-wide role to register, update, rotate, check, sync or remove; the probe requires the store to refuse a write scope; subjects and scopes in the audit row.                                                                                                                                                                                                                                                                                                                                                                        | the crawl probe; `loom.audit_log`                                                      |
 | An id-addressed read confirms a mirrored document exists                          | `get`, `outline`, `download` and the inspects answer `found=false` or leave out an address the reader may not see.                                                                                                                                                                                                                                                                                                                                                                                                                      | the mirror legs                                                                        |
-| A viewer or admin learns what a mirror holds from an op that is not a checked leg | A source's probe, status and `remove`, and an erasure's receipt, answer codes for a mirror; its counts go to a platform admin only.                                                                                                                                                                                                                                                                                                                                                                                                     | the source ops; the erasure handlers                                                   |
+| A viewer or admin learns what a mirror holds from an op that is not a checked leg | A source's probe, status and `remove`, and an erasure's receipt, answer codes for a mirror; its counts, and the purge rows `audit.list` answers under its namespace (`mirror_purges`), go to a platform admin only.                                                                                                                                                                                                                                                                                                                     | the source ops; the erasure handlers; `audit.list`                                     |
 | A new read path shows mirrored documents to everyone                              | Mirrored documents live in a namespace no grant opens and no listing names; a path that does not read the mirror shows none, and no org-wide scope names an `acl-` namespace.                                                                                                                                                                                                                                                                                                                                                           | `check_authorized` (`acl-[0-9a-f]{24}`); the scope helpers ([the mirror](#the-mirror)) |
 | An older build shows mirrored documents                                           | N-1 has no mirror leg, but its org-wide reads return `acl-` rows and so hand out a mirror's name, and its gate admits a wildcard admin token that names it. So no N-1 may serve while a mirror holds rows: the new modes wait for N everywhere, the rollback procedure erases the mirrors with every replica stopped first, and N reports an N-1 heartbeat while a mirror holds rows. An N-1 replica started without that procedure (a bare `helm rollback`) exposes mirror text to an org admin; that residual rests on the procedure. | the rollback procedure; `loom doctor`                                                  |
 | A mirrored document's text reaches every reader through a derived row             | Decision mining and dataset extraction skip mirrored documents; a request that touches a mirror writes nothing derived from it outside the mirror.                                                                                                                                                                                                                                                                                                                                                                                      | the sync; the mark                                                                     |
@@ -3415,6 +3544,45 @@ channel's `read_from`, `name`, `status` and `stopped_at`; an entry made for anot
 build's rewrite of the row leaves in place (`slack_sources.config_of`). With no `team_id`
 in either, a turn takes the workspace of the documents stored, and the token's only when
 none is stored, so another workspace's token is never recorded as the source's.
+
+#### The mining notice
+
+A read channel's entry records whether the notice its members were last told named
+decision mining (`mining_notice`: `named`, `not_named`, or `pending` once the source's
+mining was turned on over it). The call that confirms a notice sets it: an add, an update
+naming channels to add or read again, from the notice it attested; an entry a sync turn
+places, from the source's mining, which its confirmation's notice named; a member-access
+source's turn, `not_named`, since nothing of the mirror is mined. An entry an older build
+wrote holds none, and a turn writes `named` for it on a source that mines and `not_named`
+otherwise (`slack.normalize_mining_notice`), so the upgrade changes no channel's mining.
+An entry that holds no walk keeps none: it is set again when the channel is read.
+
+Turning mining on (`slack_sources.update`, gated by `SLACK_MINING_NOTICE_MIGRATION`) marks
+every entry that holds a walk and is not `named` as `pending` under the namespace's sources
+lease and records when (`mining_on_at`). A turn already running writes its entries back as
+it read them, so the waiting state is derived rather than stored: a channel of a source
+that mines that is read now (a channel item's own entry with status `ok`, or a followed or
+offered channel being read) and whose entry is not `named` shows status
+`mining_pending_notice` (`slack_sources.mining_waiting`), whichever of `pending` and
+`not_named` it holds. `confirm_channels` takes such a channel and stores its confirmation
+in `mining_confirmed` ({channel id: `at`, `notice_sha256`}), which no turn writes. It
+builds the notice before the sources lease, so a source whose mining changed by the time
+it holds the lease is refused, retryable (`OVERLOADED`). The next turn marks the entry
+`named` when the confirmation is not older than the entry's `read_from`, keeping its walk.
+Answers, the work list and the mining leg count an untaken confirmation at once. A channel whose copies stay and that is not read now (past the
+follow limit, archived, or the app removed from it) keeps them unmined, and is neither
+listed nor confirmed: once read again it is listed, or `named` at once by a read again
+that attested the notice that names mining.
+
+The extraction leg skips a Slack document whose channel the source records no entry for
+(`no_entry`), or whose entry holds no walk or is not `named` (`notice`;
+`slack.mining_hold_of`), leaving its `mined` revision unset so it is mined once confirmed.
+Each pass counts the documents it holds (`mining_held_notice`, `mining_held_no_entry` in
+the pass outcome) and sets the gauge `loom.knowledge.source.mining_held` from them. Its
+`pending_extract` counts only what it may mine. `loom decisions extract` refuses such a
+copy, a dry run too (`slack_sources.copy_mining_hold`). It reads the source's follow
+members alone, and an entry an older build wrote by the source's own mining, so on a
+source that does not mine such an entry holds its copies.
 
 ### The follow item
 
@@ -4113,9 +4281,12 @@ installation of a GitHub App that the deployment's operator creates and installs
   read is refused, naming each one, and so is one without `issues: read` and
   `metadata: read`: a source never holds a credential that could write. A permission
   whose name has another shape is refused whatever its level, named
-  `unrecognised_permission`, since what it grants is unknown. An add or a rotate is
-  refused `CREDENTIAL_REFUSED` with reason `permission_refused` and `permissions`, a
-  check answers `reachable: false` with the refusal as its summary, and a turn fails
+  `unrecognised_permission`, since what it grants is unknown. A level is named only as
+  1 to 16 lower-case letters and underscores, as `write` and `admin` are; one of
+  another shape is named `unrecognised_level` after its permission, so a refusal holds
+  none of the answer's other text. An add or a rotate is refused `CREDENTIAL_REFUSED`
+  with reason `permission_refused` and `permissions`, a check answers
+  `reachable: false` with the refusal as its summary, and a turn fails
   `credential_invalid`.
 - **Items.** A `repository` item names `owner` and `name`; its `id` is the two
   lower-cased as `<owner>/<name>`, and a sent `id` must name the same repository in any
@@ -4960,6 +5131,11 @@ statements and census keys against these, and its tests pin each one:
   so the rotation pauses on that build's turns
   ([revalidation](#revalidation)). Both builds take the source's turn lease, so a pass
   never overlaps a turn of the other build.
+- **A paused source waits for N everywhere.** `knowledge.source.update` stores a native
+  source's pause only once every live process runs `365_source_pause_gate.sql`
+  (`SOURCE_PAUSE_MIGRATION`, rule 708 of [rolling upgrades](rolling-upgrades.md)): an
+  older build syncs a paused source and its rewrite of the row's options drops the flag.
+  A resume waits for nothing.
 - **The sync on every workers pod.** N runs the sync worker on every workers pod under
   the Postgres authority while an N-1 leader runs its own pass; both take the same
   per-source turn lease without waiting, so the fleet never runs two turns of one
@@ -5180,6 +5356,14 @@ Each implementing pull request lists its own; these pin the model:
     reader's `get`, `search` and `ask`.
   - An erased namespace's name registered again with a new mirror.
   - N reporting a below-schema heartbeat while a mirror holds rows.
+  - `audit.list` with `mirror_purges` refusing a namespace admin, an org admin and a
+    viewer with one 403 for every namespace before any read, a platform admin with auth
+    off, and a call that names no namespace; answering a platform admin the purge rows
+    of a live and a forgotten mirror under the namespace with `mirror: true`, every
+    field as written and no mirror's name, without the mirror's other rows or another
+    namespace's mirror; keeping `mirror` under a `fields` projection; and answering a
+    namespace the gate refuses as one that holds nothing
+    (`tests/unit/test_audit_mirror_purges.py`).
 - Unit: the list and who may read:
   - The access rule of each kind, mode and `access` under both switches, a worker row
     and an `access` this build does not write stating no rule, and no rule naming a

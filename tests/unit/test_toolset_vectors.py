@@ -8,7 +8,8 @@ import json
 from typing import Any
 
 import pytest
-from loom._toolsets import TOOLSET_MAX_CHARS, canonical_toolset
+from loom._toolsets import canonical_toolset
+from loom.ops import TOOLSET_MAX_CHARS
 
 from server.core.paths import REPO_ROOT
 from server.operations import toolsets

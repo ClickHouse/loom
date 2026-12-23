@@ -5,7 +5,8 @@ row and is judged by its history rules before any read; the count bound is a liv
 its refusal names; items past the reply budget are deferred and read by the answer's one
 `cut.next`, and a deferred item keeps no publication proof of its read; the fields of a
 read of one document are refused beside `items`, and a catalogue card's item beside the
-fields a card refuses, before any read; `fields` projects each item; the receipts name
+fields a card refuses, before any read, while `links` is named in `ignored_args` and no
+item's links are read; `fields` projects each item; the receipts name
 only the items the answer served; and under an audience an item in a namespace it does
 not read answers as a missing one, every continuation reads for the same audience and
 the answer echoes it."""
@@ -314,7 +315,9 @@ async def test_an_item_namespace_s_rules_refuse_the_call_before_any_read(
     labels = {"agent": "bot", "user_id": "u1", "session_id": "-"}
     with request_work.bind(request_work.begin()):
         op = OPERATIONS_BY_NAME["knowledge.get"]
-        policy_gate.keep_call(op, labels, {}, request_id="r", asked=(ORG, NS))
+        policy_gate.keep_call(
+            op, labels, {}, request_id="r", asked=(ORG, NS), exposed_as=("bot", "u1", "-")
+        )
         with pytest.raises(policy_gate.PolicyForbiddenError) as raised:
             await _get(_items("docs/1.md", ("vault", "docs/2.md"), (OTHER, "docs/3.md")))
         await policy_gate.drain()
@@ -451,9 +454,9 @@ async def test_an_answer_echoes_the_audience_it_was_served_for(
     without it as one kept to no audience."""
     op = OPERATIONS_BY_NAME["knowledge.get"]
     with auth_reach.bound(_reach("group:g")):
-        several = gates._echoed(op, await _get(_items("docs/1.md", "docs/2.md", fields=fields)))
+        several = gates.echoed(op, await _get(_items("docs/1.md", "docs/2.md", fields=fields)))
         one = KnowledgeGetInput(org=ORG, namespace=NS, source_uri="docs/1.md", fields=fields)
-        single = gates._echoed(op, await _get(one))
+        single = gates.echoed(op, await _get(one))
     sent = _dumped(several)
     assert sent["audience"] == "group:g"
     assert set(sent) == {"found", "source_uri", "truncated", "cut", "items", "audience"}
@@ -536,9 +539,11 @@ async def test_copied_items_are_measured_as_mcp_fences_them(
         units.reply_chars(item.model_dump(mode="json")) for item in (await _get(asked)).items or []
     ]
     # What the rest take as deferred is measured at the widest `reply_chars`, whatever it is.
-    chars = fetch_items._held(asked, asked.items or [], ReplyBudget(BUDGET, "call")) + sum(
-        sizes[:3]
+    budget = ReplyBudget(BUDGET, "call")
+    held = fetch_items._held(
+        asked, asked.items or [], budget, None, settings.knowledge_fetch_max_items
     )
+    chars = held + sum(sizes[:3])
     asked = asked.model_copy(update={"reply_chars": chars})
     over_http = await _get(asked, chars)
     with bind_budget(ReplyBudget(chars, "call", fences_copied_text=True)):

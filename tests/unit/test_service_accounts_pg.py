@@ -1135,6 +1135,7 @@ def test_a_bot_command_refuses_in_one_line_until_the_step_passed(
         delegation="",
         redirect_uri=[],
         reads_as=[],
+        dry_run=False,
         audience_groups=[],
         replace=False,
         clear_flags=False,

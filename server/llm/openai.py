@@ -24,6 +24,7 @@ from server.clients._retry import unavailable_after_retries
 from server.core.provider_keys import provider_key
 from server.llm import customer, gateway, traits
 from server.llm._retry import retrying
+from server.llm.billing import Billed, Usage
 from server.llm.client import LLMResult
 
 
@@ -56,11 +57,26 @@ class Reply:
     hidden: int
     # In chat completions' words: "stop", "length", "content_filter", "refusal".
     stop_reason: str
+    # Whether the reply showed reasoning whatever its count: a block its content opened
+    # with `<think>`, a reasoning field or item. A starved reply that reports no count
+    # teaches a reserve only with it (traits.note_reply).
+    reasoned: bool = False
 
     @property
     def starved(self) -> bool:
-        """The reply hit the cap with no visible text."""
-        return self.stop_reason == "length" and not self.text.strip()
+        return is_starved(self.stop_reason, self.text)
+
+    @property
+    def usage(self) -> Usage:
+        """Its tokens as the ledger prices them: the prompt count includes the cached
+        share, which bills at a discount."""
+        return Usage(self.tokens_in - self.cached_in, self.tokens_out, cache_read=self.cached_in)
+
+
+def is_starved(stop_reason: str, text: str) -> bool:
+    """A reply that hit the cap with no visible text. A function rather than the property
+    alone, so the judges that re-send such a reply can fingerprint it."""
+    return stop_reason == "length" and not text.strip()
 
 
 class Wire(Protocol):
@@ -113,38 +129,56 @@ def effort_for(model: str, wanted: str = "") -> str:
     return wanted or floor
 
 
+def _error_body(r: httpx.Response) -> Any:
+    """The decoded body of a 400, which the refusal readers learn from; None for any
+    other status or a body that is not JSON."""
+    if r.status_code != 400:
+        return None
+    try:
+        return r.json()
+    except Exception:  # noqa: BLE001 — an undecodable 400 teaches nothing; the caller raises it
+        return None
+
+
 def learn_from_refusal(wire: Wire, model: str, r: httpx.Response, payload: dict[str, Any]) -> bool:
     """Whether a 400 taught something about the model (the call is then re-sent)."""
-    if r.status_code != 400:
-        return False
-    try:
-        body = r.json()
-    except Exception:  # noqa: BLE001 — an undecodable body is not a refusal
+    body = _error_body(r)
+    if body is None:
         return False
     if traits.learn_output_limit(model, body):
         return True
     if traits.starved_error(body):
-        # Reasoning spent at least the whole cap: the reserve grows to twice it,
-        # so each starved try doubles the room up to the ceiling.
-        cap_field = wire.cap_field(payload)
-        cap = int(payload[cap_field]) if cap_field else 0
-        traits.note_hidden(model, max(cap, traits.STARVED_FLOOR))
-        return True
-    t = traits.traits(model)
-    sent = wire.effort(payload)
-    if sent:
-        lower = traits.lower_effort(body, sent)
-        if lower is not None:
-            t.effort = lower
-            # A refused effort above the new floor (a pin, a client's own) would go
-            # out again unchanged: the field is dropped below instead.
-            if effort_for(model, sent) != sent:
-                return True
-    name = traits.refused_field(body, payload, wire.optional)
-    if name is None:
+        # A starved 400 refuses no field, even when its param names the cap: `resend_starved`
+        # re-sends it when it has room, and the caller raises it when not.
         return False
-    t.refused.add(name)
-    return True
+    return traits.learn_refusal(model, body, payload, wire.optional, wire.effort(payload))
+
+
+def resend_starved(
+    wire: Wire, model: str, cap: int, r: httpx.Response, payload: dict[str, Any]
+) -> dict[str, Any] | None:
+    """The request to re-send when `r` is a starved 400 (`traits.starved_error`), noted
+    as a cut reply that showed reasoning (`traits.note_reply`): `payload` at
+    `traits.resend_payload`'s cap from `cap`, the caller's own. None for any other answer,
+    or when `payload` already had the room. The rule is in server/llm/traits.py."""
+    cap_field = wire.cap_field(payload)
+    body = _error_body(r)
+    if cap_field is None or body is None or not traits.starved_error(body):
+        return None
+    traits.note_reply(model, 0, starved=True, reasoned=True)
+    return traits.resend_payload(model, cap, payload, cap_field)
+
+
+def _resend_cut(
+    wire: Wire, model: str, cap: int, reply: Reply, payload: dict[str, Any]
+) -> dict[str, Any] | None:
+    """The request to re-send when `reply`, the answer to `payload`, hit its cap with no
+    visible text: `payload` at `traits.resend_payload`'s cap from `cap`, the caller's own.
+    None for any other reply, or when `payload` already had the room."""
+    cap_field = wire.cap_field(payload)
+    if cap_field is None or not reply.starved:
+        return None
+    return traits.resend_payload(model, cap, payload, cap_field)
 
 
 # The Responses API refuses a smaller `max_output_tokens`.
@@ -201,10 +235,11 @@ class Responses:
     def reply(self, data: Any) -> Reply:
         """The text of the `output_text` parts of the message items (reasoning
         items carry none), and the usage."""
+        items = [item for item in data.get("output") or [] if isinstance(item, dict)]
         parts = [
             part
-            for item in data.get("output") or []
-            if isinstance(item, dict) and item.get("type") == "message"
+            for item in items
+            if item.get("type") == "message"
             for part in item.get("content") or []
             if isinstance(part, dict)
         ]
@@ -216,6 +251,7 @@ class Responses:
             cached_in=min(count(data, "usage", "input_tokens_details", "cached_tokens"), tokens_in),
             hidden=count(data, "usage", "output_tokens_details", "reasoning_tokens"),
             stop_reason=_stop_reason(data, parts),
+            reasoned=any(item.get("type") == "reasoning" for item in items),
         )
 
 
@@ -273,36 +309,9 @@ async def _post(
     return r
 
 
-def _report(gen: Any, model: str, call: Call, reply: Reply) -> None:
-    """The call's cost to the ledger, and its usage and bounded content to its
-    span. Fail-quiet, so attribution never breaks the completion."""
-    try:
-        from server.observability.cost_accumulator import is_priced, report_llm
-
-        # The prompt count includes the cached share, which bills at a discount,
-        # so the ledger takes the split.
-        report_llm(
-            model, reply.tokens_in - reply.cached_in, reply.tokens_out, cache_read=reply.cached_in
-        )
-        gen.record_usage(
-            reply.tokens_in,
-            reply.tokens_out,
-            priced=is_priced(model),
-            cached_input_tokens=reply.cached_in,
-            price_model=model,
-        )
-        # Bounded prompt + completion, and the prompt-version link. Here
-        # rather than at the call sites because this is the only place
-        # that holds the system prompt, the user prompt AND the model's
-        # reply together — and it covers every caller by construction.
-        gen.record_content(system=call.system, user=call.user, output=reply.text)
-    except Exception:  # noqa: BLE001 — content capture must not fail the call
-        pass
-
-
 class OpenAILLMClient:
     # The module that reports this client's usage (usage meter).
-    usage_reporter: ClassVar[str] = "server.llm.openai"
+    usage_reporter: ClassVar[str] = "server.llm.billing"
     provider = "openai"
     # What /v1/health and an error's detail call this client's calls.
     _source = "openai:responses"
@@ -365,28 +374,34 @@ class OpenAILLMClient:
         from server.observability.genai import generation_span
         from server.observability.provider_health import recording
 
-        # Span covers the WHOLE retry loop: only the last attempt's usage is
-        # returned, so timing a single attempt would under-report latency.
+        billed = Billed(self._price_model)
+        # Span covers the WHOLE retry loop, so its duration is the latency the
+        # caller paid; timing a single attempt would under-report it.
         with generation_span(provider=self.provider, model=self.model) as gen:
-            # A failure after the retries (or a non-retryable one, or an
-            # unreadable answer) marks the provider failing for /v1/health.
-            with unavailable_after_retries(self.provider, self.model), recording(self._source):
-                reply = await self._send(call, who, gen)
-            _report(gen, self._price_model, call, reply)
+            try:
+                # A failure after the retries (or a non-retryable one, or an
+                # unreadable answer) marks the provider failing for /v1/health.
+                with unavailable_after_retries(self.provider, self.model), recording(self._source):
+                    reply = await self._send(call, who, gen, billed)
+            finally:
+                # Also when the call fails after a billed reply (a starved reply whose
+                # re-send was refused or ran out of retries): its span carries that spend.
+                billed.record(gen)
+            gen.record_content(system=call.system, user=call.user, output=reply.text)
+        total = billed.total()
         return LLMResult(
             text=reply.text,
-            tokens_in=reply.tokens_in,
-            tokens_out=reply.tokens_out,
+            tokens_in=total.total_input,
+            tokens_out=total.output,
             provider=self.provider,
             model=self.model,
-            cached_input_tokens=reply.cached_in,
+            cached_input_tokens=total.cache_read,
             stop_reason=reply.stop_reason,
         )
 
-    async def _send(self, call: Call, who: customer.Customer, gen: Any) -> Reply:
-        """The reply after the retries. Within an attempt, a 400 that teaches the
-        model's traits re-sends the call without what it refused, and a reply
-        that reasoning starved is re-sent once with room."""
+    async def _send(self, call: Call, who: customer.Customer, gen: Any, billed: Billed) -> Reply:
+        """The call's answer, each reply it reads, retries included, added to `billed`.
+        A refusal and a starved reply are re-sent by the rules in server/llm/traits.py."""
         client = _http_client()
         wire, model = self._wire, self.model
         url = f"{self._root().rstrip('/')}{wire.path}"
@@ -395,33 +410,40 @@ class OpenAILLMClient:
             "Content-Type": "application/json",
             **customer.headers(who),
         }
+        # Kept across the retries, so a retry sends the cap a re-send raised.
         payload = wire.payload(model, call)
         async for attempt in retrying(self.provider):
             with attempt:
                 gen.note_attempt()
                 r = await _post(client, url, headers, payload)
-                for _ in range(traits.MAX_NEGOTIATION):
-                    # A refused field or effort: re-send without it.
-                    if not learn_from_refusal(wire, model, r, payload):
-                        break
-                    payload = wire.payload(model, call)
+                # Each answer but the last may be re-sent (a starved 400 or a cut reply with
+                # room, a refusal rebuilt): at most traits.MAX_RESENDS per attempt, of any
+                # kind.
+                for _ in range(traits.MAX_RESENDS):
+                    again = resend_starved(wire, model, call.max_tokens, r, payload)
+                    if again is not None:
+                        payload = again
+                    elif learn_from_refusal(wire, model, r, payload):
+                        # Without what it refused, at a first send's cap.
+                        payload = wire.payload(model, call)
+                    else:
+                        reply = self._read(url, r, billed)
+                        again = _resend_cut(wire, model, call.max_tokens, reply, payload)
+                        if again is None:
+                            return reply
+                        payload = again
                     r = await _post(client, url, headers, payload)
-                reply = self._read(url, r)
-                traits.note_hidden(model, reply.hidden)
-                cap_field = wire.cap_field(payload)
-                if reply.starved and cap_field:
-                    # Reasoning spent the whole cap: once more with room.
-                    payload[cap_field] = traits.starved_cap(
-                        model, int(payload[cap_field]), reply.hidden
-                    )
-                    r = await _post(client, url, headers, payload)
-                    reply = self._read(url, r)
-                return reply
+                return self._read(url, r, billed)
         raise RuntimeError("LLM retry loop exited without result")
 
-    def _read(self, url: str, r: httpx.Response) -> Reply:
-        """The reply of an answer that is neither an HTTP error nor a failed response."""
+    def _read(self, url: str, r: httpx.Response, billed: Billed) -> Reply:
+        """The reply of an answer that is neither an HTTP error nor a failed response. Every
+        reply read is billed and teaches the model's reserve, so it is added to `billed`
+        and noted (`traits.note_reply`) here."""
         _raise_for_status(r, self._source)
         data = r.json()
         _raise_for_failed(data, url, self._source)
-        return self._wire.reply(data)
+        reply = self._wire.reply(data)
+        billed.add(reply.usage)
+        traits.note_reply(self.model, reply.hidden, starved=reply.starved, reasoned=reply.reasoned)
+        return reply

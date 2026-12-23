@@ -223,7 +223,7 @@ from server.code.app.symbol import (
 from server.code.app.symbol_history import handle_code_symbol_history
 from server.code.app.why import handle_code_why
 from server.operations.base import Operation, Role
-from server.operations.reply_shape import ReplyShape
+from server.operations.reply_shape import OFFSET, ReplyShape
 
 OPERATIONS: list[Operation] = [
     Operation(
@@ -244,6 +244,7 @@ OPERATIONS: list[Operation] = [
             narrow=("top_k", "token_budget", "bodies"),
             replaced_by_next=("next_cursor", "has_more"),
         ),
+        audience_split=CodeSearchInput.splits_audience,
     ),
     Operation(
         name="code.ask",
@@ -548,9 +549,17 @@ OPERATIONS: list[Operation] = [
         handler=result_lessons.WithLessons(handle_code_context_pack, result_lessons.pack_paths),
         idempotent=True,
         required_role=Role.VIEWER,
-        # Cut where the reply is largest, with no continuation: a task's pack is built
-        # around a `code.search`, which may ask a model, as a replay would again.
-        reply_shape=ReplyShape(kind="items", narrow=("token_budget", "sections")),
+        # The pack's text, then its lessons, continued by replaying the call. A task's
+        # briefing is built around a `code.search`, which may ask a model: a cut parks the
+        # search's hits (`reply_budget.PINNERS`), and each replay builds the briefing from
+        # them with no search.
+        reply_shape=ReplyShape(
+            kind="items",
+            paths=("lessons",),
+            lead=("context",),
+            narrow=("token_budget", "sections"),
+            resume=OFFSET,
+        ),
     ),
     Operation(
         name="code.examples",
@@ -702,8 +711,11 @@ OPERATIONS: list[Operation] = [
         # trunk and each branch that takes its readers): a directory write and a registry
         # write, each branch's after a read of the trunk's row under its claims, and a
         # maintainer sync; a forced registry refresh after the writes, and on a trunk one
-        # listing read for the answer. An inheritance change: a registry write and a
-        # forced refresh, after two grant reads on a restricted repository
+        # listing read for the answer; a restriction then reads the stored audience grants
+        # and drops `public` from them. An inheritance change: a registry write and a
+        # forced refresh, after two grant reads on a restricted repository. An audience
+        # grants change: the directory row and the stored grants read, a dry run's counts
+        # (four per namespace it reaches) and grant read, and one governed write
         idempotent=True,
         required_role=Role.ADMIN,
         audit=True,

@@ -1,8 +1,9 @@
 """`facts.traverse` with `closure` against ClickHouse: the relation a namespace marks
 transitive, followed from a seed in each direction through the facts memories state, with
-the chain behind each node, and with and without the support test. A relation the
-namespace does not mark transitive is refused with the command that marks it. Each test
-writes through the handlers in its own org."""
+the chain behind each node, and with and without the support test. An alias walks as the
+relation's name and the inverse the other way. A relation the namespace does not mark
+transitive is refused with the command that marks it. Each test writes through the
+handlers in its own org."""
 
 from __future__ import annotations
 
@@ -93,14 +94,19 @@ def _admin(org: str) -> Iterator[None]:
         set_current_auth(before)
 
 
-async def _relation(org: str, name: str, *, transitive: bool) -> None:
+async def _relation(org: str, name: str, *, transitive: bool, **fields: Any) -> None:
     from server.identity.api.models_namespace_catalog import NamespaceRegisterOntologyInput
     from server.identity.app.namespace_ontology import handle_namespace_register_ontology
 
     with _admin(org):
         await handle_namespace_register_ontology(
             NamespaceRegisterOntologyInput(
-                org=org, namespace=NS, kind="relation_verb", name=name, transitive=transitive
+                org=org,
+                namespace=NS,
+                kind="relation_verb",
+                name=name,
+                transitive=transitive,
+                **fields,
             )
         )
 
@@ -202,3 +208,30 @@ async def test_a_relation_not_marked_transitive_is_refused(org: str) -> None:
     with pytest.raises(ValidationError) as unknown:
         await _closure(org, "out", relation="owns")
     assert unknown.value.message.startswith("no relation owns in namespace closure;")
+
+
+async def test_an_alias_walks_as_its_name_and_the_inverse_the_other_way(org: str) -> None:
+    # Fails when a closure over an alias or the inverse is refused, a hop reads only the
+    # spelling sent, or the inverse walks the direction it was sent.
+    await _relation(org, "depends_on", transitive=True, aliases=["requires"], inverse="needed_by")
+    await _states(org, "deps/checkout", ("checkout", "depends_on", "cart"))
+    await _states(org, "deps/cart", ("cart", "requires", "pricing"))
+    await _states(org, "deps/payment", ("payment", "depends_on", "checkout"))
+    await _states(org, "deps/billing", ("billing", "requires", "checkout"))
+
+    out = await _closure(org, "out", relation="requires")
+    assert _reached(out) == {
+        "cart": (1, ["checkout", "cart"], [("checkout", "cart", DEPENDS, "out")]),
+        "pricing": (
+            2,
+            ["checkout", "cart", "pricing"],
+            [("checkout", "cart", DEPENDS, "out"), ("cart", "pricing", "requir", "out")],
+        ),
+    }
+    assert _reached(await _closure(org, "out", relation="depends_on")) == _reached(out)
+    needed_by = await _closure(org, "out", relation="needed_by")
+    assert _reached(needed_by) == {
+        "payment": (1, ["checkout", "payment"], [("checkout", "payment", DEPENDS, "in")]),
+        "billing": (1, ["checkout", "billing"], [("checkout", "billing", "requir", "in")]),
+    }
+    assert _reached(await _closure(org, "in", relation="needed_by")) == _reached(out)

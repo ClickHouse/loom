@@ -143,20 +143,26 @@ class DocFilter:
 class HeldScope:
     """The held documents of an erasure's scope, read once per step."""
 
-    namespaces: tuple[str, ...]  # namespaces of the scope with an active hold
+    # Namespaces of the scope with an active hold, and in a replay after a ClickHouse
+    # restore those of the heads its erasure covered (`steps_held.covered_heads`).
+    namespaces: tuple[str, ...]
     # (mirror, namespace) of each mirror of `namespaces`, which its namespace's holds keep
     mirrors: tuple[tuple[str, str], ...] = ()
     docs: tuple[tuple[str, str, str], ...] = ()  # (namespace, source_uri, source_name)
     doc_keys: tuple[int, ...] = ()  # cityHash64(namespace, source_uri) of `docs`, read with them
     version_ids: tuple[int, ...] = ()  # chunk versions of the held documents
-    # Of the originals the held documents name, in a stored version or at a head not yet
-    # published, those an upload record of the erased user names, under the Postgres
+    # Of the originals the held documents name, in a stored version, at a head not yet
+    # published or in a version stored or not yet settled at such a head's address,
+    # those an upload record of the erased user names, under the Postgres
     # authority: the list a replay's delete of the user's upload records binds
     # (`by_address`). Empty for a namespace's scope and under the ClickHouse authority.
     held_uploads: tuple[tuple[str, str], ...] = ()
     # The only originals of a held namespace the erasure deletes. A namespace's scope:
     # those an erasable head names and no held head does. A user's: the user's own that
     # no stored version of a held document names, whether a head names them or not.
+    # Neither holds an original a held head not yet published names, one a delivery not
+    # yet settled at such a head's address names, or one a version stored there names:
+    # for a user any stored version, for a namespace the stored head.
     erasable_blobs: tuple[tuple[str, str], ...] = ()
     _erasable_set: frozenset[tuple[str, str]] = field(init=False, repr=False, compare=False)
 

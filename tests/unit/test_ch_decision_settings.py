@@ -18,7 +18,7 @@ import asyncio
 from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -31,28 +31,35 @@ from server.auth import (
     ceiling_access,
     consent,
     namespace_labels,
+    reader_identity,
     revocation,
     scim,
     scim_people,
 )
 from server.auth.alias_rows import AliasClaim
 
-# Imported before the unit suite's stand-in replaces the module's function for every gate
-# check (`_no_label_state`).
+# Imported before the unit suite's stand-ins replace the module's function for every gate
+# check and its read of an org's removal entries for every test (`_no_label_state`).
 from server.auth.namespace_labels import _load as load_label_settings
+from server.auth.namespace_labels import _load_removals
 from server.auth.reader_identity import ReaderIdentity
+from server.code.api.models_repos import CodeRepoAddBranchInput
 from server.code.app import repo_admin
 from server.code.app.index import mirrors, repo_registry, retire
 from server.code.app.index import registry as code_registry
-from server.core import ch, control_state, grant_cache, idempotency, lease_writes
+from server.code.store.index import code_repo_audience
+from server.core import backup_points, ch, control_state, grant_cache, idempotency, lease_writes
 from server.core.ch_params import chunks
+from server.core.store import governance_outbox
 from server.erasure.app import org_delete, speaker_entries, speaker_saga
-from server.erasure.domain.held_scope import include
+from server.erasure.domain.held_scope import HeldScope, include
 from server.erasure.domain.speaker_match import HashedPerson
 from server.erasure.store import (
     census,
     hold_waits,
+    removal_markers,
     speaker_code_rows,
+    steps_held,
     steps_living_documents,
     steps_memory,
     steps_pg,
@@ -63,6 +70,7 @@ from server.erasure.store.predicates import CONSENT_PERSON
 from server.erasure.store.speaker_items import Item, decision_item
 from server.erasure.store.steps_held import ReleaseKeys
 from server.identity.app import direct_roles, namespace_classification
+from server.identity.store import grants as grants_store
 from server.identity.store import instance_transfers
 from server.insights.store import sql_access as sql_access_store
 from server.knowledge.api.models_access_explain import KnowledgeAccessExplainInput
@@ -74,6 +82,7 @@ from server.knowledge.app import (
     source_access,
     source_search,
 )
+from server.knowledge.app import sources as source_ops
 from server.knowledge.app.copy_freshness import Withheld
 from server.knowledge.app.search import HybridSearchQuery
 from server.knowledge.app.source_access import ReadPlan
@@ -219,6 +228,31 @@ async def _mirror_check(client: _SettingsRecorder) -> None:
         patch.setattr(ReadPlan, "_check", check)
         await plan.check([{"chunk_idx": 0}])
     assert not plan.failed
+
+
+async def _mirror_confirm(client: _SettingsRecorder) -> None:
+    """The plan's read of the rows of the copies past their source's recheck age, which
+    decides the copies a recheck asks about: a wrong read serves one."""
+    key = ("acl-mirror", "11111111-2222-4333-8444-555555555555")
+    plan = ReadPlan(
+        "acme",
+        sources={key: "docs"},
+        listing_starts={key: datetime(2026, 1, 1, tzinfo=UTC)},
+        recheck_ages={key: source_access.RecheckAge(60, "gdrive")},
+    )
+    document = {
+        "namespace": key[0],
+        "source_uri": f"gdrive:f1#{key[1]}",
+        "tags": [f"source-id:{key[1]}"],
+    }
+    copy = source_access.Admitted("docs", dict(document), document)
+    # No row comes back: the copy is withheld.
+    assert await plan.confirm([copy]) == []
+    assert not plan.failed
+    # The rows' read (`documents.page_documents`), whose table the record cuts off.
+    assert [sql[:48] for sql, _ in client.sent] == [
+        "SELECT namespace, source_uri, title, source_link"
+    ]
 
 
 async def _mirror_admission(client: _SettingsRecorder) -> None:
@@ -372,6 +406,21 @@ async def _hold_release_residue(client: _SettingsRecorder) -> None:
     await census.document_residue("acme", "namespace", "docs", keys, ch=client)  # type: ignore[arg-type]
 
 
+async def _erasable_pages(client: _SettingsRecorder) -> None:
+    """The pages of a held namespace's unheld documents, which an erasure beside a legal
+    hold deletes under include filters: the read of the first page, which lists none."""
+    pages = steps_held.erasable_pages(
+        "acme",
+        "user_id",
+        "ada",
+        HeldScope(namespaces=("legal",)),
+        user_id="ada",
+        spellings=["ada"],
+        ch=client,  # type: ignore[arg-type]
+    )
+    assert [page async for page in pages] == []
+
+
 async def _held_originals(client: _SettingsRecorder) -> None:
     """A document purge's hold read: the count of the namespace's active holds, sent and
     then answered as one hold, and the originals the stored versions of its held
@@ -413,6 +462,29 @@ async def _list_ties(client: _SettingsRecorder) -> None:
         patch.setattr(client, "query_all", query_all)
         await aliases.verified_ties("acme", ["ada@example.com", "bo@chat.example"], ch=client)
     assert len(client.sent) == 3
+
+
+async def _alias_holders(client: _SettingsRecorder) -> None:
+    """The persons a list of addresses, and the addresses granted on a namespace, name as
+    verified aliases, which fold the grants a reconciler reads before it grants again
+    (`grants.resolve`): the verified aliases at the addresses, then the admission of an
+    alias found."""
+    record = client.query_all
+    keys = ("tie_key", "owner_email", "contact_email", "alias")
+    found = iter([[dict(zip(keys, ("bo@chat.example", "bob", "bo@chat.example", 1), strict=True))]])
+
+    async def query_all(
+        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **kw: Any
+    ) -> list[dict[str, Any]]:
+        rows = await record(sql, params, settings, **kw)
+        return next(found, rows)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", query_all)
+        await aliases.alias_holders(
+            "acme", ["ada@example.com", "bo@chat.example"], granted_on=["docs"], ch=client
+        )
+    assert len(client.sent) == 2
 
 
 async def _org_deletion_count(client: _SettingsRecorder) -> None:
@@ -485,6 +557,32 @@ async def _provisioning_decision(client: _SettingsRecorder) -> None:
     assert "loom.sso_links" in client.sent[-1][0]
 
 
+async def _receipt_marking(client: _SettingsRecorder) -> None:
+    """The statements that decide which receipts an erasure marks before it deletes them:
+    the receipt stream's start, the hours holding such receipts, each slice's insert of
+    their markers and the check that finds none of them unmarked."""
+
+    async def one(sql: str, params: Any = None, settings: Any = None, **_: Any) -> Any:
+        client._record(sql, settings)  # the stream's start; no receipt unmarked
+        return _Counts(applied_at=datetime(2026, 1, 1))
+
+    async def hours(sql: str, params: Any = None, settings: Any = None, **_: Any) -> Any:
+        client._record(sql, settings)
+        return [_Counts(h=datetime(2026, 1, 1), n=1)]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_one", one)
+        patch.setattr(client, "query_all", hours)
+        await removal_markers.mark_erased(
+            "loom.read_receipts",
+            "org = {org:String}",
+            {"org": "acme"},
+            ch=client,  # type: ignore[arg-type]
+        )
+    assert client.sent[-2][0].startswith("INSERT INTO loom.audit_removal_markers")
+    assert client.sent[-1][0].startswith("SELECT count() AS unmarked FROM loom.read_receipts")
+
+
 async def _scim_deactivation(client: _SettingsRecorder) -> None:
     """The SCIM deactivation check of one address under the ClickHouse authority, whose
     row refuses the address."""
@@ -549,12 +647,14 @@ async def _repo_add_registry_read(client: _SettingsRecorder) -> None:
                 git_remote="https://github.com/o/x",
                 provider="github",
                 branch="main",
-                classification="standard",
-                join_policy="open",
-                github_token="",
-                path_prefixes=[],
-                exclude=[],
                 remote_head="abc",
+                entry=repo_admin.EntryKeywords(
+                    classification="standard",
+                    join_policy="open",
+                    github_token="",
+                    path_prefixes=[],
+                    exclude=[],
+                ),
             )
 
 
@@ -716,6 +816,57 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "hold release residue": _hold_release_residue,
+    # The live grants a person's spellings fold onto, which decide the grants a reconciler
+    # writes (`grants.resolve`).
+    "grants a spelling folds onto": lambda c: grants_store.covering(
+        "acme",
+        "docs",
+        ["ada@example.com"],
+        held={"ada2@example.com": "ada"},
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # The reads of the legal holds an erasure works beside (`steps_held._read`), whose
+    # answers say which documents and originals its steps keep. First the two at the
+    # addresses of the held heads committed in Postgres and not yet published: where a
+    # row of the user's is stored, and the originals the versions stored there name.
+    "user rows at unpublished held heads": lambda c: steps_held._users_rows_at(
+        "acme",
+        ["legal"],
+        ["ada"],
+        [("legal", "doc://held")],
+        owners={},
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "versions stored at unpublished held heads": lambda c: steps_held._stored_at(
+        "acme",
+        steps_held.Unpublished([("legal", "doc://held", "", "", "")], []),
+        user=True,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "held namespaces": lambda c: steps_held._holders("acme", ["legal"], ch=c),  # type: ignore[arg-type]
+    "hold targets": lambda c: steps_held.held_sets("acme", ["legal"], owners={}, ch=c),  # type: ignore[arg-type]
+    "held scope": lambda c: steps_held.held_scope(
+        "acme",
+        "user_id",
+        "ada",
+        user_id="ada",
+        spellings=["ada"],
+        holders=(["legal"], {}),
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "erasable pages beside a hold": _erasable_pages,
+    "hold release keys": lambda c: steps_held.release_keys(
+        "acme",
+        "legal",
+        ["doc://held"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "hold release vectors": lambda c: steps_held.released_have_vectors(
+        "acme",
+        "legal",
+        ["doc://held"],
+        ch=c,  # type: ignore[arg-type]
+    ),
     # The originals a document purge keeps beside a hold, read next to its delete.
     "purge held originals": _held_originals,
     "erasure catalog walk": _catalog_walk,
@@ -754,6 +905,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # check an alias write runs.
     "verified aliases": lambda c: aliases.verified_tie("acme", "ada", ch=c),
     "list's verified ties": _list_ties,
+    "aliases a grant fold reads": _alias_holders,
     "alias admission": lambda c: alias_rows.admitted("acme", {("ada", "ada2@example.com")}, c),
     "alias claim check": lambda c: alias_rows.check(
         "acme", [AliasClaim("ada", "ada2@example.com", alias_rows.ADMIN, alias_rows.PENDING)]
@@ -764,6 +916,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     "org deletion count": _org_deletion_count,
     "repository add registry read": _repo_add_registry_read,
+    "erased receipt markers": _receipt_marking,
     "provisioning decision": _provisioning_decision,
     "scim deactivation check": _scim_deactivation,
     # A person's consent to a bot, by bot and person and by its whole key, the consents a
@@ -795,11 +948,17 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     "group consents of an org": lambda c: consent.admin_count("acme"),
     "group consents covering a person": _group_consents_covering,
+    # A person's own consent that binds audiences, which refuses them a group consent's token.
+    "delegation consent that binds audiences": lambda c: consent.binding_consent(
+        "acme", "helpdesk", ["ada", "user:ada"]
+    ),
     "group consent listing": lambda c: consent.admin_listing("acme", view=None, limit=10),
     "revocation refresh": lambda c: revocation.refresh(),
     "revocation keyed read": lambda c: revocation._read_revocations(["ada-token"]),
     "revocation outright read": lambda c: revocation.revoked_outright("ada-token"),
     "grant load": lambda c: grant_cache._load(("acme", "ada@example.com"), None, None),
+    # The removal entries that decide which labelled rows a read hides.
+    "label removals": lambda c: _load_removals("acme"),
     "restricted namespaces of an org": lambda c: _restricted_rows(
         lambda: namespace_classification.restricted_set("acme")
     ),
@@ -812,8 +971,15 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "mirror permission check": _mirror_check,
+    "mirror recheck row read": _mirror_confirm,
     "mirror access set admission": _mirror_admission,
     "fresh read access check": _fresh_access_check,
+    # Whether an address a bot mapping names is a person's, which drops it from what the bot
+    # reads, and the uncached check that refuses a mapping adding one.
+    "mapped person check": lambda c: reader_identity.check_persons("acme", ["desk@example.com"]),
+    "mapping person refusal": lambda c: source_ops._refuse_persons(
+        "acme", {"desk": ("user:desk@example.com", "group:support")}
+    ),
     "access explanation": _access_explanation,
     "retirement page": lambda c: source_retirements.page(("", ""), ch=c),  # type: ignore[arg-type]
     "retirement pending": lambda c: source_retirements.pending(_ITEM, ch=c),  # type: ignore[arg-type]
@@ -1157,11 +1323,56 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # The gate's label step decides every request on the first; a label check on the second.
     "namespace label settings": lambda c: load_label_settings("acme"),
     "namespace incarnations": lambda c: namespace_labels._incarnations("acme", ["team"]),
+    # Which repositories an audience reads, the rows a writer of them compares and
+    # replaces, and whether a configuration change is audited already.
+    "repository audience grants": lambda c: code_repo_audience.load_org("acme"),
+    "repository audience rows": lambda c: code_repo_audience.read_many("acme", ["code-app"]),
+    "repository audience change audited": lambda c: code_repo_audience.change_audited(
+        "acme", "code-app", "code.repo.audience_grants", "c" * 64
+    ),
+    # The oldest replay start of a restorable backup decides which journal keys go.
+    "journal keys a backup still needs": lambda c: backup_points.oldest_replay_start(
+        730,
+        ch=c,  # type: ignore[arg-type]
+    ),
     # A namespace erasure's receipt counts the transcriptions it cuts by this read.
     "open transcriptions of an erased namespace": lambda c: ingestions.open_in_lane(
         "acme",
         ["team", "acl-" + "0" * 24],
         lane=Lane.TRANSCRIBE,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # The governance journal's drainer drops an outbox day once these ids are all held and
+    # the rows it read of the absent ones journalled, and reads a straggler window's ids
+    # only when its count differs.
+    "outbox day ids before the day is dropped": lambda c: governance_outbox.day_ids(
+        date(2026, 3, 1),
+        governance_outbox.FIRST_ID,
+        10,
+        in_pg=False,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "outbox rows of the absent ids before the day is dropped": lambda c: (
+        governance_outbox.rows_by_id(
+            datetime(2026, 3, 1),
+            datetime(2026, 3, 2),
+            [governance_outbox.FIRST_ID],
+            in_pg=False,
+            ch=c,  # type: ignore[arg-type]
+        )
+    ),
+    "outbox straggler window count": lambda c: governance_outbox.window_count(
+        datetime(2026, 3, 1),
+        datetime(2026, 3, 2),
+        in_pg=False,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "outbox straggler window ids": lambda c: governance_outbox.window_ids(
+        datetime(2026, 3, 1),
+        datetime(2026, 3, 2),
+        (datetime(2026, 3, 1), governance_outbox.FIRST_ID),
+        10,
+        in_pg=False,
         ch=c,  # type: ignore[arg-type]
     ),
 }
@@ -1217,6 +1428,30 @@ async def _page_entry_retirement(client: _SettingsRecorder) -> None:
     assert [sql.split()[0] for sql, _ in client.sent] == ["SELECT", "INSERT"]
 
 
+async def _branch_entry_directory_row(client: _SettingsRecorder) -> None:
+    """The directory row of the entry a branch is added from, read for the access the
+    branch takes; the classification snapshot answers with no statement, and the entry's
+    registry row is the caller's to read (none here)."""
+
+    async def unrestricted(org: str, namespace: str) -> bool:
+        return False
+
+    entry = repo_registry.row_to_config({"org": "acme", "namespace": "code-app", "repo": "o/x"})
+    asked = CodeRepoAddBranchInput(
+        org="acme", namespace="code-app", branch="dev", inherits_trunk_access=False
+    )
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(namespace_classification, "is_restricted", unrestricted)
+        await repo_admin._taken_from(asked, entry, None)
+    assert "loom.namespaces" in client.sent[-1][0]
+
+
+async def _repository_directory_row(client: _SettingsRecorder) -> None:
+    """The directory row the repository handlers decide by."""
+    await repo_admin._directory_row(client, "acme", "code-app")
+    assert "loom.namespaces" in client.sent[-1][0]
+
+
 # The registry's other reads that decide, each driven against the recording client, and
 # whether the function reads at sequential consistency itself.
 REGISTRY_READS: dict[str, tuple[Callable[[_SettingsRecorder], Awaitable[Any]], bool]] = {
@@ -1226,6 +1461,17 @@ REGISTRY_READS: dict[str, tuple[Callable[[_SettingsRecorder], Awaitable[Any]], b
     # `code.repo.add_branch` refuses on it, or seals the branch's row from its token.
     "row an access change replaces and a branch add opens": (
         lambda c: repo_registry.live_row(_ENTRY, c),
+        True,
+    ),
+    # A registration takes a name back restricted by it, `code.repo.set_access` holds a
+    # write to it and finds a branch's access in it, and a retirement is refused by it.
+    # Each caller that decides access reads it in order, under its claims or its own
+    # `sequential_reads()`.
+    "directory row the repository handlers decide by": (_repository_directory_row, False),
+    # `code.repo.add_branch` registers the branch restricted or closed by it, and reads
+    # it in order itself: its first read holds no claim.
+    "directory row a branch takes its entry's access from": (
+        _branch_entry_directory_row,
         True,
     ),
     # The registrar registers, opens, narrows or widens the namespace's directory row by
@@ -1263,6 +1509,7 @@ async def test_a_registry_read_that_decides_sends_the_cache_off(
 
 
 @pytest.mark.claim_cap  # the grant cache reads through its own statement here
+@pytest.mark.page_documents  # a copy's row read is a decision statement too
 @pytest.mark.parametrize("funnel", sorted(FUNNELS))
 async def test_every_statement_of_a_decision_funnel_sends_the_cache_off(
     funnel: str, monkeypatch: pytest.MonkeyPatch

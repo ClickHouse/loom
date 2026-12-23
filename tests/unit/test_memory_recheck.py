@@ -229,7 +229,8 @@ def test_every_write_input_takes_the_fields_and_refuses_a_clear_with_a_time(
             model(**base, **bad)
 
 
-def test_a_read_only_row_refuses_a_recheck_field_only_where_it_changes_what_a_restatement_writes(
+@pytest.mark.asyncio
+async def test_a_read_only_row_refuses_a_recheck_field_only_where_it_changes_what_a_restatement_writes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(mw, "naive_utc_now", lambda: _NOW)
@@ -244,7 +245,7 @@ def test_a_read_only_row_refuses_a_recheck_field_only_where_it_changes_what_a_re
     ahead = locked.model_copy(update={"recheck_at": _NOW + timedelta(days=1)})
     passed = locked.model_copy(update={"recheck_at": _NOW - timedelta(days=1)})
     weekly = passed.model_copy(update={"recheck_after_seconds": _WEEK})
-    assert mw._guard_existing_row(locked, restated, "") == (True, None)
+    assert (await mw._guard_existing_row(locked, restated, "")) == (True, None)
     for row, fields in (
         (locked, {"recheck_after_seconds": _WEEK}),
         (ahead, {"clear_recheck": True}),
@@ -252,7 +253,7 @@ def test_a_read_only_row_refuses_a_recheck_field_only_where_it_changes_what_a_re
         (weekly, {"recheck_after_seconds": 60}),
     ):
         with pytest.raises(HTTPException) as ei:
-            mw._guard_existing_row(row, restated.model_copy(update=fields), "")
+            await mw._guard_existing_row(row, restated.model_copy(update=fields), "")
         assert ei.value.status_code == 423
         assert ei.value.detail["refused_action"] == "expire"
     # A field that writes what the plain restatement writes anyway changes nothing, so the
@@ -267,15 +268,19 @@ def test_a_read_only_row_refuses_a_recheck_field_only_where_it_changes_what_a_re
         (weekly, {"recheck_at": weekly.recheck_at, "recheck_after_seconds": _WEEK}),
         (passed, {"recheck_at": passed.recheck_at}),
     ):
-        assert mw._guard_existing_row(row, restated.model_copy(update=fields), "") == (True, None)
+        assert (await mw._guard_existing_row(row, restated.model_copy(update=fields), "")) == (
+            True,
+            None,
+        )
 
 
-def test_a_no_delete_lock_lets_a_recheck_field_through() -> None:
+@pytest.mark.asyncio
+async def test_a_no_delete_lock_lets_a_recheck_field_through() -> None:
     restated = MemorySetInput(
         org="o", namespace="ns", agent="claude-code", memory_key="deploy_window", value="v"
     )
     locked = _row(lock_mode="no_delete")
-    mw._guard_existing_row(locked, restated.model_copy(update={"clear_recheck": True}), "")
+    await mw._guard_existing_row(locked, restated.model_copy(update={"clear_recheck": True}), "")
 
 
 def test_a_revision_confirms_only_a_callers_new_value(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -345,17 +350,23 @@ async def test_a_repeat_verify_keeps_a_recheck_time_it_does_not_move(
         (_columns(_NOW + timedelta(days=1), _WEEK), _columns(_NOW + timedelta(days=7), _WEEK)),
     ],
 )
+@pytest.mark.parametrize("own", [True, False], ids=["the_persons_own_call", "an_agents_call"])
 async def test_a_repeat_verify_writes_the_version_that_moves_the_recheck_time(
-    monkeypatch: pytest.MonkeyPatch, columns: dict[str, Any], after: dict[str, Any]
+    monkeypatch: pytest.MonkeyPatch, columns: dict[str, Any], after: dict[str, Any], own: bool
 ) -> None:
+    """The person's own repeat renews the attestation; an agent's over it keeps the
+    attestation (`confirm_only`). Both confirm the row, so both move its recheck time."""
+    monkeypatch.setattr(mv, "_owners_call", lambda: own)
     row = _attested(**columns)
     ch = _wire(monkeypatch, row)
     out = await mv.handle_memory_verify(MemoryVerifyInput(org="o", memory_id=row.memory_id))
     assert out.changed and out.verified_by == "human:alice" and out.verification == "human"
+    assert out.attestation_kept is not own
     ((table, (new,)),) = ch.inserted
     assert table == "loom.memory" and set(MEMORY_PERSISTED_COLS) <= set(new)
     assert {k: new[k] for k in after} == after
-    assert new["verified_by"] == "human:alice" and new["verified_at"] == _NOW
+    assert new["verified_by"] == "human:alice" and new["confirmed_at"] == _NOW
+    assert new["verified_at"] == (_NOW if own else row.verified_at)
 
 
 @pytest.mark.asyncio
@@ -803,7 +814,9 @@ def test_a_batch_restatement_confirms_a_time_a_confirmation_moves() -> None:
     conflicted row confirm nothing. The batch counts each restatement unchanged."""
     from server.memory.app.bulk_rows import _confirms, _restates_stored_row
 
-    entry = SimpleNamespace(memory_key="k", tags=(), sensitivity="", pinned=False, ttl_seconds=None)
+    entry = SimpleNamespace(
+        memory_key="k", tags=(), sensitivity="", pinned=False, ttl_seconds=None, stage=None
+    )
 
     def confirms(**over: Any) -> bool:
         live = _row(memory_key="k", **over)
@@ -1081,7 +1094,8 @@ async def test_a_precedent_is_not_reused_over_a_row_with_a_recheck_time(
         assert len(looked) == reads
 
 
-def test_a_move_onto_a_read_only_key_is_refused_only_when_its_recheck_time_would_change(
+@pytest.mark.asyncio
+async def test_a_move_onto_a_read_only_key_is_refused_only_when_its_recheck_time_would_change(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from server.memory.api.models_move import MemoryMoveInput
@@ -1095,9 +1109,11 @@ def test_a_move_onto_a_read_only_key_is_refused_only_when_its_recheck_time_would
     plain, timed = _row(memory_key="a"), _row(memory_key="a", recheck_at=_NOW + timedelta(days=1))
     dest = _row(memory_key="b", value=plain.value, lock_mode="read_only", content_sha256="")
     # The same value and no recheck time on either side: a restatement the lock admits.
-    assert mw._guard_existing_row(dest, move._destination_input(request, plain), "")[0] is True
+    assert (await mw._guard_existing_row(dest, move._destination_input(request, plain), ""))[
+        0
+    ] is True
     with pytest.raises(HTTPException) as ei:
-        mw._guard_existing_row(dest, move._destination_input(request, timed), "")
+        await mw._guard_existing_row(dest, move._destination_input(request, timed), "")
     assert ei.value.status_code == 423 and ei.value.detail["refused_action"] == "expire"
     # A destination that holds a time the source has none of is cleared: also a change.
     held = _row(
@@ -1108,7 +1124,7 @@ def test_a_move_onto_a_read_only_key_is_refused_only_when_its_recheck_time_would
         recheck_at=_NOW + timedelta(days=1),
     )
     with pytest.raises(HTTPException):
-        mw._guard_existing_row(held, move._destination_input(request, plain), "")
+        await mw._guard_existing_row(held, move._destination_input(request, plain), "")
     # A destination that already holds the source's cadence and next date keeps them as
     # they are, though a restatement alone would move the date a week on.
     weekly = {"recheck_at": _NOW + timedelta(days=3), "recheck_after_seconds": _WEEK}
@@ -1116,7 +1132,9 @@ def test_a_move_onto_a_read_only_key_is_refused_only_when_its_recheck_time_would
     same = _row(
         memory_key="b", value=plain.value, lock_mode="read_only", content_sha256="", **weekly
     )
-    assert mw._guard_existing_row(same, move._destination_input(request, source), "")[0] is True
+    assert (await mw._guard_existing_row(same, move._destination_input(request, source), ""))[
+        0
+    ] is True
 
 
 def _timed(**over: Any) -> dict[str, Any]:

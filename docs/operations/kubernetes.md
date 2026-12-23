@@ -77,9 +77,14 @@ the `secrets.existingSecret` Secret, whose contents the chart cannot check; a se
 wrapped root goes in `secrets.extra.LOOM_SEALING_KMS_KEY` and its command in
 `env.LOOM_SEALING_KMS_COMMAND`; readiness checks both. The chart refuses all of them in
 `env`, `extraEnv`, `settingsFile` and `secrets.extra`, and an `envFrom` source must not
-carry them either. The deployment probe port goes through `cellProbe.port` below. Every other
-setting goes in `env` (plain values) or `secrets.extra` (keys), named as in
-the [configuration reference](../reference/configuration.md), except the
+carry them either. The default embedder, `text-embedding-3-large`, needs `OPENAI_API_KEY`.
+A new install sets it in `secrets.extra` or chooses another embedder: without it the pods
+refuse to start, their log naming the missing variable, and no dashboard runs to save one
+in. Settings → Models & keys can also hold it for an existing release
+([upgrades](./upgrades.md#embedding-key-at-boot)). The deployment probe port goes through
+`cellProbe.port` below. Every other setting goes in `env` (plain values) or
+`secrets.extra` (keys), named as in the
+[configuration reference](../reference/configuration.md), except the
 [compiler-tier switches](#compiler-tiers), which go in `env`, `extraEnv` or
 `settingsFile`. `settingsFile` takes the same settings as the YAML settings file holds
 them, lowercase and typed:
@@ -303,6 +308,27 @@ cleanup alone cannot authorize retirement.
 There is no migration Job. Every pod migrates at boot under a ClickHouse lease, so a
 Job would only repeat that step, and a pre-upgrade hook would run the new schema while
 every old pod still serves, outside the window the carry barrier protects.
+
+`configGeneration` orders the release's configurations (`LOOM_CONFIG_GENERATION`, set
+only there): a repository entry's `audience_grants` is stored only from a newer
+generation than the one stored, so a pod of the previous ReplicaSet never takes a change
+back ([audience grants](../features/code-index/repositories.md#audience-grants)). Raise
+it with every change to the entries' `audience_grants`, or a changed value applies only
+what both values allow and the pods report `code_audience_config_unversioned`. Left at 0,
+with `configGenerationFromRevision: true`, it is the release revision under
+`helm upgrade` (0 on install). The revision is then in the web and workers pod templates,
+so every `helm upgrade` or `helm rollback` restarts every one of those pods, even one
+that changes no value; with the switch off (the default) a release that changes nothing
+restarts nothing. A release rendered with `helm template` has no revision: set
+`configGeneration`. Never lower the generation, also when switching
+`configGenerationFromRevision` off or setting `configGeneration` in place of the
+revision: an entry whose generation is below the stored one is never applied, and
+`loom doctor` names it. Set `configGeneration` above the last revision the release used.
+A `helm rollback` reapplies the older revision's manifest, so under
+`configGenerationFromRevision` it lowers the generation: the rolled-back entries'
+`audience_grants` only narrow what is stored, none of their widenings applies until a
+later `helm upgrade` at a higher revision, and `loom doctor` names those entries until
+then.
 
 ## Changing what cannot roll
 

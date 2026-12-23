@@ -25,6 +25,16 @@ otelServiceName: ""
 # listens on every interface refuses to start without it.
 publicBaseUrl: ""
 
+# The generation of this release's configuration (LOOM_CONFIG_GENERATION, set here only),
+# ordered across replicas: a repository entry's audience_grants apply only from a newer
+# generation than the one stored, so during a rollout an old pod never takes a change back.
+# Raise it with every change to the entries' audience_grants; 0 = unversioned.
+configGeneration: 0
+# With configGeneration 0, use the release revision under helm upgrade (0 on install).
+# The revision is in the web and workers pod templates, so every helm upgrade or rollback
+# then restarts every one of those pods, even one that changes no value.
+configGenerationFromRevision: false
+
 clickhouse:
   # One ClickHouse service for every pod (Cloud, or a self-managed server with
   # Keeper). On a self-managed replicated cluster point every pod at one replica.
@@ -108,8 +118,10 @@ cellProbe:
 
 embedding:
   # Must match on every pod and cannot roll (see mustMatchChange below).
-  # text-embedding-3-* needs OPENAI_API_KEY in secrets.extra; fake-ngram-3072
-  # needs nothing and is for tests only.
+  # text-embedding-3-* needs OPENAI_API_KEY: a new install sets it in
+  # secrets.extra or chooses another embedder, since its pods refuse to start
+  # without it. An existing release can also hold the key in Settings → Models &
+  # keys. fake-ngram-3072 needs nothing and is for tests only.
   provider: ""
   model: text-embedding-3-large
   dim: 3072

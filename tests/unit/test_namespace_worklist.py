@@ -29,6 +29,7 @@ from server.auth import agents
 from server.core import ch_params
 from server.core.ch import sequential_reads, sequential_reads_var, statement_timeout_var
 from server.core.errors import BackendUnavailableError, OverloadedError
+from server.core.label_scope import LabelScope
 from server.core.naming import SENTINEL
 from server.identity.api import models_worklist
 from server.identity.api.models_worklist import (
@@ -2919,13 +2920,17 @@ def test_sections_follow_the_kind_table_and_a_row_is_listed_once_per_kind(
     assert (out.entries, out.not_listed, out.unknown_kinds) == ([], [], [])
 
 
+# The request's scope of the namespace, as its caller loads it from label_scope.
+_LABEL = LabelScope(targets=("n",))
+
+
 def test_the_kind_table_and_its_predicates_name_the_same_kinds() -> None:
     # A predicate for each kind of memory rows but the changed-evidence kind, and for no
     # other, in the table's order.
     static = [k.kind for k in KINDS if k.row and k.kind != EVIDENCE_CHANGED]
     assert static == list(worklist_store.KIND_SQL)
     assert EVIDENCE_CHANGED in ROWS
-    sql = worklist_store._statement("")
+    sql = worklist_store._statement(_LABEL, {}, "")
     for kind, predicate in worklist_store.KIND_SQL.items():
         assert f"if({predicate}, '{kind}', '')" in sql
         # A predicate that holds an OR of its own is one operand of the filter.
@@ -2933,7 +2938,7 @@ def test_the_kind_table_and_its_predicates_name_the_same_kinds() -> None:
     assert EVIDENCE_CHANGED not in sql
     # The changed-evidence kind's predicate is rendered from the lists of ids a call
     # binds: one operand of the filter, whatever the number of lists.
-    sql = worklist_store._statement("", ["evidence_ids_0", "evidence_ids_1"])
+    sql = worklist_store._statement(_LABEL, {}, "", ["evidence_ids_0", "evidence_ids_1"])
     named = "memory_id IN {evidence_ids_0:Array(UUID)} OR memory_id IN {evidence_ids_1:Array(UUID)}"
     assert f"if({named}, '{EVIDENCE_CHANGED}', '')" in sql
     assert f"({named})" in sql.split("tombstoned_at IS NULL", 1)[1]

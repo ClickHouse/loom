@@ -86,11 +86,15 @@ BASELINE = {
     "server/code/app/index/tier_checkout.py": 1,
     "server/code/app/memory_links.py": 1,
     "server/code/app/repo_admin.py": 7,
+    # parse's AudienceGrantsError: Loom-written, it quotes only the caller's own grant.
+    "server/code/app/repo_audience.py": 1,
     "server/code/app/search/handler.py": 1,
     # _compiled_globs' reason a glob of the operator's code_search_generated_globs is
     # refused: kept in a list that is only logged
     "server/code/app/search/priors.py": 1,
     "server/code/domain/index/instruction_sync.py": 2,
+    # an operator entry's AudienceGrantsError: only its reason, a fixed word, is kept.
+    "server/code/domain/index/repos.py": 1,
     "server/code/workers/backport_gaps.py": 2,
     "server/code/workers/coverage_import.py": 1,
     "server/code/workers/crossref.py": 1,
@@ -158,8 +162,9 @@ BASELINE = {
     "server/knowledge/app/source_sync.py": 5,
     # PermissionRefused.names, the installation's permissions beyond read, which the turn's
     # failure names: each a name of the client's checked shape (any other reads
-    # `unrecognised_permission`) and at most 16 characters of its level, the whole cut to
-    # 200 characters, and none of the answer's other text.
+    # `unrecognised_permission`) and a level of its checked shape (any other reads
+    # `unrecognised_level`), the whole cut to 200 characters, and none of the answer's
+    # other text.
     "server/knowledge/app/source_sync_github.py": 1,
     "server/knowledge/app/source_sync_notion.py": 1,
     "server/knowledge/app/source_sync_recording.py": 3,
@@ -230,6 +235,8 @@ BASELINE = {
     # AuthUnavailable's wait, an integer, and BotFlagsPending's Loom-written text, which
     # names the bot's flags this server does not enforce.
     "server/transport/tenancy_gate.py": 2,
+    # run_pass: AuditKeyGone's text is the audit key's id, which Loom wrote.
+    "server/workers/governance_journal_drainer.py": 1,
 }
 
 

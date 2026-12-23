@@ -68,6 +68,7 @@ from server.knowledge.api.models_docset import (
 )
 from server.knowledge.api.models_knowledge import NamedNamespaces, _SearchHit
 from server.knowledge.api.models_legal_holds import omit_none
+from server.knowledge.api.models_links import ExpandRequest, LinkedItem, NodeCut
 from server.knowledge.api.models_live_search import LiveSourceRef
 from server.knowledge.domain.catalog_card import CardState, IndexCardType
 from server.knowledge.domain.documents import SEARCH_TOP_K_WIRE_MAX
@@ -361,6 +362,10 @@ class SearchInput(ReplyChars, PerItemInput, AudienceInput):
     # LOOM_RERANK_ENDPOINTS_JSON (no URL). A skip is named in the knowledge leg's
     # `coverage.legs[].rerank`.
     rerank: RerankName = Field(default="", json_schema_extra=MCP_HIDDEN)
+    # What to add to each knowledge hit once the answer is ranked, which moves none:
+    # `links` adds the links of its document you may read under `linked`. Refused with a
+    # time field; unset adds nothing.
+    expand: ExpandRequest | None = None
 
     # The options knowledge.search does not take, each with why, and those both take that
     # this op reads otherwise, each with how; the op reference lists both and
@@ -560,6 +565,13 @@ class SearchSectionHit(  # type: ignore[call-arg]  # mypy does not read PEP 728 
             "reads it."
         ),
     ]
+    # A knowledge hit of a search with `expand.links`: the links of its document you may
+    # read and the item at each one's other end; absent when it has none.
+    linked: list[LinkedItem]
+    # The links past `linked` and the knowledge.get that reads them; absent when `linked`
+    # holds every link. A reply budget that leaves `linked` out counts its links here
+    # too, reason `reply_budget`.
+    linked_cut: NodeCut
 
 
 @with_config(ConfigDict(extra="allow", json_schema_extra={"additionalProperties": {}}))

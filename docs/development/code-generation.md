@@ -271,7 +271,8 @@ make schema-check   # --check: exit 1 with the head of the diff; writes nothing
 ```
 
 It is covered in [migrations](./migrations.md#schema-dump-and-check), since it follows
-every migration change and must be taken against the ClickHouse version CI pins.
+every migration change and must be taken against the ClickHouse version CI pins, migrated
+at the default vector width (`LOOM_EMBEDDING_DIM=3072`).
 
 ## Snapshots that are tests, not generators
 

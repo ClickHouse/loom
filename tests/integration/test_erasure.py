@@ -186,8 +186,8 @@ async def test_user_id_erasure_scrubs_the_audience_that_names_the_user(
     admin_agent, ch_client
 ) -> None:
     """A ledger row whose answer reached the user (`audience = user:<id>`) reads
-    `<erased>` there after the user's erasure and keeps its caller's user_id; a row
-    answered to another user keeps its audience."""
+    `<erased>` there and in its recall cause after the user's erasure and keeps its
+    caller's user_id; a row answered to another user keeps both."""
     ns = admin_agent.namespace
     caller = f"cal-{uuid.uuid4().hex[:6]}"
     target, other = f"dana-{uuid.uuid4().hex[:6]}", f"eli-{uuid.uuid4().hex[:6]}"
@@ -195,9 +195,10 @@ async def test_user_id_erasure_scrubs_the_audience_that_names_the_user(
     for who, request_id in requests.items():
         ch_client.command(
             "INSERT INTO loom.agent_events (ts, org, namespace, agent, user_id, session_id, "
-            "operation, request_id, latency_ms, success, kind, audience) VALUES "
+            "operation, request_id, latency_ms, success, kind, audience, args) VALUES "
             "(now64(3), 'erasure-test-org', {ns:String}, 'bot', {caller:String}, '-', "
-            "'memory.ask', {request:String}, 10, true, 'request', {audience:String})",
+            "'memory.ask', {request:String}, 10, true, 'request', {audience:String}, "
+            "map('recall_cause', 'notes/plan.md'))",
             parameters={
                 "ns": ns,
                 "caller": caller,
@@ -210,13 +211,13 @@ async def test_user_id_erasure_scrubs_the_audience_that_names_the_user(
 
     rows = dict(
         ch_client.query(
-            "SELECT request_id, (user_id, audience) FROM loom.agent_events "
+            "SELECT request_id, (user_id, audience, args['recall_cause']) FROM loom.agent_events "
             "WHERE org = 'erasure-test-org' AND request_id IN {ids:Array(String)}",
             parameters={"ids": list(requests.values())},
         ).result_rows
     )
-    assert rows[requests[target]] == (caller, "<erased>")
-    assert rows[requests[other]] == (caller, f"user:{other}")
+    assert rows[requests[target]] == (caller, "<erased>", "<erased>")
+    assert rows[requests[other]] == (caller, f"user:{other}", "notes/plan.md")
 
 
 @pytest.mark.slow

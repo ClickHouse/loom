@@ -76,10 +76,11 @@ DETAIL: Final[dict[str, str]] = {
         "ready index."
     ),
     vi.SKIP_FILTERED: (
-        "A source of this namespace has not been verified within the withhold bound, or "
-        "its state could not be read, or a source set to withhold is past its deletion "
-        "bound. Searches use brute force until its worker verifies it, or until a full "
-        "listing brings the deletion clock within its bound."
+        "A search of this namespace leaves out rows its index cannot filter: a source not "
+        "verified within the withhold bound, a source whose state could not be read, a "
+        "source set to withhold that is past its deletion bound, or rows the caller does "
+        "not read. Searches use brute force until its worker verifies the source, a full "
+        "listing brings the deletion clock within its bound, or no row is left out."
     ),
     vi.SKIP_UNVERIFIED: (
         "The index has not been verified in the last ten minutes. Searches use brute "
@@ -106,6 +107,30 @@ DETAIL: Final[dict[str, str]] = {
     REASON_DISABLED: DISABLED,
 }
 
+
+# Why an `ivf` namespace's copy is read as one cluster; `{rows}` is the class's scan
+# threshold and `{setting}` its setting.
+ONE_CLUSTER_DETAIL: Final = (
+    "Read as one cluster until it holds {rows} rows ({setting}); it clusters then on its own."
+)
+# Why an `ivf` namespace's build failed, by the reason its `build` row names, and then
+# what its searches read: the generation it serves, or its copy as one cluster.
+IVF_FAILED_DETAIL: Final[dict[str, str]] = {
+    vi.RECALL_CHECK_FAILED: (
+        "The clusters failed the recall check on this namespace's own chunks."
+    ),
+    vi.DELETES_UNAPPLIED: (
+        "ClickHouse left the deletes of the rows the build moved into their clusters "
+        "unapplied for an hour; system.mutations says why."
+    ),
+}
+IVF_FAILED_SERVING: Final = "Searches read the clusters of generation {generation}."
+IVF_FAILED_ONE_CLUSTER: Final = "Searches read its coded copy as one cluster."
+# What an `ivf` build waits for while ClickHouse applies the deletes of the rows it
+# moved; `{n}` is how many were unapplied when it began to wait.
+IVF_DELETES_DETAIL: Final = (
+    "The build waits for ClickHouse to apply {n} deletes of the rows it moved into their clusters."
+)
 
 # A held build whose row names no setting: one the release before this one wrote as
 # failed for the index cache.
@@ -255,7 +280,8 @@ def not_serving(
         return vi.SKIP_PAGE_SIZE
     if skip == vi.SKIP_FILTERED:
         # The plan's word for a ready, verified index of a namespace that holds a
-        # withheld source: the search that sets only its query sets no filter.
+        # withheld source or rows the caller's label condition leaves out: the search
+        # that sets only its query sets no filter.
         return vi.SKIP_FILTERED
     if skip == vi.SKIP_MERGING:
         return vi.SKIP_MERGING

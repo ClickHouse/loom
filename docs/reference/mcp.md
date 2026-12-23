@@ -197,7 +197,9 @@ session for each tool call pays one pack. A coding plugin's connection (`X-Loom-
 claude-code` or `codex`) gets no section, since the plugin's session-start hook prints
 its own; `server/discover` runs no recall. Nor does a bot registered with
 `require_audience` on a token that names no audience: the recall names none, so its pack
-would be refused.
+would be refused. Nor does a connection that declares `x-loom-caller-type: sdk`: the
+SDKs' toolset helper reads memory through its own calls, which carry its Agent's
+audience, namespace and user.
 
 Methods served: `initialize`, `notifications/initialized`,
 `notifications/cancelled`, `ping`, `tools/list`, `tools/call`, `prompts/list`,
@@ -213,6 +215,13 @@ client's version when it is one of these, else `2025-11-25`. An
 error `-32022`, whose `data.supported` lists the served ones. `server/discover`
 answers with the same list, the capabilities, the server identity and the
 instructions.
+
+**What the connection serves.** The `initialize` result's `_meta.loom` names the toolset
+the connection lists (`toolset`), in canonical form: lower-cased, its parts joined with
+`+` and each named once, or the deployment's default when `?toolset=` names none it
+serves. `reply_chars` is the connection's `?reply_chars=` ceiling, or `null` when the URL
+sends none or one the server cannot read. A client that asked for a toolset reads here
+whether it got it: the SDKs' toolset helper refuses a connection whose echo differs.
 
 ## Authentication
 
@@ -343,8 +352,8 @@ What a client gets with and without a plugin is in
   pinned to an end user are two callers; two tokens of one org claim, subject, pin and
   root (the root of a token's chain, which the share below names) are one. The agent a
   session's client name gave it, whether the reading rule of
-  `loom_search` was sent, and the positive check of a run `X-Loom-Run-Id` claims are kept
-  for that caller and that id together: under the same id a token of another org claim or
+  `loom_search` was sent, and the answer of the check of a run `X-Loom-Run-Id` claims are
+  kept for that caller and that id together: under the same id a token of another org claim or
   subject, or one pinned to another end user, has its own of each, as under an id nobody
   used. `DELETE /mcp` drops the caller's own kept agent and reading-rule mark. A client
   therefore sends the same token, or tokens minted for the same end user, on every
@@ -444,9 +453,10 @@ What a client gets with and without a plugin is in
 - **Code scope.** A client may send `X-Loom-Code-Scope: <org>/<namespace>` (the
   Claude Code plugin sends the repository its checkout resolved to). It applies
   to every `code.*` call that names no namespace, and authorization then runs on
-  that namespace as if it had been named. `loom_search` under the header also reads
-  the repository's documents and `decision` memories from its trunk code namespace,
-  when the caller may read it, and runs the tracker duplicate check for a
+  that namespace as if it had been named; a code read takes it only when it is a
+  repository the caller may be told of (the next item). `loom_search` under the header
+  also reads the repository's documents and `decision` memories from its trunk code
+  namespace, when the caller may read it, and runs the tracker duplicate check for a
   defect-shaped query. A `memory.set` with no `repo:` tag takes the `repo:<id>` of the
   repository configured for the scope's namespace, when the scope's org is the write's
   org and the caller may read that repository; with such a scope, a write into another
@@ -455,6 +465,13 @@ What a client gets with and without a plugin is in
   always stays. On a `coding` connection whose URL carries `schema_profile=compact`
   the header also narrows `tools/list`, `prompts/list`, `resources/list` and the
   startup instructions to the code tools ([Endpoint](#endpoint)).
+- **The repository of an unnamed code read.** A `code.*` read that names no namespace
+  takes the code scope, else the repository `X-Loom-Repo` names, when it is a
+  repository the caller may be told of, else the deployment's default. The answer's
+  `source_basis` says which: `scope` for the first two, `deployment_default` for the
+  last. Where there is none and the connection named its checkout, the call answers
+  that the repository is not indexed
+  ([code reads that find nothing](#code-reads-that-find-nothing)).
 - **Namespace names.** A code or tracker tool's `namespace` that is no namespace runs
   on the one it names, and the result says so in `namespace_resolved` (`from`, `to`). A
   repository (`owner/name`), its name, or a code namespace without its `code-` prefix
@@ -463,20 +480,25 @@ What a client gets with and without a plugin is in
   characters, one a prefix of the other), when the caller can read exactly one such
   namespace; one the caller cannot read is never resolved to or counted. While the
   read check of any such namespace cannot run, the call resolves to none of them: it
-  is refused as an unknown name, and the refusal does not suggest the unchecked
+  is answered as an unknown name, and the answer does not suggest the unchecked
   namespace. Any trailing 7 to 40 hexadecimal characters count as a hash, so a name
   that ends in such a word or number is matched the same way. Any other unknown name
   is refused with `UNKNOWN_NAMESPACE` and the nearest namespaces the caller may be
-  told of (`did_you_mean`; a restricted or closed one only where the claim names it).
-  Where none is near, the checkout's code scope comes first among them when it is one
-  the caller may be told of. A restricted namespace the caller cannot read counts as
+  told of (`did_you_mean`; a restricted or closed one only where the claim names it),
+  except that a code read answers it without an error
+  ([code reads that find nothing](#code-reads-that-find-nothing)).
+  A code read is offered only names near its own or, where none is, the repository that
+  the connection's code scope or `X-Loom-Repo` gives a read with no `namespace`; another
+  tool's list is filled up to three with other names, the code scope first. The
+  connection's repository is offered only when it is one the caller may be told of.
+  A restricted namespace the caller cannot read counts as
   no name unless its directory row is active and either it is a repository whose rule
   resolves to approval or the caller holds a grant or a request there, so a grant
   holder on one with no active directory row is told of no name. A closed namespace
   the caller cannot read counts as no name unless the caller holds a grant or a
   request there, as `namespace.join` answers it, or the token's claim names it. Named,
   or reached by a near name or a branch spelling, it answers as if it were not
-  configured: `UNKNOWN_NAMESPACE`, or the repository the name would otherwise
+  configured: as an unknown name, or with the repository the name would otherwise
   resolve to ([restricted namespaces](../architecture/security.md#restricted-namespaces)).
   That is the answer a name that does not exist gets, except for a token whose claim
   covers every namespace or names it: such a token is not refused on a name that does
@@ -493,7 +515,8 @@ What a client gets with and without a plugin is in
   characters, as every namespace a call names is; a call past that sends the namespace
   or the repository's short name.
 - **Implicit run.** One run per (org, token subject, pinned end user, session), begun in the
-  run ledger by the session's first run-scoped tool call and filed in the
+  run ledger by the session's first run-scoped tool call that does not take a claimed run
+  and filed in the
   caller's default namespace; writes carry its `run_id` (except `run.*`, which
   names its own run, `code.*`, which acts as the deployment's code identity,
   `working_memory.*` and `conversation.update`, where `run_id` scopes or binds the
@@ -501,7 +524,9 @@ What a client gets with and without a plugin is in
   `knowledge.reports.submit` in a namespace other than the run's, which
   [checks its run there](../features/runs.md#mcp-sessions), and a `decision.record`
   naming no run, which takes the run `X-Loom-Run-Id` claims when that run is the
-  caller's active run in the default namespace), and reads are
+  caller's active run in the default namespace; on a connection that declares
+  `x-loom-caller-type: sdk` every call naming no run or naming that run takes it, a
+  read as its label), and reads are
   labelled with it but not filtered, the reads that write a read receipt and take no `run_id` included (`search.query`, `knowledge.get`,
   `memory.get_by_id`, `memory.for_file`, `procedure.match`). A run opened with `run.begin` has an id
   of its own and records the session's run in `metadata.session_run`, so the
@@ -513,7 +538,8 @@ What a client gets with and without a plugin is in
   `run_id`. See [Runs](../features/runs.md).
 - **Call metadata.** A `tools/call` may carry optional caller metadata (origin,
   caller type, hook, conversation, prompt, tool call, benchmark ids) in
-  `params._meta.loom`; it labels the call's trace and changes no identity or
+  `params._meta.loom`; it labels the call's trace and its ledger row, whose
+  session is the declared conversation when the call names none, and grants no
   access. See [Loom call observations](../operations/monitoring.md#loom-call-observations).
 
 ## Tool list
@@ -544,11 +570,16 @@ Every registry operation not in `_MCP_HIDDEN_OPS` is a tool:
 - **Input schema.** The op's Pydantic input model without the fields the
   server fills itself (`org`, `agent`, `user_id`, `session_id`, `consumer`),
   `audience`, the dashboard-only fields (`_HIDDEN_OP_PROPS` in
-  `server/transport/mcp_schemas.py`) and every field marked `MCP_HIDDEN`;
+  `server/transport/mcp_schemas.py`) and every field marked `MCP_HIDDEN`, a nested
+  model's too;
   `namespace` stays as an optional property. Hidden fields stay accepted by
   name: the continuation fields `reply_offset`, `reply_item_offset` and
   `reply_set` appear only inside a cut reply's rendered `next`
   ([continuing a cut answer](read-envelope.md#continuing-a-cut-answer)).
+  An input schema never lists the empty string as a value, since some model APIs
+  refuse a tool whose schema does; the server accepts it (`without_empty_values` in
+  `server/transport/schema_empty.py`). An output schema lists it, because answers
+  hold it.
   `audience`, who will read the answer of a content read, is the caller's
   to name, not the model's: the content tools (`loom_search`, `loom_fetch`,
   `loom_context_pack` and the content ops `loom_op` routes) take it by name, and
@@ -617,6 +648,11 @@ part does not list them; a call that sends them is served.
 ([sections](../features/unified-search.md#sections-the-deadline-and-coverage)). No
 listing names it; a call that sends it is served.
 
+`expand: {"links": {}}` adds each document hit's readable links under `linked`, ranked
+as without it ([linked items](../features/unified-search.md#linked-items)). A toolset
+with a `coding` or `tasks` part does not list it, and `context` alone hides it
+([`loom_search` on `context`](#loom_search-on-context)); a call that sends it is served.
+
 `reviewed_only: true` keeps only the memory rows a person other than their writer
 verified. The answer's text counts the memory hits as verified by another person and
 names what was not searched,
@@ -642,7 +678,8 @@ listed nor callable over MCP: `memory.search`, which `loom_search`
 replaces, the learnings review
 queue, the conflict queue's suggestions and allowlist, snapshot and restore, policy
 administration, audit and cost dashboards, code-index ingest, adding a repository to the
-code index and setting who reads it, an org's administration, and the ops whose input can
+code index and setting who reads it, retiring a repository index and deleting a
+collection, an org's administration, and the ops whose input can
 carry an upstream credential (`CREDENTIAL_INPUT_OPS`): adding a document source, whatever
 its credential mode, adding a tracker source, rotating a document or tracker source's credential,
 inspecting a tracker database, registering a query-history connection, confirming a push
@@ -663,14 +700,26 @@ dashboard, never an agent's. The reads of what an org trusts (`org.sso.get`,
 `org.issuers.get`, `org.domain.list`) are hidden with their writes, and so are the org's
 accounts (`admin.users`) and its repair queue of failed projections
 (`ops.projection_failures.*`). `org.retention` and `org.model_calls`, which each read one
-value, and `extraction_policy.get` stay callable. `blacklist.add` serves a namespace's
+value, and `extraction_policy.get` stay callable, and so does
+`delegation.admin_consent.list`, which lists the org's group consents cut to the admin's
+view; granting one and ending one (`delegation.admin_consent.set`,
+`delegation.admin_consent.revoke`) are hidden. `blacklist.add` serves a namespace's
 pattern and refuses `scope` `org` or `global` with `OP_NOT_ON_MCP`: a pattern for a whole
 org or deployment is an administrator's. Every other op that declares the `org_admin` or
 `platform_admin` role, and every other op of the `org`, `person` and `instance` groups, is
 hidden unless an agent has a use for it (`tests/unit/test_mcp_org_admin_ops_hidden.py`).
-The rule reads the role an op declares: `erasure.request` declares `writer`, asks an org
-admin's reach in its handler for the erasure of a user or of a list of namespaces, and
-stays callable. A namespace-wide view can be hidden
+The rule reads the role an op declares: `erasure.request` declares `writer` and stays
+callable. It serves the `session` scope, one session's raw turns in one namespace, and
+refuses `scope_type` `user_id`, `namespace`, `namespace_list` or `speaker` with
+`OP_NOT_ON_MCP`: an erasure wider than a session is a person's, asked for on the dashboard
+or with `loom erasure`. No other call over MCP starts one: `collection.delete`,
+`code.repo.remove` and `code.repo.remove_all`, which erase the namespace they remove, are
+hidden, and `conversation.delete` erases the raw turns of the one session it deletes
+(`tests/unit/test_mcp_starts_no_wide_erasure.py`).
+`namespace.register` stays callable, and gives `kind` `bench`, the kind the `namespace_gc`
+worker erases once idle, to a new name only, as over HTTP
+([throwaway namespaces](../features/namespaces-and-sharing.md#throwaway-namespaces)).
+A namespace-wide view can be hidden
 while a variant bounded to the caller stays on MCP: `namespace.list` is hidden and
 `namespace.list_mine` callable (listed on `all` and `readonly`, through `loom_op` on
 every other toolset except `assistant`); `memory.extraction_status` (every batch queued
@@ -767,10 +816,13 @@ that is audited or needs more than the viewer role, and `assistant.ask`, which i
 idempotent) answers `UNKNOWN_OP` with an `error` that names the read-only connection and
 `?toolset=core+context`, with `did_you_mean`, `ops` and `hint`, and nothing runs. A
 direct `tools/call` of such an op's tool by name gets the same refusal at the same point,
-before the call's namespace screen, so the answer is the same whatever org or namespace
-the call names: the read-only rule binds the connection, whatever the token's role. HTTP
-has no toolset and serves each op by role. `readonly` keeps its own rule: every op that
-is not hidden stays callable by tool name there.
+before the call's namespace screen or anything else of the call runs, so the answer is
+the same whatever org or namespace the call names. The read-only rule binds the
+connection for every token: any role, a bot's own token, a trusted bot acting for a
+person and a bot holding a person's delegation. An op kept off MCP answers
+`OP_NOT_ON_MCP` on both paths instead. Each refusal is a ledger row of the op with its
+code. HTTP has no toolset and serves each op by role. `readonly` keeps its own rule:
+every op that is not hidden stays callable by tool name there.
 
 `core+context` and `coding+context` list the other roster's tools, and `loom_fetch` and
 `loom_query` with their fixed sets, and their `loom_search` lists the fixed set followed by
@@ -839,6 +891,7 @@ does.
 | `include_per_item`    | hidden | Per-item content: `false` serves none, `own` the rows you wrote, `true` all your access admits.   |
 | `recheck_permissions` | hidden | Recheck live the caller's access to this many top per-item document hits.                         |
 | `audience`            | hidden | Who will read the answer; serves only what both you and they may read.                            |
+| `expand`              | hidden | `links` adds each document hit's readable links under `linked`; the ranking holds.                |
 
 #### `loom_fetch` on `context`
 
@@ -852,6 +905,7 @@ does.
 | `fresh`              | yes    | Also each document as its source holds it now, stored nowhere.                                  |
 | `revision`           | yes    | The document at this published revision.                                                        |
 | `fields`             | yes    | Only these answer fields.                                                                       |
+| `links`              | yes    | Walks the document's links into `graph`; strong links unless `authority` says otherwise.        |
 | `reply_chars`        | hidden | At most this many characters in the reply.                                                      |
 | `reply_offset`       | hidden | Sent only by a `cut.next`.                                                                      |
 | `reply_item_offset`  | hidden | Sent only by a `cut.next`.                                                                      |
@@ -867,6 +921,13 @@ does.
 | `draft_id`           | hidden | Read this draft of the document.                                                                |
 | `include_per_item`   | hidden | Per-item content: `false` serves none, `own` the rows you wrote, `true` all your access admits. |
 | `audience`           | hidden | Who will read the answer; serves only what both you and they may read.                          |
+
+`links` is listed as an object alone (`CONTEXT_BARE_OBJECTS` in
+`server/transport/mcp_context.py`): its sentence names `depth`, `relations`, `direction`
+and `limit`, since listing each nested option's schema would cost the tool more than the
+sentence does. Every option of `links`, `authority`, `cursor`, `as_of` and `derived`
+included, is served when sent, and a value past a bound is refused by name. A read serves
+strong links unless `authority` is `all`.
 
 #### `loom_query` on `context`
 
@@ -902,9 +963,10 @@ absence is there on every profile. `loom_search` sends the reader to `coverage.s
 `loom_fetch` says that `found: false` means missing or not readable by the caller, since a
 document read's `coverage` is its extraction report; `loom_query` says that a call holds
 every row only with `status: ok` and `truncated: false`. The `LIMITS` line names the live
-values of `search_top_k_max`, `knowledge_fetch_max_items`, `live_query_max_calls`,
-`live_result_max_bytes` (in whole MiB) and `live_handle_ttl_s` as numbers, never the
-settings' names. The other tools of a union keep their own roster's texts.
+values of `search_top_k_max`, `knowledge_fetch_max_items`,
+`knowledge_links_traverse_max_seeds` (the items a read with `links` may name),
+`live_query_max_calls`, `live_result_max_bytes` (in whole MiB) and `live_handle_ttl_s` as
+numbers, never the settings' names. The other tools of a union keep their own roster's texts.
 
 `loom_op` there names the help call, routes a count of documents matching text to
 `insights.query` with `doc_sets`, says issues and releases are read with `loom_search`
@@ -913,10 +975,11 @@ first 280 characters, then the empty-result sentence. It names no write op.
 
 `tests/unit/test_docs_tool_examples.py` checks every example call marked
 `<!-- example: tool=<tool> toolset=<toolset> -->` on this page, in
-[unified search](../features/unified-search.md) and in
-[the read envelope](read-envelope.md) against the listing: each argument is a listed
-option of the tool, or a hidden one the marker names in `hidden=`, and the call is one
-the tool's op takes, hidden option values included.
+[unified search](../features/unified-search.md), in [the read envelope](read-envelope.md)
+and in [the read-only block](../features/integrations/agent-instructions.md#the-read-only-block)
+against the listing: each argument is a listed option of the tool, or a hidden one the
+marker names in `hidden=`, and the call is one the tool's op, or the op a `loom_op` call
+names, takes, hidden option values included.
 
 A search of the documents alone, each hit holding the exact text `ERR_QUOTA`:
 
@@ -959,7 +1022,7 @@ the session never calls.
 
 The default connection (`LOOM_MCP_TOOLSET=core`, `LOOM_MCP_SCHEMA_PROFILE=standard`,
 `LOOM_MCP_CODE_TOOLS` off) lists 9 tools: the `core` roster plus `loom_search`,
-`loom_activate` and `loom_op`. The array is 20,721 bytes (20.7 KB) and 5,180 tokens.
+`loom_activate` and `loom_op`. The array is 21,891 bytes (21.9 KB) and 5,472 tokens.
 
 Bytes are the UTF-8 length of that array as compact JSON (`,` and `:` separators,
 non-ASCII left as characters), the encoding of the HTTP body. The KB column is that
@@ -969,7 +1032,7 @@ the remainder. `tests/unit/test_mcp_listing_budget.py` applies that estimate to
 [`loom.mcp.listing_tokens`](../features/observability/telemetry.md#requests-and-cost)
 counts the array with `estimate_value` (`server/observability/token_estimate.py`):
 long tool text as prose, the JSON structure at 1.15, then rounded up. The default
-listing is 5,503 on that estimate. These figures are the listing the server builds.
+listing is 5,819 on that estimate. These figures are the listing the server builds.
 The budget test fails when a roster grows past its ceiling.
 
 The HTTP body wraps the array as a JSON-RPC result with `ttlMs` and `cacheScope`.
@@ -979,37 +1042,37 @@ when it is `private`. A `coding` URL with `schema_profile=compact`, and any `plu
 
 | Listing                                        | Tools |   Bytes |    KB | Tokens |
 | ---------------------------------------------- | ----: | ------: | ----: | -----: |
-| Default: `core`, `standard`                    |     9 |  20,721 |  20.7 |  5,180 |
-| `core`, `compact`                              |     9 |  12,507 |  12.5 |  3,126 |
-| `core`, `full`                                 |     9 |  97,282 |  97.3 | 24,320 |
-| `core`, `standard`, `LOOM_MCP_CODE_TOOLS=true` |    17 |  34,586 |  34.6 |  8,646 |
-| `coding`, `standard`                           |    24 |  41,896 |  41.9 | 10,474 |
-| `coding`, `compact`                            |    24 |  29,342 |  29.3 |  7,335 |
+| Default: `core`, `standard`                    |     9 |  21,891 |  21.9 |  5,472 |
+| `core`, `compact`                              |     9 |  13,566 |  13.6 |  3,391 |
+| `core`, `full`                                 |     9 | 100,639 | 100.6 | 25,159 |
+| `core`, `standard`, `LOOM_MCP_CODE_TOOLS=true` |    17 |  35,756 |  35.8 |  8,939 |
+| `coding`, `standard`                           |    24 |  42,310 |  42.3 | 10,577 |
+| `coding`, `compact`                            |    24 |  29,645 |  29.6 |  7,411 |
 | `coding`, `compact`, `X-Loom-Code-Scope` set   |    14 |  16,117 |  16.1 |  4,029 |
-| `coding`, `plugin`                             |    21 |  26,451 |  26.5 |  6,612 |
-| `coding`, `plugin`, `mode=memory`              |     7 |  10,133 |  10.1 |  2,533 |
+| `coding`, `plugin`                             |    21 |  26,754 |  26.8 |  6,688 |
+| `coding`, `plugin`, `mode=memory`              |     7 |  10,436 |  10.4 |  2,609 |
 | `coding`, `plugin`, `mode=code`                |    14 |  16,185 |  16.2 |  4,046 |
-| `atomic`, `standard`                           |    11 |  22,433 |  22.4 |  5,608 |
-| `tasks`, `standard`                            |    16 |  19,431 |  19.4 |  4,857 |
-| `tracker`, `standard`                          |    16 |  23,695 |  23.7 |  5,923 |
-| `readonly`, `standard`                         |    47 |  53,172 |  53.2 | 13,293 |
-| `assistant`, `standard`                        |    36 |  57,142 |  57.1 | 14,285 |
-| `all`, `standard`                              |    80 | 113,909 | 113.9 | 28,477 |
-| `context`, `standard`                          |     4 |  11,886 |  11.9 |  2,971 |
-| `core+context`, `standard`                     |    11 |  28,393 |  28.4 |  7,098 |
-| `coding+context`, `standard`                   |    26 |  50,175 |  50.2 | 12,543 |
+| `atomic`, `standard`                           |    11 |  23,539 |  23.5 |  5,884 |
+| `tasks`, `standard`                            |    16 |  19,434 |  19.4 |  4,858 |
+| `tracker`, `standard`                          |    16 |  24,454 |  24.5 |  6,113 |
+| `readonly`, `standard`                         |    47 |  55,944 |  55.9 | 13,986 |
+| `assistant`, `standard`                        |    36 |  59,162 |  59.2 | 14,790 |
+| `all`, `standard`                              |    80 | 117,349 | 117.3 | 29,337 |
+| `context`, `standard`                          |     4 |  12,499 |  12.5 |  3,124 |
+| `core+context`, `standard`                     |    11 |  29,733 |  29.7 |  7,433 |
+| `coding+context`, `standard`                   |    26 |  51,204 |  51.2 | 12,801 |
 
 `compact` and `full` keep a roster's tools and change the schemas. On the toolsets
-without a `compact` row, `compact` is `atomic` 17,575 bytes, `tasks` 14,165,
-`tracker` 13,866, `readonly` 40,736, `assistant` 45,501, `all` 83,898, `context` 10,036,
-`core+context` 20,030 and `coding+context` 38,295. `full` on `all` is 488,484 bytes
-(122,121 tokens).
+without a `compact` row, `compact` is `atomic` 18,619 bytes, `tasks` 14,126,
+`tracker` 14,583, `readonly` 43,466, `assistant` 47,435, `all` 87,027, `context` 10,649,
+`core+context` 21,293 and `coding+context` 39,247. `full` on `all` is 499,828 bytes
+(124,957 tokens).
 
 What selects the array:
 
 - `?toolset=` on the URL, or `LOOM_MCP_TOOLSET` when the URL names none. The rosters
   are [above](#toolsets). `?toolset=coding+tracker` at `standard` is 34 tools,
-  52,954 bytes, 13,238 tokens.
+  53,368 bytes, 13,342 tokens.
 - `?schema_profile=` or `LOOM_MCP_SCHEMA_PROFILE`: `standard` (the default),
   `compact` or `full`. `compact` on a `coding` URL, together with
   `X-Loom-Code-Scope`, is the 14-tool row. The same compact profile set only by
@@ -1021,17 +1084,17 @@ What selects the array:
   which tools a plugin connection leaves out.
 - `LOOM_MCP_CODE_TOOLS=true` adds `loom_code_search`, `loom_code_ask`,
   `loom_code_symbol`, `loom_code_callers`, `loom_code_grep`, `loom_code_enclosing`,
-  `loom_code_outline` and `loom_code_context_pack` to `core`. `all` becomes 98 tools,
-  138,259 bytes, 34,564 tokens, `readonly` 64 tools, 75,957 bytes, 18,989 tokens, and
-  `core+context` 19 tools, 42,258 bytes, 10,564 tokens. `coding` and `tracker` already
+  `loom_code_outline` and `loom_code_context_pack` to `core`. `all` becomes 97 tools,
+  140,113 bytes, 35,028 tokens, `readonly` 64 tools, 78,708 bytes, 19,677 tokens, and
+  `core+context` 19 tools, 43,598 bytes, 10,899 tokens. `coding` and `tracker` already
   list their code tools, and `context` alone lists none.
 - `LOOM_MCP_CODE_UPLOAD_TOOLS=true` adds `loom_code_scip_ingest` and
-  `loom_code_scip_status` to `all` when code tools are listed (100 tools, 139,294
-  bytes, 34,823 tokens). No curated roster lists them.
+  `loom_code_scip_status` to `all` when code tools are listed (99 tools, 141,148
+  bytes, 35,287 tokens). No curated roster lists them.
 - `X-Loom-Tool-Loading: on-demand` and `LOOM_MCP_ALWAYS_LOAD_TOOLS` change which
   schemas a client is asked to load up front. The listed tools stay the same. On the 21-tool
-  `plugin` list the header removes the `anthropic/alwaysLoad` marks: 26,337 bytes,
-  6,584 tokens. On the 14-tool `mode=code` list: 16,071 bytes, 4,017 tokens. The
+  `plugin` list the header removes the `anthropic/alwaysLoad` marks: 26,640 bytes,
+  6,660 tokens. On the 14-tool `mode=code` list: 16,071 bytes, 4,017 tokens. The
   memory listing has no such marks. The Claude Code plugin sends the header outside
   memory mode.
 - Loom Lite (`loom lite`, `LOOM_STORAGE=chdb`) serves the listing above. It has no
@@ -1109,6 +1172,28 @@ matching lines) within 600 estimated tokens, without `next_cursor`. Pass
 `bodies: "auto"` for source and paging
 ([search replies over MCP](../features/code-index/operations.md#search-replies-over-mcp)).
 
+### Code reads that find nothing
+
+An agent that reads an error tries again or drops the tool, so over MCP a code read
+answers these cases with `isError: false`, `abstain: true` and a `source_note` that says
+what to do. HTTP and the SDKs keep their status codes.
+
+| `abstain_code`      | When                                                                                                                                                                      | Also in the answer                                                                                                    |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `repo_not_indexed`  | the call names no namespace, and the connection's checkout is no repository the caller may be told of; or it names a namespace that does not exist, with no name to offer |                                                                                                                       |
+| `unknown_namespace` | the call names a namespace that does not exist, with others near it, or on a connection whose code scope or `X-Loom-Repo` names a repository the caller may be told of    | `did_you_mean`, at most three code namespaces                                                                         |
+| `symbol_not_found`  | no definition has the name or id sent to `loom_code_callers`, `loom_code_impact`, `code.callees`, `code.examples`, `code.symbol_history` or `code.diagram`                | `candidates`, up to five names near the one sent; for callers, callees, impact and examples also the op's list, empty |
+
+An answer about another repository than the connection's checkout starts with a
+`source_note` that names the repository. Under a code scope it has the note only when
+`X-Loom-Repo` is the id of another repository the caller may be told of. Any other id says
+nothing there: a remote written with an SSH alias, or an index that reads a mirror, gives
+one repository two ids.
+
+A code namespace the caller is told of but may not read is an error ([errors](#errors)),
+and so is an unknown namespace on a code tool that writes or on a tracker tool. While the
+server has not read its repositories, no answer says that one is not indexed.
+
 ### The assistant toolset
 
 `?toolset=assistant` is the connection a chat client uses to investigate Loom on behalf
@@ -1166,7 +1251,7 @@ that serves it, and give it a `viewer` token in any case. On it:
 - **Reads do not record usage.** `memory.search` runs with `auto_touch: false` and
   `memory.ask` with `reinforce: false`, whatever the call sends, and `loom_search`'s
   memory section records no recall usage and no served row, so an investigation does not
-  raise the recall counts that rank results; `memory.ask` also runs with
+  raise the recall counts of what it reads; `memory.ask` also runs with
   `precedents: false`, so no answer is stored for reuse. What remains is telemetry and
   caches: the request ledger row; the exposure row every read of a memory leaves
   (`loom.memory_exposures`, the record of who was served which row); the code search
@@ -1181,10 +1266,14 @@ that serves it, and give it a `viewer` token in any case. On it:
   with `explain: false`, so its hits carry no per-hit score breakdown. A
   `namespace.worklist` runs with `limit: 5`, whatever the call sends, and lists one kind
   a call: its listing offers no `limit` and shows `kinds` as an array of at most one name.
-  A call that names no kind answers every kind's `total` and no rows, a call that names
-  one kind adds up to five of its rows, as many as fit
-  `LOOM_ASSISTANT_MAX_TOOL_RESULT_CHARS` (rows dropped to fit mark the kind `truncated`),
-  and a call that names two is refused with
+  A call that names no kind answers every kind whole (its `total`, `reason` and settling
+  role) and no rows. A call that names one kind lists up to five of its rows, as many as
+  fit `LOOM_ASSISTANT_MAX_TOOL_RESULT_CHARS` (rows dropped to fit mark the kind
+  `truncated`). An answer that lists rows keeps the listed kind whole and every other kind
+  as its counts: `kind`, `total`, `truncated`, `capped`, and `groups_total`,
+  `open_conflicts` or `paused_reason` where set, without `reason`, `settle_op`,
+  `settle_role` and `listing_role`, which leaves the bound to the rows. A call that names
+  two kinds is refused with
   `VALIDATION_FAILED`, where the op over HTTP lists up to 100 rows of every kind.
   `memory.search`, which the other listings leave to `loom_search`, and
   `knowledge.search`, which `all` and `readonly` list and the other listings call by

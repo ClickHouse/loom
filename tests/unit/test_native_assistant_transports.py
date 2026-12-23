@@ -881,6 +881,7 @@ def test_native_host_calls_loom_before_the_first_model_turn(monkeypatch):
 
     from server.assistant.app import agent, runtime
     from server.llm import agent as models
+    from server.llm.billing import Usage
     from server.observability.run_context import current_ledger_run
     from server.transport import mcp, mcp_call
     from tests.unit.mcp_probe import _Out, serve_probe
@@ -902,14 +903,17 @@ def test_native_host_calls_loom_before_the_first_model_turn(monkeypatch):
             invoked.append(operation)
             return _Out()
 
+        tool = "loom_" + name.replace(".", "_")
+        # The search's own input model: the reply budget's parker for a search reads it.
         operation = replace(
             mcp_call.TOOLS_BY_NAME["loom_test_refusal_probe"],
             name=name,
+            input_model=mcp_call.TOOLS_BY_NAME[tool].input_model,
             handler=handler,
             idempotent=True,
             required_role=Role.VIEWER,
         )
-        monkeypatch.setitem(mcp_call.TOOLS_BY_NAME, "loom_" + name.replace(".", "_"), operation)
+        monkeypatch.setitem(mcp_call.TOOLS_BY_NAME, tool, operation)
 
     async def readable(auth, org, ns):
         assert auth.subject == principal.subject
@@ -936,7 +940,7 @@ def test_native_host_calls_loom_before_the_first_model_turn(monkeypatch):
             assert invoked == ["memory.search", "knowledge.search"]
             assert len([m for m in messages if m["role"] == "tool"]) == 2
             turn.sent = turn.usage_complete = True
-            turn.usage, turn.stop = models.Usage(100, 10), "stop"
+            turn.usage, turn.stop = Usage(100, 10), "stop"
             turn.text = "Nothing stored in Loom answers this."
             yield turn.text
 
@@ -1042,15 +1046,18 @@ def test_tool_cost_ceiling_survives_authenticated_mcp_context(
     mcp.attach(app)
     monkeypatch.setattr(tools, "_app", app)
 
+    def searched(native: tools.Tools) -> tools.Prepared | tools.CallRecord:
+        return native.prepare(
+            "c1", "loom_memory_search", {"query": "policy"}, origin=origin, wrapped=False
+        )
+
     async def scenario():
         parent = cost_accumulator.begin_op()
         cost_accumulator.report_embed("text-embedding-3-small", 7)
         previous_cost = parent.cost_usd
         native = tools.Tools("acme", "n", "alice", state.run_id)
         if affordable:
-            receipt = await agent._call(
-                native, state, "c1", "loom_memory_search", {"query": "policy"}, origin=origin
-            )
+            (receipt,) = await agent._send_checked(native, state, [searched(native)])
             assert receipt.result == {"ok": True} and receipt.origin == origin
             assert len(sent) == 1 and native.receipts == [receipt.receipt]
             charge = cost_accumulator.embed_cost_usd("text-embedding-3-small", 1000)
@@ -1058,9 +1065,7 @@ def test_tool_cost_ceiling_survives_authenticated_mcp_context(
             assert state.spent >= initial_spent + charge
         else:
             with pytest.raises(AssistantUpstreamError):
-                await agent._call(
-                    native, state, "c1", "loom_memory_search", {"query": "policy"}, origin=origin
-                )
+                await agent._send_checked(native, state, [searched(native)])
             assert sent == [] and native.receipts == []
             assert state.spent == initial_spent and children[0].cost_usd == 0
         assert entered == ["policy"] and children[0] is not parent

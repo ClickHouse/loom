@@ -1,8 +1,8 @@
 """The Python SDK's group clients send a definition decision with its hashes, a
-namespace's review settings, the audit rows' field list and document filters, and the
-health route's opt-in blocks: each when it is given, and no key or query for one that is
-not, so a call that does not use a field sends the request a server that predates the
-field knows."""
+namespace's review settings, the audit rows' field list, document filters and mirror
+purges, and the health route's opt-in blocks: each when it is given, and no key or query
+for one that is not, so a call that does not use a field sends the request a server that
+predates the field knows."""
 
 from __future__ import annotations
 
@@ -15,10 +15,12 @@ from datetime import date
 from typing import Any
 
 import httpx
+import loom.audit
 import loom.conflicts
 import pytest
 from loom import Agent, SyncAgent
 
+from server.identity.api import models_namespace_catalog
 from server.memory.api import models_conflicts
 
 HASH_A, HASH_B = "a" * 64, "b" * 64
@@ -123,6 +125,20 @@ def test_audit_list_sends_the_document_filters_only_when_given() -> None:
     assert (body["document_source"], body["document_day"]) == ("board-calls", "2026-11-04")
     plain = _body(lambda a: a.audit.list())
     assert not {"document", "document_source", "document_day"} & set(plain)
+
+
+def test_audit_list_sends_mirror_purges_only_when_set() -> None:
+    assert _body(lambda a: a.audit.list(mirror_purges=True))["mirror_purges"] is True
+    assert "mirror_purges" not in _body(lambda a: a.audit.list())
+    assert "mirror_purges" not in _body(lambda a: a.audit.list(mirror_purges=False))
+
+
+def test_the_term_kind_type_is_the_servers() -> None:
+    """Fails when `audit.list` takes a term kind the client's type refuses, or the
+    client's type offers one the server answers 422."""
+    assert typing.get_args(loom.audit.TermKind) == typing.get_args(
+        models_namespace_catalog.OntologyKind
+    )
 
 
 def test_health_sends_include_as_one_query_value() -> None:

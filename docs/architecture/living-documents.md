@@ -313,6 +313,20 @@ anchor, and when, are those
 reads no anchor table and no setting: it reads and writes anchors through a subject, and
 it reads the repository through the `RepoReads` the subject's pass makes.
 
+An anchor that enters `changed`, `unresolved` or `missing` takes as `changed_since` the
+commit that changed or removed its code, which `server/code/app/anchor_since.py` finds in
+the first-parent history of the range (`change_commits`; a removed definition's comes from
+`anchor_follow._last_in_place`). The same module settles an anchor whose only doubt is new
+definitions in its file that are not close to it: `removed_plainly` asks whether the
+removing commit left anything there that could be its new form.
+
+Code changed more than once in a range has two commits (`told_commits`). A document part's
+`first_commit` is the one its anchor's `changed_since` names. Its `latest_commit`, and a
+vocabulary ref's `last_change_commit`, is the newest that changed the code: a confirmation
+is checked against it, so nobody confirms a change they were not shown. A part or ref that
+enters no such state (a move, a return, a further edit) names the newest commit since its
+last check that changed its file.
+
 ### The subject
 
 A subject is an `AnchorSubject`: one table of anchors, whose rows carry the follow
@@ -411,9 +425,14 @@ and `doc_anchors_checked`; vocabulary refs under `ontology_code_refs` and
 `RepoReads` (`server/code/app/anchor_reads.py`) makes each git read of a pass once:
 files parsed at a commit, ranges, ancestry, the files a range touched, and the
 successors a search found, so the chunks of a `retry_unparsed` diff a commit they share
-once. A pass makes its own, so no cache crosses passes or subjects. The cache of the
-commit at which a name left its file is shared: it holds facts of the repository's
-history alone.
+once. It also holds how many versions of files the pass may still parse to find the commit
+of a change (256; one change takes 32 at most, and a change of one commit none). Changes in
+one file share its versions, so each is counted once; a file anchor's are counted for each
+anchor, as its subject may ask its store at every version. A pass makes its own, so no
+cache crosses passes or subjects. The caches of the commit at which a name left its file,
+and of whether that commit left anything it may have become, are shared: they hold facts
+of the repository's history alone. The first is read again when a commit since may have
+put the name back.
 
 Its mirror searches are bounded by the subject's `MirrorLimits`: how many files a range
 may change for the mirror to be searched, and how many files may name a lost name for
@@ -2092,8 +2111,9 @@ that cover the file read (`covering.hook_documents`), for the coding plugins' fi
 
 **One read, beside the memory reads.** The handler names the repository the request is
 about by the rule its code links use (`for_file._request_trunks`: the trunk of an
-`extra_namespaces` entry, else that of the first `repo:` tag); a request that names none
-reads no documents. The documents leg runs in the `asyncio.gather` of the memory reads,
+`extra_namespaces` entry, else that of the first `repo:` tag, else that of the request's
+own `namespace` when it is a code namespace); a request that names none reads no
+documents. The documents leg runs in the `asyncio.gather` of the memory reads,
 under a 120 ms deadline (`asyncio.timeout`, `statement_timeout` and `stops_when_cut`, so
 ClickHouse stops its statements when the task is cut). Past the deadline, or on any
 failure, the answer carries no documents field and `degraded` names

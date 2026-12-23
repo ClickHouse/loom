@@ -1,11 +1,11 @@
 """Served reads: which keys an agent read returned to the agent.
 
 `recall_count` holds only the recall credit (`recall_credit.py`), which a credited
-`memory.search` writes and the rank reads. Every agent read that recalls memory, credited
-or not, also writes one row per key it returned to `loom.memory_served_daily`, in the
-background (`store.served`). No retrieval ranks on it; it answers "has an agent been shown
-this?" for the inspector and `memory.health`, and `namespace.worklist` orders the rows
-that wait for a decision by it.
+`memory.search` writes. Every agent read that recalls memory, credited or not, also writes
+one row per key it returned to `loom.memory_served_daily`, in the background
+(`store.served`). No retrieval ranks on either; the served row answers "has an agent been
+shown this?" for the inspector and `memory.health`, and `namespace.worklist` orders the
+rows that wait for a decision by it.
 
 The row is written by the op, over what its answer carries, so a hit the op trims (a
 transcript row a context pack drops, an item past a section budget) is never counted. The

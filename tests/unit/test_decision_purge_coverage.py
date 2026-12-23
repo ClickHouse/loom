@@ -1,7 +1,8 @@
 """Every table that names a memory by key or id is purged with an extractor decision or
 says why not, and likewise with a row derived from one a provider's terms purge: a table
 added with such a column and in neither map of a pair fails here, and so does a
-ClickHouse table the purge deletes from outside the journal paths it holds.
+ClickHouse table the purge deletes from outside the journal paths it holds, or one its
+name prune deletes from that neither lists.
 Postgres tables are pinned in tests/unit/test_pg_authority.py, and the purge's Postgres
 deletes are held to their path by `DELETE_SITES` in
 tests/unit/test_governance_removal_paths.py."""
@@ -9,6 +10,7 @@ tests/unit/test_governance_removal_paths.py."""
 from __future__ import annotations
 
 from server.core import governance_journal
+from server.erasure.app import entity_names
 from server.memory.store import decision_purge
 from tests.unit.schema_ddl import columns, tables
 
@@ -55,6 +57,14 @@ def test_every_purged_clickhouse_table_is_inside_a_path_the_purge_holds() -> Non
         assert table in paths[path].tables, f"{path} does not hold {table}"
     outside = sorted((_CH | _DERIVED_CH) - paths["decision.purge"].tables - set(_OWN_PATH))
     assert not outside, f"add {outside} to decision.purge in server/core/governance_journal.py"
+
+
+def test_the_purge_lists_every_table_the_name_prune_deletes_from() -> None:
+    """The purge prunes its names (`entity_names.prune_names`): a table added to the prune
+    is one the purge says it deletes from and one its journal path holds."""
+    pruned = set(entity_names.PRUNED_TABLES)
+    assert pruned <= set(decision_purge.DECISION_PURGE_TABLES)
+    assert pruned <= governance_journal.REMOVAL_PATHS["decision.purge"].tables
 
 
 def test_every_reason_says_something() -> None:

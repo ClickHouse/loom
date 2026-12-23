@@ -19,6 +19,7 @@ from server.core.read_envelope import RESUME_ARGS, ReplyBudget
 from server.llm import agent as model
 from server.llm.agent_bedrock import BedrockStream, converse_body
 from server.llm.agent_http import AnthropicStream, ChatCompletionsStream
+from server.llm.billing import Usage
 from server.observability import cost_accumulator
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
@@ -80,7 +81,7 @@ def test_host_context_precedes_the_first_model_request(
             assert "answer-token" not in json.dumps(messages)
             assert len(descriptors) < len(tools.Tools("org", "ns", "t", "r").operations)
             turn.sent = turn.usage_complete = True
-            turn.usage, turn.stop = model.Usage(100, 10), "stop"
+            turn.usage, turn.stop = Usage(100, 10), "stop"
             turn.text = "Nothing stored in Loom answers this."
             yield turn.text
 
@@ -116,7 +117,7 @@ def test_a_question_that_names_a_symbol_reads_it_before_the_first_model_request(
             # A plan the tool bound refuses fails the answer before this request.
             assert offline == [_planned_symbol_request()]
             turn.sent = turn.usage_complete = True
-            turn.usage, turn.stop = model.Usage(100, 10), "stop"
+            turn.usage, turn.stop = Usage(100, 10), "stop"
             turn.text = "Nothing stored in Loom answers this."
             yield turn.text
 
@@ -191,7 +192,7 @@ def _first_request(monkeypatch: pytest.MonkeyPatch, history: list[dict[str, str]
         async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
             sent.append(list(messages))
             turn.sent = turn.usage_complete = True
-            turn.usage, turn.stop = model.Usage(100, 10), "stop"
+            turn.usage, turn.stop = Usage(100, 10), "stop"
             turn.text = "Nothing stored in Loom answers this."
             yield turn.text
 
@@ -400,7 +401,7 @@ def test_the_roster_is_the_same_whatever_the_question(
         async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
             sent.append(descriptors)
             turn.sent = turn.usage_complete = True
-            turn.usage, turn.stop = model.Usage(100, 10), "stop"
+            turn.usage, turn.stop = Usage(100, 10), "stop"
             turn.text = "Nothing stored in Loom answers this."
             yield turn.text
 
@@ -432,10 +433,15 @@ def test_the_roster_offers_the_worklist() -> None:
 
 
 def _widest_worklist_answer(named: str, limit: int) -> dict[str, Any]:
-    """The largest answer an assistant call that names the kind `named` can get: the
-    kind's rows at the limit (items or entries by the kind's `row`) and every kind's row.
-    A kind is counted or named in `not_listed`, never both (`worklist.waiting`), and its
-    counted row is the wider; the one name the call sends is a kind, so none is unknown."""
+    """The widest answer of the op the bound cases check for an assistant call that names
+    the kind `named`: the kind's rows at the limit (items or entries by the kind's `row`)
+    and every kind's row, with keys and labels of 200 characters, identity parts of 64 and
+    counts of a million where no cap is lower. These widths are the cases' own, not the
+    most a stored value holds (a kind record's key takes 256 characters, a namespace 128):
+    a wider row leaves room for fewer rows under the bound, and the connection drops them
+    the same way. A kind is counted or named in `not_listed`, never both
+    (`worklist.waiting`), and its counted row is the wider; the one name the call sends is
+    a kind, so none is unknown."""
     from server.identity.api.models_worklist import (
         NamespaceWorklistOutput,
         WorklistEntry,
@@ -604,19 +610,37 @@ def _widest_entry(entry: Any, named: str) -> Any:
     return entry
 
 
-def test_an_assistant_connection_fits_the_widest_worklist_answer_to_the_tool_result_bound() -> None:
+def _on_an_assistant_connection(answer: dict[str, Any]) -> dict[str, Any]:
+    """`answer` as an assistant connection returns a `namespace.worklist` answer: the step
+    a served answer and its idempotent replay both pass through."""
+    import contextvars
+
+    from server.observability.assistant_call import set_assistant_call
+    from server.transport.lean_results import fit_for_assistant
+
+    def returned() -> dict[str, Any]:
+        set_assistant_call(True)
+        out: dict[str, Any] = fit_for_assistant("namespace.worklist", answer)
+        return out
+
+    return contextvars.copy_context().run(returned)
+
+
+def test_an_assistant_connection_fits_the_widest_worklist_answer_to_the_tool_result_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Fails when the worklist answer an assistant connection returns is over the measure
-    `Tools._request` refuses a result over, or when it drops a row of an answer under it,
-    keeps a row after one it dropped, or does not mark its kind truncated."""
+    `Tools._request` refuses a result over, or when it drops a row that fits, keeps a row
+    after one it dropped, or its kind's `truncated` does not say whether a row was dropped."""
     from server.memory.domain.worklist import KINDS
     from server.operations.toolsets import ASSISTANT_FORCED_ARGS, ASSISTANT_LIST_CAPS
-    from server.transport.lean_results import fit_worklist
 
     limit = ASSISTANT_FORCED_ARGS["namespace.worklist"]["limit"]
     assert isinstance(limit, int)
     # The connection lists one kind a call: the bound below is one kind's rows.
     assert ASSISTANT_LIST_CAPS["namespace.worklist"] == {"kinds": 1}
     bound = type(settings).model_fields["assistant_max_tool_result_chars"].default
+    monkeypatch.setattr(settings, "assistant_max_tool_result_chars", bound)
 
     cut = []
     for k in KINDS:
@@ -628,34 +652,87 @@ def test_an_assistant_connection_fits_the_widest_worklist_answer_to_the_tool_res
         ]
         rows = answer["items"] or answer["entries"]
         assert len(rows) == limit
-        out = fit_worklist(answer, bound)
+        out = _on_an_assistant_connection(answer)
         assert len(json.dumps(out, ensure_ascii=False)) <= bound, k.kind
         kept = out.get("items") or out.get("entries") or []
         assert kept == rows[: len(kept)], k.kind
-        if len(json.dumps(answer, ensure_ascii=False)) <= bound:
-            assert len(kept) == limit, k.kind
-        else:
+        (row,) = (r for r in out["kinds"] if r["kind"] == k.kind)
+        assert row["truncated"] is (len(kept) < limit), k.kind
+        if len(kept) < limit:
             cut.append(k.kind)
-            (row,) = (r for r in out["kinds"] if r["kind"] == k.kind)
-            assert row["truncated"] is True
             # no row dropped that fits: one more row puts the answer over
             key = "items" if answer["items"] else "entries"
             more = {**out, key: rows[: len(kept) + 1]}
             assert len(json.dumps(more, ensure_ascii=False)) > bound, k.kind
-    # The kinds whose widest rows go over: an upstream change, a document's open drafts,
-    # and the kinds whose widest item is the longest (a conflict, changed evidence, a stale
-    # verification, a due recheck, a proposal, a duplicate), which lose their last row once
-    # the answer lists the `recheck_due` kind beside every other.
-    assert sorted(cut) == [
+    # The kinds whose answer is cut at these widths: an upstream change and a document's open
+    # drafts are wide by their own fields. Five rows of any other kind fit, because the
+    # answer carries each kind it lists no row of as its counts.
+    assert sorted(cut) == ["stale_section", "upstream_changed"]
+    # An answer that lists no rows carries every kind's row whole and has no row to drop, so
+    # it has to fit as the op answers it.
+    totals = {**_widest_worklist_answer(KINDS[0].kind, limit), "items": [], "entries": []}
+    assert _on_an_assistant_connection(totals) == totals
+    assert len(json.dumps(totals, ensure_ascii=False)) <= bound
+
+
+def test_an_assistant_worklist_answer_that_lists_rows_carries_the_other_kinds_as_counts() -> None:
+    """Fails when an assistant connection's answer that lists rows of one kind carries, for a
+    kind it lists no row of, the kind's text (why it waits, the op and roles that settle and
+    list it) or a null count, or when it changes the listed kind's row or anything outside
+    `kinds`."""
+    from server.memory.domain.worklist import KINDS
+
+    answer = _two_conflicts_wait()
+    assert KINDS[0].kind == "conflict" and len(answer["items"]) == 2
+    out = _on_an_assistant_connection(answer)
+    listed, *others = out["kinds"]
+    assert listed == answer["kinds"][0]
+    assert (listed["kind"], listed["reason"], listed["settle_op"], listed["settle_role"]) == (
         "conflict",
-        "duplicate",
-        "evidence_changed",
-        "proposal",
-        "recheck_due",
-        "stale_section",
-        "stale_verification",
-        "upstream_changed",
+        KINDS[0].reason,
+        "conflicts.resolve",
+        "admin",
+    )
+    assert others == [
+        {"kind": k.kind, "total": 0, "truncated": False, "capped": False} for k in KINDS[1:]
     ]
+    assert {**out, "kinds": answer["kinds"]} == answer
+
+
+def test_an_assistant_worklist_answer_that_lists_no_rows_carries_every_kind_whole() -> None:
+    """Fails when an assistant connection changes a worklist answer that lists no rows, which
+    a call that names no kind or a kind with nothing waiting gets: it is the answer that
+    says why each kind waits and who settles it."""
+    answer = {**_two_conflicts_wait(), "items": []}
+    assert answer["entries"] == []
+    out = _on_an_assistant_connection(answer)
+    assert out == answer
+    assert all(k["reason"] and k["settle_op"] and k["settle_role"] for k in out["kinds"])
+
+
+def test_an_assistant_worklist_answer_keeps_the_counts_a_kind_sets() -> None:
+    """Fails when a kind an assistant connection's answer lists no row of loses a count it
+    sets (a capped read, the changed upstream keys, the open conflicts, why suggestions are
+    paused), or carries one that is null."""
+    answer = _widest_worklist_answer("proposal", 1)
+    out = _on_an_assistant_connection(answer)
+    assert out["items"] == answer["items"] and len(out["items"]) == 1
+    counts = {"total": 10**6, "truncated": True, "capped": True}
+    by_kind = {k["kind"]: k for k in out["kinds"]}
+    assert by_kind["conflict"] == {"kind": "conflict", **counts, "open_conflicts": 10**6}
+    assert by_kind["upstream_changed"] == {
+        "kind": "upstream_changed",
+        **counts,
+        "groups_total": 10**6,
+    }
+    assert by_kind["link_suggestion"] == {
+        "kind": "link_suggestion",
+        **counts,
+        "paused_reason": "cost_cap",
+    }
+    assert by_kind["review"] == {"kind": "review", **counts}
+    (whole,) = (k for k in answer["kinds"] if k["kind"] == "proposal")
+    assert by_kind["proposal"] == whole
 
 
 def test_an_assistant_worklist_call_that_names_no_kind_lists_none(offline: list) -> None:
@@ -748,7 +825,7 @@ def test_model_followup_is_adaptive_and_bounded(
         async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
             turns.append(1)
             turn.sent = turn.usage_complete = True
-            turn.usage = model.Usage(100, 10)
+            turn.usage = Usage(100, 10)
             if len(turns) == 1:
                 turn.stop = "tool_calls"
                 turn.calls = [model.ToolCall("next", "loom_memory_get", '{"memory_key":"policy"}')]
@@ -802,7 +879,7 @@ def test_the_model_reads_a_long_document_on_by_its_cut_next(
     class Replay:
         async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
             turn.sent = turn.usage_complete = True
-            turn.usage, turn.stop = model.Usage(100, 10), "tool_calls"
+            turn.usage, turn.stop = Usage(100, 10), "tool_calls"
             if not pages:
                 turn.calls = [model.ToolCall("a", "loom_fetch", '{"source_uri":"doc/handbook"}')]
             elif len(pages) == 1:
@@ -853,7 +930,7 @@ def test_the_model_reads_the_rest_of_a_cut_document_search_by_its_cut_next(
     class Replay:
         async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
             turn.sent = turn.usage_complete = True
-            turn.usage, turn.stop = model.Usage(100, 10), "tool_calls"
+            turn.usage, turn.stop = Usage(100, 10), "tool_calls"
             # The page is read from `cut.next` alone: the model is never offered it.
             offered = {t["function"]["name"]: t["function"] for t in descriptors}
             assert "page" not in offered["loom_knowledge_search"]["parameters"]["properties"]
@@ -909,7 +986,7 @@ def test_the_model_reads_the_rest_of_any_cut_reply_by_its_position(
     class Replay:
         async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
             turn.sent = turn.usage_complete = True
-            turn.usage, turn.stop = model.Usage(100, 10), "tool_calls"
+            turn.usage, turn.stop = Usage(100, 10), "tool_calls"
             offered = {t["function"]["name"]: t["function"] for t in descriptors}
             properties = offered["loom_help_search"]["parameters"]["properties"]
             assert not set(RESUME_ARGS) & properties.keys()
@@ -986,7 +1063,7 @@ def test_the_model_reads_the_rest_of_a_cut_code_read_by_its_position(
     class Replay:
         async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
             turn.sent = turn.usage_complete = True
-            turn.usage, turn.stop = model.Usage(100, 10), "tool_calls"
+            turn.usage, turn.stop = Usage(100, 10), "tool_calls"
             if not asked:
                 call = '{"name":"authorize_request"}'
                 turn.calls = [model.ToolCall("a", "loom_code_symbol", call)]
@@ -1055,7 +1132,7 @@ def test_model_cannot_expand_the_tool_roster(
     class Replay:
         async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
             turn.sent = turn.usage_complete = True
-            turn.usage, turn.stop = model.Usage(100, 1), "tool_calls"
+            turn.usage, turn.stop = Usage(100, 1), "tool_calls"
             turn.calls = [model.ToolCall("attack", name, "{}")]
             if False:
                 yield ""
@@ -1151,7 +1228,7 @@ def test_zero_input_usage_retains_the_reservation(offline, monkeypatch):
     class Replay:
         async def stream(self, messages, descriptors, maximum, turn):
             turn.sent = turn.usage_complete = True
-            turn.usage = model.Usage(0, 0)
+            turn.usage = Usage(0, 0)
             turn.stop, turn.text = "stop", "provisional"
             yield turn.text
 
@@ -1213,7 +1290,8 @@ def test_deadline_joins_blocked_tool(offline: list, monkeypatch: pytest.MonkeyPa
                 ticket, [{"role": "user", "content": "policy"}], runtime.Answer()
             ):
                 pass
-        assert closed == [True]
+        # Both reads of the host plan, sent together, are joined.
+        assert closed == [True, True]
 
     asyncio.run(scenario())
 
@@ -1267,7 +1345,7 @@ def test_chat_completions_requires_terminal_marker_and_preserves_usage() -> None
         parser.finish()
     parser.feed(None)
     parser.finish()
-    assert parser.turn.usage == model.Usage(80, 12, cache_read=20, reasoning=5)
+    assert parser.turn.usage == Usage(80, 12, cache_read=20, reasoning=5)
 
 
 @pytest.mark.parametrize("stop", ["length", "content_filter", "refusal", "", "unknown"])
@@ -1323,7 +1401,7 @@ def test_anthropic_stream_preserves_cache_write_ttls() -> None:
     )
     parser.feed({"type": "message_stop"})
     parser.finish()
-    assert parser.turn.usage == model.Usage(100, 10, 20, 20, 10)
+    assert parser.turn.usage == Usage(100, 10, 20, 20, 10)
 
 
 def test_bedrock_stream_and_tool_results_use_converse_contract() -> None:
@@ -1338,7 +1416,7 @@ def test_bedrock_stream_and_tool_results_use_converse_contract() -> None:
         "metadata", {"usage": {"inputTokens": 100, "outputTokens": 10, "cacheReadInputTokens": 20}}
     )
     parser.finish()
-    assert parser.turn.usage == model.Usage(100, 10, 20)
+    assert parser.turn.usage == Usage(100, 10, 20)
     messages = [
         {"role": "system", "content": "rules"},
         {"role": "user", "content": "q"},
@@ -1414,7 +1492,7 @@ def test_bedrock_preserves_implicit_text_start_and_multiple_open_deltas(index: i
     parser.feed("metadata", {"usage": {"inputTokens": 100, "outputTokens": 10}})
     parser.finish()
     assert parser.turn.text == "hello world" and parser.turn.calls == []
-    assert parser.turn.usage == model.Usage(100, 10)
+    assert parser.turn.usage == Usage(100, 10)
 
 
 def test_bedrock_preserves_interleaved_blocks_and_chunked_tool_arguments() -> None:
@@ -1448,7 +1526,7 @@ def test_bedrock_preserves_interleaved_blocks_and_chunked_tool_arguments() -> No
         model.ToolCall("a", "tool_a", '{"a":1}'),
         model.ToolCall("b", "tool_b", '{"b":2}'),
     ]
-    assert parser.turn.usage == model.Usage(100, 10)
+    assert parser.turn.usage == Usage(100, 10)
 
 
 def test_citation_evidence_is_from_results_not_untrusted_text() -> None:
@@ -1659,7 +1737,7 @@ def test_bedrock_cache_write_ttls_are_preserved():
             "cacheDetails": [{"ttl": "1h", "inputTokens": 60}, {"ttl": "5m", "inputTokens": 40}],
         }
     )
-    assert usage == model.Usage(10, 2, 0, 40, 60)
+    assert usage == Usage(10, 2, 0, 40, 60)
     with pytest.raises(AssistantUpstreamError, match="breakdown"):
         _usage({"inputTokens": 10, "outputTokens": 2, "cacheWriteInputTokens": 100})
 
@@ -1670,7 +1748,7 @@ def test_reported_usage_is_charged_once_even_when_the_provider_cuts_the_answer(
     class Cut:
         async def stream(self, messages, descriptors, maximum, turn):
             turn.sent = turn.usage_complete = True
-            turn.usage, turn.stop = model.Usage(100, 10, 20, 5, 2), "length"
+            turn.usage, turn.stop = Usage(100, 10, 20, 5, 2), "length"
             turn.text = "partial"
             yield turn.text
 
@@ -1733,7 +1811,7 @@ def _whole_answer(
     class Writes:
         async def stream(self, messages, descriptors, maximum, turn):
             turn.sent = turn.usage_complete = True
-            turn.usage, turn.stop = model.Usage(100, 10), "stop"
+            turn.usage, turn.stop = Usage(100, 10), "stop"
             turn.text = text
             yield turn.text
 
@@ -1870,7 +1948,7 @@ def test_text_only_in_history_is_never_a_verified_citation_or_counted_as_support
 
         async def stream(self, messages, descriptors, maximum, turn):
             turn.sent = turn.usage_complete = True
-            turn.usage, turn.stop = model.Usage(100, 10), "stop"
+            turn.usage, turn.stop = Usage(100, 10), "stop"
             [history] = [m["content"] for m in messages if "speaker: assistant\n" in m["content"]]
             earlier = history.split("speaker: assistant\n", 1)[1].split("\n<</history ", 1)[0]
             turn.text = earlier if self.cited else earlier.split(" [memory:")[0]
@@ -1931,7 +2009,7 @@ def test_model_step_limit_refuses_a_followup_before_dispatch(offline, monkeypatc
     class Followup:
         async def stream(self, messages, descriptors, maximum, turn):
             turn.sent = turn.usage_complete = True
-            turn.usage, turn.stop = model.Usage(100, 10), "tool_calls"
+            turn.usage, turn.stop = Usage(100, 10), "tool_calls"
             turn.calls = [model.ToolCall("next", "loom_memory_search", '{"query":"another"}')]
             yield ""
 
@@ -1946,7 +2024,8 @@ def test_tool_limit_counts_host_context_before_any_model(offline, monkeypatch):
     monkeypatch.setattr(model, "model_for", lambda *_: pytest.fail("model sent"))
     with pytest.raises(AssistantUpstreamError, match="tool budget"):
         run()
-    assert [name for name, _ in offline] == ["loom_memory_search"]
+    # Every call of the plan is checked before any is sent: a plan past the budget sends none.
+    assert offline == []
 
 
 def test_reported_output_above_the_token_cap_refuses(offline, monkeypatch):
@@ -1956,7 +2035,7 @@ def test_reported_output_above_the_token_cap_refuses(offline, monkeypatch):
         async def stream(self, messages, descriptors, maximum, turn):
             assert maximum == 64
             turn.sent = turn.usage_complete = True
-            turn.usage, turn.stop = model.Usage(100, 65), "stop"
+            turn.usage, turn.stop = Usage(100, 65), "stop"
             turn.text = "answer"
             yield turn.text
 
@@ -1971,7 +2050,7 @@ def test_provisional_text_above_the_character_cap_withholds_done(offline, monkey
     class Oversized:
         async def stream(self, messages, descriptors, maximum, turn):
             turn.sent = turn.usage_complete = True
-            turn.usage, turn.stop = model.Usage(100, 10), "stop"
+            turn.usage, turn.stop = Usage(100, 10), "stop"
             turn.text = "x" * 1001
             yield turn.text
 
@@ -2079,7 +2158,7 @@ def test_tool_failure_records_no_receipt_and_withholds_done(offline, monkeypatch
         async def stream(self, messages, descriptors, maximum, turn):
             turns.append(1)
             turn.sent = turn.usage_complete = True
-            turn.usage, turn.stop = model.Usage(100, 1), "tool_calls"
+            turn.usage, turn.stop = Usage(100, 1), "tool_calls"
             turn.calls = [model.ToolCall("next", "loom_memory_get", '{"memory_key":"policy"}')]
             if False:
                 yield ""
@@ -2108,7 +2187,8 @@ def test_tool_failure_records_no_receipt_and_withholds_done(offline, monkeypatch
         ]
 
     asyncio.run(scenario())
-    assert len(attempted) == (1 if origin == "host_context" else 3)
+    # The host plan's two reads are sent together.
+    assert len(attempted) == (2 if origin == "host_context" else 3)
     assert len(turns) == (0 if origin == "host_context" else 1)
 
 
@@ -2207,7 +2287,7 @@ def test_prior_value_question_reads_and_cites_authoritative_history(offline, mon
         async def stream(self, messages, descriptors, maximum, turn):
             turns.append(1)
             turn.sent = turn.usage_complete = True
-            turn.usage = model.Usage(100, 10)
+            turn.usage = Usage(100, 10)
             if len(turns) == 1:
                 retrieved = [
                     json.loads(message["content"])
@@ -2415,7 +2495,7 @@ def test_writer_population_question_reads_authoritative_inventory(offline, monke
         async def stream(self, messages, descriptors, maximum, turn):
             turns.append(1)
             turn.sent = turn.usage_complete = True
-            turn.usage = model.Usage(100, 10)
+            turn.usage = Usage(100, 10)
             if len(turns) == 1:
                 turn.stop = "tool_calls"
                 turn.calls = [model.ToolCall("population", "loom_namespace_inventory", "{}")]
@@ -2614,7 +2694,7 @@ def test_a_worklist_answer_completes_when_it_names_its_rows_in_plain_words(
                 for row in result["items"]
             ]
             turn.sent = turn.usage_complete = True
-            turn.usage, turn.stop = model.Usage(100, 10), "stop"
+            turn.usage, turn.stop = Usage(100, 10), "stop"
             turn.text = (
                 f"{conflicts['total']} conflicts wait for an {conflicts['settle_role']}: "
                 + "; ".join(rows)

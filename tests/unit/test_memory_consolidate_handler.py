@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -25,7 +25,7 @@ import pytest
 
 from server.core import org_quota
 from server.core.errors import ValidationError
-from server.memory.api.models_admin import MemoryConsolidateInput
+from server.memory.api.models_admin import ConsolidationsListInput, MemoryConsolidateInput
 from server.memory.app import consolidate
 from server.memory.app.consolidate import (
     _consolidation_canonical_row,
@@ -334,8 +334,9 @@ def _wire(monkeypatch: pytest.MonkeyPatch, ch: _CH, llm: _LLM, *, guard: bool = 
         return _existing(mid, memory_key) if mid is not None else None
 
     ch_rows_by_id = ch.rows
-    monkeypatch.setattr(lifecycle, "heads_by_ids", heads_from(_get_by_id))
+    monkeypatch.setattr(lifecycle, "heads_by_ids_for_write", heads_from(_get_by_id))
     monkeypatch.setattr("server.memory.store.get_by_key", _get_by_key)
+    monkeypatch.setattr("server.memory.store.get_by_key_for_write", _get_by_key)
 
 
 def _two_row_cluster() -> list[dict[str, Any]]:
@@ -983,7 +984,7 @@ async def test_a_canonical_is_not_written_over_a_head_held_since_the_read(
     async def _insert(rows, *a, **k):
         inserted.extend(rows)
 
-    monkeypatch.setattr("server.memory.store.get_by_key", _head)
+    monkeypatch.setattr("server.memory.store.get_by_key_for_write", _head)
     monkeypatch.setattr("server.memory.store.insert_memory_versions", _insert)
     monkeypatch.setattr("server.memory.store.insert_versions_over_heads", _insert)
     with pytest.raises(consolidate._HeldSince):
@@ -1034,7 +1035,7 @@ def _canonical_writes(monkeypatch: pytest.MonkeyPatch, *heads: Any) -> list[dict
     async def _linked(**link):
         commits.append({"lineage": link["memory_links"]})
 
-    monkeypatch.setattr("server.memory.store.get_by_key", _head)
+    monkeypatch.setattr("server.memory.store.get_by_key_for_write", _head)
     monkeypatch.setattr("server.memory.store.insert_versions_over_heads", _commit)
     monkeypatch.setattr("server.memory.app.evidence.link_belief_sources", _linked)
     return commits
@@ -1113,7 +1114,7 @@ async def test_a_key_another_cluster_of_the_pass_claimed_is_not_read_again(
     async def _head(identity, *, memory_key, **_):
         read.append(memory_key)
 
-    monkeypatch.setattr("server.memory.store.get_by_key", _head)
+    monkeypatch.setattr("server.memory.store.get_by_key_for_write", _head)
     key, head = await consolidate._summary_target(_input(), cluster, "pets", {"pets"}, high=False)
     assert (key, head, read) == (consolidate._cluster_key("pets", cluster), None, [key])
 
@@ -1521,7 +1522,7 @@ async def test_a_summary_over_a_deleted_head_goes_above_it_on_clickhouse(
         return ahead
 
     commits = _canonical_writes(monkeypatch)
-    monkeypatch.setattr("server.memory.store.get_by_key", _head)
+    monkeypatch.setattr("server.memory.store.get_by_key_for_write", _head)
     monkeypatch.setattr(pg, "enabled", lambda: False)
     row = await consolidate._write_canonical(
         _CH([]),
@@ -1646,7 +1647,7 @@ async def test_a_high_summary_with_its_own_key_taken_too_is_refused(
         read.append(memory_key)
         return unread if memory_key == own else None
 
-    monkeypatch.setattr("server.memory.store.get_by_key", _head)
+    monkeypatch.setattr("server.memory.store.get_by_key_for_write", _head)
     with pytest.raises(consolidate._KeyTaken):
         await consolidate._summary_target(_input(), cluster, "dog_food", set(), high=True)
     assert read == [own]  # the merged row's key is skipped before any read
@@ -2006,6 +2007,65 @@ async def test_an_unmerged_run_fits_the_ledger_table(
         "cluster_size": 2,
     }
     assert stored["failure_reason"].startswith("merge lost distinguishing values: ") == lossy
+
+
+# The runs the test below records, oldest first, each named `<agent>/<user>` by its key.
+_LISTED_RUNS = (("a1", "u1"), ("a1", "-"), ("a2", "u1"), ("a2", "u2"))
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize(
+    ("asked", "listed"),
+    [
+        ({}, ["a2/u2", "a2/u1", "a1/-", "a1/u1"]),
+        ({"agent": "a1"}, ["a1/-", "a1/u1"]),
+        ({"user_id": "u1"}, ["a2/u1", "a1/u1"]),
+        ({"agent": "a2", "user_id": "u2"}, ["a2/u2"]),
+        ({"agent": "a1", "user_id": "u2"}, []),
+        # `*`, and the `-` an SDK stamps on a call that names no user, name no one.
+        ({"agent": "*", "user_id": "*"}, ["a2/u2", "a2/u1", "a1/-", "a1/u1"]),
+        ({"agent": "-", "user_id": "-"}, ["a2/u2", "a2/u1", "a1/-", "a1/u1"]),
+        ({"user_id": ""}, ["a2/u2", "a2/u1", "a1/-", "a1/u1"]),
+    ],
+    ids=["every", "agent", "user", "both", "none-match", "star", "sentinel", "empty-user"],
+)
+@pytest.mark.asyncio
+async def test_consolidations_list_keeps_to_the_agent_and_user_asked(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    asked: dict[str, str],
+    listed: list[str],
+) -> None:
+    """Runs recorded by consolidations under two agents and three users (one of them
+    none), read back through `consolidations.list` on clickhouse-local. Fails when the
+    list ignores `agent` or `user_id`, or when one that names no one narrows it."""
+
+    ledger = KeptCH(tmp_path, ddl("consolidation_runs"))
+    # Within the table's TTL, which clickhouse-local applies at the insert.
+    start = datetime.now(UTC).replace(tzinfo=None, microsecond=0) - timedelta(hours=1)
+    for i, (agent, user) in enumerate(_LISTED_RUNS):
+        await consolidate._record_consolidation_run(
+            ledger,
+            _input(agent=agent, user_id=user),
+            merged_keys=["k1", "k2"],
+            cluster_size=2,
+            cluster_cohesion=0.9,
+            output_memory_key=f"{agent}/{user}",
+            memory_type="semantic",
+            llm=None,
+            llm_result=None,
+            duration_ms=1,
+            status="written",
+            failure_reason="",
+            source_memory_ids=[],
+            output_memory_id=None,
+            ran_at=start + timedelta(minutes=i),
+        )
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ledger)
+    out = await consolidate.handle_consolidations_list(
+        ConsolidationsListInput(org="o", namespace="n", **asked)
+    )
+    assert [r.output_memory_key for r in out.rows] == listed
 
 
 @pytest.mark.asyncio

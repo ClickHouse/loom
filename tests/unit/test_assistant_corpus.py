@@ -32,6 +32,7 @@ from server.core.read_envelope import LegCoverage, present_coverage
 from server.identity.api.models_namespace_guide import NamespaceGuideGetOutput
 from server.identity.app import namespace_guide
 from server.llm import agent as model
+from server.llm.billing import Usage
 from server.memory.domain import prompt_fence
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.operations.toolsets import (
@@ -80,7 +81,6 @@ _WITHHELD: dict[str, dict[str, str]] = {
         "fresh": "a live read is the request's option, not the model's",
         "fields": "the citation check reads the document whole",
         "items": "the citation check reads one document a reply",
-        "links": "an answer cites a document or a memory, never a link between them",
     },
 }
 
@@ -158,7 +158,7 @@ class Replay:
         self.system.append(messages[0]["content"] if messages[0]["role"] == "system" else "")
         self.sent.append(list(messages))
         turn.sent = turn.usage_complete = True
-        turn.usage = model.Usage(100, 10)
+        turn.usage = Usage(100, 10)
         step = len(self.offered) - 1
         if step < len(self.calls):
             name, args = self.calls[step](messages)

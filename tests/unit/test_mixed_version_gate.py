@@ -1371,6 +1371,144 @@ def test_n_stores_provenance_only_once_n_1_stops(
     assert clock.t <= mixed_version.REOPEN_WAIT_S + mixed_version.FLEET_CACHE_S + 2
 
 
+class _WithdrawalBuilds:
+    """N and N-1 as the withdrawal case meets them, over one key's head and the texts
+    refused. N-1 answers a `memory.delete_version` that carries `withdraw_version` with
+    `base`: 422, or 200 as a build that serves the key as a refusing delete. N refuses it
+    while N-1 serves unless `early`, and serves it from its `open_after`-th call past
+    N-1's stop, recording a refusal when `refusing`, as a build that drops the choice
+    would."""
+
+    def __init__(
+        self, *, base: int = 422, open_after: int = 3, early: bool = False, refusing: bool = False
+    ) -> None:
+        self.base, self.open_after, self.early, self.refusing = base, open_after, early, refusing
+        self.head: dict[str, Any] | None = None
+        self.refused: set[str] = set()
+        self.version, self.past_stop, self.serving = 0, 0, True
+        self.steps: list[str] = []
+
+    def stop(self) -> None:
+        self.steps.append("stop")
+        self.serving = False
+
+    def start(self) -> None:
+        self.steps.append("start")
+        self.serving = True
+
+    def _remove(self, body: dict[str, Any], *, refuse: bool) -> tuple[int, dict[str, Any]]:
+        if self.head is not None and self.head["version"] == body["version"]:
+            if refuse:
+                self.refused.add(self.head["value"])
+            self.head = None
+        return 200, {}
+
+    def _delete(self, build: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        assert body["withdraw_version"] is True and body["agent"] == "gate"
+        if build == "N-1":
+            if self.base == 422:
+                return 422, {"code": "UNKNOWN_ARGUMENT"}
+            return self._remove(body, refuse=True)
+        if self.serving and not self.early:
+            return _ROLLOUT
+        if not self.serving:
+            self.past_stop += 1
+            if self.past_stop < self.open_after:
+                return _ROLLOUT
+        return self._remove(body, refuse=self.refusing)
+
+    def answer(self, build: str, op: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        self.steps.append(f"{build} {op}")
+        if op == "memory.delete_version":
+            return self._delete(build, body)
+        assert (build, op) == ("N", "memory.set")
+        if body["value"] in self.refused:
+            return 422, {"code": "VALIDATION_FAILED", "reason": "forgotten"}
+        self.version += 1
+        self.head = {"value": body["value"], "version": self.version}
+        return 200, {}
+
+    def call(self, build: str, op: str, body: dict[str, Any]) -> dict[str, Any]:
+        status, detail = self.answer(build, op, body)
+        assert status == 200, detail
+        return {}
+
+    def get(self, build: str, key: str) -> dict[str, Any]:
+        assert build == "N"
+        return {"found": True, **self.head} if self.head else {"found": False}
+
+
+@pytest.mark.parametrize(
+    ("carried", "given", "failed"),
+    [
+        # The first two calls past N-1's stop are still refused; the third withdraws.
+        pytest.param((), {}, [], id="waits-for-the-fleet"),
+        pytest.param(
+            (),
+            {"base": 200},
+            ["N-1 refuses", "stays live", "writes the withdrawn text again"],
+            id="n-1-serves-it-as-a-refusing-delete",
+        ),
+        pytest.param(
+            (), {"early": True}, ["while N-1 serves", "stays live"], id="withdrawn-beside-n-1"
+        ),
+        pytest.param(
+            (), {"open_after": 10_000}, ["N withdraws"], id="never-withdrawn-once-n-1-stops"
+        ),
+        pytest.param(
+            (),
+            {"refusing": True},
+            ["writes the withdrawn text again"],
+            id="the-withdrawal-refuses-its-text",
+        ),
+        pytest.param(("368_delete_check_refuse_value.sql",), {}, [], id="base-carries-it"),
+    ],
+)
+def test_a_withdrawal_is_refused_by_both_builds_until_n_1_stops(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    carried: tuple[str, ...],
+    given: dict[str, Any],
+    failed: list[str],
+) -> None:
+    """Fails when the withdrawal case passes a base build that serves `withdraw_version`
+    as a refusing delete, an N that withdraws beside N-1 or never within the wait after
+    N-1's stop, or a withdrawal after which the same text is refused. N-1 starts again
+    after, and nothing is asked beside a base build that carries the migration."""
+    migrations = tmp_path / "schemas" / "migrations"
+    migrations.mkdir(parents=True)
+    for name in carried:
+        (migrations / name).write_text("SELECT 1;\n")
+    clock = ManualClock()
+    monkeypatch.setattr(mixed_version, "time", clock)
+    builds = _WithdrawalBuilds(**given)
+    base = SimpleNamespace(tree=tmp_path, stop=builds.stop, start=builds.start)
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": base}  # type: ignore[dict-item]
+    scenario.org, scenario.failures = "org", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    scenario.call = builds.call  # type: ignore[method-assign]
+    scenario.answer = builds.answer  # type: ignore[method-assign]
+    scenario.get = builds.get  # type: ignore[method-assign]
+    scenario.delete_version_withdrawal_across()
+    assert len(scenario.failures) == len(failed), scenario.failures
+    for what, failure in zip(failed, scenario.failures, strict=True):
+        assert what in failure
+    if carried:
+        assert builds.steps == []
+        return
+    assert builds.steps[:4] == [
+        "N memory.set",
+        "N-1 memory.delete_version",
+        "N memory.delete_version",
+        "stop",
+    ]
+    assert builds.steps[-2:] == ["N memory.set", "start"]
+    if not failed:
+        assert builds.past_stop == 3 and builds.refused == set()
+    assert clock.t <= mixed_version.REOPEN_WAIT_S + mixed_version.FLEET_CACHE_S + 2
+
+
 _LISTING, _MODE = "outbound_hosts_implicit", "outbound_hosts_mode"
 _ALLOWLIST = "outbound_hosts_allowlist"
 _LISTING_OFF_PENDING = {
@@ -1841,6 +1979,131 @@ def test_a_sealing_step_runs_as_a_process_of_the_build(monkeypatch: pytest.Monke
         "LOOM_SEALING_SECRET_PREVIOUS": mixed_version.SEALING_SECRET,
     }
     assert scenario.sealing("N", previous, "root", sealed) == "sealing_previous"
+
+
+_SERVES = ("336_delegation_gate.sql", "347_audience_gate.sql")
+
+
+@pytest.mark.parametrize(
+    ("carried", "links", "answers", "failures"),
+    [
+        # Served without audiences, refused with them beside N-1 and once more after its
+        # stop; the approval through N-1 stores none, and N-1 refuses N's bound token.
+        pytest.param(_SERVES, [200, 503, 503, 200], {}, 0, id="waits"),
+        pytest.param(_SERVES, [200, 200], {}, 1, id="served-beside-n-1"),
+        pytest.param(_SERVES, [200, 503], {}, 1, id="refused-after-stop"),
+        pytest.param(_SERVES, [200, 503, 200], {"stored": ["everyone"]}, 1, id="n-1-stores"),
+        pytest.param(_SERVES, [200, 503, 200], {"bound": ""}, 1, id="n-binds-nothing"),
+        pytest.param(_SERVES, [200, 503, 200], {"refused": 200}, 1, id="n-1-serves-bound"),
+        pytest.param(_SERVES[:1], [200, 503, 200], {"refused": 200}, 0, id="n-1-reads-none"),
+        pytest.param(("357_consent_audiences.sql",), [200], {}, 0, id="base-has-the-migration"),
+        pytest.param((), [200], {}, 0, id="base-serves-no-delegation"),
+    ],
+)
+def test_n_asks_a_consent_for_audiences_once_n_1_stops(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    carried: tuple[str, ...],
+    links: list[int],
+    answers: dict[str, object],
+    failures: int,
+) -> None:
+    """Fails when N serves a consent link that asks for audiences beside a replica of N-1,
+    refuses one that asks for none, or serves none within REOPEN_WAIT_S of N-1's stop;
+    when N-1's approval of a link without audiences stores any; or when N binds no token
+    of a consent of one audience, or N-1, started again, serves another audience on it
+    where it reads audiences. Delegation is turned off and the bot disabled before the
+    case ends, and nothing is asked beside a base build that carries the migration or
+    serves no delegation. The last answer of `links` repeats."""
+    migrations = tmp_path / "schemas" / "migrations"
+    migrations.mkdir(parents=True)
+    for name in carried:
+        (migrations / name).write_text("-- gate\n")
+    clock = ManualClock()
+    monkeypatch.setattr(mixed_version, "time", clock)
+    monkeypatch.setattr(mixed_version, "mint", lambda *_a, **_kw: "token")
+    stored, bound = answers.get("stored", []), answers.get("bound", "everyone")
+    statuses, steps = list(links), []
+
+    def post(url: str, *, json: object = None, data: object = None, **_: object) -> SimpleNamespace:
+        path = url.split("//", 1)[1].partition("/")[2]
+        status, body, headers = 200, {}, {}
+        if path == "v1/delegation.consent_link":
+            status = statuses.pop(0) if len(statuses) > 1 else statuses[0]
+            asked = isinstance(json, dict) and "audiences" in json
+            steps.append(f"link {'audiences ' if asked else ''}{status}")
+            if status == 503:
+                body, headers = {"detail": {"reason": "rollout_incomplete"}}, {"Retry-After": "30"}
+            else:
+                body = {"url": f"http://n/oauth/delegate?state=s{len(steps)}"}
+        elif path == "v1/delegation.grant":
+            steps.append(f"approve {url.split('//', 1)[1].partition('/')[0]}")
+            back = "https://bot.example.com/loom/return?code=c1"
+            body = {"consent_id": "c1", "redirect_url": back}
+        elif path == "v1/delegation.list":
+            body = {"delegations": [{"consent_id": "c1", "audiences": stored}]}
+        elif path == "oauth/token":
+            steps.append(f"redeem {data['code'] if isinstance(data, dict) else ''}")
+            body = {"access_token": "bound-token", "aud_principal": bound}
+        else:
+            steps.append(path)
+            status = int(str(answers.get("refused", 403)))
+            body = {"detail": {"reason": "audience_bound"}} if status == 403 else {}
+        return SimpleNamespace(status_code=status, json=lambda: body, headers=headers)
+
+    def call(_build: str, op: str, body: dict[str, object], _token: str) -> dict[str, object]:
+        steps.append(f"{op} clear" if body.get("clear") else op)
+        return {"private_key_pem": "pem"}
+
+    monkeypatch.setattr(mixed_version.httpx, "post", post)
+    base = SimpleNamespace(
+        tree=tmp_path,
+        url="http://n-1",
+        stop=lambda: steps.append("stop"),
+        start=lambda: steps.append("start"),
+    )
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": base, "N": SimpleNamespace(url="http://n")}  # type: ignore[dict-item]
+    scenario.new = scenario.builds["N"]  # type: ignore[assignment]
+    scenario.org, scenario.failures = "org", []
+    scenario.ident = {"namespace": "ns"}
+    scenario.call = call  # type: ignore[method-assign]
+    scenario.client_assertion = lambda *_a: "assertion"  # type: ignore[method-assign]
+    scenario.consent_audiences_wait_for_the_fleet()
+    assert len(scenario.failures) == failures, scenario.failures
+    if "336_delegation_gate.sql" not in carried:
+        assert steps == []
+        return
+    assert steps[:6] == [
+        "admin/bots.create",
+        "admin/settings.set",
+        "link 200",
+        "approve n-1",
+        f"link audiences {links[1]}",
+        "stop",
+    ]
+    served = links[-1] == 200  # once N-1 stops
+    tail = [
+        *(["approve n", "redeem c1"] if served else []),
+        "start",
+        *(["v1/knowledge.search"] if served and "347_audience_gate.sql" in carried else []),
+        "admin/settings.set clear",
+        "admin/bots.disable",
+    ]
+    assert steps[-len(tail) :] == tail, steps
+    assert clock.t <= mixed_version.OVERRIDE_WAIT_S + mixed_version.REOPEN_WAIT_S + 2
+
+
+def test_a_build_reads_no_dotenv_file(tmp_path, monkeypatch) -> None:
+    """The head build runs in the checkout, whose `.env` sets another embedder width than
+    the gate's: fails when a build's environment leaves the server to read that file."""
+    from server.core.env_file import env_file_path
+
+    env = mixed_version.Server("head", tmp_path, 0, tmp_path).env()
+    monkeypatch.delenv("LOOM_ENV_FILE", raising=False)
+    if "LOOM_ENV_FILE" in env:
+        monkeypatch.setenv("LOOM_ENV_FILE", env["LOOM_ENV_FILE"])
+    assert env_file_path() is None
 
 
 def test_each_build_promotes_a_fact_the_other_s_shared_copy_does_not_refuse(tmp_path) -> None:
@@ -3466,3 +3729,53 @@ def test_a_group_consent_and_its_exchange_wait_for_the_fleet(
     }
     tables = [row.split(" FORMAT")[0] for row in world.rows]
     assert tables == ["INSERT INTO loom.namespaces", "INSERT INTO loom.principal_groups"]
+
+
+def test_no_links_are_read_beside_a_base_build_that_reads_none(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(mixed_version, "mint", lambda _org, _ns: "token")
+    old, new = _Build({}), _Build({})
+    old.tree = tmp_path  # type: ignore[attr-defined]
+    scenario = mixed_version.Scenario(old, new, new, 0)  # type: ignore[arg-type]
+    scenario.links_across()
+    assert scenario.failures == [] and old.calls == new.calls == []
+
+
+class _LinkPages(_Build):
+    """A replica that serves an item's links 50 a page, each page's `next` naming the
+    page after it on the item's node."""
+
+    def __init__(self, links: list[tuple[str, str]]) -> None:
+        super().__init__({})
+        self.links = links
+
+    def call(self, _token: str, op: str, body: dict) -> dict:
+        self.calls.append((op, body))
+        page = body.get("page", 0)
+        hub = mixed_version.LinkGateWorld.hub
+        edges = [
+            {"from": other, "to": hub, "authority": a}
+            if other.startswith("kb://changes/")
+            else {"from": hub, "to": other, "authority": a}
+            for other, a in self.links[page * 50 : (page + 1) * 50]
+        ]
+        node: dict = {"address": hub, "hop": 0}
+        if (page + 1) * 50 < len(self.links):
+            node["cut"] = {"reason": "limit", "next": {"arguments": {"page": page + 1}}}
+        return {"graph": {"nodes": [node], "edges": edges}}
+
+
+def test_an_item_s_links_are_followed_page_by_page_on_the_builds_in_turn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(mixed_version, "mint", lambda _org, _ns: "token")
+    world = mixed_version.LinkGateWorld("org")
+    expected = world.hub_order()
+    old, new = _LinkPages(expected), _LinkPages(expected)
+    scenario = mixed_version.Scenario(old, new, new, 0)  # type: ignore[arg-type]
+
+    assert scenario.links_pages(world, ["N", "N-1"]) == expected
+    assert [len(old.calls), len(new.calls)] == [3, 4]
+    assert expected[0] == ("kb://tasks/299.md", "strong") and expected[-1][1] == "lead"
+    assert ("kb://changes/7.md", "strong") in expected and len(expected) == 301

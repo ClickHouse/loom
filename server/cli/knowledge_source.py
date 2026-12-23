@@ -24,7 +24,7 @@ older server did not apply ends the command with 1. `add --retention-days` and
 exclusion rules, and `--follow-store` makes a recording source delete what Zoom deleted,
 read back with `knowledge.source.inspect` after the add; the SDK CLI's `loom sources
 retention` and `loom sources rules` change them later.
-`update --pause` and `--resume` pause and resume a worker source, and `update
+`update --pause` and `--resume` pause and resume a source, and `update
 --description`, `--tag`, `--item-description`, `--item-tag`, `--authority`,
 `--example-json`, `--archived-on` and `--preferred` set a source's card, alone in their
 call. `sync-now` records a sync request and prints when its sync pass starts; `list` names
@@ -41,20 +41,20 @@ previews the assignment in words and writes nothing. A switch of its `--access` 
 the command prints the preview and the command that confirms it, and exits 2. `exclude`
 keeps documents out of a source by their addresses, and with `--remove` lets them back
 in. `remove` retires a source of any kind and sends nothing unless the name is typed
-again. A pause, a resume, a refresh and a removal of a
-worker source say what becomes of its stored copies (`_copies_sentence`). The `worker-*`
-commands call the source worker setup ops: a selection is given as `--resource` flags or
-a JSON file, and `worker-preview --save` writes the answer `worker-register
---preview-file` reads. `worker-resources` prints one page of the ids and titles of the
-caller's own worker account, which `--resource` takes, and `worker-capabilities` what
-the server behind that account supports. `worker-connect` prints where a person connects
-their own account and starts nothing: the browser that finishes a connection holds its
-cookie. `live` reads one resource of a
-worker source and stores nothing. Those ops answer only a call that declares session
-protection (`server.cli._client.declares`). `search` names up to three connected sources
-in one `knowledge.search` and prints each source's hits and outcome, never the stored
-passages. A command that words its answer ends with, on standard error, the fields the
-server did not apply and what the answer is missing (`_call`)."""
+again. A pause, a resume, a refresh and a removal of a worker source, and the pause of a
+mirrored source, say what becomes of its stored copies (`_copies_sentence`). The
+`worker-*` commands call the source worker setup ops: a selection is given as
+`--resource` flags or a JSON file, and `worker-preview --save` writes the answer
+`worker-register --preview-file` reads. `worker-resources` prints one page of the ids
+and titles of the caller's own worker account, which `--resource` takes, and
+`worker-capabilities` what the server behind that account supports. `worker-connect`
+prints where a person connects their own account and starts nothing: the browser that
+finishes a connection holds its cookie. `live` reads one resource of a worker source and
+stores nothing. Those ops answer only a call that declares session protection
+(`server.cli._client.declares`). `search` names up to three connected sources in one
+`knowledge.search` and prints each source's hits and outcome, never the stored passages.
+A command that words its answer ends with, on standard error, the fields the server did
+not apply and what the answer is missing (`_call`)."""
 
 from __future__ import annotations
 
@@ -512,8 +512,9 @@ def _register_update(ssub: Any) -> None:
         help="Add and remove a source's items, read a Slack channel again, confirm the notice "
         "of its followed channels or change its backfill window, change its file kinds or "
         "turn its decision mining on or off, the added items probed with the stored "
-        "credential; pause or resume a worker source; set a source's card; or declare its "
-        "upstream rate (knowledge.source.update).",
+        "credential; pause or resume a source's sync; set a source's card; declare its "
+        "upstream rate; or set the age past which its copies are rechecked live "
+        "(knowledge.source.update).",
         # A flag is spelled out: `--confirm` is no `--confirm-channel`, which starts reading.
         allow_abbrev=False,
     )
@@ -572,7 +573,23 @@ def _register_update(ssub: Any) -> None:
         "is N days old (kind_options.rolling_days)",
     )
     _rating(p_update, clears=True)
+    p_update.add_argument(
+        "--recheck-after-s",
+        type=_recheck_seconds,
+        default=None,
+        metavar="SECONDS",
+        help="A shared or connected source whose copies are read per item: once a copy's "
+        "access list is older than this, a read asks the source before serving it and "
+        "withholds it when the source gives no answer; 0 turns it off. Given alone.",
+    )
     p_update.set_defaults(func=_cmd_update)
+
+
+def _recheck_seconds(value: str) -> int:
+    """`--recheck-after-s`: a whole number of seconds; the server holds it to its bound."""
+    if not value.isdecimal():
+        raise argparse.ArgumentTypeError("the recheck age is a whole number of seconds")
+    return int(value)
 
 
 def _backfill_days(value: str) -> int:
@@ -1027,14 +1044,14 @@ def _pausing(p: argparse.ArgumentParser) -> None:
         dest="paused",
         action="store_true",
         default=None,
-        help="Pause a worker source: it is not synced until it is resumed. Given alone.",
+        help="Pause a source: it is not synced until it is resumed. Given alone.",
     )
     group.add_argument(
         "--resume",
         dest="paused",
         action="store_false",
         default=None,
-        help="Resume a paused worker source. Given alone.",
+        help="Resume a paused source. Given alone.",
     )
 
 
@@ -2233,6 +2250,14 @@ _TELL_MEMBERS = (
     "Tell each channel's members that Loom reads it (notice below), then run again with "
     "--members-notified."
 )
+# What an update that turned mining on prints before the notice, with channels waiting.
+_TELL_MINING = (
+    "Tell each channel's members that a model reads it to find decisions (notice below), "
+    "then run the command after it."
+)
+# The status of a read channel waiting for a notice that names mining
+# (`slack.MINING_PENDING_NOTICE`); not imported, so `loom` starts without the domain.
+MINING_PENDING_NOTICE = "mining_pending_notice"
 # What a recording add or update whose config reads named people prints before the notice
 # without `--participants-notified`.
 _TELL_PARTICIPANTS = (
@@ -2425,12 +2450,17 @@ class _AppliedCheck:
         return 1 if code == 0 and self.missed else code
 
 
-# What an answer's `copies` word says of a worker source's stored copies; `expiring`
-# is worded with the answer's two times.
+# What an answer's `copies` word says of a source's stored copies: a worker source's
+# `kept`, `retiring`, `expiring` (worded with the answer's two times) or `none`, and
+# `withheld_after_acl_bound` after the pause of a mirrored source Loom syncs itself
+# (shared, connected or crawl).
 _COPIES = {
     "kept": "Stored copies are kept.",
     "retiring": "Its stored copies will be removed.",
     "none": "Nothing is stored for this source.",
+    "withheld_after_acl_bound": (
+        "Its copies are withheld once its last listing is older than the permission bound."
+    ),
 }
 _NOT_CHANGED = (
     "Not changed: the server that answered does not pause or refresh worker sources yet. Try again."
@@ -2775,6 +2805,7 @@ _UPDATE_CHANGES = (
     "rolling_days",
     "config",
     "participants_notified",
+    "recheck_after_s",
     *_RATE_OPTIONS,
 )
 # The dests of the card options of `update`, each None, [] or False when not given.
@@ -3020,9 +3051,22 @@ def _rate_update(args: argparse.Namespace) -> int:
     return check.exit_code(_call(args, "knowledge.source.update", body, show=check, whole=True))
 
 
+def _recheck_update(args: argparse.Namespace) -> int:
+    """`update --recheck-after-s`: the flag alone, as the server takes it."""
+    others = [d for d in _UPDATE_CHANGES if d != "recheck_after_s"]
+    if args.paused is not None or any(getattr(args, d) not in (None, []) for d in others):
+        print("--recheck-after-s is given alone, with no other change", file=sys.stderr)
+        return 2
+    body: dict[str, Any] = {"name": args.name, "recheck_after_s": args.recheck_after_s}
+    check = _AppliedCheck(body)
+    return check.exit_code(_call(args, "knowledge.source.update", body, show=check, whole=True))
+
+
 def _cmd_update(args: argparse.Namespace) -> int:
     if _card_asked(args):
         return _card_update(args)
+    if args.recheck_after_s is not None:
+        return _recheck_update(args)
     if any(getattr(args, d) not in (None, []) for d in _RATE_OPTIONS):
         return _rate_update(args)
     if args.paused is not None:
@@ -3082,10 +3126,42 @@ def _cmd_update(args: argparse.Namespace) -> int:
             "private_repositories_attested": True,
         }
     check = _AppliedCheck(body)
+
+    def show(out: dict[str, Any]) -> None:
+        check(out)
+        for line in _mining_lines(args, out):
+            print(line, file=sys.stderr)
+
     code = _call(
-        args, "knowledge.source.update", body, show=check, refused=_update_refusal, whole=True
+        args, "knowledge.source.update", body, show=show, refused=_update_refusal, whole=True
     )
     return check.exit_code(code)
+
+
+def _channel_label(channel: Mapping[str, Any]) -> str:
+    """`#name (id)` of an answer's channel, each on one line."""
+    name, cid = (_one_line(str(channel.get(k) or "")) for k in ("name", "id"))
+    return f"#{name} ({cid})"
+
+
+def _mining_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
+    """After an update that turned a Slack source's mining on while read channels wait for
+    a notice that names it (the answer's `hint`): the hint, the first CONFIRM_CHANNELS of
+    those channels and how many more, the notice and the command that confirms them,
+    pinned to that notice; `inspect` prints the command for the rest. Nothing otherwise."""
+    hint = str(out.get("hint") or "")
+    channels = [c for c in out.get("channels") or () if isinstance(c, dict)]
+    waiting = [c for c in channels if c.get("status") == MINING_PENDING_NOTICE]
+    if not hint or not waiting:
+        return []
+    shown = waiting[:CONFIRM_CHANNELS]
+    lines = [hint, *(_channel_label(c) for c in shown)]
+    if len(waiting) > CONFIRM_CHANNELS:
+        lines.append(f"and {len(waiting) - CONFIRM_CHANNELS} more: inspect prints their command")
+    notice = str(out.get("notice") or "")
+    ids = [str(c.get("id") or "") for c in shown]
+    flags = ["--name", args.name, *_confirm_flags(args, ids, sha256_text(notice) if notice else "")]
+    return lines + _notice_lines(notice, _TELL_MINING, _again(args, "update", flags))
 
 
 def _update_config(args: argparse.Namespace) -> dict[str, Any] | None:

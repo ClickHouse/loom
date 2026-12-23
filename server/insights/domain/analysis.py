@@ -31,11 +31,13 @@ from server.core.event_source import event_source
 from server.core.naming import NAMESPACE_MAX_LEN, not_reserved_sql
 from server.core.sql_literal import sql_string
 
-# Bumped whenever the allowlist, the profile or the policy shape changes. The
-# profile carries it, and a build writes the entities only when its version is
-# at least the stored one, so during a rolling upgrade build N-1 never puts
-# back its narrower grants over N's (`needs_rewrite`).
-ENTITY_VERSION = 11
+# Bumped whenever the allowlist, the profile, the policy shape or an event view's
+# text changes, a change that reaches the views through `naming.not_reserved_sql`
+# or `event_source` included. The profile carries it, and a build writes the
+# entities only when its version is at least the stored one, so during a rolling
+# upgrade build N-1 never puts back its narrower grants or its event views over
+# N's (`needs_rewrite`).
+ENTITY_VERSION = 13
 
 # ClickHouse server error codes.
 BAD_ARGUMENTS = 36
@@ -164,10 +166,12 @@ _WRITER = (
 )
 
 # Metadata only: no memory value, document text, prompt, query or request
-# argument is granted. A question about content goes through memory.search,
-# memory.ask or knowledge.search, which apply their own scope and sensitivity
-# rules. Every table here is deleted from by the erasure saga or listed in the
-# census as holding no memory content (tests/unit/test_analysis_boundary.py).
+# argument is granted. The event views derive two values from a row's argument map
+# (`_DERIVED`), never content: a count, and the exception class name the ledger
+# stores. A question about content goes through memory.search, memory.ask or
+# knowledge.search, which apply their own scope and sensitivity rules. Every table
+# here is deleted from by the erasure saga or listed in the census as holding no
+# memory content (tests/unit/test_analysis_boundary.py).
 _EVENT_COLUMNS = (
     _c("ts", "DateTime64(3)", "when the call ended"),
     *_IDENTITY,
@@ -191,7 +195,51 @@ _EVENT_COLUMNS = (
     _c("subject", "LowCardinality(String)", "the token subject that called"),
     _c("transport", "LowCardinality(String)", "http or mcp"),
     _c("build_commit", "LowCardinality(String)", "the server build that served it"),
+    _c(
+        "returned_items",
+        "Nullable(UInt32)",
+        "items the reply to a served read carried (hits, rows or finds; a bulk read's keys "
+        "found; 1 or 0 for a read of one item); 0 when it was served and carried none; NULL "
+        "when not recorded: failed or marked calls, write and admin ops, idempotent "
+        "replays, reads that record no count, list reads an older build recorded",
+    ),
+    _c(
+        "error_class",
+        "LowCardinality(String)",
+        "the exception class a failed call ended with, e.g. NotFoundError; '' on success, "
+        "on a marked row, and for a failure recorded without its exception or of an op "
+        "whose row keeps no payload",
+    ),
+    _c("bot", "LowCardinality(String)", "the bot behind the call, by its name; '' for none"),
+    _c(
+        "mirror_marked",
+        "UInt8",
+        "1 when the call ran a private source's leg: its spend, work and outcome read neutral",
+    ),
 )
+
+# The SLO classes of a read (`sli.slo_class`). A call of a `write` or `admin` op can answer
+# `found` too, which says that its target existed, not that it returned an item.
+READ_SLO_CLASSES = ("read", "search", "code")
+
+# The event views' columns computed from the masked projection, which reads a marked
+# row's `args` as empty and its `success` as false.
+_DERIVED: dict[str, str] = {
+    # The items a served read's reply carried (`out_served_n`, `event_args.SERVED_LISTS`),
+    # else a bulk read's found keys, else whether a read of one item found it; NULL where
+    # no count is recorded (docs/architecture/assistant.md, "The analysis op").
+    "returned_items": (
+        "CAST(if(mirror_marked = 0 AND success AND slo_class IN ("
+        + ", ".join(sql_string(c) for c in READ_SLO_CLASSES)
+        + "), multiIf("
+        "mapContains(args, 'out_served_n'), toUInt32OrNull(args['out_served_n']), "
+        "mapContains(args, 'out_found_n'), toUInt32OrNull(args['out_found_n']), "
+        "mapContains(args, 'out_found'), toUInt32(args['out_found'] = 'true'), NULL), "
+        "NULL), 'Nullable(UInt32)')"
+    ),
+    # The exception's type name (`ledger._error_args`); its message, `args['error']`, stays out.
+    "error_class": "CAST(if(success, '', args['error_class']), 'LowCardinality(String)')",
+}
 
 
 TABLES: tuple[Table, ...] = (
@@ -320,8 +368,9 @@ TABLES: tuple[Table, ...] = (
         EVENTS_VIEW,
         "the request ledger with protected marked fields withheld",
         "one row per call, append only: filter on ts; upstream_cost_usd is model spend in "
-        "USD for ordinary calls; marked spend, model work and outcomes are neutral; "
-        "an erased end user's rows read user_id '<erased>'",
+        "USD for ordinary calls; a marked row (mirror_marked 1) reads its spend, model work "
+        "and outcomes as neutral and returned_items as NULL; an erased end user's rows read "
+        "user_id '<erased>'",
         _EVENT_COLUMNS,
     ),
 )
@@ -563,7 +612,9 @@ def scope_policies_sql(db: str, names: SettingNames, key: bytes) -> dict[str, st
 
 def event_views_sql(db: str, names: SettingNames, key: bytes, event_columns: str) -> list[str]:
     """Project signed, masked events without giving the analyst a physical table grant."""
-    selected = ", ".join(c.name for c in _EVENT_COLUMNS)
+    selected = ", ".join(
+        f"{_DERIVED[c.name]} AS {c.name}" if c.name in _DERIVED else c.name for c in _EVENT_COLUMNS
+    )
     scope = policy_filter(names, key)
     public_namespace = not_reserved_sql()
     return [
@@ -665,7 +716,9 @@ class Stored:
 
 def needs_rewrite(stored: Stored | None, digest: str) -> bool:
     """Whether this build writes the entities at boot: never over a newer
-    build's, so during a rolling upgrade N-1 never narrows N's grants."""
+    build's, so during a rolling upgrade N-1 never narrows N's grants or puts
+    back its event views. At the same version a differing digest rewrites them,
+    so a view's text that changes with no new version flips between builds."""
     if stored is None or stored.version < ENTITY_VERSION:
         return True
     return stored.version == ENTITY_VERSION and stored.digest != digest
@@ -681,10 +734,12 @@ def entity_digest(names: SettingNames, sql: list[str]) -> str:
 
 
 def structure_digest(event_columns: str) -> str:
-    """The grants and policies a version names, caps aside, spelled with the
-    `SQL_` prefix: a server's prefix is not part of a version. A unit test
-    pins it to ENTITY_VERSION, so a change to either cannot ship without a
-    new version."""
+    """The grants, policies and event views a version names, caps aside, spelled
+    with the `SQL_` prefix: a server's prefix is not part of a version. The views'
+    text holds what `naming.not_reserved_sql` and `event_source` return, so a
+    change to either helper changes it too. A unit test pins it with
+    ENTITY_VERSION, so a change fails the pin until its digest and version are
+    both updated."""
     # Every other user's policy goes on each table the analyst has one on.
     parts = [f"others:{t}" for t in others_policy_tables()]
     parts += [f"refused:{name}" for name in REFUSED_TABLES]

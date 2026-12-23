@@ -162,10 +162,8 @@ class _Store:
         details = {
             n: json.loads(s["detail"]) for n, s in (await self.read_states(org, ns, names)).items()
         }
-        return {
-            n: {m: d.get(m) or {} for m in ("slack_channels", "follow_confirmed", "slack_config")}
-            for n, d in details.items()
-        }
+        # The members the store answers, as its Postgres path takes them from `detail`.
+        return {n: store._follow_members(d) for n, d in details.items()}
 
     async def write_state(
         self, org: str, ns: str, name: str, *, source_id: str, state_value: str, detail: Any
@@ -718,6 +716,7 @@ def test_every_source_answer_states_its_access_rule(
             "limits": [],
             "permission_lag_bound_s": None,  # only a mirrored source has a bound
             "capped": False,
+            "recheck_after_s": None,  # only a source read per item takes one
         }
     # A worker row states no rule, and nothing that follows from its items.
     key = (ORG, NS, "design-decks")

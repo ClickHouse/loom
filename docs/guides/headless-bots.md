@@ -313,8 +313,9 @@ In the SDKs the same entry is the `loom` key of `mcp_servers` (Python) or `mcpSe
 (TypeScript), with `mcp__loom__*` in `allowed_tools` or `allowedTools`.
 
 > **Warning:** gate on the connection. The `system/init` message lists `mcp_servers[]` with a
-> `status` each. Trust the run only when `loom` is `connected`; otherwise the model ran
-> without memory.
+> `status` each. Trust the run only when `loom` is `connected`, or `pending` while it still
+> connects; otherwise the model ran without memory
+> ([a check for a CI job](#check-that-loom-connected)).
 
 Pick the tool listing with `?toolset=`; the toolsets are listed in
 [MCP toolsets](../reference/mcp.md#toolsets).
@@ -351,6 +352,139 @@ comes from the environment. An SDK session with an empty setting-sources list lo
 prompt preset. Nothing captures a bare session, so the bot writes what should outlive it
 (section 4), and the [grep shim](../features/integrations/grep-shim.md) stands in for the
 code shunt.
+
+### Read-only and token-budgeted runners
+
+For a job that reads and never saves, such as a pull request reviewer, mount one entry on
+`?toolset=context` and add the read-only block. Save the entry as `loom.mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "loom": {
+      "type": "http",
+      "url": "https://<loom>/mcp?toolset=context",
+      "headers": {
+        "Authorization": "Bearer ${LOOM_API_KEY}",
+        "X-Loom-Code-Scope": "<org>/<code-namespace>",
+        "X-Loom-Prompt-Id": "<ci-job-id>"
+      }
+    }
+  }
+}
+```
+
+- **`Authorization`.** The client reads `${LOOM_API_KEY}` from its environment, so the file
+  holds no secret. A token with `viewer` on the team's and the code namespace is enough.
+- **`X-Loom-Code-Scope`** names the repository of a code call that names no namespace, and
+  adds that repository's documents and decisions to `loom_search`.
+- **`X-Loom-Prompt-Id`** labels every call of the job with an id you choose, or a variable
+  such as `${GITHUB_RUN_ID}`: up to 128 letters, digits, `_`, `.`, `:` and `-`. It grants
+  nothing.
+
+From a clone of the Loom repository, write
+[the read-only block](../features/integrations/agent-instructions.md#the-read-only-block) to
+a file:
+
+````bash
+awk '/^## Loom: read-only memory and code index$/{f=1} f&&/^```$/{exit} f' \
+  docs/features/integrations/agent-instructions.md > loom-instructions.md
+````
+
+Replace its `<code-namespace>` and `<team-namespace>` with the `namespace` and
+`primary_namespace` of the repository's row in
+[`code.repos`](../features/integrations/agent-instructions.md#the-block). For a repository
+with no readable row, `<team-namespace>` is the namespace that holds the team's memories;
+leave out `extra_namespaces` and the line on code.
+
+Then run the job in [bare mode](#bare-mode) and keep its output for the two checks below:
+
+```bash
+claude --bare -p "Review this change against what the team decided." \
+  --mcp-config loom.mcp.json --strict-mcp-config \
+  --append-system-prompt-file loom-instructions.md \
+  --allowedTools "mcp__loom__*" \
+  --output-format stream-json --verbose > run.jsonl
+```
+
+The listing has four tools: `loom_search`, `loom_fetch`, `loom_query` and `loom_op`. Code
+ops and the other reads go through `loom_op`; `loom_search` has no code part. A write
+answers `UNKNOWN_OP` and changes nothing
+([what the bot reads on a `context` connection](#what-the-bot-reads-on-a-context-connection)).
+The connection makes no startup recall, so the block asks for `context.pack` first.
+
+**Another listing.** Mount `?toolset=coding` for a bot that writes or mostly navigates code,
+and `?toolset=core+context` for one that writes and also reads documents. `coding+context`
+is larger than `coding`; the [footprint table](../reference/mcp.md#tool-schema-footprint) has
+each listing's size. A bot that writes takes
+[the full block](../features/integrations/agent-instructions.md#the-block) instead.
+
+#### Check that Loom connected
+
+This check fails the job when the model ran without Loom:
+
+```bash
+jq -se '[.[] | select(.type=="system" and .subtype=="init") | .mcp_servers[]?
+    | select(.name=="loom") | .status]
+  | length > 0 and all(. == "connected" or . == "pending")' run.jsonl > /dev/null \
+  || { echo "Loom did not connect"; exit 1; }
+```
+
+`pending` means that the client was still connecting when the run started, for example
+because it had the tool list cached; the next check shows whether the calls then worked. An
+entry the client skipped as invalid is absent from `mcp_servers` and named in the same
+message's `mcp_server_errors`.
+
+#### Check that Loom answered
+
+A small change can need nothing from Loom, so this check warns and never fails the job. The
+`::warning::` prefix is GitHub Actions' form of a warning:
+
+```bash
+jq -rs '
+  def answer: .content | if type=="array" then map(.text? // "") | join("") else . end
+    | (fromjson? | objects) // {};
+  def searched: any(has("results", "rows", "matches", "edges", "definitions"); .);
+  def items: (.["results", "rows", "op_results", "matches", "edges", "definitions",
+    "candidates", "files", "presence"], .candidate_sites.groups?)[]?;
+  def sections: [.rendered // "" | scan("<([a-z_]+)>\n")[]] - ["mentor", "namespace_health"];
+  def nothing:
+    if .abstain==true then sections - ["memories", "decisions"] == []
+    elif .total==0 or .section_count==0 then (.rendered // "")==""
+    elif .rendered // "" | test("<(mentor|namespace_health)>\n") then sections == []
+    else [., .[] | objects | select(searched)]
+      | length > 0 and all(.abstain==true or [items]==[]) end;
+  [.[] | select(.type=="assistant") | .message.content[]?
+    | select(.type=="tool_use" and (.name | startswith("mcp__loom__"))) | .id] as $calls
+  | [.[] | select(.type=="user") | .message.content[]?
+    | select(.type=="tool_result" and (.tool_use_id | IN($calls[])))] as $answers
+  | ($answers | map(select(.is_error==true)) | length) as $failed
+  | ($answers | map(select(.is_error!=true and (answer | nothing))) | length) as $empty
+  | "\($calls | length) \($failed) \($empty)"' run.jsonl |
+while read -r calls failed empty; do
+  if [ "$calls" -eq $((failed + empty)) ]; then
+    echo "::warning::Loom connected but gave nothing: $calls calls, $failed failed, $empty found nothing"
+  fi
+done
+```
+
+A run with no call warns too. An answer found nothing when it abstains or holds no item; a
+`loom_search` found nothing when that is true of every section. A call site that may call
+the function (`candidate_sites`) is an item. The `abstain` of a `context.pack` covers only
+its memories and decisions, so a pack that also holds the profile, pinned rows or a
+procedure found something. Its `mentor` and `namespace_health` sections are the server's
+advice on using Loom and never count as found. The plugin's tools are named
+`mcp__plugin_clickhouse-loom_loom__<tool>`, so change the prefix for a run that loads the
+plugin.
+
+In the output of `codex exec --json`, Loom's calls are the lines that
+`select(.type=="item.completed" and .item.type=="mcp_tool_call" and .item.server=="loom")`
+keeps, and `.item.status` says whether each one failed.
+
+For what one job cost Loom, call `cost.summary` with `group_by: ["prompt_id"]`, the job's
+day as `from_date` and `to_date`, and no `namespace`: the job is the row whose `prompt_id`
+is `<ci-job-id>`
+([spend by turn](../features/observability/cost-and-usage.md#spend-by-turn-run-and-session)).
 
 ### Codex `codex exec`
 
@@ -512,11 +646,15 @@ which the bot redeems once: `await agent.delegation.redeem(code, person=person)`
 Pass `person` as the address the person signs in with. When an org admin gave the bot a
 group consent ([group consent](tokens-and-grants.md#group-consent-by-an-org-admin)),
 `token_for` serves a member of the group with no approval: with no refresh grant for the
-person, it exchanges a person assertion signed by the bot's key, and keeps no grant. The
-same `DelegationRequired` comes back for anyone the group consent does not cover, a member
-who opted out included; their approval then gives a consent of their own, which
-`token_for` uses first from then on. A login handle that is no address is never exchanged
-this way.
+person and no `audience` asked, it exchanges a person assertion signed by the bot's key,
+and keeps no grant. The same `DelegationRequired` comes back for anyone the group consent
+does not cover, a member who opted out included, and for a person whose own consent binds
+audiences; their approval then gives a consent of their own, which `token_for` uses first
+from then on. Once they revoke a consent bound to audiences, the group path still raises
+`DelegationRequired` for them until about 21 minutes after its approval. A group consent
+binds no audience, so `token_for(person, audience=...)` never exchanges a person
+assertion: with no grant it raises `DelegationRequired` with a link that asks for that
+audience. A login handle that is no address is never exchanged this way.
 
 The bot keeps a refresh grant and a PKCE verifier per person. By default they live in the
 process's memory, and the SDK logs a warning: a restart, or another replica, asks every
@@ -561,6 +699,27 @@ A runtime that loads Loom's context is offered the skill there. Pull it only for
 that does not:
 [use one route per client](../features/skills.md#pull-a-skill-to-a-folder).
 
+### What the bot reads on a `context` connection
+
+The entry, the instruction block and the checks for such a bot are in
+[read-only and token-budgeted runners](#read-only-and-token-budgeted-runners).
+
+On `?toolset=context`, as over HTTP, a search with no `namespaces` reads the namespaces
+the bot's roles name, up to the
+[fan-out limits](../features/unified-search.md#which-namespaces-it-reads) its coverage
+reports. A bot registered `--acting-for strict` that acts for a person, or
+that holds a person's delegation token, reads only the namespaces both its roles and the
+person's live grants reach; a search names and counts nothing of the others. With
+`namespaces`, the search reads those alone, and counts a name it cannot read in
+`namespaces_unread_count` as it counts a name that does not exist. The catalogue's
+[usage order](../features/unified-search.md#catalogue-cards) counts the cards the bot read
+for one person only on the bot's searches for that person.
+
+The connection runs no write and no `assistant.ask` for any token, so a synced document
+that tells the bot to delete a memory or revoke a grant gets the read-only refusal
+(`UNKNOWN_OP`, naming `?toolset=core+context`) and nothing changes
+([the `context` toolset](../reference/mcp.md#the-context-toolset)).
+
 ## 4. Decide what the bot writes
 
 The plugins capture a coding session on their own. A bot outside them decides what to write.
@@ -579,7 +738,7 @@ read more:
   each person who approves it, or each member of a group an org admin consented for,
   exactly what that person may read
   ([bots that read as a person](../architecture/delegation.md)). Use this for a bot that
-  works for one person at a time; mapping a person's email below is a poor substitute.
+  works for one person at a time; the mapping below refuses a person's email.
 - **As a service user or a group, through a mapping.** For a bot that serves a team, an
   operator declares an identity label on the bot and a namespace admin maps it on a
   source:
@@ -589,15 +748,43 @@ read more:
   loom bot create --name triage-bot --org acme --namespace-role support=viewer \
     --public-key bot.pub --reads-as support-desk --replace
 
-  # A namespace admin of `support`, on their own sign-in:
-  loom call knowledge.source.update org=acme namespace=support name=drive \
+  # A namespace admin of `support`, on their own sign-in. The dry run writes nothing:
+  loom call knowledge.source.update org=acme namespace=support name=drive dry_run:=true \
     reads_as:='{"support-desk": ["group:support-team@example.com", "user:desk@example.com"]}'
+  # The same mapping again, with the dry run's hash, stores it:
+  loom call knowledge.source.update org=acme namespace=support name=drive \
+    reads_as:='{"support-desk": ["group:support-team@example.com", "user:desk@example.com"]}' \
+    preview_sha256=<preview_sha256 of the dry run>
   ```
+
+  The dry run answers, in `reads_as_preview`, each label's targets with how many of the
+  source's copies each one's list names, and the `preview_sha256` that confirms the
+  mapping. A group's copies admit the bot only while the source's last read of the group
+  is recent and found it (below); the dry run counts them either way. A mapping that adds
+  a target needs that hash: without one the call answers 409 `preview_required`, and with
+  a hash of another mapping, or of a source added again since, 409 `preview_changed`, so
+  run the dry run again. A mapping that only removes targets needs no dry run. A target
+  the source already maps counts no copy when it admits nothing: it is marked
+  `refused: reads_as_person` when it has since become a person, and `refused: unchecked`
+  when Loom could not look it up, until a lookup answers. When the namespace's mirror
+  holds more copies than one dry run counts, each count is `null` and the hash still
+  confirms the mapping. Map a service user, a shared mailbox or a group: a `user:` target
+  the mapping adds that is a person's account email, login handle or verified alias is
+  refused with 422 `reads_as_person`.
 
   The answer names, in `labels_without_bot`, each label no active bot of the org
   declares, so a typo shows at once; the mapping is stored either way. Send `reads_as`
-  alone, and `{}` to clear it. `knowledge.source.inspect` shows the mapping to the
-  namespace's admins.
+  alone, with its `dry_run` or `preview_sha256`, and `{}` to clear it.
+  `knowledge.source.inspect` shows the mapping to the namespace's admins, and lists the
+  targets that admit nothing: in `reads_as_person` a target that has become a person
+  since it was mapped, and in `reads_as_unchecked` one Loom could not look up.
+
+  The operator sees what a bot's labels read as before saving it:
+  `loom bot create --name triage-bot --org acme --reads-as support-desk --dry-run` prints
+  each source that maps the label, its targets and the copies each one's list names, and
+  saves nothing. It counts each mirror's copies in one read, with the same limit, and at
+  most 8 mirrors: past either, each target of that mirror's sources prints `not counted`.
+  Users → Bots in the dashboard counts the same for a platform admin who asks.
 
 The bot's own token then reads a copy of that source whose list names a mapped email or
 a mapped group, within the bot's roles: a namespace it holds no role on is never read. A
@@ -633,6 +820,14 @@ own line:
 | 401 on every call                     | The token expired or was rotated                                                                    |
 | 403 on every write                    | The token is a `viewer` on the namespace the bot writes to                                          |
 | Captures never appear                 | Nothing sent them: stranded `loom-flush-*.json` or `loom-record-*.json` files in the temp directory |
+
+`loom doctor` does not report these two; the run's output shows them
+([the checks](#check-that-loom-connected)):
+
+| Symptom                                                                                        | Cause                                                                                                                                                                                                 |
+| ---------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Connected, no Loom calls                                                                       | No instruction names Loom: bare mode reads no `CLAUDE.md`. Pass the [read-only block](#read-only-and-token-budgeted-runners) with `--append-system-prompt-file`. A small change can also need nothing |
+| Every code answer says that the repository is not indexed, or that no code namespace was given | The call names no namespace and `X-Loom-Code-Scope` is missing, or the namespace named is not in `code.repos` for this token                                                                          |
 
 ## Related
 

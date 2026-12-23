@@ -344,12 +344,14 @@ does the release of documents a legal hold kept from an erasure, for their names
 whatever the erasure's scope, after it deletes them (`server/erasure/app/hold_waits.py`). A
 user's erasure touches the namespaces of the user's rows, of any writer's document heads
 that name the user in a people column and of any writer's memory heads that name the user
-as their verifier, and its census counts them all in the copy, leaving out the documents a
-legal hold keeps, as it does in ClickHouse, and the names kept in base64
-(below). It runs the step after its external backends and its rewrite of the name on
-documents, by which the copy finds a document head: an attempt that stops before the step
-leaves the copy as it was, and the next attempt reaches it. Refusals stay, as an erasure
-under the Postgres authority keeps them. An org's
+as the memory's verifier or lock holder, as the principal who settled a conflict over it,
+or as the writer of a memory not their own (matched by the user's own memories, which the
+erasure keeps, so a head copied before ClickHouse's rewrite is found after it), and its
+census counts them all in the copy, leaving out the documents a legal hold keeps, as it does
+in ClickHouse, and the names kept in base64 (below). It runs the step after its external
+backends and its rewrite of the name on documents, by which the copy finds a document head:
+an attempt that stops before the step leaves the copy as it was, and the next attempt
+reaches it. Refusals stay, as an erasure under the Postgres authority keeps them. An org's
 deletion (the `org_delete` worker), once ClickHouse holds none of the org's rows, deletes
 all of them from the copy, its refusals first, then marks all its mover rows, in
 transactions of at most `LOOM_ORG_DELETE_BATCH_ROWS` rows walked in primary-key order, each

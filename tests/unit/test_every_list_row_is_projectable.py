@@ -37,9 +37,9 @@ def _row(**over):
     return knowledge._KnowledgeListEntry(**base)
 
 
-def test_the_rows_share_one_projected_base() -> None:
-    assert issubclass(knowledge._KnowledgeListEntry, read_projection.ProjectedRow)
-    assert issubclass(memory_crud._MemoryListEntry, read_projection.ProjectedRow)
+def test_a_memory_get_answer_extends_the_projected_base() -> None:
+    # The list rows' base is held by PROJECTED (`test_every_list_is_projectable.py`); this
+    # answer is one row, not a list.
     assert issubclass(memory_crud.MemoryGetOutput, read_projection.ProjectedRow)
 
 
@@ -62,6 +62,30 @@ def test_a_projected_knowledge_row_drops_unrequested_fields() -> None:
     }
     with pytest.raises(ValidationError):
         read_projection.resolve(knowledge._KnowledgeListEntry, ["nope"], always=_LIST_ALWAYS)
+
+
+def test_a_projected_memory_entry_keeps_its_code_state() -> None:
+    """A caller names the fields it wants without naming `code_state`, which a replica a
+    build behind would refuse; an entry with no linked code says nothing of it."""
+
+    def entry(**over):
+        row = memory_crud._MemoryListEntry(
+            memory_key="k",
+            memory_type="semantic",
+            confidence=1.0,
+            version=1,
+            created_at="2026-09-19T00:00:00Z",
+            value="v",
+            **over,
+        )
+        row._projection = read_projection.resolve(
+            memory_crud._MemoryListEntry, ["value"], always=read_projection.LIST_ENTRY_ALWAYS
+        )
+        return row.model_dump()
+
+    code = {"code_state": "changed", "changed_since": "c0ffee"}
+    assert entry(**code) == entry() | code
+    assert not code.keys() & entry().keys()
 
 
 def test_knowledge_list_takes_fields() -> None:

@@ -270,15 +270,14 @@ def test_a_code_or_tracker_call_gets_no_default_namespace(wire, capsys, monkeypa
 
 def test_the_cli_defaults_the_namespace_of_the_ops_mcp_fills() -> None:
     """Fails when `loom call` fills the namespace of an op MCP leaves to the caller (a
-    tracker op, `arg_check.asks_namespace`, or a code op) or leaves one MCP fills."""
+    tracker or code op, `arg_check.fills_namespace`) or leaves one MCP fills."""
     import typing
 
-    from server.transport.arg_check import asks_namespace
+    from server.transport.arg_check import fills_namespace
 
     for op, spec in ops.OPS.items():
         takes = "namespace" in typing.get_type_hints(getattr(ops, spec.input))
-        mcp_fills = takes and not (asks_namespace(op) or op.startswith("code."))
-        assert cli._takes_default_namespace(op) == mcp_fills, op
+        assert cli._takes_default_namespace(op) == (takes and fills_namespace(op)), op
 
 
 @pytest.mark.parametrize("org", ["*", None], ids=["star-org", "no-org"])
@@ -901,9 +900,14 @@ def test_token_create_personal_refused_for_its_sign_in_names_loom_login(wire, ca
     err = capsys.readouterr().err.splitlines()
     assert err[0].startswith("loom token: ") and "sign in with your password" in err[0]
     assert err[-1] == (
-        "loom token create: --personal needs the session `loom login` stores, not a token "
-        "from LOOM_API_KEY or a file"
+        "loom token create: --personal needs a signed-in session, not a token from "
+        "LOOM_API_KEY or a file; run `loom login`"
     )
+    # The sign-in it names is at the run's server and profile, where the mint reads.
+    session = ["--server", "https://loom.example", "--profile", "work"]
+    assert cli.main(["token", "create", "--personal", *session]) == 1
+    last = capsys.readouterr().err.splitlines()[-1]
+    assert last.endswith("; run `loom login --server https://loom.example --profile work`")
     # Any other refusal is the command's one line, with no word of `loom login`.
     wire.body = {"detail": {"code": "AUTH_INSUFFICIENT", "message": "no grant on docs"}}
     assert cli.main(["token", "create", "--personal", "--namespace", "docs"]) == 1
@@ -1666,6 +1670,25 @@ def test_list_prints_the_servers_operations_and_marks_what_this_sdk_lacks(wire, 
     assert capsys.readouterr() == ("memory.get\n", "")
 
 
+def test_under_an_audience_no_line_names_the_route_of_an_op_this_sdk_lacks(
+    wire, capsys, monkeypatch
+) -> None:
+    """Fails when the refusal of an unknown name, or the `--list` row of an op this SDK
+    lacks, names `loom call /v1/<name>` while the run carries an audience, under which
+    that route is refused."""
+    monkeypatch.setenv("LOOM_AUDIENCE", "group:g")
+    lacks = "cannot be called by its route under an audience until the SDK knows it"
+    assert cli.main(["call", "memory.nosuch"]) == 2
+    assert capsys.readouterr() == (
+        "",
+        "loom call: unknown operation 'memory.nosuch': `loom call --list` lists the "
+        f"server's operations; one this SDK lacks {lacks}\n",
+    )
+    wire.body = [{"name": "zeta.newer", "required_role": "ADMIN"}]
+    assert cli.main(["call", "--list"]) == 0
+    assert capsys.readouterr().out == f"{'zeta.newer':<40} admin  not in this SDK: {lacks}\n"
+
+
 def test_list_filters_by_prefix(wire, capsys) -> None:
     """Fails when a word beside `--list` is ignored, when its place on the line matters,
     when a prefix that matches nothing prints a table or fails, or when a field or
@@ -2107,10 +2130,13 @@ def test_no_sdk_command_shadows_a_server_command(
     added: tuple[str, ...], shadowed: set[str]
 ) -> None:
     """The server's `loom` hands a command named in SDK_COMMANDS to the SDK before it
-    builds its own parser: a server command of the same name would never run. The second
-    case adds a server command's name, which the check must find."""
-    from server.cli.login import SDK_COMMANDS
+    builds its own parser: a server command of the same name would never run. A family
+    both packages hold (`SHARED_FAMILIES`) is routed by its subcommand instead
+    (`runs_sdk_command`). The second case adds a server command's name, which the check
+    must find."""
+    from server.cli.login import SDK_COMMANDS, SHARED_FAMILIES
 
     server_commands = _server_commands()
-    assert server_commands and server_commands & {*SDK_COMMANDS, *added} == shadowed
+    sdk_only = {*SDK_COMMANDS, *added} - SHARED_FAMILIES
+    assert server_commands and server_commands & sdk_only == shadowed
     assert {name for name, _ in cli.FAMILIES} <= set(SDK_COMMANDS)

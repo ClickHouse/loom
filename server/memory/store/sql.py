@@ -1,7 +1,8 @@
 """Statement fragments and the read-your-writes switch shared by the reads
 and writes of the package: the served-value expression, the full-row projection
 over loom.memory FINAL, the reads of heads in one step or by sort key, the
-sequential-consistency suffix, and the identity-key tuple type.
+sequential-consistency suffix, the identity-key tuple type, and the rendering of the
+label scope's condition into a statement's marked places (`with_label`).
 """
 
 from __future__ import annotations
@@ -9,6 +10,9 @@ from __future__ import annotations
 import sys
 import unicodedata
 from typing import Any
+
+from server.core import label_scope
+from server.core.label_scope import LabelScope
 
 
 def _served_value(text: str) -> str:
@@ -119,7 +123,7 @@ _MEMORY_FINAL_PROJECTION = f"""
             -- reads the alias above.
             memory.value AS value_text,
             toString(value_json) AS value_json,
-            confidence, version, pinned,
+            confidence, version, pinned, pinned_by,
             created_at, updated_at, expires_at, valid_at, valid_to, invalid_at,
             status, requires_review, run_id, source_trace,
             tags, entities, recall_count, last_recalled_at, char_limit,
@@ -132,7 +136,7 @@ _MEMORY_FINAL_PROJECTION = f"""
             reinforcement_count, last_reinforced_at, mentioned_at,
             source_resource_id, content_sha256,
             files, concepts,
-            verified_by, verified_at, verified_sha256,
+            verified_by, verified_at, verified_sha256, verified_via, confirmed_at,
             sensitivity, actor, source_class, evidence_class,
             grounding, evidence,
             lock_mode, lock_reason, lock_until, locked_by, locked_at,
@@ -144,6 +148,32 @@ _MEMORY_FINAL_PROJECTION = f"""
 
 # `loom.memory`'s sort key after (org, namespace).
 ROW_KEY = "agent, user_id, session_id, memory_key"
+
+# The label columns of a group's newest version, each under its column's name: a read that
+# resolves versions with argMax tests the label condition (`label_scope.namespaces_sql`) in
+# its HAVING, where these names stand for the aggregates.
+NEWEST_LABEL = (
+    ", argMax(reach_removed, version) AS reach_removed"
+    ", argMax(label_set_id, version) AS label_set_id"
+)
+
+
+def with_label(sql: str, label: LabelScope, params: dict[str, Any]) -> str:
+    """`sql` with `label`'s namespace condition in its marked places, each value bound in
+    `params`: the whole condition where versions are resolved (`/*label*/` after FINAL or
+    in a HAVING, `/*label:m*/` over the alias `m`), the names alone where they are not yet
+    (`/*key*/`: a PREWHERE, a read without FINAL, a fetch of located versions), and after
+    a select list that resolves versions with argMax, the newest version's label columns
+    while the condition reads them (`/*newest_label*/`)."""
+    if "/*label*/" in sql:
+        sql = sql.replace("/*label*/", label_scope.namespaces_sql(label, params))
+    if "/*label:m*/" in sql:
+        sql = sql.replace("/*label:m*/", label_scope.namespaces_sql(label, params, alias="m"))
+    if "/*key*/" in sql:
+        sql = sql.replace("/*key*/", label_scope.key_sql(label, params))
+    if "/*newest_label*/" in sql:
+        sql = sql.replace("/*newest_label*/", NEWEST_LABEL if label.reads_labels else "")
+    return sql
 
 
 def heads_sql(columns: str, found: str, kept: str) -> str:

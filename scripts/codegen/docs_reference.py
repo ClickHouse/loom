@@ -518,6 +518,8 @@ def render_workers() -> str:
             enabled += f" + `LOOM_{w.also_requires.upper()}`"
         if w.runs_under:
             enabled += f" {registry.RUNS_UNDER_TEXT[w.runs_under]}"
+        if w.needs_llm:
+            enabled += "; needs a server-side LLM"
         default = _setting_default(w.enabled) if w.enabled else ""
         if isinstance(w.interval, str):
             cadence = f"`LOOM_{w.interval.upper()}`"
@@ -932,6 +934,10 @@ def render_journalled_fields() -> str:
             notes.append(
                 "an added item restricts" if rule.added_restricts else "an added item widens"
             )
+            if rule.empty_widest:
+                notes.append(
+                    "empty is the widest: the first item restricts, the last removed widens"
+                )
 
         def held(value: Any) -> str:
             if value is None:

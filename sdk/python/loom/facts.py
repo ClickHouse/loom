@@ -158,8 +158,10 @@ class FactsClient:
         the namespace marks transitive, in one direction: "out" lists what the seed
         reaches, "in" what reaches it, with no top-K or hub trim, each node with
         `chain`, the stored facts from the seed to it, and `truncated` when the node
-        cap ended the walk. It walks the facts recorded in memories, not code imports:
-        for code dependencies use `code.impact` or `code.callers`.
+        cap ended the walk. An alias of the relation walks as its name does, and its
+        inverse walks the relation's facts the other way. It walks the facts recorded
+        in memories, not code imports: for code dependencies use `code.impact` or
+        `code.callers`.
 
         Returns `{"seed": <echoed>, "nodes": [{entity, hop,
         cumulative_weight, via_co_occur, hub, path}], "hubs": [...]}`

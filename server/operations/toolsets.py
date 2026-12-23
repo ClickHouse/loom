@@ -63,6 +63,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         "knowledge.draft_decide",
         # A collection's document rules hold agents' writes: a person sets them.
         "collection.document_rules_set",
+        # Deleting a collection erases the namespace it removes, and over MCP an erasure
+        # reaches one session at most (erasure.request there serves that scope alone).
+        "collection.delete",
         # A person lets held documents go: a release runs deferred deletions.
         "knowledge.legal_hold.update",
         "knowledge.legal_hold.release",
@@ -227,6 +230,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # A paged browse of read receipts: an admin reads them on the dashboard or with
         # the CLI. A placement for the browse, not an access rule.
         "audit.reads",
+        # An evidence pack is a file an admin downloads and keeps: exported on the
+        # dashboard or with the CLI, outside the chat. A placement, not an access rule.
+        "compliance.export",
         "cost.summary",
         "ops.health",
         # The repair queue of failed projections: an org-wide operator view that carries
@@ -276,7 +282,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         "code.repo.add_branch",
         # Nor does an MCP tool change who may read an index.
         "code.repo.set_access",
-        # Nor retire a whole repository in one call: a person does that in the dashboard.
+        # Nor retire a branch index or a whole repository: each erases the namespaces it
+        # removes, which a person does in the dashboard.
+        "code.repo.remove",
         "code.repo.remove_all",
         # Group edits are a maintainer's action with loom repo-group; code.repo_group.list
         # stays callable by name.
@@ -588,15 +596,14 @@ MCP_ASSISTANT_OPS: frozenset[str] = frozenset(
 # search records no recall usage and an ask feeds no reinforcement, so inspecting a
 # namespace does not change what it ranks. An assistant call's result is the op's full
 # output, as HTTP returns it; a search leaves out its per-hit score breakdown, and a
-# worklist answer drops listed rows to fit the tool result bound.
+# worklist answer that lists rows carries every other kind as its counts and drops listed
+# rows to fit the tool result bound.
 ASSISTANT_FORCED_ARGS: dict[str, dict[str, object]] = {
     "memory.search": {"auto_touch": False, "explain": False},
     # `precedents: false` also keeps an answer from being stored for reuse.
     "memory.ask": {"reinforce": False, "precedents": False},
-    # Five rows of one kind (`ASSISTANT_LIST_CAPS`) with every kind's `total`. A row's own
-    # fields can still outgrow the bound on one tool result
-    # (`assistant_max_tool_result_chars`), so the connection drops rows from the end until
-    # the answer fits (`lean_results.fit_worklist`).
+    # Five rows of one kind (`ASSISTANT_LIST_CAPS`) with every kind's `total`, shaped to
+    # the bound on one tool result by `lean_results.fit_for_assistant`.
     "namespace.worklist": {"limit": 5},
     # No ontology drafts: five of them citing five rows each nearly fill that bound, and a
     # person accepts or rejects them on the tune card, which calls namespace.tune itself.
@@ -662,7 +669,7 @@ ASSISTANT_OP_INPUTS: dict[str, frozenset[str]] = {
             "uri_prefix",
         }
     ),
-    "knowledge.get": frozenset({"source_uri", "chars", "lines", "revision"}),
+    "knowledge.get": frozenset({"source_uri", "chars", "lines", "revision", "links"}),
 }
 
 
@@ -778,7 +785,7 @@ ASSISTANT_FOUND_FIELD: dict[str, tuple[str, ...]] = {
     "namespace.taxonomy": ("tags",),
     "namespace.summary": ("type_counts",),
     # A call that names no kind answers the totals alone: a kind is a find when
-    # something of it waits (`event_args._found_rows`).
+    # something of it waits (`event_args.HIT_FINDS`).
     "namespace.worklist": ("kinds",),
 }
 

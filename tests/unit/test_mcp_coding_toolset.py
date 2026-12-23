@@ -52,6 +52,7 @@ from server.transport.mcp_descriptions import (
     TOOL_DESCRIPTIONS,
 )
 from server.transport.mcp_schemas import plugin_profile
+from tests.unit.code_fixtures import configure_repositories, repo_config
 from tests.unit.loom_op_marks import (
     assert_marked_once_outside_parentheses,
     synthetic_descriptors,
@@ -319,7 +320,8 @@ def test_activation_triggers_are_one_list_on_both_tiers():
     ):
         assert must in coding_s["description"], must
     # The same schema less the date window, the every-tag and excluded-tag filters, the
-    # section options and the live deadline, which the coding listing does not list.
+    # section options, the live deadline, the reply shaping and the linked items, which the
+    # coding listing does not list.
     unlisted = (
         "since",
         "until",
@@ -328,6 +330,10 @@ def test_activation_triggers_are_one_list_on_both_tiers():
         "sections",
         "coverage",
         "live_deadline_ms",
+        "snippet_chars",
+        "fields",
+        "format",
+        "expand",
     )
     core_schema = core_s["inputSchema"]
     assert set(unlisted) <= core_schema["properties"].keys()
@@ -643,6 +649,7 @@ def test_a_tool_the_listing_of_code_tools_alone_leaves_out_stays_callable(monkey
     monkeypatch.setattr(mcp_call, "_caller_defaults", defaults)
     monkeypatch.setattr(mcp_call, "_session_content_refusal", admitted)
     monkeypatch.setattr(mcp_call, "session_repo_tag", no_repo_tag)
+    configure_repositories(monkeypatch, repo_config(org="acme", namespace="code-repo"))
     stub("loom_code_grep")
     stub("loom_memory_set")
     app = FastAPI()

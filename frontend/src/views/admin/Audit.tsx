@@ -4,6 +4,7 @@ import {
   useCallback,
   useDeferredValue,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -19,7 +20,9 @@ import { Table, type TableRowType } from "@clickhouse/click-ui/Table";
 import { Tabs } from "@clickhouse/click-ui/Tabs";
 import { autoResolveReasonText, listAuditLog, type AuditEntry } from "../../api";
 import { listKnowledgeSources } from "../../api/knowledgeSources";
+import { listOntologyNames, type OntologyKind } from "../../api/structure";
 import { ExposurePanel } from "./Exposure";
+import { AuditEvidencePack } from "./AuditEvidencePack";
 import { AuditReads } from "./AuditReads";
 import { setViewParam, useStore, useIdentity } from "../../lib/state";
 import { oneOf } from "../../lib/oneOf";
@@ -67,6 +70,7 @@ import {
   type SourceKinds,
 } from "./auditGroups";
 import { CHECK_DOCUMENT, CheckDocument, type CheckSource } from "./CheckDocument";
+import { ontologySentence, parseTerm, termWords } from "./ontologyAudit";
 
 export { eventLabel };
 
@@ -95,6 +99,8 @@ export function summarize(event_type: string, subject: Record<string, unknown>, 
   };
   const slack = slackAudit(event_type, subject, actor);
   if (slack) return slack.summary;
+  const term = ontologySentence(event_type, subject);
+  if (term) return term;
 
   switch (event_type) {
     case "namespace.register": {
@@ -409,10 +415,15 @@ function useSourceKinds(org: string, namespace: string): { kinds: SourceKinds; s
   return { kinds, sources };
 }
 
-type ActivityTab = "events" | "exposure" | "reads";
+type ActivityTab = "events" | "exposure" | "reads" | "evidence";
 // One name per tab, for its trigger and the document title. Erasures sit with the legal
 // holds they wait on, on Holds and erasures.
-const ACTIVITY_TABS: Record<ActivityTab, string> = { events: "Events", exposure: "Exposure", reads: "Reads" };
+const ACTIVITY_TABS: Record<ActivityTab, string> = {
+  events: "Events",
+  exposure: "Exposure",
+  reads: "Reads",
+  evidence: "Evidence pack",
+};
 const ACTIVITY_TAB_IDS = Object.keys(ACTIVITY_TABS) as ActivityTab[];
 
 /** The period the address names: 30 or 90 days, and 7 for anything else. */
@@ -422,21 +433,28 @@ function periodOf(raw: string | null): words.AuditPeriodDays {
 
 /** The filters a read sends beside its scope; an older page sends the first page's. */
 interface SentFilters {
-  since: string;
+  since?: string;
   actor?: string[];
   event_type?: string;
+  term_kind?: OntologyKind;
+  term_name?: string;
 }
 
 export function Audit() {
   const identity = useIdentity();
-  // `?tab=reads` and `?tab=exposure` open those tabs; Events is no key in the address.
+  // `?tab=reads`, `?tab=exposure` and `?tab=evidence` open those tabs; Events is no key in
+  // the address.
   const [tab, pickTab] = usePageTab(ACTIVITY_TAB_IDS, "events");
   const whoami = useStore((s) => s.whoami);
   const mine = useStore((s) => s.myNamespaces);
   // Reads is an admin's, of any namespace of the org: the server answers each admin the
   // receipts of what it administers.
   const seesReads = canSeeReads(whoami, mine);
-  const shownTab: ActivityTab = tab === "reads" && !seesReads ? "events" : tab;
+  // The evidence pack is an org admin's or a platform admin's: a namespace admin's claim is
+  // no org authority (`compliance.export` needs ORG_ADMIN).
+  const seesEvidence = hasOrgAdminClaim(whoami);
+  const shownTab: ActivityTab =
+    (tab === "reads" && !seesReads) || (tab === "evidence" && !seesEvidence) ? "events" : tab;
   const [rows, setRows] = useState<AuditEntry[] | null>(null);
   const [error, setError] = useState<unknown>(null);
   // Bumped by Retry after a failed first read.
@@ -463,13 +481,18 @@ export function Audit() {
   const period = periodOf(useUrlParam("period"));
   const actorChip = useUrlParam("actor") || "";
   const eventChip = useUrlParam("event") || "";
-  const setAddress = useCallback((key: "period" | "actor" | "event", value: string | null) => {
+  // One team vocabulary term, `<kind>/<name>`: its whole history, with no period.
+  const termKey = useUrlParam("term") || "";
+  const term = parseTerm(termKey);
+  const setAddress = useCallback((key: "period" | "actor" | "event" | "term", value: string | null) => {
     setViewParam(key, value);
     setMoves((n) => n + 1);
   }, []);
   // An answer to a read that sent `actor` named it in `ignored_args`: a server a release
   // behind served every actor.
   const [actorIgnored, setActorIgnored] = useState(false);
+  // The same for `term_kind`: the list holds every event of the namespace, with no time bound.
+  const [termIgnored, setTermIgnored] = useState(false);
 
   // Whether the server counts audit rows it could not write: one read of the health answer
   // the app already holds, never polled. The banner's notice points the way while it draws
@@ -521,7 +544,16 @@ export function Audit() {
   // One string per first read: its scope, its filters and Retry's count. When it changes,
   // the rows, cursor, error and note of the read before it leave in the same render, so
   // nothing is drawn under filters it was not read with.
-  const readKey = [identity.org, identity.namespace, isPlatformAdmin, reload, period, eventChip, actorKey].join("\n");
+  const readKey = [
+    identity.org,
+    identity.namespace,
+    isPlatformAdmin,
+    reload,
+    period,
+    eventChip,
+    actorKey,
+    termKey,
+  ].join("\n");
   const [readFor, setReadFor] = useState(readKey);
   if (readFor !== readKey) {
     setReadFor(readKey);
@@ -529,9 +561,10 @@ export function Audit() {
     setError(null);
     setOlder(null);
     setActorIgnored(false);
+    setTermIgnored(false);
   }
   // What the first page asked for; older pages ask for the same.
-  const asked = useRef<SentFilters>({ since: "" });
+  const asked = useRef<SentFilters>({});
   // Bumped by every first read: an older page asked for under another scope or filter is
   // dropped.
   const scopeGen = useRef(0);
@@ -547,7 +580,11 @@ export function Audit() {
       focusAfterLoad.current = null;
       setLoadingOlder(false);
       const sent: SentFilters = {
-        since: new Date(Date.now() - period * DAY_MS).toISOString(),
+        // A term's history is read whole: a term last changed months ago would land on an
+        // empty page under a period.
+        ...(term
+          ? { term_kind: term.kind, term_name: term.name }
+          : { since: new Date(Date.now() - period * DAY_MS).toISOString() }),
         ...(actors.length > 0 ? { actor: actors } : {}),
         ...(eventChip ? { event_type: eventChip } : {}),
       };
@@ -558,6 +595,7 @@ export function Audit() {
           setRows(r.rows || []);
           setOlder(r.next_cursor ?? null);
           if (sent.actor && r.ignored_args?.includes("actor")) setActorIgnored(true);
+          if (sent.term_kind && r.ignored_args?.includes("term_kind")) setTermIgnored(true);
         })
         .catch((e) => {
           if (live()) setError(e);
@@ -589,6 +627,7 @@ export function Audit() {
       setOlder(r.next_cursor ?? null);
       // Replicas of two builds can answer the pages of one list.
       if (sent.actor && r.ignored_args?.includes("actor")) setActorIgnored(true);
+      if (sent.term_kind && r.ignored_args?.includes("term_kind")) setTermIgnored(true);
     } catch (e) {
       if (gen === scopeGen.current) toastError("Loading older events failed", e, { read: true });
     } finally {
@@ -692,7 +731,7 @@ export function Audit() {
       .find((b) => b.getAttribute("aria-label") === name)
       ?.focus();
   }, [actorChip, eventChip]);
-  const dropChip = (key: "actor" | "event") => {
+  const dropChip = (key: "actor" | "event" | "term") => {
     setAddress(key, null);
     // The button pressed leaves with its chip: focus goes to the toolbar's search field.
     focusInMain(document.querySelector<HTMLElement>("main search input"));
@@ -703,10 +742,12 @@ export function Audit() {
     setOnlyMe(false);
     setAddress("actor", null);
     setAddress("event", null);
+    setAddress("term", null);
     setShowSystem(true);
   };
 
   const periodName = words.periodLabel(period);
+  const periodReason = useId();
   const eventChipName = eventChip ? eventLabel(eventChip) : "";
   // An event chip, or an actor filter the server applied: no rows under one is no match,
   // not an empty log.
@@ -735,14 +776,41 @@ export function Audit() {
           />
         </span>
       )}
-      <span className="flex shrink-0">
+      {term && (
+        <span className="flex max-w-60 shrink-0">
+          <Chip
+            label={words.termChip(termWords(term.kind, term.name))}
+            onRemove={() => dropChip("term")}
+            removeLabel={words.removeTermChip(term.name)}
+          />
+        </span>
+      )}
+      <span className="flex shrink-0 items-center gap-1.5">
         <ButtonGroup
           aria-label={words.PERIOD_GROUP}
-          options={words.AUDIT_PERIODS}
-          selected={String(period)}
+          // Under a term no period applies: none is selected, and the reason is beside it.
+          // `aria-disabled`, not `disabled`, keeps each option focusable with that reason.
+          options={
+            term
+              ? words.AUDIT_PERIODS.map((o) => ({
+                  ...o,
+                  "aria-disabled": true,
+                  "aria-describedby": periodReason,
+                  "data-unavailable": "button-group",
+                }))
+              : words.AUDIT_PERIODS
+          }
+          selected={term ? "" : String(period)}
           // The default period is no key in the address.
-          onClick={(value) => setAddress("period", value === words.AUDIT_PERIODS[0].value ? null : value)}
+          onClick={(value) => {
+            if (!term) setAddress("period", value === words.AUDIT_PERIODS[0].value ? null : value);
+          }}
         />
+        {term && (
+          <span id={periodReason} className="text-xs text-text-muted">
+            {words.TERM_HISTORY_IN_FULL}
+          </span>
+        )}
       </span>
       {me && (
         <span className="flex shrink-0">
@@ -796,7 +864,7 @@ export function Audit() {
         >
           {/* What the tab lists: an org-wide reader's events are the org's, Exposure is the
               namespace's for every reader, and Reads the org's namespaces the reader administers. */}
-          {(shownTab === "events" && isPlatformAdmin) || shownTab === "reads" ? (
+          {(shownTab === "events" && isPlatformAdmin) || shownTab === "reads" || shownTab === "evidence" ? (
             <ScopeBadge kind="org" value={identity.org} />
           ) : (
             <ScopeBadge kind="namespace" value={identity.namespace} />
@@ -832,6 +900,11 @@ export function Audit() {
           {seesReads && (
             <TabTrigger value="reads" icon="book">
               {ACTIVITY_TABS.reads}
+            </TabTrigger>
+          )}
+          {seesEvidence && (
+            <TabTrigger value="evidence" icon="download">
+              {ACTIVITY_TABS.evidence}
             </TabTrigger>
           )}
         </Tabs.TriggersList>
@@ -888,6 +961,9 @@ export function Audit() {
           {actorIgnored && (
             <Alert state="warning" size="small" role="status" className="mb-3" text={words.ACTOR_FILTER_IGNORED} />
           )}
+          {termIgnored && (
+            <Alert state="warning" size="small" role="status" className="mb-3" text={words.TERM_FILTER_IGNORED} />
+          )}
 
           {!!error && (
             <ListState kind="error" things="audit events" error={error} onRetry={() => setReload((n) => n + 1)} />
@@ -920,6 +996,11 @@ export function Audit() {
             rows.length === 0 &&
             (narrowed ? (
               <ListState kind="filtered" things="events" onClear={clearFilters} />
+            ) : term ? (
+              <ListState kind="empty" icon="history" title={words.noEventsFor(term.name)}>
+                {/* The registry is the namespace's: an org-wide read names no one namespace. */}
+                {!isPlatformAdmin && <TermUpdated org={identity.org} namespace={identity.namespace} {...term} />}
+              </ListState>
             ) : (
               <ListState
                 kind="empty"
@@ -954,7 +1035,12 @@ export function Audit() {
               {/* Not drawn over no rows: the state above says that no loaded event matches. */}
               {loadedRows.length > 0 && (
                 <p className="m-0 text-center text-xs text-text-muted">
-                  {words.newestOf(loadedRows.length, periodName)}
+                  {/* A server that ignored the term answered every event: the line names no term. */}
+                  {termIgnored
+                    ? words.newestOfAll(loadedRows.length)
+                    : term
+                      ? words.newestOfTerm(loadedRows.length, term.name)
+                      : words.newestOf(loadedRows.length, periodName)}
                 </p>
               )}
               <BusyButton type="secondary" htmlType="button" busy={loadingOlder} onClick={loadOlder}>
@@ -977,8 +1063,40 @@ export function Audit() {
             )}
           </Tabs.Content>
         )}
+        {seesEvidence && (
+          <Tabs.Content value="evidence">
+            {shownTab === "evidence" && <AuditEvidencePack org={identity.org} />}
+          </Tabs.Content>
+        )}
       </Tabs>
     </PageContainer>
+  );
+}
+
+/** When a term with no audit row was last saved, and by whom, from its registry entry; nothing
+ *  for a term no one wrote (a seed relation) or a read that fails. Read once, only in this
+ *  state. */
+function TermUpdated({ org, namespace, kind, name }: { org: string; namespace: string; kind: string; name: string }) {
+  const [entry, setEntry] = useState<{ updated_at: string; created_by: string } | null>(null);
+  useAbortableEffect(
+    (signal, live) => {
+      listOntologyNames({ org, namespace }, [name], { signal })
+        .then((entries) => {
+          const own = entries.find((e) => e.kind === kind && e.name === name && e.created_by);
+          if (live() && own) setEntry(own);
+        })
+        .catch(() => {
+          /* no line: the state above says what matters */
+        });
+    },
+    [org, namespace, kind, name],
+  );
+  if (!entry) return null;
+  return (
+    <p className="m-0 text-sm text-text-muted">
+      {words.TERM_UPDATED} <ListTime time={entry.updated_at} />
+      {words.termUpdatedBy(entry.created_by)}
+    </p>
   );
 }
 

@@ -184,15 +184,33 @@ pinned. A pin is a write-time rule, not a ranking hint:
   or a shared pinned value contradicts nothing and is written as that user's row; under a
   token bounded to one user it is refused like any close write, so the answer does not
   tell which value another user pinned.
-- A changed value for a pinned key is refused the same way unless the write itself pins.
-- A byte-identical restatement passes and keeps the pin.
-- In `memory.bulk_set`, an entry for a pinned key is skipped (`skipped_pinned`); one
+- A pinned row guards its key in its scope, whatever agent or session writes: a
+  `memory.set` that does not pin, an update of another row of the key, a restore, a
+  `memory.copy_to` and a `memory.cross_promote` that would put another text there answer
+  the same 409. The row can be the writer's own, the same user's under another agent or
+  session, or a shared one. Another user's own pinned row refuses nothing and is never
+  named. A pinned row of another agent or session that the caller may not read refuses,
+  with `pinned_blocker_id` and `peer_ids` empty, the pinned text itself too.
+- A byte-identical restatement passes: of the writer's own pinned row, which keeps its
+  pin, and of the pinned text by another writer, whose row stands beside it. An update
+  that changes only tags or other fields of a row beside the pin passes as well, unless
+  it moves the row into the pinned row's scope, as new scope tags or
+  `memory.apply_everywhere` do, or brings the row's text back to reads, as `revive=true`
+  does for an expired row. A head the caller's label scope leaves out, which a read
+  answers as missing, restates nothing, so its own value is refused as a changed one is,
+  in `memory.set` and in `memory.bulk_set` alike
+  ([labels](../../architecture/labels.md#reading-labelled-rows)).
+- In `memory.bulk_set`, an entry for a pinned key is skipped (`skipped_pinned`, and its
+  result names the row in `pinned_blocker_id`); one
   close to a pinned peer is listed in `rejected_pinned` (a `decision`, `definition`,
   `requirement`, `hypothesis` or `experiment` excepted, see above). Entries for one key
   settle in order, as separate `memory.set` calls would: an entry that is refused or
   merged leaves no value or pin for the next one, and repeating it gets the same verdict.
 
-To change a pinned value, call `memory.update` (keeps the pin) or `memory.set` with `pinned: true` (re-pins).
+The refusal tells an agent to keep following the pinned memory, to tell its user what it
+would change, and not to save its version under another key. The change is the user's
+decision: on the pinned row, `memory.update` keeps the pin, and a `memory.set` with
+`pinned: true` pins the new value.
 
 ### A replaced value's restatements
 
@@ -302,7 +320,10 @@ rows is settled as before.
 `reason` goes to the audit trail, with `resolved_by` on a `revise` and a `contract`. An
 `allow` and a `confirm` are recorded under the caller's token: the pair's `allowed_by` is
 the token's actor, and a `resolved_by` in the request is ignored and named in
-`ignored_args`.
+`ignored_args`. Each row a `revise` or a `contract` retires carries the decision in its
+`source_trace` as `resolve:<decision>:<reason>:<resolved_by>`; a user erasure writes
+`<erased>` in place of a `resolved_by` that names the user, with or without a kind
+(`human:`, `process:`) ([erasure](retention-and-erasure.md#the-saga)).
 
 A peer a `revise` supersedes is retired as the conflict resolver retires a row: it is no
 longer served or found by search, `memory.get` of its key answers it with `status:
@@ -485,10 +506,12 @@ async with Agent(org="acme", namespace="support", agent="curator") as agent:
 ### The conflict resolver
 
 With `LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED` on (the default wherever neither
-`LOOM_LLM_PROVIDER` nor the provider of `LOOM_CONFLICT_RESOLVER_MODEL` is `fake`), a
-leader-only worker judges each write but a `definition` that has a live peer of its type
-at cosine 0.60 or more, or was flagged `conflicted`, against up to eight such peers in
-one call to `LOOM_CONFLICT_RESOLVER_MODEL` (`gpt-6.1-sol`). Per pair:
+`LOOM_LLM_PROVIDER` nor the provider of `LOOM_CONFLICT_RESOLVER_MODEL` is `fake` or
+`none`, and over `none` by the same rule once an LLM saved in Models & keys is in force,
+which does not set `LOOM_CONFLICT_RESOLVER_MODEL`), a leader-only worker judges each write
+but a `definition` that has a live peer of its type at cosine 0.60 or more, or was flagged
+`conflicted`, against up to eight such peers in one call to `LOOM_CONFLICT_RESOLVER_MODEL`
+(`gpt-6.1-sol`). Per pair:
 
 - an update it is sure of (confidence 0.98 or more) under `auto_reinforce` (the default)
   or `newest_wins` retires the older row, recorded for Undo (reason `conflict_resolver`),
@@ -947,19 +970,19 @@ deletes the stored memories that match it; both are dry runs until `--apply`.
 
 ## Settings
 
-| Setting                                           | Default                                                               | Effect                                                                                               |
-| ------------------------------------------------- | --------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `LOOM_CONFLICT_THRESHOLD`                         | 0.85                                                                  | Fallback conflict cosine; 1.0 disables flagging.                                                     |
-| `LOOM_DUPLICATE_THRESHOLD`                        | 0.97                                                                  | Fallback duplicate cosine.                                                                           |
-| `LOOM_ADAPTIVE_THRESHOLDS`                        | true                                                                  | Calibrate both thresholds from the live embedder.                                                    |
-| `LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED`           | true unless the LLM provider or the resolver model's provider is fake | The background conflict resolver; an explicit value wins. Without its model's key, writes wait owed. |
-| `LOOM_CONFLICT_RESOLVER_MODEL`                    | gpt-6.1-sol                                                           | The resolver's judge.                                                                                |
-| `LOOM_MEMORY_CONFLICT_RESOLVER_MIN_SIMILARITY`    | 0.60                                                                  | Lowest cosine that marks a write and joins its cluster.                                              |
-| `LOOM_MEMORY_CONFLICT_RESOLVER_RETIRE_CONFIDENCE` | 0.98                                                                  | An update retires its predecessor (`auto_reinforce`, `newest_wins`) at this confidence.              |
-| `LOOM_MEMORY_CONFLICT_RESOLVER_FLAG_CONFIDENCE`   | 0.95                                                                  | An update or a contradiction flags the pair (or retires, as above) only at this confidence.          |
-| `LOOM_MEMORY_CONFLICT_RESOLVER_CLEAR_CONFIDENCE`  | 0.90                                                                  | Below it nothing changes; at it a compatible pair clears.                                            |
-| `LOOM_BULK_CONFLICT_CHECK_MAX_ENTRIES`            | 200                                                                   | Entries per `memory.bulk_set` checked; 0 = none.                                                     |
-| `LOOM_BLACKLIST_VERSION_CHECK_INTERVAL_SECONDS`   | 2.0                                                                   | Cross-replica pattern refresh bound.                                                                 |
+| Setting                                           | Default                                                              | Effect                                                                                               |
+| ------------------------------------------------- | -------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `LOOM_CONFLICT_THRESHOLD`                         | 0.85                                                                 | Fallback conflict cosine; 1.0 disables flagging.                                                     |
+| `LOOM_DUPLICATE_THRESHOLD`                        | 0.97                                                                 | Fallback duplicate cosine.                                                                           |
+| `LOOM_ADAPTIVE_THRESHOLDS`                        | true                                                                 | Calibrate both thresholds from the live embedder.                                                    |
+| `LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED`           | true unless the LLM or resolver model's provider is `fake` or `none` | The background conflict resolver; an explicit value wins. Without its model's key, writes wait owed. |
+| `LOOM_CONFLICT_RESOLVER_MODEL`                    | gpt-6.1-sol                                                          | The resolver's judge.                                                                                |
+| `LOOM_MEMORY_CONFLICT_RESOLVER_MIN_SIMILARITY`    | 0.60                                                                 | Lowest cosine that marks a write and joins its cluster.                                              |
+| `LOOM_MEMORY_CONFLICT_RESOLVER_RETIRE_CONFIDENCE` | 0.98                                                                 | An update retires its predecessor (`auto_reinforce`, `newest_wins`) at this confidence.              |
+| `LOOM_MEMORY_CONFLICT_RESOLVER_FLAG_CONFIDENCE`   | 0.95                                                                 | An update or a contradiction flags the pair (or retires, as above) only at this confidence.          |
+| `LOOM_MEMORY_CONFLICT_RESOLVER_CLEAR_CONFIDENCE`  | 0.90                                                                 | Below it nothing changes; at it a compatible pair clears.                                            |
+| `LOOM_BULK_CONFLICT_CHECK_MAX_ENTRIES`            | 200                                                                  | Entries per `memory.bulk_set` checked; 0 = none.                                                     |
+| `LOOM_BLACKLIST_VERSION_CHECK_INTERVAL_SECONDS`   | 2.0                                                                  | Cross-replica pattern refresh bound.                                                                 |
 
 See the [configuration reference](../../reference/configuration.md#conflict-detection).
 
@@ -978,7 +1001,7 @@ See the [configuration reference](../../reference/configuration.md#conflict-dete
   the same words with two short values, it answers from the later-written row whatever
   their sources. A row the read did not serve takes no part, and a flagged pair is left
   as it is.
-- **Fake embedders give string-similarity verdicts.** A checkout's fake embedder does not
+- **Fake embedders give string-similarity verdicts.** A `fake-ngram-*` embedder does not
   model meaning. With adaptivity off, re-bench the fallback thresholds after changing
   the embedder.
 - **`conflicts.resolve` is admin**, but for a workload trust's agent on its own

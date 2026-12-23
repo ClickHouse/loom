@@ -9,7 +9,6 @@ import {
   CLAIM_STALE_MS,
   FILE_CONTEXT_STATE,
   READ_LOOKUPS_PER_SESSION,
-  READ_UNANSWERED_PER_SESSION,
   claimLookup,
   contextPayload,
   decideInject,
@@ -22,7 +21,6 @@ import {
   recordId,
   relativeForLookup,
   releaseLookup,
-  runLabelHeaders,
   seenKey,
   targetPath,
   withHeld,
@@ -70,10 +68,10 @@ test("decideInject: once per (session, path) within the TTL, bounded cache", () 
   assert.ok(Object.keys(cache.seen).length <= 500);
 });
 
-test("decideInject: a read never asks again about a seen file, and the session's counts are kept", () => {
-  let d = decideInject({ reads: 3, unanswered: 1 }, "/r/a.py", 1_000, Infinity);
+test("decideInject: a read never asks again about a seen file, and the session's count is kept", () => {
+  let d = decideInject({ reads: 3 }, "/r/a.py", 1_000, Infinity);
   assert.equal(d.inject, true);
-  assert.deepEqual(d.cache, { reads: 3, unanswered: 1, seen: { "/r/a.py": 1_000 } });
+  assert.deepEqual(d.cache, { reads: 3, seen: { "/r/a.py": 1_000 } });
   d = decideInject(d.cache, "/r/a.py", 1_000 + 24 * 3600 * 1000, Infinity);
   assert.equal(d.inject, false);
   assert.equal(d.cache.reads, 3);
@@ -133,16 +131,11 @@ test("seenKey: a subagent's read is kept apart from the main agent's", () => {
   assert.equal(seenKey(7, "/r/a.py"), "/r/a.py", "an id of the wrong type is the main agent");
 });
 
-test("readLookupsLeft: a fixed number per session, none once the server stopped answering", () => {
+test("readLookupsLeft: a fixed number per session", () => {
   assert.equal(readLookupsLeft({}), READ_LOOKUPS_PER_SESSION);
   assert.equal(readLookupsLeft(null), READ_LOOKUPS_PER_SESSION);
   assert.equal(readLookupsLeft({ reads: READ_LOOKUPS_PER_SESSION - 2 }), 2);
   assert.equal(readLookupsLeft({ reads: READ_LOOKUPS_PER_SESSION + 5 }), 0);
-  assert.equal(
-    readLookupsLeft({ reads: 1, unanswered: READ_UNANSWERED_PER_SESSION - 1 }),
-    READ_LOOKUPS_PER_SESSION - 1,
-  );
-  assert.equal(readLookupsLeft({ reads: 1, unanswered: READ_UNANSWERED_PER_SESSION }), 0);
 });
 
 // The block's note, one line that names no id: every block's, and a block's that holds a team row.
@@ -398,7 +391,7 @@ test("sends the flag: every lookup asks for the rules of the namespaces the call
   const bodies = [];
   const post = async (_op, body) => {
     bodies.push(body);
-    return { total: 0, rendered: "" };
+    return { status: 200, body: { total: 0, rendered: "" } };
   };
   const scope = { org: "o", namespace: "me", tags: ["project:x"] };
   const entry = { indexed: true, primaryNamespace: "code-x", org: "o" };
@@ -415,28 +408,22 @@ test("sends the flag: every lookup asks for the rules of the namespaces the call
   );
 });
 
-test("the lookup carries the session's run as the ledger label beside the repository header", async () => {
+test("the lookup sends its caller's headers beside the repository's, and gives its result to `ends`", async () => {
   const sent = [];
+  const ends = [];
+  const refused = { status: 500, body: { detail: "down" } };
   const post = async (_op, _body, opts) => {
     sent.push(opts);
-    return { total: 0, rendered: "" };
+    return refused;
   };
   const scope = { org: "o", namespace: "me", tags: ["project:x"], repo: { id: "abc" } };
-  const bound = { token: "t", headers: runLabelHeaders("s1", () => "run-s1") };
-  await lookupFileContext({ scope, rel: "src/pay.py", tokenBudget: 300, entry: null, repoIds: [], post, bound });
+  const bound = { token: "t", headers: { "x-loom-run-id": "run-s1" } };
+  const ask = { scope, rel: "src/pay.py", tokenBudget: 300, entry: null, repoIds: [], post, ends, bound };
+  assert.equal(await lookupFileContext(ask), null);
   assert.equal(sent[0].headers["x-loom-run-id"], "run-s1");
   assert.equal(sent[0].headers["X-Loom-Repo"], "repo:abc");
   assert.equal(sent[0].token, "t");
-  assert.deepEqual(
-    runLabelHeaders("", () => "run-x"),
-    {},
-    "no session, no label",
-  );
-  assert.deepEqual(
-    runLabelHeaders("s1", () => ""),
-    {},
-    "no run, no label",
-  );
+  assert.deepEqual(ends, [refused]);
 });
 
 test("prints the namespace label: a taken-up row is inside the block as the server wrote it", () => {
@@ -452,7 +439,14 @@ test("an answer from a server that ignores the flag renders as before", async ()
   const rendered = ["Loom: 1 memory anchored to src/a.py — read before editing:", line, FOOTER].join("\n");
   const answer = { total: 1, rendered, printed: [{ namespace: "code-x", memory_key: "rules/a/lock", line }] };
   const ask = (res) =>
-    lookupFileContext({ scope, rel: "src/a.py", tokenBudget: 300, entry: null, repoIds: [], post: async () => res });
+    lookupFileContext({
+      scope,
+      rel: "src/a.py",
+      tokenBudget: 300,
+      entry: null,
+      repoIds: [],
+      post: async () => ({ status: 200, body: res }),
+    });
   const ignored = await ask({ ...answer, ignored_args: ["include_taken_up"] });
   assert.deepEqual(ignored, await ask(answer));
   assert.deepEqual(memoryOf(ignored), { rendered, rows: [{ id: "code-x/rules/a/lock", line, binding: false }] });
@@ -677,7 +671,7 @@ test("lookupFileContext: the block and the rows it prints; none from a server th
         tokenBudget: 300,
         entry: null,
         repoIds: [],
-        post: async () => res,
+        post: async () => ({ status: 200, body: res }),
       }),
     );
   assert.equal(await ask(null), null, "no answer");

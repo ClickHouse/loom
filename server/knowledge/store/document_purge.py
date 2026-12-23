@@ -169,6 +169,7 @@ PURGED_TABLES: Final = (
     "pg:loom.knowledge_jobs",
     "pg:loom.knowledge_datasets",
     "loom.chunks",
+    "loom.chunk_ivf",
     "loom.chunk_terms",
     "loom.chunk_supersessions",
     "loom.chunk_vectors",
@@ -279,6 +280,7 @@ _QUOTING_SCOPE: Final = (
 _FLOORED: Final = (
     ("loom.documents", "revs", REV),
     ("loom.chunks", "vers", VER),
+    ("loom.chunk_ivf", "vers", VER),
     ("loom.chunk_supersessions", "vers", VER),
     ("loom.document_parses", "revs", REV),
     ("loom.discussion_turns", "revs", REV),
@@ -331,6 +333,7 @@ _RECORD_BEHIND: Final = (
 # the caller sent its own unwaited postings delete.
 _MUTATED: Final = (
     "chunks",
+    "chunk_ivf",
     "chunk_supersessions",
     "document_parses",
     "discussion_turns",
@@ -699,7 +702,8 @@ async def _purge_slice(
     dataset_ids = sorted({i for _, i in datasets})
     scope = {"org": org, "ns": namespace}
     for part in ch_params.chunks(versions):
-        # 2: the chunk rows, then their postings (chunks.delete_versions sends both)
+        # 2: the chunk rows, then their vector copies and their postings
+        # (chunks.delete_versions sends them all)
         await chunks.delete_versions(org, namespace, part, ch=ch)
         # 3: after the chunks: a supersession removed first makes its chunks live
         await ch.execute(
@@ -707,8 +711,8 @@ async def _purge_slice(
             f" AND (source_uri, doc_version) IN {{rows:Array(Tuple(String, UInt64))}}{_SYNC}",
             {**scope, "rows": part},
         )
-        sent += 6  # chunks; the postings: ids, delete, count, delete; supersessions
-    # 4: a vector copy leaves only at a rebuild's partition drop
+        sent += 7  # chunks; copies; the postings: ids, delete, count, delete; supersessions
+    # 4: an index row leaves only at a rebuild's partition drop
     if vectors == "window":
         await index_state.request_purge_within(
             DOCUMENT_INDEX, org, namespace, actor=PURGE_ACTOR, due_by=due_by, ch=ch
@@ -870,8 +874,9 @@ async def residue_by_uri(
     with no revision column count for whole purges only, an ingestion or a draft only
     when written before the removal. Read with sequential consistency; under the Postgres
     authority its heads, deliveries and jobs count too, and under the ClickHouse authority a
-    `loom authority migrate` pre-copy's rows of the addresses. The vector copies leave at a
-    rebuild and are not counted. An address with nothing left is absent."""
+    `loom authority migrate` pre-copy's rows of the addresses. The index rows
+    (`loom.chunk_vectors`) leave at a rebuild and are not counted. An address with nothing
+    left is absent."""
     wanted = _checked(uris, below_revision, removed_doc_ids, removed_at)
     client = ch or _default_client()
     times = removed_at or {}

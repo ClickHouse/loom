@@ -86,7 +86,9 @@ MONTH_S = 30 * 86400
 _MEMORY_TABLES = ("memory", "memory_embeddings", "memory_versions")
 
 
-def _env(path: str) -> dict[str, str]:
+def harness_env(path: str) -> dict[str, str]:
+    """The settings a harness connects with: the dotenv at `path` when it exists, each
+    `LOOM_` variable of the process over it."""
     from dotenv import dotenv_values
 
     out = (
@@ -254,7 +256,7 @@ def load_ch(args: argparse.Namespace, ch: Any = None, *, vectors: bool = True) -
     """Load `args.rows` keys. `ch`: the client of a ClickHouse the caller started, in
     place of the one the env file names. `vectors=False` loads the versions alone, for a
     run that reads no memory vector."""
-    ch = ch or ch_client(_env(args.env))
+    ch = ch or ch_client(harness_env(args.env))
     own_stores(ch)
     batch = args.batch
     t0 = time.monotonic()
@@ -317,7 +319,7 @@ async def _load_pg(args: argparse.Namespace, ch: Any = None, dsn: str = "") -> N
 
     from server.memory.store.pg_memory import encode_row, slim_row
 
-    env = {} if ch is not None and dsn else _env(args.env)
+    env = {} if ch is not None and dsn else harness_env(args.env)
     ch = ch or ch_client(env)
     own_stores(ch)
     scopes = ch.query(
@@ -814,7 +816,7 @@ def pg_dump_org_s(env: dict[str, str], org: str) -> dict[str, float]:
 
 
 def measure(args: argparse.Namespace) -> None:
-    env = _env(args.env)
+    env = harness_env(args.env)
     ch = ch_client(env)
     rng = random.Random()  # fresh values each run: a repeated value is a duplicate, not a write
     health = httpx.get(f"{args.base_url}/v1/health", timeout=10).json()
@@ -1274,7 +1276,7 @@ def publish_parts(args: argparse.Namespace) -> None:
     (docs/benchmarks/results.md#memory-at-scale has the edge cases); no `audit_log` insert
     is sent.
     """
-    env = _env(args.env)
+    env = harness_env(args.env)
     ch = ch_client(env)
     own_stores(ch)
     _new_org(ch, args.org, env)
@@ -1374,7 +1376,7 @@ def fleet(args: argparse.Namespace) -> None:
     writes = args.rate * args.seconds + 1e-9
     if not 1 <= writes < math.inf:
         raise SystemExit("--rate and --seconds send no write, or no finite count: change either")
-    env = _env(args.env)
+    env = harness_env(args.env)
     ch = ch_client(env)
     # Spread over orgs, not namespaces or users: every row takes its org's fence stripe.
     orgs = [args.org] if args.orgs == 1 else [f"{args.org}-{i}" for i in range(args.orgs)]
@@ -1472,7 +1474,7 @@ def fleet(args: argparse.Namespace) -> None:
 
 def optimize(args: argparse.Namespace) -> None:
     """Vector reads against part count: before, then after OPTIMIZE FINAL of the table."""
-    env = _env(args.env)
+    env = harness_env(args.env)
     ch = ch_client(env)
     own_stores(ch)
     rng = random.Random(11)
@@ -1499,7 +1501,7 @@ def optimize(args: argparse.Namespace) -> None:
 
 def erase(args: argparse.Namespace) -> None:
     """Time a user erasure and an org erasure through the server's own ops."""
-    env = _env(args.env)
+    env = harness_env(args.env)
     ch = ch_client(env)
     own_stores(ch)
     out: dict[str, Any] = {}
@@ -1590,7 +1592,7 @@ def pg_dead_rows(env: dict[str, str], fraction: float) -> dict[str, dict[str, in
 
 
 def pg_ops(args: argparse.Namespace) -> None:
-    env = _env(args.env)
+    env = harness_env(args.env)
     out: dict[str, Any] = {"sizes": pg_sizes(env)}
     if args.dead_fraction:
         out["dead_rows"] = pg_dead_rows(env, args.dead_fraction)
@@ -1607,7 +1609,7 @@ def set_authority(args: argparse.Namespace) -> None:
     Postgres under one deployment id, so a server of either authority boots on the rows
     loaded. Only for a ClickHouse and a Postgres of the harness's own: a deployment's
     authority is recorded once and never switched this way."""
-    env = _env(args.env)
+    env = harness_env(args.env)
     ch = ch_client(env)
     own_stores(ch)
     rows = ch.query("SELECT deployment_id FROM loom.storage_authority FINAL").result_rows

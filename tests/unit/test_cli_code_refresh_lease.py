@@ -164,7 +164,7 @@ def test_a_backfill_refused_for_its_embedder_does_not_wait_for_the_lease(
     assert lease["taken"] == []
     assert seen == []
     assert plan["batches"] == []
-    assert "refusing to backfill with the fallback embedder" in capsys.readouterr().err
+    assert "refusing to backfill with the fake embedder" in capsys.readouterr().err
 
 
 @_MODES
@@ -332,4 +332,4 @@ def test_a_heal_refused_for_its_embedder_does_not_wait_for_the_lease(
     )
     assert _reconcile() == 2
     assert seen == []
-    assert "refusing to heal with the fallback embedder" in capsys.readouterr().err
+    assert "refusing to heal with the fake embedder" in capsys.readouterr().err

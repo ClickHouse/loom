@@ -1,5 +1,5 @@
 """The workers child's composition root, as `server/main.py` is the serving
-process's: `python -m server.worker_main --lease-fd N --alive-fd M`, started by
+process's: `python -P -m server.worker_main --lease-fd N --alive-fd M`, started by
 `server.workers.child.ChildWorkers`.
 
 It runs the supervisor and only what the workers use: the ClickHouse client,
@@ -46,7 +46,6 @@ async def _start_services(ch: Any) -> list[asyncio.Task[None]]:
     from server.core.background import register_buffer_drainer
     from server.core.ch import query_tag, set_query_tag
     from server.core.model_work_gate import get_model_work_gate
-    from server.insights.app.provider_runtime import refresh_loop
     from server.live.app import egress_hosts
     from server.observability import get_emitter
     from server.tracker.app import registry_sources
@@ -67,7 +66,7 @@ async def _start_services(ch: Any) -> list[asyncio.Task[None]]:
         if not get_model_work_gate().closed:
             await boot.calibrate_similarity_gates()
         tasks += [
-            track(asyncio.create_task(refresh_loop(), name="provider-configuration-refresh")),
+            track(boot.start_configuration_refresh()),
             track(asyncio.create_task(_trackers(), name="loom-tracker-sources-refresh")),
             track(await repo_registry.start_refresher(ch)),
             # The live source re-check vets the hosts the org's approved specs list.

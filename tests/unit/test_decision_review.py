@@ -122,7 +122,7 @@ class _World:
 
         monkeypatch.setattr(dr.store, "records_of", records_of)
         monkeypatch.setattr(dr.store, "insert_records", insert_records)
-        monkeypatch.setattr(dr, "heads_by_ids", heads_by_ids)
+        _serve_heads(monkeypatch, heads_by_ids)
         monkeypatch.setattr(dr.store, "delete_by_review_ids", delete_by_review_ids)
         monkeypatch.setattr(dr.leases, "take", take)
         monkeypatch.setattr(dr.machines, "fleet_at", fleet_at)
@@ -461,7 +461,7 @@ async def test_a_request_for_evidence_is_recorded_once(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     heads = {MID: _decision()}
-    monkeypatch.setattr(dr, "heads_by_ids", _heads(heads))
+    _serve_heads(monkeypatch, _heads(heads))
     writes = _writes(monkeypatch)
     await dr.on_stewardship(_decision(), result="needs_evidence", actor="human:steward")
     await dr.on_stewardship(_decision(), result="needs_evidence", actor="human:steward")
@@ -473,7 +473,7 @@ async def test_a_check_cleared_where_no_verify_follows_is_projected_in_the_lease
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     world.add("process_checked", "process:ci-bot", 1)
-    monkeypatch.setattr(dr, "heads_by_ids", _heads({MID: _decision()}))
+    _serve_heads(monkeypatch, _heads({MID: _decision()}))
     writes = _writes(monkeypatch)
     await dr.on_stewardship(_decision(), result="correction_requested", actor="human:steward")
     assert world.actions()[-1][0] == "cleared"
@@ -632,6 +632,13 @@ async def test_a_lease_failure_of_the_reviews_own_writes_goes_up_as_it_is(
 # sync_projection
 
 
+def _serve_heads(monkeypatch: pytest.MonkeyPatch, read: Any) -> None:
+    """`read` answers every head read of a review: the label-scoped one an answer or a
+    refusal takes, and the one a write goes on from."""
+    monkeypatch.setattr(dr, "heads_by_ids", read)
+    monkeypatch.setattr(dr, "heads_by_ids_for_write", read)
+
+
 def _heads(heads: dict[str, MemoryRow]) -> Any:
     async def read(org: str, ns: str, ids: Any, **kw: Any) -> dict[str, MemoryRow]:
         return {i: heads[i] for i in ids if i in heads}
@@ -686,7 +693,7 @@ async def test_a_moved_head_is_read_again_three_times_at_most(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     world.add("confirm", "human:alice", 1)
-    monkeypatch.setattr(dr, "heads_by_ids", _heads({MID: _decision()}))
+    _serve_heads(monkeypatch, _heads({MID: _decision()}))
     writes = _writes(monkeypatch, *(HeadMoved("moved") for _ in range(3)))
     with pytest.raises(dr.ProjectionBehind):
         await dr.sync_projection(_decision(), world.records, cause="t", caller="human:x")

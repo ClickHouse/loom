@@ -138,6 +138,7 @@ that answered, and their matches stay.
 | `snippet_chars`      | 40–4,000: cut each document hit's text to a window around the match ([shaping a reply](#shaping-a-reply)).                                                                                                                                                                                                               |
 | `fields`             | Only these hit fields; each hit keeps what addresses it ([shaping a reply](#shaping-a-reply)).                                                                                                                                                                                                                           |
 | `format`             | `objects` (default) or `table`: each section's hits as `columns`, `rows` and `constants` ([shaping a reply](#shaping-a-reply)).                                                                                                                                                                                          |
+| `expand`             | `{"links": {}}` adds each knowledge hit's readable links under `linked`, `relations` and `limit` choosing which; the ranking is unchanged ([linked items](#linked-items)).                                                                                                                                               |
 
 ### Live connected sources
 
@@ -302,14 +303,16 @@ those of the card read most. A card the query names exactly stays first at any w
 keeps its place. An item's hit counts its source's card's reads, and an operation's its live source's card's.
 
 - Only the caller's own reads count: the `catalog_card` [read receipts](../architecture/read-receipts.md#kinds) of
-  the org it searches that name its token's subject and no end user, person, audience or bot. Another caller's reads,
-  another org's and those a trusted caller made for a person it named never move its order.
+  the org it searches that name what a receipt of the call itself would name, its token's subject, the bot behind
+  it, the person it reads for and its audience, and no end user. Another caller's reads, a bot's reads for another
+  person and another org's never move its order.
 - Only the cards the section showed the caller are asked for, so a card it cannot read is neither counted nor
   served, and its key never reaches the statement.
-- Only a read the token's subject makes alone leaves a receipt, and only such a call reads the prior. A delegated
-  token, a bearer acting for another subject, an end user's agent, a token that reads as an end user or under a read
-  scope, and a request that names an end user or a person leave no `catalog_card` receipt and read no prior, so
-  another party's reads under the subject never lift the subject's cards.
+- A call whose receipts would not tell its reads from another caller's leaves no `catalog_card` receipt and reads no
+  prior: the assistant's per-answer token, whichever token it was minted from, any other delegated token but a
+  person's delegation to a bot, a bearer acting for another subject unless the bearer is a bot and the subject a
+  person, an end user's agent, a token that reads as an end user or under a read scope, and a request that names an
+  end user other than its subject or an unmapped person.
 - With read receipts off, the order is the one without the prior. A read of the receipts that fails serves that order
   too, named in `degraded` as `search.query: catalog_usage_unread`.
 - A card read while the request reads a mirror, as in a namespace with an active mirrored source, is filed in the
@@ -442,10 +445,12 @@ answer holds or their order:
 - `fields` keeps only the named hit fields, in every section. Each hit also keeps what
   addresses it (a document's `source_uri`, a memory's `memory_key`, an issue's `kind`,
   `number` and `url`, a catalogue card's `type` and `name`, a connected source's result's
-  `id` and `url`), its `namespace`, `ref`, `next` and `source_class` where it has them.
-  A name that no section's hits carry answers 422 `VALIDATION_FAILED` with reason
-  `unknown_field`, before any section runs. Profile hits and the live section's
-  `op_results` stay whole, and a field name only they carry is refused.
+  `id` and `url`), its `namespace`, `ref`, `next` and `source_class` where it has them,
+  and a knowledge hit under `expand` its `linked` and `linked_cut`
+  ([linked items](#linked-items)). A name that no section's hits carry answers 422
+  `VALIDATION_FAILED` with reason `unknown_field`, before any section runs. Profile hits
+  and the live section's `op_results` stay whole, and a field name only they carry is
+  refused.
 - `format: "table"` sends each section's hits as `columns`, `rows` and `constants` in
   place of `results`; a section with no hit keeps `results: []`. Each section's
   coverage, cut and reader block, and the live section's `op_results`, stay as they
@@ -742,9 +747,10 @@ sections that read then: per kind the level of the one that answered it, their g
 and what is today's (the ranking, the vectors and the access check). The text of the
 result starts with that block's sentence. `namespaces`, `page`, `live`, `bodies:
 "unit"`, `reviewed_only`, a date window, the literal filters (`contains`, `match:
-"all"`, `uri_prefix`), the source filters, an order by date, `recheck_permissions` and
-a `sections` list that names no section answering then are refused beside a time field with
-`PAST_TIME_UNSUPPORTED` ([past-time reads](./memory/past-time-reads.md#search-and-ask)),
+"all"`, `uri_prefix`), the source filters, an order by date, `recheck_permissions`,
+`expand` and a `sections` list that names no section answering then are refused beside a
+time field with `PAST_TIME_UNSUPPORTED`
+([past-time reads](./memory/past-time-reads.md#search-and-ask)),
 and so are the document filters (`session_ids`, `source_classes`, `formats`,
 `block_types`) beside `as_of`, under which no section that answers reads documents.
 
@@ -779,6 +785,23 @@ knowledge section answered them:
     ]
   }
 }
+```
+
+### Linked items
+
+`expand.links` makes each knowledge hit of `search.query` carry, under `linked`, the
+links of its document you may read and the item at each one's other end, once the
+answer is ranked: no hit moves, and no score, cut or count changes. A hit with more
+links than the limit carries `linked_cut` with the `knowledge.get` that reads the rest,
+and `coverage` holds a `links_expand` leg
+([expanding hits with links](./knowledge.md#expanding-hits-with-links)). A reply budget
+takes the linked items out before it leaves out any hit of any section. `loom_search`
+lists `expand` on every toolset but `context` alone, which hides it, and those with a
+`coding` or `tasks` part, whose listings sit at their token ceilings; a call that sends
+it is served there too.
+
+```bash
+loom call search.query query="rotate the signing key" expand.links.limit:=5
 ```
 
 ### A date window

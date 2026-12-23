@@ -4994,6 +4994,24 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::AuditReadsOutput>, crate::CallFailure> {
         self.call("audit.reads", &request, options).await
     }
+    /// Call `compliance.export`.
+    pub async fn compliance_export(
+        &self,
+        request: crate::ComplianceExportInput,
+    ) -> Result<crate::ComplianceExportOutput, crate::Error> {
+        self.compliance_export_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `compliance.export` with per-request options and metadata.
+    pub async fn compliance_export_with_options(
+        &self,
+        request: crate::ComplianceExportInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::ComplianceExportOutput>, crate::CallFailure> {
+        self.call("compliance.export", &request, options).await
+    }
     /// Call `namespace.register`.
     pub async fn namespace_register(
         &self,
@@ -5799,6 +5817,24 @@ impl crate::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::GrantsListOutput>, crate::CallFailure> {
         self.call("grants.list", &request, options).await
+    }
+    /// Call `grants.resolve`.
+    pub async fn grants_resolve(
+        &self,
+        request: crate::GrantsResolveInput,
+    ) -> Result<crate::GrantsResolveOutput, crate::Error> {
+        self.grants_resolve_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `grants.resolve` with per-request options and metadata.
+    pub async fn grants_resolve_with_options(
+        &self,
+        request: crate::GrantsResolveInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::GrantsResolveOutput>, crate::CallFailure> {
+        self.call("grants.resolve", &request, options).await
     }
     /// Call `grants.pending_for_me`.
     pub async fn grants_pending_for_me(

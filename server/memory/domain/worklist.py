@@ -342,7 +342,11 @@ KINDS: tuple[Kind, ...] = (
             "channel is read until a namespace admin posts the source's notice in it and "
             "confirms it with knowledge.source.update confirm_channels and members_notified. A "
             "channel not to be read leaves the list, with nothing read, after two syncs once the "
-            "app is removed from it, or at once under an exclude pattern."
+            "app is removed from it, or at once under an exclude pattern. A channel read "
+            "before the source's decision mining was turned on waits too, with state "
+            "mining_pending_notice: it is read, and none of its documents is mined until an "
+            "admin posts the notice, which now says a model reads the channel, and confirms "
+            "it the same way."
         ),
         settle_op="knowledge.source.update",
         settle_role="admin",

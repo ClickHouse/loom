@@ -1,8 +1,9 @@
 """The document-source registry, its push setup and the mirrors under the Postgres
 authority, against Postgres on a database of the test's own (LOOM_PG_DSN) and the
 ClickHouse the run names: a source written reads back field for field from Postgres and
-lands nothing in ClickHouse; an add over an active source answers SOURCE_EXISTS from its
-upsert, also when two race; text Postgres cannot store is refused; every store function
+lands nothing in ClickHouse; a read's coverage carries a native source's pause and no other
+option; an add over an active source answers SOURCE_EXISTS from its upsert, also when two
+race; text Postgres cannot store is refused; every store function
 runs its Postgres statement; the org-wide page reads in key order within a caller's scope;
 the first boot's steps copy each key's newest row in pages,
 leaving what Postgres cannot store and every ClickHouse row in place; and the erasure's
@@ -113,6 +114,25 @@ async def test_a_source_reads_back_field_for_field_from_postgres(ch: Any) -> Non
     assert await _ch_count(ch, "loom.knowledge_sources", org) == 0
 
 
+async def test_the_coverage_read_carries_a_native_sources_pause_alone(ch: Any) -> None:
+    """Fails when the Postgres coverage projection drops a native source's pause, which
+    a read's coverage then shows as synced, or carries another of its options."""
+    org = unique_org("sources-pg")
+    src = _source(org, paused=True, discover_org_wide=True)
+    await sources.insert_source(src, ch=ch)
+    await sources.insert_source(_source(org, name="running", source_id=OTHER_ID), ch=ch)
+    stored = sources._source(sources._row(src, sources._raw_columns(src)))
+    got = await sources.get_source(org, NS, "docs", ch=ch)
+    assert got is not None and got.paused and got.discover_org_wide
+    # The write stamps its own time and version.
+    for field in dataclasses.fields(KnowledgeSource):
+        if field.name not in ("updated_at", "version"):
+            assert getattr(got, field.name) == getattr(stored, field.name), field.name
+    covered = await sources.coverage_sources_in(org, [NS], limit=10, ch=ch)
+    assert {s.name: s.paused for s in covered} == {"docs": True, "running": False}
+    assert not any(s.discover_org_wide for s in covered)
+
+
 async def test_an_add_over_an_active_source_answers_source_exists(ch: Any) -> None:
     org = unique_org("sources-pg")
     await sources.insert_source(_source(org), ch=ch)
@@ -161,6 +181,28 @@ async def test_names_by_id_read_each_known_source_from_postgres(ch: Any) -> None
     got = await sources.names_by_id(org, [SOURCE_ID, OTHER_ID, unknown, "a\x00b"], ch=ch)
     assert sorted(got) == [(SOURCE_ID, NS, "docs"), (OTHER_ID, "ops", "runbooks")]
     assert await sources.names_by_id(unique_org("sources-pg"), [SOURCE_ID], ch=ch) == []
+    assert await _ch_count(ch, "loom.knowledge_sources", org) == 0
+
+
+async def test_source_kinds_read_each_kind_from_postgres(ch: Any) -> None:
+    """A links read's node kinds: the registration one of the `(namespace, name)` pairs or
+    one of the source ids names, active or not, with its kind; a pair or id another org
+    registers, or one Postgres cannot store, names none."""
+    org, other = unique_org("sources-pg"), unique_org("sources-pg")
+    await sources.insert_source(_source(org), ch=ch)
+    runbooks = _source(org, namespace="ops", name="runbooks", kind="slack", source_id=OTHER_ID)
+    await sources.insert_source(dataclasses.replace(runbooks, active=False), ch=ch)
+    elsewhere = "00000000-0000-4000-8000-0000000000c3"
+    await sources.insert_source(
+        _source(other, name="notes", kind="notion", source_id=elsewhere), ch=ch
+    )
+
+    names = [(NS, "docs"), (NS, "notes"), (NS, "a\x00b")]
+    assert await sources.source_kinds(org, names, [], ch=ch) == [(NS, "docs", SOURCE_ID, "gdrive")]
+    assert await sources.source_kinds(org, [], [OTHER_ID, elsewhere, "a\x00b"], ch=ch) == [
+        ("ops", "runbooks", OTHER_ID, "slack")
+    ]
+    assert await sources.source_kinds(other, [(NS, "docs")], [SOURCE_ID], ch=ch) == []
     assert await _ch_count(ch, "loom.knowledge_sources", org) == 0
 
 

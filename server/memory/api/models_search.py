@@ -294,8 +294,10 @@ class MemorySearchFields(BaseModel):
     # known-noise markers (e.g. "recurring_false_positive") that still surface.
     demote_tags: list[str] = Field(default_factory=list, fail_fast=True)
     # Decayed-reinforcement boost overrides (None → server default). weight sizes
-    # the boost from reinforcement_count (recall + positive memory.outcome),
-    # half_life_days sets how fast it decays since last reinforcement.
+    # the boost from reinforcement_count (reported use, citations and evidence),
+    # half_life_days sets how fast it decays since last reinforcement. A pinned row
+    # takes no boost, a locked or verified one does not decay, and semantic mode
+    # has none.
     reinforcement_weight: float | None = Field(default=None, ge=0.0, le=1.0)
     # Per-request override of the recency pool re-rank weight
     # applied on a recency-intent query; None = the namespace's
@@ -462,6 +464,7 @@ class MemorySearchFields(BaseModel):
     # Personalization arm. "full" = the default ranking. "none"
     # drops every user-derived rank term in every mode — preference boost,
     # discretionary prior group, reinforcement — and keeps relevance terms.
+    # The rows `include_top_n_unmatched` adds are then ordered without their use too.
     # Per request, so the two arms can be compared on one server; the
     # score_components on each hit name what "full" added.
     personalization: Literal["full", "none"] = "full"

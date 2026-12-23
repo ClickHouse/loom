@@ -1,7 +1,8 @@
-"""grants.{create,list,revoke,approve} handlers."""
+"""grants.{create,list,resolve,revoke,approve} handlers."""
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -9,12 +10,17 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from server.auth import bot_flags
+from server.auth import aliases, bot_flags
 from server.auth.context import current_auth
 from server.auth.grant_claims import admins_change, grant_change, group_change
 from server.core import grant_cache, pg, pg_grants, pg_registry
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
-from server.core.errors import GrantBusyError, ValidationError
+from server.core.errors import (
+    BackendUnavailableError,
+    GrantBusyError,
+    LoomServerError,
+    ValidationError,
+)
 from server.core.listed_names import quoted_name
 from server.core.principals import PUBLIC, is_public
 from server.identity.api.models_grants import (
@@ -26,14 +32,18 @@ from server.identity.api.models_grants import (
     GrantsListOutput,
     GrantsPendingForMeInput,
     GrantsPendingForMeOutput,
+    GrantsResolveInput,
+    GrantsResolveOutput,
     GrantsRevokeInput,
     GrantsRevokeOutput,
     _GrantEntry,
     _PendingForMeEntry,
+    _ResolvedGrant,
 )
 from server.identity.app.namespace_autoregister import refuse_new_name
-from server.identity.domain.grants import GrantState, PendingGrant
+from server.identity.domain.grants import GrantCover, GrantState, PendingGrant
 from server.identity.store import grants as grants_repo
+from server.observability import audit
 from server.operations.base import Role, grant_rank
 from server.operations.read_projection import project_rows
 
@@ -368,7 +378,12 @@ async def handle_grants_list(input: GrantsListInput) -> GrantsListOutput:
     scope = ("grants.list", input.org, input.namespace)
     after = decode_bound_cursor(input.cursor, scope) if input.cursor else None
     people = await grants_repo.people_page(
-        input.org, input.namespace, after=after, limit=input.limit + 1
+        input.org,
+        input.namespace,
+        after=after,
+        limit=input.limit + 1,
+        # A listing waits for no other replica's write: it decides no grant.
+        held=await aliases.alias_holders(input.org, (), granted_on=[input.namespace], fresh=False),
     )
     page, truncated = people[: input.limit], len(people) > input.limit
     entries = [
@@ -389,6 +404,86 @@ async def handle_grants_list(input: GrantsListInput) -> GrantsListOutput:
     if truncated:
         next_cursor = encode_bound_cursor(scope, page[-1].granted_at, page[-1].subject)
     return GrantsListOutput(rows=entries, next_cursor=next_cursor, truncated=truncated)
+
+
+async def handle_grants_resolve(input: GrantsResolveInput) -> GrantsResolveOutput:
+    """Each spelling sent, in order, with the person's live grant on the namespace, as
+    grants.list lists the person, or none. A spelling folds as grants.list folds a stored
+    subject, by the one map every grant fold reads (`aliases.alias_holders`): onto the
+    person whose login handle, verified email or verified alias it is, the person
+    grants.create writes a grant to it for, else onto itself. Only the rows the gate reads
+    answer for the person: a row stored under an address beyond ASCII that only a verified
+    alias ties admits nobody (`grant_cache.GrantMap`), so it covers no one. The answer
+    names no spelling but those sent and the stored subjects grants.list names, and none
+    for a person with no such row there. Every read sees a grant or an alias another
+    replica just wrote, as the caller's next grant write follows the answer. A read that
+    fails refuses the call (503), never answering a spelling as ungranted."""
+    spellings = list(dict.fromkeys(input.subjects))
+    try:
+        held = await aliases.alias_holders(input.org, spellings, granted_on=[input.namespace])
+        covers = await grants_repo.covering(input.org, input.namespace, spellings, held=held)
+    except LoomServerError:
+        raise
+    except Exception as e:  # an unread directory is never answered as no grant
+        log.warning("grants.resolve: the grants or the directory were not read", exc_info=True)
+        raise BackendUnavailableError(
+            "The namespace's grants or the account directory could not be read, so nothing "
+            "was answered; resend the call.",
+            reason="grant_directory_unread",
+            retryable=True,
+        ) from e
+    return GrantsResolveOutput(rows=[_resolved(s, covers.get(s)) for s in input.subjects])
+
+
+def _resolved(asked: str, cover: GrantCover | None) -> _ResolvedGrant:
+    if cover is None:
+        return _ResolvedGrant(asked=asked)
+    return _ResolvedGrant(
+        asked=asked,
+        subject=cover.subject,
+        role=cover.role,
+        status=cover.status,
+        granted_at=cover.granted_at,
+        granted_by=cover.granted_by,
+    )
+
+
+# The label of the keyed hash a grants.resolve audit row holds a spelling as (`audit.keyed`):
+# a protocol constant, since another label gives every stored spelling another digest.
+RESOLVE_AUDIT_LABEL = b"grants-resolve-audit"
+
+
+def resolve_spelling_hmac(org: str, namespace: str, spelling: str) -> str:
+    """The keyed hash a grants.resolve audit row holds `spelling` as: `audit.keyed` of the
+    compact JSON `[org, namespace, spelling]`, the org and the namespace as the gate read
+    them, case kept, the spelling lower-cased. The scope is in the hashed value because
+    only an admin of that namespace can make the server hash a chosen spelling there.
+    That admin, matching the values of guesses in their own row, tells which of the
+    spellings they guess were asked about there, by whom and when, and each call that
+    tests guesses writes a row of its own; an admin of another namespace, who reads this
+    one's rows as a viewer, gets other values from their own calls."""
+    scoped = json.dumps(
+        [org, namespace, spelling.lower()], separators=(",", ":"), ensure_ascii=False
+    )
+    return audit.keyed(RESOLVE_AUDIT_LABEL, scoped)
+
+
+def resolve_audit_subject(input: GrantsResolveInput, response: Any) -> dict[str, Any]:
+    """What a grants.resolve audit row records: how many spellings the call sent and each
+    distinct one as a hash keyed by the root secret and bound to the org and namespace
+    (`resolve_spelling_hmac`), so a reader of the row who cannot call grants.resolve
+    there cannot confirm a guessed address. Nothing of the answer: a viewer reads the row
+    (`audit.list`), and a count of spellings answered would say, for a call of one
+    spelling, whether that address is a member's. `loom.audit_log` outlives an erasure, so
+    no spelling is kept in clear."""
+    return {
+        "org": input.org,
+        "namespace": input.namespace,
+        "asked": len(input.subjects),
+        "spelling_hmac": sorted(
+            {resolve_spelling_hmac(input.org, input.namespace, s) for s in input.subjects}
+        ),
+    }
 
 
 # At most _MAX_WINDOWS windows of at least _WINDOW rows a poll: past them, a request on a
@@ -651,7 +746,6 @@ async def audit_stored_row(
     write lands, so the log shows whose grant went. `unconfirmed`: its insert
     raised, and it may not have landed."""
     from server.core.logging_config import request_id_var
-    from server.observability import audit
 
     auth = current_auth()
     taken = {"namespace": namespace, "subject": subject, "named": named}
@@ -953,7 +1047,6 @@ async def revoke_subject(org: str, subject: str, *, actor: str, erasure: bool = 
     is its own transaction, with its own generation and policy bump (the lock
     every memory commit of the org waits on) and notice. Returns how many."""
     from server.core.errors import BackendUnavailableError
-    from server.observability import audit
 
     revoked = 0
     attempted = False  # a write that landed but whose reply was lost still announces

@@ -19,7 +19,6 @@ from server.core.naming import RESERVED_REFUSED
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import access_refusal as ar
-from server.transport import namespace_resolve as nr
 from server.transport.mcp_op import TOOLS_BY_NAME
 from tests.unit.code_fixtures import repo_config
 from tests.unit.principals import principal
@@ -466,7 +465,8 @@ async def test_an_ordinary_name_the_token_cannot_read_keeps_its_way_in(
     assert mcp_auth.DASHBOARD_REQUEST in memory["error"]
     code = (await _screened("loom_code_grep", "code-nope", auth))["structuredContent"]
     if code_registry == "registry read":
-        assert code["code"] == nr.UNKNOWN_NAMESPACE and code["did_you_mean"] == ["code-loom"]
+        assert code["abstain_code"] == "repo_not_indexed"
+        assert "`code-nope`" in code["source_note"]
     else:
         assert code == ar.refusal(auth, "clickhouse", "code-nope", noted=False)
         assert "dashboard's Repositories page" in code["error"]

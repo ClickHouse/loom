@@ -113,6 +113,7 @@ _FACT_COLUMNS: Final = (
     "verified_by",
     "verified_sha256",
     "verified_at",
+    "confirmed_at",
 )
 # Which of a row's own edges speaks for it: live, else kept, else refused, else the first.
 _EDGE_RANK: Final = {"live": 0, "kept": 1, "refused": 2}

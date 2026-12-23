@@ -212,6 +212,10 @@ async def parity(world: World) -> Parity:
         )
         mapping = {LABEL: [f"user:{SERVICE}", f"group:{GROUP}"]}
         body = {"org": w.org, "namespace": namespace, "name": "drive", "reads_as": mapping}
+        # A mapping that adds a target stores with the hash of its dry run.
+        dry = await call_op(w, str(admin), "knowledge.source.update", {**body, "dry_run": True})
+        assert dry.status_code == 200, dry.text[:400]
+        body["preview_sha256"] = dry.json()["preview_sha256"]
         mapped = await call_op(w, str(admin), "knowledge.source.update", body)
         assert mapped.status_code == 200, mapped.text[:400]
         assert mapped.json()["labels_without_bot"] == []

@@ -459,6 +459,8 @@ async def handle_memory_move(input: MemoryMoveInput) -> MemoryMoveOutput:
         trace = set_aside_trace(trace)
     if trace != set_input.source_trace:
         set_input._trace = trace
+    # The row goes on applying where it did, whatever scope the same text has at the new key.
+    set_input._states_scope = True
     try:
         # Without a redirect the source is deleted next: the move adds no head, so it
         # is admitted whatever the org holds.

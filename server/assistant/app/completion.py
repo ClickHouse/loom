@@ -1,7 +1,7 @@
 """What an answer that ended reports about itself (`AssistantCompletion`): its cost and how
-sure that cost is, its time, usage, steps, tool calls, ids and the client's outcome. The
-stream sends it as `loom.done`; `assistant.ask` and the whole chat response carry it as
-`completion`."""
+sure that cost is, its time, usage, steps, tool calls, ids, whether its model turns were
+sent with a reasoning effort, and the client's outcome. The stream sends it as `loom.done`;
+`assistant.ask` and the whole chat response carry it as `completion`."""
 
 from __future__ import annotations
 
@@ -49,7 +49,7 @@ def build(answer: Answer, *, turn_key_checked: bool | None = None) -> AssistantC
             output=state.output_tokens,
             cache_read=state.cache_read_tokens,
             cache_write=state.cache_write_tokens,
-            reasoning=state.reasoning_tokens if state.reasoning_known and state.turns else None,
+            reasoning=state.reasoning,
         ),
         steps=state.turns,
         tool_calls=state.calls_used,
@@ -57,6 +57,7 @@ def build(answer: Answer, *, turn_key_checked: bool | None = None) -> AssistantC
         model=state.model,
         request_id=answer.request_id,
         turn_key_checked=turn_key_checked,
+        effort_applied=bool(state.effort),
         outcome=outcomes.answer_outcome(
             support=answer.support, wrapped_up=answer.wrapped_up, clarification=False
         ),

@@ -177,7 +177,7 @@ PROMPT_TOKENS_HIGH: Final = 40_000
 JUDGE_TOKENS_HIGH: Final = 4_000
 JUDGE_OUTPUT_TOKENS: Final = 10
 CALIBRATION_PROBES: Final = 100
-# One text for every arm: the tool-surface description is the only prompt difference.
+# The text every arm's system prompt opens with; `arm_system` adds the arm's own parts.
 SYSTEM_PROMPT: Final = (
     "You answer a colleague's question from the systems your tools reach. Find the "
     "evidence with the tools before you answer, and read the sources the answer rests on. "
@@ -246,6 +246,9 @@ class Cohort:
     residual: tuple[str, ...]  # the per-system write and lookup tools B keeps
     corpus_namespace: str
     surface_text: str  # the per-system tool-surface description of a0 and a5
+    # arm (one of PROMPT_ARMS) -> a text that arm's system prompt ends with; aa and the
+    # ablation arms read b's
+    arm_text: Mapping[str, str]
     tool_search: Technique | None  # Technique(main tool names), or omitted; None: not recorded
     instruction: Technique | None  # Technique(parallel-call instruction text), or omitted
     reduce: Technique | None  # Technique(reduce tool type), or omitted
@@ -390,6 +393,7 @@ def _cohort(name: str, spec: Any, base: Path) -> Cohort:
         residual=residual,
         corpus_namespace=_field(spec, "corpus_namespace", str, where),
         surface_text=_field(spec, "surface_text", str, where),
+        arm_text=_arm_text(_field(spec, "arm_text", dict, where, {}), where),
         tool_search=_technique(a5, "tool_search", "main_tools", where, _main_tools),
         instruction=_technique(
             a5, "instruction", "path", where, lambda v, at: _read_text(base / _path(v, at), at)
@@ -408,6 +412,16 @@ def _check_residual(residual: Sequence[Any], tools: Sequence[SystemTool], where:
             raise PlanInputError(
                 f"{where}: residual tool {name} is a read tool; B keeps only write and lookup tools"
             )
+
+
+def _arm_text(texts: Mapping[str, Any], where: str) -> dict[str, str]:
+    """The texts single arms add to their system prompt, keyed by an arm that has its own
+    prompt (`PROMPT_ARMS`)."""
+    for arm, text in texts.items():
+        _one_of(arm, PROMPT_ARMS, "arm_text arm", where)
+        if not isinstance(text, str) or not text.strip():
+            raise PlanInputError(f"{where}: arm_text {arm} is not a text")
+    return dict(texts)
 
 
 def _technique(
@@ -545,11 +559,13 @@ def a5_entry(c: Cohort) -> dict[str, Any]:
 def arm_system(c: Cohort, arm: str) -> str:
     """The system prompt an arm sends: the shared prompt, the tool-surface text (the per-
     system description for a0 and a5, the listing's instructions for b, aa and the
-    ablation arms), and for every arm but a0 the parallel-call instruction where the
-    cohort records it."""
-    surface = c.recorded.instructions if arm in LOOM_ARMS else c.surface_text
+    ablation arms), for every arm but a0 the parallel-call instruction where the cohort
+    records it, and the cohort's `arm_text` for the arm, b's for aa and the ablation arms."""
+    loom = arm in LOOM_ARMS
+    surface = c.recorded.instructions if loom else c.surface_text
     instruction = None if arm == "a0" else c.technique("instruction")
-    return "\n\n".join(part for part in (SYSTEM_PROMPT, surface, instruction) if part)
+    own = c.arm_text.get("b" if loom else arm)
+    return "\n\n".join(part for part in (SYSTEM_PROMPT, surface, instruction, own) if part)
 
 
 def cohort_entry(c: Cohort) -> dict[str, Any]:
@@ -565,6 +581,7 @@ def cohort_entry(c: Cohort) -> dict[str, Any]:
         upfront = {t["name"] for t in tools if not t.get("defer_loading")}
     else:
         upfront = set(b_tools)
+    arm_texts = {arm: sha256_text(text) for arm, text in c.arm_text.items()}
     return {
         "unit": c.unit,
         "listing": c.listing,
@@ -591,6 +608,8 @@ def cohort_entry(c: Cohort) -> dict[str, Any]:
         "b_offered": [n for n in b_tools if n in upfront],
         "b_deferred": [n for n in b_tools if n not in upfront],
         "surface_sha256": sha256_text(c.surface_text),
+        # Left out when the cohort gives no arm_text: a plan written without one still checks.
+        **({"arm_text_sha256": arm_texts} if arm_texts else {}),
         "recordings_sha256": _file_sha256(c.recordings),
         "corpus_namespace": c.corpus_namespace,
         "a5": a5_entry(c),
@@ -618,7 +637,8 @@ def checkout_values(items: Sequence[Item], cohorts: Mapping[str, Cohort]) -> dic
     """What this checkout and these input files compute for every hashed plan entry:
     the system prompt, the loop limits, the items, and per cohort its planned items, the
     recorded, cutover and per-system listings, the residual set, B's tools, each arm's
-    system prompt, the surface text, the recordings file and the A5 record."""
+    system prompt, the surface text and each arm's own text, the recordings file and the
+    A5 record."""
     limits = LoopLimits()
     units = Counter(it.cohort for it in items)
     return {

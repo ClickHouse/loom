@@ -3597,8 +3597,8 @@ const RECALLED_TIP =
   "procedure match, a pre-edit file read), across its copies you can read. A read by key and the " +
   "dashboard's own reads are not counted, and a read takes a few seconds to show.";
 const CREDIT_TIP =
-  "Searches by readers that report outcomes. Search ranking reads these; " +
-  "a context pack, an ask or an uncredited search adds none.";
+  "Searches by readers that report outcomes. A context pack, an ask or an uncredited " +
+  "search adds none. No ranking reads these.";
 
 /** "N× · <when>" from the agent reads that returned the key (`served_count`), else "No
  *  agent read recorded". Without the served figures (an older server, or a lookup that

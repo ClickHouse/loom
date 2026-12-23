@@ -6,6 +6,12 @@ on purpose, with the changed contract named in the commit:
 
     LOOM_UPDATE_ASSISTANT_SNAPSHOT=1 .venv/bin/python -m pytest tests/unit/test_assistant_contract.py
 
+The chat app's fake Loom replays the streams from its own copies, which
+`tests/unit/test_chat_app_stream_fixtures.py` holds to the snapshot; write them again after
+the snapshot:
+
+    LOOM_UPDATE_CHAT_FIXTURES=1 .venv/bin/python -m pytest tests/unit/test_chat_app_stream_fixtures.py
+
 The streams are played offline (`run_answer`), with run ids, times and request ids
 masked. An SDK reader skips a `loom.*` event it does not know, so a server may add an
 event without breaking an older client."""
@@ -321,7 +327,9 @@ def test_the_wire_matches_the_snapshot() -> None:
     assert contract == _snapshot(), (
         "the assistant's wire shape changed: if that was intended, run "
         "LOOM_UPDATE_ASSISTANT_SNAPSHOT=1 .venv/bin/python -m pytest "
-        "tests/unit/test_assistant_contract.py and name the change in the commit"
+        "tests/unit/test_assistant_contract.py, then LOOM_UPDATE_CHAT_FIXTURES=1 "
+        ".venv/bin/python -m pytest tests/unit/test_chat_app_stream_fixtures.py, and name "
+        "the change in the commit"
     )
 
 

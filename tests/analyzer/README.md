@@ -27,12 +27,16 @@ cases/               one module per plane; each exposes cases() -> list[Case]
                      optional field with a typed dummy) + the plane repositories
   knowledge_sources.py
                      checked sources: mirror access reads, chunk and search-candidate
-                     statements, document reads and discovery, source history
+                     statements, document reads and discovery, source history,
+                     item link end and alias reads
   workers.py         pure *_sql builders and constants, recall builder, worker passes,
                      admin readers, boot reads
   tracker.py         tracker links, daily roll-up, backport report and record-vector readers
   auth.py            server/auth/: grant and revocation reads, the sign-in state's
-                     compare-and-set, the JIT registry reads, SCIM reads
+                     compare-and-set, the JIT registry reads, SCIM reads, the
+                     namespace label state reads
+  labels.py          the memory read cases again under a label scope that leaves rows
+                     out (a lapsed removal not held, an unread removal summary)
 shapes.txt           committed shape list: <shape12>\t<200-char head, literals masked>
 test_corpus.py       the tests CI runs
 ```

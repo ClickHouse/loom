@@ -20,6 +20,7 @@ from server.memory.api.models_ask import MemoryAskInput
 from server.memory.api.models_bulk import MemoryBulkGetInput
 from server.memory.api.models_common import PAST_TIME_ITEM_FIELDS
 from server.memory.api.models_crud import (
+    CodeStateOptional,
     MemoryGetInput,
     MemoryGetOutput,
     MemoryListInput,
@@ -49,9 +50,10 @@ def test_new_input_fields_default_off() -> None:
 # `instruction_refs` is left out while the memory has none: an org that never synced an
 # instruction file pays no tokens for it. `events` likewise while the memory names no PR
 # or issue, the upstream changes while nothing it rests on changed, the scope fields while
-# it applies everywhere, and `recheck_after_seconds` for a row with no recheck cadence. A
-# row that is no decision carries no decision trust field, no review field and no
-# `use_guidance`, and a row of no kind no `kind_state`.
+# it applies everywhere, the code state while it is linked to no code, and
+# `recheck_after_seconds` for a row with no recheck cadence. A row that is no decision
+# carries no decision trust field, no review field and no `use_guidance`, and a row of no
+# kind no `kind_state`.
 _UNSCOPED = {"fact_scope", "fact_branch", "fact_scope_label", "fact_scope_ended"}
 _REVIEW_FIELDS = {
     "reviews",
@@ -76,6 +78,7 @@ _NOT_ON_A_PLAIN_READ = {
     "upstream_changes_more",
     "recheck_after_seconds",
     *_UNSCOPED,
+    *CodeStateOptional.model_fields,
     *PAST_TIME_ITEM_FIELDS,
     *DECISION_TRUST_FIELDS,
     *DECISION_ROW_EXTRAS,
@@ -83,13 +86,16 @@ _NOT_ON_A_PLAIN_READ = {
     "use_guidance",
     "kind_state",
     "shared",  # only on a read with include_shared
+    "embedding_models",  # only on a read with include_embedding_models
     "evidence_class",  # only when the writer declared one
+    "files",  # only when the memory names one
     "audience",  # only on an answer to a request that named an audience
 }
 # What an entry of a list with no time field never carries: the item fields and the
 # provenance of the version a list at another time serves; `instruction_refs` while the
-# memory has none; the scope fields while it applies everywhere; the decision trust fields
-# on a row that is no decision, and `kind_state` on a row of no kind.
+# memory has none; the scope fields while it applies everywhere; the code state while it is
+# linked to no code; the decision trust fields on a row that is no decision, and
+# `kind_state` on a row of no kind.
 _NOT_ON_TODAYS_LIST = {
     "canonical_key",
     "actor",
@@ -98,6 +104,7 @@ _NOT_ON_TODAYS_LIST = {
     "instruction_refs",
     "kind_state",
     *_UNSCOPED,
+    *CodeStateOptional.model_fields,
     *PAST_TIME_ITEM_FIELDS,
     *DECISION_TRUST_FIELDS,
 }
@@ -130,6 +137,20 @@ def test_get_events_ride_only_when_the_memory_names_one() -> None:
     assert "events" not in _get_out().model_dump(mode="json")
     ref = EventRef(ref="#1", kind="pr", state="merged", marks=True)
     assert _get_out(events=[ref]).model_dump(mode="json")["events"] == [ref.model_dump(mode="json")]
+
+
+def test_get_files_ride_only_when_the_memory_names_one() -> None:
+    assert "files" not in _get_out().model_dump(mode="json")
+    out = _get_out(files=["src/retry.py"])
+    assert out.model_dump(mode="json")["files"] == ["src/retry.py"]
+    out._projection = read_projection.resolve(
+        MemoryGetOutput, ["files"], always=read_projection.GET_ALWAYS
+    )
+    assert out.model_dump(mode="json") == {
+        "found": True,
+        "unchanged": False,
+        "files": ["src/retry.py"],
+    }
 
 
 def test_get_projection_keeps_found_and_requested_only() -> None:
@@ -385,7 +406,6 @@ async def test_handle_memory_get_projects_and_validates_before_the_read(monkeypa
 @pytest.mark.asyncio
 async def test_memory_get_reads_links_only_when_its_fields_show_code(monkeypatch) -> None:
     from server.memory import store as memory_repo
-    from server.memory.app import code_link_reads
     from server.memory.app import handlers as H
 
     read: list[str] = []
@@ -393,17 +413,17 @@ async def test_memory_get_reads_links_only_when_its_fields_show_code(monkeypatch
     async def get_by_key(identity, key, **kw):
         return _row(key)
 
-    async def links_of(org, memory):
-        read.append(org)
-        return []
+    async def read_states(op, org, rows, *, within_s):
+        read.append(op)
+        return {}
 
     monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
-    monkeypatch.setattr(code_link_reads, "links_of", links_of)
-    for fields in (["value"], [], ["value", "code"]):
+    monkeypatch.setattr(H, "read_states", read_states)
+    for fields in (["value"], [], ["value", "code"], ["code_state"], ["changed_since"]):
         await H.handle_memory_get(
             MemoryGetInput(org="o", namespace="n", agent="a", memory_key="k", fields=fields)
         )
-    assert len(read) == 2
+    assert read == ["memory.get"] * 4
 
 
 @pytest.mark.asyncio

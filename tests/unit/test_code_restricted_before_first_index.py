@@ -98,6 +98,9 @@ class _Client:
     async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
         return dict(self.row) if self.row else None
 
+    async def query_all(self, sql: str, *_a: Any, **_k: Any) -> list[dict[str, Any]]:
+        return []  # no repository names an audience
+
     async def insert(self, table: str, rows: list[dict[str, Any]]) -> None:
         self.inserted.append((table, rows))
 
@@ -159,6 +162,8 @@ async def test_set_access_restricted_sets_the_mirror_to_repo_dir_mode(
         return []
 
     monkeypatch.setattr(reg, "refresh_db_repos", _noop)
+    # The registry read the trunk's write makes under its claims.
+    monkeypatch.setattr(reg, "read_registry", AsyncMock(return_value=True))
     monkeypatch.setattr(reg, "upsert_access", _noop)
     monkeypatch.setattr("server.code.domain.index.repos.repo_for_namespace", lambda org, ns: cfg)
     monkeypatch.setattr("server.core.ch.get_client", lambda: _Client(None))
@@ -336,6 +341,8 @@ async def test_a_restriction_joins_the_snapshot_and_a_widening_drops_it(
         return []
 
     monkeypatch.setattr(reg, "refresh_db_repos", _noop)
+    # The registry read the trunk's write makes under its claims.
+    monkeypatch.setattr(reg, "read_registry", AsyncMock(return_value=True))
     monkeypatch.setattr(reg, "upsert_access", _noop)
     monkeypatch.setattr(
         "server.code.domain.index.repos.repo_for_namespace", lambda org, ns: entry["cfg"]

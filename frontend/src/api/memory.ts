@@ -315,7 +315,13 @@ export function rowIdentity(
 
 /** The `source_trace` prefixes the server writes itself and refuses from a caller
  *  (`server.memory.domain.delete_marks.caller_trace`). */
-const RESERVED_TRACES = ["memory.delete_version:", "copy_rule:", "correction:", "decision_cascade:"];
+const RESERVED_TRACES = [
+  "memory.delete_version:",
+  "memory.withdraw_version:",
+  "copy_rule:",
+  "correction:",
+  "decision_cascade:",
+];
 
 /** The fields of a row read with `getMemory` that a write of a new version of it sends
  *  back. memory.set and memory.pin build the whole version from their input, so a field

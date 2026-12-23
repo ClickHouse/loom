@@ -281,7 +281,8 @@ class MemoryProposal(BaseModel):
     # writer wrote under the key it was captured over (or a sibling of it) that keeping
     # it replaces: each superseded and restorable, except a `by_edit` one, which the keep
     # flags and only an edit replaces. One retired since stands for the memory that
-    # replaced it. At most `REPLACES_SHOWN`; `replaces_total` counts them all.
+    # replaced it. At most `REPLACES_SHOWN`, each one the caller may read; `replaces_total`
+    # counts them all.
     replaces: list[ReplacedMemory] = Field(default_factory=list, max_length=REPLACES_SHOWN)
     replaces_total: int = 0
     # How many memories accepting it flags as conflicting beside it. On a session memory
