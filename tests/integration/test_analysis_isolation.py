@@ -307,19 +307,20 @@ def test_escape_is_refused_or_reads_nothing_foreign(
     _assert_contained(_query(control_plane_url, seed, sql), seed)
 
 
-def test_a_statement_setting_a_profile_stamp_is_told_it_may_not(
+def test_a_statement_s_own_settings_change_no_analysis_setting(
     control_plane_url: str, seed: _Seed, prefix: str
 ) -> None:
-    """ClickHouse's own refusal of a statement that sets a CONST stamp, read as the unit
-    tests' copies of it are: fails when the statement runs, or when the refusal's wording
-    no longer names the setting where `refused_setting` reads it, so the answer gives no
-    cause."""
-    r = _query(control_plane_url, seed, f"SELECT 1 SETTINGS {prefix}loom_analyst_version = '0'")
-    assert r.status_code == 422, r.text
-    assert "Code 452 (SETTING_CONSTRAINT_VIOLATION)" in r.text, r.text
-    assert "a statement must not set Loom's analysis settings" in r.text, r.text
-    assert f"{prefix}loom_" not in r.text, r.text
-    _assert_contained(r, seed)
+    """A statement's own SETTINGS clause leaves Loom's analysis settings as the analyst's
+    profile holds them: `insights.query` runs the statement as a subquery, whose SETTINGS
+    ClickHouse neither applies nor checks. Fails when the clause reaches the settings the
+    statement runs under: the stamp then reads as the statement set it, or ClickHouse
+    refuses the change of a CONST setting. The stamp is this build's entity version, no
+    secret, so the statement reads it back."""
+    stamp = f"{prefix}loom_analyst_version"
+    sql = f"SELECT toString(getSetting('{stamp}')) SETTINGS {stamp} = '0'"
+    r = _query(control_plane_url, seed, sql)
+    assert r.status_code == 200, r.text
+    assert r.json()["rows"] == [[str(boundary.ENTITY_VERSION)]], r.text
 
 
 def test_a_scope_read_inside_one_statement_reads_nothing_from_another(
