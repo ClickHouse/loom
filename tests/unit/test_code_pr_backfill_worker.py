@@ -614,24 +614,3 @@ async def test_the_ledger_names_the_prs_it_holds_for_a_utc_day_tombstoned_ones_t
         )
     )
     assert await repo.pr_numbers_merged_on("o", "n", date(2026, 12, 1)) == {1, 2, 4}
-
-
-@pytest.mark.asyncio
-async def test_a_walk_finished_on_another_repository_walks_the_remotes_from_today() -> None:
-    """The upgrade of an entry named `Org/code-a` and fetched from `fork/app`: the walk the
-    previous build finished reading `Org/code-a` is not `fork/app`'s, so `fork/app`'s
-    walk starts today and its cursor names `fork/app`."""
-    done = date.fromordinal(date.fromisoformat(LAST).toordinal() - 1).isoformat()
-    state = {("code-a", "pr_backfill_date"): done}
-    repo, written = _repo(state)
-    asked: list[tuple[str, str]] = []
-    cfg = _entry("code-a", git_remote="https://github.com/fork/app.git")
-    with (
-        patch("server.clients.github.merged_prs_window", _two_a_day(asked)),
-        patch.object(w, "naive_utc_now", return_value=NOW),
-    ):
-        await w.walk_window(cfg, repo, months=12, max_prs=3)
-    assert asked == [("fork/app", "2026-12-02"), ("fork/app", "2026-12-01")]
-    assert len(written) == 3
-    assert state[("code-a", "pr_backfill_date")] == "2026-12-01"
-    assert state[("code-a", "pr_backfill_date_repo")] == "fork/app"

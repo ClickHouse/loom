@@ -401,10 +401,32 @@ async def test_worker_writes_pr_rows_for_a_forgejo_entry(monkeypatch: pytest.Mon
     assert {q.url.path.rsplit("/", 1)[-1] for q in calls} <= {"pulls", "files"}
     assert all(str(q.url).startswith(API) for q in calls)
     newest = max(forgejo._parse_dt(p["updated_at"]) or datetime.min for p in pulls if p["merged"])
-    assert [c.args[2:] for c in repo.set_state.call_args_list[-2:]] == [
-        ("pr_cursor", newest.isoformat()),
-        ("pr_cursor_repo", "forgejo.example.org/acme/widgets"),
-    ]
+    assert repo.set_state.call_args.args[2:] == ("pr_cursor", newest.isoformat())
+
+
+@pytest.mark.asyncio
+async def test_a_forgejo_entry_named_apart_from_its_remote_keeps_its_cursor() -> None:
+    """Forgejo is asked about the repository the remote names, as before: an entry whose
+    name is not `host/owner/name` keeps its cursor, and the next pass reads from it, not
+    from the window's start."""
+    from server.code.workers import pr_history as w
+
+    cfg = repo_config(
+        org="o", namespace="code-w", repo="acme/widgets", git_remote=REMOTE, forge="forgejo"
+    )
+    assert cfg.remote_repo != cfg.repo
+    repo = AsyncMock()
+
+    async def _state(org: str, ns: str, key: str) -> str:
+        return {"pr_cursor": "2026-11-01T00:00:00"}.get(key, "")
+
+    repo.get_state.side_effect = _state
+    merged = AsyncMock(return_value=[])
+    with patch.object(w, "_merged_prs", merged):
+        result = w.CodePrHistoryResult()
+        assert await w._sync_repo(cfg, repo, result, w.KeepOut(cfg, w.WORKER_ACTOR)) is True
+    assert merged.call_args.args == (cfg, datetime(2026, 11, 1))
+    assert result.cursor == "2026-11-01T00:00:00"
 
 
 @pytest.mark.asyncio
@@ -635,10 +657,7 @@ async def test_the_worker_reads_past_ten_pages_of_other_branches_to_its_cursor()
     assert result.errors == []
     _table, written = repo.insert_rows.call_args_list[0].args
     assert sorted(x["pr_number"] for x in written) == [9001, 9002]
-    assert [c.args[2:] for c in repo.set_state.call_args_list[-2:]] == [
-        ("pr_cursor", "2026-11-20T12:00:00"),
-        ("pr_cursor_repo", "forgejo.example.org/acme/widgets"),
-    ]
+    assert repo.set_state.call_args.args[2:] == ("pr_cursor", "2026-11-20T12:00:00")
 
     # A budget keeps the oldest PRs, so the cursor never passes one left unread.
     since = datetime(2026, 11, 1)

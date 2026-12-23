@@ -530,10 +530,7 @@ async def test_sync_repo_enqueues_after_trailers() -> None:
         assert await w._sync_repo(_Cfg(), repo, result, w.KeepOut(_Cfg(), w.WORKER_ACTOR)) is True
     assert order == ["trailers", "queue", "code_pr_history"]
     assert (result.pr_reads_queued, result.prs_unchanged, result.prs_upserted) == (1, 1, 2)
-    assert [c.args for c in repo.set_state.await_args_list] == [
-        ("o", "code-x", "pr_cursor", "2026-09-22T12:00:00"),
-        ("o", "code-x", "pr_cursor_repo", "Org/Repo"),
-    ]
+    repo.set_state.assert_awaited_once_with("o", "code-x", "pr_cursor", "2026-09-22T12:00:00")
 
 
 @pytest.mark.asyncio
@@ -657,67 +654,3 @@ def test_a_forge_is_asked_about_the_repository_the_remote_names(
     """One rule for every PR source: the remote names the repository, the entry's name
     only where the remote names none."""
     assert repo_config(repo=name, git_remote=remote).remote_repo == asked
-
-
-# ---- a remote that comes to name another repository ------------------------------
-
-
-@pytest.mark.asyncio
-async def test_a_remote_naming_another_repository_reads_its_history_from_the_window(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The upgrade of an entry named `org/app` and fetched from `fork/app`, both on
-    GitHub: the cursors the previous build advanced reading `org/app` are not
-    `fork/app`'s, so the PR and the item `fork/app` updated an hour before them, inside
-    the window, are read, and the cursors then name `fork/app`."""
-    from datetime import datetime, timedelta
-
-    from server.clients.github import GhItem, MergedPR
-
-    cfg = repo_config(
-        org="o",
-        namespace="code-x",
-        repo="org/app",
-        git_remote="https://github.com/fork/app.git",
-        github_token="tok",
-    )
-    old = datetime(2026, 9, 22, 12, 0)  # where the previous build left org/app's cursors
-    at = old - timedelta(hours=1)
-    state = {"pr_cursor": old.isoformat(), "gh_items_cursor": old.isoformat()}
-    pr = MergedPR(9, "PR 9", "ana", [], "f" * 40, at, at, body="Why.")
-    item = GhItem(9, True, "closed", "", "ana", "PR 9", [], at, at, at, at)
-
-    async def merged_prs_since(
-        repo: str, token: str, since: datetime | None, *, max_prs: int = 50, base: str = ""
-    ) -> list[MergedPR]:
-        return [pr] if repo == "fork/app" and (since is None or pr.updated_at > since) else []
-
-    async def github_items_since(
-        repo: str, token: str, since: datetime | None, **_: Any
-    ) -> list[GhItem]:
-        return [item] if repo == "fork/app" and (since is None or at > since) else []
-
-    monkeypatch.setattr(w.settings, "code_gh_items_enabled", True)
-    repo, trailers, queue = _synced([])
-    repo.get_state.side_effect = lambda org, ns, key: state.get(key, "")
-    repo.set_state.side_effect = lambda org, ns, key, value: state.__setitem__(key, value)
-    repo.pr_heads_by_number.return_value = {}
-    result = w.CodePrHistoryResult()
-    with (
-        patch("server.clients.github.merged_prs_since", merged_prs_since),
-        patch("server.clients.github.github_items_since", github_items_since),
-        patch.object(w.run_links, "record_trailers", trailers),
-        patch.object(w.pr_decision_queue, "enqueue_reads", queue),
-        patch.object(w, "_sync_reviews", AsyncMock(return_value=0)),
-    ):
-        keep = w.KeepOut(cfg, w.WORKER_ACTOR)
-        assert await w._sync_repo(cfg, repo, result, keep) is True
-        await w._sync_items(cfg, repo, result, keep)
-    written = {call.args[0]: call.args[1] for call in repo.insert_rows.call_args_list}
-    assert [r["pr_number"] for r in written.get("code_pr_history", [])] == [9]
-    assert [r["number"] for r in written.get("code_gh_items", [])] == [9]
-    # Each cursor keeps main's plain ISO value; the row beside it names fork/app.
-    assert state["pr_cursor"] == state["gh_items_cursor"] == at.isoformat()
-    assert state["pr_cursor_repo"] == state["gh_items_cursor_repo"] == "fork/app"
-    # The next pass follows fork/app's cursors and reads nothing twice.
-    assert await w.read_cursor(repo, cfg, "pr_cursor") == at.isoformat()
