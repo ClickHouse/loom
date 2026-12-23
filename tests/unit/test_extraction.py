@@ -646,3 +646,29 @@ def test_asserted_spans_name_each_link_at_its_first_match() -> None:
     # The same ends as the derive asserts, under this extractor alone.
     derived = {(r, to) for r, to, a in _ends(_run(inp)) if a.endswith("/ticket_refs@1")}
     assert derived == set(spans)
+
+
+def test_a_version_given_to_another_rule_is_found() -> None:
+    """Fails when a changed rule keeps its version unnoticed, when a shipped rule takes an
+    inline rule's id and version, or when an inline rule comes back at an audited version;
+    a rule run as it was, a new version and a shipped rule brought back pass."""
+    shipped = reference_rules.default_rules()
+    url = reference_rules.default_rule("url_references")
+
+    def specs(*entries: dict[str, Any]) -> tuple[ExtractorSpec, ...]:
+        return extraction.effective(_profile(*entries).extractors, shipped)
+
+    inline_url = {
+        **url.model_dump(mode="json"),
+        "pattern": r"https?://example\.com/(?P<owner>\w+)/(?P<repo>\w+)/issues/(?P<number>\d+)",
+    }
+    narrowed = {**TICKET, "pattern": r"\b(?P<project>OPS)-(?P<number>[0-9]{1,6})\b"}
+    before = specs(TICKET)
+    assert extraction.reused_version(before, specs(TICKET), set()) is None
+    assert extraction.reused_version(before, specs({**narrowed, "version": 2}), set()) is None
+    assert extraction.reused_version(before, specs(narrowed), set()) == specs(narrowed)[0]
+    default = specs({"default": "url_references"})
+    assert extraction.reused_version(specs(inline_url), default, set()) == default[0]
+    audited = {("ticket_refs", 1), ("url_references", 1)}
+    assert extraction.reused_version((), specs(narrowed), audited) == specs(narrowed)[0]
+    assert extraction.reused_version((), default, audited) is None

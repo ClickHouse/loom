@@ -1084,12 +1084,26 @@ it is audited. A link stored strong by a version that serves leads reads as a le
 with `strong` leaves it out, and `all` answers it as `lead`. An earlier version of a rule
 the profile no longer runs serves leads until the backfill derives its owners again.
 
+**A version names one rule.** A version's links and labels are told apart by the source,
+the extractor id and the version alone, so `source_profile.check_versions` refuses an
+apply or a dry run that gives an id and version to another rule
+(`extractor_version_reused`, 422): one the stored profile runs with other text, or an
+inline rule the stored profile does not run at a version that still holds samples or
+labels (one read of the table's key, only for such a rule). Removing a source, or retiring
+it when its namespace goes away or its owner's authority ends, retires its samples and
+labels in one statement (`link_audits.retire_sources`), so a source added again under the
+name, whose asserters are the old one's, starts from no label.
+
 **Serving index.** `serving_index` reads every current extractor version of an org's
-active sources with its labels in three statements: the sources (their addresses, kinds
-and access, no secret, config or item), their profiles (`source_profile.read_org`, one
-statement for each 69 sources) and the label counts, and a fourth for the namespaces' live
-mirrors when a source is mirrored, whose versions are listed under the mirror that holds
-their copies; an org with no source that can hold links reads the first alone. It is kept
+active sources with its labels: the sources in one statement over the org's whole
+registry (their addresses, kinds and access, no secret, config or item), their profiles
+(`source_profile.read_org`, one statement for each `_PROFILE_NAMES` sources of
+`server/knowledge/store/source_rules.py`, so a miss costs one more statement for each such
+batch of the org's sources), the label counts in one, and one more for the namespaces'
+live mirrors when a source is mirrored, whose versions are listed under the mirror that
+holds their copies; an org with no source that can hold links reads the first alone. The
+profile row's version, which the profile read holds, is when the source's profile was
+last applied, what a worklist entry waits since. It is kept
 30 s per replica, the reads that miss an org's entry at once
 share one read, and a label drops the labelling replica's entry: the label counts are read
 on every replica's writes, so the next read holds the label. A source whose links are

@@ -661,11 +661,11 @@ _INSTEAD: dict[str, str] = {
         f"{_NO_WORKAROUND}"
     ),
     # The op's own role refusal, so this answer and the HTTP one cannot drift, then the
-    # read that answers an extractor's serving state.
+    # page that shows an extractor's serving state.
     "knowledge.links.audit": person_decision(
-        f"{OPERATIONS_BY_NAME['knowledge.links.audit'].refused_instead} knowledge.source.list "
-        "answers each extractor's serving state to a namespace admin; a person labels its "
-        "samples on that tab",
+        f"{OPERATIONS_BY_NAME['knowledge.links.audit'].refused_instead} Library → Sources → "
+        "a source's details → Content shows each extractor's serving state; a namespace "
+        "admin labels its samples on that Review queue tab",
         "the CLI's `loom call` with this operation",
     ),
 }

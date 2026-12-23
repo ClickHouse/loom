@@ -346,12 +346,6 @@ async def extractors_due(
     from server.knowledge.app import link_audits
 
     due = await link_audits.due_versions(org, namespace)
-    listed = due[:limit]
-    since = (
-        await link_audits.applied_at(org, namespace, [d.audited.source for d in listed])
-        if listed
-        else {}
-    )
     entries = [
         Entry(
             kind=EXTRACTOR_AUDIT_DUE,
@@ -363,10 +357,10 @@ async def extractors_due(
             revision=d.audited.version,
             state=d.state,
             label=d.label[:LABEL_CHARS],
-            waiting_since=since.get(d.audited.source.source_id)
+            waiting_since=d.audited.applied_at
             or to_naive_utc(d.audited.source.created_at or utc_now()),
         )
-        for d in listed
+        for d in due[:limit]
     ]
     return len(due), False, entries
 

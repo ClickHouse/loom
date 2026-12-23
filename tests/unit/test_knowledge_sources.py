@@ -63,6 +63,7 @@ from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clock_fake import ManualClock
+from tests.unit.conftest import AuditRetirements
 from tests.unit.schema_ddl import column_names
 from tests.unit.single_user import serve
 
@@ -1969,7 +1970,9 @@ def test_add_checks_the_namespace_again_after_its_probe(
     assert fake.rows == {}
 
 
-def test_a_name_added_again_starts_with_a_fresh_sync_state(fake: _Store) -> None:
+def test_a_name_added_again_starts_with_a_fresh_sync_state(
+    fake: _Store, audit_retirements: AuditRetirements
+) -> None:
     asyncio.run(app.handle_knowledge_source_add(_add()))
     fake.states["design-decks"] = {
         "state_value": "old-stamp",
@@ -1979,6 +1982,8 @@ def test_a_name_added_again_starts_with_a_fresh_sync_state(fake: _Store) -> None
         org=ORG, namespace=NS, name="design-decks", confirm="design-decks"
     )
     asyncio.run(app.handle_knowledge_source_remove(body))
+    # Its extractor audits go with it, so the next source of the name starts from none.
+    assert audit_retirements.calls == [(ORG, NS, ("design-decks",))]
     real_insert = fake.insert_source
 
     async def _insert_after_reset(src: KnowledgeSource) -> None:
@@ -4719,7 +4724,7 @@ def test_removing_a_source_before_its_new_check_ran_cancels_the_check_it_replace
 
 
 def test_retiring_a_namespace_s_sources_leaves_their_ids_to_governance(
-    fake: _Store, governed: _Governed
+    fake: _Store, governed: _Governed, audit_retirements: AuditRetirements
 ) -> None:
     for name in ("calls", "decks", "notes"):
         asyncio.run(app.handle_knowledge_source_add(_add(name=name)))
@@ -4730,6 +4735,7 @@ def test_retiring_a_namespace_s_sources_leaves_their_ids_to_governance(
     for name in ("calls", "decks", "notes"):
         assert governed.states[name][1]["unsettled"] == [f"pc_{name}"]
     assert governed.cancelled == []  # governance's next pass settles them
+    assert audit_retirements.calls == [(ORG, NS, ("calls", "decks", "notes"))]
 
 
 # What `_drop_governance` sends while the sources lease is held, one term per change:

@@ -4,21 +4,25 @@ in a source's profile derives links from synced items, an admin's sample draws t
 the span that matched in each item's text, and each label counts toward the version's
 interval and leaves the sample out of the next draw. Until the labels pass a version whose
 links a trust entry stores strong, a links read serves them as leads and the admins'
-worklist lists it; once they pass, both change at the next read. Labels that put the version below the floor keep
-its links leads and count it for the alert. Another org's admin, or an admin of another
-namespace, with a source of the same name, who names a sample gets the answer for a
-sample nobody drew and labels nothing; an end in a namespace the admin does not read is
-never sampled; and the labelling admin's erasure, then the namespace's, leave no label.
+worklist lists it; once they pass, both change at the next read. A shipped rule's links
+read strong until labels put it below the floor, then as leads, counted for the alert, and
+stay leads when a new version is applied before any backfill. Another org's admin, or an
+admin of another namespace, with a source of the same name, who names a sample gets the
+answer for a sample nobody drew and labels nothing; an end in a namespace the admin does
+not read is never sampled; and the labelling admin's erasure, then the namespace's, leave
+no label.
 
 A defect these fail on: a draw statement ClickHouse refuses or that misses the version's
 live links, a span cut from other text than the one the derive matched, a sample drawn
 twice, a sample or label keyed without the namespace or org, a links read that serves an
-unaudited extractor's links strong, or a passing one's as leads, a label no erasure
-finds. The wire cases are the unit tests' (`test_link_audits_app.py`). Skips without
-LOOM_CH_HOST."""
+unaudited extractor's links strong, or a passing one's as leads, a shipped rule below
+the floor whose links still read strong, an old version's links read strong once the
+profile runs another, a label no erasure finds. The wire cases are the unit tests'
+(`test_link_audits_app.py`). Skips without LOOM_CH_HOST."""
 
 from __future__ import annotations
 
+import json
 from collections.abc import Awaitable, Callable, Iterator
 from datetime import UTC, datetime
 from typing import Any
@@ -45,6 +49,7 @@ from server.knowledge.app import (
     source_sync,
 )
 from server.knowledge.app import worklist as knowledge_worklist
+from server.knowledge.domain import reference_rules
 from server.knowledge.domain.source_profile import SourceProfile
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
 from server.knowledge.store import documents as documents_store
@@ -78,6 +83,25 @@ TICKETS: dict[str, Any] = {
 # ticket extractor's `references` links strong, so they read strong once it passes.
 TRUSTED = SourceProfile.model_validate(
     {"extractors": [TICKETS], "trust": [{"id": "refs", "rule": TICKETS["id"]}]}
+)
+# The shipped issue-link rule, its links stored strong; then the same rule held inline at
+# version 2, a deployment extractor with no label.
+URL_REFS = "url_references"
+SHIPPED = SourceProfile.model_validate(
+    {"extractors": [{"default": URL_REFS}], "trust": [{"id": "refs", "rule": URL_REFS}]}
+)
+INLINE_V2 = SourceProfile.model_validate(
+    {
+        "extractors": [
+            {
+                **json.loads(
+                    reference_rules.canonical_json(reference_rules.default_rule(URL_REFS))
+                ),
+                "version": 2,
+            }
+        ],
+        "trust": [{"id": "refs", "rule": URL_REFS}],
+    }
 )
 URI = "https://tracker.example.com/acme/41"
 TEXT = "The deploy failed with error 62."
@@ -137,31 +161,44 @@ async def _synced(src: KnowledgeSource, uri: str = URI, text: str = TEXT) -> Non
 # 13 items that each name the next five: 65 links of the ticket extractor, each item a
 # start and every end an item of the source.
 ITEMS = [f"https://tracker.example.com/acme/{100 + i}" for i in range(13)]
+# As many issues, each naming the next five by their web links, which the shipped rule
+# links to the issues' addresses.
+ISSUES = [f"github://acme/web/issues/{100 + i}" for i in range(13)]
+ISSUE_LINK = "https://github.com/acme/web/issues/{}"
 
 
-async def _many(src: KnowledgeSource) -> None:
-    for i, uri in enumerate(ITEMS):
-        refs = ", ".join(f"ACME-{100 + (i + n) % len(ITEMS)}" for n in range(1, 6))
+async def _many(src: KnowledgeSource, uris: list[str] = ITEMS, ref: str = "ACME-{}") -> None:
+    """Each of `uris` written naming the next five, each by its number in `ref`."""
+    for i, uri in enumerate(uris):
+        refs = ", ".join(ref.format(100 + (i + n) % len(uris)) for n in range(1, 6))
         await _synced(src, uri, f"Blocked by {refs}.")
 
 
-async def _label_next(org: str, n: int, label: str = "correct") -> list[KnowledgeLinksAuditOutput]:
-    """Label `n` samples of the ticket extractor `label`, drawing as they run out: each
-    label's answer."""
+async def _label_next(
+    org: str, n: int, label: str = "correct", extractor: str = TICKETS["id"]
+) -> list[KnowledgeLinksAuditOutput]:
+    """Label `n` samples of `extractor` `label`, drawing as they run out: each label's
+    answer."""
     out: list[KnowledgeLinksAuditOutput] = []
     while len(out) < n:
-        drawn = await _tickets(org, action="sample", count=min(20, n - len(out)))
+        drawn = await _audit(org, NS, extractor, action="sample", count=min(20, n - len(out)))
         assert drawn.samples, f"no sample left after {len(out)} labels"
         for sample in drawn.samples[: n - len(out)]:
-            out.append(await _tickets(org, action="label", sample_id=sample.sample_id, label=label))
+            out.append(
+                await _audit(
+                    org, NS, extractor, action="label", sample_id=sample.sample_id, label=label
+                )
+            )
     return out
 
 
-async def _extractor_links(org: str, authority: str = "strong") -> dict[str, set[str]]:
-    """The authority a links read serves each of the items' extractor links at, by item,
-    as `knowledge.get` reads them."""
+async def _extractor_links(
+    org: str, authority: str = "strong", uris: list[str] = ITEMS
+) -> dict[str, set[str]]:
+    """The authority a links read serves each of `uris`' extractor links at, by item, as
+    `knowledge.get` reads them."""
     out: dict[str, set[str]] = {}
-    rows = await documents_store.get_many_by_uris(org, NS, ITEMS)
+    rows = await documents_store.get_many_by_uris(org, NS, uris)
     for seed in rows:
         body = KnowledgeGetInput(
             org=org,
@@ -279,23 +316,35 @@ async def test_twelve_then_thirty_eight_labels_promote_and_settle(
     assert set().union(*strong_after.values()) == {"strong"}
 
 
-async def test_below_floor_reads_lead_and_is_counted(ch_client: Any, gate_open: None) -> None:
-    """51 correct labels of 60 put the ticket extractor below the floor: its links, stored
-    strong, read as leads, a read of strong links leaves them out, the worklist names why,
-    and the floor leg counts the version."""
+async def test_a_shipped_rule_below_the_floor_reads_lead_until_a_new_version(
+    ch_client: Any, gate_open: None
+) -> None:
+    """The shipped issue-link rule's links, stored strong, read strong while it has no
+    label. 51 correct labels of 60 put it below the floor: its links read as leads, a read
+    of strong links leaves them out, the worklist names why and the floor leg counts it.
+    The rule applied inline at version 2, before any backfill, leaves version 1's links
+    leads, since no current version serves them, and lists version 2 for its labels."""
     org = unique_org("audit-floor")
     async with stores():
-        src = await _source(ch_client, org, NS, TRUSTED)
-        await _many(src)
-        await _label_next(org, 51)
-        labelled = await _label_next(org, 9, "incorrect")
-        every = await _extractor_links(org, "all")
-        strong = await _extractor_links(org)
+        src = await _source(ch_client, org, NS, SHIPPED)
+        await _many(src, ISSUES, ISSUE_LINK)
+        before = await _extractor_links(org, uris=ISSUES)
+        await _label_next(org, 51, extractor=URL_REFS)
+        labelled = await _label_next(org, 9, "incorrect", extractor=URL_REFS)
+        every = await _extractor_links(org, "all", ISSUES)
+        strong = await _extractor_links(org, uris=ISSUES)
         due = await _due(org)
         index = await link_audits.read_index(org)
         counted = await link_audits.below_floor_count(stop_at=float("inf"))
+        await _as(org, NS, lambda: source_profile.apply(src, INLINE_V2))
+        link_audits._serving.clear()  # read as once the index's 30 s are past
+        every_v2 = await _extractor_links(org, "all", ISSUES)
+        strong_v2 = await _extractor_links(org, uris=ISSUES)
+        due_v2 = await _due(org)
+    assert set().union(*before.values()) == {"strong"}
     last = labelled[-1]
-    assert (last.correct, last.incorrect, last.verdict, last.serving) == (
+    assert (last.origin, last.correct, last.incorrect, last.verdict, last.serving) == (
+        "default",
         51,
         9,
         "below_floor",
@@ -303,11 +352,13 @@ async def test_below_floor_reads_lead_and_is_counted(ch_client: Any, gate_open: 
     )
     assert set().union(*every.values()) == {"lead"} and all(not a for a in strong.values())
     [entry] = due
-    assert entry.state == "below_floor"
+    assert (entry.ref, entry.state) == ("tickets/url_references@1", "below_floor")
     assert [a.ref for a in index.versions if a.serving.verdict == "below_floor"] == [
-        "tickets/ticket_refs@1"
+        "tickets/url_references@1"
     ]
     assert counted is not None and counted >= 1
+    assert set().union(*every_v2.values()) == {"lead"} and all(not a for a in strong_v2.values())
+    assert [(e.ref, e.state) for e in due_v2] == [("tickets/url_references@2", "too_few_labels")]
 
 
 SECRET = "https://tracker.example.com/acme/99"

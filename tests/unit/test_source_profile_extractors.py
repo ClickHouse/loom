@@ -2,13 +2,14 @@
 profile's extractors pass, their compiled form, the highest known numbers a range reads,
 the preview of their matches, the links a derive writes with them and their counts in
 the sync state and the source list. A defect these fail on: a default stored with its
-rule text, an extractor refused with no field or extractor named, a rule recompiled on
-every derive, compiled rules that dry runs keep past the compile cache's bound, a
-stored rule this build cannot load failing the derive, a known number read once per
-item, a preview that writes or hides its matches, reads the highest number of items its
-caller cannot read or scans past its budget, extractors that hold the event loop, an
-extractor link that a later derive with the extractor removed keeps, and counts that
-carry over from a version that no longer runs."""
+rule text, an extractor refused with no field or extractor named, an extractor version
+given to another rule, whose links and audit labels it would take on, a rule recompiled on
+every derive, compiled rules that dry runs keep past the compile cache's bound, a stored
+rule this build cannot load failing the derive, a known number read once per item, a
+preview that writes or hides its matches, reads the highest number of items its caller
+cannot read or scans past its budget, extractors that hold the event loop, an extractor
+link that a later derive with the extractor removed keeps, and counts that carry over from
+a version that no longer runs."""
 
 from __future__ import annotations
 
@@ -443,6 +444,45 @@ async def test_a_container_rule_with_no_field_is_refused(monkeypatch: pytest.Mon
         "container_invalid",
         "profile.container.pattern",
     )
+
+
+# A narrower pattern for the ticket extractor: another rule at whatever version it names.
+NARROWED = {**TICKET, "pattern": r"\b(?P<project>OPS)-(?P<number>[0-9]{1,6})\b"}
+
+
+async def test_a_rule_changed_at_its_version_is_refused(profile_world: ProfileWorld) -> None:
+    """A version's links and audit labels are kept by its id and version alone, so a dry
+    run and an apply that change a rule and keep its version are refused and write
+    nothing; the change applies at a new version."""
+    profile_world.store(_profile(extractors=[TICKET]), 1)
+    for call in (source_profile.preview, source_profile.apply):
+        with pytest.raises(ValidationError) as e:
+            await call(SOURCE, _profile(extractors=[NARROWED]))
+        assert (e.value.extra["reason"], e.value.extra["field"]) == (
+            "extractor_version_reused",
+            "profile.extractors[0].version",
+        )
+        assert e.value.extra["extractor"] == "ticket_refs" and "above 1" in e.value.message
+    assert profile_world.inserts == [] and profile_world.audits == []
+    answer = await source_profile.apply(SOURCE, _profile(extractors=[{**NARROWED, "version": 2}]))
+    assert answer.changed
+
+
+async def test_an_inline_rule_back_at_an_audited_version_is_refused(
+    profile_world: ProfileWorld,
+) -> None:
+    """A rule the profile dropped leaves its samples and labels: an inline rule brought
+    back at a version that holds them is refused, above them it applies, and a shipped
+    rule, which names one text at each version, is not asked."""
+    profile_world.store(_profile(extractors=[{"default": "url_references"}]), 1)
+    profile_world.audited = {("ticket_refs", 1), ("ticket_refs", 3), ("url_references", 1)}
+    with pytest.raises(ValidationError) as e:
+        await source_profile.apply(SOURCE, _profile(extractors=[NARROWED]))
+    assert e.value.extra["reason"] == "extractor_version_reused"
+    assert "above 3" in e.value.message
+    assert profile_world.inserts == []
+    back = _profile(extractors=[{"default": "url_references"}, {**NARROWED, "version": 4}])
+    assert (await source_profile.apply(SOURCE, back)).changed
 
 
 # ---- compiled once, and a rule this build cannot load ----
@@ -1464,6 +1504,8 @@ async def test_the_list_names_each_sources_extractors_with_their_counts(
     entries = [KnowledgeSourceEntry(name="tickets", kind="linear", credential_mode="shared")]
     await sources._fill_profiles("acme", "eng", [SOURCE], entries, {"tickets": state}, {"tickets"})
     shipped = reference_rules.default_rule("url_references")
+    # The audit's fields, which an admin's list fills apart (`link_audits.fill_serving`).
+    unaudited = {"serving": None, "labels": None, "lower_bound": None, "labels_to_pass": None}
     assert [e.model_dump() for e in entries[0].extractors] == [
         {
             "id": "ticket_refs",
@@ -1473,6 +1515,7 @@ async def test_the_list_names_each_sources_extractors_with_their_counts(
             "linked": 4,
             "dropped": {"x": 1},
             "read_in_part": 2,
+            **unaudited,
         },
         {
             "id": "url_references",
@@ -1482,6 +1525,7 @@ async def test_the_list_names_each_sources_extractors_with_their_counts(
             "linked": 0,
             "dropped": {},
             "read_in_part": 0,
+            **unaudited,
         },
     ]
     hidden = [KnowledgeSourceEntry(name="tickets", kind="linear", credential_mode="shared")]

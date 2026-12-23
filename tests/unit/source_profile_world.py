@@ -1,6 +1,6 @@
 """A fake store for a source's link profile: the rules table's rows by version, the audit
-rows, and an open gate, a namespace admin, a free sources lease and the source still
-registered unless a test says otherwise."""
+rows, the extractor versions holding audit samples, and an open gate, a namespace admin,
+a free sources lease and the source still registered unless a test says otherwise."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from server.knowledge.app import item_links_write, source_profile, sources
 from server.knowledge.domain import source_profile as profiles
 from server.knowledge.domain.source_profile import SourceProfile
 from server.knowledge.domain.sources import KnowledgeSource
-from server.knowledge.store import item_derive, source_rules
+from server.knowledge.store import item_derive, link_audits, source_rules
 from tests.fixtures.links.relation_seed_world import world as relation_world
 
 ORG, NS = "acme", "eng"
@@ -42,6 +42,8 @@ class ProfileWorld:
         self.copies = 0
         # its re-derivation rows, by (namespace, state key)
         self.derive_rows: dict[tuple[str, str], dict[str, Any]] = {}
+        # the (extractor, version) pairs its extractor audits hold samples of
+        self.audited: set[tuple[str, int]] = set()
 
     def store(self, p: SourceProfile, version: int, extra: dict[str, Any] | None = None) -> None:
         """`p` stored at `version` by an earlier apply."""
@@ -90,6 +92,11 @@ class ProfileWorld:
         if not self.admin:
             raise AuthInsufficientError(refused or "a namespace administrator is required")
 
+    async def audited_versions(
+        self, org: str, namespace: str, source: str, extractors: Sequence[str], **_: Any
+    ) -> set[tuple[str, int]]:
+        return {a for a in self.audited if a[0] in extractors}
+
     async def links_open(self) -> bool:
         return self.gate
 
@@ -131,6 +138,7 @@ def profile_world(monkeypatch: pytest.MonkeyPatch) -> ProfileWorld:
     monkeypatch.setattr(sources, "sources_lease", w.lease)
     monkeypatch.setattr(sources.store, "get_source", w.get_source)
     monkeypatch.setattr(item_links_write, "links_open", w.links_open)
+    monkeypatch.setattr(link_audits, "audited_versions", w.audited_versions)
     monkeypatch.setattr(item_derive, "live_count", w.live_count)
     monkeypatch.setattr(item_derive, "read_keyed", w.read_keyed)
     monkeypatch.setattr(sources.store, "write_backfill_state", w.write_state)

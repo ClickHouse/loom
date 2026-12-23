@@ -18,9 +18,11 @@ source list or worklist that names a version's audit wrongly."""
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import time
+import uuid
 from collections.abc import Iterator, Mapping, Sequence
-from datetime import datetime
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -46,6 +48,7 @@ from server.knowledge.app import (
     mirrors,
     source_profile,
 )
+from server.knowledge.app import worklist as knowledge_worklist
 from server.knowledge.app.item_links_read import EVERY_EXTRACTOR, Resolved, StrongOnly
 from server.knowledge.domain.addresses import key
 from server.knowledge.domain.source_profile import SourceProfile, StoredProfile
@@ -57,6 +60,7 @@ from server.knowledge.domain.sources import (
 )
 from server.knowledge.store import documents as documents_store
 from server.knowledge.store import link_audits as store
+from server.knowledge.store import source_rules
 from server.knowledge.store import sources as sources_store
 from server.knowledge.store.documents import DocumentRow
 from server.knowledge.store.link_audits import Position
@@ -834,6 +838,8 @@ async def test_a_label_of_a_sample_whose_item_changed_is_refused(world: World) -
 
 
 PROFILES = {SRC.source_id: PROFILE, OTHER.source_id: DEFAULTS, MIRRORED.source_id: PROFILE}
+# The batch profile read, which `IndexReads` replaces.
+READ_ORG = source_profile.read_org
 
 
 class IndexReads:
@@ -897,7 +903,7 @@ def fresh() -> Iterator[None]:
     link_audits._failed.clear()
 
 
-async def test_serving_index_costs_three_statements(
+async def test_serving_index_reads_sources_profiles_and_labels(
     monkeypatch: pytest.MonkeyPatch, fresh: None
 ) -> None:
     reads = IndexReads(monkeypatch, [_counts(NS, "tickets", "ticket_refs", 2, 73, 0)])
@@ -913,6 +919,39 @@ async def test_serving_index_costs_three_statements(
         (NS, ASSERTER),
         ("ops", "extractor:board/closing_references@1"),
     }
+
+
+class Statements:
+    """A client that counts the statements sent to it and answers each with no row."""
+
+    def __init__(self) -> None:
+        self.sent = 0
+
+    async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
+        self.sent += 1
+        return []
+
+
+async def test_a_miss_reads_profiles_one_statement_a_batch(
+    monkeypatch: pytest.MonkeyPatch, fresh: None
+) -> None:
+    """A miss reads the sources and the labels in one statement each, and the profiles in
+    one for each `_PROFILE_NAMES` sources: its cost grows with the org's sources, one
+    statement past each batch, never one a source."""
+    batch = source_rules._PROFILE_NAMES
+    many = [
+        KnowledgeSource(ORG, f"ns-{i % 5}", f"src-{i:03}", "linear", str(uuid.UUID(int=i + 1)))
+        for i in range(2 * batch + 1)
+    ]
+    reads = IndexReads(monkeypatch, [], sources=many)
+    monkeypatch.setattr(source_profile, "read_org", READ_ORG)
+    profiles = Statements()
+    monkeypatch.setattr(source_rules, "_default_client", lambda: profiles)
+
+    index = await link_audits.serving_index(ORG)
+
+    assert reads.calls == ["sources", "labels"] and profiles.sent == 3
+    assert index is not None and index.versions == ()
 
 
 async def test_an_org_with_no_source_reads_no_label(
@@ -1051,6 +1090,25 @@ async def test_a_below_floor_default_is_due_and_counted(
     assert await link_audits.below_floor_count(stop_at=time.monotonic() + 60) == 1
     # A count the deadline cuts short is no count, not a part of one.
     assert await link_audits.below_floor_count(stop_at=time.monotonic()) is None
+
+
+async def test_a_due_entry_waits_since_its_profile_was_applied(
+    monkeypatch: pytest.MonkeyPatch, fresh: None
+) -> None:
+    """A lead-serving version's worklist entry waits since its source's profile was last
+    applied, the profile row's version the index read with the profile: no further read.
+    A source with no profile row waits since it was added."""
+    applied = datetime(2026, 12, 1, 9, 30)
+    stamped = dataclasses.replace(
+        PROFILE, row_version=int(applied.replace(tzinfo=UTC).timestamp()) * 10**9
+    )
+    monkeypatch.setitem(PROFILES, SRC.source_id, stamped)
+    reads = IndexReads(monkeypatch, [])
+
+    _, _, [entry] = await knowledge_worklist.extractors_due(ORG, NS, 10, None)  # type: ignore[arg-type]
+
+    assert (entry.ref, entry.waiting_since) == ("tickets/ticket_refs@2", applied)
+    assert reads.calls == ["sources", "profiles", "labels"]
 
 
 async def test_a_version_no_label_can_promote_says_so(

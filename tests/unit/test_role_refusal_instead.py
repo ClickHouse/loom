@@ -5,7 +5,7 @@
 403 and an MCP role refusal carry it alike; a caller the gate keeps out of the namespace
 gets the refusal as an op without one answers it, which tells nothing about the
 namespace. `knowledge.links.audit` names the dashboard tab where admins label samples, and
-its MCP refusal carries the same words and the read that answers an extractor's state."""
+its MCP refusal carries the same words and the page that shows an extractor's state."""
 
 from __future__ import annotations
 
@@ -88,4 +88,4 @@ async def test_a_writer_or_viewer_is_told_where_admins_audit_links() -> None:
     hidden = mcp_op.hidden_refusal(AUDIT.name, None)
     assert hidden is not None
     assert AUDIT.refused_instead in hidden["instead"]
-    assert "knowledge.source.list" in hidden["instead"]
+    assert "a source's details → Content shows each extractor's serving state" in hidden["instead"]

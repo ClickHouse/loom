@@ -1240,6 +1240,31 @@ def exclusion_rows(monkeypatch):
     yield rows
 
 
+class AuditRetirements:
+    """The sources whose extractor audits a removal or a retirement retired, in memory, as
+    `(org, namespace, names)` in order."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str, tuple[str, ...]]] = []
+
+    async def retire_sources(self, org: str, namespace: str, names: Any, **_: Any) -> int:
+        self.calls.append((org, namespace, tuple(names)))
+        return 0
+
+
+@pytest.fixture(autouse=True)
+def audit_retirements(monkeypatch):
+    """A source's removal, and its retirement with its namespace or for its owner, retire
+    its extractor audits (`server.knowledge.store.link_audits.retire_sources`): recorded
+    in memory here, so no test reaches a ClickHouse listening on this host. A test of the
+    statement calls the function it imported itself."""
+    from server.knowledge.store import link_audits
+
+    rows = AuditRetirements()
+    monkeypatch.setattr(link_audits, "retire_sources", rows.retire_sources)
+    yield rows
+
+
 @pytest.fixture
 def stub_model_command(monkeypatch):
     """Isolate native CLI business/connection tests from provider policy/CH.

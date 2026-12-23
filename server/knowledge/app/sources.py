@@ -218,6 +218,7 @@ from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import discussion_turns, pg_source_lock, revocation_queue
 from server.knowledge.store import document_removals as removals_store
 from server.knowledge.store import held_items as held_store
+from server.knowledge.store import link_audits as audit_store
 from server.knowledge.store import source_controls as controls_store
 from server.knowledge.store import source_exclusions as exclusion_store
 from server.knowledge.store import source_governance as gov_store
@@ -4505,6 +4506,7 @@ async def handle_knowledge_source_remove(
             await _write_removed(retired, queued)
             await _mark_removed(src, stamp)
             await _drop_exclusions(src)
+            await _drop_audits(src.org, src.namespace, [src])
             await catalog_admin.blank_card(src)
             unsettled = await _drop_governance(src.org, src.namespace, [src])
             if src.kind in ARCHIVE_KINDS:
@@ -4804,6 +4806,14 @@ async def _drop_exclusions(src: KnowledgeSource) -> None:
         stored = (await exclusion_store.read(src.org, src.namespace, [src.name])).get(src.name)
     if stored is not None and stored.detail:
         await exclusion_store.write(src.org, src.namespace, src.name, source_id="", detail="")
+
+
+async def _drop_audits(org: str, namespace: str, srcs: Sequence[KnowledgeSource]) -> None:
+    """The extractor audits of sources that were removed or retired go with them, after
+    their rows went inactive: the samples and labels are keyed by the source's name, so a
+    source added again under it would otherwise take on labels of rules its profile never
+    ran. The caller holds the sources lease."""
+    await audit_store.retire_sources(org, namespace, [s.name for s in srcs])
 
 
 async def _drop_governance(
@@ -5393,7 +5403,8 @@ async def deactivate_namespace_sources(org: str, namespace: str) -> list[str]:
     config and items unchanged and its credentials cleared (and a crawl row's selected
     addresses, approval and registrant); a mirrored one, worker sources included, and one
     assigned to a worker subject have their copies queued for retirement, and a source's
-    exclusion list goes with it. The caller holds `sources_lease`. The names retired."""
+    exclusion list and extractor audits go with it. The caller holds `sources_lease`. The
+    names retired."""
     with sequential_reads():
         found = await store.list_sources(org, namespace)
     from server.knowledge.app.source_push import retire
@@ -5404,6 +5415,7 @@ async def deactivate_namespace_sources(org: str, namespace: str) -> list[str]:
         await retire(src)
         await _write_removed(domain.retired(src, queued is not None or src.pending_delete), queued)
         await _drop_exclusions(src)
+    await _drop_audits(org, namespace, found)
     # Once for every source: the orphan rows' ids are cancelled by governance's next pass.
     await _drop_governance(org, namespace, found)
     return sorted(src.name for src in found)
@@ -5417,6 +5429,7 @@ async def retire_owner_inactive(src: KnowledgeSource) -> None:
 
     await retire(src)
     await _write_removed(domain.retired(src, queued is not None or src.pending_delete), queued)
+    await _drop_audits(src.org, src.namespace, [src])
     await store.write_state(
         src.org,
         src.namespace,

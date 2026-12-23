@@ -1,7 +1,7 @@
 """`loom.link_audit_labels`: audit samples of a source's reference extractors and their
 labels, keyed by the extractor version a precision bound is computed over
-(docs/architecture/links.md#tables-and-keys), and the draw of new samples from
-`loom.item_links`.
+(docs/architecture/links.md#tables-and-keys), the draw of new samples from
+`loom.item_links`, and the retirement of a removed source's rows.
 
 A row's key prefix is one extractor version of one source, under the source's
 registration namespace and name; its label counts are one aggregate over that prefix.
@@ -315,6 +315,12 @@ async def insert_label(row: dict[str, Any], *, ch: _CHClient | None = None) -> N
     await (ch or _default_client()).insert(AUDIT_TABLE, [row])
 
 
+# The labels among the rows a statement reads, for a version's counts and the org's.
+_LABELLED: Final = (
+    "countIf(label = 'correct') AS correct, countIf(label = 'incorrect') AS incorrect"
+)
+
+
 async def label_counts(
     org: str,
     namespace: str,
@@ -327,19 +333,12 @@ async def label_counts(
     """One extractor version's (correct, incorrect, unlabelled) samples."""
     with sequential_reads():
         rows = await (ch or _default_client()).query_all(
-            "SELECT countIf(label = 'correct') AS correct, "
-            "countIf(label = 'incorrect') AS incorrect, countIf(label = 'unlabelled') AS "
-            f"unlabelled FROM {AUDIT_TABLE} FINAL WHERE {_VERSION}",
+            f"SELECT {_LABELLED}, countIf(label = 'unlabelled') AS unlabelled "
+            f"FROM {AUDIT_TABLE} FINAL WHERE {_VERSION}",
             params=_version_params(org, namespace, source, extractor, version),
         )
     r = rows[0] if rows else {}
     return int(r.get("correct", 0)), int(r.get("incorrect", 0)), int(r.get("unlabelled", 0))
-
-
-_COUNTS: Final = (
-    "countIf(label = 'correct') AS correct, countIf(label = 'incorrect') AS incorrect "
-    f"FROM {AUDIT_TABLE} FINAL"
-)
 
 
 async def org_label_counts(org: str, *, ch: _CHClient | None = None) -> list[dict[str, Any]]:
@@ -348,12 +347,63 @@ async def org_label_counts(org: str, *, ch: _CHClient | None = None) -> list[dic
     label drops is read again with that label."""
     with sequential_reads():
         rows = await (ch or _default_client()).query_all(
-            f"SELECT namespace, source_name, extractor_id, extractor_version, {_COUNTS} "
-            "WHERE org = {org:String} AND removed = 0 "
+            f"SELECT namespace, source_name, extractor_id, extractor_version, {_LABELLED} "
+            f"FROM {AUDIT_TABLE} FINAL WHERE org = {{org:String}} AND removed = 0 "
             "GROUP BY namespace, source_name, extractor_id, extractor_version",
             params={"org": org},
         )
     return [dict(r) for r in rows]
+
+
+async def audited_versions(
+    org: str,
+    namespace: str,
+    source: str,
+    extractors: Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+) -> set[tuple[str, int]]:
+    """The (extractor, version) pairs among `extractors` that hold a live sample or label
+    of the source, read on every replica's writes: the versions a profile change may not
+    give to another rule."""
+    if not extractors:
+        return set()
+    with sequential_reads():
+        rows = await (ch or _default_client()).query_all(
+            f"SELECT DISTINCT extractor_id, extractor_version FROM {AUDIT_TABLE} FINAL "
+            "WHERE org = {org:String} AND namespace = {ns:String} AND source_name = {src:String} "
+            "AND extractor_id IN {ids:Array(String)} AND removed = 0",
+            params={"org": org, "ns": namespace, "src": source, "ids": sorted(set(extractors))},
+        )
+    return {(str(r["extractor_id"]), int(r["extractor_version"])) for r in rows}
+
+
+# Each live row of some sources' audits retired, one version above it, keeping who wrote
+# it, so a user erasure still finds a label. The filter reads the stored `removed` in the
+# inner query, since beside the outer list it would be the replacement's.
+_RETIRE_SOURCES: Final = (
+    f"INSERT INTO {AUDIT_TABLE} ({', '.join(COLUMNS)}) SELECT "
+    + ", ".join({"removed": "1", "version": "version + 1"}.get(c, c) for c in COLUMNS)
+    + f" FROM (SELECT * FROM {AUDIT_TABLE} FINAL WHERE org = {{org:String}} "
+    "AND namespace = {ns:String} AND source_name IN {names:Array(String)} AND removed = 0)"
+)
+
+
+async def retire_sources(
+    org: str, namespace: str, names: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Every sample and label of the sources `names` of `namespace`, which were removed or
+    retired with their namespace, retired: a source added again under one of the names is
+    audited from no label. One statement for each list of names a parameter carries; the
+    rows written."""
+    client = ch or _default_client()
+    written = 0
+    with sequential_reads():
+        for part in ch_params.chunks(sorted(set(names))):
+            written += await client.execute(
+                _RETIRE_SOURCES, {"org": org, "ns": namespace, "names": part}, dedup=False
+            )
+    return written
 
 
 async def labelled_orgs(*, ch: _CHClient | None = None) -> list[str]:

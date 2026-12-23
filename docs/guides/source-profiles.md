@@ -101,9 +101,12 @@ of your own:
 A shipped rule runs at the version this server ships, so an upgrade that ships a new
 version derives the items again with it; `knowledge.source.list` names the shipped
 rules in `extractor_defaults`. An inline rule names its own `version`: raise it when
-you change the rule, so its counts start again. Each id is used once in the list
-(`extractor_duplicate`) and by no field rule (`rule_id_shared`), and a profile runs at
-most `knowledge_extractors_per_source_max` extractors (64 by default).
+you change the rule, so its counts and its audit labels start again. A dry run or an apply
+that changes a rule and keeps its version is refused (`extractor_version_reused`, 422),
+and so is an inline rule added back at a version whose audit samples are still stored.
+Each id is used once in the list (`extractor_duplicate`) and by no field rule
+(`rule_id_shared`), and a profile runs at most `knowledge_extractors_per_source_max`
+extractors (64 by default).
 
 The extractors run in the order listed and share each item's
 `knowledge_extractor_matches_per_item_max` matches (500 by default), so an earlier
@@ -414,7 +417,9 @@ default) and the lower bound of their 95% Wilson interval reaches
 `knowledge_extractor_precision_floor` (0.95). It is below the floor once it has as many
 labels and both that bound and its share of correct labels are under the floor. At the
 defaults, 73 correct labels and none incorrect pass a version. A new version, which you
-make by raising an inline rule's `version`, starts with no labels.
+make by raising an inline rule's `version`, starts with no labels. Removing a source
+removes its samples and labels, so a source added again under its name is audited from
+the start.
 
 Open Review queue → **Link audits**, pick the extractor and label each sample. A sample
 shows the text that matched, with the item it was found in, the relation and both ends.

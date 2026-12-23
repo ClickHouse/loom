@@ -8,8 +8,9 @@ arm that does not stop at its limit, arms answered out of the starts' order, a s
 that is not the 16-digit hash of the link's key (or loses its leading zeros), a label
 that a sample drawn again replaces, a retired sample answered, labelled or counted, or
 one a later draw cannot take again, counts read across extractor versions or from
-unlabelled samples, and an audit-table read that misses another replica's writes, or a
-draw that waits on them."""
+unlabelled samples, a removed source's label counted for a source added again under its
+name, and an audit-table read that misses another replica's writes, or a draw that waits
+on them."""
 
 from __future__ import annotations
 
@@ -24,6 +25,7 @@ from server.core.ch import sequential_reads_active
 from server.knowledge.domain.item_links import Authority, Basis, ItemRef, LinkAssertion
 from server.knowledge.store import link_audits as store
 from server.knowledge.store.item_links import link_row
+from server.knowledge.store.link_audits import retire_sources  # the conftest fakes the module's
 from tests.unit import clickhouse_local, item_link_rows
 from tests.unit.item_link_rows import AT, ORG, insert, writer
 
@@ -224,6 +226,42 @@ async def test_a_label_outlives_a_sample_drawn_again(tmp_path: Path) -> None:
     assert await store.labelled_orgs(ch=ch) == [ORG]
 
 
+async def test_a_retired_source_leaves_no_sample_or_label(tmp_path: Path) -> None:
+    """A removed source's samples and labels are retired, its labeller kept for a user
+    erasure; another source's stay. A source added again under the name counts none, and
+    its draw of the same link writes above the retired row."""
+    ch = item_link_rows.kept(tmp_path)
+    audit = (ORG, NS, "tickets", "ticket_refs", 2)
+    await store.insert_samples([sample("00000000000000a1"), sample("00000000000000a2")], ch=ch)
+    row = await store.sample(*audit, "00000000000000a1", ch=ch)
+    assert row is not None
+    await store.insert_label(
+        store.label_row(
+            row, "correct", agent="-", user_id="ops@acme.com", session_id="-", actor="human:ops"
+        ),
+        ch=ch,
+    )
+    kept = {**sample("00000000000000b1"), "source_name": "wiki"}
+    await store.insert_samples([kept], ch=ch)
+    ids = ["ticket_refs", "other"]
+    assert await store.audited_versions(ORG, NS, "tickets", ids, ch=ch) == {("ticket_refs", 2)}
+
+    await retire_sources(ORG, NS, ["tickets"], ch=ch)
+
+    assert await store.label_counts(*audit, ch=ch) == (0, 0, 0)
+    assert await store.audited_versions(ORG, NS, "tickets", ids, ch=ch) == set()
+    assert await store.label_counts(ORG, NS, "wiki", "ticket_refs", 2, ch=ch) == (0, 0, 1)
+    rows = {r["sample_id"]: r for r in await store.samples(*audit, ch=ch)}
+    assert {s: r["removed"] for s, r in rows.items()} == {
+        "00000000000000a1": 1,
+        "00000000000000a2": 1,
+    }
+    assert rows["00000000000000a1"]["user_id"] == "ops@acme.com"
+    above = int(rows["00000000000000a1"]["version"])
+    await store.insert_samples([sample("00000000000000a1", retired=above)], ch=ch)
+    assert await store.label_counts(*audit, ch=ch) == (0, 0, 1)
+
+
 class Consistency:
     """A client that records, for each statement, whether it reads every replica's writes."""
 
@@ -246,5 +284,6 @@ async def test_the_audit_table_is_read_on_every_replica_s_writes() -> None:
     await store.label_counts(*audit, ch=reads)  # type: ignore[arg-type]
     await store.org_label_counts(ORG, ch=reads)  # type: ignore[arg-type]
     await store.labelled_orgs(ch=reads)  # type: ignore[arg-type]
+    await store.audited_versions(ORG, NS, "tickets", ["ticket_refs"], ch=reads)  # type: ignore[arg-type]
     await store.candidates(ORG, NS, X, [store.Position(OWNERS[0])], [], per=4, ch=reads)  # type: ignore[arg-type]
-    assert reads.sequential == [True, True, True, True, True, False]
+    assert reads.sequential == [True, True, True, True, True, True, False]

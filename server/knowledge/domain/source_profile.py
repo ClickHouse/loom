@@ -260,6 +260,9 @@ class StoredProfile:
     # The stored position of each facet rule this build reads, by rule id: the unread
     # rules it follows.
     facet_positions: Mapping[str, int] = field(default_factory=dict)
+    # The profile row's version, which each apply raises to its time in nanoseconds since
+    # the epoch; 0 with no row. Not compared: it says when, not what, the profile is.
+    row_version: int = field(default=0, compare=False)
 
     def unread_facet_rules(self) -> frozenset[str]:
         """The rule ids of `unread_facets`, whose live values a derive keeps."""
@@ -622,6 +625,7 @@ def decode(rows: Sequence[Mapping[str, Any]]) -> StoredProfile:
             return StoredProfile(SourceProfile(), unread_facets=unread)
         at = PROFILE_ROW_ID
         stored = _value(profile_row) if profile_row is not None else {}
+        row_version = int(profile_row.get("version") or 0) if profile_row is not None else 0
         version = int(stored.get("profile_version") or 0)
         own = {k: stored.pop(k) for k in SourceProfile.model_fields if k in stored}
         extra = {k: v for k, v in stored.items() if k not in _ROW_KEYS}
@@ -642,4 +646,4 @@ def decode(rows: Sequence[Mapping[str, Any]]) -> StoredProfile:
     except (ValueError, TypeError, KeyError) as e:  # a pydantic ValidationError is a ValueError
         raise ProfileUnreadable(at, type(e).__name__) from e
     positions = {rule.id: position for position, rule in facets}
-    return StoredProfile(profile, version, extra, unread, positions)
+    return StoredProfile(profile, version, extra, unread, positions, row_version)

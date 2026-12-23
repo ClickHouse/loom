@@ -7,9 +7,10 @@ links are read: every link read binds the versions that serve strong
 as a lead.
 
 The serving index (`serving_index`) is every current extractor version of an org's active
-sources with its audit, read in three statements (four when one is mirrored), the profiles
-in one statement for each batch of sources `source_profile.read_org` takes, and kept 30 s
-per replica: a label drops this replica's entry, and the others follow within that time.
+sources with its audit, kept 30 s per replica: a label drops this replica's entry, and the
+others follow within that time. A miss reads the sources, their profiles and the labels,
+the profiles in one statement for each batch of sources `source_profile.read_org` takes,
+so its cost grows with the org's sources.
 Namespace admins are listed the lead-serving versions in their worklist (`due_versions`)
 and in the source list (`fill_serving`), and the governance worker counts the versions
 below the floor across the deployment (`below_floor_count`).
@@ -59,7 +60,6 @@ from server.knowledge.app.item_links_read import (
     StrongOnly,
 )
 from server.knowledge.domain import extraction, reference_rules
-from server.knowledge.domain import source_profile as profiles
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.addresses import key, parse_entity, strip_mirror
 from server.knowledge.domain.extraction import CompiledExtractor, ExtractorSpec
@@ -74,7 +74,6 @@ from server.knowledge.domain.source_profile import StoredProfile
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import documents as documents_store
 from server.knowledge.store import link_audits as store
-from server.knowledge.store import source_rules
 from server.knowledge.store import sources as sources_store
 from server.knowledge.store.link_audits import Position
 from server.memory.app.provenance import writer_actor
@@ -148,6 +147,9 @@ class Audited:
     owner_namespace: str
     asserter: str
     serving: Serving
+    # When the source's profile was last applied (naive UTC), what the worklist entry
+    # waits since; None when no profile row is stored.
+    applied_at: datetime | None = None
 
     @property
     def ref(self) -> str:
@@ -188,6 +190,7 @@ def _audits(
             continue
         owner_namespace, _ = domain.home(src)
         source_key = item_links_write.record_key(src)
+        applied = _EPOCH + timedelta(microseconds=p.row_version // 1000) if p.row_version else None
         for spec in extraction.effective(p.profile.extractors, shipped):
             rule = spec.rule
             correct, incorrect = labels.get(
@@ -203,6 +206,7 @@ def _audits(
                     serving=serving_of(
                         spec.origin, correct, incorrect, floor=floor, min_labels=min_labels
                     ),
+                    applied_at=applied,
                 )
             )
     strong = frozenset(
@@ -251,11 +255,12 @@ async def _index_of(org: str, sources: Sequence[KnowledgeSource]) -> ServingInde
 
 
 async def serving_index(org: str) -> ServingIndex | None:
-    """Every current extractor version of the org's active sources and its audit: three
-    statements (the sources, their profiles, the labels), the profiles one statement for
-    each batch of sources `source_profile.read_org` takes, and one more for the mirrors
-    when a source is mirrored; the first alone when no source can hold links. None when
-    it cannot be read, which a link read takes as every extractor row a lead."""
+    """Every current extractor version of the org's active sources and its audit: one
+    statement for the sources, one for each batch of them whose profiles
+    `source_profile.read_org` reads (`source_rules._PROFILE_NAMES` sources), one for the
+    labels and one for the mirrors when a source is mirrored; the first alone when no
+    source can hold links. None when it cannot be read, which a link read takes as every
+    extractor row a lead."""
     try:
         return await read_index(org)
     except Exception as e:  # noqa: BLE001 — an unread index serves every extractor as a lead
@@ -328,23 +333,6 @@ async def due_versions(org: str, namespace: str) -> list[Due]:
         key=lambda a: (a.source.name, a.extractor),
     )
     return [Due(a, _due_word(a.serving), due_label(a)) for a in due]
-
-
-async def applied_at(
-    org: str, namespace: str, sources: Sequence[KnowledgeSource]
-) -> dict[str, datetime]:
-    """When each of `sources` last had its profile applied, by source id: the version of
-    its profile row (naive UTC); a source with none is left out."""
-    rows = await source_rules.profile_rows(
-        org, namespace, sorted({s.name for s in sources}), (profiles.PROFILE_KIND,)
-    )
-    ids = {s.name: s.source_id for s in sources}
-    return {
-        str(r["source_id"]): _EPOCH + timedelta(microseconds=int(r["version"]) // 1000)
-        for r in rows
-        if r.get("rule_id") == profiles.PROFILE_ROW_ID
-        and str(r.get("source_id") or "") == ids.get(str(r["source_name"]))
-    }
 
 
 async def fill_serving(org: str, namespace: str, entries: Sequence[KnowledgeSourceEntry]) -> None:
@@ -466,13 +454,13 @@ async def _label(
     was cut at, the text the caller was shown; a sample it may not read is answered as a
     missing one."""
     row = await store.sample(*audit, str(input.sample_id))
-    read = _Read({}, {}, {})
-    if row is not None:
-        scope = await item_links_read.scope_for(src.org, src.namespace)
-        read = await _readable(scope, str(row["owner_namespace"]), [row])
-        if not read.shows(row):
-            row = None
-    if row is None:
+    if row is None or not (
+        read := await _readable(
+            await item_links_read.scope_for(src.org, src.namespace),
+            str(row["owner_namespace"]),
+            [row],
+        )
+    ).shows(row):
         raise NotFoundError("no such audit sample")
     if int(read.heads[str(row["owner_uri"])].get("revision") or 0) != int(row["owner_revision"]):
         raise PreconditionFailedError(

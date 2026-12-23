@@ -24,7 +24,7 @@ import contextlib
 import functools
 import string
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final, Literal
 
@@ -221,6 +221,26 @@ def container_of(pattern: str, prefix: str) -> ContainerSpec:
             )
         parts.append((literal, name or ""))
     return ContainerSpec(regex, order, index.get(NUMBER_GROUP, 0), tuple(parts))
+
+
+def reused_version(
+    before: Sequence[ExtractorSpec],
+    after: Sequence[ExtractorSpec],
+    audited: Collection[tuple[str, int]],
+) -> ExtractorSpec | None:
+    """The first of `after` whose id and version name another rule than they did, since
+    a version's links and audit labels are told apart by those alone: one `before` runs
+    with other text, or an inline rule `before` does not run whose id and version hold
+    audit rows (`audited`). None when each names the rule it named."""
+    ran = {(s.rule.id, s.rule.version): s.rule_json for s in before}
+    for s in after:
+        at = (s.rule.id, s.rule.version)
+        if (was := ran.get(at)) is not None:
+            if was != s.rule_json:
+                return s
+        elif s.origin == "deployment" and at in audited:
+            return s
+    return None
 
 
 def item_facts(inp: DeriveInput, container: ContainerSpec) -> ItemFacts:

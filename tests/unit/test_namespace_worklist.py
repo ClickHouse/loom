@@ -883,25 +883,20 @@ def slack_sources(monkeypatch: pytest.MonkeyPatch) -> _SlackSources:
 
 class _ExtractorAudits:
     """The namespace's extractor versions whose links serve as leads, as the serving index
-    answers them, and when each source's profile was applied: none until a test adds one."""
+    answers them: none until a test adds one."""
 
     def __init__(self) -> None:
         self.due: list[link_audits.Due] = []
-        self.applied: dict[str, datetime] = {}
 
     async def due_versions(self, org: str, namespace: str) -> list[link_audits.Due]:
         assert (org, namespace) == ("o", "n")
         return list(self.due)
-
-    async def applied_at(self, org: str, namespace: str, sources: Any) -> dict[str, datetime]:
-        return dict(self.applied)
 
 
 @pytest.fixture(autouse=True)
 def extractor_audits(monkeypatch: pytest.MonkeyPatch) -> _ExtractorAudits:
     found = _ExtractorAudits()
     monkeypatch.setattr(link_audits, "due_versions", found.due_versions)
-    monkeypatch.setattr(link_audits, "applied_at", found.applied_at)
     return found
 
 
@@ -1774,11 +1769,11 @@ def test_an_extractor_audit_is_listed_to_an_admin_alone(
         owner_namespace="n",
         asserter="extractor:tickets/ticket_refs@2",
         serving=serving_of("deployment", 0, 0, floor=0.95, min_labels=50),
+        applied_at=AT + timedelta(hours=1),
     )
     extractor_audits.due = [
         link_audits.Due(audited, "too_few_labels", link_audits.due_label(audited))
     ]
-    extractor_audits.applied = {src.source_id: AT + timedelta(hours=1)}
     _ch([]).install(monkeypatch)
     _as(monkeypatch, role)
     out = _run(kinds=["extractor_audit_due"])
