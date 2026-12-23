@@ -173,7 +173,7 @@ head serves its stored text. A history row's `value` is the stored text, so for 
 object under ClickHouse `content_sha256` is not the hash of `value`.
 
 A version whose `status` is `rejected` carries `rejection_reason`: the reason
-`memory.reject` was called with (at most 2000 characters), or the one stored for a
+`memory.reject` was called with (at most 512 characters), or the one stored for a
 rejected proposal, which is the reason `memory.proposal_decide` was given,
 `proposal rejected` when it was given none, or `owner policy:` and the policy for a
 proposal the namespace's `proposal_policy` rejected. Whoever can read the key's history

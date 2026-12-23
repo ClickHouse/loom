@@ -1,7 +1,7 @@
 """memory.reject of a decision the decision extractor mined is refused before any write
 (`reason: use_decision_review`): decision.review marks it wrong, with a record of who
 marked it and its quote refused. A recorded decision and any other row reject as before,
-and every reject stamps `updated_at`. A reason is at most 2000 characters."""
+and every reject stamps `updated_at`. A reason is at most 512 characters."""
 
 from __future__ import annotations
 
@@ -53,20 +53,20 @@ async def test_any_other_row_rejects_with_updated_at_stamped(
         assert mems and {(r["status"], r["updated_at"]) for r in mems} == {("rejected", AT)}
 
 
-async def test_a_reason_is_stored_up_to_2000_characters_and_a_longer_one_refused(
+async def test_a_reason_is_stored_up_to_512_characters_and_a_longer_one_refused(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a reason past 2000 characters reaches the write, or when one of 2000 is
-    not stored whole as the row's `rejection_reason`."""
-    monkeypatch.setattr(lifecycle, "written_now", lambda: AT)
+    """Fails when a reason past 512 characters reaches the write, or when one of 512 is
+    not stored whole as the row's `rejection_reason`: the bound `memory.proposal_decide`
+    puts on the reason it stores in the same column."""
     ch = _RejectCH()
     _wire_sessions(monkeypatch, ch)
     who = {"org": "o", "namespace": "n", "agent": "a", "user_id": "u", "memory_key": "home"}
     with pytest.raises(pydantic.ValidationError) as refused:
-        MemoryRejectInput(**who, rejection_reason="x" * 2001)
+        MemoryRejectInput(**who, rejection_reason="x" * 513)
     [error] = refused.value.errors()
     assert (error["loc"], error["type"]) == (("rejection_reason",), "string_too_long")
-    reason = "y" * 2000
+    reason = "y" * 512
     out = await handle_memory_reject(MemoryRejectInput(**who, rejection_reason=reason))
     assert out.rejected is True
     mems = [r for table, rows in ch.inserts if table == "loom.memory" for r in rows]
