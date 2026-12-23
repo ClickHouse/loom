@@ -1,6 +1,6 @@
 """Working-memory version rows keep the block's `created_at`: every mutation
 builds on the head it reads and carries its first-write time. CH-free: a fake
-client keeps the rows and answers the head read like FINAL."""
+client keeps the rows and answers the block read like FINAL, per name."""
 
 from __future__ import annotations
 
@@ -9,7 +9,9 @@ from typing import Any
 
 import pytest
 
-from server.core import label_scope
+from server.core import label_scope, naming
+from server.core.label_scope import LabelScope
+from server.core.set_ids import set_id
 from server.memory.api.models_working_memory import (
     WorkingMemoryAppendInput,
     WorkingMemoryDeleteInput,
@@ -31,12 +33,16 @@ class _CH:
         assert table == "loom.working_memory"
         self.rows.extend(dict(r) for r in rows)
 
-    async def query_one(self, sql: str, params: Any = None, **_: Any) -> dict[str, Any] | None:
+    async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
         self.reads += 1
-        versions = [r for r in self.rows if r["block_key"] == params["key"]]
-        if not versions:
-            return None
-        return dict(max(versions, key=lambda r: r["version"]))
+        out = []
+        for name in params["names"]:
+            versions = [
+                r for r in self.rows if r["block_key"] == params["key"] and r["namespace"] == name
+            ]
+            if versions:
+                out.append(dict(max(versions, key=lambda r: r["version"])))
+        return out
 
 
 @pytest.fixture
@@ -99,20 +105,32 @@ async def test_a_write_after_a_delete_starts_a_new_created_at(env) -> None:
     assert [r["version"] for r in ch.rows] == [1, 3, 5]
 
 
-async def test_a_write_keeps_the_label_of_the_head_it_rewrites(env) -> None:
+async def test_a_write_the_server_makes_keeps_the_label_of_the_head_it_rewrites(
+    env, monkeypatch: pytest.MonkeyPatch
+) -> None:
     ch, _ = env
+    entries = ["finance#7"]
+    shadow = naming.shadow_of("ns")
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, shadows={shadow: (set_id(entries),)})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
     label = {
-        "input_namespaces": ["finance#7"],
-        "label_set_id": 9,
+        "input_namespaces": entries,
+        "label_set_id": set_id(entries),
         "reach_removed": ["hr#3:declassified"],
-        "derived_from_run": "run-1",
+        "derived_from_run": "",
     }
     await wm.handle_working_memory_set(WorkingMemorySetInput(**_ID, content="a"))
     assert {c: ch.rows[0][c] for c in label} == label_scope.head_defaults()
-    ch.rows[0].update(label)  # as a build that labels the block wrote it
+    ch.rows[0].update(label, namespace=shadow)  # as a labelled write stored it
     await wm.handle_working_memory_append(WorkingMemoryAppendInput(**_ID, addition="b"))
     await wm.handle_working_memory_delete(WorkingMemoryDeleteInput(**_ID))
     assert [{c: r[c] for c in label} for r in ch.rows[1:]] == [label, label]
-    # A block written again after its delete is a new block.
+    assert [r["namespace"] for r in ch.rows[1:]] == [shadow, shadow]
+    assert ch.rows[1]["content"] == "a\nb"
+    # A block written again after its delete is a new block, stored under its namespace.
     await wm.handle_working_memory_set(WorkingMemorySetInput(**_ID, content="c"))
     assert {c: ch.rows[3][c] for c in label} == label_scope.head_defaults()
+    assert ch.rows[3]["namespace"] == "ns"

@@ -64740,6 +64740,9 @@
         "stray_orgs",
         "stray_orgs_budget",
         "capacity",
+        "rollback_to",
+        "quiet_s",
+        "writers_window_s",
         "capacity_org",
         "capacity_namespace",
         "token"
@@ -64867,6 +64870,51 @@
        "type": null,
        "required": false,
        "help": "Read bounded capacity observations from the configured deployment.",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--rollback-to"
+       ],
+       "dest": "rollback_to",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": "builtins:int",
+       "required": false,
+       "help": "Check a rollback to the build at this schema version (its `loom doctor --json` prints schema_version): refused while labelled state or bot writers exist.",
+       "metavar": "SCHEMA_VERSION"
+      },
+      {
+       "option_strings": [
+        "--quiet-s"
+       ],
+       "dest": "quiet_s",
+       "action": "_StoreAction",
+       "default": 600,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": "server.cli.doctor:_bounded_int.<locals>.parse",
+       "required": false,
+       "help": "With --rollback-to: seconds no bot may have written for (60-86400, default 600); at least the longest write a bot runs.",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--writers-window-s"
+       ],
+       "dest": "writers_window_s",
+       "action": "_StoreAction",
+       "default": 86400,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": "server.cli.doctor:_bounded_int.<locals>.parse",
+       "required": false,
+       "help": "With --rollback-to: seconds of bot writers to list (600-2592000, default 86400).",
        "metavar": null
       },
       {

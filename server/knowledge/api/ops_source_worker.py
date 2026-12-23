@@ -81,8 +81,9 @@ knowledge_source_worker_stored = Operation(
     required_role=Role.WRITER,
     criticality="background",
 )
-# The body is a document's text: no diagnostic keeps the arguments. Not audited: the
-# turn's commit carries the counts.
+# The body is a document's text: no diagnostic keeps the arguments. Not audited by the
+# transport: the turn's commit carries the counts, and a copy stored under a label it
+# declared or carries leaves one row with the label's fields and the address's hash.
 knowledge_source_worker_put = Operation(
     name="knowledge.source.worker.put",
     maturity="experimental",
@@ -91,6 +92,7 @@ knowledge_source_worker_put = Operation(
     handler=handle_knowledge_source_worker_put,
     idempotent=False,
     required_role=Role.WRITER,
+    ingest=True,
     retains_no_payload=True,
     # The answer stays out of every store, the idempotency cache's included.
     replays=False,

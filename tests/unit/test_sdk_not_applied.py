@@ -603,3 +603,60 @@ async def test_a_whole_identifier_search_an_older_server_answered_raises(
     assert sent[1]["contains_whole"] is True and sent[1]["contains"] == "x-ab-12"
     err = raised.value
     assert (err.fields, err.stored, err.code) == (("contains_whole",), False, "NOT_APPLIED")
+
+
+@pytest.mark.parametrize(
+    ("op", "entry", "older"),
+    [
+        ("memory.import", {"value": "a"}, {"totals": {"written": 2}, "results": []}),
+        ("memory.bulk_set", {"memory_key": "a", "value": "a"}, {"written": []}),
+        ("knowledge.bulk_add", {"source_uri": "a", "content": "a"}, {"written": []}),
+    ],
+)
+def test_a_bulk_write_whose_entries_labels_an_older_server_dropped_raises(
+    op: str, entry: dict[str, Any], older: dict[str, Any]
+) -> None:
+    """Fails when a bulk write whose entries sent `labels` is taken from an answer without
+    `labels_applied`: a server a release behind drops each entry's `labels` unnamed and
+    stores the entry unlabelled."""
+    payload = {"entries": [{**entry, "labels": []}, entry]}
+    with pytest.raises(NotAppliedError) as raised:
+        _post(op, payload, older)
+    assert (raised.value.fields, raised.value.stored) == (("labels",), True)
+    applied = {**older, "labels_applied": 1}
+    assert _post(op, payload, applied) == applied
+    assert _post(op, {"entries": [entry]}, older) == older
+
+
+_BULK_ENTRIES = [
+    ("memory.import", {"value": "a"}, {"totals": {"written": 2}, "results": []}),
+    ("memory.bulk_set", {"memory_key": "a", "value": "a"}, {"written": []}),
+    ("knowledge.bulk_add", {"source_uri": "a", "content": "a"}, {"written": []}),
+]
+
+
+@pytest.mark.parametrize(
+    ("op", "entry", "older", "sent"),
+    [
+        (op, entry, older, sent)
+        for op, entry, older in _BULK_ENTRIES
+        for sent in (
+            {"derived_from_run": "run-1"},
+            {"derived_from_complete": True},
+            # A document's `derived_from` is a link a release behind applies too.
+            *([{"derived_from": ["memory:c/k"]}] if op.startswith("memory.") else []),
+        )
+    ],
+)
+def test_a_bulk_entry_that_declares_no_labels_is_proven_by_labels_applied(
+    op: str, entry: dict[str, Any], older: dict[str, Any], sent: dict[str, Any]
+) -> None:
+    """Fails when a bulk entry that only cites a run, only declares itself complete or
+    only cites items is taken from an answer without `labels_applied`: a server a release
+    behind drops the field unnamed and stores the entry unlabelled."""
+    payload = {"entries": [{**entry, **sent}]}
+    with pytest.raises(NotAppliedError) as raised:
+        _post(op, payload, older)
+    assert (raised.value.fields, raised.value.stored) == (tuple(sent), True)
+    applied = {**older, "labels_applied": 0}
+    assert _post(op, payload, applied) == applied

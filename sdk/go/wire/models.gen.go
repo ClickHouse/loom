@@ -839,41 +839,48 @@ type BudgetStatusOutput struct {
 
 // BulkSetEntry is a model used by Loom operations.
 type BulkSetEntry struct {
-	MemoryKey          string                        `json:"memory_key"`
-	MemoryType         *string                       `json:"memory_type,omitempty"`
-	Value              json.RawMessage               `json:"value"`
-	Confidence         *float64                      `json:"confidence,omitempty"`
-	SourceTrace        *string                       `json:"source_trace,omitempty"`
-	SourceClass        Optional[string]              `json:"source_class,omitempty"`
-	TTLSeconds         Optional[int64]               `json:"ttl_seconds,omitempty"`
-	Tags               *[]string                     `json:"tags,omitempty"`
-	Entities           *[]string                     `json:"entities,omitempty"`
-	Relations          *[][3]string                  `json:"relations,omitempty"`
-	Derived            *[]map[string]json.RawMessage `json:"derived,omitempty"`
-	TemporalAnchor     Optional[string]              `json:"temporal_anchor,omitempty"`
-	TemporalConfidence *float64                      `json:"temporal_confidence,omitempty"`
-	ValidAt            Optional[string]              `json:"valid_at,omitempty"`
-	ValidTo            Optional[string]              `json:"valid_to,omitempty"`
-	CharLimit          Optional[int64]               `json:"char_limit,omitempty"`
-	Pinned             *bool                         `json:"pinned,omitempty"`
-	Files              *[]string                     `json:"files,omitempty"`
-	Concepts           *[]string                     `json:"concepts,omitempty"`
-	Topics             *[]string                     `json:"topics,omitempty"`
-	QuestionTopic      *string                       `json:"question_topic,omitempty"`
-	Evidence           *string                       `json:"evidence,omitempty"`
-	Grounding          *string                       `json:"grounding,omitempty"`
-	Sensitivity        *string                       `json:"sensitivity,omitempty"`
+	DerivedFromRun      *string                       `json:"derived_from_run,omitempty"`
+	Labels              Optional[[]string]            `json:"labels,omitempty"`
+	DerivedFromComplete *bool                         `json:"derived_from_complete,omitempty"`
+	MemoryKey           string                        `json:"memory_key"`
+	MemoryType          *string                       `json:"memory_type,omitempty"`
+	Value               json.RawMessage               `json:"value"`
+	Confidence          *float64                      `json:"confidence,omitempty"`
+	SourceTrace         *string                       `json:"source_trace,omitempty"`
+	SourceClass         Optional[string]              `json:"source_class,omitempty"`
+	TTLSeconds          Optional[int64]               `json:"ttl_seconds,omitempty"`
+	Tags                *[]string                     `json:"tags,omitempty"`
+	Entities            *[]string                     `json:"entities,omitempty"`
+	Relations           *[][3]string                  `json:"relations,omitempty"`
+	Derived             *[]map[string]json.RawMessage `json:"derived,omitempty"`
+	TemporalAnchor      Optional[string]              `json:"temporal_anchor,omitempty"`
+	TemporalConfidence  *float64                      `json:"temporal_confidence,omitempty"`
+	ValidAt             Optional[string]              `json:"valid_at,omitempty"`
+	ValidTo             Optional[string]              `json:"valid_to,omitempty"`
+	CharLimit           Optional[int64]               `json:"char_limit,omitempty"`
+	Pinned              *bool                         `json:"pinned,omitempty"`
+	Files               *[]string                     `json:"files,omitempty"`
+	Concepts            *[]string                     `json:"concepts,omitempty"`
+	Topics              *[]string                     `json:"topics,omitempty"`
+	QuestionTopic       *string                       `json:"question_topic,omitempty"`
+	Evidence            *string                       `json:"evidence,omitempty"`
+	Grounding           *string                       `json:"grounding,omitempty"`
+	Sensitivity         *string                       `json:"sensitivity,omitempty"`
+	DerivedFrom         Optional[[]string]            `json:"derived_from,omitempty"`
 }
 
 // BulkSetResult is a model used by Loom operations.
 type BulkSetResult struct {
-	MemoryKey       string           `json:"memory_key"`
-	Version         int64            `json:"version"`
-	MemoryID        *string          `json:"memory_id,omitempty"`
-	ConflictVerdict *string          `json:"conflict_verdict,omitempty"`
-	Peers           *[]MemorySetPeer `json:"peers,omitempty"`
-	Next            *string          `json:"next,omitempty"`
-	PinnedBlockerID *string          `json:"pinned_blocker_id,omitempty"`
+	LabelChecked         Optional[bool]   `json:"label_checked,omitempty"`
+	LabelUncheckedReason *string          `json:"label_unchecked_reason,omitempty"`
+	InputNamespaces      *[]string        `json:"input_namespaces,omitempty"`
+	MemoryKey            string           `json:"memory_key"`
+	Version              int64            `json:"version"`
+	MemoryID             *string          `json:"memory_id,omitempty"`
+	ConflictVerdict      *string          `json:"conflict_verdict,omitempty"`
+	Peers                *[]MemorySetPeer `json:"peers,omitempty"`
+	Next                 *string          `json:"next,omitempty"`
+	PinnedBlockerID      *string          `json:"pinned_blocker_id,omitempty"`
 }
 
 // BundleBlock is a model used by Loom operations.
@@ -9592,6 +9599,7 @@ type KnowledgeBulkAddOutput struct {
 	Outcomes              Optional[[]KnowledgeBulkEntryOutcome] `json:"outcomes,omitempty"`
 	SourcesLinked         Optional[int64]                       `json:"sources_linked,omitempty"`
 	ReplacesLinked        Optional[int64]                       `json:"replaces_linked,omitempty"`
+	LabelsApplied         Optional[int64]                       `json:"labels_applied,omitempty"`
 	EmbeddingModel        string                                `json:"embedding_model"`
 	EmbeddingDim          int64                                 `json:"embedding_dim"`
 }
@@ -9621,6 +9629,9 @@ type KnowledgeBulkDeleteResult struct {
 
 // KnowledgeBulkEntry is a model used by Loom operations.
 type KnowledgeBulkEntry struct {
+	DerivedFromRun      *string                     `json:"derived_from_run,omitempty"`
+	Labels              Optional[[]string]          `json:"labels,omitempty"`
+	DerivedFromComplete *bool                       `json:"derived_from_complete,omitempty"`
 	Content             string                      `json:"content"`
 	SourceURI           string                      `json:"source_uri"`
 	Title               *string                     `json:"title,omitempty"`
@@ -9639,20 +9650,23 @@ type KnowledgeBulkEntry struct {
 
 // KnowledgeBulkEntryOutcome is a model used by Loom operations.
 type KnowledgeBulkEntryOutcome struct {
-	SourceURI         string                          `json:"source_uri"`
-	Outcome           string                          `json:"outcome"`
-	Revision          int64                           `json:"revision"`
-	Written           bool                            `json:"written"`
-	Conflict          *bool                           `json:"conflict,omitempty"`
-	Current           Optional[DocumentCurrent]       `json:"current,omitempty"`
-	Refused           Optional[KnowledgeEntryRefusal] `json:"refused,omitempty"`
-	DraftID           *string                         `json:"draft_id,omitempty"`
-	ContentSHA256     *string                         `json:"content_sha256,omitempty"`
-	AnchorWarnings    *[]AnchorWarningOut             `json:"anchor_warnings,omitempty"`
-	PropertiesSkipped *[]string                       `json:"properties_skipped,omitempty"`
-	LinkWarnings      *[]LinkWarningOut               `json:"link_warnings,omitempty"`
-	MarksCleared      *[]MarkRef                      `json:"marks_cleared,omitempty"`
-	MarksOpen         *[]MarkRef                      `json:"marks_open,omitempty"`
+	LabelChecked         Optional[bool]                  `json:"label_checked,omitempty"`
+	LabelUncheckedReason *string                         `json:"label_unchecked_reason,omitempty"`
+	InputNamespaces      *[]string                       `json:"input_namespaces,omitempty"`
+	SourceURI            string                          `json:"source_uri"`
+	Outcome              string                          `json:"outcome"`
+	Revision             int64                           `json:"revision"`
+	Written              bool                            `json:"written"`
+	Conflict             *bool                           `json:"conflict,omitempty"`
+	Current              Optional[DocumentCurrent]       `json:"current,omitempty"`
+	Refused              Optional[KnowledgeEntryRefusal] `json:"refused,omitempty"`
+	DraftID              *string                         `json:"draft_id,omitempty"`
+	ContentSHA256        *string                         `json:"content_sha256,omitempty"`
+	AnchorWarnings       *[]AnchorWarningOut             `json:"anchor_warnings,omitempty"`
+	PropertiesSkipped    *[]string                       `json:"properties_skipped,omitempty"`
+	LinkWarnings         *[]LinkWarningOut               `json:"link_warnings,omitempty"`
+	MarksCleared         *[]MarkRef                      `json:"marks_cleared,omitempty"`
+	MarksOpen            *[]MarkRef                      `json:"marks_open,omitempty"`
 }
 
 // KnowledgeBulkEntryResult is a model used by Loom operations.
@@ -10058,6 +10072,7 @@ type KnowledgeEntryRefusal struct {
 	Reason        *string `json:"reason,omitempty"`
 	RefusedAction *string `json:"refused_action,omitempty"`
 	Declared      *string `json:"declared,omitempty"`
+	Message       *string `json:"message,omitempty"`
 }
 
 // KnowledgeFormat is a model used by Loom operations.
@@ -12278,6 +12293,8 @@ type KnowledgeSourceWorkerPutInput struct {
 	Payload          string                                  `json:"payload"`
 	PayloadEncoding  *string                                 `json:"payload_encoding,omitempty"`
 	Access           Optional[AccessListIn]                  `json:"access,omitempty"`
+	Labels           Optional[[]string]                      `json:"labels,omitempty"`
+	DerivedFromRun   *string                                 `json:"derived_from_run,omitempty"`
 	BudgetWantRps    Optional[float64]                       `json:"budget_want_rps,omitempty"`
 	RateLimitAnswers *[]KnowledgeSourceWorkerRateLimitAnswer `json:"rate_limit_answers,omitempty"`
 }
@@ -13934,6 +13951,7 @@ type MemoryBulkSetOutput struct {
 	Unchecked             *int64              `json:"unchecked,omitempty"`
 	Retyped               *[]string           `json:"retyped,omitempty"`
 	IdentityDuplicates    *map[string]string  `json:"identity_duplicates,omitempty"`
+	LabelsApplied         *int64              `json:"labels_applied,omitempty"`
 	StageMs               *map[string]float64 `json:"stage_ms,omitempty"`
 }
 
@@ -15141,12 +15159,16 @@ type MemoryImportCuratedRow struct {
 
 // MemoryImportEntry is a model used by Loom operations.
 type MemoryImportEntry struct {
-	Value       string           `json:"value"`
-	Tags        *[]string        `json:"tags,omitempty"`
-	ValidAt     Optional[string] `json:"valid_at,omitempty"`
-	SourceTrace *string          `json:"source_trace,omitempty"`
-	Category    *string          `json:"category,omitempty"`
-	Sensitivity *string          `json:"sensitivity,omitempty"`
+	DerivedFromRun      *string            `json:"derived_from_run,omitempty"`
+	Labels              Optional[[]string] `json:"labels,omitempty"`
+	DerivedFromComplete *bool              `json:"derived_from_complete,omitempty"`
+	Value               string             `json:"value"`
+	Tags                *[]string          `json:"tags,omitempty"`
+	ValidAt             Optional[string]   `json:"valid_at,omitempty"`
+	SourceTrace         *string            `json:"source_trace,omitempty"`
+	Category            *string            `json:"category,omitempty"`
+	Sensitivity         *string            `json:"sensitivity,omitempty"`
+	DerivedFrom         Optional[[]string] `json:"derived_from,omitempty"`
 }
 
 // MemoryImportEvidenceInput is the request to memory.import_evidence.
@@ -15190,24 +15212,29 @@ type MemoryImportInput struct {
 
 // MemoryImportOutput is the response from memory.import.
 type MemoryImportOutput struct {
-	IgnoredArgs *[]string            `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string   `json:"did_you_mean,omitempty"`
-	Mirrored    *bool                `json:"mirrored,omitempty"`
-	Degraded    *[]string            `json:"degraded,omitempty"`
-	Totals      MemoryImportTotals   `json:"totals"`
-	Results     []MemoryImportResult `json:"results"`
-	DryRun      *bool                `json:"dry_run,omitempty"`
+	IgnoredArgs   *[]string            `json:"ignored_args,omitempty"`
+	DidYouMean    *map[string]string   `json:"did_you_mean,omitempty"`
+	Mirrored      *bool                `json:"mirrored,omitempty"`
+	Degraded      *[]string            `json:"degraded,omitempty"`
+	Totals        MemoryImportTotals   `json:"totals"`
+	Results       []MemoryImportResult `json:"results"`
+	DryRun        *bool                `json:"dry_run,omitempty"`
+	LabelsApplied *int64               `json:"labels_applied,omitempty"`
 }
 
 // MemoryImportResult is a model used by Loom operations.
 type MemoryImportResult struct {
-	Index         int64   `json:"index"`
-	Key           string  `json:"key"`
-	Outcome       string  `json:"outcome"`
-	Reason        *string `json:"reason,omitempty"`
-	HeldBy        *string `json:"held_by,omitempty"`
-	ContentSHA256 *string `json:"content_sha256,omitempty"`
-	Note          *string `json:"note,omitempty"`
+	LabelChecked         Optional[bool] `json:"label_checked,omitempty"`
+	LabelUncheckedReason *string        `json:"label_unchecked_reason,omitempty"`
+	InputNamespaces      *[]string      `json:"input_namespaces,omitempty"`
+	Index                int64          `json:"index"`
+	Key                  string         `json:"key"`
+	Outcome              string         `json:"outcome"`
+	Reason               *string        `json:"reason,omitempty"`
+	HeldBy               *string        `json:"held_by,omitempty"`
+	ContentSHA256        *string        `json:"content_sha256,omitempty"`
+	Message              *string        `json:"message,omitempty"`
+	Note                 *string        `json:"note,omitempty"`
 }
 
 // MemoryImportTotals is a model used by Loom operations.
@@ -16000,18 +16027,19 @@ type MemoryRecordRow struct {
 
 // MemoryRecordWriteInput is the request to memory.record.write.
 type MemoryRecordWriteInput struct {
-	Audience   Optional[string]            `json:"audience,omitempty"`
-	Org        string                      `json:"org"`
-	Namespace  string                      `json:"namespace"`
-	SchemaName string                      `json:"schema_name"`
-	MemoryKey  *string                     `json:"memory_key,omitempty"`
-	MemoryID   Optional[string]            `json:"memory_id,omitempty"`
-	Agent      *string                     `json:"agent,omitempty"`
-	UserID     *string                     `json:"user_id,omitempty"`
-	SessionID  *string                     `json:"session_id,omitempty"`
-	Fields     map[string]RecordFieldInput `json:"fields"`
-	ValidAt    Optional[string]            `json:"valid_at,omitempty"`
-	ValidTo    Optional[string]            `json:"valid_to,omitempty"`
+	Audience        Optional[string]            `json:"audience,omitempty"`
+	Org             string                      `json:"org"`
+	Namespace       string                      `json:"namespace"`
+	SchemaName      string                      `json:"schema_name"`
+	MemoryKey       *string                     `json:"memory_key,omitempty"`
+	MemoryID        Optional[string]            `json:"memory_id,omitempty"`
+	Agent           *string                     `json:"agent,omitempty"`
+	UserID          *string                     `json:"user_id,omitempty"`
+	SessionID       *string                     `json:"session_id,omitempty"`
+	Fields          map[string]RecordFieldInput `json:"fields"`
+	ValidAt         Optional[string]            `json:"valid_at,omitempty"`
+	ValidTo         Optional[string]            `json:"valid_to,omitempty"`
+	IfRecordVersion Optional[string]            `json:"if_record_version,omitempty"`
 }
 
 // MemoryRecordWriteOutput is the response from memory.record.write.
@@ -18075,6 +18103,7 @@ type NamespaceRegisterInput struct {
 	AttributionOptOutRemove    Optional[[]string]                   `json:"attribution_opt_out_remove,omitempty"`
 	DryRun                     *bool                                `json:"dry_run,omitempty"`
 	PreviewSHA256              Optional[string]                     `json:"preview_sha256,omitempty"`
+	LabelPersonWrites          Optional[bool]                       `json:"label_person_writes,omitempty"`
 }
 
 // NamespaceRegisterOntologyInput is the request to namespace.register_ontology.
@@ -18130,6 +18159,7 @@ type NamespaceRegisterOutput struct {
 	ReviewPolicy       *string                      `json:"review_policy,omitempty"`
 	DocumentRules      Optional[DocumentRulesOut]   `json:"document_rules,omitempty"`
 	AttributionPreview Optional[AttributionPreview] `json:"attribution_preview,omitempty"`
+	LabelPersonWrites  Optional[bool]               `json:"label_person_writes,omitempty"`
 }
 
 // NamespaceRestoreInput is the request to namespace.restore.
@@ -25991,15 +26021,18 @@ type WorkerUnlinkOutput struct {
 
 // WorkingMemoryAppendInput is the request to working_memory.append.
 type WorkingMemoryAppendInput struct {
-	Org       string  `json:"org"`
-	Namespace string  `json:"namespace"`
-	Agent     string  `json:"agent"`
-	UserID    *string `json:"user_id,omitempty"`
-	SessionID *string `json:"session_id,omitempty"`
-	RunID     *string `json:"run_id,omitempty"`
-	BlockKey  *string `json:"block_key,omitempty"`
-	Addition  string  `json:"addition"`
-	Separator *string `json:"separator,omitempty"`
+	DerivedFromRun      *string            `json:"derived_from_run,omitempty"`
+	Labels              Optional[[]string] `json:"labels,omitempty"`
+	DerivedFromComplete *bool              `json:"derived_from_complete,omitempty"`
+	Org                 string             `json:"org"`
+	Namespace           string             `json:"namespace"`
+	Agent               string             `json:"agent"`
+	UserID              *string            `json:"user_id,omitempty"`
+	SessionID           *string            `json:"session_id,omitempty"`
+	RunID               *string            `json:"run_id,omitempty"`
+	BlockKey            *string            `json:"block_key,omitempty"`
+	Addition            string             `json:"addition"`
+	Separator           *string            `json:"separator,omitempty"`
 }
 
 // WorkingMemoryAppendOutput is the response from working_memory.append.
@@ -26066,15 +26099,18 @@ type WorkingMemoryGetOutput struct {
 
 // WorkingMemoryMutationOutput is a model used by Loom operations.
 type WorkingMemoryMutationOutput struct {
-	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored    *bool              `json:"mirrored,omitempty"`
-	Degraded    *[]string          `json:"degraded,omitempty"`
-	BlockKey    string             `json:"block_key"`
-	Version     int64              `json:"version"`
-	CharLimit   int64              `json:"char_limit"`
-	ValueLength int64              `json:"value_length"`
-	FillRatio   *float64           `json:"fill_ratio,omitempty"`
+	IgnoredArgs          *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean           *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored             *bool              `json:"mirrored,omitempty"`
+	Degraded             *[]string          `json:"degraded,omitempty"`
+	LabelChecked         Optional[bool]     `json:"label_checked,omitempty"`
+	LabelUncheckedReason *string            `json:"label_unchecked_reason,omitempty"`
+	InputNamespaces      *[]string          `json:"input_namespaces,omitempty"`
+	BlockKey             string             `json:"block_key"`
+	Version              int64              `json:"version"`
+	CharLimit            int64              `json:"char_limit"`
+	ValueLength          int64              `json:"value_length"`
+	FillRatio            *float64           `json:"fill_ratio,omitempty"`
 }
 
 // WorkingMemoryRenderInput is the request to working_memory.render.
@@ -26107,15 +26143,18 @@ type WorkingMemoryRenderOutput struct {
 
 // WorkingMemoryReplaceInput is the request to working_memory.replace.
 type WorkingMemoryReplaceInput struct {
-	Org       string  `json:"org"`
-	Namespace string  `json:"namespace"`
-	Agent     string  `json:"agent"`
-	UserID    *string `json:"user_id,omitempty"`
-	SessionID *string `json:"session_id,omitempty"`
-	RunID     *string `json:"run_id,omitempty"`
-	BlockKey  *string `json:"block_key,omitempty"`
-	Old       string  `json:"old"`
-	New       *string `json:"new,omitempty"`
+	DerivedFromRun      *string            `json:"derived_from_run,omitempty"`
+	Labels              Optional[[]string] `json:"labels,omitempty"`
+	DerivedFromComplete *bool              `json:"derived_from_complete,omitempty"`
+	Org                 string             `json:"org"`
+	Namespace           string             `json:"namespace"`
+	Agent               string             `json:"agent"`
+	UserID              *string            `json:"user_id,omitempty"`
+	SessionID           *string            `json:"session_id,omitempty"`
+	RunID               *string            `json:"run_id,omitempty"`
+	BlockKey            *string            `json:"block_key,omitempty"`
+	Old                 string             `json:"old"`
+	New                 *string            `json:"new,omitempty"`
 }
 
 // WorkingMemoryReplaceOutput is the response from working_memory.replace.
@@ -26123,15 +26162,18 @@ type WorkingMemoryReplaceOutput = WorkingMemoryMutationOutput
 
 // WorkingMemorySetInput is the request to working_memory.set.
 type WorkingMemorySetInput struct {
-	Org       string  `json:"org"`
-	Namespace string  `json:"namespace"`
-	Agent     string  `json:"agent"`
-	UserID    *string `json:"user_id,omitempty"`
-	SessionID *string `json:"session_id,omitempty"`
-	RunID     *string `json:"run_id,omitempty"`
-	BlockKey  *string `json:"block_key,omitempty"`
-	Content   *string `json:"content,omitempty"`
-	CharLimit *int64  `json:"char_limit,omitempty"`
+	DerivedFromRun      *string            `json:"derived_from_run,omitempty"`
+	Labels              Optional[[]string] `json:"labels,omitempty"`
+	DerivedFromComplete *bool              `json:"derived_from_complete,omitempty"`
+	Org                 string             `json:"org"`
+	Namespace           string             `json:"namespace"`
+	Agent               string             `json:"agent"`
+	UserID              *string            `json:"user_id,omitempty"`
+	SessionID           *string            `json:"session_id,omitempty"`
+	RunID               *string            `json:"run_id,omitempty"`
+	BlockKey            *string            `json:"block_key,omitempty"`
+	Content             *string            `json:"content,omitempty"`
+	CharLimit           *int64             `json:"char_limit,omitempty"`
 }
 
 // WorkingMemorySetOutput is the response from working_memory.set.

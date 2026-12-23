@@ -109,6 +109,7 @@ Batched ingestion: many documents in one CH round-trip.
 | `outcomes` | `list[_KnowledgeBulkEntryOutcome] \| None` | One per entry, in input order: what was done with it. |
 | `sources_linked` | `int \| None` | The documents the `derived_from` lists of the entries written or rebuilt name. |
 | `replaces_linked` | `int \| None` | The documents the `replaces` lists of the entries written or rebuilt name. |
+| `labels_applied` | `int \| None` | How many entries sent `labels` and had their label computed from them. |
 | `embedding_model` | `str` | Embedding model that produced the chunk vectors. |
 | `embedding_dim` | `int` | Dimension of the chunk vectors. |
 
@@ -2178,6 +2179,8 @@ Upload one document of a claimed source: its text becomes the source's copy of `
 | `payload` | `str` | required | The document's text (`identity`), or base64 of one gzip member of it (`gzip`), at most 8,000,000 characters; a longer payload is refused as invalid input. |
 | `payload_encoding` | `Literal['identity', 'gzip']` | `'identity'` | How `payload` carries the text. |
 | `access` | `AccessListIn \| None` | `None` | Who may read the document, as the upstream listed it: required on a mirrored source, refused on a namespace source. |
+| `labels` | `list[str] \| None` | `None` | Namespaces the document's content came from beyond the run's reads; [] for content from outside Loom. |
+| `derived_from_run` | `str` | `''` | A run whose recorded reads the document derives from; they join its label. |
 | `budget_want_rps` | `float \| None` | `None` | The reader steps a second the turn could use, sent when its budget share is due for renewal; the answer's `budget` is the share it may spend. |
 | `rate_limit_answers` | `list[KnowledgeSourceWorkerRateLimitAnswer]` | *(computed)* | The upstream's rate-limit answers the turn met since its last exchange, at most 16; every process that calls the upstream with the source's credential waits as they say. |
 

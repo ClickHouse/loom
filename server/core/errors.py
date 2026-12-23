@@ -163,8 +163,21 @@ class ValidationError(LoomServerError):
     be computed or stored, with `namespaces` naming what the writer read or declared:
     `derivation_required`, `derivation_unknown`, `derived_from_mirror` and
     `label_too_wide` (`DerivationRequiredError` and the classes after it); `label_shadow`
-    for `labels` or `derived_from` naming a derived shadow, and
-    `declares_derivation_required` for `derived_from_complete`. Nothing was written."""
+    for `labels` or `derived_from` naming a derived shadow,
+    `declares_derivation_required` for `derived_from_complete` from a writer not registered
+    with `--declares-derivation`, and `person_entry_user` for a write whose label holds a
+    person's entry while the request names another `user_id`. Nothing was written.
+    `knowledge.source.worker.put` answers `derivation_required` (cause `derived_source`)
+    for an upload its derived source needs a declaration for, `derived_from_mirror` for a
+    mirror's copy whose label names or drops a namespace, and `label_too_wide` (cause
+    `source_copy`) for a namespace source's copy whose label names one; the turn goes on.
+    `memory.bulk_set`, `memory.import` and `knowledge.bulk_add` answer each of these
+    reasons on the entry it refuses, the others stored, and `labelled_entries_over_limit`
+    on each entry past the first 200 of a `memory.bulk_set` or `knowledge.bulk_add` call to
+    be written alone for their labels, which another call writes.
+    `memory.promote` answers it with `reason` `labelled_row` for a row that carries a label
+    or a removal: the shared layer carries neither, so the copy would reach readers the
+    label leaves out; nothing was written."""
 
     code = "VALIDATION_FAILED"
     status_code = 422
@@ -174,13 +187,28 @@ class DerivationRequiredError(ValidationError):
     """422 VALIDATION_FAILED, reason `derivation_required`: a bot's write that declares no
     derivation while its run recorded no read, or that declares content from outside Loom
     (`labels: []`) after its run read; `namespaces` names what its run read, empty when it
-    read nothing. Over MCP the message is `mcp_message`, which names only the fields MCP
-    lists."""
+    read nothing. A personal agent's write that sends no run and declares nothing, into a
+    namespace that labels people's writes, names that setting in `setting`
+    (`label_person_writes`). An entry of a source that carries content built from Loom
+    reads that sends neither `labels` nor `derived_from_run` names `cause`
+    `derived_source`. Over MCP the message is `mcp_message`, which names only the fields
+    MCP lists."""
 
     def __init__(
-        self, message: str, *, namespaces: Sequence[str] = (), mcp_message: str = ""
+        self,
+        message: str,
+        *,
+        namespaces: Sequence[str] = (),
+        mcp_message: str = "",
+        setting: str = "",
+        cause: str = "",
     ) -> None:
-        super().__init__(message, reason="derivation_required", namespaces=list(namespaces))
+        extra: dict[str, Any] = {"setting": setting} if setting else {}
+        if cause:
+            extra["cause"] = cause
+        super().__init__(
+            message, reason="derivation_required", namespaces=list(namespaces), **extra
+        )
         self.mcp_message = mcp_message
 
 
@@ -205,7 +233,9 @@ class LabelTooWideError(ValidationError):
     """422 VALIDATION_FAILED, reason `label_too_wide`: the write's label cannot be stored.
     `cause` says why: `width`, more namespaces after the removals than `limit`
     (`write_label_max_namespaces`); `reads`, a run's record holds more namespaces than a
-    label is computed from. Not retryable."""
+    label is computed from; `persons`, the reads were made for more than one person
+    (`limit` 1); `source_copy`, a source worker's copy, which is stored in its namespace,
+    names one (`limit` 0). Not retryable."""
 
     def __init__(self, message: str, *, namespaces: Sequence[str], limit: int, cause: str) -> None:
         super().__init__(
@@ -766,7 +796,10 @@ class PreconditionFailedError(LoomServerError):
     open, with its `request_id` and `state` (`queued` or `running`): ask again once
     `curator.status` reports it closed. `code.repo_group.set` answers it with
     `current_version` when `if_version` is stale, 0 where no live group has the name: list
-    the group again and send that version, or 0 to create it. `org.sso.set`, `org.sso.get`
+    the group again and send that version, or 0 to create it. `memory.record.write`
+    answers it with `current_version` when `if_record_version` is not the version of the
+    key's active record the caller is served, '' where it is served none: query the
+    record again and send that version, or `absent`. `org.sso.set`, `org.sso.get`
     and `org.sso.delete` answer it on a ClickHouse-only deployment, and `org.sso.set` where
     an org's connection would not serve (no org hosts, or a cell that requires SCIM), for
     an issuer that is the deployment's own or not a public https host, and for a second
@@ -1847,7 +1880,9 @@ RUN_LABEL_UNAVAILABLE_TEXT = (
 class DerivationPendingError(BackendUnavailableError):
     """503 `BACKEND_UNAVAILABLE`, reason `derivation_pending`: the record of the run's reads,
     or the label state of a namespace the write read, could not be read, so the write's
-    label is unknown and nothing was stored. Retryable after `retry_after_s`."""
+    label is unknown and nothing was stored. Retryable after `retry_after_s`; a person's
+    write from a run that lost reads, into a namespace that labels people's writes, passes
+    only from a new run (the message says so)."""
 
     def __init__(self, message: str) -> None:
         super().__init__(message, retry_after_s=5, reason="derivation_pending")

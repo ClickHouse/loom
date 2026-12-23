@@ -394,6 +394,33 @@ async def head_labels(
     return {u: r for u, r in newest.items() if r.get("superseded_at") is None}
 
 
+# What a write that keeps the label of the document it replaces selects: its version and
+# label columns, no title and no text.
+_LABEL_COLUMNS = (
+    "source_uri",
+    "version",
+    "superseded_at",
+    "input_namespaces",
+    "label_set_id",
+    "reach_removed",
+)
+
+
+async def label_columns_of_heads(
+    org: str, namespace: str, source_uris: list[str], *, ch: _CHClient | None = None
+) -> dict[str, dict[str, Any]]:
+    """Each source's live newest row as `get_many_by_uris` finds it for the caller's own
+    write (`own_write`), `_LABEL_COLUMNS` only and its `namespace`: what a write's label
+    keeps of the document it replaces. Under the Postgres authority the newer of the head
+    and the ClickHouse row (`_newest`)."""
+    newest = await _newest(org, namespace, source_uris, False, ch, _LABEL_COLUMNS, own_write=True)
+    return {
+        uri: {**row, "namespace": namespace}
+        for uri, row in newest.items()
+        if row.get("superseded_at") is None
+    }
+
+
 _SOURCE_METADATA = (
     "source_uri",
     "version",

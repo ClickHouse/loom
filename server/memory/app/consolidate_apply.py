@@ -258,7 +258,12 @@ async def _write(
         return _answer(sent, FAILED, e.drop)
     canonical_key = str(canonical_row["memory_key"])  # the key written
     retired = await consolidate._retire_merged(
-        ch, input, cluster, canonical_key=canonical_key, now_naive=now
+        ch,
+        input,
+        cluster,
+        canonical_key=canonical_key,
+        now_naive=now,
+        namespace=canonical_row.get("namespace"),
     )
     await _record(
         ch,
@@ -320,12 +325,13 @@ async def _finish(
             {
                 "memory_id": holder,
                 "memory_key": canonical_key,
+                "namespace": summary.namespace,
                 "session_id": consolidate._CANONICAL_SESSION,
                 "content_sha256": summary.content_sha256,
             }
         )
     retired = await consolidate._retire_merged(
-        ch, input, cluster, canonical_key=canonical_key, now_naive=now
+        ch, input, cluster, canonical_key=canonical_key, now_naive=now, namespace=summary.namespace
     )
     await _record(
         ch,

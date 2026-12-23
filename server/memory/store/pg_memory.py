@@ -60,7 +60,7 @@ from server.core.errors import (
 )
 from server.core.hashing import hash_text, served_row_value
 from server.core.label_scope import LabelScope
-from server.core.naming import named
+from server.core.naming import named, shadow_of
 from server.core.numbers import FLOAT32_MAX, float32
 from server.core.pg_lease import lease_deadline
 from server.identity.domain.read_scope import ReadFilters, pg_scope_and
@@ -3052,7 +3052,9 @@ async def key_heads_across_sessions(
     org: str, namespace: str, agent: str, user_id: str, memory_keys: Sequence[str], *, scope: Any
 ) -> list[dict[str, Any]]:
     """`reads.key_heads_across_sessions` from the authority: the newest head of each key
-    across the identity's sessions in `scope`, tombstones and every status included."""
+    across the identity's sessions in `scope`, tombstones and every status included, with
+    its version and label fields (`head_version`, `head_label_set_id`,
+    `head_reach_removed`)."""
     keys = sorted({k for k in memory_keys if not pg.unstorable(k)})
     if (
         not keys
@@ -3066,7 +3068,9 @@ async def key_heads_across_sessions(
         "SELECT DISTINCT ON (memory_key) memory_key, "
         "row->>'tombstoned_at' IS NOT NULL AS deleted, "
         "coalesce(row->>'status', 'active') AS head_status, content_sha256 AS head_sha256, "
-        "coalesce(row->>'sensitivity', '') AS head_sensitivity "
+        "coalesce(row->>'sensitivity', '') AS head_sensitivity, "
+        "version AS head_version, (row->>'label_set_id')::numeric AS head_label_set_id, "
+        "row->'reach_removed' AS head_reach_removed "
         "FROM loom.memory_current WHERE org = $1 AND namespace = $2 AND agent = $3 "
         f"AND user_id = $4 AND memory_key = ANY($5::text[]){pg_scope_and(scope, args)} "
         "ORDER BY memory_key, version DESC",
@@ -3135,6 +3139,34 @@ async def head_by_key(
         *args,
     )
     return _counted(row) if row else None
+
+
+async def live_heads_of_key(key: IdentityKey, *, scope: Any) -> list[dict[str, Any]]:
+    """`reads.live_heads_of_key` from the authority: the key's live head (an expired one
+    included) under the key's namespace and under its derived shadow, each the one
+    `head_by_key` would read under that name, whatever the request's label scope admits."""
+    if pg.unstorable(key):
+        return []  # Postgres holds no such text, so no such key
+    org, ns, agent, uid, sid, memory_key = key
+    args: list[Any] = [org, memory_key, [ns, shadow_of(ns)]]
+    where = "org = $1 AND memory_key = $2 AND namespace = ANY($3::text[])"
+    if agent != "*":
+        args += [agent, uid, sid]
+        where += " AND agent = $4 AND user_id = $5 AND session_id = $6"
+    else:
+        for column, value in (("user_id", uid), ("session_id", sid)):
+            if named(value, wildcard=True):
+                args.append(value)
+                where += f" AND {column} = ${len(args)}"
+    where += pg_scope_and(scope, args) + _live_sql(include_tombstoned=False, include_expired=True)
+    rows = await pg.fetch(
+        _counted_pick(
+            f"SELECT DISTINCT ON (namespace) * FROM loom.memory_current WHERE {where} "
+            f"ORDER BY namespace, {WILDCARD_KEY_ORDER}"
+        ),
+        *args,
+    )
+    return [_counted(r) for r in rows]
 
 
 async def heads_for_identity(
@@ -3226,6 +3258,22 @@ async def heads_by_keys(
     sql = _HEADS_BY_KEYS + (" WHERE " + " AND ".join(where) if where else "")
     rows = await _read(sql, *args, durable=durable)
     return {identity_key(r): _counted(r) for r in rows}
+
+
+async def label_heads_by_keys(keys: Sequence[IdentityKey]) -> dict[IdentityKey, dict[str, Any]]:
+    """`reads.label_heads_by_identity_keys` from the authority: the live head of each exact
+    key, expired ones included, with its identity, `version`, `input_namespaces` and label
+    columns alone; a key with none is absent."""
+    keys = [k for k in keys if not pg.unstorable(k)]
+    if not keys:
+        return {}
+    rows = await pg.fetch(
+        "SELECT c.org, c.namespace, c.agent, c.user_id, c.session_id, c.memory_key, "
+        f"c.version, row->'input_namespaces' AS input_namespaces, {_LABEL_FIELDS} "
+        f"{_EXACT_KEYS} WHERE row->>'tombstoned_at' IS NULL",
+        *_key_arrays(keys),
+    )
+    return {identity_key(r): dict(r) for r in rows}
 
 
 async def key_rows_left(keys: Sequence[IdentityKey]) -> dict[str, int]:
@@ -3483,9 +3531,11 @@ async def head_by_id(
     org: str,
     namespace: str,
     include_tombstoned: bool = False,
+    own_actor: str = "",
 ) -> dict[str, Any] | None:
     """The head of (`org`, `namespace`) that carries `memory_id`, or None; None too for a
-    head the request's label scope leaves out (`label_scope.where_pg`)."""
+    head the request's label scope leaves out (`label_scope.where_pg`), unless
+    `own_actor`, a write's writer, wrote it in the namespace's derived shadow."""
     try:
         mid = UUID(memory_id)
     except ValueError:
@@ -3493,8 +3543,9 @@ async def head_by_id(
     if pg.unstorable(org) or pg.unstorable(namespace):
         return None
     args: list[Any] = [mid, org]
-    where = "memory_id = $1 AND org = $2"
-    where += " AND " + await label_scope.where_pg(args, org=org, targets=[namespace])
+    where = "memory_id = $1 AND org = $2 AND " + await label_scope.where_pg(
+        args, org=org, targets=[namespace], own_actor=own_actor, table="loom.memory"
+    )
     where += pg_scope_and(scope, args) + _live_sql(include_tombstoned, include_expired=True)
     row = await pg.fetchrow(
         _counted_pick(
@@ -4258,7 +4309,7 @@ async def live_heads(
         "SELECT namespace, memory_id, row->>'tombstoned_at' AS deleted_at, "
         "coalesce(row->>'status', 'active') AS head_status, "
         "row->>'redacted_at' IS NOT NULL AS redacted, "
-        f"{_LABEL_FIELDS} "
+        f"coalesce(row->>'actor', '') AS actor, {_LABEL_FIELDS} "
         "FROM loom.memory_current WHERE org = $1 AND memory_id = ANY($2::uuid[])"
     )
     if namespaces is not None:
@@ -4278,6 +4329,7 @@ async def live_heads(
             redacted=bool(r["redacted"]),
             reach_removed=tuple(r["reach_removed"] or ()),
             label_set_id=int(r["label_set_id"] or 0),
+            actor=str(r.get("actor") or ""),
         )
         for r in rows
     ]

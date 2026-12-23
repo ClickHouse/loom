@@ -78,6 +78,8 @@ def test_a_changed_value_over_a_pinned_row_is_a_409() -> None:
 
 
 def test_a_dry_run_answers_rejected_instead_of_raising() -> None:
+    """Fails when the dry run raises, or answers without the detail of the 409 its write
+    raises, which a bulk entry written alone answers as that write's refusal."""
     restated, out = _mw._guard_existing_row(
         _row(), _set("Release branches are cut on Fridays", dry_run=True), ""
     )
@@ -85,6 +87,9 @@ def test_a_dry_run_answers_rejected_instead_of_raising() -> None:
     assert out is not None
     assert out.conflict_verdict == "rejected" and out.dry_run and out.noop
     assert out.version == 0 and out.memory_id == _ID
+    with pytest.raises(HTTPException) as e:
+        _mw._guard_existing_row(_row(), _set("Release branches are cut on Fridays"), "")
+    assert out._refusal == e.value.detail
 
 
 def test_a_restatement_keeps_the_pin() -> None:

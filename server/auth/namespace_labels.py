@@ -31,7 +31,7 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, fields, replace
 from types import MappingProxyType
@@ -47,7 +47,8 @@ from server.core.ttl_cache import TtlCache
 from server.settings import settings
 
 if TYPE_CHECKING:
-    from server.auth.jwt import AuthorizationClaims
+    from server.auth.jwt import AuthInfo, AuthorizationClaims
+    from server.auth.reach import Reach
     from server.operations.base import Role
 
 log = logging.getLogger(__name__)
@@ -293,8 +294,21 @@ scope_memo: ContextVar[dict[tuple[str, tuple[str, ...] | None], LabelScope] | No
 )
 
 
-def install() -> None:
-    """Make `request_scope` the loader of `label_scope.scope` in this process."""
+def _no_bot(auth: AuthInfo) -> str:
+    return ""
+
+
+# The run family of a request that follows the bot rules, '' for a person's: the bot a
+# person entry's bot form admits (`label_scope.entry_admitted`). The memory plane's writer
+# rule, installed at boot; until then no request reads as a bot.
+_bot_of: Callable[[AuthInfo], str] = _no_bot
+
+
+def install(bot_of: Callable[[AuthInfo], str] | None = None) -> None:
+    """Make `request_scope` the loader of `label_scope.scope` in this process, reading a
+    request's bot family with `bot_of`."""
+    global _bot_of
+    _bot_of = bot_of or _no_bot
     label_scope.install(request_scope)
 
 
@@ -494,16 +508,14 @@ async def _with_shadows(org: str, scope: LabelScope) -> LabelScope:
         return scope
     try:
         sets = await shadow_sets(org, [naming.shadow_of(t) for t in targets])
-        named = {
-            label_scope.entry_namespace(e)
-            for held in sets.values()
-            for _, entries in held
-            for e in entries
-            if not label_scope.is_person_entry(e)
-        }
-        if not named:
+        entries = {e for held in sets.values() for _, set_entries in held for e in set_entries}
+        if not entries:
             return scope
-        admit, caller = await _admission(org, named)
+        named = {
+            label_scope.entry_namespace(e) for e in entries if not label_scope.is_person_entry(e)
+        }
+        persons = any(label_scope.is_person_entry(e) for e in entries)
+        admit, caller = await _admission(org, named, persons=persons)
     except Exception as e:  # noqa: BLE001 — unreadable label state serves no shadow row
         log.warning("label sets of org %s unread: %s", log_value(org), error_summary(e))
         return scope
@@ -531,12 +543,16 @@ async def _with_shadows(org: str, scope: LabelScope) -> LabelScope:
     )
 
 
-async def _admission(org: str, names: set[str]) -> tuple[AdmitContext, AdmitContext | None]:
+async def _admission(
+    org: str, names: set[str], *, persons: bool = False
+) -> tuple[AdmitContext, AdmitContext | None]:
     """What the request holds of `names` (the namespaces label sets name), each at its
     current incarnation: those its caller reads now and, under a narrowed audience, the
     audience reads too; and the caller's alone, under one. A namespace the gate answers as
     missing, a reach it could not verify (counted as such) and an erased namespace's old
-    incarnation are held by no request."""
+    incarnation are held by no request. With `persons` (a set names a person), each
+    context also says whom the request reads as, its bot and its audience
+    (`_person_context`)."""
     from server.auth import authz, reach
     from server.auth.context import current_auth
     from server.auth.fail_closed import note_answered_unverified
@@ -551,14 +567,37 @@ async def _admission(org: str, names: set[str]) -> tuple[AdmitContext, AdmitCont
         elif verdict:
             caller.add(name)
     known = await facts(org, caller)
-
-    def held(names: Iterable[str]) -> AdmitContext:
-        return AdmitContext(frozenset(f"{n}#{known[n].incarnation}" for n in names))
-
     bound = reach.current()
+    reader, bot, audience = (
+        await _person_context(org, auth, bound) if persons and auth is not None else ("", "", "")
+    )
+
+    def held(names: Iterable[str], audience: str) -> AdmitContext:
+        allowed = frozenset(f"{n}#{known[n].incarnation}" for n in names)
+        return AdmitContext(allowed, reader=reader, bot=bot, audience=audience)
+
     if bound is None or not bound.narrowed:
-        return held(caller), None
-    return held(await reach.audience_allows(org, caller, bound.audience)), held(caller)
+        return held(caller, audience), None
+    allowed = await reach.audience_allows(org, caller, bound.audience)
+    return held(allowed, audience), held(caller, "")
+
+
+async def _person_context(org: str, auth: AuthInfo, bound: Reach | None) -> tuple[str, str, str]:
+    """Whom a request reads as for a person entry (its person's login handle,
+    lower-cased: a person's own or personal token, a delegation's person, the person a
+    strict caller acts for; '' for a bot's own token and an attribution caller), its run
+    family when it follows the bot rules (`_bot_of`), and its audience, lower-cased."""
+    from server.auth import aliases
+    from server.auth.own_namespace import person_behind
+
+    if auth.impersonated_by:
+        reader = auth.subject if auth.bot_flags.acting_for == "strict" else ""
+    else:
+        reader = person_behind(auth)
+    if "@" in reader:
+        reader = await aliases.canonical_subject(org, reader)
+    audience = bound.audience.wire() if bound is not None else ""
+    return reader.lower(), _bot_of(auth), audience.lower()
 
 
 async def grant_facts(org: str, target: str, names: Iterable[str]) -> GrantFacts:

@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from server.core.datetimes import to_naive_utc
 from server.memory.api.models_common import _Identity
+from server.memory.api.models_labels import DerivedFrom, LabelFields, LabelReply
 from server.memory.domain.delete_marks import caller_trace
 from server.memory.domain.memory_import import Note, Outcome, Reason
 from server.memory.domain.sensitivity import Sensitivity
@@ -28,7 +29,7 @@ MAX_IMPORT_TRACE_CHARS = 512  # not a setting: a wire bound
 MAX_IMPORT_CATEGORY_CHARS = 256  # not a setting: a wire bound
 
 
-class _MemoryImportEntry(BaseModel):
+class _MemoryImportEntry(LabelFields):
     # The item's text, stored verbatim (at least one non-whitespace character).
     value: str = Field(..., max_length=MAX_IMPORT_VALUE_CHARS, pattern=r"\S")
     # Labels stored with the item, filterable at recall.
@@ -44,6 +45,7 @@ class _MemoryImportEntry(BaseModel):
     category: str = Field(default="", max_length=MAX_IMPORT_CATEGORY_CHARS)
     # Sensitivity tier; '' = detect from the value, as memory.bulk_set does.
     sensitivity: Sensitivity = ""
+    derived_from: DerivedFrom = None
 
     @field_validator("source_trace")
     @classmethod
@@ -68,8 +70,11 @@ class MemoryImportInput(_Identity):
     """
 
     # The items to import, 1 to 200: each one's text, and optionally its tags, the time
-    # the source first knew it, its source pointer, a category and a sensitivity tier.
-    entries: list[_MemoryImportEntry] = Field(..., min_length=1, max_length=MAX_IMPORT_ENTRIES)
+    # the source first knew it, its source pointer, a category, a sensitivity tier and
+    # what it was derived from. Validation stops at the first invalid entry.
+    entries: list[_MemoryImportEntry] = Field(
+        ..., min_length=1, max_length=MAX_IMPORT_ENTRIES, fail_fast=True
+    )
     # Make every check and answer each entry's outcome; no memory, link or audit row is written.
     dry_run: bool = False
 
@@ -85,7 +90,7 @@ class MemoryImportInput(_Identity):
         return self
 
 
-class _MemoryImportResult(BaseModel):
+class _MemoryImportResult(LabelReply):
     # The entry's position in the request's `entries`.
     index: int
     # The key the item is stored under, or would be.
@@ -102,6 +107,10 @@ class _MemoryImportResult(BaseModel):
     # namespace records passing results under with knowledge.suites.submit_results,
     # after which the same entry is written; '' otherwise.
     content_sha256: str = ""
+    # Why a refused entry was refused, as its write words it: the label refusal's text,
+    # or for `write_refused` the code and why (an invalid field named first, as `field:
+    # message`); '' for any other outcome.
+    message: str = ""
     # Why the entry's category is not linked to its key, listed in the same section;
     # '' when it is linked.
     note: Note = ""
@@ -126,3 +135,6 @@ class MemoryImportOutput(BaseModel):
     # True for a dry run: each outcome is what the import would do; no memory, link or audit
     # row was written.
     dry_run: bool = False
+    # How many entries sent `labels` and had their label computed from them, on a dry run
+    # too; a server that does not take per-entry labels answers none.
+    labels_applied: int = 0

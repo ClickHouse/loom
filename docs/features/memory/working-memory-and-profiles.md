@@ -89,7 +89,19 @@ delete removes the row, so the next write to the key starts a new block. While a
 of the block's namespace or user deletes a page of blocks, a write of that scope answers
 503 and wrote nothing. Postgres stores less than ClickHouse does: a write whose content or
 key holds a NUL character or a lone surrogate, or whose key (the identity's fields and
-`block_key` together) is over 2,560 bytes in UTF-8, answers 422 and wrote nothing.
+`block_key` together, the namespace counted with the `~derived` suffix of its derived
+shadow) is over 2,560 bytes in UTF-8, answers 422 and wrote nothing.
+
+### Labelled blocks
+
+A write is labelled as a memory write is, from its run's reads and from
+`derived_from_run` and `labels` ([labels](../../architecture/labels.md#working-memory)).
+A block whose label names a namespace is served only to readers of every namespace it
+names: in `working_memory.get` and `working_memory.render`, the scratchpad of
+`memory.search` and `memory.ask`, and `context.pack`. Any other reader reads it as missing.
+An `append` or a `replace` keeps the namespaces of the text it extends; a `set` takes its
+own. Each write answers `label_checked` and `input_namespaces`, and a run that reads a
+labelled block carries its label into the run's later writes.
 
 ## Profiles
 

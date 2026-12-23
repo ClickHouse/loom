@@ -896,6 +896,8 @@ async def test_a_pinned_blocker_outside_the_scope_blocks_but_is_not_named(monkey
     _, _, peers, out = await set_commit._set_conflict_verdict(_w(True), _cfg())
     assert out is not None and out.conflict_verdict == "rejected"
     assert [p.memory_id for p in peers] == ["mine-old"]
+    # The dry run keeps the 409 its write raises: a bulk entry written alone answers it.
+    assert out._refusal == detail
 
 
 def test_a_duplicate_of_another_users_row_does_not_name_it() -> None:

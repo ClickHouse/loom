@@ -205,9 +205,13 @@ _UNLISTED_SEARCH_FIELDS: dict[str, frozenset[str]] = {
 }
 
 # The op fields a listing with a coding part leaves out, since it sits at its end-state
-# ceiling; a call that sends one is still served. A bot's memory.set that declares no
-# derivation is stored unchecked, never refused, so the coding tier loses no write.
-_CODING_UNLISTED_FIELDS: dict[str, frozenset[str]] = {"memory.set": frozenset({"labels"})}
+# ceiling; a call that sends one is still served. A bot's memory.set or working_memory.set
+# that declares no derivation is stored unchecked, never refused, so the coding tier loses
+# no write.
+_CODING_UNLISTED_FIELDS: dict[str, frozenset[str]] = {
+    "memory.set": frozenset({"labels"}),
+    "working_memory.set": frozenset({"labels"}),
+}
 
 
 def _coding_unlisted(op_name: str, toolset: str) -> set[str]:

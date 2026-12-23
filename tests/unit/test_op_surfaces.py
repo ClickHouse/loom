@@ -169,4 +169,5 @@ def test_a_field_only_a_person_gives_is_a_field_of_its_op_and_mcp_says_what_inst
         assert not mcp_op.is_hidden(op.name), op.name
         named = op.person_fields(_every_flag_on(op.input_model, op.name))
         assert named and set(named) <= set(op.input_model.model_fields), op.name
-        assert mcp_op.person_field_refusal(op.name, named)["instead"], op.name
+        for field in named:  # each field may be the only one a call gives
+            assert mcp_op.person_field_refusal(op.name, (field,))["instead"], (op.name, field)

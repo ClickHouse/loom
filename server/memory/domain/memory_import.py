@@ -38,7 +38,31 @@ Reason = Literal[
     "duplicate",
     "conflicted",
     "refines",
+    # Refused for its label, as a write of the entry alone would be.
+    "derivation_required",
+    "derivation_unknown",
+    "derived_from_mirror",
+    "label_too_wide",
+    "label_shadow",
+    "declares_derivation_required",
+    "person_entry_user",
+    # An entry written alone for its label whose write refused it with another code.
+    "write_refused",
 ]
+# The reasons of an entry refused for its label: its bulk result's verdict. An import
+# takes no more entries than a bulk call writes alone (`labels.ALONE_MAX`), so none is
+# refused for that bound.
+LABEL_REFUSALS: Final[frozenset[str]] = frozenset(
+    {
+        "derivation_required",
+        "derivation_unknown",
+        "derived_from_mirror",
+        "label_too_wide",
+        "label_shadow",
+        "declares_derivation_required",
+        "person_entry_user",
+    }
+)
 
 # Why an entry's category is not linked to its key ('' when it is): the same docs section.
 Note = Literal[

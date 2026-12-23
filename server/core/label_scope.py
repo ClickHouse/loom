@@ -88,6 +88,10 @@ DEPENDENT_COLUMNS: Final[Mapping[str, Any]] = MappingProxyType(
 DEPENDENT_COLUMNS_DDL: Final = (
     "`label_set_id` UInt64 DEFAULT 0, `reach_removed` Array(String) DEFAULT []"
 )
+# The tables whose rows carry their writer, by the column that names it. A write that
+# revises or deletes a row (never a read) passes its writer as `own_actor`, so the writer
+# of a shadow row it can no longer read may still revise or delete it.
+OWN_ACTOR_COLUMNS: Final[Mapping[str, str]] = MappingProxyType({"loom.memory": "actor"})
 # What starts a person entry of a label, as against a namespace entry.
 PERSON_ENTRY_PREFIX: Final = "user:"
 
@@ -95,6 +99,12 @@ PERSON_ENTRY_PREFIX: Final = "user:"
 def is_person_entry(entry: str) -> bool:
     """Whether a label entry names a person ('user:<subject>') rather than a namespace."""
     return entry.startswith(PERSON_ENTRY_PREFIX)
+
+
+def person_of(entry: str) -> str:
+    """The person a person entry names, lower-cased: `<p>` of `user:<P>` and its bot form
+    `user:<P>/<bot>`."""
+    return entry.removeprefix(PERSON_ENTRY_PREFIX).partition("/")[0].lower()
 
 
 def entry_namespace(entry: str) -> str:
@@ -219,14 +229,47 @@ def lapsed(entries: Iterable[Removal], facts: GrantFacts) -> frozenset[str]:
 class AdmitContext:
     """What a request holds to read a label: the entries `<namespace>#<incarnation>` of the
     namespaces its effective reach reads now (its caller's, under its delegation and its
-    audience)."""
+    audience); the person it reads as, lower-cased (`reader`: a person's own or personal
+    token, a delegation's or a strict acting-for caller's person; '' for none); the run
+    family of a request that follows the bot rules (`bot`); and the audience it reads for
+    (`audience`, lower-cased; '' for the caller alone)."""
 
     allowed: frozenset[str] = frozenset()
+    reader: str = ""
+    bot: str = ""
+    audience: str = ""
+
+    @property
+    def persons(self) -> tuple[frozenset[str], str]:
+        """The person entries the context holds exactly, and the prefix of the bot forms
+        it holds ('' for none): the person's own entry and every bot's form of it to the
+        person read as, with no audience or with their own; the request's bot form of the
+        person its audience names alone, when it reads as nobody or as that person (a
+        delegation reads no further than its person)."""
+        exact: set[str] = set()
+        prefix = ""
+        own = f"{PERSON_ENTRY_PREFIX}{self.reader}"
+        if self.reader and self.audience in ("", own):
+            exact.add(own)
+            prefix = f"{own}/"
+        if (
+            self.bot
+            and is_person_entry(self.audience)
+            and self.reader in ("", person_of(self.audience))
+        ):
+            exact.add(f"{self.audience}/{self.bot}")
+        return frozenset(exact), prefix
 
 
 def entry_admitted(entry: str, ctx: AdmitContext) -> bool:
-    """Whether `ctx` holds one label entry. A person entry is held by no request yet."""
-    return not is_person_entry(entry) and entry in ctx.allowed
+    """Whether `ctx` holds one label entry. A person entry `user:<P>` is held by P read as
+    with no audience or the audience `user:<P>`; its bot form `user:<P>/<bot>` by those too,
+    and by that bot's request under the audience exactly `user:<P>` that reads as nobody
+    else, never under no audience, where the bot's answer could reach a group."""
+    if not is_person_entry(entry):
+        return entry in ctx.allowed
+    exact, prefix = ctx.persons
+    return entry in exact or bool(prefix and entry.startswith(prefix))
 
 
 def set_admitted(entries: Iterable[str], ctx: AdmitContext) -> bool:
@@ -301,6 +344,11 @@ def _readable_shadows(scope: LabelScope, targets: Iterable[str]) -> list[tuple[s
     return out
 
 
+def _own_actor_column(own_actor: str, table: str) -> str:
+    """The writer column of `table` a write's own-writer clause tests; '' for none."""
+    return OWN_ACTOR_COLUMNS.get(table, "") if own_actor else ""
+
+
 def namespaces_sql(
     scope: LabelScope,
     params: dict[str, Any],
@@ -308,6 +356,8 @@ def namespaces_sql(
     column: str = "namespace",
     alias: str = "",
     prefix: str = "ls",
+    own_actor: str = "",
+    table: str = "",
 ) -> str:
     """The whole namespace condition of a read under `scope`, as one parenthesized term
     over `column` (and the label columns beside it under `alias`), each value bound in
@@ -316,7 +366,9 @@ def namespaces_sql(
     for an org-wide read every name but the reserved ones. It holds a label column only
     where a removal lapsed for the request, a shadow is readable, or the removals were not
     read. Applied where version resolution has already happened (a `FINAL` WHERE, the
-    outer level of an `argMax` read), never before it."""
+    outer level of an `argMax` read), never before it. A write that revises or deletes
+    rows of `table` passes its writer as `own_actor`: each target's shadow rows that
+    writer wrote are let in too (`OWN_ACTOR_COLUMNS`)."""
     col, a = _column(column, alias)
     if scope.targets is None:
         params[f"{prefix}_r"] = naming.RESERVED_NAME_PATTERN
@@ -350,6 +402,13 @@ def namespaces_sql(
                     f"(({part}) AND NOT hasAny({a}reach_removed, {{{prefix}_u{i}:Array(String)}}))"
                 )
             alternatives.append(part)
+        if writer := _own_actor_column(own_actor, table):
+            params[f"{prefix}_o"] = own_actor
+            for i, target in enumerate(scope.targets):
+                params[f"{prefix}_w{i}"] = naming.shadow_of(target)
+                alternatives.append(
+                    f"({col} = {{{prefix}_w{i}:String}} AND {a}{writer} = {{{prefix}_o:String}})"
+                )
         condition = " OR ".join(alternatives)
     if scope.summary_unread:
         unread = f"empty({a}reach_removed)"
@@ -385,16 +444,32 @@ def _shadow_term(
         params[ids_name] = ids
         ids_sql = f"{{{ids_name}:Array(UInt64)}}"
         return f"({col} = {{{shadow_name}:String}} AND {a}label_set_id IN {ids_sql})"
-    params[f"{ids_name}_org"], params[f"{ids_name}_a"] = scope.org, sorted(held.allowed)
-    rule = f"arrayAll(e -> has({{{ids_name}_a:Array(String)}}, e), input_namespaces)"
+    params[f"{ids_name}_org"] = scope.org
+    rule = _admitted_sql(held, params, f"{ids_name}_a")
     if withheld:
         assert scope.admit is not None  # checked above
-        params[f"{ids_name}_r"] = sorted(scope.admit.allowed)
-        rule += f" AND NOT arrayAll(e -> has({{{ids_name}_r:Array(String)}}, e), input_namespaces)"
+        rule += f" AND NOT {_admitted_sql(scope.admit, params, f'{ids_name}_r')}"
     return (
         f"({col} = {{{shadow_name}:String}} AND {a}label_set_id IN (SELECT label_set_id"
         f" FROM loom.label_sets FINAL WHERE org = {{{ids_name}_org:String}}"
         f" AND namespace = {{{shadow_name}:String}} AND removed = 0 AND {rule}))"
+    )
+
+
+def _admitted_sql(ctx: AdmitContext, params: dict[str, Any], name: str) -> str:
+    """`set_admitted` over a label set's `input_namespaces`, for `ctx`, each value bound in
+    `params` under a name that starts with `name`: every entry a namespace entry `ctx`
+    holds, or a person entry it holds exactly or by its bot-form prefix."""
+    exact, prefix = ctx.persons
+    params[name], params[f"{name}_pe"], params[f"{name}_pp"] = (
+        sorted(ctx.allowed),
+        sorted(exact),
+        prefix,
+    )
+    return (
+        f"arrayAll(e -> has({{{name}:Array(String)}}, e) OR has({{{name}_pe:Array(String)}}, e)"
+        f" OR ({{{name}_pp:String}} != '' AND startsWith(e, {{{name}_pp:String}})),"
+        " input_namespaces)"
     )
 
 
@@ -436,16 +511,22 @@ def key_sql(
     column: str = "namespace",
     alias: str = "",
     prefix: str = "lk",
+    own_actor: str = "",
+    table: str = "",
 ) -> str:
     """The namespace names alone of `scope`'s condition, the same for every version of a
-    key: the targets and their readable shadows, or for an org-wide read every name but
-    the reserved ones. The pruning term of a read that resolves versions after its WHERE,
-    and the form for a statement that holds no label column."""
+    key: the targets and their readable shadows (every shadow, for a write's own-writer
+    clause), or for an org-wide read every name but the reserved ones. The pruning term of
+    a read that resolves versions after its WHERE, and the form for a statement that holds
+    no label column."""
     col, _ = _column(column, alias)
     if scope.targets is None:
         params[f"{prefix}_r"] = naming.RESERVED_NAME_PATTERN
         return f"NOT match({col}, {{{prefix}_r:String}})"
-    shadows = [shadow for shadow, _ in _readable_shadows(scope, scope.targets)]
+    if _own_actor_column(own_actor, table):
+        shadows = [naming.shadow_of(t) for t in scope.targets]
+    else:
+        shadows = [shadow for shadow, _ in _readable_shadows(scope, scope.targets)]
     params[f"{prefix}_n"] = [*scope.targets, *shadows]
     return f"{col} IN {{{prefix}_n:Array(String)}}"
 
@@ -480,10 +561,13 @@ def pg_namespaces(
     column: str = "namespace",
     row: str = "row",
     alias: str = "",
+    own_actor: str = "",
+    table: str = "",
 ) -> str:
     """`namespaces_sql` for Postgres, over a head whose label fields sit in the `jsonb`
     column `row`: each value appended to `args` and named by its `$n`. A row with no
-    removal field reads as one that carries none."""
+    removal field reads as one that carries none. `own_actor` and `table` add the writer's
+    own shadow rows, as `namespaces_sql` does."""
 
     def bind(value: Any) -> str:
         args.append(value)
@@ -516,6 +600,12 @@ def pg_namespaces(
             if entries:
                 part = f"(({part}) AND NOT {carries(entries)})"
             alternatives.append(part)
+        if writer := _own_actor_column(own_actor, table):
+            shadows = [naming.shadow_of(t) for t in scope.targets]
+            alternatives.append(
+                f"({col} = ANY({bind(shadows)}::text[])"
+                f" AND {a}{row}->>'{writer}' = {bind(own_actor)}::text)"
+            )
         condition = " OR ".join(alternatives)
     if scope.summary_unread:
         unread = f"coalesce(jsonb_array_length({removed}), 0) = 0"
@@ -530,7 +620,13 @@ def pg_namespaces(
 
 
 def pg_key(
-    scope: LabelScope, args: list[Any], *, column: str = "namespace", alias: str = ""
+    scope: LabelScope,
+    args: list[Any],
+    *,
+    column: str = "namespace",
+    alias: str = "",
+    own_actor: str = "",
+    table: str = "",
 ) -> str:
     """`key_sql` for Postgres, each value appended to `args` and named by its `$n`: the
     namespace names alone, for a read that judges each head it fetched by its label fields
@@ -539,33 +635,42 @@ def pg_key(
     if scope.targets is None:
         args.append(naming.RESERVED_NAME_PATTERN)
         return f"{col} !~ ${len(args)}::text"
-    shadows = [shadow for shadow, _ in _readable_shadows(scope, scope.targets)]
+    if _own_actor_column(own_actor, table):
+        shadows = [naming.shadow_of(t) for t in scope.targets]
+    else:
+        shadows = [shadow for shadow, _ in _readable_shadows(scope, scope.targets)]
     args.append([*scope.targets, *shadows])
     return f"{col} = ANY(${len(args)}::text[])"
 
 
-def admits(row: Mapping[str, Any] | Any, scope: LabelScope) -> bool:
+def admits(
+    row: Mapping[str, Any] | Any, scope: LabelScope, *, own_actor: str = "", table: str = ""
+) -> bool:
     """Whether `scope`'s condition keeps `row`, one row already fetched (a mapping, or an
     object with the columns as attributes): its namespace is a target (for an org-wide
     read, any name but a reserved one) or a readable shadow of one, and it carries no
-    entry the request leaves out."""
+    entry the request leaves out. With `own_actor` and `table`, a target's shadow row that
+    writer wrote is kept too, as `namespaces_sql` keeps it."""
     get = row.get if isinstance(row, Mapping) else lambda c, d=None: getattr(row, c, d)
     namespace = str(get("namespace", "") or "")
     target = naming.target_of(namespace)
+    removed = [str(e) for e in get("reach_removed", ()) or ()]
+    held = not scope.summary_unread or all(
+        _RULE_TAIL_RE.sub("", e) in scope.allowed for e in removed
+    )
     if scope.targets is None:
         if naming.is_reserved_name(namespace):
             return False
     elif namespace not in scope.targets:
-        ids = scope.shadows.get(namespace, ())
-        if target not in scope.targets or int(get("label_set_id", 0) or 0) not in ids:
+        if target not in scope.targets or not naming.is_shadow(namespace):
             return False
-    removed = [str(e) for e in get("reach_removed", ()) or ()]
+        writer = _own_actor_column(own_actor, table)
+        if writer and str(get(writer, "") or "") == own_actor:
+            return held  # the writer's own row, whatever label set it carries
+        if int(get("label_set_id", 0) or 0) not in scope.shadows.get(namespace, ()):
+            return False
     unheld = scope.unheld.get(target, ())
-    if any(e in unheld for e in removed):
-        return False
-    return not scope.summary_unread or all(
-        _RULE_TAIL_RE.sub("", e) in scope.allowed for e in removed
-    )
+    return held and not any(e in unheld for e in removed)
 
 
 def present(namespace: str) -> str:
@@ -685,10 +790,18 @@ async def where(
     column: str = "namespace",
     alias: str = "",
     prefix: str = "ls",
+    own_actor: str = "",
+    table: str = "",
 ) -> str:
     """`namespaces_sql` of the current request's `scope(org, targets)`."""
     return namespaces_sql(
-        await scope(org, targets), params, column=column, alias=alias, prefix=prefix
+        await scope(org, targets),
+        params,
+        column=column,
+        alias=alias,
+        prefix=prefix,
+        own_actor=own_actor,
+        table=table,
     )
 
 
@@ -727,9 +840,19 @@ async def where_pg(
     column: str = "namespace",
     row: str = "row",
     alias: str = "",
+    own_actor: str = "",
+    table: str = "",
 ) -> str:
     """`pg_namespaces` of the current request's `scope(org, targets)`."""
-    return pg_namespaces(await scope(org, targets), args, column=column, row=row, alias=alias)
+    return pg_namespaces(
+        await scope(org, targets),
+        args,
+        column=column,
+        row=row,
+        alias=alias,
+        own_actor=own_actor,
+        table=table,
+    )
 
 
 # --- Content tables that carry no label column, each with its reason ---------------------

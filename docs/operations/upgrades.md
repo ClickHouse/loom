@@ -2271,6 +2271,39 @@ bots' refresh grants keep: turn the setting on again once the newer build serves
 There are no down-migrations. To return to an earlier schema, restore a backup taken
 before the upgrade ([backup and recovery](./backup-and-recovery.md)).
 
+### Rolling back below the label releases
+
+Two releases are named by their migrations: the release that reads labels (migration 332)
+and the release that writes them (migration 358). A build below the writing release stores
+a bot's write without the label its reads call for; a build below the reading release
+serves labelled rows to every reader of the namespace. Before any rollback, run the check
+on the build you roll back from, with the target build's schema version (its `loom doctor
+--json` prints `schema_version`):
+
+```bash
+loom doctor --rollback-to 340
+```
+
+Follow its lines:
+
+- `rollback_bot_writers` fails while a bot wrote within `--quiet-s` seconds (default 600;
+  at least the longest write a bot runs). Stop the named bots' writing jobs, wait, and run
+  the check again.
+- `rollback_registered_writers` warns with every registered bot that can write and both
+  ways to stop it: stop the jobs that use it, which needs nothing undone, or `loom bot
+disable`, which revokes its tokens, so the bot is re-created after the roll-forward with
+  the command the line prints plus the trust flags `loom bot list` shows.
+- `rollback_recent_writers` warns with the bots that wrote within `--writers-window-s`
+  (default 86,400): keep them stopped until the rollback is done.
+- `rollback_label_state`, below the reading release, fails while a shadow row, a row with
+  removal entries or a namespace default label exists. Declassify or erase that state
+  first, or roll forward instead.
+
+Ledger rows for private namespaces may be absent; the audit rows of `memory.set` and
+`knowledge.upsert` cover those writes, and the registered-bot warning lists every bot that
+could still write. On a build at or above the reading release, labelled rows stay hidden
+from every read until the roll-forward.
+
 ### Downgrading an installer install
 
 Each installer bundle names the ClickHouse release it was built with, so installing an

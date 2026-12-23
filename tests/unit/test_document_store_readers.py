@@ -79,6 +79,7 @@ READS: dict[str, frozenset[str]] = {
             "heads_owed_in",
             "holds_protected",
             "known_uris",
+            "label_columns_of_heads",
             "list_deleted",
             "list_rows_at",
             "list_with_chunk_counts",
@@ -441,6 +442,10 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.restore_reconcile.held_sources": "offline",
     "knowledge.app.restore_reconcile.hold_documents_behind": "offline",
     "knowledge.app.source_claims.heads_under_claim": "writer",
+    # a write's label reads the document it replaces; the read that serves the row,
+    # `document_reads._own_row`, applies the bound before it asks
+    "knowledge.app.source_claims.served_document": "writer",
+    "knowledge.app.source_claims.served_documents": "writer",
     "knowledge.app.source_governance._purge_owed": "retirement and sync",
     "knowledge.app.source_retirements._owed": "retirement and sync",
     "knowledge.app.source_retirements.copies_at": "retirement and sync",

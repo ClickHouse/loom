@@ -1,6 +1,8 @@
 """The label rules as a table (`server.memory.domain.labels.compute`): what a write read
 or declared and what holds for its target, to the label it gets, the namespaces the
-removal rules drop, or its refusal. `test_labels_compute.py` runs every row.
+removal rules drop, or its refusal. `test_labels_compute.py` runs every row of `CASES`,
+and `test_labels_writer_rules.py` every row of `WRITER_RULE_CASES`: delegated, token-run,
+person, person-audience and declared-complete writes.
 
 The world: a company-wide namespace `c` granted to everyone in the org, restricted
 namespaces `r1` and `r2`, `k` used as a default label, a collection `p` granted to the
@@ -33,6 +35,7 @@ class Case:
     rule: WriterRule = "bot"
     kind: WriterKind = "registered_bot"
     max: int = 16
+    family: str = "sa:x"
     extra: dict[str, Any] = field(default_factory=dict)
 
 
@@ -177,7 +180,7 @@ CASES: list[Case] = [
         "run_recorded_ignores_token",
         Evidence(run=("r1#0",), run_recorded=True, token_run=("r2#0",), token_recorded=True),
         target(),
-        label("r1#0"),
+        label("r1#0", token_run_excluded=("r2",)),
     ),
     Case(
         "width_counts_after_removals_at_the_limit",
@@ -193,5 +196,192 @@ CASES: list[Case] = [
         read(*RESTRICTED[:17], *list(EVERYONE)[:4]),
         target(granted_everyone=EVERYONE),
         Refusal("label_too_wide", RESTRICTED[:17], cause="width"),
+    ),
+]
+
+
+def person(*entries: str, **kw: Any) -> LabelSet:
+    """A person's label of `entries`."""
+    return label(*entries, rule=kw.pop("rule", "person"), kind=kw.pop("kind", "person"), **kw)
+
+
+WRITER_RULE_CASES: list[Case] = [
+    Case("delegated_write_after_r1", read("r1"), target(), label("r1#0")),
+    Case("delegated_no_run_no_decl", Evidence(), target(), Refusal("derivation_required")),
+    Case(
+        "public_client_after_r1",
+        read("r1"),
+        target(),
+        person(kind="public_client"),
+        rule="person",
+        kind="public_client",
+    ),
+    Case(
+        "public_client_cites_own_run",
+        Evidence(cited_run=("r1#0",), cited=True),
+        target(),
+        person("r1#0", kind="public_client"),
+        rule="person",
+        kind="public_client",
+    ),
+    Case(
+        "run_y_reads_c_token_read_r1",
+        Evidence(run=("c#0",), run_recorded=True, token_run=("r1#0",), token_recorded=True),
+        target(),
+        label(token_run_excluded=("r1",)),
+    ),
+    Case(
+        "no_run_after_r1",
+        Evidence(token_run=("r1#0",), token_recorded=True),
+        target(),
+        label("r1#0"),
+    ),
+    Case(
+        "fresh_run_after_r1",
+        Evidence(run_present=True, token_run=("r1#0",), token_recorded=True),
+        target(),
+        label("r1#0"),
+    ),
+    Case(
+        "group_audience_adds_no_person",
+        Evidence(token_run=("c#0",), token_recorded=True, request_audience="group:e"),
+        target(),
+        label(),
+    ),
+    Case("person_default", read("r1"), target(), person(), rule="person", kind="person"),
+    Case(
+        "person_label_person_writes",
+        Evidence(run=(f"{PERSONAL}#0", "r1#0"), run_recorded=True, run_present=True),
+        target(personal_collection=PERSONAL, label_person_writes=True),
+        person("r1#0"),
+        rule="person",
+        kind="person",
+    ),
+    Case(
+        "person_lpw_incomplete",
+        Evidence(run=("r1#0",), run_recorded=True, run_present=True, run_incomplete=True),
+        target(label_person_writes=True),
+        Refusal("derivation_pending"),
+        rule="person",
+        kind="person",
+    ),
+    Case(
+        "person_incomplete_run_without_lpw",
+        Evidence(run_present=True, run_incomplete=True),
+        target(),
+        person(),
+        rule="person",
+        kind="person",
+    ),
+    Case(
+        "personal_agent_lpw_no_run",
+        Evidence(),
+        target(label_person_writes=True),
+        Refusal("derivation_required", setting="label_person_writes"),
+        rule="person",
+        kind="personal_agent",
+    ),
+    Case(
+        "personal_agent_lpw_with_labels",
+        Evidence(declared=("r1#0",), labels_given=True),
+        target(label_person_writes=True),
+        person("r1#0", kind="personal_agent"),
+        rule="person",
+        kind="personal_agent",
+    ),
+    Case(
+        "personal_agent_lpw_with_run",
+        Evidence(run=("r1#0",), run_recorded=True, run_present=True),
+        target(label_person_writes=True),
+        person("r1#0", kind="personal_agent"),
+        rule="person",
+        kind="personal_agent",
+    ),
+    Case(
+        "complete_k_after_mirror",
+        Evidence(
+            run=(f"{MIRROR}#0", "k#0"),
+            run_recorded=True,
+            derived_from=("k#0",),
+            derived_from_given=True,
+            complete=True,
+        ),
+        target(mirrors=frozenset({MIRROR})),
+        label("k#0", declaration="complete", excluded_reads=(MIRROR,)),
+    ),
+    Case(
+        "complete_without_items",
+        Evidence(run=("k#0",), run_recorded=True, complete=True),
+        target(),
+        Refusal("derivation_required"),
+    ),
+    Case(
+        "complete_under_person_audience",
+        Evidence(
+            run=("r1#0",),
+            run_recorded=True,
+            run_audiences=("user:p1",),
+            declared=("r1#0",),
+            labels_given=True,
+            request_audience="user:p1",
+            complete=True,
+        ),
+        target(),
+        label("r1#0", declaration="complete"),
+    ),
+    Case(
+        "person_audience_read",
+        Evidence(run=("c#0",), run_recorded=True, run_audiences=("", "user:p1")),
+        target(),
+        label("user:p1/sa:x"),
+    ),
+    Case(
+        "person_audience_write",
+        Evidence(token_run=("c#0",), token_recorded=True, request_audience="user:P1"),
+        target(),
+        label("user:p1/sa:x"),
+    ),
+    Case(
+        "companion_cites_person_audience_run",
+        Evidence(cited_run=("c#0",), cited=True, cited_audiences=("user:p1",)),
+        target(),
+        label("user:p1"),
+        family="sa:y",
+    ),
+    Case(
+        "item_of_another_bots_person_entry",
+        Evidence(derived_from=("user:p1/sa:y",), derived_from_given=True),
+        target(),
+        label("user:p1"),
+    ),
+    Case(
+        "declared_person_entries_lower_cased",
+        Evidence(declared=("user:P1", "user:P1/sa:x"), labels_given=True),
+        target(),
+        label("user:p1", "user:p1/sa:x"),
+    ),
+    Case(
+        "two_persons",
+        Evidence(run=("c#0",), run_recorded=True, run_audiences=("user:p1", "user:p2")),
+        target(),
+        Refusal("label_too_wide", ("user:p1/sa:x", "user:p2/sa:x"), cause="persons"),
+    ),
+    Case(
+        "person_entry_counts_toward_width",
+        Evidence(
+            run=tuple(f"{n}#0" for n in RESTRICTED[:16]),
+            run_recorded=True,
+            run_audiences=("user:p1",),
+        ),
+        target(),
+        Refusal("label_too_wide", (*RESTRICTED[:16], "user:p1/sa:x"), cause="width"),
+    ),
+    Case(
+        "token_excluded_skips_removed",
+        Evidence(
+            run=("r1#0",), run_recorded=True, token_run=("e00#0", "r2#0"), token_recorded=True
+        ),
+        target("t", granted_everyone={"e00": "everyone"}),
+        label("r1#0", token_run_excluded=("r2",)),
     ),
 ]

@@ -121,7 +121,9 @@ def wired(monkeypatch: pytest.MonkeyPatch):
 
         monkeypatch.setattr("server.memory.store.get_by_id", _get_by_id)
 
-        async def _namespaces_of_id(_org: str, memory_id: str, *, strong: bool) -> list[str]:
+        async def _namespaces_of_id(
+            _org: str, memory_id: str, *, strong: bool, own_actor: str = ""
+        ) -> list[str]:
             assert strong  # the update acts on the holder it finds
             return [row.namespace] if memory_id == row.memory_id else []
 

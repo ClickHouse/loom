@@ -346,6 +346,15 @@ class NamespaceRegisterInput(BaseModel):
     attribution_opt_out_remove: OptOutRemoveField = None
     dry_run: DryRunField = False
     preview_sha256: PreviewShaField = None
+    # A person's decision about people's writes, refused on MCP (`person_fields`).
+    label_person_writes: bool | None = Field(
+        default=None,
+        json_schema_extra=MCP_HIDDEN,
+        description=(
+            "Label people's writes in this namespace from their run's reads too. Default "
+            "unchanged (off)."
+        ),
+    )
 
 
 class NamespaceRegisterOutput(BaseModel):
@@ -366,6 +375,9 @@ class NamespaceRegisterOutput(BaseModel):
     # `document_auto_anchors`, `protected_prefixes` or `document_review`; None otherwise.
     document_rules: DocumentRulesOut | None = None
     attribution_preview: AttributionPreviewField = None
+    # Whether people's writes here are labelled from their runs' reads, as this call stores
+    # it (a dry run: would store it); None when the call did not name `label_person_writes`.
+    label_person_writes: bool | None = None
 
 
 class NamespaceListInput(AudienceInput):

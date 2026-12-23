@@ -215,6 +215,57 @@ async def test_a_coalesced_set_the_blacklist_could_not_check_is_sent_alone(agent
     assert alone["version"] == 7 and "coalesced" not in alone
 
 
+async def test_a_coalesced_set_the_server_refuses_per_entry_gets_what_it_gets_alone(
+    agent: Agent,
+) -> None:
+    """Fails when an entry the bulk refused for its label, or whose write alone it refused,
+    or that it answered with a verdict this SDK does not know, resolves as a no-op: each
+    goes out again as a memory.set, in order, and its caller gets that answer."""
+    from loom.errors import ValidationError
+
+    t: Any = agent.transport
+    t.row_verdicts = {
+        "c": "derived_from_mirror",
+        "d": "label_too_wide",
+        "e": "write_refused",
+        "f": "labelled_entries_over_limit",
+    }
+    t.refused |= set(t.row_verdicts.values())
+    too_wide = ValidationError("the label names more namespaces than the target allows")
+    over_quota = RateLimited("the namespace is over its memory quota")
+    t.alone_errors = {"d": too_wide, "e": over_quota}
+    results = await asyncio.gather(
+        *[agent.memory.set(k, k) for k in "abcdefg"], return_exceptions=True
+    )
+    assert t.paths().count("/v1/memory.bulk_set") == 1
+    assert [p["memory_key"] for path, p in t.calls if path == "/v1/memory.set"] == [
+        "a",
+        "b",
+        "c",
+        "d",
+        "e",
+        "f",
+    ]
+    by_key = dict(zip("abcdefg", results, strict=True))
+    assert by_key["d"] is too_wide and by_key["e"] is over_quota
+    assert by_key["c"]["version"] == 7 and "coalesced" not in by_key["c"]
+    assert by_key["f"]["version"] == 7 and by_key["g"]["coalesced"] is True
+
+
+async def test_a_set_sent_again_alone_and_an_unchecked_one_keep_their_order(
+    agent: Agent,
+) -> None:
+    # A request ends before an entry only a set alone answers, so the later sets of its
+    # key land after it.
+    t: Any = agent.transport
+    t.value_verdicts = {"old": "labelled_entries_over_limit", "new": "blacklist_unchecked"}
+    t.refused.add("labelled_entries_over_limit")
+    *_, old, new = await _sets_of_one_key(agent, ["old", "new"])
+    assert _alone_values(t) == ["old", "new"]
+    assert t.landed[-2:] == [("k", "old"), ("k", "new")]
+    assert old["version"] == 7 and new["version"] == 7
+
+
 async def _sets_of_one_key(agent: Agent, values: list[str]) -> list[Any]:
     """Two point writes, then `values` as sets of key `k` in one batch."""
     from tests.unit.clock_fake import ManualClock

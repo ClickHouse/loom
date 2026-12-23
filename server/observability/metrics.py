@@ -123,6 +123,8 @@ _run_reads_recorded: Any = None
 _run_reads_label_fallback: Any = None
 _write_derivation_missing: Any = None
 _write_label_declared_empty: Any = None
+_write_token_run_excluded: Any = None
+_write_derivation_declared_complete: Any = None
 _op_cost: Any = None
 _op_tokens: Any = None
 _llm_fallback: Any = None
@@ -759,6 +761,7 @@ def _init_run_instruments(meter: Any) -> None:
     global _code_why_verdicts, _question_events
     global _run_label_refusals, _run_reads_incomplete, _run_reads_recorded
     global _run_reads_label_fallback, _write_derivation_missing, _write_label_declared_empty
+    global _write_token_run_excluded, _write_derivation_declared_complete
     # The parts of each run.progress call (its live state, its checks, its commits and pull
     # request), by whether they were applied: a rising share not applied means clients
     # report on runs that are closed, not theirs or without a repository, or past a run's
@@ -843,10 +846,24 @@ def _init_run_instruments(meter: Any) -> None:
         unit="1",
     )
     # Writes stored as content from outside Loom (`labels: []`, or a declaration that adds
-    # no namespace to a run that read nothing), by op and declaration.
+    # no namespace to a run that read nothing), by op and declaration: `external`, or
+    # `implicit` for an ingest write whose runs recorded no read.
     _write_label_declared_empty = meter.create_counter(
         name="loom.write.label_declared_empty",
         description="Writes declared as content from outside Loom, by op and declaration",
+        unit="1",
+    )
+    # Bot writes whose token run read namespaces the label leaves out because the write's
+    # run recorded reads (audited as `token_run_excluded`), by op.
+    _write_token_run_excluded = meter.create_counter(
+        name="loom.write.token_run_excluded",
+        description="Bot writes whose token run read namespaces the label leaves out, by op",
+        unit="1",
+    )
+    # Writes labelled from their declarations alone (`derived_from_complete`), by op.
+    _write_derivation_declared_complete = meter.create_counter(
+        name="loom.write.derivation_declared_complete",
+        description="Writes labelled from their declarations alone, by op",
         unit="1",
     )
 
@@ -2639,6 +2656,28 @@ def count_write_label_declared_empty(op: str, declaration: str) -> None:
         return
     try:
         _write_label_declared_empty.add(1, attributes={"op": op, "declaration": declaration})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def count_write_token_run_excluded(op: str) -> None:
+    """Count one bot write whose token run read namespaces its label leaves out."""
+    if _write_token_run_excluded is None:
+        return
+    try:
+        _write_token_run_excluded.add(1, attributes={"op": op})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def count_write_derivation_declared_complete(op: str) -> None:
+    """Count one write labelled from its declarations alone."""
+    if _write_derivation_declared_complete is None:
+        return
+    try:
+        _write_derivation_declared_complete.add(1, attributes={"op": op})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

@@ -972,6 +972,24 @@ def test_set_sends_the_stored_owner_and_tags_and_only_what_changed(
     assert server.calls[-1] == (REGISTER, sent)
 
 
+def test_set_sends_label_person_writes_with_the_stored_owner_and_tags(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`namespace.get` serves no `label_person_writes`, so the setting is sent whenever it
+    is given, beside the owner and tags the operation requires; the answer echoes it."""
+    server.registered["label_person_writes"] = True
+    code, out, err = _run(capsys, "set", "support", "label_person_writes=true", "--apply")
+    assert (code, err) == (0, "")
+    assert out.split("\n") == [
+        "sent namespace.register for support:",
+        "  label_person_writes  (not served) -> true",
+        "",
+    ]
+    owner = {"owner_email": "alice@example.com", "tags": ["team"]}
+    sent = {**SUPPORT, **owner, "label_person_writes": True}
+    assert server.calls == [(GET, SUPPORT), (REGISTER, sent)]
+
+
 def test_set_lays_an_object_over_the_stored_one(
     server: _Server, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -2130,6 +2148,17 @@ def test_the_commands_an_mcp_refusal_names_for_the_opt_out_parse() -> None:
         "attribution_opt_out_add": ["Name <email>"],
         "dry_run": True,
     }
+
+
+def test_the_command_an_mcp_refusal_names_for_label_person_writes_parses() -> None:
+    """The command the MCP refusal of `label_person_writes` names runs as written."""
+    from server.transport import mcp_op
+
+    instead = mcp_op._PERSON_FIELD_INSTEAD["label_person_writes"]
+    (command,) = re.findall(r"`(loom [^`]+)`", instead)
+    named = cli_commands.parsed(command.replace("<ns>", "support").replace("<org>", "acme"))
+    assert (named.action, named.namespace, named.org) == ("set", "support", "acme")
+    assert named.token_fields == {"label_person_writes": True} and not named.dry_run
 
 
 def test_the_set_help_names_the_two_steps_of_an_opt_out_change(

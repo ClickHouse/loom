@@ -318,6 +318,7 @@ async def _claim_checked(
         roles=["writer"],
         ttl_seconds=ttl_seconds,
         is_service_account=False,
+        credential_kind="person",
     )
     await provision_account(
         org=org,
@@ -753,6 +754,7 @@ async def _single_user_agent(input: AgentSignupInput, request: Request) -> Agent
         roles=["writer"],
         ttl_seconds=ttl_seconds,
         is_service_account=False,
+        credential_kind="agent",
     )
     return AgentSignupOutput(
         token=token,
@@ -806,6 +808,7 @@ async def _provision_agent(
         roles=["writer"],
         ttl_seconds=ttl_seconds,
         is_service_account=True,
+        credential_kind="agent",
     )
     await provision_account(
         org=org,

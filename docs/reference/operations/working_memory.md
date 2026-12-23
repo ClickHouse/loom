@@ -16,6 +16,9 @@ Append text to a working-memory block, creating it when missing.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `derived_from_run` | `str` | `''` | A run whose recorded reads this write derives from; they join its label. |
+| `labels` | `list[str] \| None` | `None` | Namespaces the content came from beyond the run's reads; [] for content from outside Loom. |
+| `derived_from_complete` | `bool` | `False` | From a bot registered to declare derivations: build the label from derived_from and labels alone. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -28,6 +31,9 @@ Append text to a working-memory block, creating it when missing.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `label_checked` | `bool \| None` | True when the server computed this write's label; false when it stored the write without one (see label_unchecked_reason); null from a server that does not label writes. |
+| `label_unchecked_reason` | `str` | Why label_checked is false: the refusal a later release applies. |
+| `input_namespaces` | `list[str]` | Namespaces the stored label names; empty when the write is stored in the namespace itself. |
 | `block_key` | `str` | The block that was written. |
 | `version` | `int` | Version of the row this write created (a nanosecond timestamp). |
 | `char_limit` | `int` | The block's size cap in characters after the write. |
@@ -120,6 +126,9 @@ Replace exact text inside a working-memory block.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `derived_from_run` | `str` | `''` | A run whose recorded reads this write derives from; they join its label. |
+| `labels` | `list[str] \| None` | `None` | Namespaces the content came from beyond the run's reads; [] for content from outside Loom. |
+| `derived_from_complete` | `bool` | `False` | From a bot registered to declare derivations: build the label from derived_from and labels alone. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -132,6 +141,9 @@ Replace exact text inside a working-memory block.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `label_checked` | `bool \| None` | True when the server computed this write's label; false when it stored the write without one (see label_unchecked_reason); null from a server that does not label writes. |
+| `label_unchecked_reason` | `str` | Why label_checked is false: the refusal a later release applies. |
+| `input_namespaces` | `list[str]` | Namespaces the stored label names; empty when the write is stored in the namespace itself. |
 | `block_key` | `str` | The block that was written. |
 | `version` | `int` | Version of the row this write created (a nanosecond timestamp). |
 | `char_limit` | `int` | The block's size cap in characters after the write. |
@@ -146,6 +158,9 @@ Overwrite one working-memory block.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `derived_from_run` | `str` | `''` | A run whose recorded reads this write derives from; they join its label. |
+| `labels` | `list[str] \| None` | `None` | Namespaces the content came from beyond the run's reads; [] for content from outside Loom. |
+| `derived_from_complete` | `bool` | `False` | From a bot registered to declare derivations: build the label from derived_from and labels alone. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -158,6 +173,9 @@ Overwrite one working-memory block.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `label_checked` | `bool \| None` | True when the server computed this write's label; false when it stored the write without one (see label_unchecked_reason); null from a server that does not label writes. |
+| `label_unchecked_reason` | `str` | Why label_checked is false: the refusal a later release applies. |
+| `input_namespaces` | `list[str]` | Namespaces the stored label names; empty when the write is stored in the namespace itself. |
 | `block_key` | `str` | The block that was written. |
 | `version` | `int` | Version of the row this write created (a nanosecond timestamp). |
 | `char_limit` | `int` | The block's size cap in characters after the write. |

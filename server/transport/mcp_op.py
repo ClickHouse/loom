@@ -580,6 +580,12 @@ _PERSON_FIELD_INSTEAD = {
     "secret_allow_patterns": _SECRET_POLICY,
     "attribution_opt_out_add": _ATTRIBUTION_OPT_OUT,
     "attribution_opt_out_remove": _ATTRIBUTION_OPT_OUT,
+    "label_person_writes": (
+        "A namespace admin decides whether people's writes here are labelled from what their "
+        "runs read, with the SDK CLI: `loom namespace set <ns> --org <org> "
+        "label_person_writes=true --apply` (or `=false`). Tell the user which value to set. "
+        f"{_NO_WORKAROUND}"
+    ),
     "confirm_channels": (
         "A person confirms a channel's notice: in the dashboard (Document sources → the "
         "source → Channels waiting for their notice) or with `loom knowledge source update "
