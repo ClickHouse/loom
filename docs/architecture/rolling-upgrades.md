@@ -15655,6 +15655,21 @@ in ClickHouse as before.
      `tests/unit/test_mcp_starts_no_wide_erasure.py` check N's refusals; the mixed-version
      gate does not check this rule.
 
+685. **A cut task briefing replays from its parked hits** (no migration; wire change;
+     `search_pages.store_page`). N cuts a `code.context_pack` reply over its budget by
+     its `context`, then its `lessons`, and names a `cut.next` that replays the call from
+     a position (`reply_offset`, `reply_item_offset`, `reply_set`); N-1 cuts it with no
+     `next`. A cut of a task briefing parks the hits of the briefing's search, their keys
+     and line spans with no text, as a version 5 page marked as the op's, and every
+     replay sends its handle in `page`, from which N builds the briefing again with no
+     search. No search or op page reads version 5, so N's and N-1's searches and the op
+     pages of rule 656 answer the handle as expired. N-1 names `page` and the replay
+     fields in `ignored_args` and answers the whole briefing again from a new search,
+     which its own cut serves with no `next`; the SDKs raise `NotAppliedError`. Nothing
+     stored needs undoing: the pages expire with `search_page_ttl_s`.
+     `tests/unit/test_task_briefing_pages.py` and `tests/unit/test_reply_shapes.py`
+     check N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

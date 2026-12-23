@@ -47,7 +47,11 @@ or a clipped item once. The shape a read op with none declared is cut by, the fi
 leads and the digest are taken from the uncut answer (`resolved_shape`), so every page
 counts the same positions; a replay whose answer digests otherwise is still served from
 its position, with `set_changed`. The digest leaves out the item fields each call counts
-anew (`ReplyShape.per_call`). The `next` repeats the call's arguments, so a large call
+anew (`ReplyShape.per_call`). An op whose answer rests on a ranking a model may set pins
+it (`PINNERS`): once a reply is over its budget, its pin stores what the call ranked and
+names it in arguments every replay sends, so no replay ranks again, and a pin that cannot
+be stored cuts the reply with no `next`, which its `degraded` names (`CUT_NEXT_DROPPED`).
+The `next` repeats the call's arguments, so a large call
 spends their length on every page, and one whose arguments take more than half its page,
 with no room left beside them for an item or the least page of its text, is cut with no
 `next` rather than refused, except a text of whitespace alone, which is refused for the page
@@ -87,7 +91,7 @@ from typing import Any, Final, NamedTuple
 from pydantic import BaseModel
 
 from server.auth.jwt import AuthInfo
-from server.code.app import search_cursor
+from server.code.app import search_cursor, task_hits
 from server.core import escaped_text, evidence, request_work
 from server.core.errors import ReplyBudgetTooSmallError
 from server.core.read_envelope import (
@@ -146,7 +150,8 @@ _LIVE_READ: Final = NextCall(op="live.query")
 # least reply names, each shorter by what the last went over.
 _RANGE_TRIES: Final = 4
 # What a cut reply's `degraded` names when its parker could not store the items it left
-# out: its `cut` names no `next`, so they are not read again.
+# out, or its pin what its call ranked: its `cut` names no `next`, so they are not read
+# again.
 CUT_NEXT_DROPPED: Final = "cut_next_dropped"
 # What it names when no live handle holds the live items it left out, for a connection
 # that reaches the read of one: its `cut` names no `next_live`.
@@ -159,6 +164,9 @@ _CONNECTION: ContextVar[int | None] = ContextVar("loom_connection_reply_chars", 
 # ones, and with none dropped the call that reads what the answer itself left out (None
 # for an answer that holds all it has)
 ParkFn = Callable[[list[Any], int], Awaitable[NextCall | None]]
+# () -> the arguments every replay of a cut call sends beside the call's own, naming what
+# the call ranked as stored for the replays to read by key ({} for nothing to store)
+PinFn = Callable[[], Awaitable[Mapping[str, Any]]]
 # A call's arguments as validated, or the function that dumps them when a cut needs them.
 Arguments = Mapping[str, Any] | Callable[[], Mapping[str, Any]]
 
@@ -195,6 +203,15 @@ PARKERS: dict[str, Callable[[Any, AuthInfo | None, BaseModel], ParkFn]] = {
 # that `live.query` pages (`parked.park_live`).
 LIVE_PARKERS: dict[str, Callable[[Any, AuthInfo | None, BaseModel], ParkFn]] = {
     op: parked.live_parker(op) for op in _NOTING_OPS
+}
+# op -> a factory the transport calls once per cut reply of an op continued by `OFFSET`,
+# with the handler's answer, the caller and the validated input. Its answer rests on a
+# ranking a model may set, which a replay must not run again: the pin it returns stores
+# what the call ranked and names it in the arguments every replay of the cut sends. A pin
+# a refused cut stored is left to expire.
+PINNERS: dict[str, Callable[[Any, AuthInfo | None, BaseModel], PinFn]] = {
+    # A task briefing is built around a code search's hits: a cut parks them.
+    "code.context_pack": task_hits.pinner,
 }
 
 
@@ -633,6 +650,7 @@ async def fit_reply(
     render: Callable[[NextCall], dict[str, Any] | None] | None = None,
     resume_at: ResumeAt | None = None,
     park_live: ParkFn | None = None,
+    pin: PinFn | None = None,
 ) -> Fitted:
     """`payload` fitted to `budget` by `shape`, measured by `measure`. A call's `reply_chars`
     that a lower bound clamped is named in `applied`. `args` are the call's arguments as
@@ -640,9 +658,11 @@ async def fit_reply(
     the handler's answer (a resume hook reads it), `park` the parker of the dropped items,
     or of the rest of an answer that holds part of a list, `park_live` the parker of the
     dropped live items (`ReplyShape.live_paths`), which `park` never gets, `render` the
-    continuation as the connection calls it (HTTP's `{op, arguments}` when None) and
+    continuation as the connection calls it (HTTP's `{op, arguments}` when None),
     `resume_at` where the earlier pages of a call replayed by an `OFFSET` shape stopped,
-    from which the answer is served with no budget too. Each list the shape pairs with an
+    from which the answer is served with no budget too, and `pin` the pin of what the call
+    ranked, which a cut of an answer continued by offset stores once, its arguments sent by
+    every replay; one that cannot store cuts with no `next`. Each list the shape pairs with an
     item list (`ReplyShape.paired`) is cut to the same prefix as those items and, on a
     continuation, skipped past by as many entries. Raises `ReplyBudgetTooSmallError` when
     no cut keeps an item, clipped or whole, or a range's text through its first non-blank
@@ -666,6 +686,14 @@ async def fit_reply(
         shape = resolved_shape(payload, shape, measure)
         if shape.resume == OFFSET:
             shape, offset = _resumed(payload, shape, measure, ResumeAt(0))
+    plain = False
+    if pin is not None and offset is not None:
+        try:
+            args = _with_arguments(args, await pin())
+        except Exception as e:  # noqa: BLE001 — a failed pin store must not fail the cut reply
+            # A replay without its pin would rank again: the cut names no `next`.
+            log.warning("%s reply cut pin not stored (fail-open): %s", op, e)
+            payload, plain = degradations.noted(payload, op, CUT_NEXT_DROPPED, e), True
     bound_by = budget.bound_by
     assert bound_by is not None  # a budget that holds chars names what set it
     fit = _Fit(
@@ -682,6 +710,7 @@ async def fit_reply(
         render=render or (lambda call: {"op": call.op, "arguments": call.arguments}),
         paged=paged,
         offset=offset,
+        plain=plain,
         park_live=park_live,
     )
     if shape.kind == "whole":
@@ -689,7 +718,7 @@ async def fit_reply(
     try:
         return await _cut(fit)
     except ReplyBudgetTooSmallError as refused:
-        if fit.offset is None or fit.park is not None or not fit.large_call:
+        if fit.offset is None or fit.park is not None or fit.plain or not fit.large_call:
             raise
         # A replay's `next` repeats the call's arguments: a large call whose page has no room
         # for them beside an item, or the least page of its text, is cut with no `next`, and
@@ -699,6 +728,14 @@ async def fit_reply(
             return await _cut(dataclasses.replace(fit, plain=True))
         except ReplyBudgetTooSmallError:
             raise refused from None
+
+
+def _with_arguments(args: Arguments, pinned: Mapping[str, Any]) -> Arguments:
+    """`args` with the `pinned` arguments set over them, still dumped only when a cut needs
+    them."""
+    if not pinned:
+        return args
+    return lambda: {**(args() if callable(args) else args), **pinned}
 
 
 async def _cut(fit: _Fit) -> Fitted:
@@ -1294,13 +1331,13 @@ async def fit_answer(
     shape: ReplyShape | None = None,
 ) -> Fitted:
     """`payload`, the reply a transport sends for `result`, fitted to the request's budget
-    by `shape`, else `op`'s, with the parkers `PARKERS` and `LIVE_PARKERS` name for it. The
-    ledger row records the budget and the cut, the fit's or else the one an op that fits
-    itself made (`request_work.note_reply`). A cut the op made, or one that left out or
-    clipped an item, is counted: a page within its budget that names the rest of its list
-    is no cut to the budget. A reply that is no object, or of an op with no shape, is sent
-    as it is, and so is one with no budget unless its call continues a cut answer
-    (`resume_point`)."""
+    by `shape`, else `op`'s, with the parkers `PARKERS` and `LIVE_PARKERS` and the pin
+    `PINNERS` name for it. The ledger row records the budget and the cut, the fit's or else
+    the one an op that fits itself made (`request_work.note_reply`). A cut the op made, or
+    one that left out or clipped an item, is counted: a page within its budget that names
+    the rest of its list is no cut to the budget. A reply that is no object, or of an op
+    with no shape, is sent as it is, and so is one with no budget unless its call continues
+    a cut answer (`resume_point`)."""
     budget, at = current_budget(), resume_point(input_obj)
     shape = shape or shape_of(op)
     if shape is None or not isinstance(payload, dict) or (budget.chars is None and at is None):
@@ -1308,6 +1345,7 @@ async def fit_answer(
     if budget.chars is not None:
         request_work.note_reply(budget.chars)
     factory, live_factory = PARKERS.get(op.name), LIVE_PARKERS.get(op.name)
+    pinner = PINNERS.get(op.name)
     fitted = await fit_reply(
         payload,
         budget,
@@ -1320,6 +1358,7 @@ async def fit_answer(
         render=render,
         resume_at=at,
         park_live=live_factory(result, auth, input_obj) if live_factory is not None else None,
+        pin=pinner(result, auth, input_obj) if pinner is not None else None,
     )
     cut = fitted.cut or (_own_cut(payload) if shape.kind == "self" else None)
     if cut is not None and budget.chars is not None:
