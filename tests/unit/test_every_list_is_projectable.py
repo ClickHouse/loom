@@ -87,7 +87,7 @@ UNPROJECTED: dict[str, str] = {
         " credential rows show nearly every field of each entry"
     ),
     "DelegationListInput": (
-        "at most 200 consents a page, eight short fields each, none of them text"
+        "at most 200 consents a page, thirteen short fields each, none of them text"
     ),
     "ErasureListInput": "an admin history list read whole",
     "ErasureSuppressionsListInput": (
@@ -184,10 +184,8 @@ def test_every_list_with_a_limit_takes_fields_or_is_named() -> None:
     with_limit = {n for n, model in inputs.items() if "limit" in model.model_fields}
     unprojected = {n for n in with_limit if "fields" not in inputs[n].model_fields}
     projected = set(PROJECTED)
+    # A projected input that loses `fields` fails `test_each_projected_input_takes_fields`.
     assert projected <= set(inputs), sorted(projected - set(inputs))
-    assert not projected & unprojected, (
-        f"lost the fields projection: {sorted(projected & unprojected)}"
-    )
     unnamed = sorted(unprojected - set(UNPROJECTED))
     assert not unnamed, (
         f"{unnamed} take limit but not fields: give each the projection "
