@@ -4,7 +4,7 @@
 import { post } from "../api";
 import type { BudgetStatus, ClaimReleaseResponse, ConnectedAgentRow, Identity, RequestOpts } from "../api";
 import type { PersonAlias } from "./aliases";
-import type { DocumentReview, DocumentRulesOut } from "./knowledge";
+import type { DocumentReview, DocumentRulesOut, NextCall } from "./knowledge";
 
 /** One row of the coding agent's own spend (`server/insights/api/models_cost.py`). */
 export interface AgentSpendRow {
@@ -1024,34 +1024,39 @@ export async function getExposureSummary(
   );
 }
 
-/** One section of an export: its rows, and whether `section_limit` cut it. */
+/** One page of a section of an export: its rows, and `next`, the call that reads the
+ *  section's next page (null on its last). */
 export interface ErasureExportSection {
   rows: Record<string, unknown>[];
   count: number;
   truncated: boolean;
+  next?: NextCall | null;
 }
 
-/** Mirrors `server/erasure/api/erasure.py::ErasureExportOutput`. */
+/** Mirrors `server/erasure/api/erasure.py::ErasureExportOutput`: one page. A first page
+ *  holds every section of its scope, a continuation only the section its cursor names. */
 export interface ErasureExport {
   exported_at: string;
+  as_of: string;
   counts: Record<string, number>;
-  memory: ErasureExportSection;
-  knowledge: ErasureExportSection;
-  conversations: ErasureExportSection;
-  conversation_threads: ErasureExportSection;
-  agent_events: ErasureExportSection;
-  audit_log: ErasureExportSection;
+  ignored_args?: string[] | null;
+  [section: string]: unknown;
 }
 
-/** POST /v1/erasure.export: what Loom holds for the scope, as one JSON object. */
+/** POST /v1/erasure.export: the first page of what Loom holds for the scope (a user id,
+ *  namespaces, or a person from a preview's request). */
 export async function exportErasureScope(
   org: string,
-  scope: ErasureScope,
+  scope: { scope_type: string; scope_value: string },
   requester: string,
-  sectionLimit: number,
   signal?: AbortSignal,
 ): Promise<ErasureExport> {
-  return post("/v1/erasure.export", { org, ...scope, requester, section_limit: sectionLimit }, signal);
+  return post("/v1/erasure.export", { org, ...scope, requester }, signal);
+}
+
+/** A section's next page: its `next` call sent as given. */
+export async function followErasureExport(org: string, call: NextCall, signal?: AbortSignal): Promise<ErasureExport> {
+  return post(`/v1/${call.op}`, { org, ...call.arguments }, signal);
 }
 
 // ===== Extraction Quality =====

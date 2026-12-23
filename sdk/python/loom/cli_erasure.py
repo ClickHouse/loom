@@ -1,9 +1,10 @@
 """`loom erasure speaker preview`: where one person's words and items are across sources;
-`loom erasure request` and `export` (`loom.cli_erasure_saga`) erase or export what is filed
-under a user id or namespaces; `loom erasure speaker erase`, `status` and `list` erase what
-a saved preview answered and follow the erasures; `loom erasure suppressions`
-(`loom.cli_erasure_suppressions`) lists the words they keep out of later syncs and removes
-an entry.
+`loom erasure request` (`loom.cli_erasure_saga`) erases what is filed under a user id or
+namespaces, and `export` and `speaker export` (`loom.cli_erasure_export`) write what Loom
+holds for them or for the person a saved preview found into one file; `loom erasure speaker
+erase`, `status` and `list` erase what a saved preview answered and follow the erasures;
+`loom erasure suppressions` (`loom.cli_erasure_suppressions`) lists the words they keep out
+of later syncs and removes an entry.
 
   loom erasure speaker preview --namespace eng --email ana@acme.com [--speaker-name "Ana R."]... [--save ana.json]
   loom erasure speaker preview --all-namespaces --email ana@acme.com
@@ -12,6 +13,8 @@ an entry.
   loom erasure speaker preview --from-preview ana.json --leave-out-slack-user-id U0123ABC --save ana.json
   loom erasure speaker preview --unchecked-from ana.json --save ana-2.json
   loom erasure speaker preview --from-preview ana.json --add-rows rows.json --skip-document eng/MEMORY_ID --save ana.json
+  loom erasure speaker export --preview-file ana.json --out ana-export.json
+  loom erasure export --user-id u-42 --out u-42.json
 
 Lists, per namespace, the documents and turns that match the person (by email, Slack
 member id, account or name) in meetings, chats and written threads, each account matched
@@ -48,7 +51,7 @@ import sys
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Final
 
-from loom import cli_erasure_saga, cli_erasure_suppressions, cli_output
+from loom import cli_erasure_export, cli_erasure_saga, cli_erasure_suppressions, cli_output
 from loom._address import server_shown
 from loom.cli_curator import _line, _session, _session_options
 from loom.cli_docs import _escaped
@@ -207,6 +210,7 @@ def add_parser(sub: Any) -> None:
     preview.add_argument("--json", action="store_true", help="print the server's answer")
     _session_options(preview)
     cli_erasure_saga.add_erase_parser(speaker_cmds)
+    cli_erasure_export.add_speaker_export_parser(speaker_cmds)
     cli_erasure_saga.add_saga_parsers(cmds)
     cli_erasure_suppressions.add_parsers(cmds)
 
@@ -991,7 +995,7 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
     if args.erasure_cmd == "request":
         return cli_erasure_saga.run_request(args, base_url)
     if args.erasure_cmd == "export":
-        return cli_erasure_saga.run_export(args, base_url)
+        return cli_erasure_export.run_export(args, base_url)
     if args.erasure_cmd == "status":
         return cli_erasure_saga.run_status(args, base_url)
     if args.erasure_cmd == "list":
@@ -1000,6 +1004,8 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
         return cli_erasure_suppressions.run(args, base_url)
     if args.speaker_cmd == "erase":
         return cli_erasure_saga.run_erase(args, base_url)
+    if args.speaker_cmd == "export":
+        return cli_erasure_export.run_speaker_export(args, base_url)
     try:
         body = build_request(args)
     except (OSError, ValueError) as e:

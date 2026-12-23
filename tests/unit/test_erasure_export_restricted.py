@@ -30,13 +30,13 @@ _EXPORT_MEMORY = h._export_memory
 
 @pytest.fixture
 def exports(monkeypatch):
-    async def _mem(org, scope_type, scope_value, *, include_tombstoned, limit, shown):
+    async def _mem(org, scope_type, scope_value, *, include_tombstoned, limit, shown, after=None):
         rows = [{"namespace": STD, "value": "ok"}, {"namespace": PRIV, "value": "SECRET"}]
         kept = [r for r in rows if _visible(shown, r["namespace"])][:limit]
-        return kept, len(kept), False
+        return kept, None
 
-    async def _empty(org, scope_type, scope_value, *, limit, shown):
-        return ([], 0, False)
+    async def _empty(org, scope_type, scope_value, *, limit, shown, after=None, as_of=None):
+        return [], None
 
     monkeypatch.setattr(h, "_export_memory", _mem)
     monkeypatch.setattr(h, "_export_knowledge", _empty)
@@ -51,6 +51,11 @@ def exports(monkeypatch):
     monkeypatch.setattr(h.erasure_exports, "export_conversation_threads", _no_threads)
     monkeypatch.setattr(h, "_export_agent_events", _empty)
     monkeypatch.setattr(h, "_export_audit_log", _empty)
+
+    async def _no_receipts(x, after):
+        return [], None
+
+    monkeypatch.setattr(h, "_receipts_page", _no_receipts)
 
     async def _emit(**kw):
         return "h"
@@ -129,10 +134,10 @@ async def test_a_subject_export_leaves_out_a_repository_an_org_admins_reach_does
         repos, "config_entry", lambda o, ns: closed if (o, ns) == (ORG, "code-closed") else None
     )
 
-    async def _mem(org, scope_type, scope_value, *, include_tombstoned, limit, shown):
+    async def _mem(org, scope_type, scope_value, *, include_tombstoned, limit, shown, after=None):
         rows = [{"namespace": STD, "value": "ok"}, {"namespace": "code-closed", "value": "X"}]
         kept = [r for r in rows if _visible(shown, r["namespace"])][:limit]
-        return kept, len(kept), False
+        return kept, None
 
     monkeypatch.setattr(h, "_export_memory", _mem)
     export = ErasureExportInput(org=ORG, scope_type="user_id", scope_value="u1", requester="ops@x")
@@ -214,14 +219,14 @@ async def test_an_export_names_a_copys_source_only_to_a_reader_of_it(exports, mo
     ran = ledger("memory.copy_rule.run", out_from_namespace="vault", rule_id="r")
     own = ledger("memory.copy_to", from_namespace=STD, memory_key="k")
 
-    async def _events(org, scope_type, scope_value, *, limit, shown):
-        return [copied, ran, own], 3, False
+    async def _events(org, scope_type, scope_value, *, limit, shown, after=None, as_of=None):
+        return [copied, ran, own], None
 
     subject = {"from_namespace": "vault", "to_namespace": STD, "memory_key": "k"}
 
-    async def _audit(org, scope_type, scope_value, *, limit, shown):
+    async def _audit(org, scope_type, scope_value, *, limit, shown, after=None, as_of=None):
         rows = [{"event_type": "memory.copy_to", "subject": json.dumps(subject)}]
-        return rows, 1, False
+        return rows, None
 
     monkeypatch.setattr(h, "_export_agent_events", _events)
     monkeypatch.setattr(h, "_export_audit_log", _audit)
@@ -251,8 +256,8 @@ async def test_an_export_names_a_forks_original_only_to_a_reader_of_it(
         args = {"from_namespace": original, "name": "deploy"}
         return {"operation": "skill.fork", "namespace": STD, "args": args}
 
-    async def _events(org, scope_type, scope_value, *, limit, shown):
-        return [forked("vault"), forked("handbook")], 2, False
+    async def _events(org, scope_type, scope_value, *, limit, shown, after=None, as_of=None):
+        return [forked("vault"), forked("handbook")], None
 
     monkeypatch.setattr(h, "_export_agent_events", _events)
     set_current_auth(_admin(STD, "handbook"))
@@ -293,9 +298,9 @@ async def test_an_export_of_dash_reads_its_audit_rows_as_an_org_wide_read_shows_
 
     read: list[Shown] = []
 
-    async def _audit(org, scope_type, scope_value, *, limit, shown):
+    async def _audit(org, scope_type, scope_value, *, limit, shown, after=None, as_of=None):
         read.append(shown)
-        return [], 0, False
+        return [], None
 
     monkeypatch.setattr(h, "_export_audit_log", _audit)
     monkeypatch.setattr(sharing, "readable", AsyncMock(return_value=["col-team"]))
@@ -342,7 +347,7 @@ async def test_the_export_audits_each_high_row_it_serves(exports, monkeypatch) -
     async def _mem(*_a, shown, **_k):
         rows = [row(STD, "plain", ""), row(STD, "vault", "high"), row(PRIV, "hidden", "high")]
         kept = [r for r in rows if _visible(shown, r["namespace"])]
-        return kept, len(kept), False
+        return kept, None
 
     audited: list[tuple[str, list[str]]] = []
 
@@ -369,10 +374,10 @@ async def test_a_user_export_carries_their_personal_collection_and_no_other_unre
 
     mine, theirs = personal_name(ORG, "user:u1"), personal_name(ORG, "user:u2")
 
-    async def _mem(org, scope_type, scope_value, *, include_tombstoned, limit, shown):
+    async def _mem(org, scope_type, scope_value, *, include_tombstoned, limit, shown, after=None):
         rows = [{"namespace": ns, "value": ns} for ns in (STD, mine, theirs, "col-hr")]
         kept = [r for r in rows if _visible(shown, r["namespace"])][:limit]
-        return kept, len(kept), False
+        return kept, None
 
     async def _readable(auth, org):
         return []
@@ -398,7 +403,7 @@ async def test_a_user_export_carries_their_conversation_rows_and_audits_the_high
     seen_as_of: list[datetime] = []
 
     async def _conversations(
-        org, scope_type, scope_value, *, include_tombstoned, limit, max_bytes, as_of, shown
+        org, scope_type, scope_value, *, include_tombstoned, limit, max_bytes, as_of, shown, after
     ):
         assert scope_type == "user_id" and scope_value == "u1" and include_tombstoned
         assert max_bytes == h.settings.erasure_export_conversation_max_bytes
@@ -412,7 +417,9 @@ async def test_a_user_export_carries_their_conversation_rows_and_audits_the_high
         ]
         return [r for r in stored if _visible(shown, r["namespace"])][:limit], False
 
-    async def _threads(org, scope_type, scope_value, *, include_tombstoned, limit, shown):
+    async def _threads(
+        org, scope_type, scope_value, *, include_tombstoned, limit, shown, after=None
+    ):
         thread = {"namespace": STD, "agent": "bot", "metadata": "{}"}
         return [
             {**thread, "thread_id": "t1", "title": "Renewal"},
@@ -463,7 +470,7 @@ async def test_a_namespace_export_marks_conversations_truncated_past_the_byte_bu
     budget the section says so, though it holds fewer rows than `section_limit`."""
 
     async def _conversations(
-        org, scope_type, scope_value, *, include_tombstoned, limit, max_bytes, as_of, shown
+        org, scope_type, scope_value, *, include_tombstoned, limit, max_bytes, as_of, shown, after
     ):
         assert (scope_type, scope_value, limit) == ("namespace", STD, 10)
         return [_turn(STD, "m-1", "first")], True
@@ -477,6 +484,7 @@ async def test_a_namespace_export_marks_conversations_truncated_past_the_byte_bu
     )
     assert [r["msg_id"] for r in out.conversations.rows] == ["m-1"]
     assert out.counts["conversations"] == 1 and out.conversations.truncated
+    assert out.conversations.next is not None and out.conversations.next.arguments["cursor"]
 
 
 @pytest.mark.asyncio
@@ -502,6 +510,7 @@ def _turn(ns: str, msg_id: str, content: str, *, saved: bool = False, reasoning:
         "namespace": ns,
         "agent": "bot",
         "thread_id": "t1",
+        "ts": datetime(2026, 1, 2, 3, 4, 5),
         "msg_id": msg_id,
         "content": content,
         "reasoning": reasoning,
@@ -937,10 +946,10 @@ def test_under_postgres_the_memory_section_reads_the_authoritys_heads(monkeypatc
     monkeypatch.setattr(pg, "fetch", _fetch)
     monkeypatch.setattr(store_exports, "export_memory", _no_clickhouse)
     shown = Shown(hidden=(PRIV,), collections=("col-a",))
-    kept, count, truncated = asyncio.run(
+    kept, after = asyncio.run(
         h._export_memory(ORG, "user_id", "u", include_tombstoned=False, limit=1, shown=shown)
     )
-    assert (count, truncated) == (1, False)
+    assert len(kept) == 1 and after is None
     assert kept[0]["value"] == '"v"' and kept[0]["version"] == 7
     assert kept[0]["created_at"] == datetime(2026, 1, 2, 3, 4, 5)
     assert kept[0]["tombstoned_at"] is None

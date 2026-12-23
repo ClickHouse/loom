@@ -262,6 +262,7 @@ class _Memory:
     key: MemoryKey
     version: int
     text: str  # what it is matched by: its value, or for a high-sensitivity row its key alone
+    value: str  # its value, which only an export serves of a high-sensitivity row
     high: bool
     reach_removed: tuple[str, ...]  # the removals it carries (labels.md)
     withheld: bool  # the caller's label scope leaves it out: no text is served
@@ -291,10 +292,12 @@ async def _memory_heads(
                 if h.redacted_at is not None or h.status == "tombstoned":
                     continue
                 high = h.sensitivity == "high"
+                value = h.value_text or json.dumps(h.value)
                 out[(ns, given)] = _Memory(
                     key=(h.namespace, h.agent, h.user_id, h.session_id, h.memory_key),
                     version=h.version,
-                    text=h.memory_key if high else h.value_text or json.dumps(h.value),
+                    text=h.memory_key if high else value,
+                    value=value,
                     high=high,
                     reach_removed=tuple(h.reach_removed),
                     withheld=not admitted,
@@ -691,6 +694,67 @@ async def listing(org: str, preview_id: str, record: PersonRecord, cursor: str |
         else None
     )
     return Listing(rows=out, next_cursor=nxt)
+
+
+async def recorded_page(
+    org: str, preview_id: str, after: speaker_items.After, limit: int
+) -> list[Row]:
+    """One page of a preview record's added rows, every namespace, in (namespace, key)
+    order after `after`."""
+    page = await speaker_items.items_page(
+        org, preview_id, speaker_items.PREVIEW_ADDED, after, limit
+    )
+    return [(ns, key, json.loads(v or "{}")) for _t, ns, key, v in page]
+
+
+async def exported(
+    org: str, rows: Sequence[Row], forms: Mapping[str, FormKind]
+) -> list[dict[str, Any]]:
+    """The export's rows of the recorded added rows `rows`: each one the caller is shown
+    (`_shown`) that a read serves the caller now, marked `added`, with its current text
+    and the lines of it that matched, as the listing numbers them. A high-sensitivity
+    memory comes with its value, its key, id and version beside `sensitivity: high`, so
+    the export audits it as a read by key does. A row gone since, or one a read
+    withholds from the caller, is left out with no count."""
+    # person-only: an admin's export of a person serves the added rows' text whole
+    shown = await _shown(org, rows)
+    documents = [(ns, key, v) for ns, key, v in shown if v.get("kind") == "document"]
+    out: list[dict[str, Any]] = []
+    async for ns, key, v, h in _heads(org, documents):
+        if h.served is not None:
+            text = h.served()
+            out.append(_exported_row(ns, key, v, _still(org, v, h.stored, text, forms), text))
+    memories = [(ns, key, v) for ns, key, v in shown if v.get("kind") != "document"]
+    heads = await _memory_heads(org, [(ns, key) for ns, key, _v in memories])
+    for ns, key, v in memories:
+        m = heads.get((ns, key))
+        if m is None or m.withheld:
+            continue
+        row = _exported_row(ns, key, v, _still(org, v, m.text, m.served(), forms), m.value)
+        if m.high:
+            row |= {
+                "sensitivity": "high",
+                "memory_key": m.key[4],
+                "memory_id": key,
+                "version": m.version,
+            }
+        out.append(row)
+    order = {(ns, key): i for i, (ns, key, _v) in enumerate(shown)}
+    return sorted(out, key=lambda r: order[(r["namespace"], r["key"])])
+
+
+def _exported_row(
+    ns: str, key: str, v: Mapping[str, Any], now: _Current, text: str
+) -> dict[str, Any]:
+    return {
+        "namespace": ns,
+        "key": key,
+        "kind": str(v.get("kind") or ""),
+        "label": str(v.get("label") or ""),
+        "added": True,
+        "lines": [{"line": m.number, "text": m.text} for m in now.shown],
+        "text": text,
+    }
 
 
 def _recorded(v: Mapping[str, Any]) -> frozenset[str]:

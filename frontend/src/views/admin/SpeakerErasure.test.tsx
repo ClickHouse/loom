@@ -34,8 +34,13 @@ vi.mock("../../api/speakerErasure", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../api/speakerErasure")>();
   return { ...actual, speakerPreview: vi.fn(), requestSpeakerErasure: vi.fn() };
 });
+vi.mock("../../api/admin", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../api/admin")>();
+  return { ...actual, exportErasureScope: vi.fn(), followErasureExport: vi.fn() };
+});
 vi.mock("../../components/ConfirmDialog", () => ({ confirmAction: vi.fn(async () => true) }));
 vi.mock("../../components/Toast", () => ({ toast: vi.fn() }));
+import { exportErasureScope } from "../../api/admin";
 import { requestSpeakerErasure, speakerPreview } from "../../api/speakerErasure";
 import { toast } from "../../components/Toast";
 import { confirmAction } from "../../components/ConfirmDialog";
@@ -1000,6 +1005,29 @@ describe("SpeakerErasure", () => {
       expect(body.preview_sha256).toBe("f".repeat(64));
       expect(JSON.parse(body.scope_value).titles).toEqual({ eng: { "zoom://a": "keep" } });
       expect(toast).toHaveBeenCalledWith("Erasure started; it shows below as in progress until it ends", "ok");
+    });
+
+    it("exports the person a preview found into one file, with the request the answer builds", async () => {
+      const createUrl = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:x");
+      vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+      vi.mocked(speakerPreview).mockResolvedValueOnce(titled());
+      vi.mocked(exportErasureScope).mockResolvedValueOnce({
+        exported_at: "",
+        as_of: "",
+        counts: {},
+        items: { rows: [{ source_uri: "zoom://a" }], count: 1, truncated: false, next: null },
+        unchecked: [],
+      });
+      render(<SpeakerErasure onBack={vi.fn()} />);
+      await preview();
+      await userEvent.click(await screen.findByRole("button", { name: "Continue" }));
+      await userEvent.click(screen.getByRole("button", { name: "Export person data" }));
+      expect(await screen.findByRole("status")).toHaveTextContent("The file is saved: 1 page, 1 row written.");
+      const [org, scope] = vi.mocked(exportErasureScope).mock.calls[0];
+      expect(org).toBe("dev");
+      expect(scope.scope_type).toBe("speaker");
+      expect(JSON.parse(scope.scope_value).namespaces).toEqual(["eng"]);
+      expect(createUrl).toHaveBeenCalledTimes(1);
     });
 
     // Fails when an erasure started from a removal request does not name the request, or

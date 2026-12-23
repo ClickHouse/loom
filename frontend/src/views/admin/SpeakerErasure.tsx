@@ -30,6 +30,8 @@ import {
   type SpeakerResolved,
 } from "../../api/speakerErasure";
 import { type AddedRowsPage, pagesOf } from "../../lib/addedRows";
+import { exportErasureScope, followErasureExport } from "../../api/admin";
+import { progressText, useExportFile } from "../../lib/useExportFile";
 import { useIdentity, useStore } from "../../lib/state";
 import { hasOrgAdminClaim } from "../../lib/role";
 import { ApiError } from "../../lib/errors";
@@ -510,6 +512,7 @@ export function SpeakerErasure({
   const [answer, setAnswer] = useState<SpeakerPreview | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [erasing, setErasing] = useState(false);
+  const exportFile = useExportFile(SPEAKER_PREVIEW_MS);
   const [choices, setChoices] = useState<Choices>({
     keepTitles: [],
     includeNamingDecisions: false,
@@ -698,25 +701,42 @@ export function SpeakerErasure({
     setChanged(true);
   };
 
+  const requester = start.requester || whoami?.subject || "dashboard";
+  // The request the answer builds; the leave-outs on screen, which start from those the
+  // answer carries.
+  const requestOf = (preview: SpeakerPreview) =>
+    speakerRequestFromPreview(
+      { ...preview, added_left_out: [] },
+      {
+        identifiers: { ...identifiers, speaker_names: askedNames },
+        keepTitles: choices.keepTitles,
+        includeNamingDecisions: choices.includeNamingDecisions,
+        retitleLater: choices.retitleLater,
+        reference: reference.trim(),
+        requester,
+        reportId: start.reportId,
+        addedLeftOut,
+      },
+    );
+
+  const exportPerson = async () => {
+    if (!answer) return;
+    const scope = { scope_type: "speaker", scope_value: requestOf(answer).scope_value };
+    await exportFile.start({
+      filename: "loom-person-export.json",
+      cliCommand:
+        "loom erasure speaker export --preview-file PREVIEW.json --out loom-person-export.json, with PREVIEW.json saved by loom erasure speaker preview --save",
+      first: (s) => exportErasureScope(identity.org, scope, requester, s),
+      follow: (call, s) => followErasureExport(identity.org, call, s),
+    });
+  };
+
   const erase = async () => {
     if (!answer) return;
     setErasing(true);
     setFailure(null);
     try {
-      // The leave-outs on screen, which start from those the answer carries.
-      const body = speakerRequestFromPreview(
-        { ...answer, added_left_out: [] },
-        {
-          identifiers: { ...identifiers, speaker_names: askedNames },
-          keepTitles: choices.keepTitles,
-          includeNamingDecisions: choices.includeNamingDecisions,
-          retitleLater: choices.retitleLater,
-          reference: reference.trim(),
-          requester: start.requester || whoami?.subject || "dashboard",
-          reportId: start.reportId,
-          addedLeftOut,
-        },
-      );
+      const body = requestOf(answer);
       await requestSpeakerErasure(identity.org, body);
       const first = identifiers.emails[0];
       if (onAlsoUser && first) toast(STARTED, "ok", { action: { label: ALSO_USER, run: () => onAlsoUser(first) } });
@@ -844,17 +864,20 @@ export function SpeakerErasure({
           </Button>
         </Notice>
       ) : confirming ? (
-        <ConfirmStep
-          answer={answer}
-          choices={choices}
-          addedLeftOut={addedLeftOut}
-          onChoices={setChoices}
-          busy={busy !== null || erasing}
-          erasing={erasing}
-          onErase={() => void erase()}
-          onAgain={previewAgain}
-          onBack={() => setConfirming(false)}
-        />
+        <>
+          <ConfirmStep
+            answer={answer}
+            choices={choices}
+            addedLeftOut={addedLeftOut}
+            onChoices={setChoices}
+            busy={busy !== null || erasing || exportFile.state.kind === "running"}
+            erasing={erasing}
+            onErase={() => void erase()}
+            onAgain={previewAgain}
+            onBack={() => setConfirming(false)}
+          />
+          <PersonExport file={exportFile} disabled={busy !== null || erasing} onStart={() => void exportPerson()} />
+        </>
       ) : (
         <PreviewStep
           answer={answer}
@@ -1229,6 +1252,63 @@ function ConfirmStep({
         <Button type="secondary" htmlType="button" disabled={busy} onClick={onBack}>
           Back
         </Button>
+      </div>
+    </div>
+  );
+}
+
+/** Export person data: what this preview found of the person, written page by page into
+ *  one file, with its progress, Resume after a refused page and Cancel. */
+function PersonExport({
+  file,
+  disabled,
+  onStart,
+}: {
+  file: ReturnType<typeof useExportFile>;
+  disabled: boolean;
+  onStart: () => void;
+}) {
+  const s = file.state;
+  return (
+    <div className="space-y-2">
+      <p className="text-sm text-text-muted">
+        Export person data downloads what this preview found into one JSON file: each listed document with only the
+        person's passages, the derived rows and decisions that quote them, the rows you added, and the read receipts
+        naming them.
+      </p>
+      {s.kind === "running" && (
+        <p role="status" className="text-sm text-text-muted">
+          Writing the file: {progressText(s.progress)}.
+        </p>
+      )}
+      {s.kind === "done" && (
+        <p role="status" className="text-sm text-text-muted">
+          The file is saved: {progressText(s.progress)}.
+        </p>
+      )}
+      {s.kind === "refused" && (
+        <Alert
+          role="alert"
+          state="danger"
+          text={`Couldn't export this person after ${progressText(s.progress)}: ${s.text}`}
+        />
+      )}
+      {s.kind === "discarded" && <Alert role="alert" state="danger" text={s.text} />}
+      <div className="flex flex-wrap gap-2">
+        {s.kind === "refused" && (
+          <Button type="secondary" htmlType="button" onClick={() => void file.resume()}>
+            Resume
+          </Button>
+        )}
+        {s.kind === "running" || s.kind === "refused" ? (
+          <Button type="secondary" htmlType="button" onClick={() => void file.cancel()}>
+            Cancel export
+          </Button>
+        ) : (
+          <Button type="secondary" htmlType="button" disabled={disabled} onClick={onStart}>
+            {s.kind === "discarded" ? "Start again" : "Export person data"}
+          </Button>
+        )}
       </div>
     </div>
   );

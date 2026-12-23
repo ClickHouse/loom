@@ -5898,35 +5898,65 @@ export interface ErasureExportInput {
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
   org: string;
-  scope_type: "user_id" | "namespace" | "namespace_list";
+  scope_type: "user_id" | "namespace" | "namespace_list" | "speaker";
   scope_value: string;
   /** email or service account requesting the export */
   requester: string;
   /** Include tombstoned memory and conversation rows. Default True: subject has the right to know what was held about them, even if pending deletion. */
   include_tombstoned?: boolean;
   section_limit?: number;
+  /** A section's `next.arguments.cursor`: the call then answers that section's next page alone, as of the first page. Unset: the first page of every section. */
+  cursor?: string;
 }
 
 export interface ErasureExportSection {
   rows: Array<Record<string, unknown>>;
   count: number;
   truncated?: boolean;
+  next?: NextCall | null;
+}
+
+export interface NextCall {
+  op: string;
+  arguments?: Record<string, unknown>;
+}
+
+export interface ExportMatchedId {
+  kind: string;
+  id_sha256: string;
+  step: string;
+}
+
+export interface ExportPersonScope {
+  namespaces: string[];
+  user_ids?: string[];
 }
 
 export interface ErasureExportOutput {
   audience?: string | null;
   exported_at: string; // date-time
+  as_of: string; // date-time
   org: string;
-  scope_type: "user_id" | "namespace" | "namespace_list";
+  scope_type: "user_id" | "namespace" | "namespace_list" | "speaker";
   scope_value: string;
   requester: string;
   counts: Record<string, number>;
-  memory: ErasureExportSection;
-  knowledge: ErasureExportSection;
-  conversations: ErasureExportSection;
-  conversation_threads: ErasureExportSection;
-  agent_events: ErasureExportSection;
-  audit_log: ErasureExportSection;
+  memory?: ErasureExportSection | null;
+  knowledge?: ErasureExportSection | null;
+  conversations?: ErasureExportSection | null;
+  conversation_threads?: ErasureExportSection | null;
+  agent_events?: ErasureExportSection | null;
+  audit_log?: ErasureExportSection | null;
+  read_receipts?: ErasureExportSection | null;
+  items?: ErasureExportSection | null;
+  derived_rows?: ErasureExportSection | null;
+  decisions?: ErasureExportSection | null;
+  added_rows?: ErasureExportSection | null;
+  matched_ids?: ExportMatchedId[] | null;
+  unchecked?: string[] | null;
+  scope?: ExportPersonScope | null;
+  scope_sentence?: string | null;
+  user_erasure_sentence?: string | null;
 }
 
 export interface ErasureListInput {
@@ -6226,11 +6256,6 @@ export interface SpeakerAddedLine {
   line: number;
   text: string;
   kind: "identifier" | "display_name" | "name";
-}
-
-export interface NextCall {
-  op: string;
-  arguments?: Record<string, unknown>;
 }
 
 export interface SpeakerAddedUnrecorded {

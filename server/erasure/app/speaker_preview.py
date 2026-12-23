@@ -159,13 +159,20 @@ class _Reach:
 async def _authorized_namespaces(
     input: ErasureSpeakerPreviewInput, caller: AuthInfo | None
 ) -> _Reach:
-    """The namespaces the caller may search. An org admin admitted by the org-wide view
-    alone is refused a named restricted namespace hidden from it, a repository its reach
-    does not cover, or a collection it may not read, with the text of a missing grant;
-    under `["*"]` such namespaces are left out, and are not counted: S0 reads the caller's
-    org-wide view, one row past `erasure_preview_org_max_namespaces`, and more rows refuse
-    the preview 422 `preview_org_too_large`, naming and counting none of them."""
-    org, named = input.org, sorted(set(input.namespaces))
+    return await authorized_namespaces(input.org, input.namespaces, caller)
+
+
+async def authorized_namespaces(
+    org: str, namespaces: Sequence[str], caller: AuthInfo | None
+) -> _Reach:
+    """The namespaces the caller may search: who may preview them may also export what a
+    preview of them found. An org admin admitted by the org-wide view alone is refused a
+    named restricted namespace hidden from it, a repository its reach does not cover, or
+    a collection it may not read, with the text of a missing grant; under `["*"]` such
+    namespaces are left out, and are not counted: S0 reads the caller's org-wide view,
+    one row past `erasure_preview_org_max_namespaces`, and more rows refuse the preview
+    422 `preview_org_too_large`, naming and counting none of them."""
+    named = sorted(set(namespaces))
     star = named == ["*"]
     if not star and any(is_reserved_name(ns) for ns in named):
         raise AuthInsufficientError(f"{RESERVED_REFUSED}: no speaker erasure names one")

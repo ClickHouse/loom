@@ -735,12 +735,13 @@ python scripts/codegen/docs_reference.py
 | `loom holds list` | the namespace's legal holds | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--all-namespaces`, `--include-released`, `--limit`, `--cursor` |
 | `loom audit` | Check whether and why one document was deleted (`loom audit --help`). |  |
 | `loom audit document` | whether and why one document was deleted | `<ADDRESS_OR_LINK>`, `--namespace`, `--source`, `--day`, `--json`, `--org`, `--server`, `--profile` |
-| `loom erasure` | Erase or export what is filed under a user id or namespaces; preview one person's words and items across a namespace's sources, with the accounts matched, what could not be checked, names they may… |  |
+| `loom erasure` | Erase what is filed under a user id or namespaces; preview one person's words and items across a namespace's sources, with the accounts matched, what could not be checked, names they may appear under… |  |
 | `loom erasure speaker` | a person's words and items across sources |  |
 | `loom erasure speaker preview` | list where the person's words are | `--namespace`, `--all-namespaces`, `--unchecked-from`, `--email`, `--slack-user-id`, `--speaker-name`, `--upstream-id`, `--leave-out-slack-user-id`, `--from-preview`, `--skip-document`, `--add-rows`, `--limit`, `--save`, `--json`, `--org`, `--server`, `--profile` |
 | `loom erasure speaker erase` | erase what a saved preview answered (admins of its namespaces) | `--preview-file`, `--confirm`, `--delete-naming-decisions`, `--keep-title`, `--no-retitle-later`, `--reference`, `--requester`, `--report`, `--keep-preview`, `--org`, `--server`, `--profile` |
+| `loom erasure speaker export` | what a saved preview found of the person, as one JSON file | `--preview-file`, `--requester`, `--out`, `--section-limit`, `--json`, `--org`, `--server`, `--profile` |
 | `loom erasure request` | erase what is filed under a user id, or one or more namespaces | `--user-id`, `--namespace`, `--requester`, `--reference`, `--confirm`, `--json`, `--org`, `--server`, `--profile` |
-| `loom erasure export` | what Loom holds for a user id or namespaces, as one JSON file | `--user-id`, `--namespace`, `--requester`, `--out`, `--section-limit`, `--org`, `--server`, `--profile` |
+| `loom erasure export` | what Loom holds for a user id or namespaces, as one JSON file | `--user-id`, `--namespace`, `--requester`, `--out`, `--section-limit`, `--json`, `--org`, `--server`, `--profile` |
 | `loom erasure status` | one erasure: what it did and what is left | `<ERASURE_ID>`, `--json`, `--org`, `--server`, `--profile` |
 | `loom erasure list` | recent erasures, newest first | `--email`, `--status`, `--limit`, `--json`, `--org`, `--server`, `--profile` |
 | `loom erasure suppressions` | the words speaker erasures keep out of later syncs (namespace admins) |  |

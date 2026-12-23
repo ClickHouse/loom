@@ -13,10 +13,11 @@ import logging
 import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, cast
 
-from server.auth import authz, machines, pg_service_accounts, sharing
+from server.auth import aliases, authz, machines, pg_service_accounts, sharing
 from server.auth import context as auth_context
 from server.auth.directory import ClassificationUnavailable, repositories_read_once
 from server.auth.fail_closed import note_answered_unverified
@@ -25,7 +26,8 @@ from server.auth.org_view import admits_org_wide, org_wide_view
 from server.code.app.groups import listed_members
 from server.core import ch, mode_steps, pg
 from server.core.ch_params import has_one_of, one_of
-from server.core.cursors import decode_bound_cursor, encode_bound_cursor
+from server.core.cursors import decode_bound_cursor, encode_bound_cursor, not_issued
+from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import (
     BACKEND_NOT_NOW,
     AuthInsufficientError,
@@ -39,6 +41,7 @@ from server.core.hashing import valid_unicode
 from server.core.listed_names import quoted_name
 from server.core.naming import RESERVED_REFUSED, sent_name_refusal
 from server.core.principals import COLLECTION_PREFIX, personal_name
+from server.core.read_envelope import NextCall
 from server.erasure.api.erasure import (
     AddedOutcome,
     ErasureExportInput,
@@ -57,7 +60,13 @@ from server.erasure.api.erasure import (
     SourceWithoutReader,
     WaitingOnHold,
 )
-from server.erasure.app import hold_waits, speaker_added, speaker_derived, speaker_saga
+from server.erasure.app import (
+    hold_waits,
+    person_export,
+    speaker_added,
+    speaker_derived,
+    speaker_saga,
+)
 from server.erasure.app.saga import (
     audit_namespace,
     begin_erasure,
@@ -67,6 +76,7 @@ from server.erasure.app.saga import (
 )
 from server.erasure.app.saga_steps import folded_spellings
 from server.erasure.app.speaker_authz import saga_visible
+from server.erasure.domain import export_pages
 from server.erasure.domain.failure_reason import caller_audit_subject, shown_reason
 from server.erasure.domain.person_hash import person_hash
 from server.erasure.domain.receipts import codes_only, outside_left, reached_namespaces
@@ -75,6 +85,7 @@ from server.erasure.domain.scopes import (
     PERSON_DERIVED_MIGRATION,
     SESSION_ERASURE_MIGRATION,
     SPEAKER_ERASURE_MIGRATION,
+    hashed_identifiers,
     names_ignored_keys,
     names_purge,
     names_reserved,
@@ -94,6 +105,7 @@ from server.erasure.store.ledger import REACHED_NAMESPACES
 from server.erasure.store.rows import RequestStatusRow
 from server.erasure.store.stamped import may_have_tombstoned
 from server.identity.app.policy_gate import gate_row
+from server.insights.app import export_receipts
 from server.knowledge.app import removal_requests
 from server.knowledge.app.sources_unread import sources_without_reader
 from server.memory.app import read_receipts
@@ -447,11 +459,42 @@ def _serialize_row(row: Mapping[str, object]) -> dict[str, object]:
     }
 
 
-def _page(rows: list[Any], limit: int) -> tuple[list[dict[str, object]], int, bool]:
-    """(serialized rows, count, truncated) of a read that asked for `limit + 1`."""
-    truncated = len(rows) > limit
-    kept = [_serialize_row(r) for r in rows[:limit]]
-    return kept, len(kept), truncated
+# ============================================================
+# erasure.export
+# ============================================================
+
+# A section's page: its rows as served, and the position of its next page (None: the last).
+_Page = tuple[list[dict[str, object]], dict[str, Any] | None]
+# A per-user section's page within one subject: its rows and the key of its last row while
+# more follow; an empty key reads the subject again from its first row.
+_KeyPage = tuple[list[dict[str, object]], tuple[Any, ...] | None]
+
+
+@dataclass(frozen=True)
+class _Export:
+    """What every section of one export call reads by."""
+
+    input: ErasureExportInput
+    shown: erasure_exports.Shown
+    as_of: datetime  # naive UTC: the instant the first page answered as of
+    # The scopes the per-user sections read, in turn: the export's own, or the Loom user
+    # ids of an org-wide person export.
+    subjects: tuple[tuple[str, str], ...]
+    person: person_export.Person | None = None
+
+    @property
+    def org(self) -> str:
+        return self.input.org
+
+    @property
+    def limit(self) -> int:
+        return self.input.section_limit
+
+
+def _page(rows: Sequence[Any], limit: int, key: erasure_exports.Key) -> _KeyPage:
+    """A read of `limit + 1` rows cut to its page (`page_cut`) and serialized."""
+    kept, after = erasure_exports.page_cut(rows, limit, key)
+    return [_serialize_row(r) for r in kept], after
 
 
 async def _export_memory(
@@ -462,7 +505,8 @@ async def _export_memory(
     include_tombstoned: bool,
     limit: int,
     shown: erasure_exports.Shown,
-) -> tuple[list[dict[str, object]], int, bool]:
+    after: Sequence[Any] | None = None,
+) -> _KeyPage:
     # Under Postgres the authority's heads: ClickHouse may trail it.
     read = erasure_exports.export_memory_heads if pg.enabled() else erasure_exports.export_memory
     rows = await read(
@@ -472,8 +516,9 @@ async def _export_memory(
         include_tombstoned=include_tombstoned,
         limit=limit + 1,
         shown=shown,
+        after=after,
     )
-    return _page(rows, limit)
+    return _page(rows, limit, erasure_exports.MEMORY_KEY)
 
 
 _MEMORY_SUBJECT = ("memory_key", "memory_id", "version")
@@ -503,14 +548,20 @@ async def _audit_high_rows(
 
 
 async def _export_knowledge(
-    org: str, scope_type: str, scope_value: str, *, limit: int, shown: erasure_exports.Shown
-) -> tuple[list[dict[str, object]], int, bool]:
+    org: str,
+    scope_type: str,
+    scope_value: str,
+    *,
+    limit: int,
+    shown: erasure_exports.Shown,
+    after: Sequence[Any] | None = None,
+) -> _KeyPage:
     """The chunks of the scope's namespaces, or every chunk one user wrote."""
     # person-only: an erasure export returns the stored text whole
     rows = await erasure_exports.export_knowledge(
-        org, scope_type, scope_value, limit=limit + 1, shown=shown
+        org, scope_type, scope_value, limit=limit + 1, shown=shown, after=after
     )
-    return _page(rows, limit)
+    return _page(rows, limit, erasure_exports.KNOWLEDGE_KEY)
 
 
 def _label_high(rows: list[dict[str, object]], fields: tuple[str, ...]) -> None:
@@ -520,29 +571,101 @@ def _label_high(rows: list[dict[str, object]], fields: tuple[str, ...]) -> None:
         r["sensitivity"] = "high" if any(reads_high(str(r[f])) for f in fields) else ""
 
 
-async def _export_agent_events(
-    org: str, scope_type: str, scope_value: str, *, limit: int, shown: erasure_exports.Shown
-) -> tuple[list[dict[str, object]], int, bool]:
-    rows = await erasure_exports.export_agent_events(
-        org, scope_type, scope_value, limit=limit + 1, shown=shown
+async def _export_conversations(
+    x: _Export, scope_type: str, scope_value: str, after: Sequence[Any] | None
+) -> _KeyPage:
+    """A page of turns: `section_limit` rows and the byte budget, whichever ends it
+    first. A page that served nothing though rows were measured (written or deleted
+    meanwhile) reads again from its own position."""
+    turns, more = await erasure_exports.export_conversations(
+        x.org,
+        scope_type,
+        scope_value,
+        include_tombstoned=x.input.include_tombstoned,
+        limit=x.limit,
+        max_bytes=settings.erasure_export_conversation_max_bytes,
+        as_of=x.as_of,
+        shown=x.shown,
+        after=after,
     )
-    return _page(rows, limit)
+    rows = [_serialize_row(r) for r in turns]
+    # A turn can be megabytes long, so the check runs off the event loop.
+    await asyncio.to_thread(_label_high, rows, _CONVERSATION_TEXT)
+    if not more:
+        return rows, None
+    last = erasure_exports.CONVERSATION_KEY.of(turns[-1]) if turns else tuple(after or ())
+    return rows, last
 
 
-def _recorded_scope(scope_type: str, scope_value: str) -> str:
+async def _export_threads(
+    x: _Export, scope_type: str, scope_value: str, after: Sequence[Any] | None
+) -> _KeyPage:
+    # Under Postgres the thread heads: ClickHouse holds their projection.
+    read = (
+        erasure_exports.export_conversation_thread_heads
+        if pg.enabled()
+        else erasure_exports.export_conversation_threads
+    )
+    threads = await read(
+        x.org,
+        scope_type,
+        scope_value,
+        include_tombstoned=x.input.include_tombstoned,
+        limit=x.limit + 1,
+        shown=x.shown,
+        after=after,
+    )
+    rows, last = _page(threads, x.limit, erasure_exports.THREAD_KEY)
+    await asyncio.to_thread(_label_high, rows, _THREAD_TEXT)
+    return rows, last
+
+
+async def _export_agent_events(
+    org: str,
+    scope_type: str,
+    scope_value: str,
+    *,
+    limit: int,
+    shown: erasure_exports.Shown,
+    after: Sequence[Any] | None = None,
+    as_of: datetime | None = None,
+) -> _KeyPage:
+    rows = await erasure_exports.export_agent_events(
+        org, scope_type, scope_value, limit=limit + 1, shown=shown, after=after, as_of=as_of
+    )
+    return _page(rows, limit, erasure_exports.EVENT_KEY)
+
+
+def _recorded_scope(org: str, scope_type: str, scope_value: str) -> str:
     """The scope an export's record keeps: a namespace list as the names the export read,
-    `{"namespaces": [...]}`, as a saga's record keeps it. The audit filter reads the names
-    with ClickHouse JSON functions, which neither strip a name nor take a repeated key's
-    last value as Python does, so the list as sent could name a namespace other than one
-    the export read."""
+    `{"namespaces": [...]}`, as a saga's record keeps it, and a person's request as its
+    preview, namespaces and identifier hashes, never an identifier in clear. The audit
+    filter reads the names with ClickHouse JSON functions, which neither strip a name nor
+    take a repeated key's last value as Python does, so the list as sent could name a
+    namespace other than one the export read."""
+    if scope_type == "speaker":
+        scope = parse_speaker_scope(scope_value)
+        recorded = {
+            "preview_id": scope.preview_id,
+            "namespaces": list(scope.namespaces),
+            "identifiers": hashed_identifiers(org, scope),
+        }
+        return json.dumps(recorded, sort_keys=True)
     if scope_type != "namespace_list":
         return scope_value
     return json.dumps({"namespaces": scope_namespaces(scope_type, scope_value)})
 
 
 async def _export_audit_log(
-    org: str, scope_type: str, scope_value: str, *, limit: int, shown: erasure_exports.Shown
-) -> tuple[list[dict[str, object]], int, bool]:
+    org: str,
+    scope_type: str,
+    scope_value: str,
+    *,
+    limit: int,
+    shown: erasure_exports.Shown,
+    after: Sequence[Any] | None = None,
+    as_of: datetime | None = None,
+) -> _KeyPage:
     """Audit rows about this subject. A namespace scope filters by tag, each name of a
     list's; user_id scope filters by substring over the JSON `subject` blob (no native
     user_id column) — coarse but adequate for an export."""
@@ -552,12 +675,14 @@ async def _export_audit_log(
             scope_namespaces(scope_type, scope_value),
             limit=limit + 1,
             shown=shown,
+            after=after,
+            as_of=as_of,
         )
     else:
         rows = await erasure_exports.export_audit_by_subject_substring(
-            org, scope_value, limit=limit + 1, shown=shown
+            org, scope_value, limit=limit + 1, shown=shown, after=after, as_of=as_of
         )
-    return _page(rows, limit)
+    return _page(rows, limit, erasure_exports.EVENT_KEY)
 
 
 async def _as_the_caller_reads(
@@ -583,18 +708,127 @@ async def _as_the_caller_reads(
     return ledger, audited
 
 
-async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutput:
-    now = datetime.now(UTC).replace(tzinfo=None)
-    if names_reserved(input.scope_type, input.scope_value):
-        raise AuthInsufficientError(f"{RESERVED_REFUSED}: no export names one")
+async def _user_rows(
+    x: _Export, section: str, scope_type: str, scope_value: str, after: Sequence[Any] | None
+) -> _KeyPage:
+    """One page of a per-user section within one subject."""
+    org, limit, shown = x.org, x.limit, x.shown
+    if section == "memory":
+        return await _export_memory(
+            org,
+            scope_type,
+            scope_value,
+            include_tombstoned=x.input.include_tombstoned,
+            limit=limit,
+            shown=shown,
+            after=after,
+        )
+    if section == "knowledge":
+        return await _export_knowledge(
+            org, scope_type, scope_value, limit=limit, shown=shown, after=after
+        )
+    if section == "conversations":
+        return await _export_conversations(x, scope_type, scope_value, after)
+    if section == "conversation_threads":
+        return await _export_threads(x, scope_type, scope_value, after)
+    if section == "agent_events":
+        rows, last = await _export_agent_events(
+            org, scope_type, scope_value, limit=limit, shown=shown, after=after, as_of=x.as_of
+        )
+        ledger, _ = await _as_the_caller_reads(org, rows, [])
+        return ledger, last
+    rows, last = await _export_audit_log(
+        org, scope_type, scope_value, limit=limit, shown=shown, after=after, as_of=x.as_of
+    )
+    _, audited = await _as_the_caller_reads(org, [], rows)
+    return audited, last
 
-    # The input carries no `namespace`, so the transport bound an org-only check. A
-    # namespace export is authorized against the namespace itself (a restricted one needs
-    # the two-factor ADMIN check). A user export spans every namespace of the org, and a
-    # namespace-list export names several: both need the org-wide view, and read less the
-    # restricted namespaces, the repositories its reach does not cover and the collections
-    # this caller may not read (an org admin may erase what it may not read).
-    auth = auth_context.current_auth()
+
+_SECTION_KEYS: dict[str, erasure_exports.Key] = {
+    "memory": erasure_exports.MEMORY_KEY,
+    "knowledge": erasure_exports.KNOWLEDGE_KEY,
+    "conversations": erasure_exports.CONVERSATION_KEY,
+    "conversation_threads": erasure_exports.THREAD_KEY,
+    "agent_events": erasure_exports.EVENT_KEY,
+    "audit_log": erasure_exports.EVENT_KEY,
+}
+
+
+async def _user_page(x: _Export, section: str, after: Mapping[str, Any] | None) -> _Page:
+    """A per-user section's page: each subject's rows in turn, the position naming the
+    subject (`u`) and the key of the last row served (`k`). A subject with no rows left
+    passes to the next in the same call."""
+    i = int(after["u"]) if after else 0
+    raw: list[Any] = list(after["k"]) if after else []
+    key = _SECTION_KEYS[section]
+    while i < len(x.subjects):
+        scope_type, scope_value = x.subjects[i]
+        rows, last = await _user_rows(
+            x, section, scope_type, scope_value, key.load(raw) if raw else None
+        )
+        if last is not None:
+            return rows, {"u": i, "k": erasure_exports.as_json(last)}
+        i, raw = i + 1, []
+        if rows:
+            return rows, ({"u": i, "k": []} if i < len(x.subjects) else None)
+    return [], None
+
+
+async def _receipts_page(x: _Export, after: Mapping[str, Any] | None) -> _Page:
+    """The read receipts of the scope the caller reads, as `audit.reads` decides who reads
+    which: a namespace's, a list's names', a user's under every spelling the directory ties
+    to it, or a person's identifiers in the namespaces the preview searched."""
+    input = x.input
+    namespace = input.scope_value if input.scope_type == "namespace" else None
+    names: list[str] | None = None
+    people: list[str] | None = None
+    if input.scope_type == "user_id":
+        people = sorted({s.lower() for s in await aliases.spellings(input.org, input.scope_value)})
+    elif x.person is not None:
+        names = list(x.person.namespaces)
+        people = await person_export.receipt_people(x.person)
+    elif input.scope_type == "namespace_list":
+        names = scope_namespaces(input.scope_type, input.scope_value)
+    return await export_receipts.export_page(
+        input.org,
+        namespace=namespace,
+        namespaces=names,
+        people=people,
+        as_of=x.as_of.replace(tzinfo=UTC),
+        after=after,
+        limit=x.limit,
+    )
+
+
+async def _section_page(x: _Export, section: str, after: Mapping[str, Any] | None) -> _Page:
+    """One page of `section` from `after` (None: its first), each high row it serves
+    audited as a read by key is."""
+    if section == export_pages.RECEIPTS:
+        return await _receipts_page(x, after)
+    if section in export_pages.PERSON_SECTIONS:
+        assert x.person is not None  # a person section is a `speaker` export's alone
+        rows, nxt = await person_export.page(x.person, section, after, x.limit)
+        page: _Page = (cast(list[dict[str, object]], rows), nxt)
+    else:
+        page = await _user_page(x, section, after)
+    subject = {"conversations": _CONVERSATION_SUBJECT, "conversation_threads": _THREAD_SUBJECT}
+    if section in ("memory", "added_rows", *subject):
+        await _audit_high_rows(x.org, page[0], subject.get(section, _MEMORY_SUBJECT))
+    return page
+
+
+async def _export_shown(
+    input: ErasureExportInput, auth: AuthInfo | None, *, users: Sequence[str]
+) -> erasure_exports.Shown:
+    """What an export may show its caller, applied in each read before its LIMIT, so a
+    hidden row never takes the place of one the caller may see. The input carries no
+    `namespace`, so the transport bound an org-only check. A namespace export is
+    authorized against the namespace itself (a restricted one needs the two-factor ADMIN
+    check). A user export spans every namespace of the org, and a namespace-list export
+    names several: both need the org-wide view, and read less the restricted namespaces,
+    the repositories its reach does not cover and the collections this caller may not
+    read (an org admin may erase what it may not read); the personal collections of
+    `users` are theirs to have exported."""
     hidden: set[str] = set()
     # The collections the export may show; None: every one (no auth, a platform admin).
     readable_collections: list[str] | None = None
@@ -629,121 +863,109 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
                     **unverified_class("AUTH_INSUFFICIENT", True),
                 )
             readable_collections = await auth_context.readable_collections(input.org)
-            if readable_collections is not None and input.scope_type == "user_id":
-                # The subject's own collection is theirs to have exported.
-                personal = personal_name(input.org, "user:" + input.scope_value)
-                readable_collections = [*readable_collections, personal]
-
-    # Applied in each read, before its LIMIT: a hidden row never takes the
-    # place of one the caller may see.
-    shown = erasure_exports.Shown(
+            if readable_collections is not None:
+                personal = [personal_name(input.org, "user:" + u) for u in users]
+                readable_collections = [*readable_collections, *personal]
+    return erasure_exports.Shown(
         hidden=tuple(sorted(hidden)),
         collections=None
         if readable_collections is None
         else tuple(sorted(set(readable_collections))),
     )
-    mem_rows, mem_count, mem_trunc = await _export_memory(
-        input.org,
-        input.scope_type,
-        input.scope_value,
-        include_tombstoned=input.include_tombstoned,
-        limit=input.section_limit,
-        shown=shown,
-    )
-    know_rows, know_count, know_trunc = await _export_knowledge(
-        input.org,
-        input.scope_type,
-        input.scope_value,
-        limit=input.section_limit,
-        shown=shown,
-    )
-    turns, conv_trunc = await erasure_exports.export_conversations(
-        input.org,
-        input.scope_type,
-        input.scope_value,
-        include_tombstoned=input.include_tombstoned,
-        limit=input.section_limit,
-        max_bytes=settings.erasure_export_conversation_max_bytes,
-        as_of=now,
-        shown=shown,
-    )
-    # The read is already capped at `section_limit` and says whether it cut rows.
-    conv_rows = [_serialize_row(r) for r in turns]
-    conv_count = len(conv_rows)
-    # Under Postgres the thread heads: ClickHouse holds their projection.
-    read_threads = (
-        erasure_exports.export_conversation_thread_heads
-        if pg.enabled()
-        else erasure_exports.export_conversation_threads
-    )
-    threads = await read_threads(
-        input.org,
-        input.scope_type,
-        input.scope_value,
-        include_tombstoned=input.include_tombstoned,
-        limit=input.section_limit + 1,
-        shown=shown,
-    )
-    thread_rows, thread_count, thread_trunc = _page(threads, input.section_limit)
-    # A turn can be megabytes long, so the check runs off the event loop.
-    await asyncio.to_thread(_label_high, conv_rows, _CONVERSATION_TEXT)
-    await asyncio.to_thread(_label_high, thread_rows, _THREAD_TEXT)
-    evt_rows, evt_count, evt_trunc = await _export_agent_events(
-        input.org,
-        input.scope_type,
-        input.scope_value,
-        limit=input.section_limit,
-        shown=shown,
-    )
-    aud_rows, aud_count, aud_trunc = await _export_audit_log(
-        input.org,
-        input.scope_type,
-        input.scope_value,
-        limit=input.section_limit,
-        shown=shown,
-    )
-    evt_rows, aud_rows = await _as_the_caller_reads(input.org, evt_rows, aud_rows)
-    await _audit_high_rows(input.org, mem_rows)
-    await _audit_high_rows(input.org, conv_rows, _CONVERSATION_SUBJECT)
-    await _audit_high_rows(input.org, thread_rows, _THREAD_SUBJECT)
 
-    counts = {
-        "memory": mem_count,
-        "knowledge": know_count,
-        "conversations": conv_count,
-        "conversation_threads": thread_count,
-        "agent_events": evt_count,
-        "audit_log": aud_count,
+
+def _next_call(
+    input: ErasureExportInput, scope: Sequence[str], cursor: export_pages.Cursor
+) -> NextCall:
+    """The call for a section's next page: the same arguments and its cursor."""
+    arguments = input.model_dump(mode="json", exclude_none=True, exclude={"cursor"})
+    return NextCall(
+        op=export_pages.OP, arguments={**arguments, "cursor": export_pages.encode(scope, cursor)}
+    )
+
+
+async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutput:
+    now = naive_utc_now()
+    if names_reserved(input.scope_type, input.scope_value):
+        raise AuthInsufficientError(f"{RESERVED_REFUSED}: no export names one")
+    # Every page is authorized again before its cursor is read: a requester who lost the
+    # role is refused before anything of the walk is.
+    auth = auth_context.current_auth()
+    person = None
+    if input.scope_type == "speaker":
+        person = await person_export.person(input.org, input.scope_value, auth)
+        subjects = tuple(("user_id", u) for u in person.user_ids)
+        # The per-user sections are an org-wide requester's alone, read with its view.
+        shown = (
+            await _export_shown(input, auth, users=person.user_ids)
+            if person.org_wide
+            else erasure_exports.Shown()
+        )
+    else:
+        subjects = ((input.scope_type, input.scope_value),)
+        users = (input.scope_value,) if input.scope_type == "user_id" else ()
+        shown = await _export_shown(input, auth, users=users)
+    per_user = person is None or person.org_wide
+    sections = export_pages.sections_of(input.scope_type, per_user=per_user)
+    scope = export_pages.cursor_scope(
+        auth.subject if auth is not None else "",
+        input.org,
+        input.scope_type,
+        input.scope_value,
+        input.requester,
+        input.section_limit,
+        input.include_tombstoned,
+    )
+    cursor = None
+    if input.cursor:
+        cursor = export_pages.decode(
+            input.cursor, scope, now=time.time(), ttl_s=settings.search_page_ttl_s
+        )
+        if cursor.section not in sections:
+            raise not_issued()
+        sections = (cursor.section,)
+    as_of = to_naive_utc(cursor.as_of) if cursor is not None else now
+    x = _Export(input, shown, as_of, subjects, person)
+    issued = int(time.time())
+    pages: dict[str, ErasureExportSection] = {}
+    for section in sections:
+        rows, nxt = await _section_page(x, section, cursor.after if cursor else None)
+        follow = None
+        if nxt is not None:
+            follow = _next_call(input, scope, export_pages.Cursor(section, nxt, as_of, issued))
+        pages[section] = ErasureExportSection(
+            rows=rows, count=len(rows), truncated=follow is not None, next=follow
+        )
+    counts = {name: section.count for name, section in pages.items()}
+    # The answer's sections, and a person's fields beside them on its first page.
+    body: dict[str, Any] = dict(pages)
+    if person is not None and cursor is None:
+        body |= person_export.fields(person, await person_export.matched_ids(person))
+    recorded: dict[str, Any] = {
+        "scope_type": input.scope_type,
+        "scope_value": _recorded_scope(input.org, input.scope_type, input.scope_value),
+        "requester": input.requester,
+        "counts": counts,
     }
+    if cursor is not None:
+        recorded["section"] = cursor.section
     await audit.emit(
         event_type="erasure.exported",
         org=input.org,
         namespace=audit_namespace(input.scope_type, input.scope_value),
         actor=writer_actor(input.requester) or "-",
-        subject={
-            "scope_type": input.scope_type,
-            "scope_value": _recorded_scope(input.scope_type, input.scope_value),
-            "requester": input.requester,
-            "counts": counts,
-        },
+        subject=recorded,
         request_id=str(uuid.uuid4()),
     )
-
     return ErasureExportOutput(
         exported_at=now,
+        as_of=as_of,
         org=input.org,
         scope_type=input.scope_type,
         scope_value=input.scope_value,
         requester=input.requester,
         counts=counts,
-        memory=ErasureExportSection(rows=mem_rows, count=mem_count, truncated=mem_trunc),
-        knowledge=ErasureExportSection(rows=know_rows, count=know_count, truncated=know_trunc),
-        conversations=ErasureExportSection(rows=conv_rows, count=conv_count, truncated=conv_trunc),
-        conversation_threads=ErasureExportSection(
-            rows=thread_rows, count=thread_count, truncated=thread_trunc
-        ),
-        agent_events=ErasureExportSection(rows=evt_rows, count=evt_count, truncated=evt_trunc),
-        audit_log=ErasureExportSection(rows=aud_rows, count=aud_count, truncated=aud_trunc),
+        **body,
     )
 
 

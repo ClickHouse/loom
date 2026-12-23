@@ -3556,11 +3556,16 @@
           "scope_value",
           "requester",
           "include_tombstoned",
-          "section_limit"
+          "section_limit",
+          "cursor"
         ],
         "export_namespace": [
           "namespace",
           "requester"
+        ],
+        "export_section_pages": [
+          "first",
+          "section"
         ],
         "export_user_id": [
           "user_id",

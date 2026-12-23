@@ -76,12 +76,33 @@ ADDED_NAMESPACES_LABEL: Final = (
     "the ledger's retention, never while it is 0, as it is by default"
 )
 
+# On every person receipt and export, in the same bytes whatever the person holds and
+# whether or not the person is a Loom user: what only a user erasure erases.
+USER_ERASURE_SENTENCE: Final = (
+    "A user erasure (an org-wide admin's `erasure.request` with the `user_id` scope) erases"
+    " everything Loom files under the user's id, the memories, documents and agent"
+    " conversations they wrote in every namespace, their personal collection, the requests"
+    " they filed and the read receipts and ledger rows naming them included, and revokes"
+    " their grants and group memberships, removing the access those gave (a person the"
+    " identity provider still provisions, or a grant to everyone, is admitted again)."
+)
+# On every person export, after its view's words, whether or not such copies exist: the
+# copies of the person's words the requester's view leaves out.
+EXPORT_OUTSIDE_SENTENCE: Final = (
+    "Copies of the person's quoted words in namespaces outside this requester's view are"
+    " only counted on the preview, are erased by an org-wide confirmation or by the"
+    " confirmation of a later preview by an admin of their namespace, and are not in this"
+    " export."
+)
+
 __all__ = [
     "ADDED_NAMESPACES_LABEL",
     "DERIVED_LINE",
+    "EXPORT_OUTSIDE_SENTENCE",
     "HELD_SENTENCE",
     "OUTSIDE_LINE",
     "SCOPE_SENTENCES",
     "SCOPE_TAIL",
+    "USER_ERASURE_SENTENCE",
     "View",
 ]

@@ -21,8 +21,10 @@ from __future__ import annotations
 import json
 import os
 import unicodedata
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import AsyncIterator, Collection, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
+
+from loom._not_applied import not_applied, not_applied_error
 
 if TYPE_CHECKING:
     from loom.agent import Agent
@@ -406,24 +408,44 @@ class ErasureClient:
         requester: str,
         include_tombstoned: bool = True,
         section_limit: int = 10_000,
+        cursor: str = "",
     ) -> dict[str, Any]:
-        """Export all data Loom holds about a subject (data portability).
+        """Export the data Loom holds about a subject (data portability): one page.
 
-        Returns a dict with `counts` and per-section payloads (memory, knowledge,
-        conversations, conversation_threads, agent_events, audit_log). Each section
-        may carry `truncated=True` if it exceeded `section_limit`, and `conversations`
-        also once its text passes the server's byte budget."""
-        return await self._agent.transport.post(
-            "/v1/erasure.export",
-            {
-                "org": self._agent.org,
-                "scope_type": scope_type,
-                "scope_value": scope_value,
-                "requester": requester,
-                "include_tombstoned": include_tombstoned,
-                "section_limit": section_limit,
-            },
-        )
+        `scope_type` is `user_id`, `namespace`, `namespace_list`, or `speaker` with the
+        request a preview's answer builds as `scope_value` (`speaker_request_from_preview`).
+        The answer holds `counts`, `as_of` and each section of the scope, at most
+        `section_limit` rows each; a section with more names the call for its next page
+        in its `next`, which `export_section_pages` follows. `cursor` is a section's
+        `next.arguments.cursor`: the call then answers that section alone, as of the first
+        page."""
+        body: dict[str, Any] = {
+            "org": self._agent.org,
+            "scope_type": scope_type,
+            "scope_value": scope_value,
+            "requester": requester,
+            "include_tombstoned": include_tombstoned,
+            "section_limit": section_limit,
+        }
+        if cursor:
+            body["cursor"] = cursor
+        return await self._agent.transport.post("/v1/erasure.export", body)
+
+    async def export_section_pages(
+        self, first: Mapping[str, Any], section: str
+    ) -> AsyncIterator[dict[str, Any]]:
+        """The pages of `section` after the answer `first`: each page's `next` posted with
+        its arguments unchanged until a page names none. Raises `NotAppliedError` for a
+        page answered without its `cursor`, as a server a release behind answers, so no
+        page is read twice."""
+        call = (first.get(section) or {}).get("next")
+        while call is not None:
+            body = {"org": self._agent.org, **call["arguments"]}
+            page = await self._agent.transport.post(f"/v1/{call['op']}", body)
+            if missed := not_applied(page, ["cursor"]):
+                raise not_applied_error("erasure.export", missed, stored=False)
+            yield page
+            call = (page.get(section) or {}).get("next")
 
     async def export_user_id(
         self, user_id: str, *, requester: str, include_tombstoned: bool = True

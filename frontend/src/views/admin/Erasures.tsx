@@ -7,10 +7,10 @@ import { TextField } from "@clickhouse/click-ui/TextField";
 import {
   LONG_CALL_MS,
   exportErasureScope,
+  followErasureExport,
   getErasureStatus,
   listErasures,
   requestErasure,
-  type ErasureExport,
   type ErasureListRow,
   type ErasureScope,
   type ErasureStatus,
@@ -47,7 +47,7 @@ import {
   Unavailable,
   fieldError,
 } from "../../components/ui";
-import { saveJson } from "../../lib/download";
+import { progressText, shellWord, useExportFile } from "../../lib/useExportFile";
 import { isRecord } from "../../lib/guards";
 import { holdBadge, leftBehindLabel, waitsOn } from "../../lib/erasureHolds";
 import { holdLink } from "../../lib/legalHolds";
@@ -483,6 +483,7 @@ function ScopeDialog({
   const busy = sent !== null;
   const [userId, setUserId] = useState(initialUserId);
   const [error, setError] = useState<string | null>(null);
+  const exportFile = useExportFile(LONG_CALL_MS);
   // Closed by the gate, the dialog dismisses its open confirm, so nothing is sent below it.
   const gone = useRef<AbortController | null>(null);
   useEffect(() => {
@@ -506,6 +507,22 @@ function ScopeDialog({
     kind === "namespace" ? `namespace ${scope.scope_value}` : `user id ${scope.scope_value} across the org`;
   const erase = mode === "request";
   const choosing = scopes.length > 1 && scopes.includes(kind);
+
+  // How an export's walk ended: a whole file closes the dialog, a refused page keeps the
+  // scope it was for (Resume), anything else frees the choice.
+  const exported = (end: string) => {
+    if (end === "done") onClose(false);
+    else if (end !== "refused") setSent(null);
+  };
+
+  const resume = async () => {
+    onRunning(true);
+    try {
+      exported(await exportFile.resume());
+    } finally {
+      onRunning(false);
+    }
+  };
 
   const submit = async () => {
     if (speaker) return onSpeaker();
@@ -539,11 +556,14 @@ function ScopeDialog({
         else toast(`Erasure ${r.status}`, "ok");
         onClose(true);
       } else {
-        const data = await exportErasureScope(identity.org, scope, requester, SECTION_LIMIT, signal);
-        saveJson(data, `loom-export-${scope.scope_value}.json`);
-        const cut = truncatedSections(data);
-        if (cut.length) toast(`The export stopped at its limit in ${cut.join(", ")}`, "info");
-        onClose(false);
+        exported(
+          await exportFile.start({
+            filename: `loom-export-${scope.scope_value}.json`,
+            cliCommand: exportCommand(scope),
+            first: (s) => exportErasureScope(identity.org, scope, requester, s),
+            follow: (call, s) => followErasureExport(identity.org, call, s),
+          }),
+        );
       }
     } catch (e) {
       // Only a 4xx is a refusal. Without an answer, or after a 5xx (Loom's own may come
@@ -579,7 +599,7 @@ function ScopeDialog({
           <p className="text-sm text-text-muted leading-relaxed">
             {erase
               ? ERASE_WORDS[kind]
-              : `Downloads the memories, documents, conversations and events Loom holds for the scope as one JSON file, up to ${SECTION_LIMIT.toLocaleString()} rows a section; conversations also stop at a size limit.`}
+              : "Downloads the memories, documents, conversations, events and read receipts Loom holds for the scope into one JSON file, written page by page as each arrives."}
           </p>
           {choosing && (
             <ChoiceGroup
@@ -613,18 +633,48 @@ function ScopeDialog({
             />
           )}
           {error && <Alert role="alert" state="danger" text={error} />}
+          {exportFile.state.kind === "running" && (
+            <p role="status" className="text-sm text-text-muted">
+              Writing the file: {progressText(exportFile.state.progress)}.
+            </p>
+          )}
+          {exportFile.state.kind === "refused" && (
+            <Alert
+              role="alert"
+              state="danger"
+              text={`Couldn't export ${target} after ${progressText(exportFile.state.progress)}: ${exportFile.state.text}`}
+            />
+          )}
+          {exportFile.state.kind === "discarded" && <Alert role="alert" state="danger" text={exportFile.state.text} />}
         </div>
         <ModalFooter>
-          <Button type="secondary" htmlType="button" disabled={busy} onClick={() => onClose(false)}>
-            Cancel
-          </Button>
+          {exportFile.state.kind === "running" || exportFile.state.kind === "refused" ? (
+            <Button
+              type="secondary"
+              htmlType="button"
+              onClick={() => {
+                void exportFile.cancel();
+                setSent(null);
+              }}
+            >
+              Cancel
+            </Button>
+          ) : (
+            <Button type="secondary" htmlType="button" disabled={busy} onClick={() => onClose(false)}>
+              Cancel
+            </Button>
+          )}
           {speaker ? (
             <Button type="primary" htmlType="submit">
               Continue
             </Button>
+          ) : exportFile.state.kind === "refused" ? (
+            <Button type="primary" htmlType="button" onClick={() => void resume()}>
+              Resume
+            </Button>
           ) : (
             <Button type={erase ? "danger" : "primary"} htmlType="submit" disabled={!ready} loading={busy}>
-              {erase ? "Erase" : "Download"}
+              {erase ? "Erase" : exportFile.state.kind === "discarded" ? "Start again" : "Download"}
             </Button>
           )}
         </ModalFooter>
@@ -633,14 +683,11 @@ function ScopeDialog({
   );
 }
 
-// erasure.export's default `section_limit`.
-const SECTION_LIMIT = 10_000;
-
-const SECTIONS = ["memory", "knowledge", "conversations", "conversation_threads", "agent_events", "audit_log"] as const;
-
-/** The sections the export cut at their limit. */
-function truncatedSections(data: ErasureExport): string[] {
-  return SECTIONS.filter((s) => data[s].truncated).map((s) => s.replaceAll("_", " "));
+/** The CLI command that writes an export too large for this browser. */
+function exportCommand(scope: ErasureScope): string {
+  const flag = scope.scope_type === "user_id" ? "--user-id" : "--namespace";
+  const file = shellWord(`loom-export-${scope.scope_value}.json`);
+  return `loom erasure export ${flag} ${shellWord(scope.scope_value)} --out ${file}`;
 }
 
 /** One saga's state from erasure.status: where it stands and what the final census found.

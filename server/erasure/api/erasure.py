@@ -27,7 +27,7 @@ from pydantic import (
 
 from server.core.hashing import valid_unicode
 from server.core.naming import RESERVED_REFUSED, is_reserved_name
-from server.core.read_envelope import AudienceEcho, AudienceInput
+from server.core.read_envelope import AudienceEcho, AudienceInput, NextCall
 from server.erasure.domain.scopes import (
     parse_namespace_list,
     parse_session_scope,
@@ -38,8 +38,8 @@ from server.operations.base import MCP_HIDDEN
 from server.operations.reply_shape import ReplyChars
 
 ScopeType = Literal["user_id", "namespace", "namespace_list", "session", "speaker"]
-# An export reads a user or namespaces, never one session.
-ExportScopeType = Literal["user_id", "namespace", "namespace_list"]
+# An export reads a user, namespaces or a person from a preview, never one session.
+ExportScopeType = Literal["user_id", "namespace", "namespace_list", "speaker"]
 ErasureStatus = Literal["in_progress", "completed", "failed"]
 
 
@@ -460,12 +460,14 @@ class ErasureStatusOutput(BaseModel):
 class ErasureExportInput(AudienceInput):
     org: str
     # `user_id` exports one user's rows across the org (org admin only); `namespace` exports
-    # one namespace (admin on it); `namespace_list` exports several (org admin only). There
-    # is no session export.
+    # one namespace (admin on it); `namespace_list` exports several (org admin only);
+    # `speaker` exports what a person erasure's preview found of one person (who may
+    # preview those namespaces may export it). There is no session export.
     scope_type: ExportScopeType
-    # The user id, the namespace, or (for `namespace_list`) a JSON array of 1–500 names or
-    # {"namespaces": [...]}; never a mirror's or code store's name (`acl-` or `crs-` and 24
-    # hex digits).
+    # The user id, the namespace, (for `namespace_list`) a JSON array of 1–500 names or
+    # {"namespaces": [...]}, never a mirror's or code store's name (`acl-` or `crs-` and 24
+    # hex digits), or (for `speaker`) the request a preview's answer builds
+    # (`loom.erasure.speaker_request_from_preview`), whose `preview_id` names the record.
     scope_value: str
     requester: str = Field(..., description="email or service account requesting the export")
     include_tombstoned: bool = Field(
@@ -473,9 +475,16 @@ class ErasureExportInput(AudienceInput):
         description="Include tombstoned memory and conversation rows. Default True: subject "
         "has the right to know what was held about them, even if pending deletion.",
     )
-    # Per-section caps. If a section exceeds, `truncated[section]=True` is set.
-    # 10k rows is enough for an internal admin tool; ops can re-query CH for the rest.
+    # Rows per section on one page; a section with more names the call that reads its next
+    # page in its `next`.
     section_limit: int = Field(default=10_000, ge=1, le=100_000)
+    cursor: str = Field(
+        default="",
+        max_length=4096,
+        description="A section's `next.arguments.cursor`: the call then answers that "
+        "section's next page alone, as of the first page. Unset: the first page of every "
+        "section.",
+    )
 
     @model_validator(mode="after")
     def _scope_is_valid(self) -> ErasureExportInput:
@@ -490,46 +499,102 @@ class ErasureExportInput(AudienceInput):
                     "namespace_list scope_value names a namespace holding a lone surrogate "
                     "(half of a UTF-16 pair), which UTF-8 cannot encode"
                 )
+        elif self.scope_type == "speaker":
+            scope = parse_speaker_scope(self.scope_value)  # its ValueError names the field
+            if scope.hashed or not scope.preview_id:
+                raise ValueError(
+                    "speaker scope_value is the request a preview's answer builds, with its "
+                    "preview_id"
+                )
         return self
 
 
 class ErasureExportSection(BaseModel):
     rows: list[dict[str, object]]
     count: int
+    # More rows follow: `next` reads them.
     truncated: bool = False
+    # The call that answers this section's next page; None on its last page.
+    next: NextCall | None = None
+
+
+class ExportMatchedId(BaseModel):
+    """One of the person's upstream ids the preview matched, as its hash: never in clear."""
+
+    kind: str
+    id_sha256: str
+    # How the preview found it.
+    step: str
+
+
+class ExportPersonScope(BaseModel):
+    # The namespaces the preview searched that this export read.
+    namespaces: list[str]
+    # The Loom user ids among the person's emails, whose own rows the per-user sections
+    # hold in an export by an org-wide admin; [] for a person who is no Loom user.
+    user_ids: list[str] = Field(default_factory=list)
 
 
 class ErasureExportOutput(AudienceEcho):
-    # When the export was read (UTC).
+    # When this page was read (UTC).
     exported_at: datetime
+    # The instant every page of the export answers as of: the first page's read.
+    as_of: datetime
     org: str
     # Echo of the requested scope kind.
     scope_type: ExportScopeType
-    # Echo of the requested user id, namespace or namespace list.
+    # Echo of the requested user id, namespace, namespace list or person request.
     scope_value: str
     # Echo of who asked for the export.
     requester: str
-    # Rows returned per section (`memory`, `knowledge`, `conversations`,
-    # `conversation_threads`, `agent_events`, `audit_log`): at most `section_limit`, and
-    # the section's `truncated` says more exist.
+    # Rows this page returns per section it holds: at most `section_limit` each, more only
+    # where rows tie on the section's key at the page's end.
     counts: dict[str, int]
+    # The per-user sections: in a `user_id`, `namespace` or `namespace_list` export, and in
+    # an org-wide admin's `speaker` export of a person who is a Loom user. A continuation
+    # holds only the section its cursor names; every other section is null.
     # `loom.memory` rows in scope (under the Postgres authority, its heads); tombstoned rows
     # too when `include_tombstoned`.
-    memory: ErasureExportSection
+    memory: ErasureExportSection | None = None
     # Knowledge chunk rows of the namespaces, or every one the user wrote for a `user_id` scope.
-    knowledge: ErasureExportSection
+    knowledge: ErasureExportSection | None = None
     # Turns and saved messages in scope with their `sensitivity`, up to
-    # `erasure_export_conversation_max_bytes` of text plus the turn that crosses it.
+    # `erasure_export_conversation_max_bytes` of text a page plus the turn that crosses it.
     # `is_saved` marks a saved message, 'high' marks text that reads as high, and
     # tombstoned rows come too when `include_tombstoned`.
-    conversations: ErasureExportSection
-    # Threads in scope with their title, metadata and `sensitivity`, capped by
-    # `section_limit` rows only (no byte budget).
-    conversation_threads: ErasureExportSection
+    conversations: ErasureExportSection | None = None
+    # Threads in scope with their title, metadata and `sensitivity`.
+    conversation_threads: ErasureExportSection | None = None
     # Per-request ledger rows in scope, newest first.
-    agent_events: ErasureExportSection
-    # Audit rows in scope; for `user_id`, rows whose subject mentions the user id.
-    audit_log: ErasureExportSection
+    agent_events: ErasureExportSection | None = None
+    # Audit rows in scope, newest first; for `user_id`, rows whose subject mentions the user id.
+    audit_log: ErasureExportSection | None = None
+    # The read receipts the requester may see (as `audit.reads` shows them) of the scope's
+    # namespaces, or naming the user or the person, kept within the receipt retention
+    # before `as_of`; a private receipt only for a platform admin, as codes and ids.
+    read_receipts: ErasureExportSection | None = None
+    # A `speaker` export's sections. `items`: each document the preview listed with only
+    # the person's passages, read from its current text.
+    items: ErasureExportSection | None = None
+    # The documents, memories and shadow rows built from the person's items that quote or
+    # name them, which the requester administers, with their current text.
+    derived_rows: ErasureExportSection | None = None
+    # The decisions that quote the person, which the requester administers, with their text.
+    decisions: ErasureExportSection | None = None
+    # The rows the requester added from the identifier search and kept, each marked
+    # `added` with the lines that matched, as the requester reads them now.
+    added_rows: ErasureExportSection | None = None
+    # A `speaker` export's fields, on its first page: the person's upstream ids the preview
+    # matched, as hashes with the step that found each.
+    matched_ids: list[ExportMatchedId] | None = None
+    # The namespaces of the request the preview record no longer holds: nothing of them is
+    # in this export.
+    unchecked: list[str] | None = None
+    scope: ExportPersonScope | None = None
+    # What the export covers, for the requester's kind of view, and what it leaves out.
+    scope_sentence: str | None = None
+    # What a user erasure erases, which no person erasure does.
+    user_erasure_sentence: str | None = None
 
 
 class ErasureListInput(ReplyChars):

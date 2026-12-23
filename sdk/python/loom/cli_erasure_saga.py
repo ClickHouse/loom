@@ -1,10 +1,9 @@
-"""`loom erasure request` and `loom erasure export`: erase or export what is filed under a
-user id, or one or more namespaces; `loom erasure speaker erase`, `loom erasure status` and
-`loom erasure list`: erase what a saved speaker preview answered, and follow the erasures.
+"""`loom erasure request`: erase what is filed under a user id, or one or more namespaces;
+`loom erasure speaker erase`, `loom erasure status` and `loom erasure list`: erase what a
+saved speaker preview answered, and follow the erasures.
 
   loom erasure request --user-id u-42 --reference PRIV-4411 --confirm erase
   loom erasure request --namespace team-x --namespace team-y
-  loom erasure export --user-id u-42 --out u-42.json
   loom erasure speaker erase --preview-file ana.json --reference PRIV-4411 --confirm erase
   loom erasure speaker erase --preview-file ana.json --report REPORT_ID --confirm erase
   loom erasure status ERASURE_ID
@@ -13,7 +12,6 @@ user id, or one or more namespaces; `loom erasure speaker erase`, `loom erasure 
 `request` prints what the scope erases, in which org on which server, and asks for the
 word before it sends anything; it prints what the erasure did and left, as `status` does,
 and exits 1 when it failed. Under --json it prints the server's answer alone on stdout.
-`export` writes the server's answer to a new file only you can read and prints its counts.
 
 `erase` reads a file `loom erasure speaker preview --save` wrote and sends the request
 built from it (`loom.erasure.speaker_request_from_preview`). Before it asks, it prints the
@@ -35,7 +33,7 @@ import sys
 from collections.abc import AsyncIterator, Mapping, Sequence
 from typing import Any, Final, TextIO
 
-from loom import cli_output, cli_text
+from loom import cli_erasure_export, cli_output, cli_text
 from loom._address import server_shown
 from loom.cli_curator import _line, _session, _session_options
 from loom.cli_docs import _escaped, text_out
@@ -44,16 +42,6 @@ from loom.errors import LoomError, NotAppliedError
 CONFIRM_WORD: Final = "erase"
 NAME_ONLY_LINES: Final = 50
 LIST_DEFAULT: Final = 20
-SECTION_LIMIT: Final = 10_000
-# The sections of an export, as its answer names them.
-_SECTIONS: Final = (
-    "memory",
-    "knowledge",
-    "conversations",
-    "conversation_threads",
-    "agent_events",
-    "audit_log",
-)
 _SEP: Final = "  "
 _DOT: Final = " · "
 _STALE: Final = (
@@ -132,20 +120,7 @@ def add_saga_parsers(cmds: Any) -> None:
     )
     request.add_argument("--json", action="store_true", help="print the server's answer")
     _session_options(request)
-    export = cmds.add_parser(
-        "export", help="what Loom holds for a user id or namespaces, as one JSON file"
-    )
-    _scope_options(export)
-    export.add_argument(
-        "--out", metavar="FILE", required=True, help="a new file to write, readable by you only"
-    )
-    export.add_argument(
-        "--section-limit",
-        type=int,
-        default=SECTION_LIMIT,
-        help=f"rows a section, 1 to 100000 (default {SECTION_LIMIT})",
-    )
-    _session_options(export)
+    cli_erasure_export.add_export_parser(cmds, _scope_options)
     status = cmds.add_parser("status", help="one erasure: what it did and what is left")
     status.add_argument("erasure_id", metavar="ERASURE_ID")
     status.add_argument("--json", action="store_true", help="print the server's answer")
@@ -686,65 +661,6 @@ def run_request(args: argparse.Namespace, base_url: str | None) -> int:
     return 1 if answer.get("status") == "failed" else 0
 
 
-async def _export(
-    args: argparse.Namespace, base_url: str | None, scope: tuple[str, str], requester: str
-) -> Any:
-    from loom.erasure import ErasureClient
-
-    async with _agent(args, base_url) as agent:
-        return await ErasureClient(agent).export(
-            scope_type=scope[0],
-            scope_value=scope[1],
-            requester=requester,
-            section_limit=args.section_limit,
-        )
-
-
-def export_lines(path: str, answer: Mapping[str, Any]) -> list[str]:
-    """The counts of an export written to `path`, and the sections cut at the limit."""
-    counts = answer.get("counts") or {}
-    found = ", ".join(f"{key.replace('_', ' ')} {int(counts.get(key) or 0):,}" for key in _SECTIONS)
-    lines = [f"Exported to {_escaped(path)}: {found}"]
-    cut = [key.replace("_", " ") for key in _SECTIONS if (answer.get(key) or {}).get("truncated")]
-    if cut:
-        lines.append(
-            f"Stopped at the limit in {', '.join(cut)}: raise --section-limit for the rest"
-        )
-    return lines
-
-
-def _write_new(path: str, data: Any) -> None:
-    """Write `data` as JSON to a new file only its owner can read: an existing file or a
-    link at `path` is refused, never followed or overwritten."""
-    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
-    with os.fdopen(os.open(path, flags, 0o600), "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2, default=str)
-
-
-def run_export(args: argparse.Namespace, base_url: str | None) -> int:
-    """Run `loom erasure export`."""
-    if not 1 <= args.section_limit <= 100_000:
-        print("loom erasure: --section-limit takes 1 to 100000", file=sys.stderr)
-        return 2
-    if os.path.lexists(args.out):
-        print(f"loom erasure: {_escaped(args.out)} exists: name a new file", file=sys.stderr)
-        return 2
-    scope = scope_of(args)
-    try:
-        requester = _requester(args, base_url)
-        answer = asyncio.run(_export(args, base_url, scope, requester))
-    except LoomError as e:
-        return _refused(e)
-    try:
-        _write_new(args.out, answer)
-    except OSError as e:
-        print(f"loom erasure: {_line(e)}", file=sys.stderr)
-        return 1
-    print("\n".join(export_lines(args.out, answer)))
-    cli_output.print_notes(answer)
-    return 0
-
-
 BY_EMAIL_NOT_READY: Final = (
     "Not every Loom replica can find erasures by email yet; retry in a minute."
 )
@@ -810,11 +726,9 @@ __all__ = [
     "add_erase_parser",
     "add_saga_parsers",
     "erase_words",
-    "export_lines",
     "list_lines",
     "person_text",
     "run_erase",
-    "run_export",
     "run_list",
     "run_request",
     "run_status",

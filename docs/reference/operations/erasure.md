@@ -18,27 +18,39 @@ Export the rows about a user, a namespace or a list of namespaces, each section 
 | --- | --- | --- | --- |
 | `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
-| `scope_type` | `Literal['user_id', 'namespace', 'namespace_list']` | required | `user_id` exports one user's rows across the org (org admin only); `namespace` exports one namespace (admin on it); `namespace_list` exports several (org admin only). |
-| `scope_value` | `str` | required | The user id, the namespace, or (for `namespace_list`) a JSON array of 1–500 names or {"namespaces": [...]}; never a mirror's or code store's name (`acl-` or `crs-` and 24 hex digits). |
+| `scope_type` | `Literal['user_id', 'namespace', 'namespace_list', 'speaker']` | required | `user_id` exports one user's rows across the org (org admin only); `namespace` exports one namespace (admin on it); `namespace_list` exports several (org admin only); `speaker` exports what a person erasure's preview found of one person… |
+| `scope_value` | `str` | required | The user id, the namespace, (for `namespace_list`) a JSON array of 1–500 names or {"namespaces": [...]}, never a mirror's or code store's name (`acl-` or `crs-` and 24 hex digits), or (for `speaker`) the request a preview's answer builds… |
 | `requester` | `str` | required | email or service account requesting the export |
 | `include_tombstoned` | `bool` | `True` | Include tombstoned memory and conversation rows. |
-| `section_limit` | `int` | `10000` | Per-section caps. |
+| `section_limit` | `int` | `10000` | Rows per section on one page; a section with more names the call that reads its next page in its `next`. |
+| `cursor` | `str` | `''` | A section's `next.arguments.cursor`: the call then answers that section's next page alone, as of the first page. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `exported_at` | `datetime` | When the export was read (UTC). |
+| `exported_at` | `datetime` | When this page was read (UTC). |
+| `as_of` | `datetime` | The instant every page of the export answers as of: the first page's read. |
 | `org` | `str` | The tenant (first element of the identity tuple). |
-| `scope_type` | `Literal['user_id', 'namespace', 'namespace_list']` | Echo of the requested scope kind. |
-| `scope_value` | `str` | Echo of the requested user id, namespace or namespace list. |
+| `scope_type` | `Literal['user_id', 'namespace', 'namespace_list', 'speaker']` | Echo of the requested scope kind. |
+| `scope_value` | `str` | Echo of the requested user id, namespace, namespace list or person request. |
 | `requester` | `str` | Echo of who asked for the export. |
-| `counts` | `dict[str, int]` | Rows returned per section (`memory`, `knowledge`, `conversations`, `conversation_threads`, `agent_events`, `audit_log`): at most `section_limit`, and the section's `truncated` says more exist. |
-| `memory` | `ErasureExportSection` | `loom.memory` rows in scope (under the Postgres authority, its heads); tombstoned rows too when `include_tombstoned`. |
-| `knowledge` | `ErasureExportSection` | Knowledge chunk rows of the namespaces, or every one the user wrote for a `user_id` scope. |
-| `conversations` | `ErasureExportSection` | Turns and saved messages in scope with their `sensitivity`, up to `erasure_export_conversation_max_bytes` of text plus the turn that crosses it. |
-| `conversation_threads` | `ErasureExportSection` | Threads in scope with their title, metadata and `sensitivity`, capped by `section_limit` rows only (no byte budget). |
-| `agent_events` | `ErasureExportSection` | Per-request ledger rows in scope, newest first. |
-| `audit_log` | `ErasureExportSection` | Audit rows in scope; for `user_id`, rows whose subject mentions the user id. |
+| `counts` | `dict[str, int]` | Rows this page returns per section it holds: at most `section_limit` each, more only where rows tie on the section's key at the page's end. |
+| `memory` | `ErasureExportSection \| None` | The per-user sections: in a `user_id`, `namespace` or `namespace_list` export, and in an org-wide admin's `speaker` export of a person who is a Loom user. |
+| `knowledge` | `ErasureExportSection \| None` | Knowledge chunk rows of the namespaces, or every one the user wrote for a `user_id` scope. |
+| `conversations` | `ErasureExportSection \| None` | Turns and saved messages in scope with their `sensitivity`, up to `erasure_export_conversation_max_bytes` of text a page plus the turn that crosses it. |
+| `conversation_threads` | `ErasureExportSection \| None` | Threads in scope with their title, metadata and `sensitivity`. |
+| `agent_events` | `ErasureExportSection \| None` | Per-request ledger rows in scope, newest first. |
+| `audit_log` | `ErasureExportSection \| None` | Audit rows in scope, newest first; for `user_id`, rows whose subject mentions the user id. |
+| `read_receipts` | `ErasureExportSection \| None` | The read receipts the requester may see (as `audit.reads` shows them) of the scope's namespaces, or naming the user or the person, kept within the receipt retention before `as_of`; a private receipt only for a platform admin, as codes and… |
+| `items` | `ErasureExportSection \| None` | A `speaker` export's sections. |
+| `derived_rows` | `ErasureExportSection \| None` | The documents, memories and shadow rows built from the person's items that quote or name them, which the requester administers, with their current text. |
+| `decisions` | `ErasureExportSection \| None` | The decisions that quote the person, which the requester administers, with their text. |
+| `added_rows` | `ErasureExportSection \| None` | The rows the requester added from the identifier search and kept, each marked `added` with the lines that matched, as the requester reads them now. |
+| `matched_ids` | `list[ExportMatchedId] \| None` | A `speaker` export's fields, on its first page: the person's upstream ids the preview matched, as hashes with the step that found each. |
+| `unchecked` | `list[str] \| None` | The namespaces of the request the preview record no longer holds: nothing of them is in this export. |
+| `scope` | `ExportPersonScope \| None` |  |
+| `scope_sentence` | `str \| None` | What the export covers, for the requester's kind of view, and what it leaves out. |
+| `user_erasure_sentence` | `str \| None` | What a user erasure erases, which no person erasure does. |
 
 ## `erasure.list`
 

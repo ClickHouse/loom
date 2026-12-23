@@ -16907,7 +16907,7 @@
     "erasure": {
      "prog": "loom erasure",
      "usage": null,
-     "description": "`loom erasure speaker preview`: where one person's words and items are across sources;\n`loom erasure request` and `export` (`loom.cli_erasure_saga`) erase or export what is filed\nunder a user id or namespaces; `loom erasure speaker erase`, `status` and `list` erase what\na saved preview answered and follow the erasures; `loom erasure suppressions`\n(`loom.cli_erasure_suppressions`) lists the words they keep out of later syncs and removes\nan entry.\n\n  loom erasure speaker preview --namespace eng --email ana@acme.com [--speaker-name \"Ana R.\"]... [--save ana.json]\n  loom erasure speaker preview --all-namespaces --email ana@acme.com\n  loom erasure speaker preview --namespace code-app --email ana@acme.com --upstream-id github:octo\n  loom erasure speaker preview --from-preview ana.json --speaker-name \"Ana R.\" --skip-document eng/ADDRESS --save ana.json\n  loom erasure speaker preview --from-preview ana.json --leave-out-slack-user-id U0123ABC --save ana.json\n  loom erasure speaker preview --unchecked-from ana.json --save ana-2.json\n  loom erasure speaker preview --from-preview ana.json --add-rows rows.json --skip-document eng/MEMORY_ID --save ana.json\n\nLists, per namespace, the documents and turns that match the person (by email, Slack\nmember id, account or name) in meetings, chats and written threads, each account matched\nwith how it was found, a repository's change-history rows by the person's login, the\nmirrors of per-item sources, what could not be checked and why, names the person may\nappear under, titles that name them, documents on legal hold, and the decisions that\nquote or name them. Nothing is changed: the server keeps a record of what it listed\n(hashes, no text) for the erasure to read, and one audit row with the identifiers hashed;\nthe matched accounts are printed for you and stored nowhere. A Slack member id found from\nthe email that is not this person's is left out with --leave-out-slack-user-id. Each\ndocument line ends with its NS/ADDRESS, the token --skip-document takes to leave that document out\nof a later preview. --save writes the request and answer to a file only you can read;\n--from-preview reads one back and previews again with what the flags add.\n--unchecked-from reads one back and previews the next 500 namespaces it did not check,\nfor the same person; the answer, and the file --save writes, list the rest as not\nchecked, so further previews reach every namespace once.\nAfter the preview it prints the identifier search, a shell script over the forms that\nname the person, which writes rows.json; --add-rows reads that file, and each row found\nis read again and listed with the lines that name the person and what the erasure does\nwith it. --skip-document NS/ADDRESS or NS/MEMORY_ID leaves an added row out too, and\n--from-preview carries the saved preview's added rows and leave-outs.\nNeeds admin on each namespace (an org admin for several, or for --all-namespaces).\n--json prints the server's answer and no lines. Exit 0 on an answer, 1 when the server\nrefuses, 2 on a usage error.\n",
+     "description": "`loom erasure speaker preview`: where one person's words and items are across sources;\n`loom erasure request` (`loom.cli_erasure_saga`) erases what is filed under a user id or\nnamespaces, and `export` and `speaker export` (`loom.cli_erasure_export`) write what Loom\nholds for them or for the person a saved preview found into one file; `loom erasure speaker\nerase`, `status` and `list` erase what a saved preview answered and follow the erasures;\n`loom erasure suppressions` (`loom.cli_erasure_suppressions`) lists the words they keep out\nof later syncs and removes an entry.\n\n  loom erasure speaker preview --namespace eng --email ana@acme.com [--speaker-name \"Ana R.\"]... [--save ana.json]\n  loom erasure speaker preview --all-namespaces --email ana@acme.com\n  loom erasure speaker preview --namespace code-app --email ana@acme.com --upstream-id github:octo\n  loom erasure speaker preview --from-preview ana.json --speaker-name \"Ana R.\" --skip-document eng/ADDRESS --save ana.json\n  loom erasure speaker preview --from-preview ana.json --leave-out-slack-user-id U0123ABC --save ana.json\n  loom erasure speaker preview --unchecked-from ana.json --save ana-2.json\n  loom erasure speaker preview --from-preview ana.json --add-rows rows.json --skip-document eng/MEMORY_ID --save ana.json\n  loom erasure speaker export --preview-file ana.json --out ana-export.json\n  loom erasure export --user-id u-42 --out u-42.json\n\nLists, per namespace, the documents and turns that match the person (by email, Slack\nmember id, account or name) in meetings, chats and written threads, each account matched\nwith how it was found, a repository's change-history rows by the person's login, the\nmirrors of per-item sources, what could not be checked and why, names the person may\nappear under, titles that name them, documents on legal hold, and the decisions that\nquote or name them. Nothing is changed: the server keeps a record of what it listed\n(hashes, no text) for the erasure to read, and one audit row with the identifiers hashed;\nthe matched accounts are printed for you and stored nowhere. A Slack member id found from\nthe email that is not this person's is left out with --leave-out-slack-user-id. Each\ndocument line ends with its NS/ADDRESS, the token --skip-document takes to leave that document out\nof a later preview. --save writes the request and answer to a file only you can read;\n--from-preview reads one back and previews again with what the flags add.\n--unchecked-from reads one back and previews the next 500 namespaces it did not check,\nfor the same person; the answer, and the file --save writes, list the rest as not\nchecked, so further previews reach every namespace once.\nAfter the preview it prints the identifier search, a shell script over the forms that\nname the person, which writes rows.json; --add-rows reads that file, and each row found\nis read again and listed with the lines that name the person and what the erasure does\nwith it. --skip-document NS/ADDRESS or NS/MEMORY_ID leaves an added row out too, and\n--from-preview carries the saved preview's added rows and leave-outs.\nNeeds admin on each namespace (an org admin for several, or for --all-namespaces).\n--json prints the server's answer and no lines. Exit 0 on an answer, 1 when the server\nrefuses, 2 on a usage error.\n",
      "epilog": null,
      "formatter_class": "argparse:RawDescriptionHelpFormatter",
      "add_help": true,
@@ -17574,11 +17574,183 @@
                "metavar": null
               }
              ]
+            },
+            "export": {
+             "prog": "loom erasure speaker export",
+             "usage": null,
+             "description": "Write what a saved preview found of one person (erasure.export) into one JSON file: each listed document with only the person's passages, the derived rows and decisions that quote them, the rows you added, the read receipts naming them and, for an org admin, a Loom user's own rows. Needs admin on the preview's namespaces. Exit 0 once every page is written; 1 when the server refuses or does not answer; 2 on a usage error.",
+             "epilog": null,
+             "formatter_class": "argparse:HelpFormatter",
+             "add_help": true,
+             "allow_abbrev": true,
+             "defaults": {},
+             "groups": [
+              {
+               "title": "positional arguments",
+               "description": null,
+               "dests": []
+              },
+              {
+               "title": "options",
+               "description": null,
+               "dests": [
+                "help",
+                "preview_file",
+                "requester",
+                "out",
+                "section_limit",
+                "json",
+                "org",
+                "server",
+                "profile"
+               ]
+              }
+             ],
+             "mutually_exclusive": [],
+             "arguments": [
+              {
+               "option_strings": [
+                "-h",
+                "--help"
+               ],
+               "dest": "help",
+               "action": "_HelpAction",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "show this help message and exit",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--preview-file"
+               ],
+               "dest": "preview_file",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "a file --save wrote",
+               "metavar": "FILE"
+              },
+              {
+               "option_strings": [
+                "--requester"
+               ],
+               "dest": "requester",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "who asked for it (default: the signed-in subject)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--out"
+               ],
+               "dest": "out",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "a new file to write, readable by you only",
+               "metavar": "FILE"
+              },
+              {
+               "option_strings": [
+                "--section-limit"
+               ],
+               "dest": "section_limit",
+               "action": "_StoreAction",
+               "default": 10000,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "builtins:int",
+               "required": false,
+               "help": "rows a section on one page, 1 to 100000 (default 10000)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--json"
+               ],
+               "dest": "json",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "print {path, bytes, sections} as JSON",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--org"
+               ],
+               "dest": "org",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "its org (default: the token's)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--server"
+               ],
+               "dest": "server",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--profile"
+               ],
+               "dest": "profile",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "credentials profile (default: LOOM_PROFILE or 'default')",
+               "metavar": null
+              }
+             ]
             }
            },
            "aliases_of": {
             "preview": "loom erasure speaker preview",
-            "erase": "loom erasure speaker erase"
+            "erase": "loom erasure speaker erase",
+            "export": "loom erasure speaker export"
            },
            "choices_help": [
             {
@@ -17590,6 +17762,11 @@
              "dest": "erase",
              "help": "erase what a saved preview answered (admins of its namespaces)",
              "metavar": "erase"
+            },
+            {
+             "dest": "export",
+             "help": "what a saved preview found of the person, as one JSON file",
+             "metavar": "export"
             }
            ]
           }
@@ -17793,7 +17970,7 @@
         "export": {
          "prog": "loom erasure export",
          "usage": null,
-         "description": null,
+         "description": "Write what Loom holds for a user id or namespaces (erasure.export) into one JSON file, every page of every section: memory, knowledge, conversations and their threads, the request ledger, the audit log and the read receipts you may see. A user id needs an org admin, a namespace its admin, several namespaces an org admin. Exit 0 once every page is written; 1 when the server refuses or does not answer; 2 on a usage error.",
          "epilog": null,
          "formatter_class": "argparse:HelpFormatter",
          "add_help": true,
@@ -17815,6 +17992,7 @@
             "requester",
             "out",
             "section_limit",
+            "json",
             "org",
             "server",
             "profile"
@@ -17919,7 +18097,22 @@
            "nargs": null,
            "type": "builtins:int",
            "required": false,
-           "help": "rows a section, 1 to 100000 (default 10000)",
+           "help": "rows a section on one page, 1 to 100000 (default 10000)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--json"
+           ],
+           "dest": "json",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "print {path, bytes, sections} as JSON",
            "metavar": null
           },
           {
@@ -72536,7 +72729,7 @@
     },
     {
      "dest": "erasure",
-     "help": "Erase or export what is filed under a user id or namespaces; preview one person's words and items across a namespace's sources, with the accounts matched, what could not be checked, names they may appear under and titles that name them, and erase what the preview answered; follow the erasures, and list or remove the words they keep out of later syncs (`loom erasure --help`).",
+     "help": "Erase what is filed under a user id or namespaces; preview one person's words and items across a namespace's sources, with the accounts matched, what could not be checked, names they may appear under and titles that name them, and erase what the preview answered; export what Loom holds for a user, namespaces or a preview into one file; follow the erasures, and list or remove the words they keep out of later syncs (`loom erasure --help`).",
      "metavar": "erasure"
     },
     {
