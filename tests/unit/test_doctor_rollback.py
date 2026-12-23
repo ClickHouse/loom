@@ -12,6 +12,7 @@ import pytest
 from server.cli import doctor, doctor_rollback
 from server.cli.doctor import FAIL, PASS, WARN
 from server.core.label_scope import LABEL_MIGRATION, LABEL_READER_MIGRATION, LABELLED_TABLES
+from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 
 NOW_MS = 10_000_000_000
 BETWEEN = LABEL_READER_MIGRATION + 1  # a target that reads labels and does not write them
@@ -108,11 +109,34 @@ def test_an_audit_row_alone_fails_too() -> None:
     assert grade == FAIL and "bot:y" in detail
 
 
-def test_the_audit_read_takes_the_copies_too() -> None:
-    """Fails when the audit rows of a copy, which carry its label's writer rule as a
-    `memory.set` row does, are left out: a bot that only copies would pass the check."""
-    for op in ("memory.set", "knowledge.upsert", "memory.copy_to", "memory.cross_promote"):
-        assert f"'{op}'" in doctor_rollback._AUDIT_WRITERS
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_a_bot_that_only_copies_fails_by_name() -> None:
+    """Run on clickhouse-local over audit rows: fails when the audit rows of a copy, which
+    carry its label's writer rule as a `memory.set` row does, are left out of the read, so
+    a bot that only copies would pass the check. A person's copy and a bot's read are not
+    writers under the bot rule."""
+    audit = [
+        ("memory.copy_to", "bot:copier", "bot"),
+        ("memory.cross_promote", "bot:promoter", "bot"),
+        ("memory.copy_to", "human:alice", "person"),
+        ("memory.get", "bot:reader", "bot"),
+    ]
+    seed = "INSERT INTO loom.audit_log (event_type, org, namespace, actor, subject, request_id) "
+    seed += "VALUES " + ", ".join(
+        f"('{op}', 'acme', 'notes', '{actor}', '{json.dumps({'writer_rule': rule})}', '')"
+        for op, actor, rule in audit
+    )
+    fake = FakeCH()
+
+    def query(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return (
+            run([ddl("audit_log"), seed], sql, params) if "audit_log" in sql else fake(sql, params)
+        )
+
+    out = doctor_rollback.rollback_checks(BETWEEN, query=query)
+    grade, detail = {name: (g, d) for name, g, d in out}["rollback_bot_writers"]
+    assert grade == FAIL and detail.startswith("2 bot writer(s)")
+    assert "bot:copier" in detail and "bot:promoter" in detail
 
 
 def test_writers_outside_the_quiet_period_pass_and_are_listed() -> None:

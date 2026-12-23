@@ -169,7 +169,7 @@ async def recount_pass(org: str) -> Counter[str]:
 
 async def rebuild_target(org: str, target: str) -> Counter[str]:
     """Recount every entry the summary holds for `target` and every one its rows carry.
-    A read at its bound, the summary's (`namespace_labels.ENTRIES_READ_MAX`) or the rows'
+    A read at its bound, the summary's (`namespace_labels.entries_of`) or the rows'
     (`label_removals.CARRIED_MAX`), refuses rather than recount a part. Raises when a read
     or a count fails, with nothing written."""
     set_query_tag("label_upkeep.rebuild")

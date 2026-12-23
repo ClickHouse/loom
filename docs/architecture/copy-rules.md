@@ -539,7 +539,7 @@ A rule deleted and saved again under the same id gets a new `created_at`. A run 
 A run [does not propose again](#what-a-run-does-not-propose-again) a text a person deleted from the destination. How often that rule applies on a deployment depends on how often people remove copies. No operation, command or dashboard figure answers that: a list hides deleted rows, and a deleted copy no longer says which rule proposed it. An operator reads it from the database with one statement, for one organization:
 
 ```sql
-SELECT namespace,
+SELECT replaceRegexpOne(namespace, '~derived$', '') AS namespace,
        countIf(NOT tombstoned) AS live_copies,
        countIf(deleted) AS removed_copies,
        countIf(deleted AND startsWith(last_live_trace, 'copy_rule:')) AS removed_rule_copies
@@ -548,9 +548,11 @@ FROM
     SELECT toString(namespace) AS namespace,
            argMax(tombstoned_at IS NOT NULL, version) AS tombstoned,
            argMax(updated_at, version) AS head_updated_at,
+           argMax(source_trace, version) AS head_trace,
            argMaxIf(updated_at, version, tombstoned_at IS NULL) AS last_live_updated_at,
            argMaxIf(source_trace, version, tombstoned_at IS NULL) AS last_live_trace,
-           tombstoned AND head_updated_at > last_live_updated_at AS deleted
+           tombstoned AND head_updated_at > last_live_updated_at
+               AND head_trace != 'superseded:label' AS deleted
     FROM loom.memory_versions
     WHERE org = {org:String} AND cross_promoted_from_memory_id IS NOT NULL
     GROUP BY namespace, agent, user_id, session_id, memory_key
@@ -568,12 +570,12 @@ $ clickhouse-client --param_org=<org> --queries-file removed-copies.sql
 
 The statement is outside Loom's API, so no token scopes it: the `org` parameter is its tenant bound. It reads keys, versions, times, the lineage column and `source_trace`, and nothing of a memory's value. It writes nothing. It carries its own `SETTINGS` clause, which a session at `readonly = 2` allows and a session at `readonly = 1` refuses. It reads one organization's range of the history, since `org` leads the table's sort key, and ends after 60 seconds at most.
 
-| Column                | Counts                                                                                         |
-| --------------------- | ---------------------------------------------------------------------------------------------- |
-| `namespace`           | The namespace that holds the copies. The totals row (`WITH TOTALS`) is the organization's.     |
-| `live_copies`         | Copies whose newest version is not a tombstone.                                                |
-| `removed_copies`      | Copies a person removed.                                                                       |
-| `removed_rule_copies` | Removed copies whose last live version carries a rule's origin, `copy_rule:<rule>@<revision>`. |
+| Column                | Counts                                                                                                                           |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `namespace`           | The namespace that holds the copies, its derived shadow's counted with it. The totals row (`WITH TOTALS`) is the organization's. |
+| `live_copies`         | Copies whose newest version is not a tombstone.                                                                                  |
+| `removed_copies`      | Copies a person removed.                                                                                                         |
+| `removed_rule_copies` | Removed copies whose last live version carries a rule's origin, `copy_rule:<rule>@<revision>`.                                   |
 
 An organization with no copy answers no namespace row and a totals row of zeros.
 
@@ -583,21 +585,23 @@ How the statement reads:
 - **It reads the version history**, `loom.memory_versions`, not the current rows. A delete blanks the tombstone's `source_trace`, so which rule proposed a deleted copy is only on its last live version. An erasure deletes the history of the namespace it erases, so an erased namespace is in no column.
 - **No `FINAL`**: `version` is in the table's sort key and each aggregate takes the newest version of a key, so a version stored twice counts once.
 - **`tombstoned_at IS NOT NULL` is what is aggregated**, never the nullable column: an aggregate skips a `NULL` argument, so `argMax(tombstoned_at, version)` would answer the time of an earlier delete for a key that is live again.
-- **Removed by a person** (`deleted`): the key's newest version is a tombstone whose `updated_at` is later than that of its last live version. A version a caller meant to write stamps `updated_at`, and maintenance carries it forward (`written_now`, `server/memory/store/rows.py`).
+- **Removed by a person** (`deleted`): the key's newest version is a tombstone whose `updated_at` is later than that of its last live version, and whose own trace is not `superseded:label`. A version a caller meant to write stamps `updated_at`, and maintenance carries it forward (`written_now`, `server/memory/store/rows.py`).
+- **Both names of a destination**: a copy whose label names a namespace is stored in the destination's derived shadow (`<namespace>~derived`, [the copy's label](#the-copys-label)). A key is read under each name apart, and the outer query counts both under the destination's name. A labelled write or copy that stores a key under one name tombstones its live version under the other with the trace `superseded:label`, which keeps the lineage: that tombstone is the key's move, not a removal.
 
-| A copy that                                                                                                                             | Counts as                                                                                   |
-| --------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| is served, waits as a proposal, or was rejected as one                                                                                  | `live_copies`                                                                               |
-| was deleted with `memory.delete`, from the dashboard, or by `memory.apply` with the `delete` action                                     | `removed_copies`, and `removed_rule_copies` when its last live version's trace names a rule |
-| was removed by `memory.delete_version` of its current version, or by `memory.move` with `keep_redirect: false`                          | `removed_copies`, likewise                                                                  |
-| was removed by a namespace rollback                                                                                                     | `removed_copies`, likewise                                                                  |
-| was removed and is live again: a run proposed its edited source after a delete, or `memory.restore` brought back a copy a sweep removed | `live_copies`                                                                               |
-| expired and was swept                                                                                                                   | None                                                                                        |
-| was merged into another row by `memory.consolidate`                                                                                     | None                                                                                        |
-| was removed by `memory.clear`, or as the losing row of a duplicate's resolution                                                         | None                                                                                        |
-| was erased with its namespace                                                                                                           | None: its history is gone                                                                   |
+| A copy that                                                                                                                             | Counts as                                                                                                           |
+| --------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| is served, waits as a proposal, or was rejected as one                                                                                  | `live_copies`                                                                                                       |
+| was deleted with `memory.delete`, from the dashboard, or by `memory.apply` with the `delete` action                                     | `removed_copies`, and `removed_rule_copies` when its last live version's trace names a rule                         |
+| was removed by `memory.delete_version` of its current version, or by `memory.move` with `keep_redirect: false`                          | `removed_copies`, likewise                                                                                          |
+| was removed by a namespace rollback                                                                                                     | `removed_copies`, likewise                                                                                          |
+| was removed and is live again: a run proposed its edited source after a delete, or `memory.restore` brought back a copy a sweep removed | `live_copies`                                                                                                       |
+| expired and was swept                                                                                                                   | None                                                                                                                |
+| was merged into another row by `memory.consolidate`                                                                                     | None                                                                                                                |
+| was removed by `memory.clear`, or as the losing row of a duplicate's resolution                                                         | None                                                                                                                |
+| was superseded under one name of the destination by a labelled write or copy of its key under the other                                 | None: the version the write or copy stored under the other name counts there, as a copy when it carries the lineage |
+| was erased with its namespace                                                                                                           | None: its history is gone                                                                                           |
 
-Any other removal is classified by the same test: a tombstone that stamps `updated_at` counts, and one that carries it does not.
+Any other removal is classified by the same test: a tombstone that stamps `updated_at` counts, unless its trace is `superseded:label`, and one that carries it does not.
 
 What the figure says and leaves out:
 

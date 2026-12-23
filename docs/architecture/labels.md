@@ -112,8 +112,10 @@ Its `label_preview` counts:
 - the people and groups among them who read every namespace of the stored label and not
   every one of the new label (`persons_losing`, `groups_losing`): only a namespace added
   to the label takes reach away;
-- the rows a namespace taken out of the label withholds (`rows_withheld`), the estimated
-  rows of the `default_label` removal entries that lapse;
+- the rows the change withholds (`rows_withheld`), the estimated rows of every removal
+  entry of the namespace it lapses: those of a namespace taken out of the label, and the
+  `everyone` and `org_readable` ones once the change lets the public reach the namespace
+  as a working one ([lapsed removals](#lapsed-removals));
 - the namespace's admins among the people losing reach, at most 20 by subject, with their
   total, who lose its administration too;
 - whether the caller keeps reach (`caller_keeps`), as the gate answers it.
@@ -386,16 +388,18 @@ The same rule over the primitives before and after a change (`label_scope.with_c
 (`namespace_labels.lapse_preview`): `grants.revoke` with `dry_run` for `everyone` or
 `public`, and the default label's dry run. A preview reads the summary entries that name
 the namespaces the change reaches, or those of the targets it changes, at most
-`ENTRIES_READ_MAX` (a read that meets the bound logs the org and refuses 503 rather than
-undercount), and lists each target with the rows its newly lapsed entries hold by
-estimate. The estimate is the summary's, over the target and its derived shadow, so it can
-count shadow rows the caller cannot read; an entry no count has estimated yet adds
-nothing, and its target is listed as not counted (`counted: false`), its rows a lower
-bound. A target is listed only when it holds rows, or entries not yet counted, and the
-caller reads it (`authz.row_reach` answers yes): a target the caller does not read, or
-whose reach cannot be verified, leaves no name, count or absence in the reply. The list
-is cut at `LAPSE_PREVIEW_TARGETS_MAX` (200) after that filter. The default label's dry run
-applies both settings it changes, the default label and `working_for`, before it counts.
+`ENTRIES_READ_MAX` (100,000) or one more than `label_removals_max`, the larger. A read
+that meets the bound logs the org and refuses 503 rather than undercount; only an org
+past `label_removals_max`, whose rows with an entry every read already hides, meets it.
+The preview lists each target with the rows its newly lapsed entries hold by estimate.
+The estimate is the summary's, over the target and its derived shadow, so it can count
+shadow rows the caller cannot read; an entry no count has estimated yet adds nothing, and
+its target is listed as not counted (`counted: false`), its rows a lower bound. A target
+is listed only when it holds rows, or entries not yet counted, and the caller reads it
+(`authz.row_reach` answers yes): a target the caller does not read, or whose reach cannot
+be verified, leaves no name, count or absence in the reply. The list is cut at
+`LAPSE_PREVIEW_TARGETS_MAX` (200) after that filter. The default label's dry run applies
+both settings it changes, the default label and `working_for`, before it counts.
 
 A copy carries no label column as stored: it computes its own from what the source row
 passes on (`labels.label_for_copy`), so a removal the source carries, lapsed or not, stays

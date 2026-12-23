@@ -18,7 +18,7 @@ import dataclasses
 from collections import Counter
 from collections.abc import Collection, Iterable, Sequence
 from datetime import datetime
-from typing import Any, Final
+from typing import Final
 
 from server.core import ch, naming, pg
 from server.core.label_scope import (
@@ -28,7 +28,7 @@ from server.core.label_scope import (
     SummaryEntry,
     summary_entry,
 )
-from server.memory.store.label_sets import REMOVALS
+from server.memory.store.label_sets import REMOVAL_COLUMNS, REMOVALS, removal_row
 
 # not a setting: the entries one pass counts per org, the oldest count first
 RECOUNT_ENTRIES_PER_PASS: Final = 500
@@ -54,8 +54,6 @@ _WRITE_SETTINGS: Final = {"insert_quorum": "auto", "insert_quorum_parallel": 0, 
 _APPEND_ONLY: Final = frozenset({"loom.conversations", "loom.skills", "loom.chunks"})
 # The tables Postgres holds under its memory authority, counted there.
 _PG_HELD: Final = frozenset({"loom.memory", "loom.working_memory"})
-# Every column of the summary a written entry sets; `version` is its insert time.
-COLUMNS: Final = ("org", *SUMMARY_COLUMNS)
 
 
 class CarriedPastBound(RuntimeError):
@@ -65,21 +63,6 @@ class CarriedPastBound(RuntimeError):
 def counted(entry: SummaryEntry, rows: int, *, now: datetime) -> SummaryEntry:
     """`entry` as a count of `rows` leaves it: cleared at none, live with the count else."""
     return dataclasses.replace(entry, est_rows=rows, cleared=rows == 0, counted_at=now)
-
-
-def row_of(org: str, entry: SummaryEntry) -> dict[str, Any]:
-    """The full summary row of `entry`: every column of `COLUMNS`."""
-    return {
-        "org": org,
-        "namespace": entry.target,
-        "removed_namespace": entry.namespace,
-        "incarnation": entry.incarnation,
-        "rule": entry.rule,
-        "est_rows": entry.est_rows,
-        "counted_at": entry.counted_at,
-        "cleared": int(entry.cleared),
-        "actor": entry.actor,
-    }
 
 
 def counted_tables() -> list[str]:
@@ -139,7 +122,7 @@ WHERE org = $1 AND namespace = ANY($2)
 LIMIT $3
 """
 _WRITE_PG: Final = f"""
-INSERT INTO loom.label_removals ({", ".join(COLUMNS)})
+INSERT INTO loom.label_removals ({", ".join(REMOVAL_COLUMNS)})
 SELECT $1, r.target, r.ns, r.inc, r.rule, r.n, now(), r.cleared, r.actor
 FROM unnest($2::text[], $3::text[], $4::bigint[], $5::text[], $6::bigint[], $7::boolean[],
             $8::text[])
@@ -286,5 +269,5 @@ async def write_entries(org: str, entries: Sequence[SummaryEntry]) -> None:
         )
         return
     await ch.get_client().insert(
-        REMOVALS, [row_of(org, e) for e in entries], settings=dict(_WRITE_SETTINGS)
+        REMOVALS, [removal_row(org, e) for e in entries], settings=dict(_WRITE_SETTINGS)
     )

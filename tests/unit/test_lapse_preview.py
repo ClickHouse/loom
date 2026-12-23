@@ -26,6 +26,7 @@ from server.identity.api.models_grants import GrantsRevokeInput
 from server.identity.app import grants, token_grants
 from server.identity.domain.grants import GrantState
 from server.identity.store import grants as grants_repo
+from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
 
 ORG = "acme"
@@ -206,10 +207,16 @@ async def test_the_facts_are_read_from_the_grants_the_tree_and_the_label_state(
     assert (dict(p.incarnations), p.audience_public) == ({"n": 2}, frozenset())
 
 
-async def test_a_summary_read_at_its_bound_refuses(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(("least", "held_max", "cap"), [(200, 100, 200), (2, 100, 101)])
+async def test_a_summary_read_at_its_bound_refuses(
+    monkeypatch: pytest.MonkeyPatch, least: int, held_max: int, cap: int
+) -> None:
     """Fails when a read of the summary that returns as many rows as it may is taken as
-    the whole summary: a dry run would undercount."""
-    monkeypatch.setattr(namespace_labels, "ENTRIES_READ_MAX", 2)
+    the whole summary, so a dry run would undercount; or when the bound stays below one
+    entry past a raised `label_removals_max`, so a read of an org within the setting would
+    refuse."""
+    monkeypatch.setattr(namespace_labels, "ENTRIES_READ_MAX", least)
+    monkeypatch.setattr(settings, "label_removals_max", held_max)
     row = {
         "namespace": "t1",
         "removed_namespace": "n",
@@ -218,12 +225,15 @@ async def test_a_summary_read_at_its_bound_refuses(monkeypatch: pytest.MonkeyPat
         "est_rows": 1,
         "cleared": 0,
     }
-    ch = RecordingCH().on("FROM loom.label_removals", [row, row])
+    ch = RecordingCH().on("FROM loom.label_removals", [row] * (cap - 1), times=1)
+    ch.on("FROM loom.label_removals", [row] * cap)
     ch.install(monkeypatch)
+    assert len(await namespace_labels.entries_naming(ORG, ["n"])) == cap - 1
     with pytest.raises(LabelStateUnavailable):
         await namespace_labels.entries_naming(ORG, ["n"])
-    (read,) = ch.statements(kind="query_all")
-    assert "FINAL" in read.sql and read.params == {"org": ORG, "names": ["n"], "cap": 2}
+    reads = ch.statements(kind="query_all")
+    assert all("FINAL" in read.sql for read in reads)
+    assert [read.params for read in reads] == [{"org": ORG, "names": ["n"], "cap": cap}] * 2
 
 
 async def test_a_revoke_dry_run_reports_the_rows_and_a_person_none(

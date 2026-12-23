@@ -795,9 +795,10 @@ def _granted(grants: grant_cache.GrantMap, collections: Mapping[str, str]) -> fr
     return frozenset(ns for ns, rank in grants.ranks.items() if rank and ns in collections)
 
 
-# The summary entries one read of `entries_of` or `entries_naming` returns, at most; a read
-# that reaches it refuses rather than count too few.
-# not a setting: a statement bound, far above the entries `label_removals_max` lets an org hold
+# The least bound of one read of `entries_of` or `entries_naming`, which reads one entry
+# past `label_removals_max` when that is higher; a read that meets its bound refuses
+# rather than count too few.
+# not a setting: a statement bound, far above the default `label_removals_max`
 ENTRIES_READ_MAX: Final = 100_000
 # The statements that read the entries, every column, whose target or whose removed
 # namespace is one of the names asked.
@@ -838,27 +839,31 @@ async def entries_naming(org: str, names: Iterable[str]) -> tuple[SummaryEntry, 
 async def _entries(
     org: str, column: Literal["namespace", "removed_namespace"], names: Iterable[str]
 ) -> tuple[SummaryEntry, ...]:
-    """Raises `LabelStateUnavailable` when the read fails or meets `ENTRIES_READ_MAX`."""
+    """Raises `LabelStateUnavailable` when the read fails or meets its bound: one entry
+    past what `label_removals_max` lets the org hold, `ENTRIES_READ_MAX` at least, so a
+    read refuses only where the request scope already hides every row of the org that
+    carries an entry."""
     wanted = sorted(set(names))
     if not wanted:
         return ()
+    cap = max(ENTRIES_READ_MAX, settings.label_removals_max + 1)
     try:
         if pg.enabled():
-            rows = await pg.fetch_rows(_ENTRIES_PG[column], org, wanted, ENTRIES_READ_MAX)
+            rows = await pg.fetch_rows(_ENTRIES_PG[column], org, wanted, cap)
         else:
             with ch.query_tag("labels.entries"):
                 rows = await ch.get_client().query_all(
                     _ENTRIES_SQL[column],
-                    {"org": org, "names": wanted, "cap": ENTRIES_READ_MAX},
+                    {"org": org, "names": wanted, "cap": cap},
                     settings={**_READ_SETTINGS, **ch.decision_settings()},
                 )
     except Exception as e:
         raise LabelStateUnavailable() from e
-    if len(rows) >= ENTRIES_READ_MAX:
+    if len(rows) >= cap:
         log.warning(
             "label removals: a read of org %s's summary met its bound of %d entries; refused",
             log_value(org),
-            ENTRIES_READ_MAX,
+            cap,
         )
         raise LabelStateUnavailable()
     return tuple(label_scope.summary_entry(r) for r in rows)

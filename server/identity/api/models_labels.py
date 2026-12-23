@@ -111,7 +111,11 @@ class LabelPreview(BaseModel):
     )
     rows_withheld: int = Field(
         default=0,
-        description="Rows a namespace taken out of the default label now withholds, estimated.",
+        description=(
+            "Rows of the namespace the change withholds, estimated: those written from a "
+            "namespace taken out of the default label, and those written from namespaces "
+            "everyone in the org reads once the change lets the public reach it."
+        ),
     )
     admins_losing: list[str] = Field(
         default_factory=list,

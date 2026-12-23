@@ -3888,7 +3888,7 @@ export interface LabelPreview {
   persons_losing: number;
   /** Groups granted on the namespace that do not read every one of them. */
   groups_losing: number;
-  /** Rows a namespace taken out of the default label now withholds, estimated. */
+  /** Rows of the namespace the change withholds, estimated: those written from a namespace taken out of the default label, and those written from namespaces everyone */
   rows_withheld?: number;
   /** The namespace's admins among the people losing it, who lose its administration too; sorted, at most 20. */
   admins_losing?: string[];

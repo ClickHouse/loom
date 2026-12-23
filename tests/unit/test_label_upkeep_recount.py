@@ -447,13 +447,14 @@ async def test_a_written_entry_carries_every_column(monkeypatch: pytest.MonkeyPa
     """Fails when the summary gains a column a writer's row does not set, the recount's
     or a labelled write's: a re-insert would land its default over the value the entry
     held."""
-    entry = SummaryEntry("t", "n", 0, "everyone", 1, False, naive_utc_now(), "sa:x")
-    assert set(store.row_of(ORG, entry)) == set(store.COLUMNS)
-    assert set(store.COLUMNS) == set(column_names("label_removals")) - {"version"}
+    columns = set(label_sets.REMOVAL_COLUMNS)
+    assert columns == set(column_names("label_removals")) - {"version"}
     ch = RecordingCH().install(monkeypatch)
+    entry = SummaryEntry("t", "n", 0, "everyone", 1, False, naive_utc_now(), "sa:x")
+    await store.write_entries(ORG, [entry])
     await label_sets.insert_removals(ORG, "t", [(("n", 0, "everyone"), 3)], actor="sa:x")
-    [row] = ch.inserted("label_removals")
-    assert set(row) == set(store.COLUMNS)
+    recounted, written = ch.inserted("label_removals")
+    assert set(recounted) == set(written) == columns
 
 
 _FIELDS = (
