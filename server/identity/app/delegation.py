@@ -189,14 +189,8 @@ async def _consent_audiences(org: str, sent: list[str]) -> tuple[str, ...]:
                 reason="consent_audience_kind",
             )
     groups = sorted({a.wire() for a in parsed if a.kind == "group"})
-    try:
+    with consent.unavailable("read the groups"):
         held = await sharing.groups_with_members(org) if groups else frozenset()
-    except LoomServerError:
-        raise
-    except Exception as e:  # an unread group answers a retryable 503, never a 500
-        raise consent.ConsentUnavailable(
-            "Loom could not read the groups; retry", retryable=True
-        ) from e
     if missing := [g for g in groups if g not in held]:
         raise ValidationError(
             f"no group {quoted_name(missing[0].removeprefix('group:'))} with a member in this org",
@@ -366,7 +360,7 @@ async def handle_delegation_list(input: DelegationListInput) -> DelegationListOu
     whole = [c.consent_id for c, seen in shown if len(seen) == len(c.namespaces)]
     used = await consent.last_used(input.org, whole)
     last = used or {}
-    words = await _audience_words(input.org, consents)
+    words = await consent.audience_words(input.org, (a for c in consents for a in c.audiences))
     now = datetime.now(UTC)
     return DelegationListOutput(
         org=input.org,
@@ -389,19 +383,6 @@ async def handle_delegation_list(input: DelegationListInput) -> DelegationListOu
         next_cursor=_cursor(consents[-1]) if more else "",
         last_use_unread=used is None,
     )
-
-
-async def _audience_words(org: str, consents: list[consent.Consent]) -> dict[str, str]:
-    """The words of every audience the listed consents name, read once for the page; a
-    retryable 503 when the groups cannot be read."""
-    try:
-        return await consent.audience_words(org, (a for c in consents for a in c.audiences))
-    except LoomServerError:
-        raise
-    except Exception as e:  # an unread group answers a retryable 503, never a 500
-        raise BackendUnavailableError(
-            "the groups the consents name cannot be read; retry", retryable=True
-        ) from e
 
 
 async def _revoker(auth: AuthInfo | None, c: consent.Consent) -> str:

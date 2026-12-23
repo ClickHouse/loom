@@ -236,10 +236,7 @@ async def _audience_lines(org: str, audiences: Sequence[str]) -> str:
     ConsentUnavailable when the groups cannot be read."""
     if not audiences:
         return "<p>Reads what you can read, within the bot's own access</p>"
-    try:
-        words = await consent.audience_words(org, audiences)
-    except Exception as e:  # an unread group answers the unrecorded page, never a 500
-        raise consent.ConsentUnavailable("Loom could not read the groups; retry") from e
+    words = await consent.audience_words(org, audiences)
     said = [words[a] for a in audiences]
     who = said[0] if len(said) == 1 else f"{', '.join(said[:-1])} or {said[-1]}"
     return (

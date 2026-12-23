@@ -259,8 +259,9 @@ A build before `351_consent_audiences.sql`, which adds the consent's `audiences`
 mints every consent's tokens unbound, reading as the person for any audience. So a
 consent link that asks for audiences answers 503 `rollout_incomplete`, and a redemption
 or exchange that would bind a token 503 `temporarily_unavailable`, until every live
-process runs that migration; a rollback below it first has such consents revoked, or
-turns delegation off
+process runs that migration. A rollback below it turns delegation off first, since the
+newer build signs links that ask for audiences until the older one serves alone, and has
+such consents revoked before turning it on again
 ([rolling upgrades](rolling-upgrades.md), rule 672).
 
 ## Rejected alternatives

@@ -33,7 +33,6 @@ from tests.integration._delegation import (
 )
 from tests.integration._delegation import world as world  # the fixture
 from tests.integration.test_delegation_tokens import (
-    _approved_code,
     _exchange,
     _grant_ada,
     _keyed_bot,
@@ -66,7 +65,7 @@ async def _approved(w: World, bot: str, audiences: list[str]) -> str:
     assert r.status_code == 200, r.text[:400]
     assert r.json()["audiences"] == sorted(audiences)
     page = await signed_in(w, parse_qs(urlsplit(r.json()["url"]).query)["state"][0], w.ada)
-    assert "may also read" in page.text, page.text[:600]
+    assert ("may also read" in page.text) == bool(audiences), page.text[:600]
     approved = await decide(w, page, "approve")
     assert approved.status_code == 303, approved.text[:400]
     return returned_query(approved.headers["location"])["code"][0]
@@ -99,29 +98,50 @@ def _refused(answer: httpx.Response) -> tuple[int, str, str]:
     return answer.status_code, str(body.get("error")), str(body.get("reason"))
 
 
+async def _shared_with(w: World, group: str) -> tuple[str, str, str, dict[str, str]]:
+    """ada reads the ordinary namespace and a collection she makes, granted to `group`;
+    a bot that reads as people with their consent holds both. The bot's name, its key, the
+    collection, and the word each namespace's memory holds."""
+    await _grant_ada(w, w.ordinary)
+    creator = w.session(w.ada)
+    col = f"col-{uuid.uuid4().hex[:6]}"
+    made = await call_op(w, creator, "collection.create", {"org": w.org, "namespace": col})
+    assert made.status_code == 200, made.text[:300]
+    bot, key, _ = await _reading_bot(w, [w.ordinary, col], require_audience=False)
+    for grantee in (group, f"sa:{bot}"):
+        grant = {"org": w.org, "namespace": col, "subject": grantee, "role": "viewer"}
+        granted = await call_op(w, creator, "grants.create", grant)
+        assert granted.status_code == 200, granted.text[:300]
+    words = {w.ordinary: _word(), col: _word()}
+    for ns, word in words.items():
+        await _remember(w, ns, word, writer="" if ns == w.ordinary else creator)
+    return bot, key, col, words
+
+
 async def test_a_token_of_a_consent_bound_to_a_group_reads_for_that_group_alone(
     world: World,
 ) -> None:
-    """ada reads the ordinary namespace and the group reads no collection: the bound
-    token's search of it answers as for a namespace that does not exist, with or without
-    the group named, and naming another audience is refused 403 `audience_bound`."""
+    """ada reads the ordinary namespace and the group's collection. The bound token's read
+    of the collection, with no audience named, is answered for the group and says so; its
+    read of the ordinary namespace, which the group does not read, answers as for a
+    namespace that does not exist, with or without the group named; and naming another
+    audience, ada herself included, is refused 403 `audience_bound`."""
     w = world
-    bot = f"desk{uuid.uuid4().hex[:6]}x"
-    key = await _keyed_bot(w, bot)
-    await _grant_ada(w, w.ordinary)
     group = f"group:{await _group(w, [w.ada])}"
+    bot, key, col, words = await _shared_with(w, group)
     token_answer = await _redeem(w, bot, key, await _approved(w, bot, [group]))
     assert _bound(token_answer) == group
     token = token_answer.json()["access_token"]
-    search = {"org": w.org, "namespace": w.ordinary, "query": "refund"}
-    missing = await call_op(w, token, "memory.search", {**search, "namespace": f"nope-{bot}"})
+    read = await call_op(w, token, "memory.search", _search(col, w, namespace_scope="this"))
+    assert _served(read, words) == {col} and read.json()["audience"] == group, read.text[:400]
     for headers in ({}, {"X-Loom-Audience": group}):
-        cut = await call_op(w, token, "memory.search", search, **headers)
-        assert cut.status_code == missing.status_code != 200, cut.text[:300]
-        assert cut.json()["detail"]["code"] == missing.json()["detail"]["code"]
-    other = await call_op(w, token, "memory.search", search, **{"X-Loom-Audience": "everyone"})
-    assert other.status_code == 403, other.text[:300]
-    assert other.json()["detail"]["reason"] == "audience_bound"
+        await _as_missing(w, token, w.ordinary, words[w.ordinary], headers)
+    for other in ("everyone", f"user:{w.ada}"):
+        refused = await call_op(
+            w, token, "memory.search", _search(col, w), **{"X-Loom-Audience": other}
+        )
+        assert refused.status_code == 403, (other, refused.text[:300])
+        assert refused.json()["detail"]["reason"] == "audience_bound"
 
 
 async def test_a_consent_of_several_audiences_binds_the_one_the_bot_names(world: World) -> None:
@@ -150,11 +170,14 @@ async def test_a_consent_of_several_audiences_binds_the_one_the_bot_names(world:
 async def test_a_consent_without_audiences_refuses_a_binding_and_reads_as_the_person(
     world: World,
 ) -> None:
+    """A consent that names no audience refuses a token bound to one. Its token reads as
+    ada, the ordinary namespace and the group's collection alike; under the group's
+    audience it reads the collection, answered for the group, and the ordinary namespace
+    answers as for a namespace that does not exist."""
     w = world
-    bot = f"desk{uuid.uuid4().hex[:6]}x"
-    key = await _keyed_bot(w, bot)
-    await _grant_ada(w, w.ordinary)
-    code = await _approved_code(w, bot)
+    group = f"group:{await _group(w, [w.ada])}"
+    bot, key, col, words = await _shared_with(w, group)
+    code = await _approved(w, bot, [])
     assert _refused(await _redeem(w, bot, key, code, aud_principal="everyone")) == (
         400,
         "invalid_target",
@@ -162,8 +185,16 @@ async def test_a_consent_without_audiences_refuses_a_binding_and_reads_as_the_pe
     )
     r = await _redeem(w, bot, key, code)
     assert r.status_code == 200 and "aud_principal" not in r.json(), r.text[:400]
-    search = {"org": w.org, "namespace": w.ordinary, "query": "refund"}
-    assert (await call_op(w, r.json()["access_token"], "memory.search", search)).status_code == 200
+    token = r.json()["access_token"]
+    for ns in words:
+        plain = await call_op(w, token, "memory.search", _search(ns, w, namespace_scope="this"))
+        assert _served(plain, words) == {ns}, plain.text[:400]
+    narrowed = {"X-Loom-Audience": group}
+    read = await call_op(
+        w, token, "memory.search", _search(col, w, namespace_scope="this"), **narrowed
+    )
+    assert _served(read, words) == {col} and read.json()["audience"] == group, read.text[:400]
+    await _as_missing(w, token, w.ordinary, words[w.ordinary], narrowed)
 
 
 async def _person(w: World) -> str:
@@ -243,10 +274,12 @@ async def _namespaces(w: World, count: int) -> list[str]:
     return names
 
 
-async def _reading_bot(w: World, namespaces: list[str]) -> tuple[str, str, str]:
-    """A bot of the world's org that reads as people with their consent and must name an
-    audience on every content read, viewer on `namespaces`: its name, its key and a token
-    of its own."""
+async def _reading_bot(
+    w: World, namespaces: list[str], *, require_audience: bool = True
+) -> tuple[str, str, str]:
+    """A bot of the world's org that reads as people with their consent, viewer on
+    `namespaces`, and unless `require_audience` is false must name an audience on every
+    content read: its name, its key and a token of its own."""
     from server.auth.jwt import mint_token
 
     name = f"desk{uuid.uuid4().hex[:6]}x"
@@ -257,7 +290,7 @@ async def _reading_bot(w: World, namespaces: list[str]) -> tuple[str, str, str]:
         "generate_key": True,
         "delegation": "consented",
         "redirect_uris": [RETURN],
-        "require_audience": True,
+        "require_audience": require_audience,
     }
     r = await w.client.post(
         "/v1/admin/bots.create", json=body, headers={"Authorization": f"Bearer {_operator(w)}"}
@@ -269,7 +302,7 @@ async def _reading_bot(w: World, namespaces: list[str]) -> tuple[str, str, str]:
         namespaces=namespaces,
         roles=["viewer"],
         ttl_seconds=600,
-        bot_flags={"require_audience": True},
+        bot_flags={"require_audience": True} if require_audience else None,
     )
     w.keys[name] = str(r.json()["private_key_pem"])
     return name, w.keys[name], token

@@ -329,7 +329,7 @@ class LinkParams:
 
 
 @contextmanager
-def _unavailable(what: str) -> Iterator[None]:
+def unavailable(what: str) -> Iterator[None]:
     """A store failure inside the block as ConsentUnavailable; a coded error as raised."""
     try:
         yield
@@ -356,7 +356,7 @@ def _consent(org: str, row: Mapping[str, Any]) -> Consent:
 
 async def _one(sql: str, params: dict[str, Any], tag: str) -> dict[str, Any] | None:
     """A decision statement's first row, read with sequential consistency."""
-    with _unavailable("read the consent"), ch.query_tag(tag), ch.sequential_reads():
+    with unavailable("read the consent"), ch.query_tag(tag), ch.sequential_reads():
         rows = await ch.get_client().query_all(sql, params, settings=ch.decision_settings())
     return rows[0] if rows else None
 
@@ -446,7 +446,7 @@ async def listing(
     params |= after_params
     # FINAL moves no filter but the key's to PREWHERE: `revoked` and `expires_at` are read
     # off the merged version.
-    with _unavailable("read the consents"), ch.query_tag("delegation.consent_listing"):
+    with unavailable("read the consents"), ch.query_tag("delegation.consent_listing"):
         with ch.sequential_reads():
             rows = await ch.get_client().query_all(
                 f"""
@@ -475,7 +475,7 @@ async def listing(
 async def live_orgs() -> list[str]:
     """Every org holding a live consent, in order: the orgs a deployment-wide reader pages
     through `listing`. ConsentUnavailable when they cannot be read."""
-    with _unavailable("read the consents"), ch.query_tag("delegation.consent_orgs"):
+    with unavailable("read the consents"), ch.query_tag("delegation.consent_orgs"):
         with ch.sequential_reads():
             rows = await ch.get_client().query_all(
                 f"SELECT DISTINCT org FROM {TABLE} FINAL WHERE {_LIVE} ORDER BY org",
@@ -521,10 +521,11 @@ async def audience_words(org: str, audiences: Iterable[str]) -> dict[str, str]:
     """Each of `audiences` in the words the consent page and the person's list say: a group
     by its display name, never its id, one gone since as `a group no longer in the org`,
     and `everyone` and `public` in words. One read of the groups' names, none without a
-    group; a read that fails raises."""
+    group; ConsentUnavailable when it fails."""
     wanted = set(audiences)
     groups = sorted(a.removeprefix("group:") for a in wanted if a.startswith("group:"))
-    names = await sharing.group_names(org, groups) if groups else {}
+    with unavailable("read the groups"):
+        names = await sharing.group_names(org, groups) if groups else {}
 
     def said(audience: str) -> str:
         if words := _AUDIENCE_WORDS.get(audience):
@@ -568,7 +569,7 @@ async def _write(row: dict[str, Any], stored: Consent | None, *, seen: Seen) -> 
         seen.landed = True
 
     held = [] if stored is None else [_row(stored)]
-    with _unavailable("record the consent"):
+    with unavailable("record the consent"):
         await to_its_end_within_claims(governed(), name=f"consent {row['consent_id']}")
 
 
@@ -682,7 +683,7 @@ async def revoke(org: str, key: ConsentKey, *, by: str, reason: str) -> bool:
                 if current is None or current.revoked:
                     return False
                 expires_at = current.expires_at + timedelta(seconds=TOKEN_TTL_MAX_S)
-                with _unavailable("revoke the consent's tokens"):
+                with unavailable("revoke the consent's tokens"):
                     await revocation.revoke(
                         current.consent_id, expires_at=expires_at, reason=reason, revoked_by=by
                     )
@@ -746,7 +747,7 @@ async def unended(org: str, bot: str, *, limit: int = 0) -> list[ConsentKey]:
         params["limit"] = limit
     cap = "LIMIT {limit:UInt32}" if limit else ""
     with (
-        _unavailable("read the bot's consents"),
+        unavailable("read the bot's consents"),
         ch.query_tag("delegation.consents_of_bot"),
         ch.sequential_reads(),
     ):
@@ -955,7 +956,7 @@ async def hint_matches(org: str, person: str, *, hint: str, verified_email: str 
         return False
     if verified_email and wanted == verified_email.strip().lower():
         return True
-    with _unavailable("read who you are"):
+    with unavailable("read who you are"):
         reader = await reader_identity.resolve_reader(org, person)
         if reader is not None and wanted in reader.emails:
             return True
@@ -966,7 +967,7 @@ async def hint_matches(org: str, person: str, *, hint: str, verified_email: str 
 async def consented_bot(org: str, bot: str) -> machines.Machine:
     """The active bot of `org` registered with `delegation: consented`. BotNotConsented
     otherwise; ConsentUnavailable when its row cannot be read."""
-    with _unavailable("read the bot"):
+    with unavailable("read the bot"):
         m = await machines.get(bot)
     if m is None or m["org"] != org or bot_flags.from_row(m).delegation != "consented":
         raise BotNotConsented(f"bot {bot!r} does not read as people")
@@ -1020,7 +1021,7 @@ async def refuse_revoked(person: str, *, org: str, signed_in_at: int) -> None:
     a token's check refuses then, or the store cannot be read."""
     if not revocation.token_state_fresh(revocation.loaded(), revocation.snapshot_age_seconds()):
         raise ConsentUnavailable("the revocation list is not read yet; retry", retryable=True)
-    with _unavailable("read whether your sign-in is revoked"):
+    with unavailable("read whether your sign-in is revoked"):
         revoked = await revocation.revoked_outright(person) or await revocation.subjects_revoked(
             [person], issued_at=signed_in_at, org=org
         )
@@ -1040,7 +1041,7 @@ async def offered(m: machines.Machine, person: AuthInfo) -> list[tuple[str, str]
     gate = authz.CachedGate(person, m["org"])
     read_only = bot_flags.from_row(m).read_only
     shown: list[tuple[str, str]] = []
-    with _unavailable("tell what you may read"):
+    with unavailable("tell what you may read"):
         roles = await machines.live_roles(m)
         fail_closed.reset()
         for ns, role in roles:
@@ -1158,7 +1159,7 @@ async def approve(
     async with _approval(seen):
         async with bot_change(state.bot):
             m = await returning_bot(state)
-            with _unavailable("read the bot's namespaces"):
+            with unavailable("read the bot's namespaces"):
                 held = {ns for ns, _ in await machines.live_roles(m)}
             roles = [(ns, role) for ns, role in roles if ns in held]
             if not roles:
@@ -1557,7 +1558,7 @@ async def _checked_roles(m: machines.Machine, consent: Consent, since: int) -> d
     from server.auth import login, scim
 
     bot = machines.subject(m["name"])
-    with _unavailable("read the revocations"):
+    with unavailable("read the revocations"):
         revoked = await revocation.subjects_revoked(
             [bot, consent.person], issued_at=since, org=consent.org
         )
@@ -1577,7 +1578,7 @@ async def _checked_roles(m: machines.Machine, consent: Consent, since: int) -> d
         raise ConsentUnavailable("Loom could not read the person's provisioning; retry") from e
     if unprovisioned:
         raise _counted_refusal("the person is not actively provisioned", outcome="inactive")
-    with _unavailable("read the bot's namespaces"):
+    with unavailable("read the bot's namespaces"):
         ceiling = dict(await machines.live_roles(m))
     ns_roles = {
         ns: min(role, ceiling[ns], key=grant_rank) for ns, role in consent.roles if ns in ceiling

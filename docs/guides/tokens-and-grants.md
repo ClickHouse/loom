@@ -1531,16 +1531,18 @@ loom call delegation.list scope=org bot=helpdesk
 loom call delegation.list scope=org person=ada@example.com
 ```
 
-Each row names the consent's `consent_id`, the bot, the person, the namespaces,
-`granted_at`, `expires_at`, `last_used_at` (when a token was last issued under it, or null
-for none in 30 days) and `renewable` (it ends within the renewal notice; the bot asks the
-person again first). A page holds `limit` rows (50 by default, at most 200); pass the
-answer's `next_cursor` as `cursor` for the next. The namespaces are cut to the caller's own
-view of the org: one the person can no longer read, or a restricted namespace an org admin
-holds no grant on, is not named, a row cut this way answers `last_used_at` null, and a
-consent the caller's view reaches none of is not listed. When the last uses cannot be read
-within 150 ms, which an org with millions of exchanges in 30 days can take,
-`last_use_unread` is true and every row answers null.
+Each row names the consent's `consent_id`, the bot, the person, the namespaces, the
+`audiences` (each token of the consent is bound to one of them; empty binds none, so its
+tokens read as the person and each request may name an audience), `audience_names` (each of
+them in words, a group by its display name), `granted_at`, `expires_at`, `last_used_at`
+(when a token was last issued under it, or null for none in 30 days) and `renewable` (it
+ends within the renewal notice; the bot asks the person again first). A page holds `limit`
+rows (50 by default, at most 200); pass the answer's `next_cursor` as `cursor` for the
+next. The namespaces are cut to the caller's own view of the org: one the person can no
+longer read, or a restricted namespace an org admin holds no grant on, is not named, a row
+cut this way answers `last_used_at` null, and a consent the caller's view reaches none of
+is not listed. When the last uses cannot be read within 150 ms, which an org with millions
+of exchanges in 30 days can take, `last_use_unread` is true and every row answers null.
 
 Both ops answer only a sign-in session of the person, an MCP client's included, or an org
 admin; a token a bot holds to read as the person gets 403 `AUTH_INSUFFICIENT`.
