@@ -1217,18 +1217,18 @@ memory the workers process has. The full index of such a tree takes about an hou
   from the directory of the config that sets them (any package, where a config of the
   chain cannot be read), reaches it so, under its own suffixes (under unknown ones, any
   module whose name begins with an entry's name, and where a link leads back to the
-  package any module below it or whose path begins with its own, `lib.native.ts` beside
-  `lib/` among them, below a directory a link in it leads to or at the file one leads to,
-  as the compiler tries the package's own path through the link as a file, a suffix
-  joined to it as text), by each target as written, and where the config lies in the
-  package and sets `outDir` or `declarationDir`, which the compiler reads an output path
-  below as its source below the root of the sources, by any module of the package with
-  the target's file name, and any module of it for a pattern target. A source that begins
-  with a UTF-16 byte order mark counts as one that names the package whatever it
-  holds, as the compiler decodes it as UTF-16 and the check reads bytes. A window
-  that moves such an import rebuilds those configs' projects, not every member,
-  and the config check then counts it: every member the window rebuilds converts
-  whole, and with no member list, where the configs read are the checkout's
+  package any module below it, below a directory a link in it leads to or at the file one
+  leads to, or whose path begins with its own less its extension (`lib.native.ts` beside
+  `lib/`, `chart.native.ts` beside `chart.js/`), as the compiler tries the package's own
+  path through the link as a file, a suffix joined to it as text), by each target as
+  written, and where the config lies in the package and sets `outDir` or `declarationDir`,
+  which the compiler reads an output path below as its source below the root of the
+  sources, by any module of the package with the target's file name, and any module of it
+  for a pattern target. A source that begins with a UTF-16 byte order mark counts as one
+  that names the package whatever it holds, as the compiler decodes it as UTF-16 and the
+  check reads bytes. A window that moves such an import rebuilds those configs' projects,
+  not every member, and the config check then counts it: every member the window rebuilds
+  converts whole, and with no member list, where the configs read are the checkout's
   `tsconfig.json`, with a `package.json` beside it or not, and each package's, the whole
   workspace. Without the rewrite only a package a `node_modules/<name>` leads to counts,
   in or above a member's directory or a directory its `include` or `files` reach outside
@@ -1285,7 +1285,8 @@ memory the workers process has. The full index of such a tree takes about an hou
   `typesVersions` version range, the suffixes are unknown, and where the compiler
   resolves the package itself, or the rewrite patches a config that takes it, any module
   the window adds or deletes in it counts, and one beside it whose path begins with the
-  package's, `packages/lib.native.ts` for `packages/lib`, as the compiler joins a suffix
+  package's less its extension, `packages/lib.native.ts` for `packages/lib` and
+  `packages/chart.native.ts` for `packages/chart.js`, as the compiler joins a suffix
   to that path as text. A window that adds or deletes only files no export reaches, or
   under the rewrite reaches after the file it takes, converts the files it changed. Such
   a rebuild lists as deleted each tracked file it no longer compiles (one a tsconfig's

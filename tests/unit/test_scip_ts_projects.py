@@ -5750,29 +5750,46 @@ def test_an_import_through_a_scope_link_reads_the_package_s_path_as_a_file_besid
 
 
 @pytest.mark.parametrize("window", ["added", "deleted", "relinked"])
-@pytest.mark.parametrize("importer", ["packages/app", "packages/lib"], ids=["other", "own"])
+@pytest.mark.parametrize("own", [False, True], ids=["other", "own"])
+@pytest.mark.parametrize(
+    ("package", "file"),
+    [
+        ("lib", "lib.native.ts"),
+        ("chart.js", "chart.native.ts"),
+        ("chart.d.ts", "chart.native.ts"),
+        ("lib.v2", "lib.d.v2.native.ts"),
+    ],
+    ids=["plain-name", "js-name", "declaration-name", "other-name"],
+)
 def test_an_import_through_a_scope_link_takes_a_module_beside_the_package_under_suffixes_unknown(
-    tmp_path: Path, importer: str, window: str
+    tmp_path: Path, package: str, file: str, own: bool, window: str
 ) -> None:
-    """`@x/lib` lies in `packages/lib` and holds `index.ts`, and `node_modules/@x` is a link
-    to `packages`. `src/use.ts` of `app`, or of `lib`, imports `@x/lib` under a config that
-    extends `@s/settings/base`, under `[".native", ""]` the check cannot read: through the
-    scope's link the compiler tries `packages/lib.native.ts`, beside the package, before
-    its directory, so the import takes that file at one end and `index.ts` at the other,
-    where the window adds it or deletes it, or takes `ext/a.ts` and `ext/b.ts` where the
-    window retargets a link of that name from one to the other (tsc 5.9.3). The compiler
-    joins the suffix to the package's path as text, so under unknown suffixes a module or
-    link whose path starts with the package's counts, and the window moves the import."""
+    """`@x/<package>` lies in `packages/<package>` and holds `index.ts`, and
+    `node_modules/@x` is a link to `packages`. `src/use.ts` of `app`, or of the package,
+    imports it under a config that extends `@s/settings/base`, under `[".native", ""]` the
+    check cannot read: through the scope's link the compiler tries the package's path as a
+    file before its directory, `packages/lib.native.ts` beside `lib/`, so the import takes
+    that file at one end and `index.ts` at the other, where the window adds it or deletes
+    it, or takes `ext/a.ts` and `ext/b.ts` where the window retargets a link of that name
+    from one to the other (tsc 5.9.3). It strips a known extension from the name first,
+    `.js` from `chart.js` and `.d.ts` from `chart.d.ts`, and reads the text after another
+    name's last dot as one, whose declaration it tries, `lib.d.v2.native.ts` for `lib.v2`,
+    then joins the suffix to what is left as text. So under unknown suffixes a module or
+    link whose path starts with the package's, less that extension, counts, and the window
+    moves the import."""
     _ranged_settings(tmp_path, [".native", ""], scope="@s")
     (tmp_path / "node_modules/@x").symlink_to("../packages")
-    _write(tmp_path, "packages/lib/package.json", json.dumps({"name": "@x/lib"}))
-    _write(tmp_path, "packages/lib/index.ts", "export const f = 1;\n")
-    if importer == "packages/app":
+    manifest = json.dumps({"name": f"@x/{package}"})
+    _write(tmp_path, f"packages/{package}/package.json", manifest)
+    _write(tmp_path, f"packages/{package}/index.ts", "export const f = 1;\n")
+    importer = f"packages/{package}" if own else "packages/app"
+    if not own:
         _write(tmp_path, "packages/app/package.json", json.dumps({"name": "@x/app"}))
     config = {"extends": "@s/settings/base", "include": ["src"]}
     _write(tmp_path, f"{importer}/tsconfig.json", json.dumps(config))
-    _write(tmp_path, f"{importer}/src/use.ts", 'import { f } from "@x/lib";\nexport { f };\n')
-    changed = "packages/lib.native.ts"
+    use = f'import {{ f }} from "@x/{package}";\nexport {{ f }};\n'
+    _write(tmp_path, f"{importer}/src/use.ts", use)
+    changed = f"packages/{file}"
     if window == "relinked":
         _write(tmp_path, "ext/a.ts", "export const f = 2;\n")
         _write(tmp_path, "ext/b.ts", "export const f = 3;\n")
@@ -5791,7 +5808,6 @@ def test_an_import_through_a_scope_link_takes_a_module_beside_the_package_under_
     deletes = window == "deleted"
     added, deleted = ([], [changed]) if deletes else ([changed], [])
     moved = _MOD.sources_moved_for(tmp_path, base, added, deleted, [importer], paths=False)
-    own = importer == "packages/lib"
     assert moved == (not own, frozenset({importer} if own else ()))
     listed_as = "--deleted-file-list" if deletes else "--changed-file-list"
     out = _run("has-config", tmp_path, changed, "--base", base, importer, listed_as=listed_as)

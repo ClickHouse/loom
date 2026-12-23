@@ -2516,6 +2516,21 @@ def _suffixed(paths: Iterable[Path], suffixes: Iterable[str]) -> list[Path]:
     return out
 
 
+def _extensionless(root: Path, own: Path) -> str:
+    """The `root`-relative path the compiler joins a module suffix to as text where it
+    reads a package's own path `own` as a file: `own` in the real path of its directory,
+    less a known extension (`_SUFFIXED_EXT`), or else less the text from the last dot of
+    its name, which it reads as one, `packages/chart` for `packages/chart.js` and
+    `packages/lib` for `packages/lib.v2`, whose declaration it tries as
+    `packages/lib.d.v2.ts` (tsc 5.9.3)."""
+    name = own.name
+    if found := _SUFFIXED_EXT.search(name):
+        name = name[: found.start()]
+    elif "." in name:
+        name = name[: name.rfind(".")]
+    return os.path.relpath(os.path.join(os.path.realpath(own.parent), name), root)
+
+
 # the module suffixes a config tries, None where unknown, whether it reads an export's
 # output path as its source (`_emitted`), and whether it reaches the package through a link
 # alone, not by its own name
@@ -2568,16 +2583,17 @@ def _named_moved(
     unknown (None), a module whose name starts with an entry's file name less its
     extension counts too, as the compiler puts a suffix between the two (`_suffixed`), and
     an entry whose file name is all extension, or `.` before one, as for a `main` `.`,
-    which names the package's own directory, takes any module of its directory. Where a
-    link leads back to the package (`linked`), the package counts as one a config of
-    unknown suffixes takes (`_resolution_moved`): any module below it or whose path starts
-    with its own, or below a directory a link in it leads to or at the file one leads to,
-    and a link the window changes below it, on the way to it or at a path that starts with
-    its own. Through the link the compiler tries the package's own path as a file before
-    its directory, a suffix after it, so `/native` takes `native.ts` in the package and
-    `/x/native` `x/native.ts`, and where the package's entry in node_modules lies in a
-    directory linked to the package's parent, `.native` takes `lib.native.ts` beside
-    `lib/`, whatever its fields name."""
+    which names the package's own directory, takes any module of its directory. Where the
+    suffixes are unknown and a link leads back to the package (`linked`), the package
+    counts as one a config of unknown suffixes takes (`_resolution_moved`): any module
+    below it or whose path starts with its own less its extension, or below a directory a
+    link in it leads to or at the file one leads to, and a link the window changes below
+    it, on the way to it or at a path that starts with its own less its extension. Through
+    the link the compiler tries the package's own path as a file before its directory, a
+    suffix after it, so `/native` takes `native.ts` in the package and `/x/native`
+    `x/native.ts`, and where the package's entry in node_modules lies in a directory
+    linked to the package's parent, `.native` takes `lib.native.ts` beside `lib/` and
+    `chart.native.ts` beside `chart.js/`, whatever its fields name."""
     tried, emitted, by_link = how
     at_base, touched, relinked = window
     # a config whose options are unknown may read no `exports`, as Node10 through a link
@@ -2594,7 +2610,8 @@ def _named_moved(
     for (_name, pkg_dir, data), keys in entries:
         # not the package's own path, alone or joined with a subpath, which the compiler
         # tries through a link alone, where any module below the package or whose path
-        # starts with its own counts (`linked`), `lib.native.ts` beside `lib/` among them
+        # starts with its own less its extension counts (`linked`), `lib.native.ts` beside
+        # `lib/` and `chart.native.ts` beside `chart.js/` among them
         files, _roots = rewrite.resolution_candidates(
             pkg_dir, data, at_base, keys, roots=False, own_path=False
         )
@@ -3076,16 +3093,18 @@ def _resolution_moved(
     holds and the checkout does not, or a link the window changes lies on the way to it;
     or the window adds or deletes a module below such a directory, or below a package a
     config whose suffixes are unknown takes (`unknown`), or one whose path, or that of a
-    link it changes, starts with that package's, as the compiler joins a suffix to it as
-    text (`packages/lib.native.ts` for `packages/lib` under `.native`; `packages/lib2/`
-    counts too, which rebuilds more, never less), or below a directory a link in one of
-    those leads to or at the file such a link leads to (`_linked_below`), walked only
-    where the window adds or deletes a module and none of them is the checkout's root,
-    which holds every module. The rewrite's one target per export (`package_sources`)
-    leaves out the others a consumer can take."""
+    link it changes, starts with that package's less its extension, as the compiler joins
+    a suffix to that as text (`_extensionless`: `packages/lib.native.ts` for
+    `packages/lib` under `.native`, `packages/chart.native.ts` for `packages/chart.js`;
+    `packages/lib2/` counts too, which rebuilds more, never less), or below a directory a
+    link in one of those leads to or at the file such a link leads to (`_linked_below`),
+    walked only where the window adds or deletes a module and none of them is the
+    checkout's root, which holds every module. The rewrite's one target per export
+    (`package_sources`) leaves out the others a consumer can take."""
     files: list[Path] = []
     roots: list[Path] = []
-    # the paths of the packages of unknown suffixes, which the compiler joins one to as text
+    # the paths of the packages of unknown suffixes as the compiler joins one to them as
+    # text, each less its extension (`_extensionless`)
     beside: list[str] = []
     for (_name, pkg_dir, data), keys in packages:
         got, below = rewrite.resolution_candidates(pkg_dir, data, at_base, keys)
@@ -3093,13 +3112,13 @@ def _resolution_moved(
         roots += below
         if pkg_dir in unknown:
             roots.append(pkg_dir)
-            beside.append(os.path.relpath(pkg_dir, root))
+            beside.append(_extensionless(root, pkg_dir))
     if relinked and _reads_through(root, relinked, [*files, *roots]):
         return True
     if any(path.is_file() != at_base.is_file(path) for path in files):
         return True
     modules = [p for p in touched if p.endswith(rewrite.RESOLVED_EXTS)]
-    if any(p.startswith(stem) for p in [*modules, *relinked] for stem in beside):
+    if any(p.startswith(start) for p in [*modules, *relinked] for start in beside):
         return True
     names = {name for path in roots for name in _reported_names(path, root, root)}
     if modules and "." not in names:
