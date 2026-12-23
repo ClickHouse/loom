@@ -4,6 +4,7 @@ import {
   channelLabel,
   channelName,
   channelStatusWords,
+  containerStateWords,
   linkCounts,
   okChannelNames,
   slackChannelsOf,
@@ -32,6 +33,11 @@ export function keptBeyondLine(n: number): string {
   return `${fmtInt(n)} ${n === 1 ? "copy" : "copies"} kept that Slack no longer returns`;
 }
 
+/** The copies of a channel the reader may read. */
+export function copiesLine(n: number): string {
+  return `${fmtInt(n)} ${n === 1 ? "copy" : "copies"} in Loom`;
+}
+
 /** The controls of a Slack source's channel list, which the dialog holds. */
 export interface ChannelControls {
   /** The channel whose removal is in flight; every other button waits for it. */
@@ -44,19 +50,23 @@ export interface ChannelControls {
   onRemove: (c: KnowledgeSourceChannel) => void;
 }
 
-/** A slack source's channels, each with when reading started, the day it reads back to,
- *  the oldest day Slack returned, the copies kept that Slack no longer returns and what its
- *  status means, then how far Loom follows Slack's deletions and edits, and the notice with
- *  the channels it reads, followed ones included. The place's administrator reads a
- *  stopped channel again, and removes a deleted one from the source. */
+/** A slack source's access lists' state in words, once (the source's, which each channel
+ *  repeats), then its channels, each with when reading started, the day it reads back to,
+ *  the oldest day Slack returned, the copies kept that Slack no longer returns, the copies
+ *  the reader may read, how its members were read and what its status means, then how far
+ *  Loom follows Slack's deletions and edits, and the notice with the channels it reads,
+ *  followed ones included. The place's administrator reads a stopped channel again, and
+ *  removes a deleted one from the source. */
 function SlackChannelsSection({ detail, controls }: { detail: KnowledgeSourceDetail; controls: ChannelControls }) {
   const { busy, expired, headingId, rowRef, onReadAgain, onRemove } = controls;
   const channels = slackChannelsOf(detail);
   const follow = slackFollowLine(detail.sync);
   const old = detail.sync.slack_old_reply_edits_reflected_at;
+  const listing = channels.find((c) => c.listing_state)?.listing_state;
   return (
     <section className="space-y-2">
       <SectionHeading label="Channels" level={4} count={channels.length} id={headingId} focusable />
+      {listing && <p className="text-xs text-text-muted">{containerStateWords(listing)}</p>}
       <ul className="divide-y divide-border text-sm">
         {channels.map((c) => {
           const words = channelStatusWords(c.status, channelName(c));
@@ -72,6 +82,8 @@ function SlackChannelsSection({ detail, controls }: { detail: KnowledgeSourceDet
                 {!!c.beyond_api_window && (
                   <div className="text-xs text-text-muted">{keptBeyondLine(c.beyond_api_window)}</div>
                 )}
+                {c.documents != null && <div className="text-xs text-text-muted">{copiesLine(c.documents)}</div>}
+                {c.acl_state && <div className="text-xs text-text-muted">{containerStateWords(c.acl_state)}</div>}
                 {words && <div className="text-xs text-text-muted break-words">{words}</div>}
               </div>
               {!expired && canReadAgain(c.status) && (

@@ -1866,10 +1866,13 @@ PYTHONPATH=$PWD .venv/bin/python bench/read_surface.py check --plan /tmp/read_su
 
 `plan` writes the plan and its item ids beside it (`plan.ids`), and prints the plan's
 sha256, each cohort's listing and arm B hashes, the estimate and the budget. Its optional
-flags are `--arms` (`a0,a5,b`; add `aa` for the A/A sample), `--strata` (all six),
-`--trials` (3), `--hold-out` (0.3), `--seed` (0), `--judge-j` (the judge's measured J,
-which records the judged-set size) and `--time-sd` (the log-ratio standard deviation of
-time to answer that the baseline decomposition measured). `check` prints
+flags are `--arms` (`a0,a5,b`; add `aa` for the A/A sample, and `b_rank`, `b_table`,
+`b_evidence`, `b_snippet`, `b_fanout` or `b_decision_fields` for an ablation arm),
+`--goal-cohorts` (none; comma-separated cohorts the report gates whatever their spend
+share, such as `decision_questions`), `--strata` (all six), `--trials` (3), `--hold-out`
+(0.3), `--seed` (0), `--judge-j` (the judge's measured J, which records the judged-set
+size) and `--time-sd` (the log-ratio standard deviation of time to answer that the
+baseline decomposition measured). `check` prints
 `plan: ok <sha256>` or every refusal line and exits 2. With `--base-url <server>` it opens
 one MCP session per cohort, mounted as the cohort's client mounts Loom, and compares the
 listing it fetches with the recorded one; the token comes from `LOOM_API_KEY`, or from
@@ -1899,6 +1902,26 @@ for a proved arm its figures, before it writes the run folder
 proof passed, 1 when one failed, 2 on a refusal and 3 when the spend cap withheld
 trials or judge calls. An `--out` folder that holds a run already, finished or stopped
 partway, is refused.
+
+The ablation arms prove their lever from each call's ledger row, which the run reads from
+the bench server's ClickHouse: a run whose ClickHouse cannot be reached refuses before any
+model request. A row written by an older build lacks the values those proofs read, and a
+live query's row written by one lacks the count of what it sent upstream, which B's proof
+reads for the trial's upstream calls. Run `b`, `aa` and the ablation arms once every
+replica of the bench server runs this build. The ledger writes its rows asynchronously:
+the run polls every 5 seconds for up to 120 seconds until each call's row has landed, and
+a call whose row has not fails its proof.
+
+`prove` proves a finished run's arms again from its folder alone, offline:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/read_surface.py prove --run /tmp/read_surface/run
+```
+
+It reads the folder's `plan.json`, `trials.jsonl` and `ledger.jsonl`, prints each proof
+line, rewrites `proofs.json`, and exits 0 when every proof passed, 1 when one failed and
+2 when the folder cannot be read or names a cohort its plan lacks. It neither labels
+answers nor writes rows: those stay the run's.
 
 **Private inputs.** Real items, cohort files, listings and recordings describe a
 deployment's own systems: keep them outside the repository, and commit only synthetic

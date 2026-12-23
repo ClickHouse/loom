@@ -194,8 +194,8 @@ async def _restricted_scope(scopes: Iterable[tuple[str, str]]) -> tuple[str, str
     """The first of the (org, namespace) `scopes` a call carries text of that may hold
     restricted content (also where the directory cannot say), None for none."""
     scopes = list(dict.fromkeys(scopes))
-    for org, ns in scopes:  # no directory read for these
-        if ns in NAMES_NONE or naming.is_mirror_name(ns):
+    for org, ns in scopes:  # no directory read for these; a shadow holds derived rows
+        if ns in NAMES_NONE or naming.is_mirror_name(ns) or naming.is_shadow(ns):
             return org, ns
     from server.auth import authz  # it imports the op modules
 

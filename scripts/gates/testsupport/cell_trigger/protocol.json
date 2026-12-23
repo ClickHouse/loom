@@ -67,7 +67,11 @@
     "expire_reason",
     "capture_origin",
     "capture_sha256",
-    "client_op_id"
+    "client_op_id",
+    "input_namespaces",
+    "label_set_id",
+    "reach_removed",
+    "derived_from_run"
   ],
   "memory_types": {
     "org": "string",
@@ -102,6 +106,10 @@
     "capture_origin": "string",
     "capture_sha256": "string",
     "client_op_id": "string",
+    "input_namespaces": "array_string",
+    "label_set_id": "uint64_not_bool",
+    "reach_removed": "array_string",
+    "derived_from_run": "string",
     "tombstoned_at": "nullable_utc_second",
     "created_at": "utc_second",
     "expires_at": "nullable_utc_second",
@@ -182,6 +190,10 @@
     "on_expire": "",
     "expire_reason": "",
     "client_op_id": "",
+    "input_namespaces": [],
+    "label_set_id": 0,
+    "reach_removed": [],
+    "derived_from_run": "",
     "requires_review": 0,
     "evidence_class": ""
   },

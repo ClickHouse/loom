@@ -34,6 +34,7 @@ import re
 from collections.abc import Callable
 from typing import Any
 
+from server.core import label_scope
 from server.embedding.documents import fit_inputs
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.llm import endpoint_posture
@@ -61,7 +62,9 @@ LIMIT {lim:UInt32}
 # stay in WHERE, after the merge.
 PROFILE_FETCH_SQL = f"""
 SELECT namespace, agent, user_id, session_id, memory_key, value, created_at,
-       cityHash64(concat(memory_key, '\\n', value)) AS text_hash
+       cityHash64(concat(memory_key, '\\n', value)) AS text_hash,
+       -- the row's label set and removals, which a re-embed stub carries
+       label_set_id, reach_removed
 FROM loom.memory FINAL
 PREWHERE org = {{org:String}}
   AND (namespace, agent, user_id, session_id, memory_key)
@@ -362,6 +365,7 @@ async def queue_profile_reembed(
                 embedding=[],  # the insert pads it to the column's width
                 created_at=r.get("created_at"),
                 content_sha256=str(r.get("content_sha256") or ""),
+                **label_scope.carried(r, label_scope.DEPENDENT_COLUMNS),
             )
             for r in rows
         ]

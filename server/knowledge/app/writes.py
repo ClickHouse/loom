@@ -364,7 +364,8 @@ def _live_id(prior: DocumentRow | None) -> str:
 def _keeps_author(prior: DocumentRow | None, content: str, fresh_sha: str = "") -> bool:
     """Whether a write leaves a live document's text as it was (a re-save, a title or tag
     edit, with no original or the same one): the document stays whoever wrote that text
-    and file. A new original makes its uploader the author, whatever the text."""
+    and file, and keeps the time they were written (`_Plan.written_at`). A new original
+    makes its uploader the author, whatever the text."""
     same_file = not fresh_sha or (prior is not None and fresh_sha == prior.blob_path)
     return (
         prior is not None and prior.superseded_at is None and prior.content == content and same_file
@@ -728,13 +729,16 @@ class _Plan:
     class. `refine`: whether a chat's or meeting's turns state each chunk's kind and the
     row's (`_version_rows`); false while the write decides no kind (before every live
     process stores them, over a head that holds none), so the row and every chunk store
-    `author_kind`."""
+    `author_kind`. `written_at`: the head's `ingested_at`, when the write leaves the live
+    head's text and file as they were (`_keeps_author`): its rows keep the time of the
+    text beside its author. None for every other write, whose rows take its own time."""
 
     revision: int
     author: dict[str, str]
     author_kind: str = ""
     refine: bool = False
     evidence_class: str = ""
+    written_at: datetime | None = None
 
 
 def _plan(
@@ -754,7 +758,9 @@ def _plan(
     text keeps its kind, and its evidence class unless the body sends one; with `keep_kind`
     (an internal rewrite of the head) it keeps both whatever the text and the body. None,
     before every live process stores them: new text stores neither, and a write that keeps
-    the head's text keeps both. A write that leaves a live source's schema card exactly as
+    the head's text keeps both. The time of the head's text (`written_at`) is kept only
+    with that text and its file (`_keeps_author`), whatever `keep_kind`.
+    A write that leaves a live source's schema card exactly as
     it is passes the card's lock: a rechunk sends its stored fields again, and its rows keep
     the cards writer as their author. One that sends `derived_from` or `replaces` does not,
     since their links apply to the card, nor one that sends a `change_note`, which its
@@ -774,7 +780,8 @@ def _plan(
         require_live_card_writer(body.source_uri, stamp["actor"])
     revision = next_revision(head)
     live = head if head is not None and head.superseded_at is None else None
-    if live is None or not (keep_kind or _keeps_author(live, body.content, fresh_sha)):
+    keeps_text = _keeps_author(live, body.content, fresh_sha)
+    if live is None or not (keep_kind or keeps_text):
         if kind is None:
             return _Plan(revision, author)
         return _Plan(
@@ -784,6 +791,8 @@ def _plan(
             refine=True,
             evidence_class=body.evidence_class or "",
         )
+    # The time of the text the write keeps; an internal rewrite to other text takes its own.
+    written_at = live.ingested_at if keeps_text else None
     if kind is None:
         # A kind stored past the gate is carried, its turns stating each chunk's again;
         # a head stored before it holds '' and keeps it.
@@ -793,6 +802,7 @@ def _plan(
             author_kind=live.author_kind,
             refine=bool(live.author_kind),
             evidence_class=live.evidence_class,
+            written_at=written_at,
         )
     sent = None if keep_kind else body.evidence_class
     return _Plan(
@@ -801,6 +811,7 @@ def _plan(
         author_kind=live.author_kind,
         refine=True,
         evidence_class=live.evidence_class if sent is None else sent,
+        written_at=written_at,
     )
 
 
@@ -969,8 +980,13 @@ def _version_rows(
     plan's author kind is the row's and every chunk's, except where the plan refines it
     and `turn_map` (the text's turns) states its own: then each chunk takes its turns'
     kind and the row the kind they share (`provenance.chunk_author_kinds`,
-    `turns_author_kind`)."""
+    `turns_author_kind`). The row and every chunk store the time of the text as
+    `ingested_at`: the plan's `written_at` for a write that keeps the head's text, else
+    `now`, as for a draft's publish (`published_by`), whose row names its publisher at
+    that time. `now` is when the rows are stored: each chunk's `created_at`."""
     metadata = json.dumps(body.metadata, sort_keys=True)
+    # A publisher's name is dated by the row's `ingested_at`: a publish takes its own time.
+    written_at = now if published_by or plan.written_at is None else plan.written_at
     kind, kinds = plan.author_kind, None
     if plan.refine and turn_map is not None:
         kind = provenance.turns_author_kind(turn_map) or kind
@@ -992,7 +1008,7 @@ def _version_rows(
         tags=body.tags,
         metadata=metadata,
         version=version,
-        ingested_at=now,
+        ingested_at=written_at,
         blob_path=blob_path,
         blob_size=blob_size,
         blob_content_type=blob_content_type,
@@ -1023,10 +1039,12 @@ def _version_rows(
         embedding_model=embedder.model_name,
         embedding_dim=embedder.dim,
         now=now,
+        written_at=written_at,
         author=plan.author,
         hidden=_chunk_marks(marks, text.chunks, prior),
         hidden_spans=_hidden_count(marks, prior) + tag_runs,
         author_kinds=kinds or [kind] * len(text.chunks),
+        head=doc_row,
     )
     return doc_row, chunk_rows
 
@@ -2814,8 +2832,9 @@ async def _reindex(input: KnowledgeUpdateMetadataInput, edit: _Edit) -> Knowledg
         tags=edit.edited["tags"],
         metadata=(json.loads(edit.live.metadata) if edit.live.metadata else {}),
     )
-    # The same text: `knowledge.upsert` keeps its author (`_author_for`), and screens it
-    # as the stored text it is (`rewrite`), under its source's policy and allow patterns.
+    # The same text: `knowledge.upsert` keeps its author and the time of its text
+    # (`_plan`), and screens it as the stored text it is (`rewrite`), under its source's
+    # policy and allow patterns.
     try:
         return await handle_knowledge_upsert(
             upsert_in, read_version=edit.version, review_route="internal:reindex", rewrite=True

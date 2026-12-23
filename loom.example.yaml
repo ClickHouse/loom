@@ -827,9 +827,9 @@ settings:
   # Where a call without a token that names no namespace lands on a single-user server,
   # on the ops whose transport fills one (every MCP tool call but code.* and tracker.*,
   # and the HTTP ops the HTTP reference lists), and the namespace the dashboard opens by
-  # default (provisioned at boot). Ignored when auth is required; `personal-*` and a
-  # mirror's or code store's name (`acl-` or `crs-` and 24 hex digits) are reserved and
-  # rejected. [restart]
+  # default (provisioned at boot). Ignored when auth is required; `personal-*`, a
+  # mirror's or code store's name (`acl-` or `crs-` and 24 hex digits) and a derived
+  # shadow's (one ending in `~derived`) are reserved and rejected. [restart]
   # default_namespace: "local"
 
   # MCP one-click connect: dynamic client registration and /oauth/authorize on top of
@@ -3708,6 +3708,13 @@ settings:
   # sources; a call naming more is refused with 422 `limit_exceeded`, which names this
   # setting. [live]
   # knowledge_fetch_fresh_max_items: 10
+
+  # How many top per-item hits, 0 to 50, a search may ask to recheck live with
+  # `recheck_permissions`; a larger request is served at this many and `applied` names
+  # this setting. A hit that takes a revoked hit's place is rechecked in a second round,
+  # so a page asks its sources about at most twice this many items. 0 turns rechecks
+  # off. [live]
+  # knowledge_search_recheck_max_items: 10
 
   # The factor, 0 to 1, a search with `lifecycle: down_rank` multiplies an archived
   # source's or namespace's hit score by; a namespace's archived_down_rank_factor

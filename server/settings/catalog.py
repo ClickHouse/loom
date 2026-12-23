@@ -320,8 +320,9 @@ class AuthSettings(BaseModel):
     # server, on the ops whose transport fills one (every MCP tool call but code.*
     # and tracker.*, and the HTTP ops the HTTP reference lists), and the namespace
     # the dashboard opens by default (provisioned at boot). Ignored when auth is
-    # required; `personal-*` and a mirror's or code store's name (`acl-` or `crs-`
-    # and 24 hex digits) are reserved and rejected.
+    # required; `personal-*`, a mirror's or code store's name (`acl-` or `crs-` and
+    # 24 hex digits) and a derived shadow's (one ending in `~derived`) are reserved
+    # and rejected.
     default_namespace: str = "local"
 
     @field_validator("default_namespace")
@@ -343,9 +344,9 @@ class AuthSettings(BaseModel):
         `namespace.register` and the create dialog accept). `personal-*` is
         additionally reserved for per-subject auto-provisioning: reusing it
         collides with that scheme and skews the `NOT LIKE 'personal-%'`
-        analytics split in the dashboard. A mirror's or a code store's name (`acl-` or
-        `crs-` and 24 hex digits) is refused too: the gate refuses every request that
-        names one.
+        analytics split in the dashboard. A mirror's, a code store's or a derived
+        shadow's name (`acl-` or `crs-` and 24 hex digits, or one ending in `~derived`)
+        is refused too: the gate refuses every request that names one.
 
         Auth-ON deployments never read the setting, so a stale value left in
         a shared .env must not crash-loop the server/CLI/migrations for a
@@ -363,9 +364,9 @@ class AuthSettings(BaseModel):
             )
         elif is_reserved_name(v):
             error = (
-                f"LOOM_DEFAULT_NAMESPACE={v!r} has the form 'acl-' or 'crs-' and 24 hex "
-                "digits, which is reserved for mirrors and code stores and refused on every "
-                "request. Pick another name."
+                f"LOOM_DEFAULT_NAMESPACE={v!r} has a reserved form ('acl-' or 'crs-' and 24 "
+                "hex digits, or a name ending in '~derived'), which is reserved for mirrors, "
+                "code stores and derived rows and refused on every request. Pick another name."
             )
         else:
             try:
@@ -3186,6 +3187,9 @@ RELATIONS_CEILING: Final = 4_096
 # The most documents one `knowledge.get` may ever name in `items`: the wire bound of the
 # field and knowledge_fetch_max_items's ceiling.
 FETCH_ITEMS_CEILING: Final = 200
+# The most top hits a search may ever ask to recheck live: the wire bound of
+# `recheck_permissions` and knowledge_search_recheck_max_items's ceiling.
+RECHECK_CEILING: Final = 50
 # The most typed attributes one relation may ever declare: the wire bound of `attributes`
 # and knowledge_relation_attributes_max's ceiling.
 RELATION_ATTRIBUTES_CEILING: Final = 64
@@ -3275,6 +3279,13 @@ class KnowledgeSettings(BaseModel):
     # The most documents, 1 to 50, one knowledge.get with `fresh` reads from their sources;
     # a call naming more is refused with 422 `limit_exceeded`, which names this setting.
     knowledge_fetch_fresh_max_items: Annotated[int, LIVE] = Field(default=10, ge=1, le=50)
+    # How many top per-item hits, 0 to 50, a search may ask to recheck live with
+    # `recheck_permissions`; a larger request is served at this many and `applied` names
+    # this setting. A hit that takes a revoked hit's place is rechecked in a second round,
+    # so a page asks its sources about at most twice this many items. 0 turns rechecks off.
+    knowledge_search_recheck_max_items: Annotated[int, LIVE] = Field(
+        default=10, ge=0, le=RECHECK_CEILING
+    )
     # The factor, 0 to 1, a search with `lifecycle: down_rank` multiplies an archived
     # source's or namespace's hit score by; a namespace's archived_down_rank_factor
     # overrides it for its hits.

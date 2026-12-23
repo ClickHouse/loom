@@ -19,7 +19,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import hmac
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
@@ -171,7 +171,7 @@ async def grant(org: str, subject: str) -> None:
 
 async def _grant(org: str, subject: str) -> None:
     if not local():
-        await pg.execute(_GRANT, org, subject)
+        await pg.execute_in_transaction(_GRANT, org, subject)
         return
     async with _admin_lease(org):
         row = await _admin_row(org, subject)
@@ -185,14 +185,21 @@ async def revoke(org: str, subject: str, *, keep_one: bool = False) -> datetime 
     its live row is the org's last one. With no router, LeaseRefused when the org's lease
     was not taken. Journalled once the refusal no longer applies, so a refused revocation
     leaves no record."""
-    if not local() and not keep_one:
-        return await _revoked(org, subject, pg.fetchval)
     if not local():
         async with pg.transaction() as conn:
-            live = {str(r["subject"]) for r in await conn.fetch(f"{_ADMINS} FOR UPDATE", org)}
-            if live == {subject}:
-                raise last_admin(org, subject)
-            return await _revoked(org, subject, conn.fetchval, conn)
+            if keep_one:
+                held = await conn.fetch(f"{_ADMINS} FOR UPDATE", org)
+                if {str(r["subject"]) for r in held} == {subject}:
+                    raise last_admin(org, subject)
+            # Both on `conn`: the governance record and the revocation commit together.
+            revoked_at: datetime | None = await governance_journal.governed_write(
+                TABLE,
+                [{"org": org, "subject": subject}],
+                lambda: conn.fetchval(_REVOKE, org, subject),
+                sets={"revoked_at": datetime.now(UTC).replace(tzinfo=None)},
+                pg_conn=conn,
+            )
+            return revoked_at
     async with _admin_lease(org):
         row = await _admin_row(org, subject)
         if row is None:
@@ -214,21 +221,6 @@ async def revoke(org: str, subject: str, *, keep_one: bool = False) -> datetime 
             stored=[stored],
         )
         return now
-
-
-async def _revoked(
-    org: str, subject: str, fetchval: Callable[..., Awaitable[Any]], conn: Any = None
-) -> datetime | None:
-    """The Postgres revocation of the subject's row, through the governance journal (in
-    `conn`'s transaction when given)."""
-    revoked_at: datetime | None = await governance_journal.governed_write(
-        TABLE,
-        [{"org": org, "subject": subject}],
-        lambda: fetchval(_REVOKE, org, subject),
-        sets={"revoked_at": datetime.now(UTC).replace(tzinfo=None)},
-        pg_conn=conn,
-    )
-    return revoked_at
 
 
 @asynccontextmanager

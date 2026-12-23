@@ -836,6 +836,28 @@ first roll back to 1.5.0 with the sealing root still set, then, on its build, se
 replicas and run `loom secrets reseal`, which moves every value back under
 `LOOM_JWT_SECRET`.
 
+## Derived namespace names and labels
+
+From this release a name that ends in `~derived` after at least one character is
+reserved for a namespace's derived rows ([labels](../architecture/labels.md)): the gate
+refuses it as it refuses a mirror's name, and org-wide reads and exports leave it out. A
+new namespace's name never holds `~`, but an older namespace may. Once this release serves,
+no request reaches such a namespace, and an erasure of the name before `~derived` erases it
+too. Migration 350 therefore refuses to run while a namespace of the form is registered or
+holds live rows in ClickHouse, and names up to ten of them with their tables. With the
+previous build, move what each holds to a namespace of another name, erase it
+(`erasure.request`), remove its code repository (`code.repo.remove`) and delete it
+(`namespace.delete`), then migrate again
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 671).
+
+Migration 350 adds the label columns to the head and dependent tables and creates the
+label state tables, and Postgres migration 151 adds their Postgres twins and the
+working-memory columns. While a replica of the previous build serves, it writes version
+rows without the columns; no build writes a label yet, so nothing is lost.
+`ops.capabilities` reports `write_labels: pending`. An op that is not read-only refuses an
+unknown `dry_run` or `preview_sha256` argument with 422 `UNKNOWN_ARGUMENT` and changes
+nothing, so a dry run sent to a replica that does not know it is never run for real.
+
 ## The speaker erasure request
 
 `erasure.request` with `scope_type` `speaker` (the speaker erasure) changes in a later minor
@@ -2287,6 +2309,12 @@ previous build completes meanwhile leaves its pages, upstream rows and the calls
 them, and reports no residue: that build's erasure has no step for the table. Request each
 such erasure again once the newer build serves alone
 ([live broker](../architecture/live-broker.md#rolling-upgrades), rule 591).
+Do not roll back past the build that adds the label columns (migration 350) while a row
+carries a label or a `reach_removed` entry, or a namespace's label settings name a default
+label: an older build rewrites such rows without the columns and serves the namespace
+([labels](../architecture/labels.md#rolling-upgrades)). This release writes neither;
+`SELECT count() FROM loom.namespace_label_settings FINAL WHERE notEmpty(default_label)`
+answers 0 while no setting names one.
 Do not roll back past the build that adds the document bucket while any catalog row
 names an object in it: an older build answers those downloads `410 BLOB_GONE`, its
 erasure deletes the rows and cannot reach their objects, and its sweep never walks the

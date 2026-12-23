@@ -13,7 +13,8 @@ statement's text shows, so the census holds what text and imports do show:
 3. every listed function reaches one, or another listed function, but one that takes a
    `conn` and writes only on it;
 4. a listed function, with the helpers it reaches, opens no `pg.transaction(`,
-   `pg.execute_in_transaction(` or `pg.dedicated(`, and every call that passes a listed
+   `pg.execute_in_transaction(`, `pg.fetchrow_in_transaction(`,
+   `pg.fetchval_in_transaction(` or `pg.dedicated(`, and every call that passes a listed
    function a `conn` passes the one an enclosing
    `async with election_fence.transaction() as conn` binds;
 5. every reference to a listed function under server/, scripts/, bench/ and dev/ is in its
@@ -42,7 +43,15 @@ SCANNED = ("server", "scripts", "bench", "dev")
 FENCE = "server.core.election_fence"
 PG = "server.core.pg"
 POOLED = frozenset({"execute", "fetch", "fetchrow", "fetchval"})
-OPENS = frozenset({"transaction", "execute_in_transaction", "dedicated"})
+OPENS = frozenset(
+    {
+        "transaction",
+        "execute_in_transaction",
+        "fetchrow_in_transaction",
+        "fetchval_in_transaction",
+        "dedicated",
+    }
+)
 
 Def = ast.FunctionDef | ast.AsyncFunctionDef
 
@@ -521,7 +530,12 @@ def test_a_listed_write_that_reaches_no_fence_is_refused() -> None:
 
 @pytest.mark.parametrize(
     "opens",
-    ["async with pg.transaction() as c:\n        pass", "await pg.execute_in_transaction('X')"],
+    [
+        "async with pg.transaction() as c:\n        pass",
+        "await pg.execute_in_transaction('X')",
+        "await pg.fetchrow_in_transaction('X')",
+        "await pg.fetchval_in_transaction('X')",
+    ],
 )
 def test_a_listed_write_that_opens_a_transaction_is_refused(opens: str) -> None:
     store = _STORE.replace(

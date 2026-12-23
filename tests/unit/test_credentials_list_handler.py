@@ -186,7 +186,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
             )
         ]
 
-    async def org_wide_view(auth: Any, org: str) -> Any:
+    async def org_wide_view(auth: Any, org: str, **_: Any) -> Any:
         if state["untold"] == "none":
             return None
         if state["untold"] == "cut":

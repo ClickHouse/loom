@@ -711,3 +711,64 @@ def test_the_coverage_legs_stay_within_the_bound_and_count_what_was_cut() -> Non
 def test_an_answer_without_coverage_adds_no_column() -> None:
     assert coverage_columns({"results": []}) == {}
     assert coverage_columns({"coverage": None}) == {}
+
+
+def test_the_fields_a_read_keeps_are_recorded_by_name():
+    out = project_args({"query": "export owner", "fields": ["title", "content"]}, None)
+    assert out["fields"] == "title,content"
+    # A long list keeps its first names and counts the rest.
+    many = project_args({"fields": [f"f{n}" for n in range(25)]}, None)["fields"]
+    assert many.endswith(",+5") and many.count(",") == 20
+    # Only a list of names is kept: a record write's `fields` maps names to values.
+    values = {"fields": {"amount": 42}}
+    assert "fields" not in project_args(values, None)
+    assert "out_fields" not in project_result(values, op_name="memory.record.write")
+
+
+def test_a_row_no_check_placed_keeps_the_reply_form_and_leaves_out_field_names():
+    result = {
+        "format": "table",
+        "search_mode": "lexical",
+        "snippet_chars": 400,
+        "fields": ["title", "content"],
+    }
+    assert project_result(result, op_name="search.query", names=False) == {
+        "out_format": "table",
+        "out_search_mode": "lexical",
+        "out_snippet_chars": "400",
+    }
+    assert project_result(result, op_name="search.query")["out_fields"] == "title,content"
+
+
+def test_a_document_read_records_the_span_it_served():
+    from server.core.evidence import TextRange
+    from server.knowledge.api.models_knowledge import KnowledgeGetOutput
+
+    page = KnowledgeGetOutput(
+        found=True,
+        source_uri="handbook/rollback.md",
+        content="x" * 1000,
+        body_total=2500,
+        range=TextRange(char_start=1000, char_end=2000),
+        complete=False,
+    )
+    out = project_result(page, op_name="knowledge.get")
+    assert (out["out_body_total"], out["out_char_start"], out["out_char_end"]) == (
+        "2500",
+        "1000",
+        "2000",
+    )
+    assert out["out_complete"] == "false"
+    # Another op's span and a read without `body_total` record none.
+    for op_name, result in (
+        ("knowledge.search", page),
+        ("knowledge.get", KnowledgeGetOutput(found=False, source_uri="handbook/gone.md")),
+    ):
+        keys = project_result(result, op_name=op_name)
+        assert not {"out_body_total", "out_char_start", "out_char_end", "out_complete"} & set(keys)
+
+
+def test_the_live_sources_a_document_search_asks_are_stored_as_their_count():
+    sources = [{"namespace": "acme", "name": "tickets"}, {"namespace": "acme", "name": "wiki"}]
+    out = project_args({"query": "export owner", "live_sources": sources}, None)
+    assert out["live_sources"] == "2" and "tickets" not in json.dumps(out)

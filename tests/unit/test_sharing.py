@@ -1097,13 +1097,11 @@ def test_a_write_of_the_same_text_keeps_its_author_and_new_text_takes_the_writer
     assert _author_for(None, "plan", alice) == alice
 
 
-def test_an_unguarded_write_of_the_same_text_keeps_the_author_and_takes_the_writes_time() -> None:
+def test_an_unguarded_write_of_the_same_text_keeps_the_author_and_the_time_of_its_text() -> None:
     """A write by another user that sends the text a live document holds, with no
     `expected_revision` and no link field, stores the text again: the row it builds
-    keeps the document's author columns and takes the write's time as `ingested_at`.
-    The `stored-again` head of
-    `test_the_replays_read_takes_the_owed_held_heads_its_erasure_covered`
-    (`tests/integration/test_restore_reconcile.py`) holds the times this row leaves."""
+    keeps the document's author columns and its `ingested_at`, the time that text was
+    written."""
     from types import SimpleNamespace
 
     from server.knowledge.api.models_knowledge import KnowledgeAddInput
@@ -1150,7 +1148,7 @@ def test_an_unguarded_write_of_the_same_text_keeps_the_author_and_takes_the_writ
         c: getattr(bobs, c) for c in writes._AUTHOR_COLUMNS
     }
     assert stored["user_id"] == "bob" and stored["content"] == bobs.content
-    assert stored["ingested_at"] == stored_again != bobs.ingested_at
+    assert stored["ingested_at"] == written != stored_again
 
 
 @pytest.mark.parametrize("op_name", ["collection.list", "collection.create"])

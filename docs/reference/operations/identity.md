@@ -16,6 +16,10 @@ Whether every person in a list is a member of `group`, one of this bot's audienc
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | `''` | The bot's org; defaults to the token's. |
 | `group` | `str` | required | The group, as `group:<id>`: one of the bot's registered audience groups. |
 | `persons` | `list[str]` | required | The conversation's members, each an email, a Loom subject, a provisioned `user:<id>` or a person's verified alias. |

@@ -7732,6 +7732,10 @@ export interface HypothesisRecordOutput {
 }
 
 export interface IdentityMembersInInput {
+  reply_chars?: number | null;
+  reply_offset?: number | null;
+  reply_item_offset?: number | null;
+  reply_set?: string | null;
   /** The bot's org; defaults to the token's. */
   org?: string;
   /** The group, as `group:<id>`: one of the bot's registered audience groups. */
@@ -11603,6 +11607,7 @@ export interface KnowledgeSearchInput {
   live_sources?: LiveSourceRef[];
   coverage?: "summary" | "full";
   snippet_chars?: number | null;
+  recheck_permissions?: number;
   fields?: string[] | null;
   format?: "objects" | "table";
   lifecycle?: "include" | "down_rank" | "exclude_archived";
@@ -11940,6 +11945,9 @@ export interface KnowledgeSourceChannel {
   followed_since?: string;
   pending_since?: string;
   confirmed_at?: string;
+  documents?: number | null;
+  listing_state?: string;
+  acl_state?: string;
 }
 
 export interface KnowledgeSourceRepository {
@@ -14907,6 +14915,7 @@ export interface LiveCallIn {
   op?: string | null;
   source?: string | null;
   sql?: string | null;
+  promql?: string | null;
   params?: Record<string, string | number | boolean | Array<string | number | boolean | null> | null>;
   fields?: string[] | null;
   estimate_only?: boolean;
@@ -15009,6 +15018,7 @@ export interface LiveCallEstimate {
   ceiling: number;
   estimable: boolean;
   counts_withheld?: boolean;
+  points?: number | null;
 }
 
 export interface LiveReceipt {
@@ -15051,6 +15061,28 @@ export interface LiveLimits {
   permission_lag_s?: number;
 }
 
+export interface PromqlOptions {
+  /** The path before /api/v1, such as /prometheus; default none. */
+  path_prefix?: string;
+  /** bearer: the credential is a token; basic: login and the credential as password; none: no credential. Default bearer. */
+  auth?: "bearer" | "basic" | "none";
+  /** A header naming the tenant every request reads, such as X-Scope-OrgID; default none. */
+  tenant_header?: string;
+  /** The tenant header's value, printable ASCII; with tenant_header. */
+  tenant_value?: string;
+  /** Label matchers added to every selector of every query; a returned series a matcher contradicts is withheld. */
+  enforced_matchers?: Matcher[];
+}
+
+export interface Matcher {
+  /** The label name; not __name__. */
+  label: string;
+  /** How the label is matched: =, !=, =~ or !~ (an RE2 regular expression matched whole); default =. */
+  op?: "=" | "!=" | "=~" | "!~";
+  /** The value or regular expression. */
+  value: string;
+}
+
 export interface LiveSourceAddInput {
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
@@ -15058,13 +15090,13 @@ export interface LiveSourceAddInput {
   namespace: string;
   /** The source's name in the namespace. */
   name: string;
-  /** The database engine; default clickhouse. */
-  engine?: "clickhouse" | "postgres";
+  /** The engine: clickhouse or postgres for a database, or promql for a Prometheus-compatible query API; default clickhouse. */
+  engine?: "clickhouse" | "postgres" | "promql";
   /** Whose credential the source reads with; default service. */
   credential_mode?: "service" | "connected" | "obo" | "none";
   /** The database's host name or IP literal. */
   host?: string | null;
-  /** The port: ClickHouse's HTTP interface, default 8443, or Postgres's, default 5432. */
+  /** The port: ClickHouse's HTTP interface, default 8443, Postgres's, default 5432, or a PromQL API's, default 443. */
   port?: number | null;
   /** Whether the connection uses TLS; default true. */
   secure?: boolean;
@@ -15086,8 +15118,10 @@ export interface LiveSourceAddInput {
   value_columns?: string[] | null;
   /** `{table: column}` every statement over the table must filter on; the table must be one of `objects`. */
   required_filters?: Record<string, string> | null;
-  /** Let readers run read-only SQL on the source; left out keeps the stored value, null turns it off. */
+  /** Let readers run read-only SQL, or PromQL on a promql source, on the source; left out keeps the stored value, null turns it off. */
   ad_hoc_sql?: boolean | null;
+  /** A promql source's options; required on its first add, kept when a re-add leaves it out. */
+  promql?: PromqlOptions | null;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -15197,6 +15231,7 @@ export interface LiveSourceRow {
   required_filters?: Record<string, string> | null;
   hop_grant_public_key?: string | null;
   hop_grant_issuer?: string | null;
+  promql?: PromqlOptions | null;
   ad_hoc_sql_stored?: boolean | null;
   ad_hoc_sql_off?: "deployment" | "role" | null;
   pending?: LivePendingSpec | null;
@@ -21687,6 +21722,8 @@ export interface OpsCapabilitiesOutput {
   bot_flags?: "pending" | "enforced";
   audience?: "pending" | "enforced";
   assistant_audience?: "unsupported" | "enforced";
+  write_labels?: "pending" | "enforced";
+  audit_reads_required?: "off" | "bots" | "all" | null;
 }
 
 export interface OpsHealthInput {
@@ -23856,6 +23893,7 @@ export interface SearchQueryInput {
   sections?: Array<"memory" | "knowledge" | "profile" | "conversations" | "tracker" | "catalog"> | null;
   coverage?: "summary" | "full";
   snippet_chars?: number | null;
+  recheck_permissions?: number;
   fields?: string[] | null;
   format?: "objects" | "table";
   lifecycle?: "include" | "down_rank" | "exclude_archived";
@@ -27362,7 +27400,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "help.get", group: "help", method: "get", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 20, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "help.search", group: "help", method: "search", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "hypothesis.record", group: "hypothesis", method: "record", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 3100, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
-  { name: "identity.members_in", group: "identity", method: "membersIn", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
+  { name: "identity.members_in", group: "identity", method: "membersIn", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "inbox.list", group: "inbox", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "inbox.policy_list", group: "inbox", method: "policyList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "inbox.policy_set", group: "inbox", method: "policySet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
@@ -27432,7 +27470,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.schema_checks.list", group: "knowledge", method: "schemaChecksList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "knowledge.schema_checks.run", group: "knowledge", method: "schemaChecksRun", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 32000, audit: false, readOnly: false, clientTimeoutMs: 135000 },
   { name: "knowledge.schema_checks.set", group: "knowledge", method: "schemaChecksSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
-  { name: "knowledge.search", group: "knowledge", method: "search", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 250, audit: false, readOnly: true, timeFields: ["known_as_of"], coverageField: "coverage", appliedFields: {"collapse_documents": "", "contains_whole": "", "date": "", "exclude": "", "exclude_tags": "", "include_hidden": "", "include_turns": "", "kinds": "", "lifecycle": "", "machine_authored": "", "page": "", "reply_chars": "", "sources": "", "audience": "audience"} },
+  { name: "knowledge.search", group: "knowledge", method: "search", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 250, audit: false, readOnly: true, timeFields: ["known_as_of"], coverageField: "coverage", appliedFields: {"collapse_documents": "", "contains_whole": "", "date": "", "exclude": "", "exclude_tags": "", "include_hidden": "", "include_turns": "", "kinds": "", "lifecycle": "", "machine_authored": "", "page": "", "recheck_permissions": "", "reply_chars": "", "sources": "", "audience": "audience"} },
   { name: "knowledge.source.add", group: "knowledge", method: "sourceAdd", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": "", "backfill_days": "", "recording_links": "", "archived_on": "", "authority": "card", "description": "card", "item_descriptions": "card", "item_tags": "card", "kind_options": "", "preferred_sources": "", "tags": "card", "discover_org_wide": "", "audience": "audience"} },
   { name: "knowledge.source.check", group: "knowledge", method: "sourceCheck", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "knowledge.source.exclude", group: "knowledge", method: "sourceExclude", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
@@ -27704,7 +27742,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "run.reliance", group: "run", method: "reliance", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "run.retract_credit", group: "run", method: "retractCredit", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "run.revision_runs", group: "run", method: "revisionRuns", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
-  { name: "search.query", group: "search", method: "query", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3500, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage", appliedFields: {"block_types": "", "collapse_documents": "", "contains": "", "contains_whole": "", "date": "", "exclude": "", "exclude_tags": "", "formats": "", "include_turns": "", "kinds": "", "lifecycle": "", "live_deadline_ms": "", "match": "", "namespaces": "", "order": "", "reply_chars": "", "session_ids": "", "since": "", "source_classes": "", "sources": "", "tags_every": "", "until": "", "uri_prefix": "", "audience": "audience"} },
+  { name: "search.query", group: "search", method: "query", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3500, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage", appliedFields: {"block_types": "", "collapse_documents": "", "contains": "", "contains_whole": "", "date": "", "exclude": "", "exclude_tags": "", "formats": "", "include_turns": "", "kinds": "", "lifecycle": "", "live_deadline_ms": "", "match": "", "namespaces": "", "order": "", "recheck_permissions": "", "reply_chars": "", "session_ids": "", "since": "", "source_classes": "", "sources": "", "tags_every": "", "until": "", "uri_prefix": "", "audience": "audience"} },
   { name: "session.brief_close", group: "session", method: "briefClose", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },
   { name: "session.brief_delete", group: "session", method: "briefDelete", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 250, audit: true, readOnly: false },
   { name: "session.brief_get", group: "session", method: "briefGet", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },

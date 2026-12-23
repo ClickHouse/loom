@@ -75,6 +75,9 @@ INSPECT_SECTIONS = (
             "oldest_seen",
             "beyond_api_window",
             "follow",
+            "documents",
+            "listing_state",
+            "acl_state",
         ),
     ),
     ("resources", "worker", ()),
@@ -103,6 +106,9 @@ RECORDING_ONLY = ("recording_links", "follow_store")
 # The count of `sync` whose 0 is an answer: a withheld source that holds no copy. One
 # that is not withheld answers null.
 COUNTED_AT_ZERO = "copies_withheld"
+# The cells of a section whose 0 is an answer: a channel counted with no copy its caller
+# may read. One not counted, or shown by name alone, answers null and prints empty.
+CELLS_COUNTED_AT_ZERO = {"channels": frozenset({"documents"})}
 # not a setting: the hex characters of a digest the retirements block prints
 DIGEST_SHOWN = 8
 # The object of `sync` printed in words: the purge a credential revocation started.
@@ -196,16 +202,24 @@ def _pairs(held: dict[str, Any], block: str, unprinted: Collection[str]) -> list
     return lines
 
 
-def _row(row: Any, cells: tuple[str, ...]) -> str:
+def _row(row: Any, cells: tuple[str, ...], counted: Collection[str] = ()) -> str:
     """A row of a section on one line: its cells joined by tabs with the trailing empty
-    ones dropped, or, for a section with no cell, a text as it is and any other row as
-    JSON."""
+    ones dropped, a `counted` cell's 0 printed and its null empty, or, for a section with
+    no cell, a text as it is and any other row as JSON."""
     if not cells:
         return _one_line(row) if isinstance(row, str) else json.dumps(row, sort_keys=True)
-    values = [_one_line(str(row.get(cell) or "")) for cell in cells]
+    values = [_cell(row.get(cell), cell in counted) for cell in cells]
     while values and not values[-1]:
         values.pop()
     return "\t".join(values)
+
+
+def _cell(value: Any, counted: bool) -> str:
+    """A cell of a row: empty for an empty value and for 0, except a `counted` cell's 0,
+    which is an answer; null is empty either way."""
+    if counted and value is not None:
+        return str(value)
+    return _one_line(str(value or ""))
 
 
 def _section(name: str, held: list[Any], cells: tuple[str, ...]) -> list[str]:
@@ -216,7 +230,11 @@ def _section(name: str, held: list[Any], cells: tuple[str, ...]) -> list[str]:
     rows = [row for row in held if not cells or isinstance(row, dict)]
     if not rows:
         return []
-    lines = [f"{name}: {len(rows)}", *(f"  {_row(row, cells)}" for row in rows[:SHOWN_ROWS])]
+    counted = CELLS_COUNTED_AT_ZERO.get(name, frozenset())
+    lines = [
+        f"{name}: {len(rows)}",
+        *(f"  {_row(row, cells, counted)}" for row in rows[:SHOWN_ROWS]),
+    ]
     if len(rows) > SHOWN_ROWS:
         lines.append(f"  and {len(rows) - SHOWN_ROWS} more")
     if name == "documents" and len(rows) >= DOCUMENTS_ANSWERED:

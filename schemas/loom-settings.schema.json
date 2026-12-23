@@ -3275,7 +3275,7 @@
         "default_namespace": {
           "default": "local",
           "type": "string",
-          "description": "Where a call without a token that names no namespace lands on a single-user server, on the ops whose transport fills one (every MCP tool call but code.* and tracker.*, and the HTTP ops the HTTP reference lists), and the namespace the dashboard opens by default (provisioned at boot). Ignored when auth is required; `personal-*` and a mirror's or code store's name (`acl-` or `crs-` and 24 hex digits) are reserved and rejected."
+          "description": "Where a call without a token that names no namespace lands on a single-user server, on the ops whose transport fills one (every MCP tool call but code.* and tracker.*, and the HTTP ops the HTTP reference lists), and the namespace the dashboard opens by default (provisioned at boot). Ignored when auth is required; `personal-*`, a mirror's or code store's name (`acl-` or `crs-` and 24 hex digits) and a derived shadow's (one ending in `~derived`) are reserved and rejected."
         },
         "delete_version_check_batch_size": {
           "default": 200,
@@ -4606,6 +4606,13 @@
           "minimum": 1,
           "type": "integer",
           "description": "Namespaces a knowledge.search reads besides the addressed one, at most, under all_mine or for a collection under this (the collections inside it); the rest come back in `namespaces_skipped`. Each search leg is one statement over all of them (measured 110 ms at 10,000 collections). Every collection inside one searched is gated before the cut, one check each."
+        },
+        "knowledge_search_recheck_max_items": {
+          "default": 10,
+          "maximum": 50,
+          "minimum": 0,
+          "type": "integer",
+          "description": "How many top per-item hits, 0 to 50, a search may ask to recheck live with `recheck_permissions`; a larger request is served at this many and `applied` names this setting. A hit that takes a revoked hit's place is rechecked in a second round, so a page asks its sources about at most twice this many items. 0 turns rechecks off."
         },
         "knowledge_search_rerank_default": {
           "default": "",

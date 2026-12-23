@@ -289,28 +289,41 @@ each item naming its own, is addressed to the first item's namespace both the ca
 the audience read, asked in the gate's order, else the first item's, which the gate
 decides as any other: its refusal is the same whether or not the audience reads a
 namespace the caller does not. On the `assistant` toolset the connection sets the
-namespace, and no audience moves it. A token bound to an audience gets its `initialize`
-and `server/discover` instructions without the caller's profile, and the primer's other
+namespace, and no audience moves it. A grants-only bot's content read, which the gate
+refuses whatever it names, reads for no audience on either transport: its audience is
+not looked up, so no `audience_unresolved` tells it whether a group has a member or a
+person exists, and over MCP the audience does not address the call. The gate refuses it
+on the namespace it names or the one filled in, in the words of a namespace that does
+not exist (`AUTH_INSUFFICIENT`), never as having nothing to search. The person erasure's
+preview and export are refused 403 `grants_only` by name instead. A token pinned
+to one user's rows is served on any content read and on the download only under
+`user:<the person it reads as>`, spelled as the request names that person (the token's
+subject, or `X-Loom-On-Behalf-Of`); any other audience is refused `audience_user_rows`
+before it is looked up, so the refusal is the same whether whom it names exists. Another
+spelling of the same person, which only the directory could tell, is refused as well. A
+pinned token that reads as no person (an end-user token, a service account's token
+pinned with `--read-user-id`, or a caller acting for a person by attribution) is refused
+under every audience. A token bound to an audience gets its `initialize` and
+`server/discover` instructions without the caller's profile, and the primer's other
 surfaces (the `loom` prompt, `resources/read` and the `loom_activate` tool) refuse it
-with `audience_unsupported`: the primer is the caller's own.
-A bot registered with `require_audience` gets each of these surfaces without its
-profile.
+with `audience_unsupported`: the primer is the caller's own. A bot registered with
+`require_audience` gets each of these surfaces without its profile.
 
-| Refusal                              | When                                                                                                               |
-| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------ |
-| 400 `audience_conflict`              | The field and the header name different audiences                                                                  |
-| 403 `audience_bound`                 | The request names another audience than the token's `aud_principal`                                                |
-| 422 `audience_unresolved`            | No audience, no group of the org with a member, no person of the org, or unreadable members                        |
-| 403 `audience_user_rows`             | The request names an audience and a user's rows, or its token is pinned to one user (an end-user token among them) |
-| 403 `audience_unsupported`           | The op, a route outside the op endpoint or an MCP request cannot keep its answer to the audience                   |
-| 403 `assistant_audience_unsupported` | `assistant.ask` and the chat route, for any audience                                                               |
-| 503 `audience_directory_unread`      | The namespace directory, which decides the repositories the audience reads, could not be read                      |
+| Refusal                              | When                                                                                                                                                                                                                                    |
+| ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 400 `audience_conflict`              | The field and the header name different audiences                                                                                                                                                                                       |
+| 403 `audience_bound`                 | The request names another audience than the token's `aud_principal`                                                                                                                                                                     |
+| 422 `audience_unresolved`            | No audience, no group of the org with a member, no person of the org, or unreadable members                                                                                                                                             |
+| 403 `audience_user_rows`             | The request names an audience and a user's rows, or its token is pinned to one user and the audience is not `user:<the person it reads as>`                                                                                             |
+| 403 `audience_unsupported`           | The op, a route outside the op endpoint or an MCP request cannot keep its answer to the audience                                                                                                                                        |
+| 403 `assistant_audience_unsupported` | `assistant.ask` and the chat route, for an audience that narrows, an audience-bound token, and on the chat route any `X-Loom-Audience` header; an audience naming the caller is served, but to a bot registered with `require_audience` |
+| 503 `audience_directory_unread`      | The namespace directory, which decides the repositories the audience reads, could not be read                                                                                                                                           |
 
 Every replica narrows a read by its audience once every live process runs the build
 that does; `ops.capabilities` reports `audience: enforced` from then, and `pending`
 before. A build before it serves the field unread and names it in `ignored_args`, so an
-answer without the echo was not narrowed. `loom.read.audience` counts each narrowed
-request by outcome.
+answer without the echo was not narrowed. `loom.read.audience` counts by outcome each
+narrowed request its op answered or its audience cut, alike over HTTP and MCP.
 
 ## Invitations
 
@@ -704,6 +717,7 @@ One text serves agents and people, so there is no second copy to drift.
 ## Related
 
 - [Security](security.md): tokens, the gate, restricted namespaces.
+- [Labels](labels.md): derived namespaces, the label columns and the label state.
 - [Identities and namespaces](../concepts/identities-and-namespaces.md).
 - [Tokens and grants](../guides/tokens-and-grants.md).
 - [Choose retrieval scope from the audience](../guides/audience-scoped-retrieval.md):

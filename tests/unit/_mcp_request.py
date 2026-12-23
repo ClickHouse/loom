@@ -5,6 +5,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from server.operations.toolsets import resolve_toolset
+from server.settings import settings
 from server.transport import mcp
 
 
@@ -21,4 +23,10 @@ async def handle_request(
             req, auth, client_name, mcp_session_id, schema_profile, toolset
         )
 
-    return await mcp._gate_and_observe(payload, headers={}, dispatch=dispatch, auth=auth)
+    return await mcp._gate_and_observe(
+        payload,
+        headers={},
+        dispatch=dispatch,
+        auth=auth,
+        toolset=resolve_toolset(toolset, settings.mcp_toolset),
+    )
