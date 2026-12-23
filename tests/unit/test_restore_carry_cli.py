@@ -367,7 +367,9 @@ def test_the_export_writes_every_kind_owner_only_without_a_value(
         "urgency",
         "mirror_marked",
         "requested_at",
+        "first_at",
     }
+    assert erasure["first_at"] == erasure["at"]  # no receipt names an earlier completion
     assert revoke["subject"] == "carol"
     captured = capsys.readouterr()
     assert captured.err == ""
@@ -1322,6 +1324,99 @@ def test_an_erasure_runs_again_under_its_own_id_and_request_time(
     assert f"{entry['id']} (o user_id) at {_iso(AFTER)}: issued, residue 0" in (
         capsys.readouterr().out
     )
+
+
+def test_an_erasure_s_record_is_written_before_its_run_and_one_refused_fails_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A backup from before the request holds no governance record of it, and its saga's
+    steps write under that record (`journalled_by`): the apply writes it again, under the
+    erasure's id, before the run's first write, as `loom reconcile` does. A refused one
+    fails the entry before any write, a session's that runs no step too; the dry run writes
+    none."""
+    from server.core import governance_journal
+    from server.core.errors import GovernanceOutboxUnavailable
+    from server.erasure.app import saga
+    from server.erasure.app.saga_steps import SESSION_STEPS, authority_steps
+
+    session = [n for n, _ in authority_steps(SESSION_STEPS)]
+    ledger = _ledger("in_progress", session) | {"saga_scope": "session"}
+    trusted = RecordingCH().on("AND (last_checkpoint_at < {before:DateTime}", [ledger])
+    copy = _Copy(monkeypatch, _copy(trusted))
+    recorded: list[tuple[Any, list[str]]] = []
+
+    async def record(change: Any, **_: Any) -> list[str]:
+        if "record" in copy.fail:
+            raise GovernanceOutboxUnavailable()
+        recorded.append((change.body["erasure_id"], copy.names()))
+        return [change.record_id]
+
+    async def carried(*args: Any) -> None:
+        copy.issued.append(("session.carried", args[2]))
+
+    monkeypatch.setattr(governance_journal, "record", record)
+    monkeypatch.setattr(saga, "complete_session_carried", carried)
+    census = {"verified_at": _iso(POINT - timedelta(seconds=10))}
+    for entry, issued in (
+        (_erasure(AFTER), "erasure"),
+        (_erasure(AFTER) | _SESSION | census, "session.carried"),
+    ):
+        path = _record(tmp_path, entry)
+        copy.fail.discard("record")
+        copy.issued.clear()
+        recorded.clear()
+        assert _run(path, apply=False, ch=copy.ch) == 0
+        assert recorded == []
+        assert _run(path, apply=True, ch=copy.ch) == 0
+        assert recorded == [(entry["id"], [])] and copy.names() == [issued]
+        copy.issued.clear()
+        copy.audits.clear()
+        copy.fail.add("record")
+        assert _run(path, apply=True, ch=copy.ch) == 1
+        assert copy.issued == [] and copy.audits == []
+        assert ": failed: " in capsys.readouterr().out
+
+
+def test_a_carried_delete_writes_its_op_s_record_first_and_one_refused_fails_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A carry writes under its op's governed path, as the op did, with no record the
+    backup holds: a memory.delete's names the memory id, a memory.delete_version's the
+    version it checked too, each filed under the entry's identity, and goes before the
+    tombstone. A refused one fails the entry with nothing written; the dry run writes none."""
+    from server.core import governance_journal
+    from server.core.errors import GovernanceOutboxUnavailable
+
+    copy = _Copy(monkeypatch, _copy())
+    recorded: list[tuple[str, dict[str, Any], str, list[str]]] = []
+
+    async def record(changes: Any, **_: Any) -> list[str]:
+        if "record" in copy.fail:
+            raise GovernanceOutboxUnavailable()
+        for c in changes:
+            recorded.append((c.kind, dict(c.body), c.agent, copy.names()))
+        return [c.record_id for c in changes]
+
+    monkeypatch.setattr(governance_journal, "record", record)
+    for entry, kind, body in (
+        (_delete(AFTER), "memory.delete", {"ids": ["m-k1"]}),
+        (_delete(AFTER) | {"checked": 1}, "memory.delete_version", {"ids": ["m-k1"], "version": 1}),
+    ):
+        copy.heads = {"k1": _head(1)}
+        copy.issued.clear()
+        copy.fail.discard("record")
+        recorded.clear()
+        path = _record(tmp_path, entry)
+        assert _run(path, apply=False, ch=copy.ch) == 0
+        assert recorded == []
+        assert _run(path, apply=True, ch=copy.ch) == 0
+        assert recorded == [(kind, body, "a", [])] and copy.names() == ["memory.delete"]
+        copy.issued.clear()
+        copy.history.clear()
+        copy.fail.add("record")
+        assert _run(path, apply=True, ch=copy.ch) == 1
+        assert copy.issued == [] and copy.history == []
+        assert ": failed: " in capsys.readouterr().out
 
 
 def test_an_erasure_trusts_only_the_copys_checkpoints_from_before_the_point(

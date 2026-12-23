@@ -67,6 +67,17 @@ async def store(control_plane_url: str) -> AsyncIterator[Any]:
         await ch.disconnect()
 
 
+@pytest.fixture(autouse=True)
+def _journalled() -> Any:
+    """Every removal the apply issues in this process is written under its governed path,
+    whose record goes first: the guard counts none outside one (`governance_journal`)."""
+    from server.core import governance_journal
+
+    governance_journal._BYPASS.clear()
+    yield
+    assert [b for b in governance_journal.bypasses() if b["kind"] == "bypass"] == []
+
+
 class _Org:
     def __init__(self, url: str, mint: Any) -> None:
         self.org, self.ns = unique_org("carry"), f"rc-{uuid.uuid4().hex[:8]}"
@@ -1677,6 +1688,65 @@ async def test_a_delete_of_another_type_keeps_a_run_recorded_after_a_procedure_s
     again = tmp_path / "again.jsonl"
     assert await restore_carry.export(store, again, orgs={o.org}) == 0
     await applied(again)
+
+
+async def test_a_carried_delete_of_a_procedure_retires_its_runs_under_the_delete_s_path(
+    control_plane_url: str,
+    mint_test_token: Any,
+    store: Any,
+    ch_client: Any,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A procedure with a run, copied whole by the backup, then deleted: the apply
+    tombstones the copy's head and deletes its run, as the delete did, under the delete's
+    governed path, whose record it writes first (`_journalled`)."""
+    from server.cli import restore_carry
+    from server.core import instances
+    from server.knowledge.store import connected_accounts
+    from server.memory.domain.provenance import cli_actor, pipeline_actor
+
+    async def no_worker_ran(ch: Any = None) -> int:
+        return 0
+
+    async def none_live(ch: Any, **_: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(connected_accounts, "restore_workers_recent", no_worker_ran)
+    monkeypatch.setattr(instances, "read_live", none_live)
+    o = _Org(control_plane_url, mint_test_token)
+    added = {"name": f"runs-{uuid.uuid4().hex[:8]}", "situation": "A run", "steps": ["a", "b"]}
+    key = str((await o.call("procedure.add", {**added, "agent": "a"}))["memory_key"])
+
+    async def recorded() -> dict[str, Any] | None:
+        r = await o.post("procedure.record_run", {"agent": "a", "memory_key": key, "ok": True})
+        return r.json() if r.status_code == 200 else None
+
+    await eventually(recorded, description="the procedure takes a run")
+    point = datetime.now(UTC).replace(microsecond=0)
+    await asyncio.sleep(1.1)  # the backup starts after the point's second
+    backup = {t: _rows(ch_client, o.org, t) for t in (*_TABLES, "procedure_runs")}
+    ended = datetime.now(UTC)
+    assert (await o.call("memory.delete", {"agent": "a", "memory_key": key}))["tombstoned"]
+    runs = (
+        "SELECT count() FROM loom.procedure_runs WHERE org = {o:String} AND memory_key = {k:String}"
+    )
+    assert _count(ch_client, runs, o.org, k=key) == 0
+    _proved(monkeypatch, datetime.now(UTC) - timedelta(days=30))
+    record = tmp_path / "carry.jsonl"
+    assert await restore_carry.export(store, record, orgs={o.org}) == 0
+    for t, rows in backup.items():
+        _put_back(ch_client, o.org, t, rows.result_rows, rows.column_names)
+    assert _count(ch_client, runs, o.org, k=key) == 1
+    with pipeline_actor(cli_actor("restore-carry")):
+        rc = await restore_carry.apply_record(
+            record, point, apply=True, ch=store, backup_end=ended, orgs={o.org}
+        )
+    out = capsys.readouterr().out
+    assert rc == 0, out
+    assert _count(ch_client, runs, o.org, k=key) == 0, out
+    assert not await o.served("-", key)
 
 
 @pytest.mark.parametrize("case", ["a later decision", "an episodic head before it"])

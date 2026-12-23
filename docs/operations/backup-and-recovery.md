@@ -1374,7 +1374,10 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
 - `loom restore-carry apply --file <file> --point <time> --backup-end <time>` issues again
   in the restored copy each entry the copy lacks, a dry run unless `--apply`. Every entry
   but an erasure is checked against the copy whatever its time: a write lands a while
-  after it draws its time, and a step writes only what the copy does not hold. An erasure
+  after it draws its time, and a step writes only what the copy does not hold. A carried
+  delete, redaction or erasure writes under its op's governed path, and with a governance
+  journal store configured hands the outbox its record first, which a backup from before
+  the removal lacks: a refused record fails the entry before it writes. An erasure
   is run again when it completed from three times the write limit
   (`LOOM_CH_TIMEOUT_WRITE_S`) and 5 seconds, the bound on two clocks' skew, before
   `--point` on, to the second: its completion is stamped on the clock of the process that
