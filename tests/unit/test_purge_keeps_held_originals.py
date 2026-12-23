@@ -34,7 +34,7 @@ pytestmark = [
 ORG = "acme"
 MIRROR = "acl-" + "a1" * 12
 # Made-up hashes of originals and artifacts, one letter each.
-U, V, W, X, Y, Y2, Z, M1, M2, M3 = (letter * 64 for letter in "uvwxyqzmnp")
+U, V, W, X, Y, Y2, Z, M1, M2, M3, M4 = (letter * 64 for letter in "uvwxyqzmnpr")
 _TABLES = (
     "documents",
     "document_parses",
@@ -360,13 +360,17 @@ def test_under_postgres_an_unread_list_of_the_addresses_stops_the_originals_step
     _hold(ch, "active", 1)
     _older_version_names(ch, "team", "docs://f", V)
     postgres = _Postgres(monkeypatch, {"docs://f": ["source:plans"]})
+    query_all = ch.query_all
 
-    async def unread(*_: Any, **__: Any) -> dict[str, list[str]]:
-        raise ConnectionError("clickhouse is down")
+    async def unread(sql: str, *args: Any, **kwargs: Any) -> list[Any]:
+        """The client's own read, which fails the statement that lists the addresses."""
+        if "groupUniqArray(sha)" in sql:
+            raise ConnectionError("clickhouse is down")
+        return await query_all(sql, *args, **kwargs)
 
     async def purge() -> None:
         plan = await document_purge._plan(ORG, "team", ["docs://a"], {"docs://a": 2}, None, ch)  # type: ignore[arg-type]
-        monkeypatch.setattr(legal_holds, "addresses_naming", unread)
+        monkeypatch.setattr(ch, "query_all", unread)
         await document_purge._delete_originals(ORG, "team", plan.shas, ch)  # type: ignore[arg-type]
 
     with pytest.raises(ConnectionError):
@@ -400,10 +404,21 @@ def test_under_postgres_a_mirror_s_hold_read_reads_the_registry_once(
     ch: _Seen, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The hold read of a mirror reads the mirror's registry row once, for the namespace
-    whose holds it reads: the hold rows are read by that namespace's name."""
+    whose holds it reads: the hold rows are read by that namespace's name, and what they
+    cover is built for the mirror, where a source target alone covers. H-2 of the
+    namespace names the address `drive://q` as a document: in the mirror a stored version
+    there names M4 under a head with no held tag, and M4 is not kept."""
     _hold(ch, "active", 1)
+    asyncio.run(
+        ch.execute(
+            "INSERT INTO loom.legal_holds (org, namespace, hold_no, state, reason, targets,"
+            " placed_by, placed_at, version) VALUES ('acme', 'team', 2, 'active', 'M',"
+            " [('document', 'drive://q', '')], 'human:ana@acme.com', '2026-12-03 09:30:00', 1)"
+        )
+    )
     _older_version_names(ch, MIRROR, "drive://o", M3)
-    postgres = _Postgres(monkeypatch, {"drive://o": ["source:plans"]})
-    assert asyncio.run(legal_holds.held_originals(ORG, MIRROR, [M3], ch=ch)) == {M3}  # type: ignore[arg-type]
+    _older_version_names(ch, MIRROR, "drive://q", M4)
+    postgres = _Postgres(monkeypatch, {"drive://o": ["source:plans"], "drive://q": ["team"]})
+    assert asyncio.run(legal_holds.held_originals(ORG, MIRROR, [M3, M4], ch=ch)) == {M3}  # type: ignore[arg-type]
     assert postgres.registry == [[(ORG, MIRROR)]]
-    assert postgres.of_the_originals_step() == [(MIRROR, ["drive://o"])]
+    assert postgres.of_the_originals_step() == [(MIRROR, ["drive://o", "drive://q"])]

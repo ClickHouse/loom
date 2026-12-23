@@ -365,6 +365,13 @@ def scope_label(
     return ""
 
 
+def note_label(scope: str, *, private: bool) -> str:
+    """The scope label `scope` of a row, ending in `private` when it is a private note."""
+    if not private:
+        return scope
+    return f"{scope[:-1]}, private)" if scope else "(private)"
+
+
 def lead(text: str) -> str:
     """A label as it opens a line's text: the label and one space, or ""."""
     return f"{text} " if text else ""

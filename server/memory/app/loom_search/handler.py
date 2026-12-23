@@ -26,6 +26,7 @@ from server.knowledge.app import links_expand
 from server.knowledge.domain.documents import check_search_limits
 from server.knowledge.domain.search_match import check_every_token
 from server.memory.api.models_loom_search import SEARCH_HIT_FIELDS, SearchInput, SearchOutput
+from server.memory.app import private_notes
 from server.memory.app.loom_search import parked
 from server.memory.app.loom_search.fanout import (
     ANSWER_MATCHES,
@@ -33,6 +34,8 @@ from server.memory.app.loom_search.fanout import (
     SERVED_LIVE_LEGS,
     SERVED_MEMORY_HITS,
     SERVED_PAST,
+    SERVED_PRIVATE_HITS,
+    SERVED_TEAM_BLOCK,
     clears_floor,
     memory_section,
     search_sections,
@@ -104,7 +107,7 @@ async def handle_search(input: SearchInput) -> SearchOutput:
             return _page_expired(input)
         if version == parked.PAGE_VERSION_REFS:
             page = await parked.search_query_page(input, found)
-            return page if page is not None else _page_expired(input)
+            return _with_team_part(page, input) if page is not None else _page_expired(input)
         if version == parked.PAGE_VERSION_RECENT:
             page = await parked.search_query_recent_page(input, found)
             return page if page is not None else _page_expired(input)
@@ -125,6 +128,8 @@ async def handle_search(input: SearchInput) -> SearchOutput:
     with private_work() if mirror_marked() else nullcontext():
         _record_gap_miss(plan, payload, cov)
         memory_hits = payload.pop(SERVED_MEMORY_HITS, [])  # none from a stand-in fan-out
+        private_hits = payload.pop(SERVED_PRIVATE_HITS, [])
+        team_block = payload.pop(SERVED_TEAM_BLOCK, None)
         live_legs = payload.pop(SERVED_LIVE_LEGS, ())
         pasts = payload.pop(SERVED_PAST, [])
         # Last of all, so no linked item moves, adds or drops a hit.
@@ -156,7 +161,23 @@ async def handle_search(input: SearchInput) -> SearchOutput:
         out._repo_namespace = plan.repo_namespace
         out._named = plan.named
         out._recent = recent
-        return out
+        out._private_hits = private_hits
+        return _with_team_part(out, input, team_block)
+
+
+def _with_team_part(
+    out: SearchOutput, input: SearchInput, block: dict[str, str] | None = None
+) -> SearchOutput:
+    """`out`, with what the team's ledger row counts of it (`private_notes.team_part`) when it
+    serves private notes: its memory section without them, those an `all_mine` search ranked
+    among its results included, whose reader fields are then `block`."""
+    ranked = out.memory.get("results") or []
+    rows = private_notes.team_rows(ranked, input.namespace)
+    if len(rows) < len(ranked) or out.memory.get("private_results"):
+        memory = {k: v for k, v in out.memory.items() if k != "private_results"}
+        team = {**memory, "results": rows, **(block or {})}
+        out._team_part = out.model_copy(update={"memory": team})
+    return out
 
 
 def _refuse_unsearchable(input: SearchInput) -> None:
