@@ -40,9 +40,9 @@ class PassResult:
     # and those given their newest commit: more versions than a walk or the pass may read
     since_walks: int = 0
     since_capped: int = 0
-    # callees of linked code (`code_link_deps`): the marks made and those a revert took away,
-    # the ones a range changed that too many definitions use to be marked, the symbols with
-    # more call sites than are read, and the versions that did not parse
+    # callees of linked code (`code_link_deps`): the marks made and those taken off again, as
+    # by a revert, the ones a range changed that too many definitions use to be marked, the
+    # symbols with more call sites than are read, and the versions that did not parse
     deps_marked: int = 0
     deps_cleared: int = 0
     deps_hubs: int = 0

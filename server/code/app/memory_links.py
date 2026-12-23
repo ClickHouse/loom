@@ -410,8 +410,9 @@ async def utilities(
     """Those of `definitions`, (path, qualified name) -> its symbol ids, that
     `code_symbol_uses_hub_fan_in` or more definitions outside tests use (0: none is), under
     all its ids together: an unchanged caller names the id from before a change of
-    signature, and the compiler tier's ids have no counted use. Counted on the edges: the
-    weekly statistics are off by default and count no reads."""
+    signature, and the compiler tier's ids have no counted use. A definition that uses
+    several overloads counts once for each. Counted on the edges: the weekly statistics are
+    off by default and count no reads."""
     threshold = settings.code_symbol_uses_hub_fan_in
     if not threshold:
         return set()

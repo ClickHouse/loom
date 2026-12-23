@@ -37,8 +37,8 @@ REFS_TABLE = "loom.memory_event_refs"
 
 
 class ChangedCallee(TypedDict):
-    """A function the linked code calls whose own code changed since the memory was
-    written, the commit that changed it and when Loom recorded that."""
+    """A function, method or constant the linked code calls or reads whose own code changed
+    since the memory was written, the commit that changed it and when Loom recorded that."""
 
     path: str
     name: str
@@ -67,6 +67,10 @@ class LinkRow(FollowRow):
     deps_more: int
     deps_checked_commit: str  # the commit the two were computed at; '' for not computed
     tombstoned_at: datetime | None
+
+
+# a link, its changed callees and how many more there are
+type DepsWrite = tuple[LinkRow, list[ChangedCallee], int]
 
 
 # the columns whose default is not their type's empty value
@@ -528,11 +532,9 @@ async def deps_unchecked(
     )
 
 
-async def write_deps(
-    links: Sequence[tuple[LinkRow, list[ChangedCallee], int]], commit: str
-) -> None:
-    """Each link with its changed callees and how many more there are, computed at `commit`,
-    right above the version read: a write made since wins."""
+async def write_deps(links: Sequence[DepsWrite], commit: str) -> None:
+    """`links` as computed at `commit`, each right above the version read: a write made
+    since wins."""
     await insert(
         [
             link_row(

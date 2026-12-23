@@ -876,10 +876,11 @@ commit because they had more versions than it may read. `deps_marked` counts the
 functions, methods and constants recorded as changed on a memory whose linked code calls
 or reads them ([called code that
 changed](../architecture/memory-architecture.md#called-code-that-changed)), and
-`deps_cleared` those a revert took off again. `deps_hubs` counts the ones that changed since
-the head of the pass before and were left out because `code_symbol_uses_hub_fan_in` or more
-definitions outside tests use them, `deps_cut` the symbols with more call sites than the
-pass reads (200), and `deps_unparsed` the file versions that did not parse.
+`deps_cleared` those taken off again, as by a revert. `deps_hubs` counts the ones that
+changed since the head of the pass before and were left out because
+`code_symbol_uses_hub_fan_in` or more definitions outside tests use them, `deps_cut` the
+symbols with more call sites than the pass reads (200), and `deps_unparsed` the file
+versions that did not parse.
 
 A `missing` link comes back only when its own name does. A definition moved to another
 file under its own name with an edit is followed there when its text is close to the one

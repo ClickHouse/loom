@@ -2068,7 +2068,8 @@ last written at, `''` on a link they are not computed for.
   function or constant moved to another file under its name is not followed there, although
   no caller changes: a link written before the move records no later change of it. A
   function or constant that `code_symbol_uses_hub_fan_in` or more definitions outside tests
-  use, under all the signatures it had, is not recorded on the memories of its callers.
+  use, under all the signatures it had, is not recorded on the memories of its callers; a
+  definition that uses several overloads of it counts once for each.
 - **Which definition.** An edge names its callee by symbol id, which holds the name and the
   signature. Two C or C++ files may each define a static function of one name and
   signature, under one id: code calls the one in its own file.
@@ -2099,13 +2100,19 @@ last written at, `''` on a link they are not computed for.
   repository to date changes, after the links' own. A pass that may read no more, or found
   200 changed callees, writes where it stopped in the cursor `deps/{org}/{code namespace}`
   (a place in the code, never a memory's), leaves `memory_deps_checked` as it is, and the
-  next pass goes on. A mark names the newest commit of its callee's file, not the first
-  that changed the callee, when the file had more versions since than the pass may read. A
-  head already computed costs the read of `memory_deps_checked`. A range no longer in the
-  history after a force-push is named in the pass outcome under `skipped`, and every link of
-  the repository is computed whole again. A mark made then names the new head when
-  `anchored_commit` is not in the new history. A range git fails to read is read again by
-  the next pass. A failure of the step is an error of the pass, and the policies still run.
+  next pass goes on, to the head that pass was at first and then to the indexed one. The
+  callers come from the index, which is at the indexed head by then: a change that pass had
+  not reached is not recorded when a later commit renamed its callee's file. A mark names
+  the newest commit of its callee's file, not the first that changed the callee, when the
+  file had more versions since than the pass may read. A head already computed costs the
+  read of `memory_deps_checked`. So when a force-push puts the branch back on that head,
+  what a pass that stopped at a later one wrote stays until the indexed head moves again.
+- **A force-push.** A range that is no longer in the history, or starts at a head the mirror
+  no longer holds, is named in the pass outcome under `skipped`, and every link of the
+  repository is computed whole again. A mark made then names the new head when
+  `anchored_commit` is not in the new history.
+- **Failures.** A range git fails to read is read again by the next pass. A failure of the
+  step is an error of the pass, and the policies still run.
 
 ### Memories made stale by an event
 

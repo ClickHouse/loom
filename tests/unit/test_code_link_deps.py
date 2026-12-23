@@ -532,6 +532,47 @@ async def test_a_pass_that_may_read_no_more_resumes_where_it_stopped(world, comp
     assert world.index.reads == ["state"]
 
 
+async def test_a_pass_that_found_enough_changed_callees_resumes_inside_their_file(
+    world, monkeypatch
+):
+    monkeypatch.setattr(code_link_deps, "CALLEES", 2)
+    names = [f"limit{i}" for i in range(5)]
+    one = "\n\n".join(ONE.replace("limit", name) for name in names)
+    calls = " + ".join(f"{name}(n)" for name in names)
+    use = f"from pkg.rules import {', '.join(names)}\n\n\ndef apply(n):\n    return {calls}\n"
+    base = world.repo.commit({RULES: one, USE: use})
+    for name in names:
+        await world.calls(base, (USE, "apply"), (RULES, name))
+    await world.follow(base)
+    await world.link(base, USE, "apply")
+    head = world.repo.commit({RULES: one.replace("> 1", "> 2")})
+    marked = []
+    while world.mark != head:
+        marked.append((await world.follow(head)).deps_marked)
+        assert len(marked) < 6
+    assert marked == [2, 2, 1]
+    assert sorted(world.marks()) == [(name, head) for name in names]
+
+
+async def test_a_pass_is_bounded_over_links_that_cannot_be_computed(world, monkeypatch):
+    monkeypatch.setattr(settings, "code_ingest_max_file_bytes", 1_000)
+    names = [f"pkg/r{i}.py" for i in range(6)]
+    uses = [f"pkg/u{i}.py" for i in range(6)]
+    base = world.repo.commit(dict.fromkeys(names, ONE) | dict.fromkeys(uses, CALLER))
+    for name, use in zip(names, uses, strict=True):
+        await world.calls(base, (use, "apply"), (name, "limit"))
+        await world.link(base, use, "apply", computed=False)
+    head = world.repo.commit(dict.fromkeys(names[:5], f"{TWO}# {'far ' * 300}\n") | {names[5]: TWO})
+    world.versions = 4
+    unparsed = []
+    while world.mark != head:
+        unparsed.append((await world.follow(head)).deps_unparsed)
+        assert len(unparsed) < 12
+    assert unparsed == [1, 1, 1, 1, 1, 0]
+    assert [a["deps_checked_commit"] for a in world.links] == [""] * 5 + [head]
+    assert world.marks(5) == [("limit", head)]
+
+
 async def test_a_pass_may_stop_between_two_memories_of_one_file(world):
     commits = [world.repo.commit({RULES: ONE, USE: f"# {i}\n{CALLER}"}) for i in range(6)]
     await world.calls(commits[0], (USE, "apply"), (RULES, "limit"))
@@ -683,6 +724,7 @@ async def test_a_rewritten_history_has_every_link_computed_whole_again(world):
     assert (world.mark, mark["path"], mark["commit"]) == (head, other, head)
     assert world.links[0]["deps_checked_commit"] == head
     assert [s for s in result.skipped if dropped[:12] in s] == result.skipped != []
+    assert (result.deps_marked, result.deps_cleared) == (1, 1)
 
 
 async def test_a_rewrite_computes_the_links_a_cut_pass_had_done_already(world, monkeypatch):
@@ -699,6 +741,34 @@ async def test_a_rewrite_computes_the_links_a_cut_pass_had_done_already(world, m
     for _ in range(3):
         await world.follow(head)
     assert (world.mark, world.marks(0), world.marks(1)) == (head, *[[("limit", head)]] * 2)
+
+
+@pytest.mark.parametrize("computed", [True, False], ids=["range", "backfill"])
+async def test_nothing_a_cut_pass_wrote_outlives_a_rewrite_that_took_its_head(world, computed):
+    names = [f"pkg/r{i}.py" for i in range(4)]
+    uses = [f"pkg/u{i}.py" for i in range(4)]
+    base = world.repo.commit(dict.fromkeys(names, ONE) | dict.fromkeys(uses, CALLER))
+    if computed:
+        await world.follow(base)
+    for name, use in zip(names, uses, strict=True):
+        await world.calls(base, (use, "apply"), (name, "limit"))
+        await world.link(base, use, "apply", computed=computed)
+    gone = world.repo.commit(dict.fromkeys(names, TWO))
+    world.versions = 4
+    marked = (await world.follow(gone)).deps_marked
+    assert 0 < marked < 4 and world.mark != gone
+    assert [world.marks(i) for i in range(marked)] == [[("limit", gone)]] * marked
+    git(world.repo.root, "checkout", "-q", "-B", "main", base)
+    head = world.repo.commit({names[0]: THREE})
+    git(world.repo.root, "reflog", "expire", "--expire=now", "--all")
+    git(world.repo.root, "prune", "--expire=now")
+    assert not await memory_links.has_commit("o", CNS, gone)
+    world.versions = 256
+    result = await world.follow(head)
+    assert [world.marks(i) for i in range(4)] == [[("limit", head)], [], [], []]
+    assert {a["deps_checked_commit"] for a in world.links} == {world.mark} == {head}
+    assert (result.deps_marked, result.deps_cleared) == (1, marked - 1)
+    assert [gone[:12] in s for s in result.skipped] == [True]
 
 
 async def test_a_range_git_fails_to_read_is_read_by_the_next_pass(world, monkeypatch):
