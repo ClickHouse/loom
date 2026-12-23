@@ -85,7 +85,7 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
    people change [protected memories](security.md#memory-protection), an agent's new pin,
    and a new text or scope under a pin an agent made, beside a pinned row a person stands
    behind answers 423. With that rule on or off, an agent's restatement of a protected row
-   keeps its type, scope, end, sensitivity and higher confidence.
+   keeps its type, scope, repositories, end, sensitivity and higher confidence.
 4. **Expiry** (`_set_expiry`). `ttl_seconds`, `valid_to` and type or namespace retention
    become `expires_at`.
 5. **Prepare the value** (`_set_prepare_value`): canonical JSON, `content_sha256`, the
@@ -3557,7 +3557,9 @@ person. Tags match as stored, case-sensitively.
   conflict, and refuses no write when it is pinned, except that another user's or a shared
   pin still refuses one under a token bounded to one user. A restatement under the same key
   adds its repositories to the row's (`joined_repositories`); a row with no `repo:` tag keeps
-  none. Another text still replaces or disputes a row whatever repository either names.
+  none, and one a person stands behind keeps its own when an agent restates it
+  (`protection_gate.holds`). Another text still replaces or disputes a row whatever
+  repository either names.
 - **Rolling upgrade.** N-1 ignores the headers and serves scoped rows on every line
   ([rule 224](rolling-upgrades.md#the-rules)), N stamps no scope tag until every
   replica has the one-scope rules ([rule 232](rolling-upgrades.md#the-rules)), and a

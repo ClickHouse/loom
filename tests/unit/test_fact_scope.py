@@ -473,6 +473,24 @@ def test_a_restatement_leaves_a_memory_served_wherever_it_was(
     assert fact_scope.kept_advisory(said, kept) == advice
 
 
+@pytest.mark.parametrize(
+    ("stored", "said", "expected", "advice"),
+    [
+        ([OURS], ["a", THEIRS_TOO], ["a", OURS], fact_scope.PROTECTED_ADVISORY),
+        ([OURS, THEIRS_TOO], ["a", OURS], ["a", OURS, THEIRS_TOO], ""),
+        ([OURS], ["a"], ["a", OURS], ""),
+        (["old"], ["a", OURS], ["a"], fact_scope.EVERYWHERE_ADVISORY),
+        (BRANCH_TAGS, ["a", THEIRS_TOO], [*BRANCH_TAGS, "a"], fact_scope.KEPT_ADVISORY),
+    ],
+)
+def test_a_restatement_leaves_a_protected_memory_its_repositories(
+    stored: list[str], said: list[str], expected: list[str], advice: str
+) -> None:
+    kept = fact_scope.restated_tags(said, stored, protected=True)
+    assert kept == expected
+    assert fact_scope.kept_advisory(said, kept) == advice
+
+
 def test_scope_key_reads_only_the_scope_tags() -> None:
     lineage = ["scope:session", "lineage:abc", "topic"]
     assert fact_scope.scope_key(lineage, "S-1") == ("session", "abc")

@@ -123,7 +123,8 @@ def _kept_tags(input: MemorySetInput, existing: Any) -> list[str]:
     none, and its repositories, unless the write's tags say it in full (`_states_scope`)."""
     if input._states_scope:
         return input.tags
-    return fact_scope.restated_tags(input.tags, existing.tags)
+    protected = protection_gate.holds(existing)
+    return fact_scope.restated_tags(input.tags, existing.tags, protected=protected)
 
 
 def _writer(input: MemorySetInput) -> Identity:
@@ -884,14 +885,10 @@ async def _pin_maker(input: MemorySetInput) -> str:
 
 def _as_held(input: MemorySetInput, head: MemoryRow) -> MemorySetInput:
     """An agent's restatement of the protected `head`, which weakens nothing it holds: its
-    type, scope, repository and end stay, and its confidence is not lowered. A scope or an
-    end the write names itself stays in it, for the commit to refuse another scope or an
-    earlier end. An end that has passed is not kept, as a past expiry is not (`_set_expiry`):
-    reads would hide the text the write says is true."""
-    tags = input.tags
-    if not (input._states_scope or fact_scope.is_scoped(tags)):
-        plain = (t for t in tags if not t.startswith(fact_scope.SCOPE_TAG_PREFIXES))
-        tags = [*fact_scope.scope_tag_subset(head.tags), *plain]
+    type and end stay, as its scope and repositories do (`_kept_tags`), and its confidence is
+    not lowered. A scope or an end the write names itself stays in it, for the commit to
+    refuse another scope or an earlier end. An end that has passed is not kept, as a past
+    expiry is not (`_set_expiry`): reads would hide the text the write says is true."""
     valid_to = input.valid_to
     if valid_to is None and head.valid_to is not None and head.valid_to > naive_utc_now():
         valid_to = head.valid_to
@@ -899,7 +896,6 @@ def _as_held(input: MemorySetInput, head: MemoryRow) -> MemorySetInput:
         update={
             "memory_type": head.memory_type,
             "valid_to": valid_to,
-            "tags": tags,
             "confidence": max(input.confidence, head.confidence),
         }
     )

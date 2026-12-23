@@ -78,6 +78,12 @@ EVERYWHERE_ADVISORY: Final = (
     "everywhere_kept: this text is stored with no `repo:` tag and still applies in every "
     "repository; memory.update with the tag in `tags` limits it to that one."
 )
+# What memory.set advises when it was left out because a person stands behind the row.
+PROTECTED_ADVISORY: Final = (
+    "repository_kept: a person pinned or verified this text, so it still applies only in the "
+    "repositories it was stored for and this save's `repo:` tag was not added; a person can add "
+    "it with memory.update and `tags`."
+)
 # The `loom.memory.drops` stage of a memory left off a request's line: a drop stage, not
 # an LLM stage.
 DROP_STAGE: Final = "fact_scope"
@@ -250,16 +256,21 @@ def adds_repository(tags: Iterable[str], stored: Iterable[str]) -> bool:
     )
 
 
-def joined_repositories(tags: Iterable[str], stored: Iterable[str]) -> list[str]:
+def joined_repositories(
+    tags: Iterable[str], stored: Iterable[str], *, protected: bool = False
+) -> list[str]:
     """`tags` of a restatement of a row with `stored` tags, neither of them scoped: one that
     names a repository leaves the row served wherever it was, so it keeps the row's `repo:`
-    tags beside its own, and has none when the row has none."""
+    tags beside its own, and has none when the row has none. Over a row a person stands
+    behind, on a call not their own (`protected`: `protection_gate.holds`), it has the row's
+    alone."""
     said, held = list(tags), list(stored)
-    if not _repo_tags(said) or is_scoped([*said, *held]):
+    if not (protected or _repo_tags(said)) or is_scoped([*said, *held]):
         return said
     repos = _repo_tags(held)
-    own = said if repos else [t for t in said if not t.startswith(REPO_PREFIX)]
-    return list(dict.fromkeys([*own, *(t for t in held if t in repos)]))
+    if protected or not repos:
+        said = [t for t in said if t in repos or not t.startswith(REPO_PREFIX)]
+    return list(dict.fromkeys([*said, *(t for t in held if t in repos)]))
 
 
 def scoped_sql(alias: str = "") -> str:
@@ -372,7 +383,9 @@ def said_tags(
     return list(dict.fromkeys([*line, *said]))
 
 
-def restated_tags(tags: Iterable[str], stored: Sequence[str]) -> list[str]:
+def restated_tags(
+    tags: Iterable[str], stored: Sequence[str], *, protected: bool = False
+) -> list[str]:
     """`tags` of a restatement of a row with `stored` tags. One that names no scope keeps
     the row's, which only memory.apply_everywhere lifts: the same words said again do not
     turn a one-off instruction into a rule. Its own `repo:`, `branch:` and `lineage:` tags
@@ -380,7 +393,7 @@ def restated_tags(tags: Iterable[str], stored: Sequence[str]) -> list[str]:
     unscoped row keeps its repositories (`joined_repositories`)."""
     said = list(tags)
     if is_scoped(said) or not is_scoped(stored):
-        return joined_repositories(said, stored)
+        return joined_repositories(said, stored, protected=protected)
     plain = (t for t in said if not t.startswith(SCOPE_TAG_PREFIXES))
     return list(dict.fromkeys([*scope_tag_subset(stored), *plain]))
 
@@ -391,7 +404,10 @@ def kept_advisory(tags: Iterable[str], kept: Iterable[str]) -> str:
     kept = list(kept)
     if is_scoped(kept):
         return KEPT_ADVISORY
-    return "" if _repo_tags(tags) <= _repo_tags(kept) else EVERYWHERE_ADVISORY
+    repos = _repo_tags(kept)
+    if _repo_tags(tags) <= repos:
+        return ""
+    return PROTECTED_ADVISORY if repos else EVERYWHERE_ADVISORY
 
 
 def scope_mark(kind: str) -> str:

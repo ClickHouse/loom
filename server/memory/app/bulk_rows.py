@@ -622,9 +622,10 @@ def _says_otherwise(state: _BulkWriteState, entry: Any, held: _Held, session: st
     """Whether an entry repeating the value its key holds (`held`), written in `session`,
     limits it to another scope or names a `stage` it does not hold. An entry that names no
     scope keeps the held one (`_row_tags`), but in a batch whose tags say it in full
-    (`states_scope`). One that names a repository the held row is not served in adds it. A
-    `decided` entry whose own tags read undecided (a rule only the assistant said) says
-    otherwise only by the `decision:proposed` it removes."""
+    (`states_scope`). One that names a repository the held row is not served in adds it, but
+    not to a row a person stands behind (`protection_gate.holds`). A `decided` entry whose
+    own tags read undecided (a rule only the assistant said) says otherwise only by the
+    `decision:proposed` it removes."""
     said = entry.tags or ()
     rescoped = (state.states_scope or fact_scope.is_scoped(said)) and (
         fact_scope.scope_key(said, session) != fact_scope.scope_key(held.tags, session)
@@ -636,7 +637,11 @@ def _says_otherwise(state: _BulkWriteState, entry: Any, held: _Held, session: st
         )
     else:
         restaged = entry.stage == "undecided" and not held.undecided
-    return rescoped or restaged or fact_scope.adds_repository(said, held.tags)
+    return (
+        rescoped
+        or restaged
+        or (fact_scope.adds_repository(said, held.tags) and not protection_gate.holds(held.row))
+    )
 
 
 def _scoped_tags(state: _BulkWriteState, tags: list[str], entry_sha: str, held: _Held) -> list[str]:
@@ -645,9 +650,8 @@ def _scoped_tags(state: _BulkWriteState, tags: list[str], entry_sha: str, held: 
     it in full (`states_scope`), where it keeps their repositories alone."""
     if held.sha != entry_sha:
         return tags
-    if state.states_scope:
-        return fact_scope.joined_repositories(tags, held.tags)
-    return fact_scope.restated_tags(tags, held.tags)
+    kept = fact_scope.joined_repositories if state.states_scope else fact_scope.restated_tags
+    return kept(tags, held.tags, protected=protection_gate.holds(held.row))
 
 
 def _pinned_holder(
