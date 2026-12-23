@@ -4643,9 +4643,10 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   password its row held, sealed again under the sealing root when another root opens
   it. One that no root opens stays in the row as it is, through an audience change too,
   and opens again under the root that sealed it. While it does not open, Loom builds no
-  client for the source: a process that holds none answers its namespaces as unavailable,
-  and `tracker.source.inspect` by name, `tracker.source.check` and
-  `tracker.source.set_mapping` answer `CREDENTIAL_REFUSED` before the source is asked.
+  client for the source and closes the one a process holds at its next read: its
+  namespaces answer as unavailable, and `tracker.source.inspect` by name,
+  `tracker.source.check` and `tracker.source.set_mapping` answer `CREDENTIAL_REFUSED`
+  before the source is asked.
   `tracker.source.rotate` enters the credential again. Every op that writes a source's row
   holds the source's claim and writes two versions or more past the newest stored; a
   change of a registered source carries the row as read under the claim: a row holds the

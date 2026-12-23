@@ -182,7 +182,10 @@ async def refresh_db_sources(*, force: bool = False, ch: Any | None = None) -> l
     ttl = float(settings.tracker_sources_refresh_seconds)
     if not force and _LOADED_AT and time.monotonic() - _LOADED_AT < ttl:
         return sources.registered()
-    await _read(force=force, ch=ch)
+    if await _read(force=force, ch=ch):
+        # A source another process removed has left the map: its client closes with it.
+        # Here and not in `_read`, whose callers look the snapshot up with no await after it.
+        await qa_intel.close_removed()
     return sources.registered()
 
 
@@ -213,8 +216,6 @@ async def _read(*, force: bool, ch: Any | None) -> bool:
         _warn_of_unopened(read)
         sources.set_registered(read)
         _LOADED_AT = now
-        # A source another process removed leaves the map here: its client closes with it.
-        await qa_intel.close_removed()
     except Exception as e:  # noqa: BLE001 — keep the last snapshot
         degradations.partial("tracker", "sources_registry_unread", e)
         logger.warning(

@@ -20,8 +20,8 @@ cooldown — the caller answers `tracker_unavailable`, not a 500.
 A client follows the source map of its process: a read builds the client again when
 the source's address or credential is no longer what the client was built from, and
 the registry refresh closes the client of a source the map no longer holds. So a
-rotation or a removal one process served reaches every other within
-`tracker_sources_refresh_seconds`.
+rotation or a removal one process served reaches every other at its next registry
+refresh (`tracker_sources_refresh_seconds`).
 """
 
 from __future__ import annotations
@@ -170,17 +170,24 @@ async def _closed(client: Any | None) -> None:
 async def _get_client(credential: str) -> Any:
     """The source's client, built again when the map holds another address or credential
     than the one it was built from: the stale client is closed first, so no read signs
-    in with a credential the source's row no longer holds, whatever the build answers."""
+    in with a credential the source's row no longer holds, whatever the build answers.
+    A client whose slot the registry refresh dropped while it was built is closed, and
+    the read is refused as for a source the map does not hold."""
     slot = _slot(credential)
     if slot.client is not None and slot.built_from == _built_from(credential):
         return slot.client
     async with slot.building:
-        built_from = _built_from(credential)
-        if slot.client is None or slot.built_from != built_from:
-            stale, slot.client = slot.client, None
+        if slot.client is None or slot.built_from != _built_from(credential):
+            stale, slot.client, slot.built_from = slot.client, None, ()
             await _closed(stale)
-            slot.client = await _build_client(credential)
-            slot.built_from = built_from
+            # Read after the close, which waits for the reads in flight: the build reads
+            # the map before its first await, so both read one map.
+            built_from = _built_from(credential)
+            client = await _build_client(credential)
+            if _slots.get(credential) is not slot:
+                await _closed(client)
+                raise QaIntelUnavailable(f"unknown tracker credential {credential!r}")
+            slot.client, slot.built_from = client, built_from
         return slot.client
 
 
@@ -420,10 +427,16 @@ async def probe() -> dict[str, Any]:
 
 async def close_removed() -> None:
     """Close the client of every source the map no longer holds and drop its slot,
-    breaker included: a source registered later under the key is another service."""
+    breaker included: a source registered later under the key is another service. Each
+    close may wait for reads in flight, so each slot is looked up again before it is
+    dropped: another refresh may have dropped it, or the source may be registered again."""
     held = _sources.endpoints()
     for credential in [c for c in _slots if c not in held and c not in CREDENTIALS]:
-        await _closed(_slots.pop(credential).client)
+        if credential in _sources.endpoints():
+            continue
+        slot = _slots.pop(credential, None)
+        if slot is not None:
+            await _closed(slot.client)
 
 
 async def close() -> None:

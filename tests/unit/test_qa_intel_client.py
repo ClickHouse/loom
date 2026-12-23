@@ -158,6 +158,7 @@ class _Built:
         self.closed = False
 
     async def close(self) -> None:
+        await asyncio.sleep(0)  # a real close waits for the reads in flight
         self.closed = True
 
 
@@ -187,14 +188,17 @@ async def test_reads_share_one_client_until_the_sources_credential_changes(
     a rotation another process served would then reach this one only at its restart."""
     first = await qi._get_client(qi.CREDENTIAL)
     assert await qi._get_client(qi.CREDENTIAL) is first and len(built) == 1
+    qi.circuit_record(False)
     rotated = tracker_credentials_json(password="pw2")
     monkeypatch.setattr(settings, "tracker_credentials_json", rotated)
     second = await qi._get_client(qi.CREDENTIAL)
     assert second is not first and first.closed and not second.closed
     assert [c.kw["password"] for c in built] == ["pw", "pw2"]
     assert await qi._get_client(qi.CREDENTIAL) is second and len(built) == 2
-    # The breaker is the source's, not the client's: a rotation keeps it.
-    assert qi.circuit_status()["state"] == "CLOSED"
+    # The breaker is the source's, not the client's: a rotation keeps it, its count too.
+    assert qi.circuit_status() == {"state": "CLOSED", "consecutive_failures": 1}
+    # The slot holds the password it was built from, and shows none.
+    assert "pw2" not in repr(qi._slot(qi.CREDENTIAL))
 
 
 @pytest.mark.asyncio
@@ -207,8 +211,7 @@ async def test_a_changed_address_builds_the_client_again(built, monkeypatch, mov
     second = await qi._get_client(qi.CREDENTIAL)
     assert second is not first and first.closed and len(built) == 2
     (name,) = moved
-    sent = {"host": "host", "port": "port", "secure": "secure", "database": "database"}[name]
-    assert second.kw[sent] == moved[name]
+    assert second.kw[name] == moved[name]
 
 
 @pytest.mark.asyncio
@@ -233,6 +236,30 @@ async def test_a_credential_that_no_longer_builds_leaves_no_client(built, monkey
     assert first.closed and len(built) == 1
     monkeypatch.setattr(settings, "tracker_credentials_json", tracker_credentials_json())
     assert await qi._get_client(qi.CREDENTIAL) is built[1] and not built[1].closed
+
+
+@pytest.mark.asyncio
+async def test_a_client_is_recorded_as_built_from_the_map_its_build_read(
+    built, monkeypatch
+) -> None:
+    """Fails when a client is recorded as built from the map read before the stale
+    client's close, which waits for reads in flight: a credential that changes during
+    that wait is the one the build signs in with, and the next read would build again,
+    or keep a client its record does not describe."""
+    first = await qi._get_client(qi.CREDENTIAL)
+    close = first.close
+
+    async def rotated_meanwhile() -> None:
+        third = tracker_credentials_json(password="pw3")
+        monkeypatch.setattr(settings, "tracker_credentials_json", third)
+        await close()
+
+    first.close = rotated_meanwhile
+    second_password = tracker_credentials_json(password="pw2")
+    monkeypatch.setattr(settings, "tracker_credentials_json", second_password)
+    second = await qi._get_client(qi.CREDENTIAL)
+    assert first.closed and second.kw["password"] == "pw3"
+    assert await qi._get_client(qi.CREDENTIAL) is second and len(built) == 2
 
 
 @pytest.mark.asyncio
@@ -289,6 +316,89 @@ async def test_the_registry_refresh_closes_the_client_of_a_source_it_no_longer_h
             await qi._get_client(keys["gone"])
     finally:
         registry_sources.reset_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_a_forced_read_of_the_registry_closes_no_client(monkeypatch) -> None:
+    """Fails when the read a source write decides from (`read_registry`) waits on a close
+    after it installs its snapshot: its callers look the snapshot up with no await after
+    the read, and another read landing in that wait would replace the rows they decide
+    from. The refresh closes the clients, after its own read."""
+    import server.core.ch as ch_mod
+
+    monkeypatch.setattr(settings, "tracker_self_service_enabled", True)
+    monkeypatch.setattr(ch_mod, "get_client", object)
+    closes: list[str] = []
+
+    async def closed() -> None:
+        closes.append("closed")
+
+    async def rows(client: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(qi, "close_removed", closed)
+    monkeypatch.setattr(registry_sources, "_read_rows", rows)
+    try:
+        assert await registry_sources.read_registry() and closes == []
+        await registry_sources.refresh_db_sources(force=True, ch=object())
+        assert closes == ["closed"]
+    finally:
+        registry_sources.reset_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_refreshes_that_overlap_each_close_a_removed_source_once(built, monkeypatch) -> None:
+    """Fails when two registry refreshes that land together both drop one slot: each
+    close waits, so the second pass finds a slot the first already dropped."""
+    monkeypatch.setattr(settings, "tracker_self_service_enabled", True)
+    resolves(monkeypatch, lambda host: ["3.16.142.177"])
+    registry_sources.reset_for_tests([_registered("one"), _registered("two")])
+    try:
+        keys = [sources.registry_key("acme", name) for name in ("one", "two")]
+        clients = [await qi._get_client(key) for key in keys]
+        registry_sources.reset_for_tests()
+        await asyncio.gather(qi.close_removed(), qi.close_removed())
+        assert all(client.closed for client in clients)
+        assert not set(keys) & set(qi._slots)
+    finally:
+        registry_sources.reset_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_a_client_built_while_its_source_is_removed_is_closed(built, monkeypatch) -> None:
+    """Fails when a client whose build was in flight as the registry refresh dropped its
+    source stays open on a slot nothing reaches."""
+    monkeypatch.setattr(settings, "tracker_self_service_enabled", True)
+    resolves(monkeypatch, lambda host: ["3.16.142.177"])
+    registry_sources.reset_for_tests([_registered("gone")])
+    try:
+        key = sources.registry_key("acme", "gone")
+        build = qi._build_client
+
+        async def removed_meanwhile(credential: str) -> Any:
+            client = await build(credential)
+            registry_sources.reset_for_tests()
+            await qi.close_removed()
+            return client
+
+        monkeypatch.setattr(qi, "_build_client", removed_meanwhile)
+        with pytest.raises(qi.QaIntelUnavailable):
+            await qi._get_client(key)
+        assert [client.closed for client in built] == [True] and key not in qi._slots
+    finally:
+        registry_sources.reset_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_the_refresh_keeps_the_slot_of_an_operator_source_that_is_not_configured(
+    monkeypatch,
+) -> None:
+    """The operator's source has a slot from the start, also where its configuration is
+    absent: its breaker is read by name, so the refresh does not drop it."""
+    monkeypatch.setattr(settings, "tracker_sources_json", "")
+    await qi.close_removed()
+    assert qi.CREDENTIAL in qi._slots
+    assert qi.circuit_status()["state"] == "CLOSED"
 
 
 def test_host_accepts_a_url_or_a_bare_hostname() -> None:
