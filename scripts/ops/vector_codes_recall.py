@@ -470,6 +470,19 @@ BOUNDED_READS: tuple[Unprobed, ...] = (
     ),
 )
 
+# Reads that send a CODED_READS entry's statement at its LIMIT over other namespaces of
+# its table: that entry's probe of the cell's largest namespaces measures them.
+SAME_STATEMENT_READS: tuple[Unprobed, ...] = (
+    Unprobed(
+        name="knowledge_audience_count",
+        file="server/knowledge/app/search.py",
+        function="_cut_scan",
+        table="loom.chunks",
+        reason="knowledge_scan's statement over the namespaces a request's audience cut; it "
+        "ranks their chunks to count them and serves none",
+    ),
+)
+
 # coded columns no CODED_READS entry ranks, with why
 UNRANKED: dict[str, str] = {
     "memory_embeddings.memory_key_embedding": (
@@ -924,7 +937,7 @@ class Probe:
             if sets is not None:
                 results[read] = sets
                 verdicts.append(line["verdict"])
-        for site in (*SECOND_LABEL_READS, *SKIPPED_SHAPES, *BOUNDED_READS):
+        for site in (*SECOND_LABEL_READS, *SKIPPED_SHAPES, *BOUNDED_READS, *SAME_STATEMENT_READS):
             self.say(f"not probed {site.name}: {site.reason}")
         for column, reason in UNRANKED.items():
             self.say(f"not ranked {column}: {reason}")

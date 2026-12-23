@@ -1151,7 +1151,7 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
             token_org = ratelimit.caller_org(auth)
             if token_org:
                 _hold_tenant_slot(op, call, None, slots)
-            await gates.session_content(op, auth)
+            await gates.session_content(op, auth, body)
             body = _checked_body(op, request_id, body)
             call.raw_body = raw_body = await gates.with_single_user_identity(op, body, auth)
 

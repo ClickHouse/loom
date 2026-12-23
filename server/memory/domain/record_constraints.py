@@ -45,14 +45,19 @@ def from_field(field: Any) -> dict[str, Any]:
 
 @functools.lru_cache(maxsize=256)
 def _compiled(pattern: str) -> Any:
-    """A schema's pattern compiled once, with RE2: a writer chooses it, and it runs on
-    every record write, so it must not backtrack."""
+    """The pattern a record's value is searched with, compiled once with RE2: it runs on
+    every write of the field, so it must not backtrack. Only `violation` fills this, with
+    the pattern of a schema in force: an active record schema, which a namespace admin
+    registered or approved, or the profile schema an admin set. `validate_shape` compiles
+    apart from it, so a schema that is only declared, a writer's proposal included, leaves
+    no entry."""
     return compile_caller_regex(pattern)
 
 
 def validate_shape(field_name: str, field_type: str, constraints: dict[str, Any]) -> str | None:
     """A reason the declaration is invalid, or None. Type-checks each key
-    against the field type, compiles the pattern, and orders the bounds."""
+    against the field type, compiles the pattern, and orders the bounds. The compiled
+    pattern is dropped: `_compiled` says what is kept."""
     if not constraints:
         return None
     unknown = sorted(set(constraints) - set(KEYS))
@@ -73,7 +78,7 @@ def validate_shape(field_name: str, field_type: str, constraints: dict[str, Any]
         if len(pattern) > _MAX_PATTERN_LEN:
             return f"field {field_name!r}: pattern longer than {_MAX_PATTERN_LEN} chars"
         try:
-            _compiled(pattern)
+            compile_caller_regex(pattern)
         except ValidationError as exc:
             return f"field {field_name!r}: pattern does not compile ({exc.message})"
     for key in ("min_length", "max_length"):

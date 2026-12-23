@@ -544,7 +544,9 @@ UNTIMED_MEMOS: dict[str, str] = {
     "server/memory/domain/durable_facts.py::_peer_host_patterns": "none: a setting's value",
     "server/memory/domain/entity_kinds.py::_key_matcher": "none: an admin's entity kind pattern",
     "server/memory/domain/fact_quality.py::_actor_patterns": "none: a setting's value",
-    "server/memory/domain/record_constraints.py::_compiled": "none: an admin's schema pattern",
+    "server/memory/domain/record_constraints.py::_compiled": (
+        "none: the pattern of a schema an admin registered, approved or set"
+    ),
     "server/observability/event_args.py::_ledger_hidden": "none: a model class",
     "server/operations/arguments.py::known_fields": "none: a model class",
     "server/operations/content.py::_holds_content": "none: a model class",

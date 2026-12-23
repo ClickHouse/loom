@@ -58,6 +58,8 @@ TABLE_CLASSES: Mapping[str, str] = {
     "memory_vector_stage": "empty by design",
     "memory_redactions": "empty by design",
     "content_keys": "empty by design",
+    "content_key_wraps": "empty by design",
+    "content_key_retirements": "empty by design",
     "content_key_rewrites": "empty by design",
     "answer_keys": "empty by design",
     "content_seal": "empty by design",

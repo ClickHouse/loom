@@ -221,7 +221,7 @@ def owning(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def _lent(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """`rows` with the ids of the compiler rows `_prefer_scip` left unjoined lent to the
-    parser rows of their qualified name (`_definition_key`) in the same file. Their
+    parser rows of their qualified name (`definition_key`) in the same file. Their
     spans, written by an older index run, may describe an older file, so they claim no
     line; they carry the call edges. A name with one row in each tier is one definition
     (`_twin`). A name with several definitions in a tier lends every overload's compiler
@@ -233,7 +233,7 @@ def _lent(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if _joined(row):
             continue
         group = compilers if _is_compiler(row) else parsers
-        group.setdefault((str(row["path"]), _definition_key(row)), []).append(row)
+        group.setdefault((str(row["path"]), definition_key(row)), []).append(row)
     finished: dict[int, dict[str, Any]] = {}
     for key, named in parsers.items():
         lenders = compilers.get(key, [])
@@ -248,7 +248,7 @@ def _lent(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 _TEMPLATE_ARGUMENTS = re.compile(r"<(?!=>)[^<>]*>")
 
 
-def _definition_key(row: dict[str, Any]) -> str:
+def definition_key(row: dict[str, Any]) -> str:
     """The qualified name both tiers spell alike: anonymous namespaces, the file's own
     path and template argument lists dropped (the compiler tier scopes a file-local name
     under `$anonymous_namespace_<path>` or, for a `static` one, under the path itself,

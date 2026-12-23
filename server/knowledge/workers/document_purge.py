@@ -11,27 +11,20 @@ purge window, closed no later than its oldest removal plus `PURGE_DUE_BY`. A liv
 still carrying a removed `doc_id` (a removal that stopped before its tombstone, a restore
 that raced it) is tombstoned again and purged in the same batch. Only the addresses whose
 residue reads clean are written `purged`, with their `knowledge.document.purged` audit
-rows; the rest stay `removed` for the next walk. Under the Postgres authority a pass purges
-an org's batches, rewrites the org's content key partition once for all of them
-(`key_rewrite.rewrite`), and writes their records only after it: a source key a purge
-deleted is out of the partition's file before its address reads `purged`, and a pass
-rewrites the partition once an org, not once a batch.
+rows; the rest stay `removed` for the next walk.
 
 A batch that raises (a bucket that refuses a delete, a legal hold that refuses the
-tombstone, a store error, its org's key rewrite) is noted on the pass and counted `left`:
-its records stay `removed`, the cursor moves past it and the batches after it run, so one
-namespace never holds back every org after it in the walk. A walk that ends with a failed
-batch waits the interval before it reads that batch's records again.
+tombstone, a store error) is noted on the pass and counted `left`, but for the addresses a
+hold deferred first: its records stay `removed`, the cursor moves past it and the batches
+after it run, so one namespace never holds back every org after it in the walk. A walk that
+ends with a failed batch waits the interval before it reads that batch's records again.
 
 **Bounds.** At most `MAX_BATCHES` batches a pass, and none started past `BUDGET_SHARE`
-of the pass deadline, or `PG_BUDGET_SHARE` under the Postgres authority. The rest of the
-deadline holds the batch in hand and, under Postgres, its org's key rewrite and the records
-of every batch the org purged in the pass: a pass cancelled there writes none of those
-records and keeps its cursor from before the org's first batch. Before each batch the pass
-reads `system.mutations` and ends while a purged table's mutation is unfinished, as
-`knowledge_retired_purge` does: from the first batch on, its own unwaited postings delete is
-left out. A pass cut by its batch bound, its page or its deadline leaves its cursor at the
-last batch handled and marks itself behind, a failed batch or not, so the next pass runs
+of the pass deadline. Before each batch the pass reads `system.mutations` and ends while a
+purged table's mutation is unfinished, as `knowledge_retired_purge` does: from the first
+batch on, its own unwaited postings delete is left out. A pass cut by its batch bound,
+its page or its deadline leaves its cursor at the last batch handled and marks itself
+behind, a failed batch or not, so the next pass runs
 `knowledge_document_purge_behind_interval_seconds` later; one stopped by another
 writer's mutation keeps its cursor and waits its interval.
 
@@ -54,7 +47,7 @@ from dataclasses import dataclass
 from itertools import groupby
 from typing import Any, Final
 
-from server.core import governance_journal, pg
+from server.core import governance_journal
 from server.core.ch import set_query_tag
 from server.core.logging_config import log_value
 from server.knowledge.app import document_removals
@@ -73,9 +66,6 @@ MAX_BATCHES: Final = 16  # not a setting: bounds the statements one pass sends
 PAGE: Final = MAX_BATCHES * BATCH_DOCUMENTS + 1  # the extra record tells a full page
 # The share of the pass deadline spent starting batches: the rest is for the one in hand.
 BUDGET_SHARE: Final = 0.8  # not a setting: derived from the pass deadline
-# Under Postgres the rest also holds the org's key rewrite (under a minute for a 2 GB
-# partition) and the residue read, records and audit rows of each batch it purged.
-PG_BUDGET_SHARE: Final = 0.5  # not a setting: derived from the pass deadline
 # The finished-records selection runs at most this often unless the last one filled its page.
 # not a setting: that selection reads every org's records whole
 SWEEP_EVERY_S: Final = 6 * 3600
@@ -150,39 +140,31 @@ async def _purge_or_left(
     org: str, namespace: str, group: list[Removal], pass_id: str
 ) -> document_removals.Purged:
     """`document_removals.purge_batch`; for a batch that raised, none purged and its
-    addresses left."""
+    addresses left but for those a hold deferred first."""
+    deferrals: list[int] = []
     try:
-        return await document_removals.purge_batch(org, namespace, group, pass_id)
+        return await document_removals.purge_batch(
+            org, namespace, group, pass_id, deferrals=deferrals
+        )
     # PassStopped is a BaseException and passes through.
     except Exception as e:  # noqa: BLE001 — one batch must not hold back every later org's purge
-        left = len({r.source_uri for r in group})
+        deferred = sum(deferrals)
+        left = len({r.source_uri for r in group}) - deferred
         _note_failed(e, org, namespace, left)
-        return document_removals.Purged(org, namespace, left=left)
+        return document_removals.Purged(org, namespace, deferred=deferred, left=left)
 
 
-def _runs(batches: Sequence[Batch]) -> list[list[Batch]]:
-    """The batches in runs whose records are written together: under the Postgres authority
-    an org's, which share one rewrite of its content key partition, and one batch each
-    otherwise."""
-    if not pg.enabled():
-        return [[b] for b in batches]
-    return [list(run) for _, run in groupby(batches, key=lambda b: b[0][0])]
-
-
-async def _record_run(run: Sequence[document_removals.Purged], pass_id: str) -> Counter[str]:
-    """Write the records of a run's purged batches (`document_removals.record_org`: under
-    the Postgres authority the run is one org's, whose content key partition is rewritten
-    first). A batch whose records were not written, its run's rewrite failed included, is
-    noted, none purged and its addresses no hold deferred left."""
-    counts: Counter[str] = Counter()
-    for b, answer in zip(run, await document_removals.record_org(run, pass_id), strict=True):
-        if isinstance(answer, Exception):
-            left = len({r.source_uri for r in b.group}) - b.more
-            _note_failed(answer, b.org, b.namespace, left)
-            answer = (0, left, b.deferred)
-        purged, left, deferred = answer
-        counts.update(purged=purged, left=left, deferred=deferred)
-    return counts
+async def _record(batch: document_removals.Purged, pass_id: str) -> Counter[str]:
+    """Write the records of a purged batch (`document_removals.record_org`). A batch whose
+    records were not written is noted, none purged and its addresses no hold deferred
+    left."""
+    (answer,) = await document_removals.record_org([batch], pass_id)
+    if isinstance(answer, Exception):
+        left = len({r.source_uri for r in batch.group}) - batch.more
+        _note_failed(answer, batch.org, batch.namespace, left)
+        answer = (0, left, batch.deferred)
+    purged, left, deferred = answer
+    return Counter(purged=purged, left=left, deferred=deferred)
 
 
 def _by_namespace(
@@ -230,8 +212,7 @@ async def run_pass() -> dict[str, Any]:
     with record_pass(WORKER) as rec, governance_journal.not_journalled("knowledge.document_purge"):
         # First, so a pass that returns early still publishes it.
         metrics_gauges.set_purge_lag(await removals_store.oldest_removed_age_s())
-        share = PG_BUDGET_SHARE if pg.enabled() else BUDGET_SHARE
-        until = time.monotonic() + pass_deadline_seconds(WORKER) * share
+        until = time.monotonic() + pass_deadline_seconds(WORKER) * BUDGET_SHARE
         after, swept = _cursor(pass_context.resume_cursor())
         due = await removals_store.due_for_purge(after, PAGE)
         batches = _batches(due[: PAGE - 1])
@@ -239,26 +220,21 @@ async def run_pass() -> dict[str, Any]:
         stopped, handled = "", 0
         postings_sent = False
         pass_id = "p_" + uuid.uuid4().hex[:12]
-        for run in _runs(batches[:MAX_BATCHES]):
-            batches_done: list[document_removals.Purged] = []
-            for (org, namespace), group in run:
-                pass_context.check_stop()
-                if time.monotonic() >= until:
-                    stopped = "deadline"
-                    break
-                if await document_purge.unfinished_mutations(postings=not postings_sent):
-                    stopped = "mutations"
-                    break
-                postings_sent = True
-                batches_done.append(await _purge_or_left(org, namespace, group, pass_id))
-                last = group[-1]
-                after = (org, namespace, last.address_sha256, last.removal_id)
-            if batches_done:
-                counts.update(await _record_run(batches_done, pass_id))
-                handled += len(batches_done)
-                pass_context.set_cursor(_encode(after, swept))
-            if stopped:
+        for (org, namespace), group in batches[:MAX_BATCHES]:
+            pass_context.check_stop()
+            if time.monotonic() >= until:
+                stopped = "deadline"
                 break
+            if await document_purge.unfinished_mutations(postings=not postings_sent):
+                stopped = "mutations"
+                break
+            postings_sent = True
+            batch = await _purge_or_left(org, namespace, group, pass_id)
+            counts.update(await _record(batch, pass_id))
+            handled += 1
+            last = group[-1]
+            after = (org, namespace, last.address_sha256, last.removal_id)
+            pass_context.set_cursor(_encode(after, swept))
         cleared, swept, swept_ok = await _clear_finished(swept)
         counts["records_cleared"] += cleared
         pass_context.set_cursor(_encode(after, swept))
