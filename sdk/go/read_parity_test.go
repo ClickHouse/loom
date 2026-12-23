@@ -55,6 +55,9 @@ var parityCalls = map[string]parityCall{
 	"code.repos": typedCall(func(ctx context.Context, c *Client, in CodeReposInput) (*CodeReposOutput, error) {
 		return c.Code.Repos(ctx, WithInput(in))
 	}),
+	"compliance.export": typedCall(func(ctx context.Context, c *Client, in ComplianceExportInput) (*ComplianceExportOutput, error) {
+		return c.Compliance.Export(ctx, in)
+	}),
 	"context.pack": typedCall(func(ctx context.Context, c *Client, in ContextPackInput) (*ContextPackOutput, error) {
 		return c.Context.Pack(ctx, "", WithInput(in))
 	}),

@@ -46,7 +46,12 @@ STEP_BYTES = MIB
 
 # The routes whose answer streams for as long as the caller holds it.
 STREAM_PATHS = frozenset(
-    {"/v1/task/watch", "/v1/assistant/chat/completions", "/v1/knowledge.download"}
+    {
+        "/v1/task/watch",
+        "/v1/assistant/chat/completions",
+        "/v1/knowledge.download",
+        "/v1/compliance/pack",
+    }
 )
 UPLOAD_PATH = "/v1/knowledge.upload"
 

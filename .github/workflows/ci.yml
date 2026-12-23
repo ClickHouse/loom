@@ -1985,6 +1985,7 @@ jobs:
           tests/integration/test_suites_postgres.py
           tests/integration/test_source_states_postgres.py
           tests/integration/test_erasure.py
+          tests/integration/test_erasure_memory_principals.py
           tests/integration/test_erasure_mirror_mark.py
           tests/integration/test_erasure_ledger_fences_pg.py
           tests/integration/test_erasure_compaction_pass_ch.py

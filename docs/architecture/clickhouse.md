@@ -2755,11 +2755,19 @@ windows.
   erasure. The other tables are narrow and keep `ALTER TABLE … DELETE`: its rewrite is
   cheap, and the bytes leave when it finishes. The saga polls each mutation by an embedded
   tag, and a residue census checks the result.
-- **A user erasure's verifier rewrite** (`verified_by.scrub`) is an `ALTER TABLE … UPDATE`
-  of `verified_by` alone on `loom.memory` and `loom.memory_versions`, over the rows of
-  any writer in the org that name the user as their verifier. It keeps each row's
-  version, so a `FINAL` read serves the same row with `<erased>` as its verifier, and the
-  census counts the rows that still name the user.
+- **A user erasure's principal rewrite** (`memory_principals.scrub`) is a set of
+  `ALTER TABLE … UPDATE`s on `loom.memory` and `loom.memory_versions`. One sets
+  `verified_by` and `locked_by` over the rows of any writer in the org that name the user
+  as their verifier or lock holder, each column rewritten only where it names them. The
+  others set `actor` on the versions the user wrote of the memories not their own, and
+  `source_trace` (`replaceRegexpAll`, the rest of the trace kept) on the versions whose
+  `resolve:` marker names them: a mutation takes no subquery, so the step reads those
+  memories from `loom.memory_versions` first (`memory_names`, with the heads and the
+  journal under the Postgres authority) and binds them as `(namespace, memory_id)` pairs,
+  as many to a statement as its URL carries (`ch_params.URL_PARAM_BYTES`: a mutation's
+  parameters ride its URL). Each keeps each row's version, so a `FINAL` read serves the
+  same row with `<erased>` in place of the user, and the census counts the rows that
+  still name the user.
 - **A refused knowledge write's own chunks**: under the Postgres authority, a write
   refused because an erasure removed the document it was built from deletes the chunk
   rows it inserted (lightweight `DELETE FROM loom.chunks` by source and version,
@@ -3115,7 +3123,7 @@ client is gone only when the statement is read-only: the driver sets
 `cancel_http_readonly_queries_on_client_close`, which applies at `readonly` 1 or 2. A read
 sent without `readonly` runs on to its class deadline after its slot was released. A read of
 the block is sent with `readonly = 2`, the level at which a statement still carries its own
-settings, and is gone from `system.processes` within a second of the cut, logged with code 394. Shared work started in the block (`shared_work()`, `shared_context()`) is sent as any read: a cache fill, and the fact leg's patch-part probe, whose reading every search uses. The key-axis probe runs as a task of its own with an empty context, so no block reaches it. Optional work that takes ordinary pool slots asks `pool_has_room(n)` before it starts:
+settings, and is gone from `system.processes` within a second of the cut, logged with code 394. A streamed read whose generator other tasks resume and close carries `STOPS_WHEN_CUT` in its own settings instead, since no block can span it: the evidence pack's monthly read summary. Shared work started in the block (`shared_work()`, `shared_context()`) is sent as any read: a cache fill, and the fact leg's patch-part probe, whose reading every search uses. The key-axis probe runs as a task of its own with an empty context, so no block reaches it. Optional work that takes ordinary pool slots asks `pool_has_room(n)` before it starts:
 whether `n` slots are free and no statement waits for one. The reads of a search's taken-up
 namespaces use both ([`namespace_scope: taken_up`](../features/memory/search-and-ask.md#filters-and-scope)):
 they start only with room, and the dense read of each namespace stops when it is cut.

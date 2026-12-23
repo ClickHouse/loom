@@ -138,6 +138,9 @@ _worker_pass_duration: Any = None
 _audit_windows_unsigned: Any = None
 _audit_notes_unchecked: Any = None
 _audit_receipts_sealed: Any = None
+_compliance_exports: Any = None
+_compliance_export_bytes: Any = None
+_compliance_export_duration: Any = None
 _auth_refusals: Any = None
 _assistant_refusals: Any = None
 _assistant_cost_status: Any = None
@@ -271,7 +274,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_knowledge_window_instruments(meter)
         _init_mining_held_instruments(meter)
         _init_worker_instruments(meter)
-        _init_audit_chain_instruments(meter)
+        _init_audit_instruments(meter)
         _init_auth_instruments(meter)
         _init_code_audience_instruments(meter)
         _init_egress_instruments(meter)
@@ -1047,6 +1050,12 @@ def _init_worker_instruments(meter: Any) -> None:
     )
 
 
+def _init_audit_instruments(meter: Any) -> None:
+    """The audit plane's instruments: the checkpoint chain's and the evidence pack's."""
+    _init_audit_chain_instruments(meter)
+    _init_compliance_instruments(meter)
+
+
 def _init_audit_chain_instruments(meter: Any) -> None:
     """The audit checkpoint chain's instruments, counted by the audit verifier's passes."""
     global _audit_windows_unsigned, _audit_notes_unchecked, _audit_receipts_sealed
@@ -1067,6 +1076,29 @@ def _init_audit_chain_instruments(meter: Any) -> None:
         description="Read receipts the audit checkpoint chain sealed, erased and revoked ones "
         "included",
         unit="1",
+    )
+
+
+def _init_compliance_instruments(meter: Any) -> None:
+    """The evidence pack's instruments: one record per pack the stream route ends, and per
+    plan or export refused or failed before the stream."""
+    global _compliance_exports, _compliance_export_bytes, _compliance_export_duration
+    _compliance_exports = meter.create_counter(
+        name="loom.compliance.exports",
+        description="Evidence pack exports and plans by result: ok (the pack was sent whole), "
+        "refused (a 4xx before the stream) or failed (a 5xx before the stream, or a stream "
+        "that stopped short)",
+        unit="1",
+    )
+    _compliance_export_bytes = meter.create_histogram(
+        name="loom.compliance.export_bytes",
+        description="Bytes of an evidence pack sent, by result",
+        unit="By",
+    )
+    _compliance_export_duration = meter.create_histogram(
+        name="loom.compliance.export_duration",
+        description="Seconds from an evidence pack's request to its last byte, by result",
+        unit="s",
     )
 
 
@@ -2386,6 +2418,21 @@ def record_receipts_sealed(count: int) -> None:
     try:
         if _audit_receipts_sealed is not None and count:
             _audit_receipts_sealed.add(count)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_compliance_export(result: str, bytes_: int, seconds: float) -> None:
+    """One evidence pack export's end: `loom.compliance.exports`, its bytes and its
+    duration. `result`: ok, refused or failed. No org. Never raises."""
+    try:
+        attributes = {"result": result}
+        if _compliance_exports is not None:
+            _compliance_exports.add(1, attributes=attributes)
+        if _compliance_export_bytes is not None:
+            _compliance_export_bytes.record(max(0, int(bytes_)), attributes=attributes)
+        if _compliance_export_duration is not None:
+            _compliance_export_duration.record(max(0.0, float(seconds)), attributes=attributes)
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

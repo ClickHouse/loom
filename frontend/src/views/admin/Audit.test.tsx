@@ -403,6 +403,38 @@ describe("Audit tabs", () => {
   });
 });
 
+describe("Audit evidence pack tab", () => {
+  const tabNames = () =>
+    [...screen.getByRole("tablist", { name: "Audit log" }).querySelectorAll('[role="tab"]')].map((t) => t.textContent);
+
+  it.each([
+    ["an org admin", { authenticated: true, subject: "ana", org: "dev", roles: ["org_admin"] }],
+    ["a platform admin", { authenticated: true, subject: "ana", org: "dev", roles: ["platform_admin"] }],
+    ["auth off", { authenticated: false }],
+  ])("is shown to %s", (_, whoami) => {
+    useStore.setState({ whoami: whoami as api.WhoAmI });
+    render(<Audit />);
+    expect(tabNames()).toContain("Evidence pack");
+  });
+
+  it.each([
+    ["a namespace admin", ["admin"]],
+    ["a viewer", ["viewer"]],
+  ])("is hidden from %s", (_, roles) => {
+    useStore.setState({ whoami: { authenticated: true, subject: "ana", org: "dev", roles } });
+    render(<Audit />);
+    expect(tabNames()).not.toContain("Evidence pack");
+  });
+
+  it("opens from ?tab=evidence", async () => {
+    window.history.replaceState(null, "", "/admin/activity?tab=evidence");
+    useStore.setState({ whoami: { authenticated: true, subject: "ana", org: "dev", roles: ["org_admin"] } });
+    render(<Audit />);
+    expect(screen.getByRole("tab", { name: /Evidence pack/ })).toHaveAttribute("aria-selected", "true");
+    expect(await screen.findByRole("button", { name: "Export evidence pack" })).toBeDisabled();
+  });
+});
+
 describe("Audit exposure tab", () => {
   afterEach(() => useStore.setState({ whoami: null, myNamespaces: null }));
   const signIn = (role: "admin" | "writer") =>

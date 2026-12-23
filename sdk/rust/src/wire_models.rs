@@ -1555,6 +1555,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("memory.demonstrate", true, true, &["namespace", "org"], &[]),
     ("audit.list", true, true, &["org"], &[]),
     ("audit.reads", true, true, &["org"], &[]),
+    ("compliance.export", true, false, &["org"], &[]),
     ("namespace.register", true, false, &["org"], &["namespace"]),
     ("namespace.list", true, false, &["org"], &[]),
     ("namespace.get", true, true, &["org"], &["namespace"]),
@@ -3603,6 +3604,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         "collection.list",
         &[("reply_offset", ""), ("audience", "audience")],
     ),
+    ("compliance.export", &[("audience", "audience")]),
     (
         "conflicts.allowlist_list",
         &[("reply_offset", ""), ("audience", "audience")],
@@ -4170,6 +4172,7 @@ pub(crate) const SESSION_CONTENT_OPS: &[&str] = &[
 pub(crate) const NO_REPLAY_OPS: &[&str] = &[
     "admin.users",
     "assistant.ask",
+    "compliance.export",
     "delegation.consent_link",
     "delegation.grant",
     "erasure.speaker_preview",
@@ -14745,6 +14748,12 @@ pub struct AuditListInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub until: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub limit: Option<Integer>,
@@ -14796,6 +14805,7 @@ impl AuditListInput {
             event_type: None,
             actor: None,
             since: None,
+            until: None,
             limit: None,
             cursor: None,
             fields: None,
@@ -14870,6 +14880,14 @@ impl AuditListInput {
     }
     pub fn since_null(mut self) -> Self {
         self.since = Some(None);
+        self
+    }
+    pub fn until(mut self, until: impl Into<String>) -> Self {
+        self.until = Some(Some(until.into()));
+        self
+    }
+    pub fn until_null(mut self) -> Self {
+        self.until = Some(None);
         self
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
@@ -36036,6 +36054,104 @@ impl CollectionSettingsSetInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<CollectionSettingsSetOutput>, crate::CallFailure> {
         client.call("collection.settings_set", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SectionEstimate {
+    pub section: String,
+    pub bytes: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct StreamPlan {
+    #[serde(default = "default_stream_plan_path")]
+    pub path: String,
+    pub body: std::collections::HashMap<String, Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ComplianceExportOutput {
+    pub org: String,
+    pub since: String,
+    pub until: String,
+    pub role: String,
+    #[serde(default = "default_compliance_export_output_scope")]
+    pub scope: String,
+    pub scope_statement: String,
+    pub sections: Vec<SectionEstimate>,
+    pub estimated_bytes: Integer,
+    pub max_bytes: Integer,
+    pub key_id: String,
+    pub stream: StreamPlan,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ComplianceExportInputSectionsItem {
+    #[serde(rename = "audit")]
+    Audit,
+    #[serde(rename = "reads_summary")]
+    ReadsSummary,
+    #[serde(rename = "erasures")]
+    Erasures,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ComplianceExportInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    pub since: String,
+    pub until: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub sections: Option<Vec<ComplianceExportInputSectionsItem>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub read_rows: Option<bool>,
+}
+impl ComplianceExportInput {
+    pub fn new(since: impl Into<String>, until: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            since: since.into(),
+            until: until.into(),
+            sections: None,
+            read_rows: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn sections(mut self, sections: Vec<ComplianceExportInputSectionsItem>) -> Self {
+        self.sections = Some(sections);
+        self
+    }
+    pub fn read_rows(mut self, read_rows: bool) -> Self {
+        self.read_rows = Some(read_rows);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<ComplianceExportOutput>, crate::CallFailure> {
+        client.call("compliance.export", &self, options).await
     }
 }
 
@@ -146423,6 +146539,12 @@ fn default_attribution_preview_preview_sha256() -> String {
 }
 fn default_collection_settings_set_output_attribution_preview() -> Option<AttributionPreview> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_compliance_export_output_scope() -> String {
+    serde_json::from_str("\"caller_reach\"").expect("schema default")
+}
+fn default_stream_plan_path() -> String {
+    serde_json::from_str("\"/v1/compliance/pack\"").expect("schema default")
 }
 fn default_conflicts_allowlist_list_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
