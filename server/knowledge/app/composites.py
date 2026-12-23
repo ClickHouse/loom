@@ -173,7 +173,7 @@ def _name_lease(org: str, namespace: str, name: str) -> AbstractAsyncContextMana
 
 
 @asynccontextmanager
-async def _room(
+async def _within_names_bound(
     org: str, namespace: str, held: Sequence[store.CompositeRow]
 ) -> AsyncIterator[None]:
     """The block of a change that writes under the name's lease. One that brings the name
@@ -253,7 +253,7 @@ async def handle_set(input: CompositeSetInput) -> CompositeSetOutput:
         same = next((r for r in held if r.digest == digest), None)
         if same is not None and same.state in ("pending", "approved"):
             return out.model_copy(update={"state": same.state})
-        async with _room(input.org, input.namespace, held):
+        async with _within_names_bound(input.org, input.namespace, held):
             version = store.next_version(held)
             # One pending version per name: a new set supersedes the one waiting, which
             # stays approvable by its digest.
@@ -290,7 +290,7 @@ async def handle_approve(input: CompositeApproveInput) -> CompositeApproveOutput
         current = next((r for r in held if r.state == "approved"), None)
         # A superseded digest of a name that holds no pending or approved one, after a
         # retire or a discard, brings the name back: within the namespace's bound.
-        async with _room(input.org, input.namespace, held):
+        async with _within_names_bound(input.org, input.namespace, held):
             version = store.next_version(held)
             await store.write(
                 [
@@ -508,7 +508,7 @@ class CompositeCards:
 
     async def index_lines(self, org: str, namespace: str) -> list[IndexLine]:
         """A line of each approved composite, with no visibility applied: the catalogue
-        section serves a line only through the card its reader is shown. None until every
+        section serves a line only through the card its reader is shown. No line until every
         live replica runs COMPOSITES_MIGRATION, since an earlier build's refresh would
         retire each line it did not produce; raises while the replicas cannot be read, so
         the refresh keeps the lines it has."""

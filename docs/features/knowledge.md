@@ -2748,8 +2748,9 @@ operation's own input and checks:
 
 A part's request leaves out what each call supplies: `org`, `agent`, `user_id`,
 `session_id`, `read_scope`, `audience`, `run_id`, `deadline_ms` and `reply_chars`. A
-`search` part sets no `namespaces` and no `namespace_scope` other than `this`, and a
-`live` part never names another composite read.
+`search` part sets no `namespaces` and no `namespace_scope` other than `this`, a `fetch`
+part's `items` name no `namespace` of their own, and a `live` part never names another
+composite read.
 
 A binding fills one field of a part's request when the composite runs. `path` is the
 field, dotted (`links.depth`), and a `name[]` segment maps a list into objects:
@@ -2758,8 +2759,8 @@ binding takes `param`, a declared parameter (`string`, `integer`, `number`, `boo
 `strings`, each with an optional `default`), or `part`, an earlier part, with `select`:
 `addresses` of a `search` or `fetch` part's items, or `column:<name>` of a `query` or
 `live` part's rows. A binding never fills `namespace`, `namespace_scope` or `namespaces`,
-so the person who approves sees the namespace each part reads, nor a `live` part's field
-other than `params`, `fields` and `max_rows`. A binding reads only an earlier part, so the
+at any depth (`items[].namespace`), so the person who approves sees the namespace each
+part reads, nor a `live` part's field other than `params`, `fields` and `max_rows`. A binding reads only an earlier part, so the
 parts run in waves: the ones bound to no part first, then each part once every part it
 reads answered.
 

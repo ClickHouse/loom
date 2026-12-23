@@ -962,7 +962,7 @@ REFUSALS: dict[str, str] = {
         "Only a person approves a composite read, on the Catalogue tab or with `loom call "
         "knowledge.composite.approve`. Tell the user."
     ),
-    # A stored composite read part that its op's input model refuses (422 invalid_part).
+    # A declared composite read part that its op's input model refuses (422 invalid_part).
     "composite_invalid_part": (
         "Part {part} does not fit its op's input at {field}; run with dry_run for every "
         "part's errors."

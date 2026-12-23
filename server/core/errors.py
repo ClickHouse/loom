@@ -233,7 +233,9 @@ class ValidationError(LoomServerError):
     `param`, `unknown_part` or `forward_reference` with `part`, `binding` and `names`,
     `nested_composite` with `part`, and `too_many_composites` with `limit`; nothing was
     stored. `knowledge.composite.approve` answers it with `reason` `description_lint` and
-    `findings` for a description the card lint refuses; nothing changed.
+    `findings` for a description the card lint refuses, and `too_many_composites` with
+    `limit` for a superseded version that brings back a name with no pending or approved
+    version while the namespace holds its limit of names; nothing changed.
     `knowledge.source.held` answers it with `reason`
     `item_id_missing` for a release or a purge with no `item_id`, `held_item_purged` for a
     release of a purged item and `held_item_released` for a purge of a released one;

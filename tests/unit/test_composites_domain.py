@@ -122,6 +122,35 @@ def test_a_binding_never_picks_the_namespace_a_part_reads(part_id: str, path: st
     )
 
 
+def test_a_fetch_part_reads_its_items_in_its_own_namespace() -> None:
+    raw = composite_decl()
+    _part(raw, "fixes")["bindings"].append({"path": "items[].namespace", "param": "topic"})
+    got = _refused(raw)
+    assert (got["reason"], got["part"], got["field"]) == (
+        "invalid_part",
+        "fixes",
+        "bindings.1.path",
+    )
+    raw = composite_decl()
+    fixes = _part(raw, "fixes")
+    fixes["bindings"] = []
+    fixes["request"]["items"] = [
+        {"source_uri": "doc://acme/a"},
+        {"source_uri": "doc://acme/b", "namespace": "hr"},
+    ]
+    got = _refused(raw)
+    assert (got["reason"], got["part"], got["field"]) == (
+        "invalid_part",
+        "fixes",
+        "request.items.1.namespace",
+    )
+    # The part's own namespace reads every item there, and the list shows it.
+    del fixes["request"]["items"][1]["namespace"]
+    fixes["request"]["namespace"] = "hr"
+    decl = dom.parse(raw, max_parts=16)
+    assert dom.part_namespace("fetch", decl.parts[2].request, "eng") == "hr"
+
+
 @pytest.mark.parametrize("path", ["estimate_only", "format", "reduce.rows", "id"])
 def test_a_live_part_binds_only_its_call_fields(path: str) -> None:
     raw = composite_decl(live=True)

@@ -42,12 +42,13 @@ register(TABLE, key=("org", "namespace", "name", "digest"), columns=COLUMNS)
 # set, and the audit log keeps all of it
 ROWS_MAX: Final = 1_000
 
+# The pending and approved rows first, so the cap never drops one a change must rewrite.
 _ROWS_SQL: Final = f"""
 SELECT {", ".join(COLUMNS)}
 FROM {TABLE} FINAL
 WHERE org = {{org:String}} AND namespace = {{ns:String}} AND name = {{name:String}}
-ORDER BY set_at DESC, digest
-LIMIT {ROWS_MAX}
+ORDER BY state IN ('pending', 'approved') DESC, set_at DESC, digest
+LIMIT {{cap:UInt32}}
 """
 _SERVING_SQL: Final = f"""
 SELECT {", ".join(COLUMNS)}
@@ -124,8 +125,9 @@ async def _read(sql: str, params: dict[str, Any]) -> list[CompositeRow]:
 
 
 async def rows(org: str, namespace: str, name: str) -> list[CompositeRow]:
-    """Every digest of one name, the newest set first, at most ROWS_MAX."""
-    return await _read(_ROWS_SQL, {"org": org, "ns": namespace, "name": name})
+    """The digests of one name, at most ROWS_MAX: its pending and approved ones, then the
+    rest, each group the newest set first."""
+    return await _read(_ROWS_SQL, {"org": org, "ns": namespace, "name": name, "cap": ROWS_MAX})
 
 
 async def serving(

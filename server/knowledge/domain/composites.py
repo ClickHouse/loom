@@ -67,8 +67,9 @@ RESERVED_FIELDS: Final = frozenset(
 )
 # A live part is one named-operation call: no ad hoc statement, paging or estimate.
 LIVE_PART_FIELDS: Final = frozenset({"op", "params", "fields", "max_rows"})
-# The fields that pick the namespaces a part reads: set in its request, never bound from a
-# call, so the person who approves sees what each part reads.
+# The fields that pick the namespaces a part reads, at any depth (a fetch's
+# `items[].namespace`): set in its request, never bound from a call, so the person who
+# approves sees what each part reads.
 SCOPE_FIELDS: Final = frozenset({"namespace", "namespace_scope", "namespaces"})
 # The op path segment that names a composite read: a live part never calls one.
 COMPOSITE_SEGMENT: Final = "composite"
@@ -183,6 +184,16 @@ def _check_request(part_id: str, kind: PartKind, request: Mapping[str, Any]) -> 
             part=part_id,
             field=f"request.{key}",
         )
+    # A fetch part's items are read in its namespace: an item never names its own.
+    items = request.get("items") if kind == "fetch" else None
+    for i, item in enumerate(items if isinstance(items, list) else ()):
+        if isinstance(item, Mapping) and "namespace" in item:
+            raise _invalid(
+                f"Part {part_id} sets request.items.{i}.namespace; a fetch part's items are "
+                "read in its request's namespace, so set request.namespace instead.",
+                part=part_id,
+                field=f"request.items.{i}.namespace",
+            )
     if kind != "live":
         return
     for key in sorted(request):
@@ -267,7 +278,7 @@ def _check_binding(
             part=part_id,
             field=f"bindings.{i}.path",
         )
-    if kinds[part_id] != "live" and names[0] in SCOPE_FIELDS:
+    if kinds[part_id] != "live" and not SCOPE_FIELDS.isdisjoint(names):
         raise _invalid(
             f"Part {part_id}, bindings[{i}], binds {b.path}; the namespace a part reads is "
             "set in its request, so the person who approves it sees it.",
@@ -290,13 +301,14 @@ def parse(raw: Mapping[str, Any], *, max_parts: int) -> Declaration:
     more parts than `max_parts` (`too_many_parts`); a part id or a parameter name twice
     (`invalid_part`); per part, a request key each call supplies (`RESERVED_FIELDS`), a
     search over more than one namespace (`namespaces`, or a `namespace_scope` other than
-    `this`), a live part's key outside `LIVE_PART_FIELDS` or an op not of three segments
-    (`invalid_part`), or one that names a composite read (`nested_composite`); per
-    binding, an undeclared parameter (`undeclared_parameter`), an undeclared part
-    (`unknown_part`), this part or a later one (`forward_reference`), `addresses` from a
-    part that answers rows or a column from one that answers items, a path that maps two
-    lists, starts at a reserved field, at a live part's field outside `LIVE_PART_FIELDS`
-    or at another part's `SCOPE_FIELDS`, or a path bound twice or the request sets
+    `this`), a fetch item's own `namespace`, a live part's key outside
+    `LIVE_PART_FIELDS` or an op not of three segments (`invalid_part`), or one that names
+    a composite read (`nested_composite`); per binding, an undeclared parameter
+    (`undeclared_parameter`), an undeclared part (`unknown_part`), this part or a later
+    one (`forward_reference`), `addresses` from a part that answers rows or a column from
+    one that answers items, a path that maps two lists, starts at a reserved field or at
+    a live part's field outside `LIVE_PART_FIELDS`, or names one of another part's
+    `SCOPE_FIELDS` at any depth, or a path bound twice or the request sets
     (`invalid_part`)."""
     parts_raw: Sequence[Mapping[str, Any]] = raw.get("parts") or ()
     if len(parts_raw) > max_parts:
