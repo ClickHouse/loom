@@ -22,6 +22,7 @@ from server.memory.api.models_crud import MemoryGetByIdInput, MemoryGetInput, Me
 from server.memory.api.models_procedure import ProcedureListInput
 from server.memory.api.ops_crud import memory_get_by_id
 from server.memory.app import code_link_reads, code_state, handlers, procedure, query
+from server.memory.domain import code_change
 from server.memory.store import pg_memory
 from server.memory.store.rows import MemoryRow, _hydrate
 from server.observability import audit, degradations
@@ -83,7 +84,7 @@ def _link(n: int, state: str, **over: Any) -> dict[str, Any]:
         "path": "src/a.py",
         "qualified_name": f"a::{state}",
         "state": state,
-        "changed_since": _COMMIT if state in code_link_reads.STALE else "",
+        "changed_since": _COMMIT if state in code_change.STALE else "",
         "inputs_hash": code_link_reads.inputs_hash(_SHA, ["src/a.py"], "code-a", "-"),
         **over,
     }
