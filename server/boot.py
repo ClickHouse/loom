@@ -2111,32 +2111,6 @@ def install_drain_on_sigterm() -> bool:
     return True
 
 
-def embedder_refusal() -> EmbedderKeyMissing | EmbedderExtraMissing | None:
-    """What building the configured embedder raises where it cannot embed in this process
-    (`embedder_refused`): a provider that needs a key this process lacks
-    (`EmbedderKeyMissing`; an OpenAI model behind a keyless inference gateway needs none),
-    or the local embedder without the `fastembed` package of the local-embedder extra
-    (`EmbedderExtraMissing`). Where a saved configuration is applied
-    (`applied_saved_embedder`), either names it. None when it can, and for a model name no
-    provider serves, which is left to its build, raising on each use."""
-    from server.embedding.embedder import (
-        applied_saved_embedder,
-        cannot_embed,
-        embedder_refused,
-        provider_for,
-        served_model_label,
-    )
-
-    model = settings.embedding_model
-    try:
-        provider = provider_for(served_model_label(model))
-    except ValueError:
-        return None
-    if (reason := cannot_embed(provider)) is None:
-        return None
-    return embedder_refused(model, provider, reason, applied_saved_embedder())
-
-
 def _refuse_embedder(refused: EmbedderKeyMissing | EmbedderExtraMissing) -> NoReturn:
     """Logged first, so the reason heads the startup failure's traceback."""
     logging.getLogger(__name__).error("Embedder: %s", refused)
@@ -2170,10 +2144,11 @@ async def require_embedder_before_enrolling(ch: Any) -> None:
     from server.core import pg, pg_profile
     from server.core.error_summary import error_summary
     from server.core.secrets_at_rest import SealingUnavailable
+    from server.embedding.embedder import served_refusal
     from server.insights.app.provider_runtime import committed_setup
     from server.insights.domain.provider_setup import committed_configuration
 
-    if (refused := embedder_refusal()) is None:
+    if (refused := served_refusal(settings.embedding_model)) is None:
         return
     await pg_profile.check_recorded_deployment(ch)
     try:
@@ -2233,7 +2208,7 @@ def _saved_refusal(setup: ProviderSetupInput) -> EmbedderKeyMissing | EmbedderEx
 
 
 def require_embedder() -> None:
-    """Refuse to start a process whose served embedder cannot embed (`embedder_refusal`),
+    """Refuse to start a process whose served embedder cannot embed (`served_refusal`),
     rather than serve with every embedding call failing. Runs once the saved model
     configuration is loaded, the first point its keys are known. In the server,
     `require_embedder_before_enrolling` has refused before enrolling where the
@@ -2245,6 +2220,7 @@ def require_embedder() -> None:
     too while the committed configuration is sealed under a sealing root this process does
     not hold (`provider_runtime.sealed_configuration_held`): its embedder is not
     known, and model work is held until the refresh loop opens and applies it."""
+    from server.embedding.embedder import served_refusal
     from server.insights.app.provider_runtime import (
         refused_configuration,
         sealed_configuration_held,
@@ -2265,7 +2241,7 @@ def require_embedder() -> None:
             sealed_configuration_unread(),
         )
         return
-    if (refused := embedder_refusal()) is not None:
+    if (refused := served_refusal(settings.embedding_model)) is not None:
         _refuse_embedder(refused)
 
 

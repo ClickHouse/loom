@@ -101,7 +101,7 @@ class EmbedderKeyMissing(ProviderRefusedError):
     nothing is sent and nothing embeds until the key is set. Answered as PROVIDER_REFUSED:
     only an operator's fix ends it. `message` is `embedder_refused`'s, which names the
     configuration saved in Settings → Models & keys that serves, where one does. The boot
-    refuses with it too (`boot.embedder_refusal`). A knowledge pass holds its items on it
+    refuses with it too (`served_refusal`). A knowledge pass holds its items on it
     as on an embedder that does not answer, so the key's fix embeds them."""
 
     failure_dependency = "embedder"  # a background pass holds on it, charging no item
@@ -296,10 +296,10 @@ def embedder_refused(
     """The refusal of `model` from `provider`, which cannot embed for `reason`: worded for
     `saved`, the embedder of the saved configuration that serves, where it cannot embed
     (`saved_embedder_gap`'s cause and fix), as the environment's key does not replace one
-    it saves empty, and from `embedder_gap` otherwise. Building the served model raises it
-    (`_served`), and the boot refuses with it (`boot.embedder_refusal`), each passing the
-    saved embedder it grades and naming the configured model, not its stored label
-    (`served_model_label`, which reads `local` for a local provider's other names)."""
+    it saves empty, and from `embedder_gap` otherwise. The served model's refusal
+    (`served_refusal`), which its build and the boot raise, passes the saved embedder it
+    grades and names the configured model, not its stored label (`served_model_label`,
+    which reads `local` for a local provider's other names)."""
     if saved is not None and (gap := saved_embedder_gap(saved)) is not None:
         _, cause, fix = gap
         message = f"{cause[:1].upper()}{cause[1:]}. {fix}"
@@ -390,11 +390,30 @@ def served_model_label(name: str) -> str:
     return name
 
 
+def served_refusal(name: str) -> EmbedderKeyMissing | EmbedderExtraMissing | None:
+    """What building the embedder `name` names raises where it cannot embed in this process
+    (`embedder_refused`): a provider that needs a key this process lacks
+    (`EmbedderKeyMissing`; an OpenAI model behind a keyless inference gateway needs none),
+    or the local embedder without the `fastembed` package of the local-embedder extra
+    (`EmbedderExtraMissing`). Where a saved configuration is applied
+    (`applied_saved_embedder`), either names it. None when it can, and for a model name no
+    provider serves, which its build refuses on each use. The build (`_served`), the boot
+    and `loom knowledge sync` refuse with this one answer, so none admits an embedder
+    another refuses."""
+    try:
+        provider = provider_for(served_model_label(name))
+    except ValueError:
+        return None
+    if (reason := cannot_embed(provider)) is None:
+        return None
+    return embedder_refused(name, provider, reason, applied_saved_embedder())
+
+
 def _served(name: str) -> Embedder:
+    if (refused := served_refusal(name)) is not None:
+        raise refused
     label = served_model_label(name)
     provider = provider_for(label)
-    if (reason := cannot_embed(provider)) is not None:
-        raise embedder_refused(name, provider, reason, applied_saved_embedder())
     if provider == "fake":
         from server.embedding.fake import FakeNGramEmbedder
 

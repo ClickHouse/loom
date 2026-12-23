@@ -85,7 +85,7 @@ def register_knowledge_cli(sub: Any) -> None:
 
 
 def _cmd_sync(args: argparse.Namespace) -> int:
-    from server.boot import embedder_refusal
+    from server.embedding.embedder import served_refusal
     from server.knowledge.app.mcp_worker_runtime import source_worker_runtime
     from server.knowledge.app.source_sync import run_sync
     from server.knowledge.domain.sources import CUT_DOCUMENTS, normalize_name
@@ -95,7 +95,7 @@ def _cmd_sync(args: argparse.Namespace) -> int:
         # The saved model configuration is loaded: an embedder without its key or package
         # refuses the command (`one_line_exit`, exit 2), as it refuses the server's start,
         # where the pass would hold each write as through an embedder outage.
-        if (refused := embedder_refusal()) is not None:
+        if (refused := served_refusal(settings.embedding_model)) is not None:
             raise refused
         started = time.monotonic()
         # A worker source's copy reads through the provisioned source workers.

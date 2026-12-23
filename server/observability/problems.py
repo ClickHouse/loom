@@ -392,7 +392,7 @@ def _embedder_key_missing(model: str, keys: tuple[str, ...], state: HealthState)
 
 def _local_embedder_extra_missing(model: str, state: HealthState) -> Problem:
     """The boot refuses the local embedder without its package as it refuses a missing
-    key (`boot.embedder_refusal`), so it is graded the same (`_why_boot_may_start`), with the
+    key (`embedder.served_refusal`), so it is graded the same (`_why_boot_may_start`), with the
     fix the refusal prints. Except where a search rerank default runs on the same package:
     the server refuses that before it reads any saved configuration or applies a runtime
     override (`boot.require_local_rerank_package`), so it stays an error."""

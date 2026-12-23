@@ -351,6 +351,25 @@ def _serving_settings(
     return {}
 
 
+def _opened_setup(active: dict[str, Any]) -> ProviderSetupInput | None:
+    """`committed_setup(active)` for the load, which ends a hold of model work on a sealed
+    configuration once it opens. Where the load refuses to start on it instead, one held
+    sealed is held unopened (`held_configuration_unopened`), unless the refusal is a
+    reset's to other embedding settings. SealingUnavailable leaves both as they are, for
+    the load to decide."""
+    global _sealed_held, _held_unopened
+    try:
+        setup = committed_setup(active)
+    except RuntimeError:
+        # The load refuses to start on the committed row, so the sealing root is not why it
+        # is held: an envelope no root opens, or a reset to other embedding settings.
+        _held_unopened = (_sealed_held or _held_unopened) and active["state"] != "environment"
+        _sealed_held = False
+        raise
+    _sealed_held = _held_unopened = False
+    return setup
+
+
 async def load_active_configuration(
     rows: list[dict[str, Any]] | None = None, *, hold_sealed: bool = False
 ) -> None:
@@ -372,7 +391,7 @@ async def load_active_configuration(
     if pending is not None:
         _hold_admission(str(pending["config_id"]))
     active = committed_configuration(rows)
-    global _applied_version, _maintenance_config_id, _sealed_held, _held_unopened
+    global _applied_version, _maintenance_config_id, _sealed_held
     if active is None:
         return
     if str(active["version"]) == _applied_version:
@@ -382,7 +401,7 @@ async def load_active_configuration(
             return
         _applied_version = ""  # retry this revision until the host is allowed again
     try:
-        setup = committed_setup(active)
+        setup = _opened_setup(active)
     except SealingUnavailable:
         if not hold_sealed:
             raise
@@ -390,13 +409,6 @@ async def load_active_configuration(
         if pending is None and _maintenance_config_id is None:
             _hold_admission(str(active["config_id"]))
         return
-    except RuntimeError:
-        # The load refuses to start on the committed row, so the sealing root is not why it
-        # is held: an envelope no root opens, or a reset to other embedding settings.
-        _held_unopened = (_sealed_held or _held_unopened) and active["state"] != "environment"
-        _sealed_held = False
-        raise
-    _sealed_held = _held_unopened = False
     target = _embedding_target(setup)
     changed = target != current_embedding()
     if setup is not None and _refuse(setup, pending is None, str(active["config_id"])):

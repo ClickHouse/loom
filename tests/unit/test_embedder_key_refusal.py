@@ -193,7 +193,7 @@ def test_an_embedding_call_without_fastembed_refuses_as_the_boot_does(
     embedder.reset()
     with pytest.raises(embedder.EmbedderExtraMissing) as refused:
         embedder.get_embedder()
-    boot_refusal = boot.embedder_refusal()
+    boot_refusal = embedder.served_refusal(settings.embedding_model)
     assert boot_refusal is not None
     assert str(refused.value) == str(boot_refusal)
     assert refused.value.extra == boot_refusal.extra

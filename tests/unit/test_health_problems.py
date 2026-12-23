@@ -373,7 +373,7 @@ def test_the_local_embedder_without_fastembed_is_an_error_with_the_boot_refusals
     monkeypatch: pytest.MonkeyPatch, fastembed_installed: Callable[[bool], None], model: str
 ) -> None:
     """The boot refuses the local embedder without the fastembed package
-    (`boot.embedder_refusal`), so where the graded settings are the ones served the problem
+    (`embedder.served_refusal`), so where the graded settings are the ones served the problem
     is an error, and its fix is the install step the refusal prints."""
     s = _settings(
         monkeypatch, LOOM_EMBEDDING_MODEL=model, LOOM_EMBEDDING_DIM="384", LOOM_LLM_PROVIDER="fake"
@@ -386,11 +386,11 @@ def test_the_local_embedder_without_fastembed_is_an_error_with_the_boot_refusals
     assert "refuses to start" in p.message and "embeds nothing" in p.message
     assert "local-embedder extra" in p.fix and "LOOM_EMBEDDING_MODEL=" in p.fix
     assert derive_status(True, problems) == "degraded"
-    from server.embedding.embedder import EmbedderExtraMissing
+    from server.embedding.embedder import EmbedderExtraMissing, served_refusal
 
     monkeypatch.setattr(boot.settings, "embedding_model", model)
     monkeypatch.setattr(boot.settings, "embedding_provider", "")
-    refused = boot.embedder_refusal()
+    refused = served_refusal(model)
     assert isinstance(refused, EmbedderExtraMissing) and str(refused).endswith(p.fix)
     fastembed_installed(True)
     assert "local_embedder_extra_missing" not in _codes(collect_problems(s, HealthState(env={})))
