@@ -617,10 +617,10 @@ With its defaults Lite is a single-user server that only this machine reaches
 by its path, under a directory `LOOM_CODE_LOCAL_ROOTS` lists
 ([a checkout on a single-user server](../features/code-index/repositories.md#a-checkout-on-a-single-user-server)).
 The setting goes in the data directory's `loom.env`, followed by a restart, or in the
-environment of an ephemeral start, which reads no `loom.env`. A list that names the
-home directory itself, as `~/` or its absolute path, loads, and each add under it is
-then refused, since no repository job mounts it: list a directory below it, such as
-`~/src`. A path inside the directories where Lite keeps its mirrors and checkouts is
+environment of an ephemeral start, whose directory is new at every start. A list that
+names the home directory itself, as `~/` or its absolute path, loads, and each add under
+it is then refused, since no repository job mounts it: list a directory below it, such
+as `~/src`. A path inside the directories where Lite keeps its mirrors and checkouts is
 refused. With Lite running, a call to its address adds the checkout:
 
 ```bash
