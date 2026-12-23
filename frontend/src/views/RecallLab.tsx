@@ -354,7 +354,7 @@ const ASK_HEADERS = [
   { label: <span className="sr-only">Assistant</span>, width: "96px" },
 ];
 
-// What matched a hit of a search at another time, in the badge's words and its tooltip's.
+// How a hit of a search at another time was measured, in the badge's words and its tooltip's.
 const MATCHED_ON: Record<string, { text: string; tip: string }> = {
   vector: { text: "by meaning", tip: "scored by the stored vector of a text unchanged since" },
   words: { text: "by words", tip: "found by the words of the text held then, with no similarity measured" },
@@ -444,7 +444,7 @@ function scoreRow(row: RecallRow, i: number, top: number, open: (row: RecallRow)
       },
       {
         className: CARD,
-        // A hit matched by its words has no measured similarity.
+        // A `words` hit has no measured similarity.
         label: <span className={NUMERIC}>{hit && hit.matched_on !== "words" ? hit.similarity.toFixed(3) : "—"}</span>,
       },
       {

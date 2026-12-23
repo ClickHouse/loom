@@ -128,7 +128,9 @@ def _past_the_vector_legs_limit(
     _one_key_held(monkeypatch, _Embedder(fails=False))
     asked: list[dict[str, Any]] = []
 
-    async def _candidates(sql: str, params: dict[str, Any], measure: str) -> list[Candidate]:
+    async def _candidates(
+        sql: str, params: dict[str, Any], measure: str, **_k: Any
+    ) -> list[Candidate]:
         if "{held:Array" in sql:
             asked.append(params)
             return [] if stored is None else [Candidate(KEY, "abc", stored)]
@@ -146,7 +148,7 @@ async def test_a_hit_only_the_words_leg_returned_takes_its_texts_stored_vector(
 ) -> None:
     """A key whose vector ranks past the vector leg's limit is returned by the words leg
     alone. When its text has its stored vector, the hit is served at that vector's
-    similarity and found by its `vector`, in the place its words gave it; with none it
+    similarity and scored by its `vector`, in the place its words gave it; with none it
     stays a `words` hit of similarity 0, the one kind the precision floor does not judge.
     Fails when such a hit is served as `words` at 0 although its text has a vector."""
     asked = _past_the_vector_legs_limit(monkeypatch, stored)
@@ -187,7 +189,9 @@ async def test_a_hit_given_its_stored_vector_keeps_the_place_its_words_gave_it(
     heads = {k: _head(version) for k in rows}
     monkeypatch.setattr(reads.store, "bounds_and_heads", _answer((bounds, heads, None)))
 
-    async def _candidates(sql: str, params: dict[str, Any], measure: str) -> list[Candidate]:
+    async def _candidates(
+        sql: str, params: dict[str, Any], measure: str, **_k: Any
+    ) -> list[Candidate]:
         if "{held:Array" in sql:
             return [Candidate(other, "def", 0.1)]
         if measure == "value_distance":
@@ -468,6 +472,27 @@ def test_the_stored_vectors_read_answers_a_text_asked_for_that_has_its_vector() 
     assert [(r["memory_key"], r["sha"], round(float(r["value_distance"]), 2)) for r in rows] == [
         ("same", "s1", 0.0)
     ]
+
+
+async def test_the_stored_vectors_of_a_full_page_are_read_a_form_field_at_a_time() -> None:
+    """500 served hits (`SEARCH_TOP_K_MAX`), each a key of 100 characters under a user
+    and a session id, with its hash: about 135 KB rendered, past the 128 KiB a ClickHouse
+    form field carries. Each statement's two lists fit one field, its versions those of
+    its keys, and together they name every version once. Fails when the read binds the
+    whole page in one parameter: ClickHouse refuses it and the search fails."""
+    from server.core import ch_params
+    from tests.unit.ch_fake import RecordingCH
+
+    user, session = "1b4e28ba-2fa1-11d2-883f-0016d3cca427", "6fa459ea-ee8a-3ca4-894e-db77e160355e"
+    held = [(("a", user, session, f"{i:04d}-" + "k" * 95), f"{i:064x}") for i in range(500)]
+    assert not ch_params.fits([(*key, sha) for key, sha in held])
+    ch = RecordingCH(strict=False)
+    await store.stored_distances("o", "n", "m", [0.1], held, ch=ch)
+    bound = [(s.params["keys"], s.params["held"]) for s in ch.calls]
+    assert len(bound) > 1
+    assert all(ch_params.fits(keys) and ch_params.fits(versions) for keys, versions in bound)
+    assert all(keys == [v[:4] for v in versions] for keys, versions in bound)
+    assert [v for _keys, versions in bound for v in versions] == [(*k, sha) for k, sha in held]
 
 
 def test_the_words_leg_reads_the_text_of_the_versions_of_the_set() -> None:
@@ -975,7 +1000,7 @@ async def test_a_copy_only_the_words_leg_returned_takes_its_texts_stored_vector(
 ) -> None:
     """Shared copies the words leg alone returns, the vector leg having ranked them past
     its limit: the stored vectors of the served copies alone are read, and a copy whose
-    text has one is served at its similarity, found by its `vector`; with none it stays
+    text has one is served at its similarity, scored by its `vector`; with none it stays
     a `words` hit of similarity 0."""
     _copies_held(monkeypatch, 5)
     words_leg = store.shared_candidates

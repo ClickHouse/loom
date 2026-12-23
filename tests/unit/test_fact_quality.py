@@ -523,9 +523,9 @@ def test_precision_floor_holds_foreign_rows_to_a_margin(monkeypatch):
     assert [h["memory_key"] for h in p["memory"]["results"]] == ["home_hi", "far_hi", "pinned"]
 
 
-def test_precision_floor_keeps_a_past_time_hit_its_words_matched():
-    # A version at another time with no measured similarity is found by its words: its
-    # similarity is 0.
+def test_precision_floor_keeps_a_past_time_hit_with_no_measured_similarity():
+    # A version at another time with no measured similarity is `words`: its similarity
+    # is 0.
     p = _payload(
         {"memory_key": "words", "namespace": "z", "similarity": 0.0, "matched_on": "words"},
         {"memory_key": "vector", "namespace": "z", "similarity": 0.1, "matched_on": "vector"},
@@ -534,9 +534,10 @@ def test_precision_floor_keeps_a_past_time_hit_its_words_matched():
     assert [h["memory_key"] for h in p["memory"]["results"]] == ["words"]
 
 
-def test_a_past_time_hit_its_words_matched_stays_behind_a_lead_its_vector_found(monkeypatch):
+def test_a_past_time_hit_with_no_measured_similarity_stays_behind_a_lead(monkeypatch):
     # An unchanged key found by its vector leads; a key edited since, found by the words of
-    # its earlier text, has no similarity to set beside the lead's and is served too.
+    # its earlier text, has no measured similarity to set beside the lead's and is served
+    # too.
     from server.settings import settings
 
     monkeypatch.setattr(settings, "mcp_loom_search_precision_floor", 0.37)

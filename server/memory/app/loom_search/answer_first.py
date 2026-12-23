@@ -364,8 +364,8 @@ def _answer_first(
     lead_sim = float(lead.get("similarity") or 0.0)
     # The lead comes first whatever rank said, and a row that is
     # itself a Loom recall is withheld outright — every lookup writes one,
-    # and each competes with the fact it recalled. A hit found by its words has no
-    # similarity to set beside the lead's, and stays.
+    # and each competes with the fact it recalled. A hit with no measured similarity
+    # (`similarity_unmeasured`) has nothing to set beside the lead's, and stays.
     kept = [lead] + [
         h
         for h in hits

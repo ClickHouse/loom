@@ -146,7 +146,7 @@ describe("Recall at another time", () => {
     expect(within(words).getByText("by words")).toBeInTheDocument();
     expect(within(words).getByText("changed since")).toBeInTheDocument();
     expect(within(words).getByText("recorded 2029-12-29T08:00:00Z")).toBeInTheDocument();
-    // A hit matched by its words has no measured similarity.
+    // A `words` hit has no measured similarity.
     expect(within(words).queryByText("0.000")).not.toBeInTheDocument();
 
     // A withheld hit shows why, and no text.

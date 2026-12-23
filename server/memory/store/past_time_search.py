@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from server.core import label_scope
-from server.core.ch_params import chunks
+from server.core.ch_params import chunks, chunks_multi, rendered_width
 from server.core.label_scope import LabelScope
 from server.core.repo_base import _CHClient, _default_client
 from server.core.tag_sql import TagFilter, tag_where
@@ -274,6 +274,33 @@ def stored_vectors(
         LIMIT {leg_limit:UInt32}
         """
     return sql, params
+
+
+async def stored_distances(
+    org: str,
+    namespace: str,
+    model: str,
+    vector: list[float],
+    held: Sequence[tuple[KeyId, str]],
+    *,
+    ch: _CHClient | None = None,
+) -> list[Candidate]:
+    """The distance of each of the versions `held` whose text still has its stored
+    vector (`stored_vectors`). A search serves up to `SEARCH_TOP_K_MAX` hits and a key
+    with its hash renders to a few hundred bytes, so the versions are bound a form
+    field's worth at a time; a version travels with its key, so both lists fit."""
+    ch = ch or _default_client()
+    out: list[Candidate] = []
+    for part in chunks_multi(
+        list(held),
+        widths=lambda version: (
+            rendered_width(version[0]),
+            rendered_width((*version[0], version[1])),
+        ),
+    ):
+        sql, params = stored_vectors(org, namespace, model, vector, part)
+        out += await candidates(sql, params, "value_distance", ch=ch)
+    return out
 
 
 async def codes_settings(limit: int, ch: _CHClient | None = None) -> str:

@@ -719,7 +719,7 @@ async def _stored_vectors(
 ) -> None:
     """Gives each of `hits` that only the words leg returned the distance of its text's
     stored vector, when the text has one: the vector leg ranked it past its limit. The
-    hit is then found by its `vector` (`matched_on`) at that similarity, as one the leg
+    hit is then scored by its `vector` (`matched_on`) at that similarity, as one the leg
     returned, and keeps its place; a hit left `words` has no measured similarity, which
     the precision floor reads (`answer_first.similarity_unmeasured`). One read of each kind,
     of the served hits alone."""
@@ -737,8 +737,7 @@ async def _stored_vectors(
     found: list[Candidate] = []
     with sequential_reads(), caller_shaped(narrow=NARROW_SEARCH), tenant_slots.vector_scan(org):
         if held:
-            sql, params = store.stored_vectors(org, namespace, model, vector, held)
-            found += await store.candidates(sql, params, "value_distance")
+            found += await store.stored_distances(org, namespace, model, vector, held)
         if pairs:
             types = (search.memory_type, search.excluded_types)
             sql, params = store.shared_vector_leg(org, namespace, model, vector, len(pairs), *types)

@@ -646,7 +646,8 @@ class MemorySearchHit:
     acted_count: int | None = None
     pinned: bool | None = None
     # A hit of a search at another time (`known_as_of` / `as_of`); empty otherwise.
-    # `matched_on`: `vector` (the stored vector of a text unchanged since) or `words`.
+    # `matched_on`: how its similarity was measured, `vector` by the stored vector of a
+    # text unchanged since, or `words` not at all (its `similarity` of 0 is no score).
     # `recorded_at`: when the version served was recorded. `since`: `current` when the
     # key still holds that text, `changed` when it does not. `withheld`: `refused` on a
     # hit whose text a later deletion withholds; its `content_excerpt` is empty.
