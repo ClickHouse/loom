@@ -422,8 +422,8 @@ def _answered(
     its `said_by`, `stage` and scope read from its current row, as a home hit's are
     (`attach_stage`). A hit with no row in `rows` is left out, and so is a copy: a hit
     whose content hash is that of a home hit or of a taken-up hit before it. A hit whose
-    vector row holds no hash matches nothing. With a `line` (a pack's), a hit off it is
-    left out too, and the next one takes its place."""
+    vector row holds no hash matches nothing. With a `line` (a pack's), a hit off it and an
+    undecided one are left out too, and the next one takes the place."""
     seen = {h._row_content_sha256 for h in home} - {""}
     out: list[_MemorySearchHit] = []
     for i, hit in enumerate(hits):
@@ -431,7 +431,7 @@ def _answered(
         if i not in rows or digest in seen:
             continue
         attach_stage(hit, rows[i])
-        if line is not None and not on_line(hit, line):
+        if line is not None and (hit.stage == "undecided" or not on_line(hit, line)):
             continue
         if digest:
             seen.add(digest)

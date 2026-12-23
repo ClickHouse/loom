@@ -43,7 +43,12 @@ from server.memory.app.event_ref_reads import guidance_event_flags
 from server.memory.app.instruction_hide import drop_stated_rows, present_refs
 from server.memory.app.read_receipts import note_selected
 from server.memory.app.search import user_contradicted
-from server.memory.app.serve_line import current_serve_line, drop_out_of_line, printed_scope_label
+from server.memory.app.serve_line import (
+    current_serve_line,
+    drop_out_of_line,
+    drop_unsettled,
+    printed_scope_label,
+)
 from server.memory.app.upstream import row_flags
 from server.memory.app.use_guidance import guidance_source_states, procedure_status_for_row
 from server.memory.domain import (
@@ -62,7 +67,6 @@ from server.memory.domain.decision_schema import (
     CONSTRAINT_TAG,
     DECISION_TAG,
     FAILURE_TAG,
-    PR_SOURCE_TAG,
     SCHEMA_NAME,
     is_decision,
     is_whole_row,
@@ -140,8 +144,9 @@ _READ_BYTES = f"if({_WHOLE_ROW}, {{whole_bytes:UInt32}}, {_VALUE_BYTES})"
 
 def _select(scope: str, columns: str = "") -> str:
     """The rows read for a file, of the namespaces `scope` names, on the line
-    `fact_scope.in_line_params` binds: a row off it, and with `standing_only` an undecided,
-    refuted or set-aside row, leaves before the LIMIT, so it takes no served row's place."""
+    `fact_scope.in_line_params` binds: a row off it, an undecided one, one tagged only with
+    repositories other than `repo_tags` (`_repo_tags`), and with `standing_only` a refuted
+    or set-aside one, leaves before the LIMIT, so it takes no served row's place."""
     return f"""
 SELECT
     memory_key, memory_type,
@@ -164,9 +169,10 @@ WHERE org = {{org:String}} AND {scope}
   AND status IN {{statuses:Array(String)}}
   AND (length({{tags:Array(String)}}) = 0 OR hasAny(tags, {{tags:Array(String)}}))
   AND ({{whole_only:UInt8}} = 0 OR {_WHOLE_ROW})
-  AND ({{standing_only:UInt8}} = 0
-       OR NOT ({memory_stage.UNDECIDED_SQL} OR {record_kinds.NOT_CURRENT_SQL}))
+  AND ({{standing_only:UInt8}} = 0 OR NOT {record_kinds.NOT_CURRENT_SQL})
+  AND NOT {memory_stage.UNDECIDED_SQL}
   AND {fact_scope.in_line_sql()}
+  AND {fact_scope.SAME_REPOSITORY_SQL}
 """
 
 
@@ -200,7 +206,8 @@ def _taken_up_sql(names: str) -> str:
     """The namespaces the caller took up in one statement, under `names`, their namespace
     condition, each with the row bound of its own: every writer's rows, as a team's are
     read. A row tagged for a repository is that repository's alone, so it is read only for
-    a request that carries its tag; a row with no `repo:` tag is read by its path."""
+    a request that carries its tag, never for one that names none; a row with no `repo:`
+    tag is read by its path."""
     repo = (
         f"{names} AND (NOT arrayExists(t -> startsWith(t, 'repo:'), tags) "
         "OR hasAny(tags, {repo_tags:Array(String)}))"
@@ -362,50 +369,39 @@ def _fix_lead(hit: dict[str, Any], text: str) -> str:
 
 
 class _Stage(NamedTuple):
-    """A row's stage (`memory_stage.row_stage`), its stage's label (`served_label.label`)
-    and the one parenthetical its line prints (`printed`), each "" for none: read once per
-    row (`_stage_of`), where the row is first laid out, and handed to what prints its line
-    and its legend. The out-of-date label, when the row carries an event, else the day a
-    user contradicted it, else its kind label when it is refuted or set aside
-    (`served_label.kind_label`), else its upstream or scope label is the one printed; the
-    stage's label still says what the row is (the `[decision]` marker, a team line's
-    head), since an out-of-date, contradicted or scoped rule or decision is still one."""
+    """A row's stage (`memory_stage.row_stage`, never undecided here), the kind label of a
+    refuted or set-aside row (`served_label.kind_label`) and the one parenthetical its line
+    prints (`printed`), each "" for none: read once per row (`_stage_of`), where the row is
+    first laid out, and handed to what prints its line and its legend. The out-of-date
+    label, when the row carries an event, else the day a user contradicted it, else its
+    kind label, else its upstream or scope label is the one printed. The kind label alone
+    keeps a row from being headed as a current rule or decision (the `[decision]` marker, a
+    team line's head): an out-of-date, contradicted or scoped one is still one."""
 
     stage: str
-    label: str
+    not_current: str
     printed: str
 
 
 def _stage_of(hit: dict[str, Any]) -> _Stage:
     """The row's `_Stage`. A served row holds its `verification`, which stands for its
-    attestation columns. A refuted or set-aside row's stage label is its kind label
-    (`served_label.kind_label`), as an undecided row's is its own: neither is headed as a
-    current rule or decision."""
+    attestation columns."""
     stage = memory_stage.row_stage(hit)
-    said_by = memory_stage.said_by_of(hit.get("tags") or ())
-    unverified = _unverified_pr(hit)
     not_current = served_label.not_current_of(hit)
     return _Stage(
         stage,
-        served_label.label(stage, said_by, not_current=not_current, unverified_pr=unverified),
+        not_current,
         served_label.line_label(
             stage,
-            said_by,
+            memory_stage.said_by_of(hit.get("tags") or ()),
             _event(hit),
             not_current=not_current,
             contradicted_on=str(hit.get("contradicted_by_user") or ""),
             upstream=hit.get("upstream_change"),
             scope=printed_scope_label(hit),
-            unverified_pr=unverified,
             unconfirmed=served_label.unconfirmed_of(hit),
         ),
     )
-
-
-def _unverified_pr(hit: Mapping[str, Any]) -> bool:
-    """A row read back from a merged PR description whose author the forge does not show
-    as trusted: `external`, with the PR source tag. `_select` reads both columns."""
-    return hit.get("source_class") == "external" and PR_SOURCE_TAG in (hit.get("tags") or ())
 
 
 def _event(hit: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -511,11 +507,11 @@ def _team_line(
     a newer rule that contradicts an older one says which it supersedes.
     A row that a row of the block's other section supersedes (`_tied`) names that row
     and its author, `superseded by rules/new, by bob`.
-    A decision row is headed `Decision (…)`, and an undecided row `Team memory (…)`: it is
-    neither a rule nor a decision, and its label says so. A row of a namespace the caller took up
-    (`taken_up`) names that namespace first, `(namespace "team-pay", by alice, …)`, and
-    its value is cut at the line length, a decision or constraint included: the
-    request did not name the namespace, and the line's id and namespace read the row.
+    A decision row is headed `Decision (…)`, and a refuted or set-aside row `Team memory
+    (…)`: it is no current rule or decision, and its label says so. A row of a namespace
+    the caller took up (`taken_up`) names that namespace first, `(namespace "team-pay", by
+    alice, …)`, and its value is cut at the line length, a decision or constraint included:
+    the request did not name the namespace, and the line's id and namespace read the row.
     `fence` fences a copied row's text (`_body`)."""
     named = bool(hit.get("taken_up"))
     ns = _one_line(str(hit.get("namespace") or ""), _NAMED_KEY_CHARS)
@@ -533,7 +529,7 @@ def _team_line(
         sup = f"superseded by {_key_named(newer)}"
         sup += f", by {_author(newer)}" if _author(newer) else ""
         who = f"{who}; {sup}" if who else sup
-    if st.label:
+    if st.not_current:
         kind = "Team memory"
     else:
         kind = "Decision" if decision else "Team rule"
@@ -628,8 +624,8 @@ def _row_line(
     decision = _is_decision(h)
     if _is_team(h, home):
         return _team_line(h, now, st, decision=decision, fence=fence)
-    # A labelled row prints no `[decision]` marker: its label says what it is.
-    marks = _marker(h, show_decision=decision and not st.label)
+    # A refuted or set-aside row prints no `[decision]` marker: its label says what it is.
+    marks = _marker(h, show_decision=decision and not st.not_current)
     marks += _status_notes(h, decision=decision)
     # A row of the caller's that a taken-up line supersedes (`_tied`) names that row.
     if newer := h.get("superseded_there"):
@@ -1007,6 +1003,11 @@ def _supersede_order(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
+def _repo_tags(input: MemoryForFileInput) -> list[str]:
+    """The `repo:` tags of the request: the repositories the file's checkout answers to."""
+    return [t for t in input.tags or [] if t.startswith(fact_scope.REPO_PREFIX)]
+
+
 async def _rows_for(
     input: MemoryForFileInput,
     namespace: str,
@@ -1025,12 +1026,13 @@ async def _rows_for(
     read failed), each stamped with its namespace, those links (`links`), their worst
     state and the commit that put it there.
     `whole_only` keeps decisions and constraints only (the rows printed whole);
-    `standing_only` leaves out undecided, refuted and set-aside rows."""
+    `standing_only` leaves out refuted and set-aside rows."""
     statuses = ["active", "conflicted"] if input.include_conflicted else ["active"]
     params: dict[str, Any] = {
         "org": input.org,
         "p": path,
         "tags": tags,
+        "repo_tags": _repo_tags(input),
         "statuses": statuses,
         "lim": int(input.top_k),
         "whole_bytes": _whole_bytes(),
@@ -1362,6 +1364,7 @@ async def _read_own(
         "any_actor": int(any_actor),
         "p": path,
         "tags": tags,
+        "repo_tags": _repo_tags(input),
         "statuses": ["active", "conflicted"] if input.include_conflicted else ["active"],
         "lim": int(input.top_k),
         "whole_bytes": _whole_bytes(),
@@ -1484,7 +1487,7 @@ async def _read_taken_up(
     the caller's namespace only."""
     params: dict[str, Any] = {
         "org": input.org,
-        "repo_tags": [t for t in input.tags or [] if t.startswith("repo:")],
+        "repo_tags": _repo_tags(input),
         "p": path,
         "tags": [],
         "statuses": ["active", "conflicted"] if input.include_conflicted else ["active"],
@@ -1668,9 +1671,9 @@ async def listing_rows(
         line=ServeLine(),
         whole_only=whole_only,
         # A review brief or a lesson is standing guidance, and its header has no place for
-        # a label legend: an undecided, refuted or set-aside row is left out before the
-        # LIMIT, so it takes no standing row's place, and again after the head filter,
-        # whose Postgres head may carry newer tags or pin.
+        # a label legend: a refuted or set-aside row is left out before the LIMIT, as an
+        # undecided one is, so it takes no standing row's place, and both again after the
+        # head filter, whose Postgres head may carry newer tags or pin.
         standing_only=True,
         full_values=True,
         include_source_links=include_source_links,
@@ -1742,8 +1745,8 @@ async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutp
     # The contradicted-memory map loads beside the row reads (`user_contradicted`).
     contradicted = user_contradicted.launch_contradicted(input)
     path = repo_relative(input.path)
-    # Each read leaves out the rows kept for another session, branch or person than the
-    # request's in its statement.
+    # Each read leaves out in its statement the rows kept for another session, branch or
+    # person than the request's, another repository's and the undecided ones.
     line = await current_serve_line(input.org, input.namespace)
     if input.include_documents:
         note_budget_shape("documents")  # "own_namespaces", noted after the reads, wins
@@ -1767,8 +1770,10 @@ async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutp
         stale_dropped += own_dropped
     # A row the caller wrote in a taken-up namespace is answered once, as their own row.
     rows, stale_dropped = rows + _not_answered(team, rows), stale_dropped + team_dropped
-    # The belt: the statements above left out the rows off the line.
+    # The belt: the statements above left these rows out, and a Postgres head may carry
+    # newer tags or pin.
     drop_out_of_line(rows, line, op="memory.for_file", surface="for_file")
+    drop_unsettled(rows, _repo_tags(input), surface="for_file")
     # Nor a row the request's repository already carries in an instruction file its
     # client loads: the agent has that line in its context.
     refs = await present_refs(input.org, op="memory.for_file")

@@ -13,6 +13,10 @@ twin: tests/unit/test_fact_scope.py checks both on the same rows); a request tha
 line serves no session or branch row. Explicit reads serve every row with its scope.
 Scope is relevance, never authorization: it only narrows what a read already reaches.
 
+A `repo:` tag without `scope:branch` says where a row was learned. Those surfaces leave
+out a row tagged only with repositories the request does not name (`same_repository`, and
+`same_repository_sql`, its twin); a request that names none is served them all.
+
 On the write side, a step that lets one row or fact retire, absorb, fold, deduplicate,
 replace or refuse another compares only rows of one scope key (`scope_key`): an everywhere
 fact is never absorbed by a session row, and a one-time override never disputes or
@@ -24,7 +28,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final, Literal
@@ -193,6 +197,26 @@ def in_line_params(line: ServeLine) -> dict[str, Any]:
         "fs_person": line.person,
         "fs_person_tag": PERSON_PREFIX + line.person,
     }
+
+
+def same_repository(tags: Iterable[str], repo_tags: Collection[str]) -> bool:
+    """Whether an automatic surface serves a row with `tags` to a request from the
+    repositories `repo_tags` (`repo:<id>`; none = the request named none, and every row is
+    served): it has no `repo:` tag, or one of them. `same_repository_sql` is its twin."""
+    held = {t for t in map(str, tags) if t.startswith(REPO_PREFIX)}
+    return not repo_tags or not held or not held.isdisjoint(repo_tags)
+
+
+def same_repository_sql(alias: str = "") -> str:
+    """`same_repository` as a ClickHouse predicate, on the bound `repo_tags`."""
+    return (
+        "(empty({repo_tags:Array(String)})"
+        f" OR NOT arrayExists(t -> startsWith(t, '{REPO_PREFIX}'), {alias}tags)"
+        f" OR hasAny({alias}tags, {{repo_tags:Array(String)}}))"
+    )
+
+
+SAME_REPOSITORY_SQL: Final = same_repository_sql()
 
 
 def scoped_sql(alias: str = "") -> str:

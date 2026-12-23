@@ -5,7 +5,7 @@ entity-overlap neighbours. Outputs are `MemoryRow`s or plain row dicts.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from datetime import datetime
 from itertools import groupby, islice
 from operator import itemgetter
@@ -2282,6 +2282,7 @@ async def list_by_namespace(
     exclude_memory_types: Sequence[str] = (),
     standing_only: bool = False,
     line: ServeLine | None = None,
+    repo_tags: Collection[str] | None = None,
 ) -> list[MemoryRow]:
     """List active memories under (org, namespace, agent, user, session).
 
@@ -2308,6 +2309,8 @@ async def list_by_namespace(
                      `record_kinds.NOT_CURRENT_SQL`), as session start lists
       - line: only rows an automatic surface serves on that line of work
                      (`fact_scope.in_line_sql`); None = every row
+      - repo_tags: no row tagged only with other repositories than these `repo:` tags
+                     (`fact_scope.SAME_REPOSITORY_SQL`); none = every row
 
     Ordering:
       - "created_at_desc" (default) — recent-first feed shape
@@ -2358,6 +2361,9 @@ async def list_by_namespace(
     if line is not None:
         where.append(fact_scope.in_line_sql())
         params.update(fact_scope.in_line_params(line))
+    if repo_tags:
+        where.append(fact_scope.SAME_REPOSITORY_SQL)
+        params["repo_tags"] = list(repo_tags)
     _identity_where(identity, where, params)
     where.extend(scope_where(scope, params))
     _content_where(

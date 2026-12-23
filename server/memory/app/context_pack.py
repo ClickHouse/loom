@@ -134,7 +134,7 @@ from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.memory_types import excluded_from_unfiltered_search
 from server.memory.domain.quote_turns import turn_labels
 from server.memory.domain.read_receipts import MEMORY, Item
-from server.memory.domain.request_repo import current_request_repo
+from server.memory.domain.request_repo import current_request_repo, current_request_repos
 from server.memory.domain.search_types import SHARED_AGENT, hit_row, hit_row_key, names_row
 from server.memory.domain.transcript_rows import is_hint_key
 from server.memory.domain.trust import row_content_sha256
@@ -887,9 +887,8 @@ def _startup_listing(
         session_id=_own_session(input) or "*",
     )
     # Transcripts, the duplicate, superseded, proposed, lapsed, undecided, refuted and
-    # set-aside rows and the rows off the request's line leave in the statement, before the
-    # limit, or they would take listed rows' places: an undecided memory answers queries,
-    # never session start.
+    # set-aside rows, the rows off the request's line and another repository's leave in the
+    # statement, before the limit, or they would take listed rows' places.
     # Across sessions the recall also leaves out what an unfiltered memory.search does
     # (session replays, profiles, reflections).
     shape: dict[str, Any] = {
@@ -906,6 +905,7 @@ def _startup_listing(
         "order_by": "created_at_desc",
         "scope": request_scope(),
         "line": line,
+        "repo_tags": current_request_repos(),
     }
     return ident, shape
 
@@ -1094,9 +1094,9 @@ async def _read_other_namespace(input: ContextPackInput, namespace: str) -> _Oth
     """The guide and the newest pinned rows of `namespace`, listed as the home namespace's
     startup recall lists its own (`_startup_listing`): no high-sensitivity row, no
     transcript, no duplicate, superseded, proposed, lapsed, undecided, refuted or set-aside
-    row, inside the request's read scope. The limit therefore counts `active` and
-    `conflicted` rows only. A pin the request's repository already carries in an
-    instruction file is left out after the limit (`drop_stated`)."""
+    row, none of another repository, inside the request's read scope. The limit therefore
+    counts `active` and `conflicted` rows only. A pin the request's repository already
+    carries in an instruction file is left out after the limit (`drop_stated`)."""
     import server.memory.store as memory_repo
     from server.identity.app.namespace_guide import current_guide
 
@@ -1544,10 +1544,11 @@ async def _pack_decisions_from_hits(
     """Decision-typed hits leave the memories block and render as their
     own tagged section with the structured record (scenario, outcome,
     realized outcome). One search, two planes on the wire: the reader
-    sees which plane each line came from. An undecided decision (a proposed record,
-    or an idea a coding session floated) is labelled before its text, the section opens
-    with the label legend, and its outcome is not called decided. The section's meta
-    carries the `search`'s verdict, as the memories section's does."""
+    sees which plane each line came from. An undecided hit was left out before
+    (`serve_line.pack_hits`); one whose stage was not read takes its record's, and a
+    proposed one is then labelled before its text, its outcome not called decided. The
+    section opens with the label legend, and its meta carries the `search`'s verdict, as
+    the memories section's does."""
     from server.memory.app.search.scoring import one_per_key
 
     input = st.input
@@ -1572,8 +1573,8 @@ async def _pack_decisions_from_hits(
             matches = served_content_sha256(statement) == digest if digest else statement == excerpt
             if ns != input.namespace or not matches:
                 rec = {}
-        # The hit's stage is read from its tags, so a hit with no record is labelled too;
-        # a hit whose tags were not read takes its record's.
+        # The hit's stage is read from its tags; a hit whose tags were not read takes its
+        # record's.
         record_stage = _RECORD_STAGES.get(str(rec.get("stage") or ""), "")
         stage = str(getattr(h, "stage", "") or "") or record_stage
         event = getattr(h, "event", None)
@@ -1886,23 +1887,17 @@ def _put_taken_up(st: _PackState, taken: list[Any], out: Any) -> None:
     )
 
 
-# The hits a startup pack's search asks for beyond `top_k`, so the undecided, refuted and
-# set-aside hits it drops (`_standing_only`) do not leave the primer short.
-STARTUP_SLACK = 5  # not a setting: a few more rows scored by the same search
-# The hits every pack's search asks for beyond `top_k`, so the hits off the request's line
-# it drops (`serve_line.pack_hits`) do not leave the section short.
+# The hits a pack's search asks for beyond `top_k`, so the ones it drops do not leave the
+# section short: the undecided ones, and at session start the refuted and set-aside ones.
+UNSETTLED_SLACK = 5  # not a setting: a few more rows scored by the same search
+# And for the hits off the request's line (`serve_line.pack_hits` drops both).
 OUT_OF_LINE_SLACK = 5  # not a setting: room for scoped hits a pack drops
 
 
 def _standing_only(hits: list[Any]) -> list[Any]:
-    """`hits` without the undecided (`memory_stage`), refuted and set-aside
-    (`record_kinds.pursuit`) ones, as the startup listing leaves them out."""
-    return [
-        h
-        for h in hits
-        if getattr(h, "stage", "") != "undecided"
-        and not record_kinds.pursuit(getattr(h, "kind_state", None))
-    ]
+    """`hits` without the refuted and set-aside ones (`record_kinds.pursuit`), as the
+    startup listing leaves them out."""
+    return [h for h in hits if not record_kinds.pursuit(getattr(h, "kind_state", None))]
 
 
 async def _pack_memories(st: _PackState) -> None:
@@ -1940,10 +1935,9 @@ async def _pack_memories(st: _PackState) -> None:
         session_id=_own_session(input),
         read_scope=input.read_scope,
         query=input.query,
-        # The hits off the request's line, and at session start the undecided, refuted and
-        # set-aside hits, are dropped below, so the search asks for a few more, and the
-        # section is not left short.
-        top_k=input.top_k + OUT_OF_LINE_SLACK + (STARTUP_SLACK if input.mode == "startup" else 0),
+        # The hits off the request's line and the undecided ones, and at session start the
+        # refuted and set-aside ones, are dropped below, so the search asks for a few more.
+        top_k=input.top_k + OUT_OF_LINE_SLACK + UNSETTLED_SLACK,
         exclude_keys=input.exclude_keys,
         auto_touch=False,
         quality_filter=True,  # facts, not junk
@@ -1974,6 +1968,8 @@ async def _pack_memories(st: _PackState) -> None:
     search_input._llm_free = True
     # A taken-up hit off the line gives its place before the search cuts them.
     search_input._serve_line = line = await current_serve_line(input.org, input.namespace)
+    # A row of another repository leaves in each leg's statement, whatever its rank.
+    search_input._repo_tags = repo_tags = current_request_repos()
     # The search reads the list this pack resolved: one take-up read a pack. Its wait
     # for the taken-up hits ends while the sections have time left, so a home answer
     # that came in time is this section's whatever a taken-up namespace does.
@@ -1987,11 +1983,13 @@ async def _pack_memories(st: _PackState) -> None:
     found = list(out.results or [])
     taken_up_found = list(out.taken_up_results)
     if input.mode == "startup":
-        # An undecided, refuted or set-aside memory answers queries, never the primer: the
-        # memories and decisions sections print none, as the listing without a query.
+        # A refuted or set-aside memory answers queries, never the primer: the memories and
+        # decisions sections print none, as the listing without a query.
         found = _standing_only(found)
         taken_up_found = _standing_only(taken_up_found)
-    found, taken_up_found = pack_hits(found, taken_up_found, line, top_k=input.top_k)
+    found, taken_up_found = pack_hits(
+        found, taken_up_found, line, repo_tags=repo_tags, top_k=input.top_k
+    )
     # read before the filter below takes the tags off the hits
     tags_of = {id(h): tuple(getattr(h, "tags", None) or ()) for h in found}
     hits = _without_transcript_rows(found)
@@ -2216,6 +2214,7 @@ async def _pack_procedures(st: _PackState) -> None:
         top_k=min(input.top_k, 5),
     )
     match_input._serve_line = await current_serve_line(input.org, input.namespace)
+    match_input._repo_tags = current_request_repos()
     out = await handle_procedure_match(match_input)
     matches = own_procedures(list(out.matches))
     explore_meta: dict[str, Any] = {}

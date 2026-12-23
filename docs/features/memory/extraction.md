@@ -1177,20 +1177,18 @@ attestation. Nothing new is stored.
   `decision` row is `decided`, and every other row is `""`. A pinned row is always
   `decided`: a pin is a person standing behind it.
 
-A line printed for an agent (the `context.pack` sections, `loom_search`, the reader block,
-the pre-edit block) carries one label before an undecided memory's text, `(undecided)` or
-`(undecided, said=assistant)`, and its section opens with one legend line naming each
-label it printed:
+A line `loom_search` or the reader block prints for an agent carries one label before an
+undecided memory's text, `(undecided)` or `(undecided, said=assistant)`, and its section
+opens with one legend line naming each label it printed:
 
 ```text
 undecided: put forward, never decided; said=assistant: said by the assistant, adopted by no user turn; lines marked undecided are not rules: ask the user before acting on one.
 ```
 
 Where a line names its writer (`by=`), the said part adds "(by names whose session saved
-it, not who said it)". A raw `context.pack` reply prints each legend part once. A
-labelled line has no `[use: …]` tail, and `use_guidance.reasons` carries
-`stage_undecided`. The `memory.ask` window marks the row in its type parenthesis,
-`(decision; undecided, not a rule)`.
+it, not who said it)". A labelled line has no `[use: …]` tail, and
+`use_guidance.reasons` carries `stage_undecided`. The `memory.ask` window marks the row in
+its type parenthesis, `(decision; undecided, not a rule)`.
 
 A capture stores a floated idea as the option, then the hedge: "Move CI caching to a
 Redis sidecar — floated by the assistant; the user said maybe later". A decided row
@@ -1198,9 +1196,9 @@ prints the option alone, so a pinned idea loses the hedge on every line, and an
 undecided decision record's statement prints without its "Proposed" verb. The JSON
 `value` stays the stored text; `stage` says how to read it.
 
-No undecided memory reaches the session-start primer (its pinned and recent listings and
-its search), the memory stack, the profile, a symbol's lessons, the review brief's
-decision listing or the memory excerpts of `code.ask`. A search still finds it,
+No undecided memory reaches `context.pack` in any mode, the memory stack,
+`memory.for_file` (the pre-edit block), the profile, a symbol's lessons, the review
+brief's decision listing or the memory excerpts of `code.ask`. A search still finds it,
 labelled, and `memory.list undecided_only=true` lists every one, as the dashboard's
 Memories page does under Status → Undecided. An agent that meets an undecided line asks
 the user before acting on it and never rewrites it as decided; the user decides it by

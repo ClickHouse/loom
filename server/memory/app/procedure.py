@@ -278,7 +278,7 @@ async def handle_procedure_match(input: ProcedureMatchInput) -> ProcedureMatchOu
 
 def _procedure_search(input: ProcedureMatchInput, top_k: int) -> MemorySearchInput:
     """The search for the procedures whose situation is nearest the input's."""
-    return MemorySearchInput(
+    search = MemorySearchInput(
         org=input.org,
         namespace=input.namespace,
         agent=input.agent,
@@ -296,6 +296,8 @@ def _procedure_search(input: ProcedureMatchInput, top_k: int) -> MemorySearchInp
         # alone — the key axis carries the name and is scored by the goal.
         key_axis=False if input.goal else None,
     )
+    search._repo_tags = input._repo_tags
+    return search
 
 
 def _keys_by_namespace(input: ProcedureMatchInput, hits: list[Any]) -> dict[str, list[str]]:

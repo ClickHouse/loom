@@ -3355,6 +3355,20 @@ person. Tags match as stored, case-sensitively.
   lessons and the profile digest leave out every
   scoped row (`SCOPED_SQL`). `in_line` and `in_line_sql` are twins checked on the same
   rows (`tests/unit/test_fact_scope.py`).
+- **Undecided and other repositories' memories.** Every automatic surface but
+  `loom_search` leaves both out (`serve_line.drop_unsettled`). A `repo:` tag without
+  `scope:branch` says where a memory was learned, so a row tagged only with repositories
+  the request does not name is left out (`fact_scope.same_repository`, and
+  `same_repository_sql`, its twin checked on the same rows); a request that names none is
+  served every row. `X-Loom-Repo-Ids` names them, at most 16
+  (`request_repo.current_request_repos`), since a fork's memories may carry the
+  upstream's tag and `X-Loom-Repo` holds one id; `memory.for_file` takes the `repo:` tags
+  of its request. The statements of the startup listing, the stack and `memory.for_file`
+  hold both conditions before their limits. A pack's search holds the repository's in each
+  leg that reads memory rows (`MemorySearchInput._repo_tags`, `search_sql.hard_tag_where`),
+  as does the procedure match of a pack or the stack, and is asked for five hits more
+  (`UNSETTLED_SLACK`) for the undecided ones the pack drops; its hits are judged again on
+  their head's tags. A pinned row is decided, so it stays.
 - **Fail closed.** A search hit is judged, and its printed line labelled, on the head
   read's tags, else the ones a search leg or the `include_tags` point read stamped
   (`_row_tags`), never on its wire `tags`, which a failed point read leaves empty and a

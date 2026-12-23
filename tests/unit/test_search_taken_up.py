@@ -16,7 +16,7 @@ import pytest
 
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.search import date_window, taken_up
-from server.memory.domain import fact_scope, served_label
+from server.memory.domain import fact_scope
 from server.memory.domain.search_types import SearchHit
 from server.memory.store.rows import IdentityKey
 from server.observability import degradations
@@ -1502,17 +1502,18 @@ async def test_a_taken_up_hit_off_the_pack_line_gives_its_place(
     ]
 
 
-async def test_an_undecided_taken_up_memory_is_labelled_in_a_task_pack_and_left_out_at_startup(
-    world: _World, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("mode", ["startup", "task"])
+async def test_an_undecided_taken_up_memory_gives_its_place_in_a_pack(
+    world: _World, monkeypatch: pytest.MonkeyPatch, mode: str
 ) -> None:
-    """Fails when the startup primer prints a taken-up memory nobody decided, or a task
-    pack prints it without its label and the legend that explains it."""
-    _assistant_preference(world, "t1", ("test_run_before_commit", 0.9))
-    startup = await _taken_up_pack(world, monkeypatch, "startup")
-    assert _IDEA not in startup.rendered and "taken_up_memories" not in startup.sections
-
-    task = await _taken_up_pack(world, monkeypatch, "task")
-    legend, line = task.sections["taken_up_memories"].splitlines()
-    assert legend == served_label.legend(["(undecided, said=assistant)"], writer_shown=True)
-    assert line.endswith(f"] (undecided, said=assistant) {_IDEA}")
-    assert line.startswith("- [memory:t1/test_run_before_commit by=")
+    """Fails when a pack prints a taken-up memory nobody decided, or when one takes one of
+    the three places."""
+    world.namespace("t1", ("undecided", 0.9), ("b", 0.8), ("c", 0.7), ("d", 0.6))
+    world.heads[_id("t1", "undecided")]["tags"] = ["decision:proposed"]
+    section = (await _taken_up_pack(world, monkeypatch, mode)).sections["taken_up_memories"]
+    assert [f"memory:t1/{key} " in section for key in ("undecided", "b", "c", "d")] == [
+        False,
+        True,
+        True,
+        True,
+    ]

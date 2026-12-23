@@ -558,6 +558,10 @@ class MemorySearchFields(BaseModel):
     # taken-up hit off it gives its place to the next one before the cut to
     # `TAKEN_UP_HITS`. None (every other search) answers every hit, labelled.
     _serve_line: ServeLine | None = None
+    # Internal: the `repo:` tags of the checkout an automatic surface serves
+    # (`request_repo.current_request_repos`). A row tagged only with other repositories
+    # leaves in each leg's statement. () (every other search) reads every repository's.
+    _repo_tags: tuple[str, ...] = ()
 
     @model_validator(mode="after")
     def _tags_every_needs_a_hard_filter(self) -> Self:

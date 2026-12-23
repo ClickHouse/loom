@@ -103,7 +103,8 @@ _LEXICAL_ROWS = rows_by_substring(
 
 def _leg_input(c: dict[str, Any]) -> Any:
     """A request as the handler's leg predicates read it (agent, run, tags). `tags` is
-    False, True (any one tag) or "every" (every one of two, with an excluded tag)."""
+    False, True (any one tag) or "every" (every one of two, with an excluded tag, for the
+    checkout of one repository)."""
     from types import SimpleNamespace
 
     every = c.get("tags") == "every"
@@ -121,6 +122,7 @@ def _leg_input(c: dict[str, Any]) -> Any:
         tags_soft=False,
         tags_every=every,
         exclude_tags=["wip"] if every else [],
+        _repo_tags=("repo:0123456789",) if every else (),
         include_duplicates=None,
     )
 
@@ -378,6 +380,7 @@ async def _memory_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         include_lapsed=c["as_of"],
         exclude_transcripts=not c["as_of"],
         exclude_memory_types=[] if c["as_of"] else ["episodic", "reflection"],
+        repo_tags=None if c["as_of"] else ["repo:0123456789"],
         scope=WHOLE_NAMESPACE,
     )
     await M.count_by_namespace(

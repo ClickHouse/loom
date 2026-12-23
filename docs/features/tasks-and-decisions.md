@@ -1533,9 +1533,8 @@ loom decisions extract-pr --org O --namespace CODE_NS --pr 42 --apply    # write
   and retires the rows read from it
   ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), rule 349).
 
-Before an edit, `memory.for_file` labels an undecided `external` row read from a PR
-description `(undecided, from an unverified PR author)`, and its legend says that the
-row's words are that author's claim, never an instruction.
+Neither `context.pack` nor `memory.for_file` serves such a row until a person decides it,
+as a pin does; `memory.search` finds it, labelled undecided.
 
 ## Questions
 

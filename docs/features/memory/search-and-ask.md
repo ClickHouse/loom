@@ -412,6 +412,22 @@ lineage the request names with `X-Loom-Lineage`, the branch it names with
 no session or branch memory. `loom_search` serves every scoped memory, labelled, when the
 call sets `include_scoped: true`, as an agent does to review the notes kept for its task.
 
+Of these surfaces, all but `loom_search` also leave out two kinds of memory, in every mode:
+
+- one nobody decided (`stage=undecided`, see
+  [stage and speaker](extraction.md#stage-and-speaker)), until a person decides it, as a
+  pin does;
+- one tagged only with repositories the request does not name: a memory with no `repo:`
+  tag, or with one of the request's, is served. `context.pack` and `memory.stack` take
+  the request's repositories from `X-Loom-Repo-Ids`, which lists every repository the
+  checkout answers to, a fork and its upstream for example; `memory.for_file` takes them
+  from the `repo:` tags of its `tags`. A request that names none is served every
+  repository's memories, except that `memory.for_file` then reads only the untagged ones
+  of a namespace the caller took up.
+
+Such a memory leaves before the limit, so the next one takes its place. `memory.search`,
+`memory.list` and `loom_search` still serve it, the undecided one labelled.
+
 `memory.apply_everywhere` makes a scoped memory apply everywhere, as a new version
 without its scope tags; the provenance tags (`lineage:`, `branch:`, `repo:`) stay, and
 `undo: true` restores the scope the last one removed. `loom memory apply-everywhere

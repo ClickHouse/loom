@@ -111,6 +111,9 @@ class ProcedureMatchInput(ReplyChars, PerItemInput, AudienceInput):
     # (`serve_line.current_serve_line`); a procedure kept for one session, branch or person
     # off it is not matched. None (procedure.match itself) matches every one.
     _serve_line: ServeLine | None = PrivateAttr(default=None)
+    # Not on the wire either: the `repo:` tags of the checkout they serve
+    # (`MemorySearchInput._repo_tags`).
+    _repo_tags: tuple[str, ...] = PrivateAttr(default=())
 
 
 ProcedureStatus = Literal["template", "exercised", "authored", "candidate", "quarantined"]

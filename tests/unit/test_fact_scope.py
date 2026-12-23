@@ -154,7 +154,7 @@ def test_in_line_params_leave_out_a_branch_without_a_repository() -> None:
     assert full["fs_branch_tag"] == "branch:feat/x" and full["fs_repo_tag"] == f"repo:{REPO}"
 
 
-def _rows_sql() -> list[str]:
+def _rows_sql(rows: list[tuple[str, list[str], str]] = ROWS) -> list[str]:
     def literal(v: Any) -> str:
         if isinstance(v, list):
             return "[" + ", ".join(literal(x) for x in v) + "]"
@@ -162,7 +162,7 @@ def _rows_sql() -> list[str]:
 
     values = ", ".join(
         f"({literal(k)}, {literal(t)}, {literal(s)}, {literal(WRITTEN.get(k, FIRST))})"
-        for k, t, s in ROWS
+        for k, t, s in rows
     )
     return [
         ddl("memory"),
@@ -179,6 +179,37 @@ def test_sql_twin_matches(line: str) -> None:
         fact_scope.in_line_params(LINES[line]),
     )
     assert {r["memory_key"] for r in rows} == SERVED[line]
+
+
+UPSTREAM = "repo:1111111111"
+
+# The rows left out for a request that names no repository, for a checkout of `REPO`, and
+# for one that also answers to `UPSTREAM`.
+LEFT_OUT: dict[tuple[str, ...], set[str]] = {
+    (): set(),
+    (f"repo:{REPO}",): {"branch_other_repo", "learned_upstream"},
+    (f"repo:{REPO}", UPSTREAM): {"branch_other_repo"},
+}
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("repo_tags", LEFT_OUT)
+def test_same_repository_and_its_sql_twin(repo_tags: tuple[str, ...]) -> None:
+    """A row with no `repo:` tag applies in every repository, one tagged with several in
+    each of them, and a request that names none is served every row."""
+    rows = [
+        *ROWS,
+        ("learned_upstream", [UPSTREAM], "-"),
+        ("learned_in_both", [UPSTREAM, f"repo:{REPO}"], "-"),
+    ]
+    want = {k for k, _, _ in rows} - LEFT_OUT[repo_tags]
+    assert {k for k, t, _ in rows if fact_scope.same_repository(t, repo_tags)} == want
+    got = run(
+        _rows_sql(rows),
+        f"SELECT memory_key FROM loom.memory AS m WHERE {fact_scope.same_repository_sql('m.')}",
+        {"repo_tags": list(repo_tags)},
+    )
+    assert {r["memory_key"] for r in got} == want
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

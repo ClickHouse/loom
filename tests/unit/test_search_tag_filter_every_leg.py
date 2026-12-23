@@ -37,6 +37,7 @@ from server.memory.app.search.sql import (
 from server.memory.app.search.tiers import _prepend_anchor, _prepend_recent
 from server.memory.app.search.vector_legs import _stamp_row_fields
 from server.memory.app.search_tag_filter import stamp_row_tags, tagged_row_hit
+from server.memory.domain.fact_scope import same_repository_sql
 from server.memory.domain.search_sql import _build_where, hard_tag_filter, hard_tag_where
 from server.memory.domain.search_types import SearchHit, SearchQuery
 
@@ -915,3 +916,27 @@ def test_the_request_fields_reach_the_search_query() -> None:
         org="o", namespace="ns", embedding_model="m", query_vec=[0.1], top_k=5, **fields
     )
     assert hard_tag_filter(q) == TagFilter(("retry", "billing"), "exact_all", ("wip",))
+
+
+def test_a_packs_repositories_narrow_every_leg_and_no_other_search() -> None:
+    """The legs that read the request and the ones that read the query built from it carry
+    one predicate, beside the hard tag filter, before their limits; a search that names no
+    repository issues the statements it always did."""
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app.search.filters import read_filters
+
+    inp = MemorySearchInput(org="o", namespace="ns", agent="a", query="retries", tags=["x"])
+    query = {"org": "o", "namespace": "ns", "embedding_model": "m", "query_vec": [0.1], "top_k": 5}
+    assert "repo_tags" not in _build_where(SearchQuery(**query, **read_filters(inp)))[1]
+    inp._repo_tags = ("repo:0123456789",)
+    where, params = _build_where(SearchQuery(**query, **read_filters(inp.model_copy())))
+    assert TAG in where and same_repository_sql("e.") in where
+    assert params["repo_tags"] == ["repo:0123456789"]
+    for leg, alias in (
+        (_anchor_pool_where, "e."),
+        (_key_match_where, "e."),
+        (_digest_descent_where, ""),
+    ):
+        params = {}
+        assert same_repository_sql(alias) in leg(inp, params, _LABEL)
+        assert params["repo_tags"] == ["repo:0123456789"]
