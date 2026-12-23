@@ -15,6 +15,7 @@ from pydantic import AfterValidator, BaseModel, BeforeValidator, Field
 from server.core.content_tag import CONTENT
 from server.core.datetimes import fits_datetime_column
 from server.core.naming import SENTINEL, named
+from server.memory.domain.conflicts import pinned_peer_text
 from server.memory.domain.files import MAX_FILE_CHARS, MAX_FILES
 from server.memory.domain.past_time import StartBasis, Verdict
 
@@ -185,12 +186,7 @@ def set_next_hint(
             "Writing a third copy will not settle it."
         )
     if verdict == "rejected" and peers:
-        p = peers[0]
-        return (
-            f"verdict=rejected: {p.memory_key!r} is pinned and close to this value. "
-            f"Revise it explicitly with memory.update(memory_key={p.memory_key!r}, value=...) "
-            "or unpin it first; a plain memory.set will answer 409."
-        )
+        return f"verdict=rejected: {pinned_peer_text(peers[0].memory_key)}"
     if verdict != "merge":
         return ""
     hints = []

@@ -450,7 +450,8 @@ Five operations cover the memory lifecycle:
 A searchable `memory.set` runs these checks in order:
 
 1. **Lock and pin guards** on the row under the key. `memory.lock` (`read_only` or
-   `no_delete`) answers 423 `LOCKED`. A changed value under a pinned key is 409
+   `no_delete`) answers 423 `LOCKED`. A changed value under a key that a pinned row holds,
+   the writer's own or another agent's or session's of the same user and scope, is 409
    `PINNED_CONFLICT`. A byte-identical restatement passes every guard.
 2. **Blacklist.** A value matching a registered pattern is 422 `BLACKLISTED`; in a bulk
    write the entry is skipped. Replicas cache patterns and learn of a change from a
@@ -516,10 +517,11 @@ carries `conflict_verdict`, up to five `peers`, and a `next` hint.
 details, the policies, the Review queue and `conflicts.resolve` are in
 [conflicts and refusal](../features/memory/conflicts-and-refusal.md).
 
-**Pins protect what the user said.** A pinned row is never replaced by a write that does
-not itself pin, by key or by a close value under another key. To change it, use
-`memory.update` (keeps the pin) or `memory.set` with `pinned=true` (re-pins). `memory.for_file` lists
-pinned rows first; no other read orders by the pin.
+**Pins protect what the user said.** A write that does not itself pin never replaces a
+pinned row nor puts another text beside it, whatever agent writes it: by key, or by a close
+value under another key. An agent that is refused keeps following the pinned memory and
+tells its user what it would change. `memory.for_file` lists pinned rows first; no other
+read orders by the pin.
 
 **Consolidation keeps lineage.** `memory.consolidate` (and the consolidation worker, when
 a namespace opts in) merges fragments about one subject into canonical rows with

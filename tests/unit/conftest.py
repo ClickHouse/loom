@@ -1022,6 +1022,24 @@ def _no_review_rules(request: pytest.FixtureRequest) -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_pinned_holders(request: pytest.FixtureRequest) -> Iterator[None]:
+    """A memory write that does not pin reads the pinned row that holds its key and scope
+    under any identity (`conflict_candidates.pinned_key_holders`). The unit fakes hold none,
+    unless a test is marked `pinned_holders`. No `monkeypatch`, as `_no_page_documents`."""
+    from server.memory.store import conflict_candidates
+
+    before = conflict_candidates.pinned_key_holders
+    if not request.node.get_closest_marker("pinned_holders"):
+
+        async def _none(*_args: Any, **_kwargs: Any) -> dict[Any, Any]:
+            return {}
+
+        conflict_candidates.pinned_key_holders = _none  # type: ignore[assignment]
+    yield
+    conflict_candidates.pinned_key_holders = before  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
 def _no_document_drafts(request: pytest.FixtureRequest) -> Iterator[None]:
     """A document read, and the drafts effect of a document write, read the document's
     drafts (`document_drafts`). The unit fakes hold none, so every document reads as

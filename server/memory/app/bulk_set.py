@@ -103,8 +103,14 @@ from server.memory.domain.conflicts import (
 from server.memory.domain.memory_types import is_embedded, judged_alone
 from server.memory.domain.temporal_sql import LIVE_STATUSES
 from server.memory.domain.webhook_events import EventType
+from server.memory.store import (
+    conflict_candidates,
+    identity_key,
+    pg_memory,
+    pg_publish,
+    review_gate,
+)
 from server.memory.store import conflicts as conflicts_store
-from server.memory.store import identity_key, pg_memory, pg_publish, review_gate
 from server.memory.store.lifecycle import finish_followups
 from server.memory.store.pg_memory import (
     Admission,
@@ -148,13 +154,14 @@ def value_updates_enabled(request_value: bool | None = None) -> bool:
 
 async def _bulk_existing_lookup(ch: Any, input: MemoryBulkSetInput, state: _BulkWriteState) -> None:
     """Phase 1: one batched read of the live rows under this session's keys —
-    id, content hash, pin, creation time and the carried columns per key — into `state`,
-    and whether the rows store the evidence class each entry states (`evidence_stored`),
-    read once a pass. Fails closed: without the live rows a batch would overwrite a
-    read-only key, unpin a pinned one and announce revisions as new writes, so a failed
-    read refuses the batch before anything is written, retryably: a coded store error
-    passes as it is (503 `POSTGRES_UNAVAILABLE` or `OVERLOADED`, 504 `BACKEND_TIMEOUT`),
-    any other failure is a 503 `BACKEND_UNAVAILABLE`."""
+    id, content hash, pin, creation time and the carried columns per key — and one of the
+    pinned rows that hold those keys under any identity, into `state`, and whether the rows
+    store the evidence class each entry states (`evidence_stored`), read once a pass. Fails
+    closed: without the live rows a batch would overwrite a read-only key, unpin a pinned
+    one or write beside it, and announce revisions as new writes, so a failed read refuses
+    the batch before anything is written, retryably: a coded store error passes as it is
+    (503 `POSTGRES_UNAVAILABLE` or `OVERLOADED`, 504 `BACKEND_TIMEOUT`), any other failure
+    is a 503 `BACKEND_UNAVAILABLE`."""
     import server.memory.store as memory_repo
 
     try:
@@ -169,6 +176,18 @@ async def _bulk_existing_lookup(ch: Any, input: MemoryBulkSetInput, state: _Bulk
             ch=ch,
             sequential=True,
             include_tombstoned=pg.enabled(),
+        )
+        state.pinned_holders = await conflict_candidates.pinned_key_holders(
+            ch,
+            memory_repo.Identity(
+                org=input.org,
+                namespace=input.namespace,
+                agent=input.agent,
+                user_id=input.user_id,
+                session_id=input.session_id,
+            ),
+            {entry.memory_key for entry in input.entries if not entry.pinned},
+            {fact_scope.scope_id(entry.tags or (), input.session_id) for entry in input.entries},
         )
     except LoomServerError:
         raise  # the store's own code: POSTGRES_UNAVAILABLE, OVERLOADED, BACKEND_TIMEOUT

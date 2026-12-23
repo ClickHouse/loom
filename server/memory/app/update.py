@@ -45,7 +45,7 @@ from server.memory.api.models_crud import (
     MemoryUpdateInput,
     MemoryUpdateOutput,
 )
-from server.memory.app import after_write, graph_write_marks, restates, webhooks
+from server.memory.app import after_write, graph_write_marks, pin_guard, restates, webhooks
 from server.memory.app import provenance as app_provenance
 from server.memory.app.auto_resolution import Follow, follow_beside_response
 from server.memory.app.conflicts import same_key_mark
@@ -57,6 +57,7 @@ from server.memory.app.edge_links import (
 )
 from server.memory.app.high_fence import fence_high, fenced_once_committed
 from server.memory.app.projection_errors import ProjectionScope
+from server.memory.app.set_commit import pinned_peer_refusal
 from server.memory.app.set_entities import (
     declared_entities,
     revision_entities,
@@ -107,25 +108,6 @@ async def _embed_value_and_key(
     texts = [embed_text, key_text] if key_text else [embed_text]
     vectors, retired = await restates.embed_with_retired(embedder, texts, retired_text)
     return vectors[0], vectors[1] if key_text else [], retired
-
-
-def _pinned_conflict(op: str, existing: Any, conflict_result: Any) -> HTTPException:
-    """The 409 a revision gets when its new value contradicts a pinned peer."""
-    return HTTPException(
-        status_code=409,
-        detail={
-            "code": "PINNED_CONFLICT",
-            "message": (
-                f"{op}: the new value for {existing.memory_key!r} conflicts "
-                f"with a pinned memory ({conflict_result.pinned_blocker_id!r}); "
-                "update the pinned row explicitly or unpin it first"
-            ),
-            "pinned_blocker_id": conflict_result.pinned_blocker_id,
-            "peer_ids": [p.memory_id for p in conflict_result.peers],
-            "memory_key": existing.memory_key,
-            "memory_id": str(existing.memory_id),
-        },
-    )
 
 
 def _cf_start_write_config(org: str, existing: Any, checked: bool) -> Any:
@@ -781,7 +763,9 @@ async def _update_conflict_check(
             **cfg.check_kwargs(),
         )
     if conflict_result.verdict == "rejected":
-        raise _pinned_conflict(op, existing, conflict_result)
+        raise pinned_peer_refusal(
+            conflict_result, memory_key=existing.memory_key, memory_id=str(existing.memory_id)
+        )
     return conflict_result
 
 
@@ -1426,8 +1410,7 @@ async def _write_revision(
     if embedder is not None:
         # Before the version row lands beside an embedding the coded table refuses.
         await codes_state.refuse_width("memory_embeddings", embedder.dim)
-    # The namespace's write config in one round trip beside the embedding call, as memory.set
-    # does — not six reads in a row.
+    # The namespace's write config in one round trip beside the embedding call, as memory.set's.
     cfg_task = _cf_start_write_config(input.org, existing, embedder is not None)
     # The version carries the row's attestation, which still binds a value it keeps.
     attested = memory_stage.person_attested(existing.verified_by, existing.verified_sha256, new_sha)
@@ -1480,6 +1463,7 @@ async def _write_revision(
         ),
         **status_cols,
     )
+    await pin_guard.refuse_beside_pin(memory_row, ch=ch, head=existing)
     mark = await same_key_mark(
         conflict_result,
         org=input.org,

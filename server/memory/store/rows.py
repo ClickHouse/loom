@@ -28,6 +28,7 @@ from server.core.nesting import nests_past
 from server.core.rmt_carry import register
 from server.memory.domain.delete_marks import carried_trace
 from server.memory.domain.expire_reasons import carried_reason
+from server.memory.domain.temporal_sql import SERVED_STATUSES
 
 # A memory's key: (org, namespace, agent, user_id, session_id, memory_key).
 IdentityKey = tuple[str, str, str, str, str, str]
@@ -276,6 +277,14 @@ class MemoryRow(BaseModel):
             lineage = uuid_or_none(data["cross_promoted_from_memory_id"])
             data["cross_promoted_from_memory_id"] = lineage or ""
         return cls(**data)
+
+
+def served_now(row: MemoryRow) -> bool:
+    """Whether reads serve `row` now: not deleted, a served status, not ended."""
+    if row.tombstoned_at is not None or row.status not in SERVED_STATUSES:
+        return False
+    now = naive_utc_now()
+    return all(end is None or end > now for end in (row.expires_at, row.valid_to))
 
 
 def memory_head_state(row: MemoryRow | None) -> dict[str, Any] | None:

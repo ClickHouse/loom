@@ -237,7 +237,7 @@ async def test_dry_run_against_a_pinned_peer_answers_rejected_not_409(monkeypatc
     out = await write_mod.handle_memory_set(_input(dry_run=True))
     assert ch.inserts == []
     assert out.conflict_verdict == "rejected" and out.noop is True
-    assert "pinned" in out.next and "memory.update(memory_key='deploy_day'" in out.next
+    assert "`deploy_day`, which is pinned" in out.next and "memory.update" not in out.next
 
 
 @pytest.mark.asyncio
