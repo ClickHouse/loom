@@ -1638,7 +1638,7 @@ ClickHouse retrieves and ranks; Postgres says what is current
   `stale_dropped` counts them, so a short page says why. A parked page is checked the
   same way and reads on past its stale rows, up to four for each hit still missing; the
   rest is the next page's. Its total stays the parked list's. `memory.for_file` and
-  `memory.stack` (its pinned and recent-recall sections) drop a row the authority no
+  `memory.stack` (its pinned and recent sections) drop a row the authority no
   longer serves at the revision ClickHouse returned, with no refill, and count such rows
   in their `stale_dropped`.
 - **Usage credit.** The row a usage event or a served row lands on, the newest live copy of

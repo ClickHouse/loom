@@ -980,6 +980,9 @@ async def _bulk_over(monkeypatch: pytest.MonkeyPatch, head: Any, **entry: Any) -
     async def live_rows(keys: list[tuple[str, ...]], **_kw: Any) -> dict[Any, Any]:
         return dict.fromkeys(keys, head)
 
+    async def never_judged(_step: Any) -> None:
+        raise AssertionError("a step without a verdict is not judged again")
+
     monkeypatch.setattr(blacklist_guard, "find_match", no_match)
     monkeypatch.setattr(memory_repo, "memory_rows_by_identity_keys", live_rows)
     batch = MemoryBulkSetInput(
@@ -988,7 +991,7 @@ async def _bulk_over(monkeypatch: pytest.MonkeyPatch, head: Any, **entry: Any) -
     state = _BulkWriteState()
     await _bulk_existing_lookup(None, batch, state)
     await _bulk_build_rows(batch, state, {})
-    settle_steps(state)
+    await settle_steps(state, never_judged)
     return state
 
 

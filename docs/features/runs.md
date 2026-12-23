@@ -6,7 +6,9 @@ a status, the memories the agent relied on, and optionally a reflection. A body 
 `memory.ask`) filters to the run's own rows, so reads are labelled instead: by the `X-Loom-Run-Id` header over HTTP
 (`run_scope` in the Python SDK), and by the session's run over MCP, which a run opened there records, unless an SDK's
 connection claims a run of the caller ([MCP sessions](#mcp-sessions)). A memory that a successful run relied on
-ranks higher next time; one that a failed run relied on loses the boost it earned.
+ranks higher next time in `memory.stack`, in `memory.list` by score, in `memory.instructions_plan` and in every
+search mode that takes the reinforcement term (`semantic`, the default, takes none); one that a failed run relied on
+loses the boost it earned.
 
 While it is active, a run also carries a live state its client reports: the repository
 and branch it works on, whether a turn is open, what waits on the person and what it is
@@ -1135,10 +1137,12 @@ Two lists travel on `run.complete`:
   and Codex plugins stash them from `loom_search` and `memory.get` results and send them
   at session end). They are recorded for `run.get` and never credited.
 
-A row that was returned but ignored earns nothing; crediting every search hit would reward whatever ranks first.
-The `usage_fold` worker folds the events into the reinforcement term that
-[memory search](memory/search-and-ask.md) ranks by. A `harm` event takes back earned boost, floored at the row's
-write-time base, so one bad run never pushes a row below its relevance and never deletes it.
+A row that was returned but ignored earns nothing, and a recall credit ranks no row;
+crediting every search hit would reward whatever ranks first. The `usage_fold` worker folds
+the events into the reinforcement term that [memory search](memory/search-and-ask.md) ranks
+by in every mode but `semantic`, the default. A `harm` event takes back earned boost,
+floored at the row's write-time base, so one bad run never pushes a row below its relevance
+and never deletes it.
 
 On a `memory.get` request ledger row, `out_memory_id` and `out_version` in `args`,
 when present, identify the revision the server answered with. An `if_version` poll
@@ -1967,8 +1971,8 @@ run's verdict was wrong. It never deletes anything. Each label gets a compensati
 with the negated count, so the usage totals net to zero and the history keeps both events.
 The next `usage_fold` pass writes the memory's reinforcement back from what is left.
 Neither a compensation nor the label it cancels is activity: the memory's clock goes back
-to the later of the last recall, the newest credit that still counts, and the memory's own
-last write, so the decay a boost fades by does not restart.
+to the later of the newest credit that still counts and the memory's own last write, so the
+decay a boost fades by does not restart.
 
 - `run_id` addresses one run. A writer cancels the labels its own principal posted on
   it, and needs the run's row in the namespace's run ledger: a run the writer cannot see
@@ -2724,7 +2728,7 @@ rather than merged.
 | `LOOM_RUN_PRESENCE_SCOPE`                                     | Who sees the presence of a run outside its namespace: `maintainers` (the default), `readers` or `off` ([who sees a run](#who-sees-a-run)). Advertised in `GET /v1/health` as `run_presence_scope`.               |
 | `LOOM_SEARCH_TRACE_LOG_ENABLED`                               | Records every search under its `run_id`, which `recalled` is derived from. Off by default because it logs query text.                                                                                            |
 | `LOOM_USAGE_FOLD_ENABLED`                                     | The `usage_fold` worker that turns used / evidence / harm events into ranking.                                                                                                                                   |
-| `LOOM_MEMORY_SEARCH_REINFORCEMENT_WEIGHT`, `…_HALF_LIFE_DAYS` | How much, and for how long, reliance lifts a row in search.                                                                                                                                                      |
+| `LOOM_MEMORY_SEARCH_REINFORCEMENT_WEIGHT`, `…_HALF_LIFE_DAYS` | How much, and for how long, reliance lifts a row in a search of any mode but `semantic`.                                                                                                                         |
 | `LOOM_CURATOR_ENABLED`, `LOOM_CURATOR_CADENCE_SECONDS`        | The worker that writes [curator pass](#curator-passes) rows (off), and the seconds between a namespace's passes.                                                                                                 |
 
 See [configuration: dedup and expiry](../reference/configuration.md#dedup-and-expiry),
