@@ -98,8 +98,7 @@ def _rows(
 def test_encode_decode_round_trip() -> None:
     p = _profile(links=[FIXED_BY, PARENT], trust=[OWN, {"id": "ada", "author": "ada"}])
     stored = profiles.decode(_rows(p, 3)[::-1])  # the trust rows keep their order
-    assert stored.profile == p and stored.version == 3 and stored.row_version == 3
-    assert stored.digest == profiles.digest(p) and stored.extra == {}
+    assert stored == StoredProfile(p, 3)
     assert profiles.decode([]) == StoredProfile(SourceProfile())
 
 
@@ -277,6 +276,19 @@ def _refusal(p: SourceProfile) -> ValidationError:
             "profile.links[0].template",
         ),
         ({"links": [{**FIXED_BY, "to": "person"}]}, "person_edges_off", "profile.links[0].to"),
+        (
+            {
+                "links": [{**FIXED_BY, "to": "entity", "entity_kind": "person"}],
+                "person_edges": True,
+            },
+            "profile_endpoint_type",
+            "profile.links[0].entity_kind",
+        ),
+        (
+            {"links": [{**FIXED_BY, "template": "Entity:Person/{value}"}]},
+            "profile_endpoint_type",
+            "profile.links[0].template",
+        ),
         ({"links": [{**FIXED_BY, "id": "text"}]}, "rule_id_reserved", "profile.links[0].id"),
     ],
 )

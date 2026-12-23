@@ -52,8 +52,10 @@ A field rule turns each value of one metadata field into one link from the item:
 A value that is not text or an integer, names no valid address, or holds a contact such
 as an email address, plain or percent-encoded, alone or once its template is filled in,
 is counted under the item, never written, and so is each value of a field past its
-first 100. A person rule is skipped while `person_edges` is off, and its links name the
-person by the principal the field holds.
+first 100. A `to: "person"` rule is the one that names people, by the principal the
+field holds: an entity rule of kind `person`, or an address rule whose template is a
+person's address, is refused. While `person_edges` is off, a value whose address is a
+person's is counted under the item and never written, whatever the rule's `to`.
 
 ## URL links
 
@@ -70,8 +72,9 @@ reads as one and is dropped too.
 
 ## Trust
 
-A link is strong when the first trust entry that matches its origin says so, and a lead
-otherwise: a link worth following that no trusted origin stated. An entry sets at least
+A link is strong when a trust entry matches its origin or, for a field rule's link, when
+its relation's authority class in the registry is `strong`, and a lead otherwise: a link
+worth following that no trusted origin or strong relation stated. An entry sets at least
 one of:
 
 | Field       | Matches                                                          |
@@ -84,7 +87,8 @@ one of:
 An entry matches when every field it sets does, so `{"id": "own", "rule": "parent",
 "container": "https://tracker.example.com/acme/"}` makes the `parent` links of the acme
 project's items strong. A relation the registry marks as a lead stays a lead whatever
-the entry says. The preview names the entry that made each link strong.
+the entry says. The preview names what made each link strong: the first entry that
+matched, or `relation:<name>`.
 
 ## Preview, then apply
 

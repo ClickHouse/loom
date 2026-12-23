@@ -2787,7 +2787,8 @@ date and prints `archived: no`, and `--preferred ""` clears the list.
 A source's link profile says which metadata fields of its items name other items, people
 or entities (`links`, field rules), whether the absolute URLs in their prose are
 `references` links (`link_edges`, on by default), whether a field rule may name people
-(`person_edges`, off by default), and which origins make a link strong (`trust`; any
+(`person_edges`, off by default), and which origins make a link strong (`trust`; a
+field rule's link of a relation whose authority class is `strong` is strong too, and any
 other link is a lead). Each item's links are derived from its stored copy, and
 `knowledge.get` and a search's `expand.links` read them.
 

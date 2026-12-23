@@ -43,7 +43,8 @@ export const PROFILE_RULE_KINDS: readonly ProfileRuleKind[] = [
   {
     key: "trust",
     label: "Trust",
-    caption: "The origins whose links are strong; any other link is a lead.",
+    caption:
+      "The origins whose links are strong. A field rule's link of a strong relation is strong too; any other link is a lead.",
     template: { id: "own_fields", field: "fixed_by" },
     summary: trustSummary,
   },

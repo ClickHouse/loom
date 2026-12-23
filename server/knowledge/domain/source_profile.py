@@ -20,7 +20,7 @@ from typing import Annotated, Any, Final, Literal, Self
 from pydantic import BaseModel, Field, field_validator, model_validator
 from pydantic import ValidationError as PydanticValidationError
 
-from server.core.hashing import sha256_text, sha256_value
+from server.core.hashing import canonical_json, sha256_text, sha256_value
 from server.core.input_bounds import ClosedModel
 from server.knowledge.domain.addresses import canonical
 from server.knowledge.domain.item_links import RelationName
@@ -163,10 +163,6 @@ class StoredProfile:
 
     profile: SourceProfile
     version: int = 0
-    # The whole profile's digest; '' at version 0.
-    digest: str = ""
-    # The profile row's version; 0 with none.
-    row_version: int = 0
     # Keys of the profile row this build does not know, written back by an apply.
     extra: Mapping[str, Any] = field(default_factory=dict)
 
@@ -177,11 +173,6 @@ class RuleChanges(BaseModel):
     added: list[str] = Field(default_factory=list)
     removed: list[str] = Field(default_factory=list)
     changed: list[str] = Field(default_factory=list)
-
-
-def canonical_json(value: Any) -> str:
-    """`sha256_value`'s text of `value`, for where a length or a comparison needs it."""
-    return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
 
 def list_keys(p: SourceProfile) -> list[str]:
@@ -362,5 +353,4 @@ def decode(rows: Sequence[Mapping[str, Any]]) -> StoredProfile:
             raise
     except (ValueError, TypeError) as e:  # a pydantic ValidationError is a ValueError
         raise ProfileUnreadable(at, type(e).__name__) from e
-    row_version = int(profile_row.get("version") or 0) if profile_row is not None else 0
-    return StoredProfile(profile, version, digest(profile), row_version, extra)
+    return StoredProfile(profile, version, extra)

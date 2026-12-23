@@ -20,6 +20,7 @@ from server.knowledge.domain.addresses import (
     EntityRef,
     canonical,
     entity_address,
+    is_person_address,
     key,
     parse_entity,
     person_address,
@@ -148,6 +149,12 @@ def test_parse_entity() -> None:
     assert parse_entity("Entity:Error/X") == EntityRef("error", "X")
     assert parse_entity("entity:error") is None
     assert parse_entity("kb://entity:error/x") is None
+
+
+def test_a_person_address_under_any_spelling() -> None:
+    assert is_person_address(" Entity:PERSON/Ada") and is_person_address("entity:person/{value}")
+    assert not is_person_address("entity:team/person")
+    assert not is_person_address("https://example.com/entity:person/ada")
 
 
 @pytest.mark.parametrize(

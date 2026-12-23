@@ -716,7 +716,9 @@ stored metadata, at most 100 a rule (the rest counted `values_cut`), and asserts
 link a value under `field:<name>`, from the item to the value's address (`reverse`: the
 other way). A value that is not text or an integer, names no valid address or holds a
 contact, alone or in the rule's template, is counted (`field_value`, `address_invalid`,
-`contact_dropped`), never asserted, whatever the rule's `to`. `declared_links.stated`
+`contact_dropped`), never asserted, whatever the rule's `to`, and so is a value whose
+address is a person's while `person_edges` is off (`person_edges_off`), however the rule
+or the value spells it. `declared_links.stated`
 asserts one `references` link under `stated:text` to each absolute URL of the item's
 prose (fenced code and frontmatter skipped), at most 500 (each address past them
 counted `urls_cut`): each address once over the stored forms a person may paste of the
@@ -735,8 +737,10 @@ rule id, the field, the item's canonical address and its stored author) and asks
 `trust_policy.decide`, which answers `strong` and the id of the first entry whose set
 fields all match (`container` as a prefix, `author` without case), else `lead`. The
 relation's authority class is settled afterwards, once, in the writer's plan
-(`settle_authority`), so a `lead` relation stays a lead whatever an entry says. The
-entry's id is the link's `authority_rule`.
+(`settle_authority`): a `lead` relation stays a lead whatever an entry says, and a field
+rule's link (basis `declared`) of a `strong` relation is strong whether or not an entry
+matched. The link's `authority_rule` is the entry's id, or `relation:<name>` for a link
+its relation alone made strong.
 
 **Storage.** A profile is rows of `loom.knowledge_source_rules` under the source's
 registration namespace and its id, of kinds `profile` (one row, `p_profile`, with the
@@ -748,8 +752,8 @@ left under its name are no later source's, which starts from the defaults, and a
 writes them removed. An apply runs under the namespace's sources lease: it reads the
 live rows, merges the patch, checks it against the namespace's relation registry
 (`source_profile.validate`: a reserved id, a person rule while `person_edges` is off, a
-template, an unknown or retired relation, ends the relation's types refuse, an attribute
-it does not define), audits `knowledge.source.profile_changed` with each rule's id and
+rule that names people without `to` person, a template, an unknown or retired relation,
+ends the relation's types refuse, an attribute it does not define), audits `knowledge.source.profile_changed` with each rule's id and
 hash and no rule text, and writes the rows at the next version. A profile equal to the
 stored one writes nothing. Keys and kinds of a later build are kept as read; a row of a
 kind this build runs that it cannot decode refuses an apply and a dry run (409
@@ -1218,7 +1222,7 @@ answer as `NotAppliedError` naming `links`, and an HTTP or MCP caller sees `link
   `namespace.list_ontology`, `load_relations`.
 - `server/identity/store/ontology.py`: the statements over `loom.namespace_ontology`.
 - `server/knowledge/domain/addresses.py`: `canonical`, `key`, `entity_address`,
-  `parse_entity`, `person_address`, `strip_mirror`.
+  `parse_entity`, `person_address`, `is_person_address`, `strip_mirror`.
 - `server/knowledge/domain/item_links.py`: `LinkAssertion`, `ItemRef`, `Writer`,
   `DerivationCounts`, the asserter builders, `owns`, `asserter_kind`, the table names and
   keys; `diff`, `alias_diff`, `cap`, `statements`, a retraction's page sizes

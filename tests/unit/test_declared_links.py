@@ -1,10 +1,10 @@
 """The links a source's profile declares of a stored item, and the URLs its text states.
 A defect these fail on: two forms of one URL stated as two links, an item linked to
 itself, a URL in fenced code or the frontmatter stated, a contact in a person field or
-in a URL written as a link, plain or percent-encoded, a person rule run while person
-edges are off, a field's values cut past their bound with no count, a scan that is not
-linear in the text, and a metadata field named `text` sharing an asserter with the
-links the text states."""
+in a URL written as a link, plain or percent-encoded, a link to a person written while
+person edges are off, whatever the rule's `to`, a field's values cut past their bound
+with no count, a scan that is not linear in the text, and a metadata field named `text`
+sharing an asserter with the links the text states."""
 
 from __future__ import annotations
 
@@ -136,9 +136,28 @@ def test_entity_rule() -> None:
 
 def test_person_rule_needs_person_edges() -> None:
     rule = {"id": "owner", "field": "assignee", "relation": "references", "to": "person"}
-    assert declared(_input(metadata={"assignee": "Ada"}, links=[rule])).links == ()
+    off = declared(_input(metadata={"assignee": "Ada"}, links=[rule]))
+    assert off.links == () and off.counts == {"person_edges_off": 1}
     on = declared(_input(metadata={"assignee": "Ada"}, links=[rule], person_edges=True))
     assert _ends(on.links) == [("references", OWNER, "entity:person/ada")]
+
+
+@pytest.mark.parametrize(
+    ("rule", "value"),
+    [
+        ({"to": "entity", "entity_kind": "person"}, "Ada"),
+        ({"template": "Entity:Person/{value}"}, "Ada"),
+        ({}, "entity:person/ada"),
+    ],
+)
+def test_any_rule_naming_a_person_needs_person_edges(rule: dict[str, Any], value: str) -> None:
+    """A person end however the rule spells it: an entity rule of kind `person`, an
+    address template, or a value that is a person's address."""
+    rule = {"id": "owner", "field": "assignee", "relation": "references", **rule}
+    off = declared(_input(metadata={"assignee": value}, links=[rule]))
+    assert off.links == () and off.counts == {"person_edges_off": 1}
+    on = declared(_input(metadata={"assignee": value}, links=[rule], person_edges=True))
+    assert [a.to_address.lower() for a in on.links] == ["entity:person/ada"]
 
 
 def test_person_rule_drops_a_contact() -> None:

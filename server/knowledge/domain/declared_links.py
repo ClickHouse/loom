@@ -14,7 +14,12 @@ from typing import Any, Final
 from urllib.parse import unquote
 
 from server.core.keyed_hash import contains_contact
-from server.knowledge.domain.addresses import canonical, entity_address, person_address
+from server.knowledge.domain.addresses import (
+    canonical,
+    entity_address,
+    is_person_address,
+    person_address,
+)
 from server.knowledge.domain.item_links import (
     STATED_ASSERTER,
     Basis,
@@ -77,17 +82,16 @@ def _target(rule: LinkFieldRule, value: str) -> str:
 def declared(inp: DeriveInput) -> Contribution:
     """The links the profile's field rules declare of `inp`: one per value of each rule's
     field, at most FIELD_VALUES_MAX, from the item to the value's address (`reverse`: the
-    other way). A rule naming people is skipped while `person_edges` is off. A value that
-    is no text or integer, names no address or holds a contact is counted, never
-    asserted, and so are the values past the bound (`values_cut`)."""
+    other way). A value that is no text or integer, names no address or holds a contact
+    is counted, never asserted, and so are the values past the bound (`values_cut`) and,
+    while `person_edges` is off, a value whose address is a person's, whatever the rule's
+    `to` (`person_edges_off`)."""
     p = inp.profile.profile
     if not p.link_edges:
         return Contribution()
     counts: Counter[str] = Counter()
     links: list[LinkAssertion] = []
     for rule in p.links:
-        if rule.to == "person" and not p.person_edges:
-            continue
         auth, entry = decide(p.trust, origin_of(inp, rule=rule.id, field=rule.field))
         values = _values(inp.metadata, rule.field)
         if (cut := len(values) - FIELD_VALUES_MAX) > 0:
@@ -103,6 +107,9 @@ def declared(inp: DeriveInput) -> Contribution:
                 counts[
                     "contact_dropped" if str(e) == "contact_in_clear" else "address_invalid"
                 ] += 1
+                continue
+            if not p.person_edges and is_person_address(target):
+                counts["person_edges_off"] += 1
                 continue
             ends = (target, inp.owner_address) if rule.reverse else (inp.owner_address, target)
             links.append(
@@ -175,8 +182,8 @@ def stated(inp: DeriveInput) -> Contribution:
             continue
         seen |= forms
         if len(links) == STATED_URLS_MAX:
-            # once per address, as a field's values past their bound are; the scan stays
-            # linear in the text, as one that repeats an address already reads it whole
+            # each distinct address past the bound once; the scan stays linear in the
+            # text, as one that repeats an address already reads it whole
             counts["urls_cut"] += 1
             continue
         links.append(

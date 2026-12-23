@@ -35,7 +35,7 @@ from server.knowledge.api.models_sources import (
 from server.knowledge.app import copy_freshness
 from server.knowledge.domain import source_profile as profiles
 from server.knowledge.domain import sources as domain
-from server.knowledge.domain.addresses import strip_mirror
+from server.knowledge.domain.addresses import PERSON_KIND, is_person_address, strip_mirror
 from server.knowledge.domain.item_links import INVALIDS, REFUSALS, LinkAssertion, LiveRow
 from server.knowledge.domain.source_profile import SourceProfile, StoredProfile
 from server.knowledge.domain.sources import KnowledgeSource
@@ -197,13 +197,23 @@ def _ends(to: str, entity_kind: str | None, reverse: bool) -> tuple[str, str]:
     return (target, "item") if reverse else ("item", target)
 
 
+def _names_people(rule: profiles.LinkFieldRule) -> str | None:
+    """The field by which a rule whose `to` is not `person` names people anyway: an
+    entity kind of `person`, or a template that is a person's address."""
+    if rule.to == "entity":
+        return "entity_kind" if rule.entity_kind == PERSON_KIND else None
+    if rule.to == "address" and is_person_address(rule.template):
+        return "template"
+    return None
+
+
 def validate(p: SourceProfile, index: RelationIndex) -> None:
     """Refuse a field rule this build would not write links by: a reserved id, a person
     rule while `person_edges` is off, an entity kind without `to` entity (or the
-    reverse), a template without `{value}` exactly once (a person rule takes none), a
-    relation the registry does not hold, has retired, or whose ends do not fit, and a
-    constant attribute the relation does not type. Each a ValidationError with its
-    reason and the field at fault."""
+    reverse), a rule that names people without `to` person, a template without
+    `{value}` exactly once (a person rule takes none), a relation the registry does not
+    hold, has retired, or whose ends do not fit, and a constant attribute the relation
+    does not type. Each a ValidationError with its reason and the field at fault."""
     for i, rule in enumerate(p.links):
         if rule.id in profiles.RESERVED_RULE_IDS:
             raise _refused(i, "id", "rule_id_reserved", f"{rule.id} names links stated in text")
@@ -214,6 +224,11 @@ def validate(p: SourceProfile, index: RelationIndex) -> None:
         if (rule.entity_kind is None) == (rule.to == "entity"):
             raise _refused(
                 i, "entity_kind", "profile_endpoint_type", "entity_kind is set with to entity alone"
+            )
+        # One spelling names people, so person_edges governs every person edge.
+        if where := _names_people(rule):
+            raise _refused(
+                i, where, "profile_endpoint_type", "a rule naming people takes to person"
             )
         if rule.to == "person" and rule.template != "{value}":
             raise _refused(
@@ -376,7 +391,7 @@ async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
         candidate = profiles.merge(before.profile, sent)
         await validate_all(src.org, src.namespace, candidate)
         rules = profiles.rule_changes(before.profile, candidate)
-        stored = StoredProfile(candidate, before.version + 1, profiles.digest(candidate))
+        stored = StoredProfile(candidate, before.version + 1)
         sample = _Sample()
         namespace = await item_links_write.home_of(src)
         if namespace:

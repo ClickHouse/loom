@@ -12,7 +12,7 @@ vi.mock("../../api/knowledgeSources", async (importOriginal) => ({
 
 const DETAIL: KnowledgeSourceDetail = {
   name: "tickets",
-  kind: "github",
+  kind: "linear",
   credential_mode: "shared",
   access: "namespace",
   config: {},

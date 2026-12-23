@@ -427,7 +427,7 @@ class PreviewLink(BaseModel):
     to: str
     # declared (a metadata field) or stated (a URL in the text).
     basis: str
-    # strong, or lead (a link worth following that no trust entry stated).
+    # strong, or lead (a link worth following that no trust entry or strong relation stated).
     authority: Literal["strong", "lead"]
     # The trust entry id, or relation:<name>, that made the link strong; '' for a lead.
     authority_rule: str = ""

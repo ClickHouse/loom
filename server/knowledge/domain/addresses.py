@@ -131,6 +131,13 @@ def person_address(principal: str) -> str:
     return entity_address(PERSON_KIND, principal)
 
 
+def is_person_address(address: str) -> bool:
+    """Whether `address` names a person under any spelling of its scheme and kind, as its
+    canonical form would."""
+    ref = parse_entity(address.strip())
+    return ref is not None and ref.kind == PERSON_KIND
+
+
 def strip_mirror(source_uri: str, tags: Sequence[str]) -> str:
     """The item a stored address names: a mirrored copy's address without the
     `#<source id>` its ownership tag names (`document_access.source_id`), any other
