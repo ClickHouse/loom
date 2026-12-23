@@ -1083,6 +1083,7 @@ type BulkSetResult struct {
 	Peers           *[]MemorySetPeer `json:"peers,omitempty"`
 	Next            *string          `json:"next,omitempty"`
 	PinnedBlockerID *string          `json:"pinned_blocker_id,omitempty"`
+	OntologyNotes   *[]OntologyNote  `json:"ontology_notes,omitempty"`
 }
 
 // BundleBlock is a model used by Loom operations.
@@ -18836,6 +18837,7 @@ type MemorySetFromMessagesOutput struct {
 	Adopted               *int64              `json:"adopted,omitempty"`
 	Segmenter             *string             `json:"segmenter,omitempty"`
 	CachedTokensIn        *int64              `json:"cached_tokens_in,omitempty"`
+	OntologyNotes         *[]OntologyNote     `json:"ontology_notes,omitempty"`
 	OntologyWarnings      *[]string           `json:"ontology_warnings,omitempty"`
 	EvidenceIds           *[]string           `json:"evidence_ids,omitempty"`
 	BeliefSourceLinks     *int64              `json:"belief_source_links,omitempty"`
@@ -18917,6 +18919,7 @@ type MemorySetOutput struct {
 	DryRun          *bool              `json:"dry_run,omitempty"`
 	Advisories      *[]string          `json:"advisories,omitempty"`
 	ChunksWritten   *int64             `json:"chunks_written,omitempty"`
+	OntologyNotes   *[]OntologyNote    `json:"ontology_notes,omitempty"`
 }
 
 // MemorySetPeer is a model used by Loom operations.
@@ -19232,6 +19235,7 @@ type MemoryUpdateByIDOutput struct {
 	ConflictPeers    *int64             `json:"conflict_peers,omitempty"`
 	DuplicateOf      *string            `json:"duplicate_of,omitempty"`
 	IdempotentReplay *string            `json:"idempotent_replay,omitempty"`
+	OntologyNotes    *[]OntologyNote    `json:"ontology_notes,omitempty"`
 }
 
 // MemoryUpdateCandidate is a model used by Loom operations.
@@ -19282,6 +19286,7 @@ type MemoryUpdateOutput struct {
 	ConflictPeers    *int64                   `json:"conflict_peers,omitempty"`
 	DuplicateOf      *string                  `json:"duplicate_of,omitempty"`
 	IdempotentReplay *string                  `json:"idempotent_replay,omitempty"`
+	OntologyNotes    *[]OntologyNote          `json:"ontology_notes,omitempty"`
 }
 
 // MemoryUserCorrectionsAcceptInput is the request to memory.user_corrections.accept.
@@ -20952,6 +20957,16 @@ type OntologyEntry struct {
 	Delivered        *bool                `json:"delivered,omitempty"`
 	Entity           Optional[EntitySpec] `json:"entity,omitempty"`
 	SHA256           *string              `json:"sha256,omitempty"`
+}
+
+// OntologyNote is a model used by Loom operations.
+type OntologyNote struct {
+	Kind     string  `json:"kind"`
+	Name     string  `json:"name"`
+	Reason   string  `json:"reason"`
+	StoredAs *string `json:"stored_as,omitempty"`
+	Text     string  `json:"text"`
+	Suggest  *string `json:"suggest,omitempty"`
 }
 
 // OntologyRef is a model used by Loom operations.

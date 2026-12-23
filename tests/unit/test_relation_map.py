@@ -9,6 +9,7 @@ import pytest
 from server.identity.domain import relation_map
 from server.identity.domain.relation_map import Collision, Resolved, stored_form
 from server.identity.domain.relations import RelationDef
+from server.identity.domain.vocabulary_fold import char_mask
 from server.memory.domain.graph_quality import lemma_relation
 
 CUSTOMER = RelationDef("customer_of", inverse="customer", aliases=("client_of",))
@@ -351,3 +352,46 @@ def test_a_walked_edge_reads_in_the_orientation_asked() -> None:
     assert relation_map.edge_reading("own_by", rmap, []) == ("owns", True, "owned_by")
     assert relation_map.edge_reading("hold", rmap, []) == ("owns", False, None)
     assert relation_map.edge_reading("lease", rmap, []) is None
+
+
+def test_a_write_folds_a_forward_alias_into_its_verbs_form() -> None:
+    rmap = relation_map.build([CUSTOMER, RelationDef("owns")])
+    assert rmap.fold_for_write("client_of") == "custom_of"
+    # The name's own form, an inverse form and an unregistered one are stored as stated.
+    assert [rmap.fold_for_write(f) for f in ("custom_of", "custom", "own", "renew_on")] == [
+        "custom_of",
+        "custom",
+        "own",
+        "renew_on",
+    ]
+
+
+def test_a_name_whose_form_is_a_collision_folds_nothing() -> None:
+    # `depends_on`'s own form `depend_on` is another verb's too: folding `requires` into
+    # it would store the facts where no verb reads them.
+    rmap = relation_map.build(
+        [RelationDef("depends_on", aliases=("requires",)), RelationDef("depend_on")]
+    )
+    assert rmap.fold_for_write("requir") == "requir"
+
+
+def test_the_identity_map_folds_nothing_and_declares_nothing() -> None:
+    rmap = relation_map.IDENTITY
+    assert not rmap.by_stored and rmap.cardinality() == {}
+    assert rmap.fold_for_write("client_of") == "client_of"
+    assert rmap.alias_forms("client_of") == frozenset({"client_of"})
+
+
+def test_a_verb_is_keyed_by_its_name_and_aliases_for_a_suggestion() -> None:
+    # The comparison space folds case, separators and plurals; a pending verb is no key.
+    rmap = relation_map.build(
+        [
+            RelationDef("DataSources", aliases=("feeds",)),
+            RelationDef("data_source"),
+            RelationDef("renews_on", status="pending"),
+        ]
+    )
+    assert dict(rmap.by_key) == {"data_source": "DataSources", "feed": "DataSources"}
+    # Each with its characters as a bit mask, which rules most names out of a suggestion.
+    key = ("data_source", char_mask("data_source"))
+    assert dict(rmap.name_keys) == {"DataSources": key, "data_source": key}

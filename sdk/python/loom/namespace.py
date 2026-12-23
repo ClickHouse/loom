@@ -1,7 +1,7 @@
 """Namespace registry client.
 
 await agent.namespaces.register(
-    owner_email="ops@example.com",
+    owner_email="ana",  # your own subject, "" for none, or a person of the org
     description="Detector → validator → reviewer pipeline",
     tags=["pipeline", "detection"],
 )
@@ -61,6 +61,12 @@ class NamespaceClient:
         document_review: Literal["off", "agent_drafts"] | None = None,
     ) -> dict[str, Any]:
         """Register this Agent's namespace, or rewrite its row.
+
+        `owner_email` is the caller's own subject, "" for no owner, or a
+        person of the org: the subject they hold a grant or a namespace
+        under, or an email verified for their account, which is stored as
+        its login handle. A server that requires a token refuses any other
+        owner (422, `reason` `owner_unknown`).
 
         A setting left None keeps the stored value, and a new namespace
         takes the server's default (private, active, no endpoints,

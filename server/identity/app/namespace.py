@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
 from clickhouse_connect.driver.exceptions import ClickHouseError
 
 from server.auth import fail_closed, identity_index, machines, namespace_rows
-from server.auth.aliases import lowered, subject_aliases
+from server.auth.aliases import lowered, subject_aliases, verified_owner
 from server.auth.claim_codes import CLAIMED_TAG
 from server.auth.grant_claims import account_change, retention_clauses_change
 from server.auth.sharing import PERSONAL_ALIAS, is_collection, is_personal
@@ -81,7 +81,7 @@ from server.identity.app import (
     retention_stamp,
     reviewers,
 )
-from server.identity.app.grants import public_reserved
+from server.identity.app.grants import listed_subject, public_reserved
 from server.identity.app.namespace_autoregister import refuse_new_name
 from server.identity.app.policy_gate import gate_row
 from server.identity.domain import join_policy as _jp
@@ -1015,6 +1015,41 @@ def _refuse_public_owner(owner: str, existing: dict[str, Any] | None) -> None:
         raise public_reserved("'public' is a reserved name: pick a different owner")
 
 
+async def _with_owner(
+    input: NamespaceRegisterInput, existing: dict[str, Any] | None, caller: str
+) -> NamespaceRegisterInput:
+    """`input` with the owner the call writes, as the directory stores it: an email verified
+    for an account names its login handle, so `admin.users` lists the person once; otherwise
+    the owner of an active row, or the subject of a live grant, that matches `owner_email`
+    in any case (`listed_subject`). No owner, the caller, the stored owner and any owner on
+    a server that requires no token, which has no accounts to name, are written as sent,
+    with nothing read. An owner who is nobody in the org is refused: written, it would list
+    a user nobody signs in as."""
+    from server.settings import settings
+
+    owner = input.owner_email
+    _refuse_public_owner(owner, existing)
+    stored = str((existing or {}).get("owner_email") or "")
+    if owner in ("", caller, stored) or not settings.auth_actually_required():
+        return input
+    # The account first: an old row owned under its email would list the person twice.
+    held = await verified_owner(input.org, owner) if "@" in owner else None
+    # A handle, or an email no account verifies (a person whose tokens carry it): as an
+    # active row or a live grant stores it.
+    held = held or await listed_subject(input.org, owner)
+    if held is None:
+        raise ValidationError(
+            f"owner_email {quoted_name(owner)} names nobody in org {quoted_name(input.org)}: "
+            'send your own subject, "" for no owner, or the subject a person of the org '
+            "holds a grant or a namespace under, or an email verified for their account",
+            field="owner_email",
+            reason="owner_unknown",
+        )
+    # An account made before `public` was reserved may sign in under it.
+    _refuse_public_owner(held, existing)
+    return input.model_copy(update={"owner_email": held})
+
+
 @pg_registry.landing()
 async def handle_namespace_register(
     input: NamespaceRegisterInput,
@@ -1058,7 +1093,7 @@ async def handle_namespace_register(
                 )
         else:
             await refuse_taken_name(input.org, input.namespace, caller, ch)
-        _refuse_public_owner(input.owner_email, existing)
+        input = await _with_owner(input, existing, caller)
 
         # A previewed change (the attribution opt-out list) is planned before anything is
         # judged or written: its dry run, or a call sent without the dry run's value,

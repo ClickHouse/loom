@@ -8,6 +8,7 @@ from datetime import date, datetime, timedelta
 from typing import Any, NamedTuple
 
 from server.core.ch_writes import async_insert_settings
+from server.identity.app.namespace_ontology import relation_map_or_identity
 from server.memory.app import graph_holders
 from server.memory.app.projection_errors import TriplesRepairFailed
 from server.memory.app.projections import (
@@ -135,8 +136,6 @@ async def restate_facts(
 ) -> None:
     """Write the markers for the facts `held`, stated again at `restored_at`, and repair
     them, for `reopen_held_facts`."""
-    from server.identity.app.namespace_ontology import load_relation_cardinality
-
     now = restored_at.replace(microsecond=0)  # as the DateTime columns store it
     # On the fly: a retirement's closes are mutations, and a row they will close is
     # weighed as closed already (the close expressions are deterministic).
@@ -179,15 +178,18 @@ async def restate_facts(
     # the later of two values the rows hold stays the later one.
     latest = sorted(latest, key=lambda r: observation_key(r["start"], r["seen"], r["object"]))
     markers = _markers(latest, restored_at, now)
-    declared = await load_relation_cardinality(input.org, input.namespace)
+    rmap = await relation_map_or_identity(input.org, input.namespace)
+    declared, same_verb = rmap.cardinality(), rmap.fold_for_write
     # A marker is never current when the repair closes its value as it starts: another
-    # value's marker is newer than the value's newest row and starts no later.
+    # value's marker, under any form of the verb (the repair closes across them), is
+    # newer than the value's newest row and starts no later.
     beaten = {
         _triple(m)
         for m in markers
         if is_single_valued_relation(m.row["relation"], declared)
         and any(
-            (n.row["subject"], n.row["relation"]) == (m.row["subject"], m.row["relation"])
+            n.row["subject"] == m.row["subject"]
+            and same_verb(n.row["relation"]) == same_verb(m.row["relation"])
             and n.start <= m.start
             and _key(n) > _newest(m)
             for n in markers

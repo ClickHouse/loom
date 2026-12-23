@@ -1198,6 +1198,13 @@ class MemoryClient:
         `pinned=true`, which is `pin()` here, on a repeated merge) and `noop`
         (true when nothing was written).
 
+        `ontology_notes`, present when there is one, lists each verb in
+        `relations` the namespace's vocabulary does not hold as written: an
+        alias (stored under its verb, `stored_as`), a verb it holds pending or
+        retired (stored as written), or one it does not register (stored as
+        written, with the closest registered verb in `suggest`). A note never
+        means the write failed; nothing needs retrying.
+
         `dry_run=True` runs the check and returns the verdict, peers and
         `next` without writing anything — no row, no embedding, no audit
         hash; `version` is 0 and `noop` is true.
@@ -2410,7 +2417,9 @@ class MemoryClient:
         `relations`: the facts the new value states, as `set()` takes them.
         `entities`: the entities the new value names, as `set()` takes them
         (`[]` names none); unset, the row keeps its entities the new value
-        still names.
+        still names. An update that lands answers the `ontology_notes` of its
+        `relations`, as `set()` does. A note never means the write failed;
+        nothing needs retrying.
         """
         payload: dict[str, Any] = {
             "org": self._agent.org,
@@ -2469,7 +2478,9 @@ class MemoryClient:
         (detail lists the candidate rows) or PRECONDITION_FAILED.
 
         `run_id` stamps the revision with a run; unset, the active
-        `run_scope`'s. `entities`: as `update_by_id()` takes them.
+        `run_scope`'s. `entities`: as `update_by_id()` takes them. An update
+        that lands answers the `ontology_notes` of its `relations`, as `set()`
+        does. A note never means the write failed; nothing needs retrying.
         """
         payload: dict[str, Any] = {
             "org": self._agent.org,
@@ -2654,6 +2665,9 @@ class MemoryClient:
         service account's batch also answers `proposed` (the keys stored as a
         proposal an admin accepts) and `skipped_review_required` (the keys that
         hold a fact, not written).
+        Each `written` entry carries the `ontology_notes` of its `relations`,
+        as `set()` answers them. A note never means the write failed; nothing
+        needs retrying.
 
         `idempotency_key`: unlike `set` (idempotent on identity+memory_key),
         a bulk insert is replayed verbatim — an app-level retry of a failed
@@ -2762,7 +2776,11 @@ class MemoryClient:
         `refused: list[{memory_key, verdict}]` (the extracted facts the write
         refused: a blacklisted, pinned or locked key, or a pinned row close
         by), `tokens_in`, `tokens_out`, `llm_provider`, `llm_model` (or
-        `deferred: True, queue_id` when deferred).
+        `deferred: True, queue_id` when deferred). `ontology_notes` lists each
+        verb and entity type the extracted facts used that the namespace's
+        vocabulary does not hold as written, once, as `set()` answers them,
+        and `ontology_warnings` the text of each but an alias's. A note never
+        means the write failed; nothing needs retrying.
         """
         payload: dict[str, object] = self._identity(
             user_id, session_id, run_id=run_id, agent_id=agent_id

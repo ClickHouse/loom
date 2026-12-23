@@ -1905,6 +1905,7 @@ jobs:
           tests/integration/test_sso_links_pg.py
           tests/integration/test_person_indexes_pg.py
           tests/integration/test_person_aliases.py
+          tests/integration/test_namespace_register_owner.py
           tests/integration/test_grant_cache_spellings.py
           tests/integration/test_grants_resolve.py
           tests/integration/test_upstream_budget_stores.py
