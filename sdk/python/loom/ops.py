@@ -29416,7 +29416,6 @@ class MemoryImportResult(TypedDict, total=False):
             "label_shadow",
             "declares_derivation_required",
             "person_entry_user",
-            "labelled_entries_over_limit",
             "write_refused",
         ]
     ]

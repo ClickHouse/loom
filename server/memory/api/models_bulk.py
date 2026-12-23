@@ -553,7 +553,7 @@ class _BulkSetResult(LabelReply):
     # (`derivation_required`, `derivation_unknown`, `derived_from_mirror`,
     # `label_too_wide`, `label_shadow`, `declares_derivation_required`,
     # `person_entry_user`; version 0, `next` says why), or `labelled_entries_over_limit`
-    # (an entry to be written alone for its label past the first 100 of the call, and
+    # (an entry to be written alone for its label past the first 200 of the call, and
     # every later entry of its key; version 0, written when sent again in another call),
     # or `write_refused` (an entry written alone for its label whose write refused it
     # with another code; version 0, `next` names the code and why). Empty when the entry

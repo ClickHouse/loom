@@ -1,12 +1,12 @@
 """An ingest write's label against a real ClickHouse (`labels.label_for_write` with
 `Declared.implicit_empty()`, as `knowledge.source.worker.put` declares an upload of a
-plain source): with no read recorded for its run or its token it is stored unlabelled,
-declared `implicit` and counted; once its token or its run read a namespace, that read
-labels it in place of the implicit declaration, and a child run carries its parent's
-reads. The cases that compute the label in this process write the run records to
-ClickHouse, so they skip under the Postgres authority; the worker's put through a running
-server stores its copy in the source's namespace with no label and audits the implicit
-declaration."""
+plain source): with no read recorded for its run or its token it is stored unlabelled and
+declared `implicit`, counted by its op once its copy is stored and not when the label is
+computed; once its token or its run read a namespace, that read labels it in place of
+the implicit declaration, and a child run carries its parent's reads. The cases that
+compute the label in this process write the run records to ClickHouse, so they skip under
+the Postgres authority; the worker's put through a running server stores its copy in the
+source's namespace with no label and audits the implicit declaration."""
 
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ from tests.integration.test_source_worker_turn_ch import (
 )
 
 WORKER = principal_of(Claims("sa:sync", token_id="jti-sync", is_service_account=True))
-PUT = SimpleNamespace(name="knowledge.source.worker.put", maturity="experimental")
+PUT = SimpleNamespace(name="knowledge.source.worker.put", maturity="experimental", ingest=True)
 
 
 async def _no_machine(name: str, **_: Any) -> None:
@@ -76,7 +76,7 @@ async def _put_label(org: str) -> Any:
     return await labels.label_for_write(ctx, labels.Declared.implicit_empty())
 
 
-async def test_an_upload_no_run_read_for_is_declared_implicit_and_counted(
+async def test_an_upload_no_run_read_for_is_declared_implicit_and_counted_once_stored(
     client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     counted: list[tuple[str, str]] = []
@@ -89,7 +89,9 @@ async def test_an_upload_no_run_read_for_is_declared_implicit_and_counted(
     got = await _put_label(org)
     assert (got.checked, got.entries, got.declaration) == (True, (), "implicit")
     assert labels.audit_fields(got, ())["declaration"] == "implicit"
-    assert counted == [("knowledge.source.worker.put", "implicit")]
+    assert counted == []
+    labels.count_declaration(PUT.name, got)
+    assert counted == [(PUT.name, "implicit")]
 
 
 async def test_a_read_of_the_workers_token_labels_its_upload(client: Any) -> None:
@@ -118,8 +120,8 @@ def test_a_plain_sources_put_is_stored_unlabelled_in_its_home_and_audited_implic
     """Fails when a worker's upload of a source whose options do not say `derived`, under
     a token no run of which recorded a read, is stored outside the source's namespace or
     with a label, or leaves no audit row declaring the implicit `labels: []`. The counter
-    of implicit declarations is the server's own, read in this process by
-    `test_an_upload_no_run_read_for_is_declared_implicit_and_counted`."""
+    of implicit declarations lives in the server's process; the put's unit tests count
+    it once the copy is stored (`test_source_worker_ops.py`)."""
     org, worker = _assigned(
         control_plane_url, mint_test_token, ch_client, worker_source_org, "ingest-put"
     )

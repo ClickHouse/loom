@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 from loom._not_applied import check_applied
+from pydantic import ValidationError as InvalidBody
 from pydantic import field_validator
 
 from server.core.errors import BackendUnavailableError, LabelTooWideError
@@ -181,10 +182,14 @@ async def test_a_4xx_of_a_write_alone_answers_its_entry(
 ) -> None:
     """Fails when a labelled entry its own write refuses, or whose body the single write
     rejects, fails the call or answers without the code and the message that names what
-    to fix, or when a 5xx is answered on the entry."""
+    to fix, or when a 5xx, or a model the write itself fails to build, is answered on the
+    entry."""
+    with pytest.raises(InvalidBody) as unbuilt:
+        KnowledgeUpsertOutput.model_validate({})
     calls.raises = {
         "locked.md": HTTPException(status_code=423, detail={"code": "LOCKED", "message": "no"}),
         "down.md": BackendUnavailableError("down"),
+        "bug.md": unbuilt.value,
     }
     monkeypatch.setattr(writes, "KnowledgeUpsertInput", _RefusesInvalid)
     out = await writes.handle_knowledge_bulk_add_op(
@@ -208,12 +213,13 @@ async def test_a_4xx_of_a_write_alone_answers_its_entry(
         "source_uri: Value error, not taken by a single write",
     )
     assert invalid.input_namespaces == ["r1"]
-    with pytest.raises(BackendUnavailableError):
-        await writes.handle_knowledge_bulk_add_op(
-            KnowledgeBulkAddInput(
-                org="acme", namespace="c", entries=_entries("down.md", labels=["r1"])
+    for uri, raised in (("down.md", BackendUnavailableError), ("bug.md", InvalidBody)):
+        with pytest.raises(raised):
+            await writes.handle_knowledge_bulk_add_op(
+                KnowledgeBulkAddInput(
+                    org="acme", namespace="c", entries=_entries(uri, labels=["r1"])
+                )
             )
-        )
 
 
 async def test_each_entry_to_write_alone_past_the_bound_is_refused_on_its_own(

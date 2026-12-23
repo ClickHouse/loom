@@ -1538,11 +1538,12 @@ async def _store_upload(
     revision is left as it is, unless the list it holds admits other readers, or is past
     half the source's bound, so a list the worker reads again keeps the copy readable. A
     copy about to be written is labelled from the source's declaration `declared`
-    (`_upload_label`), its label's removal entries stored first, so an upload that stores
-    nothing reads no run record. A stored copy alone counts its declaration
-    (`labels.count_declaration`; a mirror's count is private work, which the mirror's scope
-    drops) and leaves one audit row with its label's fields, the implicit declaration's
-    included, and its address only by its hash."""
+    (`_upload_label`), its label's removal entries stored first, so an upload answered
+    `unchanged` or `over_cap` reads no run record; one whose write is then refused
+    (`over_budget`, a required suite) has read them. A stored copy alone counts its
+    declaration (`labels.count_declaration`; a mirror's count is private work, which the
+    mirror's scope drops) and leaves one audit row with its label's fields, the implicit
+    declaration's included, and its address only by its hash."""
     src = turn.src
     upload = _checked_upload(input)
     uri = copy_uri(src, input.document_id)

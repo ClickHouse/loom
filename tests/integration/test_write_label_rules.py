@@ -50,7 +50,7 @@ pytestmark = pytest.mark.asyncio
 X = principal_of(Claims("sa:x", token_id="jti-x", is_service_account=True))
 PERSON = principal_of(Claims("p1@example.com", token_id="jti-p", person="p1@example.com"))
 P1 = principal_of(Claims("p1", token_id="jti-p1", person="p1"))
-EXPERIMENTAL = SimpleNamespace(name="knowledge.upsert", maturity="experimental")
+EXPERIMENTAL = SimpleNamespace(name="knowledge.upsert", maturity="experimental", ingest=False)
 
 
 async def _no_machine(name: str, **_: Any) -> None:

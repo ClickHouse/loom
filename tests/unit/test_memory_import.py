@@ -32,6 +32,7 @@ from server.memory.api.models_bulk import (
 )
 from server.memory.api.models_import import MAX_IMPORT_ENTRIES, MemoryImportInput
 from server.memory.app import bulk_set as _bulk_set_mod
+from server.memory.app import labels
 from server.memory.app import memory_import as _import_mod
 from server.memory.app.memory_import import handle_memory_import
 from server.memory.domain.conflicts import ConflictPeer, ConflictResult
@@ -1406,3 +1407,10 @@ def test_a_refused_entry_says_why_as_its_write_does() -> None:
     assert _import_mod._entry_outcome("k", wide, None).message == "names 9: r1, r2"
     written = _BulkSetResult(memory_key="k", version=3, next="stored")
     assert _import_mod._entry_outcome("k", written, None).message == ""
+
+
+def test_an_import_takes_no_more_entries_than_a_call_writes_alone() -> None:
+    """Fails when an import may send more entries than one bulk call writes alone for
+    their labels: the import has no reason for an entry refused past that bound, and
+    would answer it `skipped`."""
+    assert MAX_IMPORT_ENTRIES <= labels.ALONE_MAX

@@ -549,9 +549,9 @@ refusal on its own result, and the other entries are stored. Each result carries
 `label_checked` and `input_namespaces`, and each op answers in `labels_applied` how many
 entries sent `labels` and had their label computed from them; a server a release behind
 answers none, and the SDKs then raise `NotAppliedError`. An entry whose label names a
-namespace is stored as a single write, so a call writes the first 100 of them and refuses
-each one past them `labelled_entries_over_limit` on its own result: send those again in
-another call.
+namespace is stored as a single write, so a call of `memory.bulk_set` or
+`knowledge.bulk_add` writes the first 200 of them and refuses each one past them
+`labelled_entries_over_limit` on its own result: send those again in another call.
 
 ### Ingest writes and derived sources
 
@@ -562,8 +562,9 @@ which its audit row records. Once the worker's run or token read a namespace, th
 labels the upload, and an upload whose label names a namespace is refused (422
 `label_too_wide` with `cause: source_copy`, or `derived_from_mirror` on a mirrored
 source): a copy is stored in the source's namespace, never apart. An upload is labelled
-only when it stores a copy: one answered `unchanged` or `over_cap` reads no run record
-and records no declaration. A source whose stored options mark it `derived` carries
+only where its copy is about to be written: one answered `unchanged` or `over_cap` reads
+no run record, and one whose write is then refused (`over_budget`, a required suite)
+counts no declaration. A source whose stored options mark it `derived` carries
 content built from Loom reads: each of its uploads sends `labels` (`[]` for one from
 outside Loom) or `derived_from_run`, and one that sends neither is refused 422
 `derivation_required` with `cause: derived_source`, while the turn goes on. No

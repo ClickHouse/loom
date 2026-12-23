@@ -3918,7 +3918,6 @@ async def _bulk_entry_alone(
     from fastapi import HTTPException
     from pydantic import ValidationError as InvalidBody
 
-    refs = _refs(input.namespace, e.derived_from)
     try:
         body = KnowledgeUpsertInput.model_validate(
             {
@@ -3926,14 +3925,15 @@ async def _bulk_entry_alone(
                 **e.model_dump(include=_BULK_ENTRY_FIELDS),
             }
         )
-        w = await _labelled(body, label, refs)
-        r = await handle_knowledge_upsert(
-            w.body, duplicate_hints=False, stamp=w.stamp, review_route=KNOWLEDGE_BULK_ADD
-        )
     except InvalidBody as err:
         refused = ValidationError(validation_error_text(err.errors())).to_detail()
         return _refused_as_alone(e.source_uri, refused).model_copy(
             update=write_labels.reply_fields(label)
+        )
+    try:
+        w = await _labelled(body, label, _refs(input.namespace, e.derived_from))
+        r = await handle_knowledge_upsert(
+            w.body, duplicate_hints=False, stamp=w.stamp, review_route=KNOWLEDGE_BULK_ADD
         )
     except (HTTPException, LoomServerError) as err:
         if err.status_code >= 500:

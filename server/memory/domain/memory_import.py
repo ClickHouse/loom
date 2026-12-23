@@ -46,14 +46,12 @@ Reason = Literal[
     "label_shadow",
     "declares_derivation_required",
     "person_entry_user",
-    # Past the first entries of the call written alone for their labels: sent again in
-    # another call, it is written.
-    "labelled_entries_over_limit",
     # An entry written alone for its label whose write refused it with another code.
     "write_refused",
 ]
-# The reasons of an entry refused for its label, or for the entries of its call written
-# alone for theirs: its bulk result's verdict.
+# The reasons of an entry refused for its label: its bulk result's verdict. An import
+# takes no more entries than a bulk call writes alone (`labels.ALONE_MAX`), so none is
+# refused for that bound.
 LABEL_REFUSALS: Final[frozenset[str]] = frozenset(
     {
         "derivation_required",
@@ -63,7 +61,6 @@ LABEL_REFUSALS: Final[frozenset[str]] = frozenset(
         "label_shadow",
         "declares_derivation_required",
         "person_entry_user",
-        "labelled_entries_over_limit",
     }
 )
 

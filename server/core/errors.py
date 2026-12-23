@@ -173,8 +173,8 @@ class ValidationError(LoomServerError):
     `source_copy`) for a namespace source's copy whose label names one; the turn goes on.
     `memory.bulk_set`, `memory.import` and `knowledge.bulk_add` answer each of these
     reasons on the entry it refuses, the others stored, and `labelled_entries_over_limit`
-    on each entry past the first 100 of the call to be written alone for their labels,
-    which another call writes.
+    on each entry past the first 200 of a `memory.bulk_set` or `knowledge.bulk_add` call to
+    be written alone for their labels, which another call writes.
     `memory.promote` answers it with `reason` `labelled_row` for a row that carries a label
     or a removal: the shared layer carries neither, so the copy would reach readers the
     label leaves out; nothing was written."""

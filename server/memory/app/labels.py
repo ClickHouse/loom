@@ -148,8 +148,12 @@ DERIVED_SOURCE_TEXT: Final = (
     "with each entry."
 )
 # The entries of one bulk call written alone for their label, at most; each past them is
-# refused on its own (not a setting: the bulk ops' wire contract).
-ALONE_MAX: Final = 100
+# refused on its own (not a setting: the bulk ops' wire contract). It is the most sets the
+# Python SDK coalesces into one memory.bulk_set, so no coalesced flush meets it: an SDK of
+# an earlier release reads an entry refused here as a set that changed nothing. Those
+# writes cost what the same sets sent one by one would, and an import (at most
+# `MAX_IMPORT_ENTRIES`) never meets it either.
+ALONE_MAX: Final = 200
 ALONE_MAX_TEXT: Final = (
     "This entry is stored as a single write for its label, past the first {limit} such "
     "entries of this call: send it again in another call."

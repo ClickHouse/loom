@@ -1005,7 +1005,7 @@ class _KnowledgeBulkEntryOutcome(LabelReply):
     # `refused` says why (`VALIDATION_FAILED` with the label's reason, such as
     # `derivation_required`, for an entry whose label a write of it alone would refuse,
     # or `labelled_entries_over_limit` for one to be written alone for its label past the
-    # first 100 of the call, which another call writes).
+    # first 200 of the call, which another call writes).
     outcome: BulkOutcome
     # The entry's live revision after the call; 0 when none is live.
     revision: int

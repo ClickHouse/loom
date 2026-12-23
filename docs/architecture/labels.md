@@ -418,8 +418,10 @@ call-level declaration: each entry sends its own.
   target, for a label that only drops namespaces), over the one current version of its
   key, with the same checks. The batch path has no shadow, so this keeps one way of
   storing a labelled row. Each such entry costs a single write, so a call writes the
-  first 100 of them, and answers each one past them, and every later entry of its key,
-  `labelled_entries_over_limit` on its own result, which another call writes. A memory
+  first 200 of them, and answers each one past them, and every later entry of its key,
+  `labelled_entries_over_limit` on its own result, which another call writes. The bound
+  is the most sets the Python SDK coalesces into one `memory.bulk_set`, so no coalesced
+  burst meets it, and `memory.import` takes no more entries than that. A memory
   entry written alone stores no extraction-only field (`topics`, `concepts`, `derived`,
   `question_topic`, `temporal_anchor`, `temporal_confidence`), and runs neither of the
   call's `contextualize` and value-update detection (`detect_updates`, or
@@ -453,8 +455,9 @@ call-level declaration: each entry sends its own.
   neither raises nor answers from the row (a refusal for its label, `write_refused`,
   `labelled_entries_over_limit`) goes out again as a `memory.set` of its own, in order,
   and its caller gets that answer. A Python SDK a release behind reads such a row as a
-  write that changed nothing, with no error, so a bot whose runs read another namespace
-  needs this release's SDK, or `coalesce_sets=False`, before its sets are coalesced.
+  write that changed nothing, with no error, so a bot whose sets may be refused for their
+  label or by their write alone needs this release's SDK, or `coalesce_sets=False`, to
+  see those refusals.
 - **Unchecked.** On the stable ops, `memory.bulk_set` and `knowledge.bulk_add`, a bot's
   entry that declares nothing after its runs read nothing is stored with
   `label_checked: false`, as a `memory.set` is; `memory.import` refuses it.

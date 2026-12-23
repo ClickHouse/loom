@@ -76962,8 +76962,6 @@ pub enum MemoryImportResultReason {
     DeclaresDerivationRequired,
     #[serde(rename = "person_entry_user")]
     PersonEntryUser,
-    #[serde(rename = "labelled_entries_over_limit")]
-    LabelledEntriesOverLimit,
     #[serde(rename = "write_refused")]
     WriteRefused,
 }
