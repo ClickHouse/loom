@@ -1,8 +1,8 @@
 # ruff: noqa: F811 — the fixtures are imported and named in signatures
 """The evidence pack's residency and upstream hosts against a live server: the residency
-file is the same bytes in two orgs' packs, a statement row first and then the places the
-deployment's settings keep and send tenant data, each host alone, never a URL's user,
-path or query; an org's governance file names its own source with its kind's API host,
+file is the same bytes in two orgs' packs, a statement row first and then the stores,
+endpoints and trace destinations the deployment's settings name, each host alone, never a
+URL's user, path or query; an org's governance file names its own source with its kind's API host,
 and nothing of another org's source; and, on the server in this process, a live
 registration's host is named to its namespace's admin alone, as `live.source.list` shows
 it."""
@@ -54,7 +54,7 @@ def test_the_residency_file_is_the_same_in_every_orgs_pack(
     assert files[0] == files[1]
     rows = _rows(files[0])
     assert rows[0]["kind"] == "statement"
-    assert {r["kind"] for r in rows[1:]} <= {"store", "provider"}
+    assert {r["kind"] for r in rows[1:]} <= {"provider", "store", "telemetry"}
     for row in rows[1:]:
         assert row["setting"] and set(row) - {"kind", "setting"} in ({"host"}, {"region"}), row
         assert not any(c in row.get("host", "") for c in "/@?:"), row

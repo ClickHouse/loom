@@ -4341,8 +4341,9 @@ class LiveSettings(BaseModel):
     # A live leg with less than this many milliseconds left is not started (cut_off:
     # deadline).
     live_leg_min_ms: Annotated[int, LIVE] = Field(default=200, ge=0)
-    # Most live sources one namespace may hold; another add is refused.
-    live_sources_max_per_namespace: Annotated[int, LIVE] = Field(default=50, ge=1)
+    # Most live sources one namespace may hold; another add is refused. At most 1,000, the
+    # most one `live.source.list` page answers, so one page lists them all.
+    live_sources_max_per_namespace: Annotated[int, LIVE] = Field(default=50, ge=1, le=1000)
     # Comma-separated hostnames or IP literals, no port, that a live source may reach on a
     # loopback or private address (never a link-local or instance-metadata address).
     live_private_hosts: str = ""
@@ -8938,7 +8939,7 @@ class StorageSettings(BaseModel):
         return v
 
 
-def _upper_bound(model: type[BaseModel], field: str) -> int:
+def upper_bound(model: type[BaseModel], field: str) -> int:
     """The `le` bound `field` of `model` declares."""
     from annotated_types import Le
 
@@ -8950,7 +8951,7 @@ def retention_cache_cap_s() -> int:
     """The longest a writer may keep a retention stamp it read: the upper bound of
     `namespace_retention_cache_ttl_s`, whatever its value now. A restamp's eligibility
     delay counts on it."""
-    return _upper_bound(StorageSettings, "namespace_retention_cache_ttl_s")
+    return upper_bound(StorageSettings, "namespace_retention_cache_ttl_s")
 
 
 def receipt_retention_cap_days() -> int:
@@ -8958,28 +8959,28 @@ def receipt_retention_cap_days() -> int:
     `retention_read_receipts_days`, whatever its value now. A removal marker of the audit
     chain outlives it, so a retention raised after an erasure or a revocation purge still
     finds the marker."""
-    return _upper_bound(StorageSettings, "retention_read_receipts_days")
+    return upper_bound(StorageSettings, "retention_read_receipts_days")
 
 
 def alias_max_cap() -> int:
     """The most aliases one person can hold: the upper bound of
     `knowledge_identity_alias_max_per_person`, whatever its value now, since lowering the
     setting keeps the aliases held past it. A read of a tie's aliases is bounded by it."""
-    return _upper_bound(KnowledgeSettings, "knowledge_identity_alias_max_per_person")
+    return upper_bound(KnowledgeSettings, "knowledge_identity_alias_max_per_person")
 
 
 def links_per_item_cap() -> int:
     """The most links one item can hold: the upper bound of `knowledge_links_per_item_max`,
     whatever its value now, since lowering the setting keeps the links an unchanged item
     holds past it. A source's retraction sizes its first page of items by it."""
-    return _upper_bound(KnowledgeSettings, "knowledge_links_per_item_max")
+    return upper_bound(KnowledgeSettings, "knowledge_links_per_item_max")
 
 
 def source_probe_timeout_cap_s() -> int:
     """The longest one scheduled probe of a document source may take: the upper bound of
     `source_probe_timeout_s`, whatever its value now. The probe worker's pass deadline
     counts on it."""
-    return _upper_bound(KnowledgeSettings, "source_probe_timeout_s")
+    return upper_bound(KnowledgeSettings, "source_probe_timeout_s")
 
 
 # ===== Task ===================================================================

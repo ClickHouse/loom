@@ -5547,9 +5547,10 @@
         },
         "live_sources_max_per_namespace": {
           "default": 50,
+          "maximum": 1000,
           "minimum": 1,
           "type": "integer",
-          "description": "Most live sources one namespace may hold; another add is refused."
+          "description": "Most live sources one namespace may hold; another add is refused. At most 1,000, the most one `live.source.list` page answers, so one page lists them all."
         },
         "live_sql_approval_role": {
           "default": "admin",

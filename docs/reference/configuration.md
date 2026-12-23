@@ -1426,7 +1426,7 @@ The live broker: legs read from upstreams at request time.
 | `LOOM_LIVE_BREAKER_FAILURES` | `int` | `3` | live | Consecutive failures that open a live registration's breaker in a process. |
 | `LOOM_LIVE_BREAKER_COOLDOWN_S` | `float` | `60.0` | live | Seconds an open live breaker refuses before it lets one probe through. |
 | `LOOM_LIVE_LEG_MIN_MS` | `int` | `200` | live | A live leg with less than this many milliseconds left is not started (cut_off: deadline). |
-| `LOOM_LIVE_SOURCES_MAX_PER_NAMESPACE` | `int` | `50` | live | Most live sources one namespace may hold; another add is refused. |
+| `LOOM_LIVE_SOURCES_MAX_PER_NAMESPACE` | `int` | `50` | live | Most live sources one namespace may hold; another add is refused. At most 1,000, the most one `live.source.list` page answers, so one page lists them all. |
 | `LOOM_LIVE_PRIVATE_HOSTS` | `str` | `''` |  | Comma-separated hostnames or IP literals, no port, that a live source may reach on a loopback or private address (never a link-local or instance-metadata address). |
 | `LOOM_LIVE_CACHE_TTL_MAX_S` | `float` | `300.0` | live | Seconds a live result may be served from a process's cache at most; an operation's cache time and the registration's permission lag only shorten it. 0 caches nothing, and each identical read calls the source itself. |
 | `LOOM_LIVE_CACHE_MAX_ENTRIES` | `int` | `10000` | live | Live results one process keeps cached at most; the least recently used leaves first. |

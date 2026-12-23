@@ -1,8 +1,8 @@
 # ruff: noqa: F811 — the fixtures are imported and named in signatures
 """The evidence pack's access sections against a live server: activity in
-another org, its namespaces, grants and credentials made between two exports, leaves
-every file of a platform admin's pack the same bytes, its manifest too but for
-`created_at`."""
+another org, its namespaces, grants and a bot with a key (a credential) made between two
+exports, leaves every file of a platform admin's pack the same bytes, its manifest too but
+for `created_at`."""
 
 from __future__ import annotations
 
@@ -42,8 +42,8 @@ def test_another_orgs_activity_leaves_every_file_the_same(
     owner = mint_test_token(
         org=other, roles=["writer", "admin", "org_admin"], subject="busy-owner@example.com"
     )
-    for i in range(5):
-        namespace = f"busy-{i}-{uuid.uuid4().hex[:6]}"
+    namespaces = [f"busy-{i}-{uuid.uuid4().hex[:6]}" for i in range(5)]
+    for namespace in namespaces:
         for op, sent in (
             ("collection.create", {"namespace": namespace}),
             (
@@ -53,6 +53,22 @@ def test_another_orgs_activity_leaves_every_file_the_same(
         ):
             made = _post(control_plane_url, owner, f"/v1/{op}", {"org": other, **sent})
             assert made.status_code == 200, (op, made.text)
+    # A bot with a key: `credentials.list` lists its key, and `bots.list` the bot.
+    operator = mint_test_token(
+        org="*",
+        namespaces=["*"],
+        roles=["platform_admin"],
+        subject="busy-ops@example.com",
+        is_service_account=False,
+    )
+    bot = {
+        "name": f"b{uuid.uuid4().hex[:8]}",
+        "org": other,
+        "namespace_roles": [f"{namespaces[0]}=viewer"],
+        "generate_key": True,
+    }
+    made = _post(control_plane_url, operator, "/v1/admin/bots.create", bot)
+    assert made.status_code == 200, made.text
     acl_change_adopted()
     (tmp_path / "after").mkdir()
     _, after = _export(control_plane_url, org_shape["platform"], body, tmp_path / "after")

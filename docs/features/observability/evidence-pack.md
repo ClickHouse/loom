@@ -34,7 +34,7 @@ downloaded pack is outside Loom: no erasure reaches it.
 | `bots.jsonl`          | the org's bots as `/v1/admin/bots.list` lists them to the caller, then the consents `delegation.list` shows it                                              |
 | `credentials.jsonl`   | each credential `credentials.list` lists the caller in the org, with its age and uses, never its value                                                      |
 | `governance.jsonl`    | the sources, live sources, tracker sources and legal holds of each namespace in scope, each source with its upstream host                                   |
-| `residency.jsonl`     | the deployment's residency statement and where its settings keep and send tenant data, the same in every pack                                               |
+| `residency.jsonl`     | the deployment's residency statement, then the stores, endpoints and trace destinations its settings name, the same in every pack                           |
 | `canaries.jsonl`      | each [security canary](../../architecture/security.md#security-canary) check of the rounds of `security_canary_org` in the window ([below](#canary-rows))   |
 | `manifest.json`       | the format, org, window, role and its scope sentence, the integrity sentence, each file's `name`, `sha256` and `bytes`, the signing key and the key history |
 | `manifest.sig`        | a signed note whose body is `loom-evidence-pack/1` and `sha256:<the manifest's SHA-256>`, signed by the audit key                                           |
@@ -75,11 +75,11 @@ the `namespace.restricted_access` audit row its op leaves when called directly, 
 
 | File          | Read, as the caller                                                                                                                       | Fields kept                                                                                                                                                                                                                                                                                                                                                                     |
 | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `grants`      | `grants.list` per namespace, each person's `last_active` as `admin.users` lists it, read once a person                                    | `namespace`, `subject`, `role`, `status`, `pending_role`, `granted_at`, `granted_by`, `last_active`                                                                                                                                                                                                                                                                             |
+| `grants`      | `grants.list` per namespace, each person's `last_active` as `admin.users` lists it, read for the whole org once a pack                    | `namespace`, `subject`, `role`, `status`, `pending_role`, `granted_at`, `granted_by`, `last_active`                                                                                                                                                                                                                                                                             |
 | `bots`        | `/v1/admin/bots.list` for the org, then `delegation.list` with scope `org`                                                                | bots: `name`, `active`, `namespace_roles`, `key`, `issuer`, `max_token_s`, `max_agents`, `max_access_token_s`, `platform_admin`, `flags`; consents: `consent_id`, `bot`, `person`, `kind`, `namespaces`, `audiences`, `granted_at`, `expires_at`                                                                                                                                |
 | `credentials` | `credentials.list` with scope `org`                                                                                                       | `credential_id`, `kind`, `org`, `owner_scope`, `namespace`, `holder`, `owner`, `held_by`, `reference` (no profile digest), `feed`, `scope`, `verified_at`, `sealed_at`, `age_days`, `overdue`, `root`, `uses`, `uses_total`                                                                                                                                                     |
 | `governance`  | `knowledge.source.list`, `live.source.list` and `knowledge.legal_hold.list` (released holds too) per namespace, and `tracker.source.list` | sources: `namespace`, `name`, `kind`, `upstream_host`, `held_by`, `reader`, `credential_mode`, `access`, the retention fields, `on_hold`, `hold_ids`, `rule_counts`, `excluded_items`, `tier`, `tier_check`, `pending_changes`, `rules` (as the listing shows them); live sources add `engine`; holds: `hold_id`, `namespace`, `state`, `placed_by`, `placed_at`, `released_at` |
-| `residency`   | settings only                                                                                                                             | a `statement` row, then one row per place: `kind` (`store` or `provider`), `setting`, and `host` or `region`                                                                                                                                                                                                                                                                    |
+| `residency`   | settings only                                                                                                                             | a `statement` row, then one row per place: `kind` (`provider`, `store` or `telemetry`), `setting`, and `host` or `region`                                                                                                                                                                                                                                                       |
 
 A bot's audience, claims and key set URL, a rule's value and note, a hold's reason and a
 person's contact email are left out: no evidence question needs them. A source's
@@ -91,13 +91,17 @@ remote is shown by no read, so none is listed. Only the caller's own org's listi
 read, so no other org's upstream appears in any file.
 
 `residency` reads no org's rows. Its first row is `deployment_residency_statement`. The
-rows after it are sorted by `kind`, `setting` and host or region, so every `provider` row
-comes before the `store` rows. Each names the setting that places the data:
+rows after it are sorted by `kind`, `setting` and host or region: the `provider` rows,
+then the `store` rows, then the `telemetry` rows. Each names in `setting` what places the
+data: a setting, or the environment variable or dashboard page that does. These are the
+places it names:
 
-- stores: ClickHouse's `ch_host` (none with `storage=chdb`, which runs in the Loom
-  process), `pg_dsn`'s first `host`, else its `hostaddr` (none for a Unix socket; a
-  service file and `PGHOST` are not read), and, while `document_s3_bucket` is set,
-  `document_s3_endpoint_url`'s host or, with AWS S3 (no endpoint), `document_s3_region`;
+- stores: ClickHouse's `ch_host` and, while it is set, `ch_analyst_host`, the second
+  compute that runs analyst statements on the same data (neither with `storage=chdb`,
+  which runs in the Loom process), `pg_dsn`'s first `host`, else its `hostaddr` (none for a Unix
+  socket; a service file and `PGHOST` are not read), and, while `document_s3_bucket` is
+  set, `document_s3_endpoint_url`'s host or, with AWS S3 (no endpoint),
+  `document_s3_region`;
 - providers: `document_extractor_url` and each `document_extractors_json` entry; every
   model endpoint that carries tenant content, as the inference gateway check reads them:
   `openai_base_url` and `anthropic_base_url` while their provider's key is set or a
@@ -109,7 +113,11 @@ comes before the `store` rows. Each names the setting that places the data:
   Gemini's API host while Gemini embeds (named by `embedding_provider`, or by
   `embedding_model` where the model implies it), and Cohere's rerank API host while
   `COHERE_API_KEY` is set and no gateway is required, since a namespace may then pick
-  `builtin:cohere`.
+  `builtin:cohere`;
+- telemetry, where spans go, which name the org, namespace and user and carry prompt and
+  completion text where capture is consented: `otel_exporter_otlp_endpoint` while OTel is
+  on and exports over OTLP (with `otel_exporter=ch` spans are written to the ClickHouse
+  above), and `langfuse_url` while it and `langfuse_admin_token` are set.
 
 A host row names a host only, never a user, password, port, path or query. An empty
 region is the one the provider SDK's own configuration chooses.

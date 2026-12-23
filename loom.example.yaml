@@ -4840,7 +4840,8 @@ settings:
   # deadline). [live]
   # live_leg_min_ms: 200
 
-  # Most live sources one namespace may hold; another add is refused. [live]
+  # Most live sources one namespace may hold; another add is refused. At most 1,000, the
+  # most one `live.source.list` page answers, so one page lists them all. [live]
   # live_sources_max_per_namespace: 50
 
   # Comma-separated hostnames or IP literals, no port, that a live source may reach on a

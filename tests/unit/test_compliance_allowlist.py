@@ -257,6 +257,82 @@ async def test_the_erasure_probe_reads_one_batch_and_the_rest_as_the_file_is_wri
     assert rest == [f"e{i}" for i in range(sections.STATUS_READS, 10)]
 
 
+# The counts of a person receipt that take in what the erasure purged or left in
+# namespaces outside the reader's view: the one part of it such items may change.
+OUTSIDE_COUNTS = frozenset(
+    {"decisions_purged", "decisions_outside_scope", "derived_outside_scope", "outside_left"}
+)
+
+
+async def test_a_person_receipt_is_the_same_whatever_the_person_holds_out_of_view(
+    monkeypatch,
+) -> None:
+    """A person erasure's receipt in the pack is the same bytes whether or not the person
+    held items in a namespace the exporter's view hides, but for the counts that take
+    them in: that namespace, where it purged a decision and left a decision and a derived
+    row, is named nowhere."""
+    from server.auth.jwt import AuthInfo
+    from server.auth.org_view import OrgWideView
+    from server.erasure.app import handlers, speaker_derived
+    from server.insights.app.compliance import json_line
+    from server.operations.base import Role
+    from tests.unit import speaker_world as sw
+
+    async def view(auth: Any, org: str) -> OrgWideView:
+        return OrgWideView(frozenset({"vault"}), None)
+
+    async def no_waits(org: str, erasure_id: str) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(handlers, "org_wide_view", view)
+    monkeypatch.setattr(speaker_derived.waits_store, "derived_waits", no_waits)
+    exporter = AuthInfo(
+        subject="dana@acme.com",
+        org=sw.ORG,
+        namespaces=("*",),
+        roles=(Role.ADMIN,),
+        is_service_account=False,
+    )
+    saga = {"org": sw.ORG, "scope_value": sw.stored(sw.request(namespaces=[sw.NS]))}
+
+    async def receipt(reached: list[str], counts: dict[str, int]) -> dict[str, Any]:
+        """`erasure.status`'s person fields for the exporter, as the handler sets them."""
+        out = ErasureStatusOutput(
+            found=True, erasure_id=sw.ERASURE_ID, org=sw.ORG, scope_type="speaker"
+        )
+        handlers._set_speaker_counts(out, counts)
+        await handlers._set_derived_fields(out, sw.ORG, counts)
+        await handlers._set_outside_fields(out, exporter, saga, reached, counts)
+        return out.model_dump(mode="json")
+
+    async def erasures_file(answer: dict[str, Any]) -> bytes:
+        async def requested_page(org: str, *, cursor: str | None, limit: int):
+            return [(sw.ERASURE_ID, datetime(2026, 1, 15, tzinfo=UTC))], None
+
+        async def status(erasure_id: str) -> dict[str, Any]:
+            return answer
+
+        monkeypatch.setattr(sections.erasures, "requested_page", requested_page)
+        monkeypatch.setattr(sections.erasures, "status", status)
+        pages = sections.READERS["erasures"].pages(sw.ORG, WINDOW)
+        return b"".join([json_line(r) async for page in pages for r in page])
+
+    alone = await erasures_file(await receipt([sw.NS], {"decisions_purged": 1}))
+    beside = await erasures_file(
+        await receipt(
+            [sw.NS, "vault"],
+            {"decisions_purged": 2, "decisions_outside_scope": 1, "derived_outside_scope": 1},
+        )
+    )
+    assert alone != beside
+    assert b"vault" not in alone + beside
+
+    def rest(line: bytes) -> dict[str, Any]:
+        return {k: v for k, v in json.loads(line).items() if k not in OUTSIDE_COUNTS}
+
+    assert rest(alone) == rest(beside)
+
+
 async def test_the_key_history_holds_public_keys_only(monkeypatch) -> None:
     keys = fake_audit_key(monkeypatch)
     keys.rotate()

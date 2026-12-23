@@ -14,8 +14,9 @@ called on the namespaces the caller's org-wide reads admit (`in_scope`, read onc
 in name order, a few namespaces at once, through its op's own gate at its role, so a
 namespace the gate refuses adds nothing and leaves no mark. A read that hid what it
 should have answered because a read it needed failed stops the pack. Their rows' keys are
-all listed by hand. `residency` reads no org's rows: the deployment's statement and where
-its settings keep and send tenant data, the same in every pack.
+all listed by hand. `residency` reads no org's rows: the deployment's statement, then its
+stores, its model, rerank and extractor endpoints and its trace destinations as its
+settings name them (`residency_places`), the same in every pack.
 """
 
 from __future__ import annotations
@@ -39,7 +40,7 @@ from server.core.ch import get_client, query_step_tag
 from server.core.datetimes import as_aware_utc, iso_utc_ms
 from server.core.embedding_space import configured_provider
 from server.core.errors import BackendUnavailableError
-from server.core.provider_keys import rerank_key
+from server.core.provider_keys import RERANK_KEY_NAMES, rerank_key
 from server.embedding import gemini
 from server.erasure.app import as_caller as erasures
 from server.identity.app import account_admin, admin_users
@@ -64,6 +65,7 @@ from server.llm.client import provider_key_missing
 from server.memory.app import rerank
 from server.operations.base import Role
 from server.settings import settings
+from server.settings.catalog import upper_bound
 
 PAGE = 500  # not a setting: rows per receipt or erasure read, the most an erasure.list page
 # not a setting: rows per audit statement. A page reads its month's rows older than its
@@ -71,13 +73,6 @@ PAGE = 500  # not a setting: rows per receipt or erasure read, the most an erasu
 AUDIT_PAGE = 5_000
 STATUS_READS = 4  # not a setting: erasure.status reads of one page in flight at once
 PAGE_CANARIES = 1000  # not a setting: canary rows per keyset read
-# not settings: each listing's largest page, so a section reads as few pages as it may.
-USERS_PAGE = 1000
-GRANTS_PAGE = 500
-DELEGATIONS_PAGE = 200
-CREDENTIALS_PAGE = 500
-LIVE_SOURCES_PAGE = 1000
-HOLDS_PAGE = 200
 # not a setting: namespaces whose listings a section reads at once, kept in name order.
 NAMESPACE_READS = 4
 # The live source fields a governance row is built from, so the listing reads no
@@ -551,20 +546,23 @@ class _Scopes:
             return self._names[org]
 
 
-# The namespaces in scope of the pack being made (`one_scope`); None outside a pack.
+# The namespaces in scope of the pack being made (`cache_scope_for_pack`); None outside a
+# pack.
 _pack_scopes: ContextVar[_Scopes | None] = ContextVar("compliance_pack_scopes", default=None)
 
 
-def one_scope() -> None:
-    """Read each org's namespaces in scope once for the rest of this context: the pack's
-    plan, its probe and its stream then walk one list."""
+def cache_scope_for_pack() -> None:
+    """From here on in this context, and in the tasks it starts, `in_scope` reads each
+    org's namespaces in scope once: `compliance.plan_window` calls it, so the pack's plan,
+    the route's probe and its stream, which run in the request's context, walk one list.
+    Outside a pack, each `in_scope` call reads the list again."""
     _pack_scopes.set(_Scopes())
 
 
 async def in_scope(org: str) -> list[str]:
     """The namespaces `org` holds rows in that the caller's org-wide reads admit, as
     `audit.list` admits them, sorted: the one list every per-namespace section walks, read
-    once a pack (`one_scope`)."""
+    once a pack (`cache_scope_for_pack`)."""
     scopes = _pack_scopes.get()
     return await _read_scope(org) if scopes is None else await scopes.of(org)
 
@@ -619,12 +617,21 @@ async def answer(name: str, org: str, namespace: str | None, **args: Any) -> dic
     return out.model_dump(mode="json")
 
 
+def largest_page(name: str) -> int:
+    """The most rows op `name`'s listing answers a page, its input's `limit` bound: a
+    section asks for that many, so it reads as few pages as it may."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    return upper_bound(OPERATIONS_BY_NAME[name].input_model, "limit")
+
+
 async def _paged(
     name: str, org: str, namespace: str | None, key: str, **args: Any
 ) -> AsyncGenerator[list[dict[str, Any]], None]:
     """The rows under `key` of each page of op `name`'s listing as the caller reads it
-    (`answer`), following `next_cursor` to the last page; none when it refuses the
-    caller."""
+    (`answer`), each page its largest, following `next_cursor` to the last page; none when
+    it refuses the caller."""
+    args["limit"] = largest_page(name)
     while (out := await answer(name, org, namespace, **args)) is not None:
         yield out[key]
         if not (cursor := out["next_cursor"]):
@@ -674,17 +681,21 @@ def _json_time(at: datetime | None) -> str | None:
 
 class _Grants(_Listing):
     """`grants.list` on each namespace in scope, its pages in the read's order, each row
-    with its namespace and the person's `last_active` as `admin.users` lists it
-    (`admin_users.last_active`), read once a subject, for the new subjects of each batch of
-    namespaces. The estimate reads the scope the walk reads, then is `admin.users`' count
-    of users times its first page's grants per user."""
+    with its namespace and the person's `last_active` as `admin.users` lists it, read for
+    every person of the org in one statement before the first namespace
+    (`admin_users.last_active`). The estimate reads the scope the walk reads, then is
+    `admin.users`' count of users times its first page's grants per user."""
 
     name = "grants"
 
     async def estimate(self, org: str, window: Window) -> int:
         await in_scope(org)  # what the walk could not tell refuses the plan, as the walk
         first = await answer(
-            "admin.users", org, None, include_service_accounts=True, limit=USERS_PAGE
+            "admin.users",
+            org,
+            None,
+            include_service_accounts=True,
+            limit=largest_page("admin.users"),
         )
         if first is None or not first["users"]:
             return 0
@@ -693,19 +704,19 @@ class _Grants(_Listing):
 
     async def _rows(self, org: str) -> AsyncGenerator[list[dict[str, Any]], None]:
         async def grants(ns: str) -> list[list[dict[str, Any]]]:
-            listed = _paged("grants.list", org, ns, "rows", limit=GRANTS_PAGE)
-            return [[{**r, "namespace": ns} for r in page] async for page in listed]
+            async with aclosing(_paged("grants.list", org, ns, "rows")) as listed:
+                return [[{**r, "namespace": ns} for r in page] async for page in listed]
 
-        last_active: dict[str, str | None] = {}
-        async for read in _by_namespace(await in_scope(org), grants):
-            new = {r["subject"] for pages in read for page in pages for r in page}
-            new -= last_active.keys()
-            found = await admin_users.last_active(org, new)
-            last_active |= {s: _json_time(found.get(s)) for s in new}
+        namespaces = await in_scope(org)
+        last_active = await admin_users.last_active(org) if namespaces else {}
+        async for read in _by_namespace(namespaces, grants):
             for pages in read:
                 for page in pages:
                     yield [
-                        project("grants", {**r, "last_active": last_active[r["subject"]]})
+                        project(
+                            "grants",
+                            {**r, "last_active": _json_time(last_active.get(r["subject"]))},
+                        )
                         for r in page
                     ]
 
@@ -723,11 +734,10 @@ class _Bots(_Listing):
         registered = [r for r in await machines.listed() if r["org"] == org]
         bots = await account_admin.registry_bots(current_auth(), registered)
         yield [project("bots", b) for b in bots]
-        consents = _paged(
-            "delegation.list", org, None, "delegations", scope="org", limit=DELEGATIONS_PAGE
-        )
-        async for page in consents:
-            yield [project("bots", d) for d in page]
+        consents = _paged("delegation.list", org, None, "delegations", scope="org")
+        async with aclosing(consents) as pages:
+            async for page in pages:
+                yield [project("bots", d) for d in page]
 
 
 class _Credentials(_Listing):
@@ -737,11 +747,10 @@ class _Credentials(_Listing):
     name = "credentials"
 
     async def _rows(self, org: str) -> AsyncGenerator[list[dict[str, Any]], None]:
-        listed = _paged(
-            "credentials.list", org, None, "credentials", scope="org", limit=CREDENTIALS_PAGE
-        )
-        async for page in listed:
-            yield [project("credentials", c) for c in page]
+        listed = _paged("credentials.list", org, None, "credentials", scope="org")
+        async with aclosing(listed) as pages:
+            async for page in pages:
+                yield [project("credentials", c) for c in page]
 
 
 def _source_row(namespace: str, source: Mapping[str, Any]) -> dict[str, Any]:
@@ -802,20 +811,20 @@ class _Governance(_Listing):
             page: list[dict[str, Any]] = []
             if (sources := await answer("knowledge.source.list", org, ns)) is not None:
                 page += [project("governance", _source_row(ns, s)) for s in sources["sources"]]
+            # One page: the listing has no cursor, and its largest page holds as many
+            # live sources as `live_sources_max_per_namespace` lets a namespace hold.
             live = await answer(
-                "live.source.list", org, ns, fields=list(LIVE_FIELDS), limit=LIVE_SOURCES_PAGE
+                "live.source.list",
+                org,
+                ns,
+                fields=list(LIVE_FIELDS),
+                limit=largest_page("live.source.list"),
             )
             if live is not None:
                 page += [project("governance", _live_row(ns, s)) for s in live["sources"]]
-            holds = _paged(
-                "knowledge.legal_hold.list",
-                org,
-                ns,
-                "holds",
-                include_released=True,
-                limit=HOLDS_PAGE,
-            )
-            held = [[project("governance", h) for h in p] async for p in holds]
+            holds = _paged("knowledge.legal_hold.list", org, ns, "holds", include_released=True)
+            async with aclosing(holds) as pages:
+                held = [[project("governance", h) for h in p] async for p in pages]
             return [[*page, *trackers.get(ns, [])], *held]
 
         async for read in _by_namespace(namespaces, listed):
@@ -834,17 +843,22 @@ def _hosted_root_sends(setting: str) -> bool:
 
 
 def residency_places() -> list[Place]:
-    """Where the deployment keeps and sends tenant data, as its settings are now: its
-    ClickHouse server (none in-process), its Postgres, its document bucket (the endpoint's
-    host, or with AWS S3 its region), each extractor, every model endpoint that carries
-    tenant content (`settings.model_endpoints`) a call may go to, and the providers placed
-    by a region or a fixed API: Bedrock and Vertex AI while they serve or their region is
-    set, where a job's model may name them, Gemini's embedding API while it embeds, and
-    Cohere's rerank API while its key is set and no gateway is required."""
+    """The places the settings name, as they are now, that keep or receive tenant data: the
+    ClickHouse server (none in-process) and the analyst compute on the same data, the
+    Postgres, the document bucket (the endpoint's host, or with AWS S3 its region), each
+    extractor, every model endpoint that carries tenant content (`settings.model_endpoints`)
+    a call may go to, the providers placed by a region or a fixed API (Bedrock and Vertex
+    AI while they serve or their region is set, where a job's model may name them,
+    Gemini's embedding API while it embeds, and Cohere's rerank API while its key is set
+    and no gateway is required), and the trace destinations: the OTLP collector while
+    spans are exported there, and Langfuse while it is configured. Each names the setting,
+    environment variable or dashboard page that places it."""
     s = settings
     places: list[Place] = []
     if s.storage == "clickhouse":
         places.append(Place("store", "ch_host", "host", host_of(s.ch_host)))
+        if s.ch_analyst_host:  # a second compute that runs statements on the same data
+            places.append(Place("store", "ch_analyst_host", "host", host_of(s.ch_analyst_host)))
     if s.pg_dsn:
         places.append(Place("store", "pg_dsn", "host", dsn_host(s.pg_dsn)))
     # Named while objects may lie there: the bucket is required as long as any does.
@@ -873,13 +887,23 @@ def residency_places() -> list[Place]:
         places.append(Place("provider", named, "host", host_of(gemini.ORIGIN)))
     # `builtin:cohere`, which a namespace may pick, is refused while the gateway is required.
     if rerank_key("cohere") and not s.gateway_required():
-        places.append(Place("provider", "COHERE_API_KEY", "host", host_of(rerank.COHERE_ORIGIN)))
+        key_name = RERANK_KEY_NAMES["cohere"][0]
+        places.append(Place("provider", key_name, "host", host_of(rerank.COHERE_ORIGIN)))
+    # Spans name the org, namespace and user, and carry prompt and completion text where
+    # capture is consented; the "ch" exporter writes them to the ClickHouse named above.
+    if s.otel_enabled and s.otel_exporter != "ch" and s.otel_exporter_otlp_endpoint:
+        endpoint = host_of(s.otel_exporter_otlp_endpoint)
+        places.append(Place("telemetry", "otel_exporter_otlp_endpoint", "host", endpoint))
+    # Configured, it is sent the spans, and the erasure saga deletes from it.
+    if s.langfuse_url and s.langfuse_admin_token:
+        places.append(Place("telemetry", "langfuse_url", "host", host_of(s.langfuse_url)))
     return places
 
 
 class _Residency:
-    """The deployment's residency statement, then where its settings keep and send tenant
-    data, the same in every pack of the deployment: it reads no org's rows."""
+    """The deployment's residency statement, then the places its settings name that keep or
+    receive tenant data (`residency_places`), the same in every pack of the deployment: it
+    reads no org's rows."""
 
     name = "residency"
 

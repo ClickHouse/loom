@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import io
 import zipfile
-from collections.abc import Collection, Mapping
+from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 
@@ -41,7 +41,7 @@ class World:
         self.bots: dict[str, dict[str, Any]] = {}  # each bot as the listing answers it
         self.active: dict[tuple[str, str], datetime] = {}  # (org, subject): last activity
         self.calls: list[tuple[str, str, str | None, dict[str, Any]]] = []
-        self.activity_reads: list[tuple[str, list[str]]] = []
+        self.activity_reads: list[str] = []  # the org of each activity read
 
     def serve(self, op: str, org: str, namespace: str | None, *pages: dict[str, Any]) -> None:
         """`op`'s answer pages on (org, namespace), each over its empty answer; the pages
@@ -71,10 +71,9 @@ class World:
         async def registry_bots(info: Any, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             return [self.bots[r["name"]] for r in rows]
 
-        async def last_active(org: str, subjects: Collection[str]) -> dict[str, datetime]:
-            if subjects:  # none reads nothing, as the helper's own read
-                self.activity_reads.append((org, sorted(subjects)))
-            return {s: at for (o, s), at in self.active.items() if o == org and s in subjects}
+        async def last_active(org: str) -> dict[str, datetime]:
+            self.activity_reads.append(org)
+            return {s: at for (o, s), at in self.active.items() if o == org}
 
         monkeypatch.setattr(sections, "answer", self.answer)
         monkeypatch.setattr(sections, "in_scope", in_scope)

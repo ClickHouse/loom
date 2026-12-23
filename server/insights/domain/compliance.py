@@ -95,8 +95,8 @@ ROW_BYTES: Final[Mapping[str, int]] = {
 class Place(NamedTuple):
     """A place the deployment keeps or sends tenant data, as a residency row names it."""
 
-    kind: str  # the row's kind: "store" or "provider"
-    setting: str  # the setting that names the place
+    kind: str  # the row's kind: "provider", "store" or "telemetry"
+    setting: str  # the setting, environment variable or dashboard page that places it
     key: Literal["host", "region"]
     value: str  # its host or region
 

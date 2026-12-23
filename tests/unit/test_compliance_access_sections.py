@@ -221,7 +221,7 @@ async def test_a_pack_reads_its_namespaces_in_scope_once(monkeypatch) -> None:
         return ["team"]
 
     monkeypatch.setattr(sections, "_read_scope", read)
-    sections.one_scope()
+    sections.cache_scope_for_pack()
     with pytest.raises(BackendUnavailableError):
         await sections.in_scope("acme")
     both = await asyncio.gather(sections.in_scope("acme"), sections.in_scope("acme"))
@@ -287,28 +287,29 @@ async def test_grants_walk_the_namespaces_in_name_order_with_each_persons_last_a
     ]
     read = [(ns, args.get("cursor")) for name, _, ns, args in world.calls if name == "grants.list"]
     assert read == [("alpha", None), ("team", None), ("team", "1")]
-    # Each subject's activity is read once, for the namespaces read together.
-    assert world.activity_reads == [
-        ("acme", ["ana@example.com", "bo@example.com", "cy@example.com"])
-    ]
+    # Every person's activity is read once, before the first namespace.
+    assert world.activity_reads == ["acme"]
     # Two users with three grants between them: three rows' worth.
     assert await sections.READERS["grants"].estimate("acme", WINDOW) == 3 * 200
 
 
-async def test_grants_read_each_persons_activity_once_whatever_namespaces_hold_them(
+async def test_grants_read_the_orgs_activity_once_whatever_namespaces_hold_them(
     monkeypatch,
 ) -> None:
-    """Namespaces past one batch read together: a subject read for an earlier batch is not
-    read again, and a batch with no new subject reads no activity."""
+    """Namespaces past one batch, each naming its own person, read every person's activity
+    in one read; a scope with no namespace reads none."""
     world = World().install(monkeypatch)
     names = [f"ns-{i}" for i in range(sections.NAMESPACE_READS * 2 + 1)]
     world.namespaces["acme"] = names
-    for ns in names[:-1]:
-        world.serve("grants.list", "acme", ns, {"rows": [{"subject": "ana@example.com"}]})
-    world.serve("grants.list", "acme", names[-1], {"rows": [{"subject": "bo@example.com"}]})
+    for i, ns in enumerate(names):
+        world.serve("grants.list", "acme", ns, {"rows": [{"subject": f"p{i}@example.com"}]})
+    world.active[("acme", "p8@example.com")] = datetime(2026, 1, 20, 8, tzinfo=UTC)
     rows = [r for p in await section_pages("grants") for r in p]
     assert [r["namespace"] for r in rows] == names
-    assert world.activity_reads == [("acme", ["ana@example.com"]), ("acme", ["bo@example.com"])]
+    assert [r["last_active"] for r in rows] == [None] * 8 + ["2026-01-20T08:00:00Z"]
+    assert world.activity_reads == ["acme"]
+    assert [r for p in await section_pages("grants", "globex") for r in p] == []
+    assert world.activity_reads == ["acme"]
 
 
 async def test_bots_list_the_registry_then_each_consent(monkeypatch) -> None:
@@ -359,11 +360,12 @@ async def test_credentials_page_through_the_orgs_listing(monkeypatch) -> None:
         [{"credential_id": "c2"}],
     ]
     asked = [
-        (args["scope"], args.get("cursor"))
+        (args["scope"], args.get("cursor"), args["limit"])
         for name, _, _, args in world.calls
         if name == "credentials.list"
     ]
-    assert asked == [("org", None), ("org", "1")]
+    # Each page as large as the listing answers, its input's bound.
+    assert asked == [("org", None, 500), ("org", "1", 500)]
     # The estimate reads the first page alone.
     world.calls.clear()
     assert await sections.READERS["credentials"].estimate("acme", WINDOW) == 1 * 400
@@ -408,16 +410,27 @@ async def test_governance_lists_sources_live_sources_trackers_then_holds(monkeyp
     assert "upstream_host" not in sources[1]
     assert holds == [{"hold_id": "h1", "namespace": "team", "state": "active"}]
     asked = [args for name, _, ns, args in world.calls if name == "knowledge.legal_hold.list"]
-    assert asked[0]["include_released"] is True
+    assert (asked[0]["include_released"], asked[0]["limit"]) == (True, 200)
     # The live listing is asked for the fields a row keeps, so it reads no operation,
-    # breaker, rate or pending spec.
+    # breaker, rate or pending spec, in its one largest page.
     [live] = [args for name, _, _, args in world.calls if name == "live.source.list"]
     assert live["fields"] == ["name", "source_id", "engine", "credential_mode", "host"]
+    assert live["limit"] == 1000
     # The estimate is a row a namespace in scope, and reads no listing.
     world.calls.clear()
     world.namespaces["acme"] = ["team", "alpha", "beta"]
     assert await sections.READERS["governance"].estimate("acme", WINDOW) == 3 * 1024
     assert world.calls == []
+
+
+def test_one_live_listing_page_holds_every_live_source_a_namespace_may_hold() -> None:
+    """`live.source.list` has no cursor, so governance reads one page of it a namespace:
+    the setting that bounds a namespace's live sources cannot pass that page."""
+    from server.settings import Settings
+    from server.settings.catalog import upper_bound
+
+    most = upper_bound(Settings, "live_sources_max_per_namespace")
+    assert most <= sections.largest_page("live.source.list")
 
 
 async def test_a_section_with_no_row_yields_a_page_and_no_row(monkeypatch) -> None:

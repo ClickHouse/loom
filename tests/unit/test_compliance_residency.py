@@ -1,10 +1,11 @@
 """The evidence pack's residency and upstream hosts: a host is all a setting or an origin
-gives, the residency file names every place the settings keep or send tenant data (each
-model endpoint a call may go to, the assistant's, a rerank endpoint's, the native
-providers' regions and API hosts, Cohere's rerank API, AWS S3's region) and none that
-holds nothing or sends nothing, is the same bytes in every org's pack and reads no org's
-rows, each native source kind has a pinned origin, a source a worker holds names none, and
-an org's governance file names only the upstreams its own listings show."""
+gives, the residency file names the stores, endpoints and trace destinations the settings
+keep or send tenant data to (each model endpoint a call may go to, the assistant's, a
+rerank endpoint's, the native providers' regions and API hosts, Cohere's rerank API, AWS
+S3's region, the analyst compute, the OTLP collector and Langfuse) and none that holds
+nothing or is sent nothing, is the same bytes in every org's pack and reads no org's rows,
+each native source kind has a pinned origin, a source a worker holds names none, and an
+org's governance file names only the upstreams its own listings show."""
 
 from __future__ import annotations
 
@@ -105,6 +106,12 @@ QUIET = {
     "vertex_location": "",
     "inference_gateway_required": False,
     "inference_token_url": "",
+    "ch_analyst_host": "",
+    "otel_enabled": True,
+    "otel_exporter": "",
+    "otel_exporter_otlp_endpoint": "",
+    "langfuse_url": "",
+    "langfuse_admin_token": "",
 }
 
 
@@ -205,6 +212,37 @@ def test_cohere_reranking_names_its_api_host_while_it_may_send(monkeypatch) -> N
     assert cohere not in _places(monkeypatch)
     gated = _places(monkeypatch, cohere_key="cohere-key", inference_gateway_required=True)
     assert cohere not in gated
+
+
+def test_the_analyst_compute_and_the_trace_destinations_are_named(monkeypatch) -> None:
+    """The analyst compute runs statements on the same data; spans, which name the org and
+    the user and may carry prompt text, go to the OTLP collector while they are exported
+    there and to Langfuse while it is configured."""
+    found = _places(
+        monkeypatch,
+        ch_analyst_host="analyst.example.com",
+        otel_exporter_otlp_endpoint="https://u:p@otel.example.com:4318/",
+        langfuse_url="https://traces.example.com",
+        langfuse_admin_token="pk-lf-1:sk-lf-2",
+    )
+    assert {
+        Place("store", "ch_analyst_host", "host", "analyst.example.com"),
+        Place("telemetry", "otel_exporter_otlp_endpoint", "host", "otel.example.com"),
+        Place("telemetry", "langfuse_url", "host", "traces.example.com"),
+    } <= found
+    # In-process ClickHouse, spans written to ClickHouse and a Langfuse URL with no key
+    # name none of them, and neither does a collector with OTel off.
+    quiet = _places(
+        monkeypatch,
+        storage="chdb",
+        ch_analyst_host="analyst.example.com",
+        otel_exporter="ch",
+        otel_exporter_otlp_endpoint="https://otel.example.com",
+        langfuse_url="https://traces.example.com",
+    )
+    assert {p.setting for p in quiet} == {"openai_base_url", "anthropic_base_url"}
+    off = _places(monkeypatch, otel_enabled=False, otel_exporter_otlp_endpoint="otel.example.com")
+    assert "otel_exporter_otlp_endpoint" not in {p.setting for p in off}
 
 
 def test_an_extractor_and_each_routed_extractor_are_named(monkeypatch) -> None:

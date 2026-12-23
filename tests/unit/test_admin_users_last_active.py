@@ -30,7 +30,10 @@ class _CH:
         params = params or {}
         if "loom.audit_log" in sql:
             named = {v for p in params.values() if isinstance(p, list) for v in p}
-            return [{**r, "subject": r["actor"]} for r in _AUDIT if r["actor"] in named]
+            # A read that names no actor reads every actor of the org.
+            return [
+                {**r, "subject": r["actor"]} for r in _AUDIT if not named or r["actor"] in named
+            ]
         if "uniqExact" in sql:
             return [{"n": 2}]
         if "SELECT DISTINCT subject" in sql:
@@ -80,11 +83,12 @@ async def test_last_active_reads_the_actor_a_memory_write_records(
     }
 
 
-async def test_the_last_activity_of_named_subjects_is_the_listings(
+async def test_every_subjects_last_activity_is_the_listings_in_one_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """`last_active` answers the named subjects' last activity as the listing does, in one
-    read, leaves out a subject with none, and reads nothing for no subject."""
+    """`last_active` answers each subject's last activity as the listing does, under either
+    form its actor takes, for every subject of the org in one read; a pipeline's own actor
+    answers for no subject."""
     from server.identity.app import admin_users as h
 
     sent: list[str] = []
@@ -95,8 +99,7 @@ async def test_the_last_activity_of_named_subjects_is_the_listings(
             return await super().query_all(sql, params)
 
     monkeypatch.setattr(h, "get_client", lambda: _Counting())
-    found = await h.last_active("o", ["ann", "sa:ci-bot", "nobody"])
-    assert found == {"ann": datetime(2026, 9, 3), "sa:ci-bot": datetime(2026, 9, 2)}
+    found = await h.last_active("o")
     assert len(sent) == 1
-    assert await h.last_active("o", []) == {}
-    assert len(sent) == 1
+    assert (found["ann"], found["sa:ci-bot"]) == (datetime(2026, 9, 3), datetime(2026, 9, 2))
+    assert "curator" not in found

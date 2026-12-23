@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -262,12 +261,28 @@ async def _last_active(ch: Any, org: str, subjects: list[str]) -> tuple[dict[str
     return last, people
 
 
-async def last_active(org: str, subjects: Collection[str]) -> dict[str, datetime]:
-    """Each of `subjects`' last audit event in `org`, the `last_active` `admin.users` lists
-    it with, in one read; a subject with none is left out."""
-    if not subjects:
-        return {}
-    return (await _last_active(get_client(), org, list(subjects)))[0]
+async def last_active(org: str) -> dict[str, datetime]:
+    """Each subject's last audit event in `org`, the `last_active` `admin.users` lists it
+    with (`_last_active`), for every subject at once: one statement over the org's audit
+    rows, whatever number of people a reader then looks up. A subject with none is left
+    out."""
+    rows = await get_client().query_all(
+        """
+        SELECT actor, max(ts) AS last_active
+        FROM loom.audit_log
+        WHERE org = {org:String}
+        GROUP BY actor
+        """,
+        params={"org": org},
+    )
+    last: dict[str, datetime] = {}
+    for r in rows:
+        # The subject of a `human:` or `process:` actor, else the bare subject some events
+        # write (a pipeline's own actor, which names no subject, is kept as it is).
+        subj = trust.subject_of(str(r["actor"])) or str(r["actor"])
+        if subj not in last or r["last_active"] > last[subj]:
+            last[subj] = r["last_active"]
+    return last
 
 
 def _is_service_account(subject: str, person: bool) -> bool | None:
