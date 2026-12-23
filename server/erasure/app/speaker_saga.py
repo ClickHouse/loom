@@ -211,6 +211,11 @@ class SpeakerDeliveriesOwed(Exception):
     """More documents of a namespace wait for delivery to ClickHouse than one read lists."""
 
 
+class SpeakerHeadsUnpublished(Exception):
+    """Listed documents of a namespace have a head ClickHouse does not hold at its
+    version: the step waits for the reconcile after a ClickHouse restore to publish them."""
+
+
 # ============================================================
 # The run
 # ============================================================
@@ -1391,6 +1396,18 @@ async def _late_quoting(run: SpeakerRun, ns: str, plans: Sequence[tuple[LoadedDo
     await _drop_answer_caches(run.org, {ns, *(k[0] for k in late)})
 
 
+async def _refuse_unpublished(run: SpeakerRun, ns: str, uris: Sequence[str]) -> None:
+    """Fail the step while a document of `uris`, listed and read as neither live nor
+    deleted, has a head the full read leaves out (`speaker_documents.unpublished_heads`):
+    the person's turns are in that head, so the address is not recorded as gone."""
+    waiting = await speaker_documents.unpublished_heads(run.org, ns, uris)
+    if waiting:
+        raise SpeakerHeadsUnpublished(
+            f"{len(waiting):,} documents of {quoted_name(ns)} have a head ClickHouse does not "
+            "hold; `loom reconcile --restored clickhouse` publishes them"
+        )
+
+
 async def _remove_deleted(
     run: SpeakerRun,
     ns: str,
@@ -1403,10 +1420,13 @@ async def _remove_deleted(
     record, so no restore brings it back (`speaker.purge_versions` purges it whole). Never
     rewritten: a new live revision would undelete it. A listed document whose deleted
     head holds none of the person's turns, or that has no head at all, is judged gone
-    (`_record_gone`)."""
+    (`_record_gone`); one whose head ClickHouse does not hold at its version fails the
+    step (`_refuse_unpublished`)."""
     loaded = await speaker_documents.load_deleted(run.org, ns, page)
     plans: dict[str, Plan] = {}
-    left: dict[str, LoadedDoc | None] = {u: None for u in page if u in not_live and u not in loaded}
+    unread = [u for u in page if u in not_live and u not in loaded]
+    await _refuse_unpublished(run, ns, unread)
+    left: dict[str, LoadedDoc | None] = dict.fromkeys(unread)
     for u, d in loaded.items():
         if (p := plan_document(run, ns, d, sel)) is None:
             continue

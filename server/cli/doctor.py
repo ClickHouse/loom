@@ -620,7 +620,7 @@ def _doctor_keeper_check(settings: Any) -> tuple[str, str, str]:
 # idempotency key (ClickHouse-only: under the Postgres authority a task is a Postgres row),
 # the single coverage ready event, the bucket walk and user erasure of document originals,
 # and a knowledge delete's read after a restore (under the Postgres authority also the read
-# that drops a head ClickHouse no longer holds, an erasure's read of the document ids it
+# that confirms a head ClickHouse does not hold, an erasure's read of the document ids it
 # refuses afterwards and the originals sweep's ClickHouse read after its read of the
 # unpublished commits), a skill save's compare-and-set and per-namespace bounds, the archive
 # gate of a skill fetch (an archive another replica acknowledged stops the fetch serving),

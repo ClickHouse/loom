@@ -838,6 +838,27 @@ async def test_more_owed_documents_than_one_read_lists_name_the_namespace_as_a_q
     assert f"documents of {quoted_name(name)} wait" in str(e.value)
 
 
+# Fails when a listed document the reads answer no row of is recorded gone while Postgres
+# holds a head of it that ClickHouse does not: that head keeps the person's turns.
+async def test_a_listed_document_with_a_head_clickhouse_does_not_hold_fails_the_rewrite(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[Any] = []
+
+    async def unpublished(org: str, ns: str, uris: Any) -> list[str]:
+        asked.append((ns, list(uris)))
+        return list(uris)
+
+    monkeypatch.setattr(speaker_saga.speaker_documents, "unpublished_heads", unpublished)
+    run = _run(world, selection=_selected(PLANNING))
+    with pytest.raises(speaker_saga.SpeakerHeadsUnpublished) as e:
+        await speaker_saga.step_rewrite(run)
+    assert asked == [(NS, [PLANNING])]
+    assert f"1 documents of {quoted_name(NS)} have a head ClickHouse does not hold" in str(e.value)
+    assert world.recorded("erased", NS) == world.recorded("already_removed", NS) == {}
+    assert world.rewritten == []
+
+
 async def test_recorded_decisions_are_purged_a_batch_at_a_time(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

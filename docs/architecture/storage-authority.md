@@ -675,14 +675,17 @@ measure kept plain beside its ciphertext. A delivery claimed for publication is 
 its own publish, so one that cannot be opened fails alone. Whatever deletes a source's last
 head and owed delivery deletes the source's key in its transaction, holding the namespace's
 document lock alone, so no commit is between making a key and committing the rows sealed
-under it: the erasure step, a document's purge and a writer taking a commit back
-(`pg_documents.drop_version`). The erasure
-step and a purge count the delete on the org's key partition, and a purge rewrites the
+under it: the erasure step, a document's purge, a writer taking a commit back
+(`pg_documents.drop_version`) and, after a Postgres restore, the reconcile's delete of
+the head of a purged document (`pg_documents.drop_purged`). The erasure
+step, a purge and that reconcile count the delete on the org's key partition, and a purge
+rewrites the
 partition after its deletes, before it reports a document done or audits it `purged`
 (`document_purge.purge_documents`), as a decision purge does before its edges. The
 `knowledge_document_purge` worker purges an org's batches of a pass first and rewrites once
-for all of them, so a pass rewrites a partition once an org, not once a batch; a take-back
-is no erasure's and rewrites nothing. The head's row lock alone would not keep a commit
+for all of them, so a pass rewrites a partition once an org, not once a batch; the
+reconcile rewrites the partition of each org a key went from once, after its last page; a
+take-back is no erasure's and rewrites nothing. The head's row lock alone would not keep a commit
 out: a first commit of the source, which found no head to lock, may hold the key of a head
 another first commit wrote since, and once that head and its key are deleted, the first
 commit's insert of its head no longer conflicts and commits rows sealed under a deleted
@@ -2890,11 +2893,22 @@ writer read, and of two concurrent first commits the second is refused. A head t
 ClickHouse nothing while ClickHouse holds no row at its version (an erasure can leave
 older writers' rows), confirmed by a sequentially consistent read (exact on ClickHouse
 Cloud and a single server; a replicated cluster sends every Loom process to one replica,
-[ClickHouse](clickhouse.md)), is not served and is kept: no read deletes a head. A write
-of its source is refused with 409 until `loom reconcile --restored clickhouse --apply`
-publishes the head again
-([restoring one store](../operations/backup-and-recovery.md#restoring-one-store)) or an
-erasure of its scope deletes it. The retention TTL on `loom.documents` (`LOOM_RETENTION_DOCUMENTS_DAYS`, a
+[ClickHouse](clickhouse.md)), is not served and is kept: no read deletes a head. The two
+reads of the facts of a head, `revision_heads` and `document_heads`, do not confirm it
+and answer such a head. A write of its source is refused with 409, one that names a
+revision (`expected_revision`) answers `conflict`, and a delete of it, alone or in a
+list, answers the same and deletes and records nothing, until
+`loom reconcile --restored clickhouse --point <time> --apply` publishes the head again
+([restoring one store](../operations/backup-and-recovery.md#restoring-one-store)). A 409
+that repeats after a fresh read of the source is a head not yet published: the caller
+does not retry it. A user or namespace erasure deletes such a head; a speaker erasure
+fails its `speaker.rewrite` step while a document it lists has one, and completes once
+the head is published. After a Postgres restore,
+`loom reconcile --restored postgres --point <time> --apply` deletes the head, live or
+deleted, of each document whose privacy removal record reads `purged`, with its
+deliveries and its source's content key, and the reconcile of a ClickHouse restore does
+not publish such a head; a document written again at the address since carries another
+id and keeps its head. The retention TTL on `loom.documents` (`LOOM_RETENTION_DOCUMENTS_DAYS`, a
 namespace's `retention_days`) would delete ClickHouse's copy alone and leave the text in
 the head, so it is not applied under this authority, and the boot refuses the setting.
 A namespace's `retention_days` leaves the document's chunks in `loom.chunks` as well, so
@@ -2912,7 +2926,7 @@ is published.
 
 Neither ClickHouse read uses sequential consistency: every write that made a document
 live committed its head, and the head answers for the caller's own write. A source with
-no head (a commit taken back, an erasure, a head the read deleted, a document written
+no head (a commit taken back, an erasure, a document written
 before the namespace had heads, a key Postgres cannot store) can only have moved toward
 deleted, absent or an earlier row. So when a read finds such a source live, it reads
 that source again with sequential consistency; the text read does so in the statement
@@ -2933,9 +2947,8 @@ chunks and parse record, and a delete its datasets, with sequential consistency,
 Postgres holds no copy of them. Under the ClickHouse authority each of these reads is
 sequentially consistent.
 
-A namespace costs at most four ClickHouse statements and two Postgres reads, plus one
-head delete for each head that confirmation does not find. A request costs at most 16
-ClickHouse statements, 8 of them sequential.
+A namespace costs at most four ClickHouse statements and two Postgres reads. A request
+costs at most 16 ClickHouse statements, 8 of them sequential.
 
 A source with no head that a lagging replica shows absent is not read again and
 answers `missing`, even when it has an earlier live row, and so does one it shows

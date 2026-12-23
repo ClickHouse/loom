@@ -20,6 +20,7 @@ from datetime import datetime
 from typing import Any, Literal
 
 from server.clients import slack
+from server.core import pg
 from server.core.background import bounded_gather
 from server.core.ch import sequential_reads
 from server.core.pg_lease import PublicationPending
@@ -280,6 +281,23 @@ async def load_deleted(org: str, ns: str, uris: Sequence[str]) -> dict[str, Load
         return {}
     rows = await documents_store.get_many_by_uris(org, ns, list(uris), include_superseded=True)
     return await _loaded(org, ns, [r for r in rows if r.superseded_at is not None])
+
+
+async def unpublished_heads(org: str, ns: str, uris: Sequence[str]) -> list[str]:
+    """Under the Postgres authority, the sources of `uris` with a head, live or deleted,
+    newer than the row the full read answers, or that it answers no row of: a head
+    ClickHouse does not hold at its version, which `load_current` and `load_deleted`
+    leave out until the reconcile after a ClickHouse restore publishes it. One read of
+    the heads, and for those that answer one of the versions the full read finds."""
+    if not uris or not pg.enabled():
+        return []
+    heads = await documents_store.document_heads(org, ns, list(uris), deleted=True, own_write=True)
+    if not heads:
+        return []
+    read = await documents_store.head_facts(org, ns, sorted(heads))
+    return sorted(
+        u for u, head in heads.items() if int(read.get(u, {}).get("version", 0)) < head.version
+    )
 
 
 @dataclass(frozen=True, slots=True)

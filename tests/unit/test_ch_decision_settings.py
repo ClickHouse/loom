@@ -853,6 +853,12 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         since=_REVOCATION.learned_at,
         ch=c,  # type: ignore[arg-type]
     ),
+    # The purged records that decide which restored heads a reconcile deletes or leaves
+    # unpublished.
+    "purged removal records": lambda c: document_removals.purged_at(
+        [("acme", "docs", "a" * 64)],
+        ch=c,  # type: ignore[arg-type]
+    ),
     "retirement switches": lambda c: switched_in(  # type: ignore[arg-type]
         "acme", ["docs", "wiki"], limit=5, ch=c
     ),

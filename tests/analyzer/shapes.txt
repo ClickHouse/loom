@@ -2966,6 +2966,7 @@
 9acd9ea58782	SELECT count() AS n FROM loom.dataset_rows WHERE (org = {org:String} AND namespace IN {ns:Array(String)}) AND (cityHash64(namespace, source_uri) IN {f_d0:Array(UInt64)})
 9ad1e5ae4cb9	SELECT memory_key, groupUniqArray(toString(memory_id)) AS ids FROM loom.memory_versions WHERE org = {org:String} AND namespace = {ns:String} AND agent = {agent:String} AND user_id = {user:String} AND
 9ad973182e05	SELECT source_uri, version, superseded_at, revision, title, tags, metadata FROM loom.documents FINAL WHERE org = {org:String} AND namespace = {ns:String} AND source_uri IN {uris:Array(String)} AND sup
+9adc208ee1be	SELECT DISTINCT org, namespace, toString(address_sha256) AS address_sha256, toString(doc_id) AS doc_id FROM loom.document_removals FINAL WHERE (org, namespace, address_sha256) IN {at:Array(Tuple(Strin
 9adfa8216cee	ALTER TABLE loom.memory_code_link_queue DELETE WHERE (org = {org:String} AND namespace = {ns:String}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS mutations_sync = ?
 9ae45c6c5eb4	SELECT DISTINCT toString(record_id) AS rec FROM loom.memory_records WHERE org = {org:String} AND namespace = {ns:String} AND schema_name = {schema:String} AND record_id IN {recs:Array(UUID)} AND user_
 9aedaef95e2a	SELECT category_id, name, description, substring(summary, ?, ?) AS summary_excerpt, cosineDistance(embedding, {q:Array(Float32)}) AS distance FROM loom.categories FINAL WHERE org = {org:String} AND na

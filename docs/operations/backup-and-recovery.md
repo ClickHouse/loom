@@ -593,8 +593,17 @@ says; then:
    ClickHouse lacks and closes each active ClickHouse record no head holds, after running
    the first boot's record copies if the restore predates them ([storage
    layout](../architecture/storage-layout.md#deliveries)); the dry run counts both.
-   Until the reconcile ended, a document Postgres holds at a version ClickHouse lacks reads
-   as missing and refuses a write of its source with 409; the reconcile publishes it again.
+   After a ClickHouse restore, until the reconcile ended, a document whose head owes
+   ClickHouse nothing at a version ClickHouse lacks reads as missing, or at the older
+   version ClickHouse holds, and refuses a write or a delete of its source (409, or
+   `conflict` for a write with `expected_revision`); the reconcile publishes it again.
+   After a Postgres restore, the reconcile deletes the head of each document whose privacy
+   removal record reads `purged`, with its deliveries and its source's content key, and
+   takes a live one from the org's document count; the dry run counts them
+   ("heads of documents whose privacy removal is purged"). The record is in ClickHouse,
+   which that restore left as it was. The reconcile of a ClickHouse restore does not
+   publish such a head. With both stores restored, reconcile Postgres first, then
+   ClickHouse.
 5. With sign-in on, issue again what step 1 recorded, as
    [after a restore](#connected-account-authority-after-a-restore) says. Start the
    deployment. For a cell step 3 closed, reopen it with

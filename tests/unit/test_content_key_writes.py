@@ -676,7 +676,9 @@ def test_the_rewrite_step_follows_the_steps_that_delete_keys_under_postgres_only
     # confirms the purge. A source's (`DROP_KEYS`): step `pg_knowledge.delete` runs it, and
     # so do a writer's take-back and a document purge
     # (`delete_pg_knowledge_by_uris`), which `document_purge.purge_documents` alone calls
-    # and follows with the partition's rewrite, whichever erasure, worker or sync runs it. A
+    # and follows with the partition's rewrite, whichever erasure, worker or sync runs it,
+    # and the reconcile after a Postgres restore (`drop_purged`), whose one caller,
+    # `restore_reconcile.delete_purged_heads`, rewrites the partition after its pages. A
     # new caller an erasure runs names its step in KEY_DELETING_STEPS. A replay answer's key
     # is not among them: its step rewrites `loom.answer_keys` itself.
     def files(text: str) -> list[str]:

@@ -396,7 +396,7 @@ async def test_under_postgres_a_head_clickhouse_lost_serves_only_while_owed(
 
 
 @pytest.mark.asyncio
-async def test_under_postgres_a_replica_behind_the_head_never_drops_it(
+async def test_under_postgres_a_replica_behind_the_head_serves_it_after_the_sequential_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The replica read misses a row just published: the sequentially consistent read

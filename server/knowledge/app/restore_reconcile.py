@@ -1,37 +1,53 @@
 """The knowledge plane's part of `loom reconcile` (`server/cli/restore.py`): after a
 ClickHouse restore, every document head ClickHouse lost is owed again, held parked until
 the erasures ran, then released for publication. After a Postgres restore, each source a
-person changed past the point is asked for a full listing. After a restore of either
-store, every document vector index is built again."""
+person changed past the point is asked for a full listing, and the head of each document
+whose privacy removal record reads `purged` is deleted; the holds after a ClickHouse
+restore leave such a head out. After a restore of either store, every document vector
+index is built again."""
 
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
+from server.core import key_rewrite
 from server.core.ch import sequential_reads
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.knowledge.app import sources as source_ops
+from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain.sources import is_assigned, is_worker_source
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
-from server.knowledge.store import pg_datasets, pg_documents
+from server.knowledge.store import document_removals, pg_datasets, pg_documents
 from server.knowledge.store import sources as source_store
 from server.memory.domain.provenance import cli_actor
 
 log = logging.getLogger(__name__)
 
 
-async def hold(after: datetime) -> int:
+Key = tuple[str, str, str]  # (org, namespace, source_uri)
+
+
+async def hold(after: datetime, ch: Any, *, page: int = 2000) -> int:
     """Owe again every knowledge head committed after `after`, held parked; returns how
-    many."""
-    return await pg_documents.hold_for_republish(after)
+    many. The head of a document whose privacy removal record reads `purged` is left as
+    it is (`purged_heads`), read a page of those heads at a time."""
+    purged: list[Key] = []
+    at: Key | None = None
+    while heads := await pg_documents.head_page(at, page, committed_after=after):
+        keys = [(h["org"], h["namespace"], h["source_uri"]) for h in heads]
+        purged += sorted(await purged_heads(ch, keys))
+        at = keys[-1]
+    return await pg_documents.hold_for_republish(after, purged)
 
 
 async def hold_documents_behind(ch: Any, *, page: int = 2000) -> int:
     """Every Postgres document head ClickHouse holds at an older version, or not at all,
-    owed again and held, a page at a time; returns how many."""
+    owed again and held, a page at a time; returns how many. The head of a document
+    whose privacy removal record reads `purged` is left as it is (`purged_heads`)."""
     held = 0
     after: tuple[str, str, str] | None = None
     while True:
@@ -49,8 +65,63 @@ async def hold_documents_behind(ch: Any, *, page: int = 2000) -> int:
         behind = [
             k for h, k in zip(heads, keys, strict=True) if published.get(k, -1) < int(h["version"])
         ]
-        held += await pg_documents.hold_heads(behind)
+        # Fail closed at the publication: the head of a purged document is never held.
+        purged = await purged_heads(ch, behind)
+        held += await pg_documents.hold_heads([k for k in behind if k not in purged])
         after = keys[-1]
+
+
+async def _purged_by_namespace(
+    ch: Any, keys: Sequence[Key]
+) -> dict[tuple[str, str], list[tuple[str, str]]]:
+    """For the heads `keys`, each (address, document id) a privacy removal record in state
+    `purged` names at one of their addresses, by (org, namespace): one ClickHouse read for
+    the whole list (`document_removals.purged_at`)."""
+    uris = {(org, ns, address_sha256(uri)): uri for org, ns, uri in keys}
+    out: dict[tuple[str, str], list[tuple[str, str]]] = {}
+    for org, ns, address, doc_id in await document_removals.purged_at(list(uris), ch=ch):
+        out.setdefault((org, ns), []).append((uris[org, ns, address], doc_id))
+    return out
+
+
+async def purged_heads(ch: Any, keys: Sequence[Key]) -> set[Key]:
+    """The heads among `keys`, live or deleted, of documents whose privacy removal record
+    reads `purged`: a head that carries the document id such a record names at its
+    address. One written again at the address since carries another id. One ClickHouse
+    read for the list, then one Postgres read for each namespace a record names."""
+    found: set[Key] = set()
+    for (org, ns), docs in (await _purged_by_namespace(ch, keys)).items():
+        found |= {(org, ns, uri) for uri in await pg_documents.purged_heads(org, ns, docs)}
+    return found
+
+
+async def delete_purged_heads(ch: Any, *, apply: bool, page: int = 2000) -> int:
+    """After a Postgres restore: each head, live or deleted, of a document whose privacy
+    removal record reads `purged`, deleted with its deliveries and its source's content
+    key and taken from the org's document count (`pg_documents.drop_purged`), a page of
+    heads at a time; the key partition of each org a key went from is then rewritten.
+    With `apply` False nothing is deleted. Returns the heads found, or with `apply`
+    deleted."""
+    done = 0
+    rewrite: set[str] = set()
+    after: Key | None = None
+    while True:
+        heads = await pg_documents.head_page(after, page)
+        if not heads:
+            break
+        keys = [(h["org"], h["namespace"], h["source_uri"]) for h in heads]
+        for (org, ns), docs in (await _purged_by_namespace(ch, keys)).items():
+            if not apply:
+                done += len(await pg_documents.purged_heads(org, ns, docs))
+                continue
+            dropped, key_went = await pg_documents.drop_purged(org, ns, docs)
+            done += dropped
+            if key_went:
+                rewrite.add(org)
+        after = keys[-1]
+    for org in sorted(rewrite):
+        await key_rewrite.rewrite(org)
+    return done
 
 
 async def count_document_indexes() -> int:

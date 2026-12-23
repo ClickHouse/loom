@@ -22,6 +22,7 @@ on this test's namespace only. Skips without LOOM_BASE_URL and LOOM_CH_HOST.
 from __future__ import annotations
 
 import json
+import os
 import uuid
 from collections.abc import Callable
 from datetime import timedelta
@@ -339,6 +340,88 @@ def test_a_held_meeting_keeps_the_persons_turns_until_its_hold_is_released(
     )
     assert "waiting_on_holds" not in after, after
     assert run(lambda: hold_waits.run_released(org, ns)).finished == 0
+
+
+def test_a_listed_meeting_whose_head_clickhouse_does_not_hold_fails_the_erasure_until_published(
+    control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any
+) -> None:
+    """Under the Postgres authority, a meeting the preview listed whose rows ClickHouse no
+    longer holds while its head owes nothing: the erasure fails and leaves the head, which
+    holds the person's turns, and the org's document count, at its `speaker.rewrite` step.
+    Once the head is published the erasure runs again and completes, and no row of the
+    meeting holds the person's turn. Fails when the erasure records the meeting as gone:
+    it then completes with the person's turn in the head, which a publication serves."""
+    from server.core import org_quota, pg
+    from server.erasure.workers import recovery
+    from server.knowledge.app import restore_reconcile
+    from server.knowledge.store import pg_documents
+
+    if os.environ.get("LOOM_STORAGE_AUTHORITY") != "postgres":
+        pytest.skip("runs under the Postgres authority (the integration-postgres job)")
+    org, ns = unique_org("speaker-unpublished"), f"eng-{uuid.uuid4().hex[:8]}"
+    weekly = _speakers.source(org, ns, "Weekly planning", "recording")
+
+    async def seed() -> str:
+        await sources_store.insert_source(weekly)
+        return await _speakers.meeting(
+            weekly, "Planning 2026-11-03", [("Ana Ruiz", SHIP), ("Ben Ortiz", DEMO)], [ANA, BEN]
+        )
+
+    planning = run(seed)
+
+    async def head_and_count() -> tuple[Any, int, int]:
+        """The meeting's head, the org's document count and its deliveries still owed."""
+        head = await pg.fetchrow(
+            "SELECT version, revision, deleted FROM loom.knowledge_heads "
+            "WHERE org = $1 AND namespace = $2 AND source_uri = $3",
+            org,
+            ns,
+            planning,
+        )
+        counted = await pg.fetchval(org_quota.COUNT_SQL, org, org_quota.DOCUMENTS)
+        owed = await pg.fetchval(
+            "SELECT count(*) FROM loom.knowledge_deliveries WHERE org = $1 AND NOT settled", org
+        )
+        return (None if head is None else tuple(head.values())), int(counted), int(owed)
+
+    before = run(head_and_count)
+    assert before[0] is not None and before[1:] == (1, 0), before
+    admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="ada")
+    request = {"org": org, "namespaces": [ns], "identifiers": {"emails": [EMAIL]}}
+    answer = _post(control_plane_url, admin, "erasure.speaker_preview", request)
+    body = speaker_request_from_preview(
+        {"request": request, "answer": answer}, requester="ops@acme.test", reference="T-3"
+    )
+    at = {"org": org, "ns": ns, "uri": planning}
+    ch_client.command(
+        "DELETE FROM loom.documents WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND source_uri = {uri:String}",
+        parameters=at,
+    )
+    assert _rows(ch_client, org, ns, planning) == []
+
+    started = _post(control_plane_url, admin, "erasure.request", {"org": org, **body})
+    erasure_id = started["erasure_id"]
+    status = _finished(control_plane_url, admin, org, erasure_id)
+    assert status["status"] == "failed", status
+    assert status["failure_reason"] == "speaker.rewrite: SpeakerHeadsUnpublished", status
+    assert run(head_and_count) == before
+
+    async def published() -> int:
+        await pg_documents.hold_heads([(org, ns, planning)])
+        return await restore_reconcile.publish_held()
+
+    assert run(published) >= 1
+    assert any(SHIP in content for _t, content in _rows(ch_client, org, ns, planning))
+    again = run(lambda: recovery.run_pass(recovery.RecoveryConfig(stale_threshold_seconds=0)))
+    assert not again.errors, again.errors
+    status = _finished(control_plane_url, admin, org, erasure_id)
+    assert status["status"] == "completed", status
+    assert status["residue_count"] == 0, status
+    rows = _rows(ch_client, org, ns, planning)
+    assert rows
+    for _title, content in rows:
+        assert SHIP not in content and PLACEHOLDER in content and DEMO in content, content
 
 
 @pytest.mark.slow

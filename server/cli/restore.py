@@ -433,6 +433,34 @@ async def _source_requests(after: datetime, *, apply: bool, ch: Any, steps: list
     print(f"  sources changed since {after.isoformat()}, {verb}: {step.rows}")
 
 
+async def _purged_heads(ch: Any, *, apply: bool, steps: list[StepTime]) -> bool:
+    """After a Postgres restore, the head of each document whose privacy removal record
+    reads `purged` deleted with its deliveries and its source's content key, and taken
+    from its org's document count (`restore_reconcile.delete_purged_heads`): the record is
+    in ClickHouse, which the restore left as it was. The dry run counts them. False, with
+    the failure printed, when they were not all deleted or counted; then nothing else
+    runs."""
+    from server.core import governance_journal
+    from server.knowledge.app import restore_reconcile as knowledge_reconcile
+
+    with (
+        _timed(steps, "purged_heads") as step,
+        governance_journal.not_journalled("knowledge.document_purge"),
+    ):
+        found = await _run_entry(knowledge_reconcile.delete_purged_heads(ch, apply=apply))
+        if found == "failed":
+            state = "deleted" if apply else "counted"
+            print(
+                f"loom reconcile: the heads of purged documents were not {state}; run again",
+                file=sys.stderr,
+            )
+            return False
+        step.rows = found
+    verb = "deleted" if apply else "to delete"
+    print(f"  heads of documents whose privacy removal is purged, {verb}: {found}")
+    return True
+
+
 async def _records(after: datetime, *, apply: bool, ch: Any, steps: list[StepTime]) -> None:
     """After the erasures, the record projection's active keyed records made the heads
     over the keys written since `after`; the dry run counts them."""
@@ -498,7 +526,7 @@ async def _reconcile(
         # No rows: a head held both from `after` and as a head behind counts twice.
         with _timed(steps, "hold"):
             # Held first: nothing republished lands before the erasures it predates run.
-            knowledge = await knowledge_reconcile.hold(after)
+            knowledge = await knowledge_reconcile.hold(after, ch)
             behind = await knowledge_reconcile.hold_documents_behind(ch)
             print(
                 f"  knowledge heads held for publication: {knowledge} committed since, "
@@ -516,6 +544,8 @@ async def _reconcile(
             return 1
     if store == "postgres":
         await _source_requests(after, apply=True, ch=ch, steps=steps)
+        if not await _purged_heads(ch, apply=True, steps=steps):
+            return 1
     if store == "postgres" and not await _copy_refusals_back(
         [*erasures, *still_open], point, steps
     ):
@@ -608,13 +638,16 @@ async def _dry_run(
     ch: Any, store: Restored, after: datetime, *, live: bool, steps: list[StepTime]
 ) -> int:
     """What a dry run lists past the erasures and redactions: the source cleanup, after a
-    Postgres restore the sources to list in full again, the legal holds the restored
-    store is behind on, the record heads and projection records to send again or close,
-    and after a Postgres restore the instance transfers to end. Its exit code."""
+    Postgres restore the sources to list in full again and the heads of purged documents
+    to delete, the legal holds the restored store is behind on, the record heads and
+    projection records to send again or close, and after a Postgres restore the instance
+    transfers to end. Its exit code."""
     with _timed(steps, "source_cleanup"):
         failed = await _private_sources(ch, apply=False, restored=store)
     if store == "postgres" and not failed:
         await _source_requests(after, apply=False, ch=ch, steps=steps)
+        if not await _purged_heads(ch, apply=False, steps=steps):
+            return 1
     if not await _legal_holds(ch, store, apply=False, steps=steps):
         return 1
     await _records(after, apply=False, ch=ch, steps=steps)

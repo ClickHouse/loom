@@ -602,6 +602,36 @@ async def due_for_purge(
     return [(str(r["org"]), str(r["namespace"]), removal(r)) for r in rows]
 
 
+PURGED_MAX: Final = 100_000  # not a setting: purged records one list of addresses answers
+
+
+async def purged_at(
+    addresses: Sequence[tuple[str, str, str]], *, ch: _CHClient | None = None
+) -> list[tuple[str, str, str, str]]:
+    """The privacy records in state `purged` at these addresses of any org, each (org,
+    namespace, address hash), as (org, namespace, address hash, doc_id), the zero UUID for
+    a record of a row with none: what a reconcile after a restore reads for a page of
+    Postgres heads. A decision statement, as a record it misses leaves the head of a
+    purged document in place. One statement for each list of addresses a parameter
+    carries; a list that answers more than `PURGED_MAX` records raises."""
+    with own_write_reads(), decision_reads():
+        rows = await query_all_sliced(
+            ch or _default_client(),
+            "SELECT DISTINCT org, namespace, toString(address_sha256) AS address_sha256,"
+            f" toString(doc_id) AS doc_id FROM {TABLE} FINAL"
+            " WHERE (org, namespace, address_sha256)"
+            " IN {at:Array(Tuple(String, String, FixedString(64)))}"
+            " AND kind = 'privacy' AND state = 'purged' LIMIT {lim:UInt32}",
+            {"at": sorted(set(addresses))},
+            "at",
+            ceiling=PURGED_MAX,
+        )
+    return [
+        (str(r["org"]), str(r["namespace"]), str(r["address_sha256"]), str(r["doc_id"]))
+        for r in rows
+    ]
+
+
 async def oldest_removed_age_s(*, ch: _CHClient | None = None) -> float:
     """Seconds since the oldest privacy record still `removed` changed state; 0 with none."""
     row = await (ch or _default_client()).query_one(
