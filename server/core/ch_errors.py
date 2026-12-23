@@ -254,7 +254,7 @@ _AUTH_TYPE_BY_LITERAL = re.compile(
 _PASSWORD_KEY = re.compile(rf"\b(password\s*=\s*){_LITERAL}", re.IGNORECASE)
 
 
-def _cut_passwords(line: str) -> str:
+def cut_passwords(line: str) -> str:
     """`line` with each password literal a quoted statement holds replaced by `'…'`:
     each `BY` literal past the first IDENTIFIED or after a password authentication type,
     and each `password = ` literal. Any other literal stays, but one that follows a
@@ -268,13 +268,13 @@ def _cut_passwords(line: str) -> str:
 def error_line(e: BaseException, limit: int | None = 200) -> str:
     """The first line of an error a person can read, at most `limit` characters
     (None: all of it): without the driver's prefix and the URL it appends, and
-    with each password a quoted statement holds cut out (`_cut_passwords`) before
+    with each password a quoted statement holds cut out (`cut_passwords`) before
     the line is shortened, or the exception's type when it has no text."""
     lines = str(e).splitlines()
     if not lines:
         return type(e).__name__
     line = _DRIVER_PREFIX.sub("", lines[0]).split(" (for url")[0]
-    return _cut_passwords(line)[:limit]
+    return cut_passwords(line)[:limit]
 
 
 def error_code(e: BaseException | str) -> int | None:

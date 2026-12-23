@@ -1257,8 +1257,8 @@ def test_a_driver_error_line_keeps_the_server_s_words() -> None:
             "PROFILEX sha256_password BY '…' SETTINGS PROFILE 'r'",
         ),
         (
-            "PROFILEX BCRYPT_PASSWORD by 'S3cret-pw', double_sha1_hash BY 'S3c2' SALT 's'",
-            "PROFILEX BCRYPT_PASSWORD by '…', double_sha1_hash BY '…' SALT 's'",
+            "PROFILEX BCRYPT_PASSWORD by 'S3cret-pw', sha256_hash BY 'S3c2' SALT 's'",
+            "PROFILEX BCRYPT_PASSWORD by '…', sha256_hash BY '…' SALT 's'",
         ),
         # A named collection's password key, in any case and spacing; the other keys stay.
         (
