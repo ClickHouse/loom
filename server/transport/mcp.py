@@ -59,6 +59,7 @@ from server.observability.assistant_call import set_answer_run
 from server.observability.consumer import (
     ASSISTANT_CONSUMER,
     STARTUP_RECALL_CONSUMER,
+    bind_current_consumer,
     mark_startup_recall,
 )
 from server.observability.run_context import clean_run_id, set_claimed_run
@@ -347,9 +348,11 @@ async def _dispatch_request(
         )
 
     # A batch runs its entries in one task: each starts with none of an earlier entry's
-    # call state, and runs as the token the POST verified, which its reads' quota follows.
+    # call state, and runs as the token the POST verified, whose quota its reads draw and
+    # whose consumer its rows name until a call binds its own.
     begin_call()
     set_current_auth(auth)
+    bind_current_consumer(None, auth)
 
     if method == "server/discover":
         return _ok(
