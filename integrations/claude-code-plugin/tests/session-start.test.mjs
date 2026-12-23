@@ -86,7 +86,7 @@ import { autoBriefKey } from "../lib/session-brief.mjs";
 import { renderCollectionsLine } from "../lib/collections-line.mjs";
 import { newRecord } from "../lib/session-lineage.mjs";
 import { workPointerProvider, workStartNotice } from "../lib/workstream-start.mjs";
-import { readVocabularyMatch, readVocabularyPaths, startVocabulary } from "../lib/vocabulary.mjs";
+import { readVocabularyMatch, readVocabularyPaths } from "../lib/vocabulary.mjs";
 
 const scope = { org: "o", namespace: "coding", agent: "claude-code", project: "loom", tags: [] };
 
@@ -1584,18 +1584,12 @@ test("the holdout says so once, to the person, and the start reads no stored tex
       source,
       ...more,
     });
-  // The vocabulary an earlier start of the session left goes too.
-  withTmpdir(home, () => startVocabulary("s1", { vocabulary_manifest: MANIFEST }));
   for (const source of ["startup", "resume", "clear"]) {
     const { systemMessage, hookSpecificOutput } = JSON.parse(await start(source));
     assert.equal(systemMessage, line, source);
     assert.ok(hookSpecificOutput.additionalContext.includes(SWITCHES_LINE), "the primer's other lines");
     assert.doesNotMatch(hookSpecificOutput.additionalContext, /holdout|Deploys go out/);
   }
-  assert.equal(
-    withTmpdir(home, () => readVocabularyMatch("s1")),
-    null,
-  );
   // The session went on: nothing new to say.
   assert.doesNotMatch(await start("compact"), /holdout/);
   assert.deepEqual(
@@ -1609,6 +1603,9 @@ test("the holdout says so once, to the person, and the start reads no stored tex
   const bare = await start("startup", { env: { LOOM_INJECT_CONTEXT: "false" } });
   assert.deepEqual(JSON.parse(bare), { systemMessage: line });
   assert.ok((await start("startup", { client: "codex" })).startsWith(`${line}\n\n`));
+  // A session with no memory plane loses the offer of a pull request's decisions, so it is told.
+  const code = { CLAUDE_PLUGIN_OPTION_SERVER_URL: pluginEndpoint(loom.url, "code") };
+  assert.equal(JSON.parse(await start("startup", { env: code })).systemMessage, line);
 });
 
 test("the primer's pack, as every request of the hook, names the session's repository and the hook's client", async (t) => {

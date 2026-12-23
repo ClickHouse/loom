@@ -262,9 +262,13 @@ session talks to holds the checkout's own repository and sends no prompt text to
 index elsewhere, `on` or `off`; `LOOM_PROMPT_RECALL` sets the memory recall and
 `LOOM_PROMPT_CONTEXT=off` stops both and the
 [team vocabulary](../team-vocabulary.md#in-a-coding-session), which `LOOM_VOCABULARY=off`,
-or `"vocabulary": false` in `~/.loom/config.json`, stops alone. A prompt that asks about past sessions ("why did
-we", "last time") also gets the past-session turns that hold its words, on at most three
-prompts a session, as
+or `"vocabulary": false` in `~/.loom/config.json`, stops alone. `LOOM_RECALL_HOLDOUT=10`,
+set in the environment Codex starts from, gives one session in ten
+[no recalled memory](claude-code.md#compare-sessions-with-and-without-recalled-memory).
+Codex posts no usage rows, so compare its arms by the runs' metadata (`recall_arm`), not
+by that section's query. A prompt that asks about past sessions ("why did we", "last
+time") also gets the past-session turns that hold its words, on at most three prompts a
+session, as
 [under Claude Code](claude-code.md#claude-does-not-call-loom-tools).
 `LOOM_PROMPT_PACK=off` is the one line that turns the pointers off. Where prompts get
 pointers the skill adds no block and removes the one it finds (with `--write`; without

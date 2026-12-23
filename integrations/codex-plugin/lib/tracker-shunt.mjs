@@ -23,6 +23,7 @@ import {
 } from "./code-policy.mjs";
 import { envSwitch, planeEnabled, postBounded, redactSecrets } from "./loom-client.mjs";
 import { recalledDataBlock } from "./prompt-recall.mjs";
+import { recallArm } from "./recall-labels.mjs";
 import { repoLookupOutcome } from "./repo-scope.mjs";
 
 /** How many times one search query spends its denial per session. Every
@@ -32,10 +33,16 @@ export const TRACKER_SEARCH_DENIALS_PER_QUERY = 1;
 
 const TRACKER_SEARCH_TIMEOUT_MS = Math.max(500, Number(process.env.LOOM_TRACKER_SHUNT_TIMEOUT_MS || 3000) || 3000);
 
-/** Whether a GitHub issue search is judged here: the code hook runs, the
- *  memory plane runs, and LOOM_TRACKER_SHUNT is not off. */
-function trackerShuntOn() {
-  return shuntOn() && planeEnabled("memory") && envSwitch("LOOM_TRACKER_SHUNT", true);
+/** Whether a GitHub issue search of the session is judged here: the code hook
+ *  runs, the memory plane runs, LOOM_TRACKER_SHUNT is not off, and the session
+ *  is not in the recall holdout, since the answer quotes stored items. */
+function trackerShuntOn(sessionId) {
+  return (
+    shuntOn() &&
+    planeEnabled("memory") &&
+    envSwitch("LOOM_TRACKER_SHUNT", true) &&
+    recallArm(process.env, sessionId) === "on"
+  );
 }
 
 /**
@@ -47,12 +54,12 @@ function trackerShuntOn() {
  * answer (unbound, unauthorized, timeout) passes at once. A degraded check that
  * found no duplicate passes at once too and spends the query's denial, so a
  * repeat of the query asks nothing. null when the tracker shunt does not apply
- * (off, the hook off for the repository by `git config loom.codeShunt`, outside
- * an indexed checkout, no namespace): the code rules judge the command then.
- * `ctx.deadline` bounds every request.
+ * (off, a session of the recall holdout, the hook off for the repository by
+ * `git config loom.codeShunt`, outside an indexed checkout, no namespace): the
+ * code rules judge the command then. `ctx.deadline` bounds every request.
  */
 export async function judgeTracker(call, search, ctx) {
-  if (!trackerShuntOn()) return null;
+  if (!trackerShuntOn(call.session_id)) return null;
   const repo = await indexedCheckout(call, ctx.deadline);
   if (!repo || repo.off || !repo.namespace) return null;
   const sessionId = sessionKey(call);

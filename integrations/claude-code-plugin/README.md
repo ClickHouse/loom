@@ -770,9 +770,9 @@ why, and the pauses.
 
 **A share of sessions can go without recalled memory**, to measure what the
 recall changes. `LOOM_RECALL_HOLDOUT=10` holds out one session in ten: its hooks
-add no memory, while the agent's own Loom calls, the code pointers, the edit
-warnings and the usage and run reports go on. Such a session says so when it
-starts:
+add no memory and leave a GitHub issue search to GitHub, while the agent's own
+Loom calls, the code pointers, the edit warnings and the usage and run reports
+go on. Such a session says so when it starts:
 `Loom: this session gets no recalled memory (holdout, LOOM_RECALL_HOLDOUT=10). Loom tools still answer.`
 [How to compare the two arms](../../docs/features/integrations/claude-code.md#compare-sessions-with-and-without-recalled-memory).
 
@@ -1031,7 +1031,7 @@ path.
 | `LOOM_SHUNT_READ_CAP` | `0` (off) | Read-window cap in lines: a **ranged** `Read` (`offset`/`limit`) of an indexed file unchanged since the indexed commit whose span is longer than this is refused with the declarations in the span, at most twice per file per session; then it passes as `cap_spent`. The agent bench's arm D sets `200`. |
 | `LOOM_SHUNT_RESOLVE_TIMEOUT_MS` | `8000` | Bound for the once-per-ten-minutes repository lookup (`code.repos` for the checkout's `owner/name`, then `code.index_status`), separate from the 3 s per-tool-call default: the listing takes the server 1–2 s and a remote round trip rides on top. Before a tool call the code shunt gives `code.repos` 2 s of it, so a lookup can hold the call about 3 s, and ends within 4 s. A lookup that does not answer is cached as _unresolved_ for 60 s and retried, never as "not indexed"; a hook with a longer bound than that lookup had asks again at once. |
 | `LOOM_SHUNT_GREP` / `LOOM_SHUNT_BASH` | `on` | Judge the `Grep` tool / shell reads and greps (`cat`, `bat`, `less`, `more`, `nl`, `tac`, `rg`, `grep`); a `sed -n 'A,Bp'`, `head -n N`, `tail -n +A` or `awk 'NR>=A && NR<=B'` slice of one file is a ranged read under the read-window cap. |
-| `LOOM_TRACKER_SHUNT` | `on` | `off` lets `gh issue list --search` / `gh search issues` run without the tracker record answering first. `LOOM_TRACKER_SHUNT_TIMEOUT_MS` (default `3000`) bounds the one tracker.duplicate_check call. |
+| `LOOM_TRACKER_SHUNT` | `on` | `off` lets `gh issue list --search` / `gh search issues` run without the tracker record answering first, as they do in a session of the recall holdout. `LOOM_TRACKER_SHUNT_TIMEOUT_MS` (default `3000`) bounds the one tracker.duplicate_check call. |
 | `LOOM_CODE_REPO` | _(the checkout's remotes)_ | The fallback repository for the code index (`owner/name`, or a bare name one readable repository has; also the `code_repo` option or `code_repo` in `~/.loom/config.json`): tried after the checkout's remotes, so it serves a session outside any git checkout or a checkout with no index (a local mirror); an indexed checkout keeps its own index. Unset, every hook tries the checkout's remotes in order: `origin`, then `upstream`, then the rest, eight repositories at most. A fork with no indexed remote resolves to its GitHub parent's index when the caller can read it and the fork's URL (a remote's, or this value given as a URL) names github.com; the primer then says `… is a fork of … → <namespace>`. A URL is read by [the rule for a remote](#project-scoping). |
 | `LOOM_SHUNT_REPORT` | `on` | Record each read or search the code hook checks as an event of the session (decision, reason, tool, path, lines, the answer it follows), kept in `$TMPDIR` and sent to `code.hook_events` (see below), and name the session on the MCP connection's code calls. `off` records none and names no session on the MCP connection. |
 | `LOOM_FILE_CONTEXT` | `on` | `off` disables the file-context injection, after a read and before an edit. |

@@ -2227,16 +2227,19 @@ Recall this session: 3 notes added, 4 prompts silent (3 not confident, 1 during 
 `LOOM_RECALL_HOLDOUT` holds out a percent of sessions (default `0`), picked by a hash of
 the session's id. The hooks add no stored text to a held-out session: no memories in the
 primer, no prompt recall, team vocabulary or bug-report lines, nothing at a subagent's
-start or on a file read or edit, and no offer of a pull request's decisions. The agent's
-own Loom calls, a `loom:` line you type, the code pointers and answers, the warning about
-another run's edits, capture and the usage and run reports go on, so the two arms differ
-in recalled memory alone. The session tells you when it starts, resumes or is cleared:
+start or on a file read or edit, no tracker answer to a GitHub issue search (the search
+runs), and no offer of a pull request's decisions. The agent's own Loom calls, a `loom:`
+line you type, the code pointers and answers, the warning about another run's edits,
+capture and the usage and run reports go on, so the two arms differ in
+[recalled content](#recalled-content-and-local-data) alone. The session tells you when it
+starts, resumes or is cleared:
 
 > `Loom: this session gets no recalled memory (holdout, LOOM_RECALL_HOLDOUT=10). Loom tools still answer.`
 
 Set the variable where Claude Code's hooks read it, such as `env` in
 `~/.claude/settings.json`. A resumed session keeps its arm, and a larger percent keeps
-every session of a smaller one.
+every session of a smaller one. A fork is a session of its own: it can be in the other arm
+than the session it copies, whose recalled notes stay in its history.
 
 Each usage row and each run's metadata names the plugin's version (`plugin_version`), the
 mode of the prompt recall (`recall_mode`) and the arm (`recall_arm`, `on` or `holdout`).
@@ -2246,13 +2249,18 @@ With access to Loom's ClickHouse, compare the arms within one version and mode:
 SELECT plugin_version, recall_mode, recall_arm,
        uniqExact(session_id) AS sessions,
        round(count() / sessions, 1) AS turns_per_session,
-       round(sum(cost_usd) / sessions, 4) AS cost_per_session
+       round(sum(cost_usd) / sessions, 4) AS cost_per_session,
+       countIf(NOT priced) AS unpriced_turns
 FROM loom.agent_turn_usage FINAL
 WHERE org = 'acme' AND namespace = 'support' AND recall_arm != ''
   AND turn_at >= now() - INTERVAL 28 DAY
 GROUP BY plugin_version, recall_mode, recall_arm
 ORDER BY plugin_version, recall_mode, recall_arm
 ```
+
+The rows hold the main thread's turns alone: a subagent's turns and cost are not in them,
+so compare the runs' `subagents` counts too. A turn of a model Loom has no price for
+counts as $0; `unpriced_turns` says how many there are.
 
 At a run's end its metadata also holds counts: `recall_gate`, the notes added, the prompts
 that got none by reason and the pauses, and `subagents`, how many the session started

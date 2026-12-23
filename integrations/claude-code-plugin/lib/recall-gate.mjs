@@ -1,6 +1,6 @@
 // Whether a hook may read memory for its event, and what the session's automatic recall
 // did. The start, prompt, subagent and file hooks ask `mayRecall` before they read, and
-// loom-pr-offer, which runs in every mode, asks `memoryFree` alone.
+// loom-pr-offer, which runs in every mode, asks `memoryFree` and `recallArm` alone.
 //
 // The session's log (lib/session-log.mjs) holds times, counts and words of this file, never
 // text of a prompt or a memory. A line is one of:
