@@ -279,9 +279,9 @@ async def test_the_ledgers_namespaces_are_read_only_where_the_parser_reads_the_s
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 @pytest.mark.asyncio
 async def test_the_namespaces_a_scope_holds_are_read_alike_by_the_ledger_and_by_status() -> None:
-    """`SPEAKER_SCOPE_HELD`, which the list's view terms read, and
-    `held_speaker_namespaces`, which status hands `saga_visible` for a scope the parser
-    refuses, read the same namespaces from every value: those of a scope the parser
+    """`SPEAKER_SCOPE_HELD` and `SPEAKER_SCOPE_HELD_BY_PATH`, which the list's view terms
+    read, and `held_speaker_namespaces`, which status hands `saga_visible` for a scope the
+    parser refuses, read the same namespaces from every value: those of a scope the parser
     accepts, those a refused scope's `namespaces` key holds, and none where that key is
     no non-empty array of strings, none empty or `*`."""
     stored = _stored()
@@ -314,7 +314,8 @@ async def test_the_namespaces_a_scope_holds_are_read_alike_by_the_ledger_and_by_
         "empty": "",
     }
     rows = await LocalCH().query_all(
-        f"SELECT name, {scopes.SPEAKER_SCOPE_HELD} AS held"
+        f"SELECT name, {scopes.SPEAKER_SCOPE_HELD} AS held,"
+        f" {scopes.SPEAKER_SCOPE_HELD_BY_PATH} AS by_path"
         " FROM (SELECT tupleElement(p, 1) AS name, tupleElement(p, 2) AS scope_value"
         " FROM (SELECT arrayJoin({values:Array(Tuple(String, String))}) AS p))",
         {"values": list(values.items())},
@@ -322,6 +323,7 @@ async def test_the_namespaces_a_scope_holds_are_read_alike_by_the_ledger_and_by_
     read = {r["name"]: r["held"] for r in rows}
 
     assert read == {name: list(scopes.held_speaker_namespaces(v)) for name, v in values.items()}
+    assert {r["name"]: r["by_path"] for r in rows} == read
     assert read["stored"] == list(scopes.parse_speaker_scope(stored).namespaces)
     assert read["request"] == list(scopes.parse_speaker_scope(_request()).namespaces)
     assert read["a refused scope naming a hidden namespace"] == ["eng", "vault"]

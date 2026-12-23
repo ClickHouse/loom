@@ -405,7 +405,7 @@ async def test_a_scope_the_parser_refuses_serves_its_requester_to_an_org_admin_i
         roles=(Role.ADMIN,),
         is_service_account=False,
     )
-    # A whole view that hides nothing: only the parser's refusal keeps the requesters back.
+    # A view that hides no namespace: only the parser's refusal keeps the requesters back.
     monkeypatch.setattr(auth_context, "current_auth", lambda: eng_admin)
     monkeypatch.setattr(authz, "row_in_scope", _admin_of_eng)
     monkeypatch.setattr(auth_context, "restricted_namespaces_hidden_from", _no_hidden)

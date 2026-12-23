@@ -817,7 +817,7 @@ _SPEAKER_CALLERS = {
 }
 # Callers above again, with a read their view needs failing without an outage: a restricted
 # namespace's grant read, which hides it, or the service-account registry read the gate
-# makes for a bot. The view is cut, so it shows no speaker saga the parser reads.
+# makes for a bot. The view is cut, so it shows no speaker saga at all.
 _CUT_BY = {
     "org_admin_grant_unread": ("org_admin", "grant"),
     "wildcard_admin_grant_unread": ("wildcard_admin", "grant"),
@@ -1105,7 +1105,8 @@ async def test_an_org_admin_whose_hidden_set_cannot_be_told_is_served_and_listed
 ) -> None:
     """While the restricted namespaces cannot be told at all (`["*"]`) an org admin's list
     holds no row, and its status serves no speaker saga: no view checks the namespaces a
-    refused scope holds, and one whose namespaces cannot be read needs a whole view."""
+    refused scope holds, and one whose namespaces cannot be read needs a view that hides
+    nothing."""
     import server.auth.context as ctx
     from server.erasure.app import handlers as h
 

@@ -88,6 +88,7 @@ from server.erasure.domain.scopes import (
     SPEAKER_ERASURE_MIGRATION,
     SPEAKER_SCOPE_EMAILS,
     SPEAKER_SCOPE_HELD,
+    SPEAKER_SCOPE_HELD_BY_PATH,
     SPEAKER_SCOPE_NAMESPACES,
     SpeakerScope,
     held_speaker_namespaces,
@@ -1135,10 +1136,6 @@ def _parse_counts(raw: str | None) -> dict[str, int] | None:
     return {str(k): int(v) for k, v in data.items()} if isinstance(data, dict) else None
 
 
-# The namespaces a namespace-list scope names, as the ledger holds it. A speaker scope's
-# are `SPEAKER_SCOPE_NAMESPACES`: none for one the parser refuses, which `saga_visible`
-# decides by the caller's role and the namespaces it holds (`SPEAKER_SCOPE_HELD`).
-_SCOPE_NS = "JSONExtract(scope_value, 'namespaces', 'Array(String)')"
 # The most namespaces a caller's speaker-saga admin test reads, 16 grants at a time.
 _ADMIN_NAMESPACES_MAX = 2000  # not a setting: bounds the grant checks of one read
 
@@ -1168,13 +1165,17 @@ async def _speaker_view(
     *,
     shares: list[str] | None = None,
 ) -> str:
-    """The set form of `speaker_authz.saga_visible`'s view test, over the namespaces each
-    speaker scope holds (`SPEAKER_SCOPE_HELD`), a refused one's included: no speaker saga
-    naming a namespace `hidden` from the caller, or a collection it may not read, and none
-    whose namespaces cannot be read unless the view hides nothing. No speaker saga
+    """The set form of `speaker_authz.saga_visible`'s view test: no speaker saga naming a
+    namespace `hidden` from the caller, or a collection it may not read, and none whose
+    namespaces cannot be read unless the view hides nothing. No speaker saga
     (`_NO_SPEAKER_SAGA`) while a read the view needs failed: `cut`, marking the answer the
     server's, or the read of the collections the caller reads (`_collections_read`).
-    `shares` are those collections when the list already read them."""
+    `shares` are those collections when the list already read them.
+
+    The terms read the namespaces each scope holds, a refused one's included: by path for
+    an org-wide admin, whose WHERE reads nothing else of a scope
+    (`SPEAKER_SCOPE_HELD_BY_PATH`), and for anyone else from the parse its admin term
+    makes (`SPEAKER_SCOPE_HELD`)."""
     if cut:
         note_answered_unverified()
         return _NO_SPEAKER_SAGA
@@ -1183,20 +1184,21 @@ async def _speaker_view(
         readable = await _collections_read(auth, org) if shares is None else shares
         if readable is None:
             return _NO_SPEAKER_SAGA
-    named, bound = has_one_of(SPEAKER_SCOPE_HELD, hidden, "sp_hidden")
+    names = SPEAKER_SCOPE_HELD_BY_PATH if authz.org_wide_admin(auth, org) else SPEAKER_SCOPE_HELD
+    named, bound = has_one_of(names, hidden, "sp_hidden")
     where = f" AND NOT (scope_type = 'speaker' AND {named})"
     params.update(bound)
     if readable is not None:
         where += (
             f" AND NOT (scope_type = 'speaker' AND arrayExists(n -> startsWith(n, "
             f"{{sp_col_prefix:String}}) AND NOT has({{sp_col_readable:Array(String)}}, n), "
-            f"{SPEAKER_SCOPE_HELD}))"
+            f"{names}))"
         )
         params["sp_col_prefix"] = COLLECTION_PREFIX
         params["sp_col_readable"] = readable
     if hidden or readable is not None:
         # A refused scope whose namespaces cannot be read is checked against no view.
-        where += f" AND NOT (scope_type = 'speaker' AND empty({SPEAKER_SCOPE_HELD}))"
+        where += f" AND NOT (scope_type = 'speaker' AND empty({names}))"
     return where
 
 
@@ -1282,7 +1284,7 @@ async def _list_scope(org: str) -> tuple[str, dict[str, Any]] | None:
             # The three terms read the one set of parameters.
             named, bound = one_of("scope_value", hidden, "hidden")
             in_session, _ = one_of("JSONExtractString(scope_value, 'namespace')", hidden, "hidden")
-            in_list, _ = has_one_of(_SCOPE_NS, hidden, "hidden")
+            in_list, _ = has_one_of(erasure_ledger.LIST_NAMESPACES, hidden, "hidden")
             where += (
                 f" AND NOT ((scope_type = 'namespace' AND {named})"
                 f" OR (scope_type = 'session' AND {in_session})"

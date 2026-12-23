@@ -268,16 +268,17 @@ async def insert_request_checkpoint(
     await ch.insert("loom.erasure_requests", [dict(row)])
 
 
-# The ledger holds a list scope as `{"namespaces": [...], ...}`. `only_reserved` also reads
-# the bare-array form, which the ledger never holds: `begin_erasure` stores every list as
-# an object.
-_LIST_NAMESPACES = "JSONExtract(scope_value, 'namespaces', 'Array(String)')"
+# The namespaces a namespace-list scope names: the ledger holds a list scope as
+# `{"namespaces": [...], ...}`. `only_reserved` also reads the bare-array form, which the
+# ledger never holds: `begin_erasure` stores every list as an object. A speaker scope's are
+# `SPEAKER_SCOPE_NAMESPACES`.
+LIST_NAMESPACES = "JSONExtract(scope_value, 'namespaces', 'Array(String)')"
 # Leaves out the sagas whose scope names mirrors and code stores only (`scopes.only_reserved`),
 # which only a platform admin's list shows.
 NOT_ONLY_RESERVED = (
     f" AND NOT (scope_type = 'namespace' AND {reserved_name_sql('scope_value')})"
-    f" AND NOT (scope_type = 'namespace_list' AND notEmpty({_LIST_NAMESPACES})"
-    f" AND arrayAll(x -> {reserved_name_sql('x')}, {_LIST_NAMESPACES}))"
+    f" AND NOT (scope_type = 'namespace_list' AND notEmpty({LIST_NAMESPACES})"
+    f" AND arrayAll(x -> {reserved_name_sql('x')}, {LIST_NAMESPACES}))"
 )
 
 

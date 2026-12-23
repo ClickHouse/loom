@@ -64,9 +64,9 @@ async def _requesters(org: str, erasure_ids: Collection[str]) -> dict[str, str]:
     `erasure.status` applies it: one ledger read, then the page's scopes decided together
     (`visible_scopes`: one view read, at most one `row_in_scope` per namespace). One whose
     stored scope the parser refuses names no namespace; an org-wide admin reads it through
-    a view that reaches every namespace it holds, or, when those cannot be read, a whole
-    one. While a failed read cut the view, only such a refused erasure the cut view
-    reaches, which `visible_scopes` marks; none while the view cannot be told."""
+    a view that reaches every namespace it holds, or, when those cannot be read, a view
+    that hides nothing. None while the view cannot be told or a failed read cut it;
+    `visible_scopes` marks a cut."""
     if not erasure_ids:
         return {}
     sagas = await ledger.speaker_requesters(org, sorted(erasure_ids))

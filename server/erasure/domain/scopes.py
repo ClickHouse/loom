@@ -585,8 +585,7 @@ def _sql_strings(names: Collection[str]) -> str:
 # text, '' for an absent key and none at all for a value that is not a JSON object. A
 # scope runs to a few MB; the terms below read only the small texts of `v`, `namespaces`
 # and `identifiers`; the call still copies every value, `selection`, `narrowed` and
-# `titles` included. ClickHouse computes the one call once however often a statement
-# names it.
+# `titles` included, and a statement's filter and its columns each make it.
 _SPEAKER_PAIRS = "JSONExtractKeysAndValuesRaw(scope_value)"
 _SPEAKER_KEYS = f"arrayMap(p -> p.1, {_SPEAKER_PAIRS})"
 
@@ -599,17 +598,28 @@ def _speaker_raw(key: str) -> str:
 SPEAKER_SCOPE_IDENTIFIERS = _speaker_raw("identifiers")
 # The emails a speaker scope's identifiers hold, which a `person_email` list matches.
 SPEAKER_SCOPE_EMAILS = f"JSONExtract({SPEAKER_SCOPE_IDENTIFIERS}, 'emails', 'Array(String)')"
-_NAMESPACES_RAW = f"JSONExtractArrayRaw({_speaker_raw('namespaces')})"
 
-# The namespaces a speaker scope's `namespaces` key holds, whatever else the scope holds,
-# as `held_speaker_namespaces` reads them: a non-empty array of strings, none empty or
-# `*`; none when they cannot be read so. A scope the parser accepts holds its namespaces;
-# the view decides one it refuses by these (`speaker_authz.visible_scopes`).
-SPEAKER_SCOPE_HELD = f"""if(notEmpty({_NAMESPACES_RAW})
+
+def _held(raw: str) -> str:
+    """The namespaces the JSON text `raw` of a scope's `namespaces` holds, as
+    `held_speaker_namespaces` reads them: a non-empty array of strings, none empty or `*`;
+    none when they cannot be read so."""
+    items = f"JSONExtractArrayRaw({raw})"
+    return f"""if(notEmpty({items})
        AND arrayAll(n -> JSONType(n) = 'String' AND JSONExtractString(n) NOT IN ('', '*'),
-                    {_NAMESPACES_RAW}),
-       JSONExtract({_speaker_raw("namespaces")}, 'Array(String)'),
+                    {items}),
+       JSONExtract({raw}, 'Array(String)'),
        CAST([], 'Array(String)'))"""
+
+
+# The namespaces a speaker scope's `namespaces` key holds, whatever else the scope holds.
+# A scope the parser accepts holds its namespaces; the view decides one it refuses by
+# these (`speaker_authz.visible_scopes`).
+SPEAKER_SCOPE_HELD = _held(_speaker_raw("namespaces"))
+# The same namespaces read by path, for a WHERE that reads nothing else of a scope (an
+# org-wide admin's list), which then copies none of its values. A statement that parses
+# the scope anyway reads `SPEAKER_SCOPE_HELD`: reading both costs more than either.
+SPEAKER_SCOPE_HELD_BY_PATH = _held("JSONExtractRaw(scope_value, 'namespaces')")
 
 # The namespaces a speaker scope in `scope_value` names, as `parse_speaker_scope` reads
 # them: none where the parser refuses the value for the parts `erasure.list` reads, the
