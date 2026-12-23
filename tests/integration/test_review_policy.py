@@ -1748,8 +1748,9 @@ def test_a_bundle_import_sends_a_pending_proposal_once_and_prune_withdraws_one_t
     """Fails when a second `loom import` of an unchanged bundle writes a pending proposal
     again or stops naming its key as waiting, when `--prune` leaves the proposal of a key
     that left the bundle in the review queue or a dry run does not list it, when a
-    proposal whose concept changed keeps its earlier content, or when a rejected proposal
-    is not proposed again by the next run or is sent once more by the run after it."""
+    proposal whose concept changed keeps its earlier content, when a rejected proposal
+    is not proposed again by the next run or is sent once more by the run after it, or
+    when a person's import of a changed concept is not stored as the proposal's content."""
     source = {"namespace": "bundle-source", "agent": "writer-a"}
     facts = {
         "fact/b1": "The archive bucket is replicated to a second region.",
@@ -1773,8 +1774,9 @@ def test_a_bundle_import_sends_a_pending_proposal_once_and_prune_withdraws_one_t
         _loom(space.main, bot, "export", *out, "--out", str(tmp_path / str(run)))
         return str(tmp_path / str(run))
 
+    to = ["--org", space.org, "--namespace", NS, "--agent", "okf-sync", "--no-evidence"]
+
     def imp(bundle: str, *flags: str) -> str:
-        to = ["--org", space.org, "--namespace", NS, "--agent", "okf-sync", "--no-evidence"]
         return _loom(space.main, bot, "import", bundle, *to, "--prune", *flags)
 
     def waiting(out: str) -> list[str]:
@@ -1843,6 +1845,18 @@ def test_a_bundle_import_sends_a_pending_proposal_once_and_prune_withdraws_one_t
     sixth = imp(bundle)
     assert "0 written, 2 unchanged, 0 failed" in sixth and waiting(sixth) == ["fact/b4"]
     assert _copies(space, "okf-sync") == again
+
+    # The rule does not cover a person, whose plain write over a proposal the target refuses.
+    edited = "Release notes are written by the release owner, then read by support."
+    at_source("memory.set", "fact/b4", memory_type="semantic", value=edited)
+    by_person = _loom(space.main, space.tokens["alice"], "import", export(4), *to)
+    assert "0 written, 1 stored as a proposal, 1 unchanged, 0 failed" in by_person
+    assert waiting(by_person) == ["fact/b4"]
+    last = _copies(space, "okf-sync")
+    assert last["fact/b1"] == held["fact/b1"]
+    assert last["fact/b4"][0] == "proposed" and last["fact/b4"][1] != again["fact/b4"][1]
+    proposal = _pending(space, "fact/b4")["memory_id"]
+    assert space.call("memory.get_by_id", {"memory_id": proposal}, "alice")["value"] == edited
 
 
 # ------------------------------------------------------------------ under load

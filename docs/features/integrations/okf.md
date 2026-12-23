@@ -215,13 +215,16 @@ them:
 
 A concept the target stores as a proposal is not among them. While the proposal is pending
 and holds what the write would send, each run counts the concept as unchanged, sends
-nothing and names its key again among the writes that wait for an administrator. That
-holds for every caller, also one whose own write the target would serve (a person, or
-anyone once the review rule is off): only `memory.proposal_decide` moves a fact out of its
-trial. A pending proposal whose concept changed in the bundle is sent, as any changed row
-is, and under the review rule the proposal then holds the new content. A concept whose
-proposal an administrator rejected reads as new to the next run, which proposes it again
-(counted as stored as a proposal); it then waits like any pending proposal.
+nothing and names its key again among the writes that wait for an administrator. A pending
+proposal whose concept changed in the bundle is sent as a proposal (`proposed`): it then
+holds the new content, is counted as stored as a proposal and still waits. Both hold for
+every caller, also one the review rule does not cover (a person, or anyone once the rule
+is off): only `memory.proposal_decide` moves a fact out of its trial, and the target
+refuses a write that would serve a proposal without that decision. A concept whose
+proposal an administrator rejected reads as new to the next run. Under the review rule
+that run proposes it again (counted as stored as a proposal) and it then waits like any
+pending proposal; from a caller the rule does not cover the target refuses the write, and
+each run counts the concept as failed.
 
 The last line counts the target rows written, stored as proposals, unchanged, merged and
 failed, and the concepts refused by a previous deletion. A concept the target refuses
@@ -245,7 +248,7 @@ vector and is not searchable
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `--verify`        | re-attest concepts whose frontmatter carries a `human:` verification, through `memory.verify`, **as the importing caller**                                                                                                                                                                                                                              |
 | `--keep-sessions` | write each concept under the session in its `loom.session_id`, so a key that lived under several sessions stays several rows; `--session-id` is the fallback                                                                                                                                                                                            |
-| `--dry-run`       | plan the writes against the target's live rows (it reads them) without sending any write; with `--prune`, list the rows it would delete and the links it would retract                                                                                                                                                                                  |
+| `--dry-run`       | plan the writes against the target's live rows and pending proposals (it reads them) without sending any write; with `--prune`, list the rows it would delete and the links it would retract                                                                                                                                                            |
 | `--prune`         | delete the rows an earlier import with this `--agent` wrote (an `okf:` `source_trace`), with the token this run sends or with none when it sends none, whose key is no longer in the bundle, through `memory.delete_version`; needs `--agent`; also retracts the links it wrote that are no longer in the bundle ([below](#links-that-left-the-bundle)) |
 
 Each bundle imported into a namespace with `--prune` needs an `--agent` of its own: prune

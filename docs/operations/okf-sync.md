@@ -21,21 +21,22 @@ LOOM_API_KEY="$PUBLIC_WRITER" loom import /tmp/bundle --server-url "$PUBLIC_URL"
   type, tags, confidence, `valid_at`, `valid_to`, `source_trace` and `source_class` (the
   declared class, else `imported`), and the entities when the bundle carries them. Tags
   `memory.set` adds itself (`sensitivity:`, `attribute:`) are not a difference, nor are
-  the tags the server owns (`kind-status:`, `set-aside:`), which the public Loom drops
-  from a write, nor the `semantic` type it stores a `procedural` concept under when the
-  value is not a procedure body. It skips an edge that is already live. When several
-  concepts in the bundle share a key (rows of different writers), the most recently
-  updated one is written. Re-sending an identical row would count as a reinforcement: a
-  version row, an audit row and a higher ranking boost on every run. A concept with
-  `sources:` is the exception: it is written on every run, because the reads the import
-  makes do not return the source it links to. So is a concept the target merges into
-  another key's row: each run sends it again and reinforces that row, and the last line
-  counts it as merged. A concept the public Loom stores as a proposal is sent once: while
-  the proposal is pending and holds the concept, each run counts it as unchanged and names
-  its key among the writes that wait for an administrator, whoever runs the import. After
-  a rejection the next run proposes the concept again, once.
-  [Import](../features/integrations/okf.md#import) names more of the concepts a run sends
-  again.
+  the tags the server owns (`kind-status:`, `set-aside:`, `decision:owner:`,
+  `decision:maker:`), which the public Loom drops from a write, nor the `semantic` type it
+  stores a `procedural` concept under when the value is not a procedure body. It skips an
+  edge that is already live. When several concepts in the bundle share a key (rows of
+  different writers), the most recently updated one is written. Re-sending an identical
+  row would count as a reinforcement: a version row, an audit row and a higher ranking
+  boost on every run. A concept with `sources:` is the exception: it is written on every
+  run, because the reads the import makes do not return the source it links to. So is a
+  concept the target merges into another key's row: each run sends it again and reinforces
+  that row, and the last line counts it as merged. A concept the public Loom stores as a
+  proposal is sent once: while the proposal is pending and holds the concept, each run
+  counts it as unchanged and names its key among the writes that wait for an
+  administrator, and a concept that changed is sent to it as a proposal, whoever runs the
+  import. After a rejection the next run under the review rule proposes the concept again,
+  once. [Import](../features/integrations/okf.md#import) names more of the concepts a run
+  sends again.
 - **One `memory.set` per new or changed concept**, through the conflict, blacklist and
   audit checks of any other write, with the token as its actor. A row the source marked
   `derived` or `external` keeps that class; every other row is stored as `imported`,

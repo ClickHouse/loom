@@ -1331,22 +1331,20 @@ def _moved_on(row: dict[str, Any], c: okf.Concept) -> bool:
 def _unchanged(payload: dict[str, Any], row: dict[str, Any], exported_sha256: str) -> bool:
     """True when the row, live or a pending proposal, holds the content and metadata
     memory.set would write. `content_sha256` covers the value only, so the metadata is
-    compared too. The row's status is not compared: a write of what a pending proposal
-    already holds would store it again or, from a caller the review rule does not cover,
-    serve it, and only `memory.proposal_decide` moves a fact out of its trial. A row no
-    import wrote (its trace is not `okf:`) is the concept coming home: the import's own
-    marks, its trace, the class that trace implies and the `okf:` tags, are not compared,
-    so an unedited round trip leaves the row as it was."""
+    compared too. The row's status is not compared: only `memory.proposal_decide` moves
+    a fact out of its trial, so the import leaves a pending proposal that holds the
+    concept as it is and sends a changed concept to it as a proposal (`_set_body`),
+    whoever runs it. A row no import wrote (its trace is not `okf:`) is the concept coming
+    home: the import's own marks, its trace, the class that trace implies and the `okf:`
+    tags, are not compared, so an unedited round trip leaves the row as it was."""
     if payload.get("source_resource_id"):
         # memory.list does not return source_resource_id, and naming it in bulk_get's
         # `fields` is a 422 from a server that predates the field.
         return False
     home = _home(row)
     memory_type, sent = _as_stored(payload, row)
-    tags, row_tags = (
-        [t for t in _without_owned(side) if not (home and t.startswith(_TRACE_PREFIX))]
-        for side in (sent, row.get("tags") or [])
-    )
+    tags = _without_owned_and_marks(sent, home)
+    row_tags = _without_owned_and_marks(row.get("tags") or [], home)
     return (
         row.get("content_sha256") in {sha256_value(payload["value"]), exported_sha256} - {""}
         and row.get("memory_type") == memory_type
@@ -1385,10 +1383,11 @@ def _as_stored(payload: dict[str, Any], row: dict[str, Any]) -> tuple[str, list[
     return retype.memory_type, [*payload["tags"], *retype.tags]
 
 
-def _without_owned(tags: list[str]) -> list[str]:
-    """`tags` without those the server owns: a write drops the payload's and keeps the
-    row's, so neither side's are a difference."""
-    return [t for t in tags if not is_reserved(t)]
+def _without_owned_and_marks(tags: list[str], home: bool) -> list[str]:
+    """`tags` without those that are no difference on either side: a tag the server owns
+    (a write drops the payload's and keeps the row's) and, on a row no import wrote
+    (`home`), the import's own `okf:` tags."""
+    return [t for t in tags if not (is_reserved(t) or (home and t.startswith(_TRACE_PREFIX)))]
 
 
 def _comparable_tags(row_tags: list[str], payload_tags: list[str]) -> set[str]:
@@ -1407,7 +1406,8 @@ async def _import_concepts(
     """memory.set per changed or new concept (conflict detection, blacklist and audit
     apply); `--verify` re-attests human-verified concepts as the caller. A write the
     server stored as a proposal is counted apart from the written ones and its key joins
-    `waiting`, as does the key of a pending proposal that already holds the concept."""
+    `waiting`, as does the key of a pending proposal that already holds the concept. A
+    changed concept whose row is a pending proposal is written as one (`_set_body`)."""
     n: Counter[str] = Counter()
     for c, payload in planned:
         bundle_actor = okf.human_verified_actor(c)
@@ -1431,11 +1431,11 @@ async def _import_concepts(
             )
             continue
         if args.dry_run:
-            print(_planned_line(c, payload, bundle_actor if args.verify else ""))
+            _plan(c, _set_body(payload, row), waiting, bundle_actor if args.verify else "")
             n["written"] += 1
             continue
         try:
-            res = await client.post("memory.set", payload)
+            res = await client.post("memory.set", _set_body(payload, row))
         except RuntimeError as e:
             if (
                 isinstance(e, _OpRefused)
@@ -1477,15 +1477,26 @@ async def _import_concepts(
     return n
 
 
-def _planned_line(c: okf.Concept, payload: dict[str, Any], attested_by: str) -> str:
-    """What a dry run prints for a concept it would write; `attested_by` is the bundle's
-    human actor when the run would re-attest the row as the caller."""
+def _set_body(payload: dict[str, Any], row: dict[str, Any] | None) -> dict[str, Any]:
+    """The memory.set body of a new or changed concept: the payload, as a proposal when
+    the row it lands on is a pending proposal, which then holds the new content and still
+    waits. Only `memory.proposal_decide` moves a fact out of its trial: the target refuses
+    a plain write over a pending proposal from a caller the review rule does not cover."""
+    if row is not None and row.get("status") == "proposed":
+        return {**payload, "proposed": True}
+    return payload
+
+
+def _plan(c: okf.Concept, body: dict[str, Any], waiting: list[str], attested_by: str) -> None:
+    """What a dry run does with the memory.set `body` a run would send for a concept: it
+    prints the concept's line and names its key in `waiting` when the write would be stored
+    as a proposal. `attested_by` is the bundle's human actor when the run would re-attest
+    the row as the caller."""
     note = f" verify-as-caller (bundle: {attested_by})" if attested_by else ""
-    cls = f" source_class={payload['source_class']}" if payload.get("source_class") else ""
-    return (
-        f"  {c.path} → {payload['memory_type']}:{payload['memory_key']} "
-        f"tags={payload['tags']}{cls}{note}"
-    )
+    cls = f" source_class={body['source_class']}" if body.get("source_class") else ""
+    print(f"  {c.path} → {body['memory_type']}:{body['memory_key']} tags={body['tags']}{cls}{note}")
+    if body.get("proposed"):
+        waiting.append(body["memory_key"])
 
 
 async def _verify(

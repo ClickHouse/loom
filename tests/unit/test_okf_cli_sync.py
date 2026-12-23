@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 
 from server.cli import okf as cli_okf
+from server.core.errors import AuthInsufficientError, LoomServerError
 from server.core.hashing import sha256_value
 from server.memory.api.models_crud import MemoryGetOutput, _MemoryListEntry
 from server.memory.domain import okf_bundle as okf
@@ -25,6 +26,7 @@ from server.memory.domain import okf_lint
 from server.memory.domain.edge_relations import canonical_edge
 from server.memory.domain.graph_quality import canonical_entities
 from server.memory.domain.procedural_contract import RETYPE_TAG, retype_for
+from server.memory.domain.proposal_review import enforce_review
 from server.memory.domain.record_kinds import carry_state
 from server.memory.domain.review_policy import SET_ADVISORY
 from server.memory.store import refusals
@@ -89,10 +91,15 @@ def _bundle(
 _STEPS = {"situation": "the queue stalls", "steps": ["drain the queue", "restart the worker"]}
 
 
+def _refusal(op: str, status: int, error: LoomServerError) -> cli_okf._OpRefused:
+    """What the client raises for the server's `error`, answered with `status`."""
+    raw = json.dumps({"detail": error.to_detail()}).encode()
+    return cli_okf._OpRefused(f"{op} → {cli_okf.error_line(status, '', raw)}", raw)
+
+
 def _forgotten(op: str) -> cli_okf._OpRefused:
     """What the client raises for the server's refusal of a text deleted there."""
-    raw = json.dumps({"detail": refusals._refused().to_detail()}).encode()
-    return cli_okf._OpRefused(f"{op} → {cli_okf.error_line(422, '', raw)}", raw)
+    return _refusal(op, 422, refusals._refused())
 
 
 class _FakeLoom:
@@ -128,7 +135,9 @@ class _FakeLoom:
         # The texts deleted here, which memory.set refuses from then on.
         self.refused: set[str] = set()
         # A namespace under a review rule: memory.set stores a write as a proposal, which
-        # memory.list serves only to a call that asks for proposals.
+        # memory.list serves only to a call that asks for proposals. Without the rule it
+        # stores a proposal only for a write that asks (`proposed`), and refuses any other
+        # write over a pending or rejected proposal.
         self.reviewed = False
 
     @property
@@ -235,6 +244,14 @@ class _FakeLoom:
             retype = retype_for(body["memory_type"], body["value"])
             head = self.rows.get((body["agent"], body["session_id"], body["memory_key"])) or {}
             sent = [*body["tags"], *(retype.tags if retype else [])]
+            status = "proposed" if self.reviewed or body.get("proposed") else "active"
+            if head:
+                # The server's check at its commit: no write but a review's serves a
+                # pending or rejected proposal, or drops its review state (403).
+                try:
+                    enforce_review([{**head, "status": status}], {"head": head})
+                except AuthInsufficientError as e:
+                    raise _refusal(op, 403, e) from None
             self.put(
                 body["agent"],
                 body["memory_key"],
@@ -247,7 +264,7 @@ class _FakeLoom:
                 valid_at=body.get("valid_at"),
                 valid_to=body.get("valid_to"),
                 tags=[*carry_state(sent, head.get("tags") or []), *labels],
-                status="proposed" if self.reviewed else "active",
+                status=status,
                 actor=self.actor,
                 entities=canonical_entities(body.get("entities") or []),
                 content_sha256=sha256_value(body["value"]),
@@ -258,6 +275,8 @@ class _FakeLoom:
                 or ("imported" if body["source_trace"].startswith("okf:") else "asserted"),
                 verification="none",
             )
+            if body.get("proposed"):
+                return {"status": "proposed"}  # the rule is not read, so it adds no advisory
             if self.reviewed:
                 return {"status": "proposed", "advisories": [SET_ADVISORY]}
             return {"status": "active"}
@@ -677,17 +696,43 @@ def test_a_pending_proposal_whose_concept_changed_is_sent(
     assert "0 written, 1 stored as a proposal, 1 unchanged, 0 failed" in out[-1]
 
 
-def test_a_caller_whose_write_would_be_served_leaves_a_pending_proposal(
+def test_a_changed_concept_over_a_pending_proposal_stays_a_proposal_for_every_caller(
     tmp_path: Path, loom: _FakeLoom, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Fails when an import by a caller whose write the target would store as served (a
-    person, or anyone once the review rule is off) sends a pending proposal that already
-    holds the concept, which would serve it without a review; or when that run no longer
-    counts it as unchanged and names its key as waiting."""
+    """Fails when an import by a caller the review rule does not cover (a person, or
+    anyone once the rule is off) sends a changed concept over a pending proposal as a
+    plain write, which the target refuses; when that run does not count it as stored as a
+    proposal and name its key as waiting; or when a concept the target does not hold is
+    sent as a proposal too."""
+    loom.reviewed = True
+    assert _run(_bundle(tmp_path / "1", [_entry("a"), _entry("b")])) == 0
+    loom.reviewed = False  # a new fact of this caller is stored as served unless it asks
+    loom.calls.clear()
+    capsys.readouterr()
+    text = "b fails when the part count passes 500."
+    changed = [_entry("a"), _entry("b", value=text), _entry("c")]
+    assert _run(_bundle(tmp_path / "2", changed)) == 0
+    sent = [b for op, b in loom.calls if op == "memory.set"]
+    assert [(b["memory_key"], b.get("proposed")) for b in sent] == [("b", True), ("c", None)]
+    held = {key: (row["status"], row["value"]) for (_a, _s, key), row in loom.rows.items()}
+    assert held["a"][0] == "proposed" and held["b"] == ("proposed", text)
+    assert held["c"][0] == "active"
+    out = capsys.readouterr().out.splitlines()
+    assert out[-4:-1] == [_TWO_WAIT, "  a", "  b"]
+    assert "1 written, 1 stored as a proposal, 1 unchanged, 0 failed" in out[-1]
+
+
+def test_a_caller_the_review_rule_does_not_cover_leaves_a_pending_proposal(
+    tmp_path: Path, loom: _FakeLoom, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an import by a caller the review rule does not cover (a person, or
+    anyone once the rule is off) sends a pending proposal that already holds the concept,
+    a plain write the target refuses; or when that run no longer counts it as unchanged
+    and names its key as waiting."""
     loom.reviewed = True
     root = _bundle(tmp_path / "b", [_entry("a"), _entry("b")])
     assert _run(root) == 0
-    loom.reviewed = False  # a write of this caller is stored as served
+    loom.reviewed = False  # a new fact of this caller is stored as served
     loom.calls.clear()
     capsys.readouterr()
     assert _run(root) == 0
@@ -775,8 +820,8 @@ def test_a_dry_run_plans_with_the_pending_proposals(
     tmp_path: Path, loom: _FakeLoom, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails when a dry run lists a pending proposal that already holds its concept among
-    the rows it would write, leaves a changed one out of them, or leaves one whose key
-    left the bundle out of the rows it would delete."""
+    the rows it would write, leaves a changed one out of them or out of the keys that
+    wait, or leaves one whose key left the bundle out of the rows it would delete."""
     loom.reviewed = True
     entries = [_entry("a"), _entry("b"), _entry("gone")]
     assert _run(_bundle(tmp_path / "1" / "b", entries)) == 0
@@ -788,7 +833,7 @@ def test_a_dry_run_plans_with_the_pending_proposals(
     out = capsys.readouterr().out
     assert "  semantic/b.md → semantic:b " in out and "semantic/a.md" not in out
     assert "would delete gone" in out
-    assert "1 write is stored as a proposal and is served after an admin accepts it" in out
+    assert f"{_TWO_WAIT}\n  a\n  b\n" in out
     assert "dry run: 1 of 2 rows (1 unchanged)" in out
     assert "1 would be pruned" in out
 
@@ -1617,6 +1662,32 @@ def test_a_bundle_coming_home_leaves_a_row_changed_since_the_export(
     assert [b["memory_key"] for op, b in loom.calls if op == "memory.set"] == ["a"]
     assert loom.rows[("claude", "-", "b")]["tags"] == ["lesson", "revised"]
     assert "semantic/b.md: changed in Loom since the export" in capsys.readouterr().err
+
+
+def test_a_bundle_coming_home_leaves_a_row_only_the_server_tagged_since_the_export(
+    tmp_path: Path, loom: _FakeLoom, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a row no import wrote, whose only change since the export is a tag the
+    server owns (the row was set aside), counts as changed in Loom, which exits 1, or is
+    written."""
+    loom.put("claude", "a", value="a holds", memory_type="semantic", confidence=1.0)
+    loom.rows[("claude", "-", "a")].update(
+        source_trace="mcp:loom_memory_set",
+        tags=["lesson"],
+        content_sha256=sha256_value("a holds"),
+        updated_at="2026-09-01T00:00:00",
+    )
+    repo = tmp_path / "repo"
+    _export(repo)
+    # After the export the row is set aside: the server's tags and a later `updated_at`.
+    loom.rows[("claude", "-", "a")].update(tags=["lesson", *_SET_ASIDE], updated_at="2026-09-02")
+    loom.calls.clear()
+    assert _run(repo, agent=None) == 0
+    assert loom.writes() == []
+    assert loom.rows[("claude", "-", "a")]["tags"] == ["lesson", *_SET_ASIDE]
+    said = capsys.readouterr()
+    assert "0 written, 1 unchanged, 0 failed" in said.out
+    assert "changed in Loom since the export" not in said.err
 
 
 def test_identity_flags_without_an_agent_are_refused(tmp_path: Path, loom: _FakeLoom) -> None:
