@@ -151,7 +151,8 @@ def add_parser(sub: Any) -> None:
         default=[],
         metavar="KIND:ID",
         help="the person's account in a source that names authors by account, as the source "
-        "writes it, such as the code-host login github:octo (repeatable)",
+        "writes it: a code-host login (github:octo) or a user id (github:id:<number>, "
+        "linear:<user id>, notion:<user id>) (repeatable)",
     )
     preview.add_argument(
         "--leave-out-slack-user-id",

@@ -18273,6 +18273,20 @@ in ClickHouse as before.
      `tests/integration/test_copy_refusal_names_rows.py` check N's side; the
      mixed-version gate does not check this rule.
 
+705. **A person preview finds native items by user id** (no migration): N's
+     `erasure.speaker_preview` takes a `linear` or `notion` upstream id and a code-host
+     user id `github:id:<n>`, keys every block by them (`speaker_match.keys_items`), and
+     answers them in `matched_ids`, so a request built from its answer carries them in
+     `upstream_ids`. N-1 refuses a `linear` or `notion` upstream id with 422 and takes
+     `github:id:<n>` for a login, which no change-history row writes, so it finds none of
+     those items: a preview by user id is run again once every replica runs N. Both
+     builds' requests accept any `KIND:ID` upstream id, and both builds' sagas and
+     keep-out entries key by it (`uid:<kind>:<id>`), so a request N's answer built erases
+     and keeps out the same on either build. The answer adds no field N-1's clients do not
+     read, and an `unchecked` line's hint, which names the id to give, is text either
+     build's clients show as sent. `tests/unit/test_speaker_preview_added_kinds.py` checks
+     the preview; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

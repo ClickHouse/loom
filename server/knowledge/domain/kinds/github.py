@@ -828,10 +828,9 @@ SPEC = KindSpec(
     kind_tag_prefixes=(REPOSITORY_TAG, STATE_TAG, LABEL_TAG),
     document_id=document_id,
     synced_at=synced_at,
-    # Each turn is keyed `uid:github:id:<n>`, a key the person preview does not match yet:
-    # a person's issues and comments are found by their login given as a name, which takes
-    # a login of at least `person_hash.MIN_NAME_CHARS` letters.
-    authors_unkeyed=True,
+    # Each turn is keyed `uid:github:id:<n>`, never by login: a login finds the person's
+    # change-history rows, and their issues and comments are found by that id.
+    author_id_form=f"github:{USER_ID_PREFIX}<number>",
     default_profile=DEFAULT_PROFILE,
     derive_extra=derive_extra,
     links_gate=GITHUB_LINKS_MIGRATION,

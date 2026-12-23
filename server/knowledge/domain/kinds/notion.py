@@ -135,7 +135,8 @@ SPEC = KindSpec(
     kind_tag_prefixes=(STATE_TAG, PROPERTY_TAG),
     document_id=document_id,
     synced_at=synced_at,
-    authors_unkeyed=True,
+    # Each block's turn is keyed `uid:notion:<user id>` by the person who created it.
+    author_id_form="notion:<user id>",
 )
 
 # Page entries a workspace source's queue holds, at most.

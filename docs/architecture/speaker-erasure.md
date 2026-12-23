@@ -110,8 +110,13 @@ export's markers. Such a map has no participants, so only a name finds the perso
 ## Upstream ids and how they were found
 
 `identifiers.upstream_ids` takes `KIND:ID` values, the id as the source writes it, at most
-20: `KIND` is the code host's (`github`, `speaker_match.UPSTREAM_KINDS`); a chat member id
-goes in `slack_user_ids`. Any other kind is refused 422 with the kinds named.
+20: `KIND` is one of the kinds whose items key their authors by an upstream id
+(`discussion.UID_KINDS`) but the chat's: `github`, `linear` and `notion`
+(`speaker_match.UPSTREAM_KINDS`); a chat member id goes in `slack_user_ids`. Any other
+kind is refused 422 with the kinds named. A code-host login (`github:octo`) finds the
+person's change-history rows; a user id (`github:id:<n>`, `linear:<id>`, `notion:<id>`)
+keys the person's turns in that kind's items (`speaker_match.keys_items`), and the request
+built from the answer carries it, so the erasure and its keep-out entries key by it too.
 
 Before any block, the preview resolves the person's ids (`speaker_match.resolve`), each
 with its `step`:
@@ -122,7 +127,7 @@ with its `step`:
    workspace; an id also stored keeps `email`. An email's stored id never hides another
    the lookup found, such as an account made again or one of another workspace.
 3. `supplied`: each id given, which keeps `supplied` where an email also resolved it. A
-   code-host login is always given: no map stores one beside an email.
+   code-host login and a user id are always given: no map stores one beside an email.
 
 `identifiers.left_out_slack_user_ids` names member ids the first two steps found that are
 not the person's, such as another member's account under a reused email: they are none
@@ -163,7 +168,10 @@ was matched by. A code-host login given is the person's in every repository name
 searched, answered as the change histories searched write it: a login is compared
 case-insensitively, so `octo` given is answered as `Octo` where the rows write `Octo` (in
 each spelling they hold), and as given where none holds it, since a keep-out entry and a
-text name the login as stored. Each entry of `matched_ids` holds the id in clear beside
+text name the login as stored. A user id given keys every block, S1m included, as an
+upstream id (`uid:<kind>:<id>`), and a block answers it in `matched_ids` where its
+namespace holds a source of its kind or is read in full: every block whose documents it
+may key. Each entry of `matched_ids` holds the id in clear beside
 `id_sha256` (`person_hash(org, 'uid', '<kind>:<id>')`), and for a chat member id its
 `display_names` (the labels of its turns this preview lists), its `current_name` and
 `no_display_name` when it has neither. The current names come from one names pass a chat
@@ -190,16 +198,16 @@ record, the audit row and every later record hold hashes alone.
 
 Each namespace's `unchecked` lines name a source and a count, per reason:
 
-| Reason                      | Means                                                                                                                                                                                                            |
-| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `no_participant_emails`     | Transcripts whose participant list holds no email: an email cannot find the person there. The hint says when the app lacks the participants scope.                                                               |
-| `no_participants_stored`    | Transcripts with no participant list at all: no map yet, none kept, or a Zoom app without the participants scope, which the hint names.                                                                          |
-| `names_only`                | Meet exports, which carry names only.                                                                                                                                                                            |
-| `slack_email_scope_missing` | Slack documents of a workspace whose token may not read emails.                                                                                                                                                  |
-| `slack_unreachable`         | Slack documents of a workspace that did not answer.                                                                                                                                                              |
-| `directory_unreadable`      | A chat source whose workspace's member names could not be read (a refused or failed call, the deadline, or no workspace answered for its token), where the block matched a member id it may hold; no count.      |
-| `no_author_ids`             | A source whose items name their authors by an account the preview does not match (`KindSpec.authors_unkeyed`), or a repository whose change history is read from elsewhere: no email or id finds them; no count. |
-| `edits_unattributed`        | Documents that hold only the person's edits of passages others created: the source credits each edit to the passage's author, so the erasure leaves them.                                                        |
+| Reason                      | Means                                                                                                                                                                                                                                                                                              |
+| --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `no_participant_emails`     | Transcripts whose participant list holds no email: an email cannot find the person there. The hint says when the app lacks the participants scope.                                                                                                                                                 |
+| `no_participants_stored`    | Transcripts with no participant list at all: no map yet, none kept, or a Zoom app without the participants scope, which the hint names.                                                                                                                                                            |
+| `names_only`                | Meet exports, which carry names only.                                                                                                                                                                                                                                                              |
+| `slack_email_scope_missing` | Slack documents of a workspace whose token may not read emails.                                                                                                                                                                                                                                    |
+| `slack_unreachable`         | Slack documents of a workspace that did not answer.                                                                                                                                                                                                                                                |
+| `directory_unreadable`      | A chat source whose workspace's member names could not be read (a refused or failed call, the deadline, or no workspace answered for its token), where the block matched a member id it may hold; no count.                                                                                        |
+| `no_author_ids`             | A source whose items key their authors by a user id the request gives none of its kind (`KindSpec.author_id_form`, which the hint names), one whose items name them by display name alone, or a repository whose change history is read from elsewhere: no email or id given finds them; no count. |
+| `edits_unattributed`        | Documents that hold only the person's edits of passages others created: the source credits each edit to the passage's author, so the erasure leaves them.                                                                                                                                          |
 
 When nothing matched and something could not be checked (an unchecked line, a namespace
 left unsearched, or a mirror line whose count the caller may not see), `leads_with_unchecked`
@@ -778,11 +786,15 @@ the speaker request's emails, chat member ids and names alone.
   creator and each block's creator and last editor (`uid:notion:<id>`): each turn is a
   run of one creator's blocks, so an entry on a creator's key drops their blocks whole
   and keeps everyone else's, and a last editor of another's block is marked
-  `edits_unattributed`. The preview does not match these keys yet: the three kinds are
-  `authors_unkeyed`, so such a source is answered `no_author_ids`. The person's login
-  given as a name finds their GitHub issues and comments by their turns' labels when it
-  holds at least three letters (`person_hash.MIN_NAME_CHARS`, the least a name may hold);
-  a shorter login finds none. Every write of a `github`, `linear` or `notion` document goes
+  `edits_unattributed`. The preview matches these keys by the user id given as an
+  upstream id (`KindSpec.author_id_form`: `github:id:<number>`, `linear:<user id>`,
+  `notion:<user id>`); no email finds them, so a source of these kinds answers
+  `no_author_ids` while the request gives no id of its kind, and a `linear` source whose
+  items read projects or data sets other than issues, which name their authors by display
+  name alone (`KindSpec.authors_keyed`), answers it whatever ids are given. The person's
+  login given as a name finds their GitHub issues and comments by their turns' labels when
+  it holds at least three letters (`person_hash.MIN_NAME_CHARS`, the least a name may
+  hold); a shorter login finds none. Every write of a `github`, `linear` or `notion` document goes
   through `native_write.write_native`, which runs the speaker suppression first, so a
   commenter or a block's creator an entry matches is left out of every later write and an
   author it matches leaves no `source_author` or `author:` tag. A page whose copy has no
@@ -1034,7 +1046,11 @@ page of a page store, so a person erasure previewed or run on N-1 during the rol
 those pages ([rolling upgrades](rolling-upgrades.md), rule 748). The Rust SDK's unchecked
 reasons are a closed enum: N's crate fails to parse N-1's `mirrored_source`, and N-1's
 crate the reasons N added, so Rust clients are upgraded with the server
-([rolling upgrades](rolling-upgrades.md), rule 581).
+([rolling upgrades](rolling-upgrades.md), rule 581). A build N-1 of the release whose
+preview takes tracker and wiki user ids refuses a `linear` or `notion` upstream id with
+422 and reads `github:id:<n>` as a login, which no history row writes, so a preview of
+those ids is run on N; the request, its saga and its keep-out entries key by any
+upstream id on both builds ([rolling upgrades](rolling-upgrades.md), rule 705).
 
 Migration 327 (`scopes.PERSON_SOURCES_MIGRATION`, no statement) marks the build whose
 confirmation takes `identifiers.upstream_ids` and `mirrors` and accepts a passage its

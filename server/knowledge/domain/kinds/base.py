@@ -28,6 +28,10 @@ Support = Literal["Y", "P", "N", "-"]
 # Where an admission rule is checked: on the listing, before the fetch, or on the fetched
 # item, before the write.
 Stage = Literal["listing", "fetch"]
+# How many of a source's items key their authors by an upstream account id
+# (`KindSpec.authors_keyed`): every one, some (the rest name theirs by a display name
+# alone), or none.
+Keyed = Literal["all", "some", "none"]
 CAPABILITY_WORDS: tuple[Word, ...] = WORDS
 # The facet tag prefixes every native kind's documents may carry: the month an item was
 # created and its author.
@@ -50,6 +54,10 @@ class KindLag:
 
 def _same(stored: Any) -> Any:
     return stored
+
+
+def _all_keyed(items: Sequence[Mapping[str, Any]]) -> Keyed:
+    return "all"
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,10 +109,15 @@ class KindSpec:
     # the hook reading a listed record's item meta; empty for a kind that takes none.
     admission: Mapping[str, Stage] = field(default_factory=dict)
     admission_meta: Callable[[Mapping[str, Any]], ItemMeta] | None = None
-    # Its items name their authors by an upstream account the person preview does not
-    # match: it cannot find the person's items of the kind by email or upstream id, and
-    # answers each such source as `no_author_ids`.
-    authors_unkeyed: bool = False
+    # The upstream id its items key their authors by (`uid:<kind>:<id>`), as a person
+    # preview takes it (`github:id:<number>`): no email finds the person's items of the
+    # kind, only that id, and a source the request gives none for is answered
+    # `no_author_ids`. '' for a kind whose items the preview matches by email, chat member
+    # id or name.
+    author_id_form: str = ""
+    # Given a source's items, how many of the items it syncs key their authors by that id;
+    # read only for a kind with an `author_id_form`.
+    authors_keyed: Callable[[Sequence[Mapping[str, Any]]], Keyed] = _all_keyed
     # A rule over a source's options as stored after a change, for one that bounds an
     # option by another: what it refuses, else None. None for a kind without one.
     check: Callable[[Mapping[str, Any]], str | None] | None = None
@@ -228,6 +241,7 @@ __all__ = [
     "CAPABILITY_WORDS",
     "FACET_PREFIXES",
     "AuthorKind",
+    "Keyed",
     "KindLag",
     "KindSpec",
     "NativeDocument",

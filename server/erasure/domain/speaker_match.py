@@ -32,11 +32,13 @@ from server.erasure.domain.person_hash import (
 from server.erasure.domain.scopes import SpeakerScope, hashed_identifiers
 from server.knowledge.domain.discussion import (
     SLACK_ITEM_TYPES,
+    UID_KINDS,
     Participant,
     Turn,
     TurnMap,
     speaker_key,
 )
+from server.knowledge.domain.kinds.github import USER_ID_PREFIX
 from server.memory.domain import refusals
 
 QUOTE_RUN = refusals.ANCHOR  # consecutive words that make a decision a quote
@@ -51,11 +53,13 @@ STRONG_BASES = ("email", "uid", "slack_id")
 # The chat source kind: a preview takes its member ids as chat member ids, not upstream ids.
 CHAT_KIND = "slack"
 # The kind of the logins a repository's change history names its authors by: a keep-out
-# entry holds each as the upstream id `uid:github:<login>`.
+# entry holds each as the upstream id `uid:github:<login>`. Its issues and comments key
+# theirs by user id, `github:id:<n>`, which no login spells (a login holds no `:`).
 CODE_HOST_KIND = "github"
-# The kinds an upstream id given to a preview may be of: the code host's logins. A chat
-# member id is given as a chat member id.
-UPSTREAM_KINDS = (CODE_HOST_KIND,)
+# The kinds an upstream id given to a preview may be of: those whose items key their
+# authors by one (`discussion.UID_KINDS`) but the chat, whose member ids are given as chat
+# member ids.
+UPSTREAM_KINDS = tuple(k for k in UID_KINDS if k != CHAT_KIND)
 # How one of the person's upstream ids was found: beside the person's email on a stored
 # item, by a chat workspace's member lookup of the email, or given in the request.
 Step = Literal["email", "slack_id", "supplied"]
@@ -71,6 +75,13 @@ class MatchedId:
     kind: str
     id: str  # as the stored items write it: a login, a member id, an account id
     step: Step
+
+
+def keys_items(kind: str, ident: str) -> bool:
+    """Whether an upstream id given as `<kind>:<ident>` keys the authors of the kind's
+    items (`uid:<kind>:<ident>`): every id of an upstream kind but a code-host login, which
+    keys change-history rows alone."""
+    return kind in UPSTREAM_KINDS and (kind != CODE_HOST_KIND or ident.startswith(USER_ID_PREFIX))
 
 
 def resolve(
@@ -964,6 +975,7 @@ __all__ = [
     "gone",
     "item_now",
     "key_basis",
+    "keys_items",
     "label_hash",
     "labels_by_id",
     "leaked_windows",

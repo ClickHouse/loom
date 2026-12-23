@@ -289,9 +289,9 @@ async def test_the_search_forms_hold_each_form_once_emails_then_ids_then_names(
     )
     world.directory = {"general": MemberNames(names={"U07": "Ana Ruiz"})}
     world.docs = [_thread()]
-    ids = _ids(
-        emails=["ana@acme.com"], speaker_names=["Ana Ruiz"], upstream_ids=["github:octo-ana"]
-    )
+    # A user id keys items alone: no text names the person by it.
+    upstream = ["github:octo-ana", "github:id:4242", "linear:u-ana-1"]
+    ids = _ids(emails=["ana@acme.com"], speaker_names=["Ana Ruiz"], upstream_ids=upstream)
     out = await _preview(world, identifiers=ids)
     assert out.search_forms == [
         "ana@acme.com",
@@ -323,7 +323,7 @@ async def test_no_stored_record_nor_the_audit_row_holds_an_id_in_clear(world: Wo
 @pytest.mark.parametrize(
     ("value", "text"),
     [
-        ("tracker:7", "KIND one of github"),
+        ("tracker:7", "KIND one of github, linear, notion;"),
         ("slack:U07", "give a chat member id as slack_user_ids"),
         ("github:", "KIND:ID"),
         ("octo", "KIND:ID"),
@@ -337,7 +337,8 @@ def test_an_upstream_id_of_no_searched_kind_is_refused_naming_the_kinds(
 
 
 def test_an_upstream_id_alone_names_the_person_and_twenty_is_the_most() -> None:
-    assert _input(identifiers=_ids(upstream_ids=["github:octo"])).identifiers.upstream_ids
+    for value in ("github:octo", "github:id:4242", "linear:u-ana-1", "notion:u-ana-1"):
+        assert _input(identifiers=_ids(upstream_ids=[value])).identifiers.upstream_ids
     with pytest.raises(PydanticValidationError, match="at most 20 items"):
         _input(identifiers=_ids(upstream_ids=[f"github:u{i}" for i in range(21)]))
 

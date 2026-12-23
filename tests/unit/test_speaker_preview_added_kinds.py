@@ -1,6 +1,7 @@
 """What a person preview lists beyond meetings and chats: a written thread's documents with
-the person's role in each, an edit the source credits to another author, a source whose
-items name authors by an account the preview does not match, a repository's change-history
+the person's role in each, an edit the source credits to another author, the items an
+account id given finds, a source whose items name authors by an account id the request
+gives none of or by display name alone, a repository's change-history
 rows by the person's login, counted under the org bound, a history read elsewhere answered
 as not searched, and suggestions that never name a bot. CH-free."""
 
@@ -15,6 +16,7 @@ from server.core.errors import ValidationError
 from server.erasure.app import speaker_preview as sp
 from server.erasure.domain import speaker_match as sm
 from server.knowledge.app import speaker_documents as docs
+from server.knowledge.domain import kinds as source_kinds
 from server.knowledge.domain.discussion import Participant
 from server.knowledge.domain.sources import KnowledgeSource
 from server.settings import settings
@@ -143,37 +145,113 @@ async def test_a_document_holding_the_persons_own_passage_is_listed_and_not_coun
     assert [u.reason for u in block.unchecked] == []
 
 
-# A GitHub source keys each author by user id, which the preview does not match yet.
-@pytest.mark.parametrize("kind", ["github", "linear", "notion"])
-async def test_a_source_whose_items_name_unresolved_accounts_is_one_line(
+def _keyed_source(kind: str) -> KnowledgeSource:
+    """A source of `kind` whose every item keys its authors by account id."""
+    items = [{"type": "workspace", "include": ["issues"]}] if kind == "linear" else []
+    return dataclasses.replace(_source("Work", kind), items=items)
+
+
+def _keyed_world(world: World, kind: str) -> None:
+    world.sources = docs.SpeakerSources(
+        ORG, (), {("eng", "Work"): kind}, frozenset(), served=(_keyed_source(kind),)
+    )
+
+
+ITEM_IDS = {"github": "github:id:4242", "linear": "linear:u-ana-1", "notion": "notion:u-ana-1"}
+
+
+@pytest.mark.parametrize("kind", sorted(ITEM_IDS))
+async def test_a_source_keyed_by_account_id_is_one_line_until_its_kinds_id_is_given(
     world: World, kind: str
 ) -> None:
-    world.sources = docs.SpeakerSources(
-        ORG, (), {("eng", "Work"): kind}, frozenset(), served=(_source("Work", kind),)
-    )
+    """An email finds no item of a source that keys its authors by account id: the line
+    names the id to give. A name, or an id of the source's kind, searches its items; an id
+    of another kind does not."""
+    _keyed_world(world, kind)
     out = await _preview(world)
     [line] = out.namespaces[0].unchecked
     assert (line.reason, line.source_name, line.documents) == ("no_author_ids", "Work", None)
+    spec = source_kinds.spec(kind)
+    assert spec is not None
+    form = spec.author_id_form
+    assert f"Give the id as {form}, or add the name as it appears there" in line.hint
+    out = await _preview(world, identifiers=_ids(speaker_names=["Ana Ruiz"]))
+    assert out.namespaces[0].unchecked == []
+    out = await _preview(world, identifiers=_ids(upstream_ids=[ITEM_IDS[kind]]))
+    assert out.namespaces[0].unchecked == []
+    other = next(v for k, v in ITEM_IDS.items() if k != kind)
+    out = await _preview(world, identifiers=_ids(upstream_ids=[other]))
+    assert [u.reason for u in out.namespaces[0].unchecked] == ["no_author_ids"]
+
+
+async def test_a_code_host_login_searches_no_issue(world: World) -> None:
+    """A login keys the change history alone: a code-host source's issues key their
+    authors by user id, so a login leaves the source a line."""
+    _keyed_world(world, "github")
+    out = await _preview(world, identifiers=_ids(upstream_ids=["github:octo-ana"]))
+    [line] = out.namespaces[0].unchecked
+    assert line.reason == "no_author_ids" and "github:id:<number>" in line.hint
+
+
+@pytest.mark.parametrize(
+    ("include", "some"), [(["issues", "projects"], True), (["projects"], False)]
+)
+async def test_a_tracker_source_whose_items_name_authors_by_name_stays_a_line(
+    world: World, include: list[str], some: bool
+) -> None:
+    """A tracker id finds a team's issues; its projects and their documents name their
+    authors by display name alone, so a source that reads them stays a line, which says
+    whether some or all of its items do."""
+    src = dataclasses.replace(
+        _source("Work", "linear"), items=[{"type": "workspace", "include": include}]
+    )
+    world.sources = docs.SpeakerSources(
+        ORG, (), {("eng", "Work"): "linear"}, frozenset(), served=(src,)
+    )
+    out = await _preview(world, identifiers=_ids(upstream_ids=[ITEM_IDS["linear"]]))
+    [line] = out.namespaces[0].unchecked
+    assert line.reason == "no_author_ids"
+    lead = "some of its items name" if some else "its items name"
+    assert f"Work: {lead} their authors by display name alone" in line.hint
     assert line.hint.endswith(
         "Add the name as it appears there, or pick one Loom suggests, to search them."
     )
-    # A name finds what a name can; the line is about emails and ids.
-    out = await _preview(world, identifiers=_ids(speaker_names=["Ana Ruiz"]))
-    assert out.namespaces[0].unchecked == []
 
 
-async def test_a_tracker_source_of_teams_reading_issues_alone_is_one_line(world: World) -> None:
-    """Its issues' authors are keyed `uid:linear:<id>`, a key the preview does not match
-    yet, so a team source that reads issues alone is a line as a project source is."""
-    issues = dataclasses.replace(
-        _source("Work", "linear"), items=[{"type": "workspace", "include": ["issues"]}]
-    )
-    world.sources = docs.SpeakerSources(
-        ORG, (), {("eng", "Work"): "linear"}, frozenset(), served=(issues,)
-    )
-    out = await _preview(world)
-    [line] = out.namespaces[0].unchecked
-    assert (line.reason, line.source_name) == ("no_author_ids", "Work")
+@pytest.mark.parametrize("kind", sorted(ITEM_IDS))
+async def test_an_id_given_finds_the_items_its_kind_keys_and_is_listed_as_supplied(
+    world: World, kind: str
+) -> None:
+    """A thread whose map keys its author `uid:<kind>:<id>`, with no email beside it, is
+    the person's by the id given; the block lists the id as supplied, which a request
+    built from the answer carries as an upstream id. Another author's thread is not."""
+    _keyed_world(world, kind)
+    _, _, ident = ITEM_IDS[kind].partition(":")
+    ana = Participant("Ana Ruiz", "", ident, store_kind=kind)
+    ben = Participant("Ben", "", "u-ben-2", store_kind=kind)
+    world.docs = [
+        _issue("item://1", (ana, ben), [("Ana Ruiz", 0, "export drops rows")]),
+        _issue("item://2", (ben,), [("Ben", 0, "ship it")]),
+    ]
+    assert (await _preview(world)).namespaces[0].documents == []
+    out = await _preview(world, identifiers=_ids(upstream_ids=[ITEM_IDS[kind]]))
+    [block] = out.namespaces
+    assert [d.source_uri for d in block.documents] == ["item://1"]
+    assert [(m.kind, m.id, m.step) for m in block.matched_ids] == [(kind, ident, "supplied")]
+
+
+async def test_an_id_keys_a_namespace_that_holds_no_source_of_its_kind(world: World) -> None:
+    """A copy keyed by the id in a namespace with no source of its kind is found too, and
+    the block that lists it answers the id; a namespace with neither lists no id."""
+    ana = Participant("Ana Ruiz", "", "u-ana-1", store_kind="linear")
+    world.docs = [_issue("item://1", (ana,), [("Ana Ruiz", 0, "export drops rows")])]
+    out = await _preview(world, identifiers=_ids(upstream_ids=[ITEM_IDS["linear"]]))
+    [block] = out.namespaces
+    assert [d.source_uri for d in block.documents] == ["item://1"]
+    assert [(m.kind, m.id) for m in block.matched_ids] == [("linear", "u-ana-1")]
+    world.docs = []
+    out = await _preview(world, identifiers=_ids(upstream_ids=[ITEM_IDS["linear"]]))
+    assert out.namespaces[0].matched_ids == []
 
 
 async def test_a_source_whose_items_name_unresolved_accounts_suggests_its_labels(

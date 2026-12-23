@@ -29,6 +29,7 @@ from server.knowledge.domain.kinds.base import (
     AUTHOR_TAGS,
     FACET_PREFIXES,
     AuthorKind,
+    Keyed,
     KindLag,
     KindSpec,
     NativeDocument,
@@ -628,6 +629,19 @@ def retires_archived(src: KnowledgeSource) -> bool:
     return str(src.kind_options.get(ARCHIVED.key, ARCHIVED.default)) == "retire"
 
 
+def authors_keyed(items: Sequence[Mapping[str, Any]]) -> Keyed:
+    """How many of a tracker source's items key their authors by user id: a team or
+    workspace item's issues and their comments do; a project item, and every other data
+    set, names them by display name alone."""
+    sets = [
+        s
+        for i in items
+        for s in (("project",) if i.get("type") == "project" else item_data_sets(i))
+    ]
+    keyed = sum(s == "issues" for s in sets)
+    return "none" if not keyed else "all" if keyed == len(sets) else "some"
+
+
 SPEC = KindSpec(
     kind="linear",
     item_types=tuple(ITEM_FIELDS["linear"]),
@@ -656,10 +670,10 @@ SPEC = KindSpec(
     kind_tag_prefixes=(TEAM_TAG, PROJECT_TAG, STATE_TAG, LABEL_TAG, PRIORITY_TAG),
     document_id=document_id,
     synced_at=synced_at,
-    # A project item's documents name their authors by display name alone, and a team or
-    # workspace source's issues key theirs `uid:linear:<id>`, a key the person preview does
-    # not match yet.
-    authors_unkeyed=True,
+    # An issue's turns are keyed `uid:linear:<user id>`; a project item's documents name
+    # their authors by display name alone (`authors_keyed`).
+    author_id_form="linear:<user id>",
+    authors_keyed=authors_keyed,
 )
 
 __all__ = [
@@ -686,6 +700,7 @@ __all__ = [
     "LinearAddress",
     "access_for",
     "address",
+    "authors_keyed",
     "comment_counts_differ",
     "comment_filter",
     "customer_request_document",

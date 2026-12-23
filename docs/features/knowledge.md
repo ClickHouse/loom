@@ -3767,8 +3767,9 @@ is `other_document`, whose hits name no speaker. The map keys each block's creat
 their page store user id (`uid:notion:<id>`), and every later write of the page leaves
 out the blocks of a person a keep-out entry on that key names, keeping everyone else's
 whole. The [person erasure](../architecture/speaker-erasure.md)'s preview and erasure take
-no page store id yet, so a `notion` source answers `no_author_ids`. A page's windows are
-cut at its turns' edges, as a meeting's are.
+that id as an upstream id, `notion:<user id>`, and find the person's blocks by it; a
+`notion` source answers `no_author_ids` while the request gives none, since no email
+finds them. A page's windows are cut at its turns' edges, as a meeting's are.
 
 A child page is a document of its own. The child pages a read page holds are kept in the
 source's sync state, at most 200 per source (more are counted in their parent's
