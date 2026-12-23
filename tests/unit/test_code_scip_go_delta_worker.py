@@ -4330,3 +4330,52 @@ async def test_a_pass_keeps_the_full_run_base_a_stopped_pass_left_in_the_key(
     )
     assert await _native_pass(repo, cfg) == "TierDegraded"  # `svc` failed in `p`
     assert json.loads(state[w.RETRY]) == {"svc": "", "lib": ""} and state[w.WATERMARK] == b
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("mine", "stored", "failing", "owed", "taken"),
+    [
+        ({}, {"svc": "a"}, {}, {"svc": "a"}, {"svc": "a"}),  # failed in another pass at `a`
+        ({}, {"svc": ""}, {}, {"svc": ""}, {"svc": ""}),  # another pass wrote its rows
+        ({"svc": "b"}, {"svc": "a"}, {}, {"svc": ""}, {"svc": ""}),  # two commits
+        ({"svc": "b"}, {"svc": ""}, {}, {"svc": ""}, {"svc": ""}),
+        ({"svc": ""}, {"svc": "a"}, {}, {"svc": ""}, {}),  # owed in full already
+        ({"svc": "a"}, {"svc": "a"}, {}, {"svc": "a"}, {}),
+        ({}, {"svc": "a"}, {"svc": "a"}, {"svc": "a"}, {"svc": "a"}),  # fails from `a` here too
+        ({}, {"svc": "a"}, {"svc": "b"}, {"svc": ""}, {"svc": "a"}),  # and from `b`
+        ({"lib": "b"}, {"lib": "b", "../x": "a"}, {}, {"lib": "b"}, {}),  # no module here
+    ],
+)
+async def test_a_pass_keeps_what_another_wrote_to_the_retry_key_after_its_read(
+    mine: dict[str, str],
+    stored: dict[str, str],
+    failing: dict[str, str],
+    owed: dict[str, str],
+    taken: dict[str, str],
+) -> None:
+    """The key a pass leaves before its move holds its own map (`mine`) and the modules
+    still failing, with each module of the checkout that another pass wrote to the key
+    (`stored`) since this one read it: from that pass's base where this one does not name
+    the module, and in full where the two name it from different commits, which answers
+    for the unbuilt marks from both. `taken` holds what the pass took from the key."""
+    state = {w.RETRY: json.dumps(stored)}
+    found: dict[str, str] = {}
+    repo, dirs = _stateful_repo(state), ["lib", "svc"]
+    assert await w._owe_before_move(repo, _Cfg(), dirs, dict(mine), failing, found) == owed
+    assert json.loads(state[w.RETRY]) == owed
+    assert found == taken
+
+
+def test_a_module_another_pass_wrote_to_the_key_stays_owed_until_a_run_of_its_base_builds_it() -> (
+    None
+):
+    """A run from another base ends none of the module's unbuilt marks from the entry's, and
+    only a full run answers for a module owed in full."""
+    taken = {"api": "a", "lib": "", "svc": "a"}
+    assert w._still_owed(taken, [("b", {"lib", "svc"}), ("a", {"api", "lib"})]) == {
+        "lib": "",
+        "svc": "a",
+    }
+    assert w._still_owed(taken, [("", {"api", "lib", "svc"})]) == {}
+    assert w._still_owed(taken, []) == taken

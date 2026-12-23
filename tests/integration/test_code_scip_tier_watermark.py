@@ -550,6 +550,193 @@ async def test_a_module_an_overlapping_pass_left_owed_in_full_stays_owed_past_a_
     assert await repo.scip_stale_paths(org, ns, [old, *added]) == set()
 
 
+# `b` changes `svc`'s file, and `svc` fails to build there; `d` puts it back and changes
+# `lib`'s file alone
+_SVC, _LIB = "svc/old.go", "lib/other.go"
+_A, _B, _D = (n * 40 for n in "abd")
+_SVC_WINDOWS = {(_A, _B): [_SVC], (_A, _D): [_LIB], (_B, _D): [_SVC, _LIB]}
+
+
+async def _svc_fails_at_b(
+    ch_client: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    org: str,
+    ns: str,
+    holds: dict[str, Any],
+) -> tuple[CodeRepo, Any, list[tuple[str, str, list[str]]]]:
+    """A namespace that runs only Go, `svc` and `lib` built at `a` (`_SVC_WINDOWS`). A
+    native pass to a head, as `run_tier` runs each entry, and the runs its harness gets
+    (base, head, modules); a run to a head that `holds` names awaits it first."""
+    from server.code.app.index.entry_lock import tier_rows
+
+    repo = await _repo()
+    _fast_tier_writes(ch_client, org, ns, [_SVC, _LIB], _ago(180))
+    files = [_symbol_file(_SVC, "svc.a"), _symbol_file(_LIB, "lib.a")]
+    await apply_delta(repo, org, ns, ScipDelta(commit=_A, files=files), tier="go")
+    key = go_worker.WATERMARK
+    await _tiers_ran(repo, org, ns, _ago(120), [key], monkeypatch, commit=_A)
+    _fast_tier_writes(ch_client, org, ns, [_SVC, _LIB], _ago(30))  # `b` and `d` rewrite them
+    runs: list[tuple[str, str, list[str]]] = []
+
+    async def harness(co: Path, base: str, head: str, out: Path, modules: list[str], cfg: Any):
+        runs.append((base, head, list(modules)))
+        if head in holds:
+            await holds[head]()
+        log = ""
+        for m in modules:
+            paths = [p for p in _SVC_WINDOWS[base, head] if p.startswith(f"{m}/")]
+            if not paths:
+                (out / f"{m}.skip").touch()
+                log += f"skip {m} (no Go change in window)\n"
+            elif (m, head) == ("svc", _B):
+                log += f"skip {m}: scip-go failed: x\n"
+            else:
+                files = [_symbol_file(p, f"{m}.{head[0]}").model_dump() for p in paths]
+                delta = {"delta_version": 1, "commit": head, "files": files}
+                (out / f"{m}.json").write_text(json.dumps(delta))
+                log += f"done {m}\n"
+        return Unmasked(log.encode())
+
+    async def changed(co: Path, base: str, head: str, *, deleted_only: bool = False) -> list[str]:
+        return [] if deleted_only else _SVC_WINDOWS[base, head]
+
+    monkeypatch.setattr(go_worker, "_resolve_paths", lambda cfg: (tmp_path, tmp_path, None))
+    monkeypatch.setattr(go_worker, "git", AsyncMock())
+    monkeypatch.setattr(go_worker, "_run_harness", harness)
+    monkeypatch.setattr(go_worker, "_module_dirs", AsyncMock(return_value=["lib", "svc"]))
+    monkeypatch.setattr(go_worker, "_workspace_dirs", AsyncMock(return_value=[]))
+    monkeypatch.setattr(go_worker, "_changed_paths", changed)
+    cfg = repo_config(org=org, namespace=ns, scip_producer="go")
+
+    async def native_pass(head: str) -> bool:
+        await repo.set_state(org, ns, "git_head", head)
+        async with tier_rows(key, org, ns):
+            return await go_worker._run_repo(repo, cfg, go_worker.CodeScipGoDeltaResult())
+
+    return repo, native_pass, runs
+
+
+def _stop_at(patch: pytest.MonkeyPatch, repo: CodeRepo, stop: str, task: str | None = None) -> None:
+    """Make the pass the `task` of that name runs (any, for None) stop at `stop`: before it
+    records a failed module (`_owe_before_move`), at the key's write of it, at the write of
+    the module's unbuilt marks, or at its move."""
+    set_state, set_states = repo.set_state, repo.set_states
+
+    def ours() -> bool:
+        current = asyncio.current_task()
+        return task is None or (current is not None and current.get_name() == task)
+
+    async def stop_retry(org: str, ns: str, state_key: str, value: str, *args: Any, **kw: Any):
+        if ours() and state_key == go_worker.RETRY and value:
+            raise TimeoutError(stop)
+        return await set_state(org, ns, state_key, value, *args, **kw)
+
+    async def stop_marks(org: str, ns: str, values: Mapping[str, str], *args: Any, **kw: Any):
+        if ours() and any(v.startswith("unbuilt:") for v in values.values()):
+            raise TimeoutError(stop)
+        return await set_states(org, ns, values, *args, **kw)
+
+    move = go_worker._move_watermark
+
+    async def stop_move(repo: CodeRepo, cfg: Any, target: str, *args: Any) -> None:
+        if ours():
+            raise TimeoutError(stop)
+        await move(repo, cfg, target, *args)
+
+    if stop == "before":
+        patch.setattr(go_worker, "_owe_before_move", AsyncMock(side_effect=TimeoutError(stop)))
+    elif stop == "retry":
+        patch.setattr(repo, "set_state", stop_retry)
+    elif stop == "marks":
+        patch.setattr(repo, "set_states", stop_marks)
+    else:
+        patch.setattr(go_worker, "_move_watermark", stop_move)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop", ["before", "retry", "marks"])
+async def test_a_pass_that_stops_at_any_write_of_a_failed_module_leaves_no_mark_unowed(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, stop: str
+) -> None:
+    """`svc` fails to build at `b`, and the pass stops before it records the module's
+    retry, at that write, or at the write of `svc/old.go`'s unbuilt mark: a mark is
+    written only once the key owes the module from `a`. `d` puts the file back and
+    changes `lib`'s alone. The passes at `d` leave the file current, with no mark and no
+    retry: the first runs `svc` from `a` when the key owes it, finds nothing to build and
+    ends any mark."""
+    org, ns = unique_org("scip-go-stop-owed"), "code-go-stop-owed"
+    repo, native_pass, _runs = await _svc_fails_at_b(ch_client, monkeypatch, tmp_path, org, ns, {})
+    with monkeypatch.context() as patch:
+        _stop_at(patch, repo, stop)
+        with pytest.raises(TimeoutError, match=stop):
+            await native_pass(_B)
+    assert await repo.get_state(org, ns, go_worker.WATERMARK) == _A
+    owed = await repo.get_state(org, ns, go_worker.RETRY)
+    marked = await repo.scip_stale_marks(org, ns, "go", value=f"unbuilt:{_A}")
+    assert owed == (json.dumps({"svc": _A}) if stop == "marks" else "")
+    assert marked == set()
+    for _ in range(2):
+        assert await native_pass(_D)
+    assert await repo.get_state(org, ns, go_worker.WATERMARK) == _D
+    assert await repo.get_state(org, ns, go_worker.RETRY) == ""
+    assert await repo.scip_stale_marks(org, ns, "go") == set()
+    assert await repo.scip_stale_paths(org, ns, [_SVC, _LIB]) == set()
+    assert await _names(repo, org, ns, _LIB) == {"lib.d"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first", ["move", "marks"])
+async def test_a_retry_another_pass_records_while_a_pass_builds_outlives_that_pass_s_move(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, first: str
+) -> None:
+    """Two passes run at once from `a`, as where no lease keeps them apart (the ClickHouse
+    authority): one at `b`, one at `d`, which reads the retry key, empty, while the first
+    builds. `svc` fails at `b`: the first records it owed from `a` and stops before its
+    move, or at the write of `svc/old.go`'s unbuilt mark. The second builds `lib` alone,
+    and its claim finds `svc` owed: no run of it built `svc` from `a`, so its move leaves
+    `svc` owed, and the file stale by any mark the first wrote. The next pass at `d` runs
+    `svc` from `a`, finds nothing to build, and the file reads current with no retry."""
+    org, ns = unique_org("scip-go-carry"), "code-go-carry"
+    first_built, second_built, first_stopped = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def hold_first() -> None:  # until the second has read the key
+        first_built.set()
+        await asyncio.wait_for(second_built.wait(), 30)
+
+    async def hold_second() -> None:  # until the first has stopped
+        second_built.set()
+        await asyncio.wait_for(first_stopped.wait(), 30)
+
+    holds = {_B: hold_first, _D: hold_second}
+    repo, native_pass, runs = await _svc_fails_at_b(
+        ch_client, monkeypatch, tmp_path, org, ns, holds
+    )
+    with monkeypatch.context() as patch:
+        _stop_at(patch, repo, first, task="first")
+        started = asyncio.create_task(native_pass(_B), name="first")
+        await asyncio.wait_for(first_built.wait(), 30)  # it read its target and the key
+        later = asyncio.create_task(native_pass(_D), name="second")
+        with pytest.raises(TimeoutError, match=first):
+            await started
+        assert await repo.get_state(org, ns, go_worker.RETRY) == json.dumps({"svc": _A})
+        first_stopped.set()
+        assert await later
+    holds.clear()
+    assert (_A, _D, ["lib"]) in runs
+    marked = {_SVC} if first == "move" else set()
+    assert await repo.get_state(org, ns, go_worker.WATERMARK) == _D
+    assert await repo.get_state(org, ns, go_worker.RETRY) == json.dumps({"svc": _A})
+    assert await repo.scip_stale_marks(org, ns, "go", value=f"unbuilt:{_A}") == marked
+    assert await repo.scip_stale_paths(org, ns, [_SVC, _LIB]) == marked
+    assert await native_pass(_D)
+    assert (_A, _D, ["svc"]) in runs
+    assert await repo.get_state(org, ns, go_worker.RETRY) == ""
+    assert await repo.scip_stale_marks(org, ns, "go") == set()
+    assert await repo.scip_stale_paths(org, ns, [_SVC, _LIB]) == set()
+    assert await _names(repo, org, ns, _SVC) == {"svc.a"}
+
+
 @pytest.mark.asyncio
 async def test_a_module_owed_in_full_for_another_pass_s_rows_marks_a_file_that_pass_added(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path

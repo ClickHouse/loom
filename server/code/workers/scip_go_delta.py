@@ -38,15 +38,18 @@ of the window that no module of the target holds, as when the window removed the
 `go.mod` above it, is in no build, and its rows are retired (`_runs`). A removed
 module's files that the nearest module above it now holds run with that module as
 changed files do (`_handed_on`). A module that failed is kept under
-`scip_commit_go_retry` with the base of the window it failed in, and every later
+`scip_commit_go_retry` with the base of the window it failed in, written before its
+files' unbuilt marks, and every later
 pass runs it again from that base until it builds, whether or not the branch moved, or
 in full once a window removed a module that leaves it a file that base's run would miss
 (`_rebuilt_whole`), or once a pass wrote its rows and stopped before it dropped the
 module from the key: those rows hold that pass's build, so the pass owes it from a full
 run's base in the key before the first apply of its run (`_owe_whole`), and every later
-pass keeps that until a run of it builds the module in full: one that read the key
-before that write, and so ran the module from the commit it read there, leaves it owed
-so past its move, its files with rows marked stale (`_absorb`, `_keep_owed_whole`). A module whose
+pass keeps that until a run of it builds the module in full. A pass that read the key
+before another pass wrote a module there keeps that entry past its move unless a run of
+it built the module from the entry's base or in full, and owes in full a module the two
+name from different commits; one owed in full has its files with rows marked stale
+(`_absorb`, `_still_owed`, `_keep_owed_whole`). A module whose
 delta applied is built, whatever line of the output names it failed. A module noted
 `unavailable` runs again when a window changes it, or with a module that failed or was
 held beside it. A module failure that no retry key names clears the watermark, so every
@@ -678,25 +681,38 @@ def _known_retry(cfg: RepoConfig, dirs: list[str], retry: dict[str, str]) -> dic
 
 
 async def _absorb(
-    repo: CodeRepo, cfg: RepoConfig, retry: dict[str, str], owed_whole_by_others: set[str]
+    repo: CodeRepo,
+    cfg: RepoConfig,
+    dirs: list[str],
+    retry: dict[str, str],
+    taken: dict[str, str],
 ) -> dict[str, str]:
     """Claim the tier's rows (`claim_tier_rows`) and return the retry key as stored then.
-    Each module that `retry` (the pass's map of the key) names from a commit and the key
-    owes from a full run's base "" is owed so in `retry` too, and added to
-    `owed_whole_by_others`: only a pass that wrote the module's rows owes it so
-    (`_owe_whole`), and when that pass stopped before its move, the claim that follows
-    marks those rows only where it named its apply (`name_pass_apply`), which an apply of
-    the watermark's commit, as a retry's at the branch's head, is not. The pass runs the
-    module from the commit, which does not answer for those rows: unless a run of it builds
-    the module in full, its move leaves the module owed so (`_keep_owed_whole`). A pass
-    that another one superseded while it built reads and writes nothing: its claim raises
-    (`BuildSuperseded`)."""
+    Each module of the checkout (`dirs`) that the key owes where `retry`, the pass's map of
+    the key, does not is owed so in `retry` too, and added to `taken`: another pass wrote
+    it since this one read the key. A module the map does not name is owed from the key's
+    base: that pass failed it there, or stopped before its move, and the module's unbuilt
+    marks from that base stand. One the map names from another commit is owed from a full
+    run's base "", which answers for the marks of both. Only a pass that wrote the module's
+    rows owes it in full (`_owe_whole`), and when that pass stopped before its move, the
+    claim that follows marks those rows only where it named its apply (`name_pass_apply`),
+    which an apply of the watermark's commit, as a retry's at the branch's head, is not.
+    The pass runs the module from its own base, if any, which does not answer for those
+    rows or marks: its move leaves each module of `taken` owed unless a run of it built the
+    module from that base or in full (`_still_owed`), and one owed in full with its files
+    marked (`_keep_owed_whole`). A pass that another one superseded while it built reads
+    and writes nothing: its claim raises (`BuildSuperseded`)."""
     await claim_tier_rows(repo, cfg.org, cfg.namespace)
     with own_write_reads():
         stored = await _retry(repo, cfg)
-    found = {m for m, base in retry.items() if base and stored.get(m) == ""}
-    retry.update(dict.fromkeys(found, ""))
-    owed_whole_by_others |= found
+    known = {d or "." for d in dirs}
+    found = {
+        m: base if m not in retry else ""
+        for m, base in stored.items()
+        if m in known and (m not in retry or retry[m] not in ("", base))
+    }
+    retry.update(found)
+    taken.update(found)
     return stored
 
 
@@ -710,21 +726,37 @@ async def _put_retry(repo: CodeRepo, cfg: RepoConfig, owed: dict[str, str]) -> N
 async def _owe_before_move(
     repo: CodeRepo,
     cfg: RepoConfig,
+    dirs: list[str],
     retry: dict[str, str],
     still_failing: dict[str, str],
-    owed_whole_by_others: set[str],
+    taken: dict[str, str],
 ) -> dict[str, str]:
-    """The retry map a pass leaves before its move: `retry`, its map of the key, with each
-    module still failing at the base it ran from, but one the key owes in full
-    (`_absorb`, which adds it to `owed_whole_by_others`), written where the key holds
-    another. A pass stopped before its move runs the window again, and each module it
-    retried runs again from its base, its unbuilt marks in force, or in full once a run of
-    the pass wrote its rows (`_owe_whole`)."""
-    stored = await _absorb(repo, cfg, retry, owed_whole_by_others)
-    owed = {**retry, **{m: base for m, base in still_failing.items() if retry.get(m) != ""}}
+    """The retry map a pass leaves before its move, and before it marks the files of the
+    modules it did not build (`_mark_unbuilt`), so a pass that stops between leaves no
+    mark that no retry ends: `retry`, its map of the key with each entry another pass
+    wrote since (`_absorb`, which adds it to `taken`), with each module still failing at
+    the base it ran from, in full where the map owes it from another base or in full,
+    written where the key holds another. A pass stopped before its move runs the window
+    again, and each module it retried runs again from its base, its unbuilt marks in
+    force, or in full once a run of the pass wrote its rows (`_owe_whole`)."""
+    stored = await _absorb(repo, cfg, dirs, retry, taken)
+    failing = {m: base if retry.get(m, base) == base else "" for m, base in still_failing.items()}
+    owed = {**retry, **failing}
     if owed != stored:
         await _put_retry(repo, cfg, owed)
     return owed
+
+
+def _still_owed(taken: dict[str, str], built: list[tuple[str, set[str]]]) -> dict[str, str]:
+    """The entries of `taken`, which another pass wrote to the key since this one read it
+    (`_absorb`), whose module no run of the pass built from the entry's base or in full
+    (`built`, each run's base with the modules it built): a run from another base ends
+    none of the module's marks from that one (`_end_unbuilt`)."""
+    return {
+        m: base
+        for m, base in taken.items()
+        if not any(m in modules and run in ("", base) for run, modules in built)
+    }
 
 
 async def _keep_owed_whole(
@@ -734,23 +766,21 @@ async def _keep_owed_whole(
     dirs: list[str],
     answers: dict[str, set[str]],
     target: str,
-    built: list[tuple[str, set[str]]],
-    owed_whole_by_others: set[str],
+    left: dict[str, str],
 ) -> set[str]:
-    """The modules of `owed_whole_by_others`, which the key the pass read under its claim
-    owes from a full run's base where the pass's map named them from a commit (`_absorb`),
-    that no run of the pass built in full (`built`, each run's base with the modules it
-    built). Another pass wrote their rows and stopped before its move (`_owe_whole`), and
-    this pass's move would vouch for those rows: each stays owed in full past the move
-    (`_owe_after_move`), its files with rows are marked before it as a full run marks a
-    module it did not build (`_mark_unbuilt`), and the move ends none of its marks
-    (`_run_repo`), so a mark that stands, but a revision mark, is kept: that pass can have
-    stopped in its apply after it wrote the rows and before it ended their marks
-    (`apply_delta`). The files are those the pass read under its claim (`_answers_of`),
-    once the other pass's rows landed: those rows can be the first of a file. A full run of
-    the module applies each of those files or ends its mark (`_end_unbuilt`)."""
-    whole = {m for base, modules in built if not base for m in modules}
-    if not (unbuilt := owed_whole_by_others - whole):
+    """The modules `left` owes from a full run's base "", which the key the pass read under
+    its claim owes so where the pass's map did not (`_absorb`) and no run of the pass
+    built in full (`_still_owed`). Another pass wrote their rows and stopped before its
+    move (`_owe_whole`), and this pass's move would vouch for those rows: each stays owed
+    in full past the move (`_owe_after_move`), its files with rows are marked before it as
+    a full run marks a module it did not build (`_mark_unbuilt`), and the move ends none
+    of its marks (`_run_repo`), so a mark that stands, but a revision mark, is kept: that
+    pass can have stopped in its apply after it wrote the rows and before it ended their
+    marks (`apply_delta`). The files are those the pass read under its claim
+    (`_answers_of`), once the other pass's rows landed: those rows can be the first of a
+    file. A full run of the module applies each of those files or ends its mark
+    (`_end_unbuilt`)."""
+    if not (unbuilt := {m for m, base in left.items() if not base}):
         return unbuilt
     reached = await _answers_of(answers, repo, cfg, checkout, ("", target), dirs)
     await _mark_unbuilt(repo, cfg, checkout, dirs, reached, "", unbuilt)
@@ -761,9 +791,9 @@ async def _owe_after_move(
     repo: CodeRepo, cfg: RepoConfig, owed: dict[str, str], owing: Collection[str]
 ) -> None:
     """Leave the retry key, which holds `owed`, owing only the modules `owing`, those still
-    failing and those another pass left owed in full (`_keep_owed_whole`), each as `owed`
-    owes it, once the move landed and the marks of the modules the runs built ended
-    (`_end_unbuilt`)."""
+    failing and those another pass wrote to the key that no run of this one built from
+    their base or in full (`_still_owed`), each as `owed` owes it, once the move landed and
+    the marks of the modules the runs built ended (`_end_unbuilt`)."""
     if (left := {m: owed[m] for m in owing}) != owed:
         await _put_retry(repo, cfg, left)
 
@@ -1088,38 +1118,22 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
     runs, unowned, answers = await _runs(repo, cfg, checkout, dirs, window, known, owing)
     if not runs:
         logger.info("code_scip_go_delta: %s no Go change in window", cfg.namespace)
-        await _retire(repo, cfg, target, unowned)
-        owed = await _retire_owed(repo, cfg, kept, batch_commit, target)
-        await _move_watermark(repo, cfg, target, stamp, kept, owed, past)
-        await _owe_after_move(repo, cfg, retry, ())  # it names no module of the checkout
-        return not await _kept_when_nothing_built(repo, cfg)
-
-    owed_whole_by_others: set[str] = set()
+    taken: dict[str, str] = {}  # what other passes wrote to the key since (`_absorb`)
     async with _owing(repo, cfg, owing, scip_commit):  # the harness reads the checkout
-        broken, unreachable, held, still_failing, applied, built, known = await _build(
-            repo,
-            cfg,
-            checkout,
-            dirs,
-            answers,
-            runs,
-            target,
-            shape,
-            result,
-            known,
-            owed_whole_by_others,
+        broken, unreachable, held, still_failing, applied, built, owing_retry = await _build(
+            repo, cfg, checkout, dirs, answers, runs, target, shape, result, known, taken
         )
     result.modules_skipped.extend(f"{cfg.namespace}: {line}" for line in broken + unreachable)
     await _retire(repo, cfg, target, unowned)
     owed = await _retire_owed(repo, cfg, kept, batch_commit, target)
-    owing_retry = await _owe_before_move(repo, cfg, known, still_failing, owed_whole_by_others)
-    kept_whole = await _keep_owed_whole(
-        repo, cfg, checkout, dirs, answers, target, built, owed_whole_by_others
-    )
+    left = _still_owed(taken, built)
+    kept_whole = await _keep_owed_whole(repo, cfg, checkout, dirs, answers, target, left)
     await _move_watermark(repo, cfg, target, stamp, kept, owed, past)
     for base, modules in built:
         await _end_unbuilt(repo, cfg, dirs, base, target, modules - kept_whole)
-    await _owe_after_move(repo, cfg, owing_retry, {*still_failing, *kept_whole})
+    await _owe_after_move(repo, cfg, owing_retry, {*still_failing, *left})
+    if not runs:
+        return not await _kept_when_nothing_built(repo, cfg)
     result.deltas_applied += 1
     logger.info(
         "code_scip_go_delta: %s %s..%s: %d module deltas",
@@ -1268,25 +1282,28 @@ async def _build(
     shape: dict[str, object],
     result: CodeScipGoDeltaResult,
     retry: dict[str, str],
-    owed_whole_by_others: set[str],
+    taken: dict[str, str],
 ) -> tuple[
     list[str], list[str], list[str], dict[str, str], int, list[tuple[str, set[str]]], dict[str, str]
 ]:
     """Run the harness once per base in `runs` and apply each module's delta, marking or
-    retiring the files a module built leaves out (`_apply_run`), then mark the files of
-    every module no run built (`_mark_unbuilt`), which `_run_repo` needs written before the
-    watermark. The checkout's modules (`dirs`) and each base's answered paths (`answers`,
-    `_answers_of`) are read once a pass. Before an apply writes the rows of a module the
-    key's map `retry` names from a commit, the module is owed from a full run's base
-    instead (`_owe_whole`), and one the key owes so already is added to
-    `owed_whole_by_others` (`_absorb`). Returns
+    retiring the files a module built leaves out (`_apply_run`), then write the retry key
+    the pass leaves before its move (`_owe_before_move`) and mark the files of every
+    module no run built (`_mark_unbuilt`), which `_run_repo` needs written before the
+    watermark, in that order: a pass that stops between leaves the module owed, its
+    files unmarked. The checkout's modules (`dirs`) and each base's answered paths
+    (`answers`, `_answers_of`) are read once a pass. Before an apply writes the rows of a
+    module the key's map `retry` names from a commit, the module is owed from a full
+    run's base instead (`_owe_whole`), and what other passes wrote to the key since is
+    added to `taken` (`_absorb`). Returns
     the module failure lines (masked, or the failure a module's marker names when the
     output lost its line) that fail the tier, those whose dependency cannot be fetched
     here, a line per module of a held run (`refusal_held`), the modules to run again with
     the base each ran from (their dirs as printed), a module whose delta applied counting
     as built whatever line names it, the number of deltas applied,
     each run's base with the modules it built, whose unbuilt marks from that base
-    `_run_repo` ends once its move lands (`_end_unbuilt`), and the map the key holds then."""
+    `_run_repo` ends once its move lands (`_end_unbuilt`), and the map the key holds then
+    (`_owe_before_move`)."""
     failed: list[str] = []
     unreachable_lines: list[str] = []
     held: list[str] = []
@@ -1344,7 +1361,7 @@ async def _build(
                 shape,
                 result,
                 retry,
-                owed_whole_by_others,
+                taken,
             )
             built |= delta_of
             applied += len(paths)
@@ -1379,23 +1396,25 @@ async def _build(
     # with it, so a retry that builds it alone cannot clear their note.
     if held or failed:
         still_failing.update(unfetched)
+    owing = await _owe_before_move(repo, cfg, dirs, retry, still_failing, taken)
     for base, names in sorted(unbuilt.items()):
         reached = await _answers_of(answers, repo, cfg, checkout, (base, target), dirs)
         await _mark_unbuilt(repo, cfg, checkout, dirs, reached, base, names)
-    return sorted(failed), sorted(unreachable_lines), held, still_failing, applied, ended, retry
+    return sorted(failed), sorted(unreachable_lines), held, still_failing, applied, ended, owing
 
 
 async def _owe_whole(
     repo: CodeRepo,
     cfg: RepoConfig,
+    dirs: list[str],
     retry: dict[str, str],
     modules: Collection[str],
-    owed_whole_by_others: set[str],
+    taken: dict[str, str],
 ) -> dict[str, str]:
     """Owe from a full run's base "" each of `modules` that `retry` (the map the retry key
     holds) names from a commit, in `retry` and in one write of the key under the pass's
-    claim (`_absorb`, which adds to `owed_whole_by_others` each module the key owes so
-    already), and return the commits they were owed from. A run calls it before
+    claim (`_absorb`, which adds to `retry` and `taken` what other passes wrote to the key
+    since), and return the commits they were owed from. A run calls it before
     its first apply, with the modules whose rows it writes (`_apply_run`): those rows then
     hold this pass's build, which a run from that commit does not answer for (a window that
     puts back the commit's `go.mod` changes nothing from it), and the key keeps the module
@@ -1405,7 +1424,7 @@ async def _owe_whole(
     again: the refusal holds the run from there (`refusal_held`)."""
     if not any(retry.get(m) for m in modules):
         return {}
-    await _absorb(repo, cfg, retry, owed_whole_by_others)
+    await _absorb(repo, cfg, dirs, retry, taken)
     if ours := {m: retry[m] for m in modules if retry.get(m)}:
         retry.update(dict.fromkeys(ours, ""))
         await _put_retry(repo, cfg, retry)
@@ -1425,12 +1444,12 @@ async def _apply_run(
     shape: dict[str, object],
     result: CodeScipGoDeltaResult,
     retry: dict[str, str],
-    owed_whole_by_others: set[str],
+    taken: dict[str, str],
 ) -> set[str]:
     """Apply the module deltas a run from `base` to `target` wrote (`deltas`, of its
     `selected` modules over the checkout's `dirs`) and return the modules they are of,
     owing in full, before the first apply, each module whose rows the run writes that the
-    retry key's map `retry` names from a commit (`_owe_whole`, `owed_whole_by_others`).
+    retry key's map `retry` names from a commit (`_owe_whole`, `taken`).
     Each also answers for the files of its module that the run answers for
     (`_answers_of`, read once a pass, and every tracked Go file of a module whose own
     `go.mod` or `go.sum`, or a workspace file above it, or below a `go.work` above it any
@@ -1466,7 +1485,7 @@ async def _apply_run(
     # the modules whose rows the run writes: those of its deltas, and in a full run each one
     # it found nothing to build in too, whose files it retires or marks (below)
     writes = {_output_module(p, selected) for p in deltas} | (set() if base else nothing_to_build)
-    ours = await _owe_whole(repo, cfg, retry, writes, owed_whole_by_others)
+    ours = await _owe_whole(repo, cfg, dirs, retry, writes, taken)
     for path in deltas:
         module = _output_module(path, selected)
         try:
