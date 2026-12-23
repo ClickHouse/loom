@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Iterator
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
@@ -338,6 +339,45 @@ async def test_get_by_id_says_what_memory_get_says(links, stored, monkeypatch) -
     got = await handlers.handle_memory_get(MemoryGetInput(**_WHO, memory_key="changed"))
     assert _coded(got) == _CHANGED and [c.state for c in got.code] == ["changed", "fresh"]
     assert current_budget_shape() == ""  # its budget prices the links
+
+
+@pytest.mark.asyncio
+async def test_memory_get_alone_names_the_changed_code_the_linked_code_relies_on(
+    links, stored, monkeypatch
+) -> None:
+    mark = {"path": "src/b.py", "name": "src.b::f", "commit": _COMMIT, "at": datetime(2026, 9, 20)}
+    unseen = _link(1, "moved", code_namespace="code-secret", deps_changed=[mark | {"name": "g"}])
+    links.hidden = {"code-secret"}
+    links.rows = [_link(1, "fresh", deps_changed=[mark], deps_more=2), unseen]
+    others = [(await _bulk()).results["changed"], (await _listed()).entries[0]]
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    others.append(await _by_id())
+
+    async def got(**over: Any) -> dict[str, Any]:
+        out = await handlers.handle_memory_get(MemoryGetInput(**_WHO, memory_key="changed", **over))
+        return out.model_dump(mode="json")
+
+    relied = {
+        "dependencies_changed": [
+            {"path": "src/b.py", "symbol": "src.b::f", "changed_since": _COMMIT}
+        ],
+        "dependencies_changed_more": 2,
+        "dependencies_note": "Code it relies on changed: `f` in `src/b.py`, commit c0ffeec; "
+        "and 2 more. Read them before you rely on this note.",
+    }
+    whole = await got()
+    assert {k: whole[k] for k in relied} == relied and whole["code_state"] == "fresh"
+    assert await got(fields=["dependencies_note"]) == {
+        "found": True,
+        "unchanged": False,
+        "dependencies_note": relied["dependencies_note"],
+    }
+    for entry in others:
+        assert _coded(entry) == {"code_state": "fresh"}
+        assert relied.keys().isdisjoint(entry.model_dump(mode="json"))
+    links.rows.append(_link(1, "changed"))
+    whole = await got()
+    assert _coded(await _by_id()) == _CHANGED and relied.keys().isdisjoint(whole)
 
 
 @pytest.mark.asyncio

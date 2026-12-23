@@ -16,6 +16,7 @@ from server.code.domain.index.repos import derived_once
 from server.core.ch import pool_has_room, stops_when_cut
 from server.memory.api.models_crud import (
     CodeStateOptional,
+    DependenciesOptional,
     MemoryGetByIdOutput,
     MemoryGetOutput,
     _MemoryListEntry,
@@ -29,7 +30,7 @@ from server.memory.app.code_link_reads import (
     served_link,
 )
 from server.memory.domain import code_change
-from server.memory.domain.code_change import CodeState
+from server.memory.domain.code_change import CodeState, DependencyChange
 from server.memory.domain.fact_scope import REPO_PREFIX
 from server.memory.store import code_links as store
 from server.memory.store.code_links import LinkRow
@@ -44,7 +45,7 @@ WITHIN_S = 0.25
 # the shape of a request that made a bounded link read
 SHAPE: Final = "code_links"
 # the fields a point read takes from its memory's links
-_FIELDS = frozenset({"code", *CodeStateOptional.model_fields})
+_FIELDS = frozenset({"code", *CodeStateOptional.model_fields, *DependenciesOptional.model_fields})
 
 
 class LinksUnread(Exception):
@@ -60,6 +61,9 @@ class CodeStateOut:
     # current and in repositories the caller may read, each in the state its last check left,
     # with `confirmed` where that mark is cleared and `code_state` leaves it out
     links: tuple[LinkRow, ...]
+    # what that code calls or reads that changed, and how many more (`code_change.dependencies`)
+    deps: list[DependencyChange]
+    deps_more: int
 
 
 def wants_states(fields: Sequence[str]) -> bool:
@@ -134,7 +138,12 @@ async def _states(org: str, linkable: list[tuple[dict[str, Any], str]]) -> dict[
                 cast(LinkRow, {**a, "confirmed": s["confirmed"]})
                 for a, s in zip(visible, stand, strict=True)
             ]
-            states[h["mid"]] = CodeStateOut(state, code_change.worst_commit(stand), tuple(kept))
+            states[h["mid"]] = CodeStateOut(
+                state,
+                code_change.worst_commit(stand),
+                tuple(kept),
+                *code_change.dependencies(stand),
+            )
     return states
 
 
@@ -168,3 +177,10 @@ def set_states(
         out.code_state, out.changed_since = state.code_state, state.changed_since
         if isinstance(out, MemoryGetOutput):
             out.code = [served_link(a) for a in state.links]
+
+
+def set_dependencies(out: MemoryGetOutput, states: Mapping[str, CodeStateOut]) -> None:
+    """Set the changed dependencies of the memory memory.get serves."""
+    if state := states.get(out.memory_id):
+        out.dependencies_changed, out.dependencies_changed_more = state.deps, state.deps_more
+        out.dependencies_note = code_change.dependency_note(state.deps, state.deps_more)

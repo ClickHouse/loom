@@ -10571,6 +10571,14 @@ pub enum MemoryGetOutputOrigin {
     Recorded,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DependencyChange {
+    pub path: String,
+    pub symbol: String,
+    pub changed_since: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum MemoryGetOutputCodeState0 {
@@ -11075,6 +11083,24 @@ pub struct MemoryGetOutput {
         deserialize_with = "present_nullable"
     )]
     pub check_flags: Option<Option<Vec<CheckFlagOut>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub dependencies_changed: Option<Vec<DependencyChange>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub dependencies_changed_more: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub dependencies_note: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -86303,6 +86329,24 @@ pub struct MemoryBulkGetOutputMemoryGetOutput {
         deserialize_with = "present_nullable"
     )]
     pub check_flags: Option<Option<Vec<CheckFlagOut>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub dependencies_changed: Option<Vec<DependencyChange>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub dependencies_changed_more: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub dependencies_note: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

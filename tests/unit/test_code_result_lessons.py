@@ -32,6 +32,7 @@ from server.code.domain.units import CodeUnit
 from server.memory.app import code_plane_reads, for_file, path_lessons
 from server.memory.domain import code_change, trust
 from server.memory.domain.use_guidance import guidance_for_row
+from server.memory.store.code_links import LINK_COLS
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 
@@ -138,7 +139,9 @@ async def test_code_matches_preserve_lessons_with_uncertain_or_nested_links(
         "constraint": ("Other::run", 1, "fresh"),
     }
     links = {
-        f"mem-home/{k}": [{"qualified_name": f"a::{name}", "complete": complete, "state": state}]
+        f"mem-home/{k}": [
+            LINK_COLS | {"qualified_name": f"a::{name}", "complete": complete, "state": state}
+        ]
         for k, (name, complete, state) in names.items()
     }
 
@@ -364,8 +367,6 @@ async def test_a_lesson_whose_code_changed_names_the_commit(
 
 def _moved_link(**over: Any) -> dict[str, Any]:
     """A link row written against `a::fetch_rows`, now `a::load_rows` in a.py."""
-    from server.memory.store.code_links import LINK_COLS
-
     was = {"path": "a.py", "name": "a::fetch_rows"}
     row = {
         "code_namespace": "code-repo",
@@ -427,6 +428,30 @@ def test_a_lesson_for_a_source_window_names_only_the_moved_code_in_it() -> None:
     lesson = path_lessons._source_lesson(pinned, "a.py", spans)
     assert lesson is not None and lesson["code_state"] == "unresolved"
     assert "code_moved" not in lesson
+
+
+def test_a_lesson_names_the_changed_code_that_its_own_code_relies_on() -> None:
+    def relies_on(name: str, **over: Any) -> dict[str, Any]:
+        mark = {"path": "b.py", "name": name, "commit": "c" * 40, "at": datetime(2026, 9, 11)}
+        return _moved_link(deps_changed=[mark], **over)
+
+    def named(lesson: dict[str, Any] | None) -> list[str]:
+        assert lesson is not None
+        return [c["symbol"] for c in lesson.get("dependencies_changed", [])]
+
+    inside = relies_on("b::one")
+    outside = relies_on("b::two", qualified_name="a::other", start_line=200, end_line=220)
+    hit = _hit("rule/calls", state="moved") | {"links": [inside, outside]}
+    assert named(path_lessons._lesson(hit, "a.py")) == ["b::one", "b::two"]
+    # the marks are trunk's: a branch may not have the commit they name
+    assert named(path_lessons._lesson(hit, "a.py", unchecked=True)) == []
+    # a source window has the links to the code in it, and none when they all miss it
+    spans = path_lessons.SourceSpans({}, {"a.py": {"a" * 40}}, {"a.py": [(10, 20)]})
+    hit |= {"pinned": True, "source_links": [inside, outside]}
+    assert named(path_lessons._source_lesson(hit, "a.py", spans)) == ["b::one"]
+    assert (
+        named(path_lessons._source_lesson(hit | {"source_links": [outside]}, "a.py", spans)) == []
+    )
 
 
 @pytest.mark.parametrize("state", ["unresolved", "missing"])
@@ -1418,12 +1443,7 @@ async def test_a_lesson_fresh_on_trunk_but_changed_on_a_second_branch_is_not_fol
         return ["code-repo"]
 
     async def linked(_input: Any, _path: str, nss: list[str]) -> dict[str, list[dict[str, Any]]]:
-        link = {
-            "state": "fresh",
-            "complete": 1,
-            "qualified_name": "a::run",
-            "namespace": "code-repo",
-        }
+        link = LINK_COLS | {"qualified_name": "a::run", "namespace": "code-repo"}
         return {"code-repo/rule": [link]} if "code-repo" in nss else {}
 
     monkeypatch.setattr(for_file, "_linked", linked)

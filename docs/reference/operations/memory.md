@@ -1328,6 +1328,9 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `origin` | `Literal['meeting', 'chat', 'document', 'recorded'] \| None` | A decision's origin, as DecisionRow's: meeting, chat, document or recorded; left out for a row that is no decision. |
 | `confirmation` | `Confirmation \| None` | Whether a person stands behind a decision at its current content, as DecisionRow's; left out for a row that is no decision. |
 | `check_flags` | `list[CheckFlagOut] \| None` | A meeting decision's words to check against the recording; [] for another decision, left out for a row that is no decision. |
+| `dependencies_changed` | `list[DependencyChange]` | The functions, methods and constants that the memory's linked code calls or reads and that changed since the memory was written: at most 5, the last recorded first. |
+| `dependencies_changed_more` | `int` | How many more there are than `dependencies_changed` lists. |
+| `dependencies_note` | `str` | The same as one sentence, with what to do about it. |
 | `code_state` | `Literal['fresh', 'moved', 'changed', 'unresolved', 'missing'] \| Literal['']` | The state of the code this memory is linked to, as last indexed: the worst of its links in repositories the caller may read. |
 | `changed_since` | `str` | The first indexed commit at which that code was changed, not found again or gone. |
 | `verdict` | `Literal['value', 'no_recorded_assertion', 'not_retained', 'withdrawn', 'ended', 'redacted', 'pending'] \| None` | What the key answers at the instants asked: `value` (the version's fields are served), `redacted` (a version was held and its content has been removed), `no_recorded_assertion` (nothing was held), `not_retained` (history of that time is no… |
@@ -3546,7 +3549,7 @@ Attest or revoke, refusing content other than `if_match_sha256` with 409 `PRECON
 | `verification` | `str` | State against the live content hash: human \| process \| stale \| none. |
 | `version` | `int` | Version of the row after the call (the new row's when `changed`). |
 | `content_sha256` | `str` | Canonical hash the attestation is bound to (== the row's live hash). |
-| `marks_cleared` | `bool` | The memory's code showed as changed, unresolved or missing before this call, and every read now shows it as fresh until that code changes again. |
+| `marks_cleared` | `bool` | The memory's code showed as changed, unresolved or missing before this call, or code it relies on as changed, and no read shows that now until the code changes again. |
 | `attestation_kept` | `bool` | This was not a person's own call and a person's attestation binds this content: the attestation stays as it was, its time included, and the marks are cleared. |
 
 <!-- prettier-ignore-end -->

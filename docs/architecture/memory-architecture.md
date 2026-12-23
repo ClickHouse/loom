@@ -2097,6 +2097,15 @@ were last written at, `''` on a link they are not computed for.
   uncomputed, which is not the same as unchanged, while the git mirror does not hold its
   `anchored_commit`, git cannot say what a callee's file was named there, or the file does
   not parse at one of the two commits. It keeps the marks it has.
+- **Who shows it.** `memory.get` and the lessons of a code answer, from the links they read
+  for the code state, so no statement is added: at most five definitions in all, the last
+  recorded first, and a callee of several links once (`dependencies` in
+  `server/memory/domain/code_change.py`). None is shown while one of those links is stale,
+  nor when a revert of the named ones left only the number in `deps_more`.
+  `dependencies_changed_more` adds up the links' `deps_more`, which hold no names, so a
+  callee past the fifth on two links counts twice. `memory.bulk_get`, `memory.get_by_id`, `memory.list`, search and recall do
+  not show it: a changed callee often leaves the memory true, and `bench/dependency_marks.py`
+  measures how often on a repository's history. It moves no rank and hides nothing.
 - **Bounds.** The step reads file versions out of the 256 a pass may read of one
   repository to date changes, after the links' own. A pass that may read no more, or found
   200 changed callees, writes where it stopped in the cursor `deps/{org}/{code namespace}`

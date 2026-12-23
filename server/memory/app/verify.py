@@ -316,11 +316,11 @@ def verify_audit_subject(input: MemoryVerifyInput, response: Any) -> dict[str, A
 
 
 async def _code_marked(row: MemoryRow) -> bool:
-    """Whether a read of `row` shows its code as changed or gone. False when its links
-    cannot be read."""
+    """Whether a read of `row` shows its code as changed or gone, or code it relies on as
+    changed. False when its links cannot be read."""
     states = await code_state.read_states("memory.verify", row.org, [row])
     state = states.get(str(row.memory_id))
-    return state is not None and state.code_state in STALE
+    return state is not None and (state.code_state in STALE or bool(state.deps))
 
 
 def _unchanged(row: MemoryRow, before: str, sha: str) -> MemoryVerifyOutput:

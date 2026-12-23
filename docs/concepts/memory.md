@@ -1055,6 +1055,20 @@ The links are read where the code is:
   and leaves `memory_ask_code_staleness` on, `memory.ask` gives its synthesis a note of
   the memories whose code moved, changed or went, with the same clause for a link now at
   another path or symbol.
+- `memory.get` and the lessons of a code answer also name what the linked code calls or
+  reads that changed since the memory was written: up to five functions, methods and
+  constants in `dependencies_changed` (`path`, `symbol`, and in `changed_since` the
+  indexed commit that changed it), the number of the others in `dependencies_changed_more`,
+  and the whole as a sentence in `dependencies_note`: "Code it relies on changed:
+  `apply_pricing_rules` in `billing/rules.py`, commit 9b5c03f. Read it before you rely on
+  this note." It is apart from `code_state`, which keeps its value, and no memory is ranked
+  down or left out for it. While linked code is `changed`, `unresolved` or `missing`, that
+  mark comes first and the three fields are left out. `memory.get` goes by all of the
+  memory's links, and a lesson by those its own `code_state` is about. The changes are
+  those of the trunk, so a lesson on another branch's answer carries none. The index does
+  not hold every call and read
+  ([what counts](../architecture/memory-architecture.md#called-code-that-changed)), so a
+  read without the fields does not say that nothing changed.
 - Each of those reads says of a memory that names code which state it is in, the commit
   its link was anchored at (`code_rev` on a search hit, `rev` on a line or a lesson) and
   a day, under a label that says which day it is (a `memory.for_file` line and a
@@ -1108,7 +1122,8 @@ The links are read where the code is:
   text up to a rename its link followed.
 - `memory.verify` says that a memory is still true and clears its `changed`, `unresolved`
   and `missing` marks: every read, the ranking and `namespace.validate` then take those
-  links as `fresh`, until the code changes again
+  links as `fresh`, until the code changes again. The changed code in
+  `dependencies_changed` goes with them
   ([still true](../features/memory/history-and-provenance.md#still-true)).
 - A memory that calls a PR or issue unfinished ("until #4127 lands") is out of date once
   the item merges or closes after the text was written, until its writer rewrites it or

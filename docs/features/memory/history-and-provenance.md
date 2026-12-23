@@ -559,6 +559,7 @@ ranks the memory down or leaves it out for them:
 
 - its [linked code](../../concepts/memory.md#memories-linked-to-code) changed, was not found
   again or is gone;
+- code that its linked code calls or reads changed (`dependencies_changed`);
 - [a PR or issue](../../concepts/memory.md#memories-made-stale-by-a-pr-or-issue) it calls
   unfinished merged or closed;
 - [a memory it rests on](../../concepts/memory.md#when-what-a-fact-rests-on-changes)
@@ -567,7 +568,8 @@ ranks the memory down or leaves it out for them:
 A later change marks the memory again, and a code mark then names the later commit. A new
 text ends the confirmation with the text it was of. A revoke brings back the marks that
 still stand, and so does a review that leaves nobody standing behind a decision.
-`marks_cleared` in the answer says whether the memory's code showed a mark before the call.
+`marks_cleared` in the answer says whether the memory showed one of the two code marks before
+the call.
 `memory.get` keeps the state the last check left each link in under `code`, with
 `confirmed: true` on a link whose mark is cleared; every other read counts that link as
 `fresh`.

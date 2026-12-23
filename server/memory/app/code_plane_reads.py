@@ -22,7 +22,14 @@ from server.identity.app.request_scope import request_narrowed
 from server.identity.domain.read_scope import ReadFilters
 from server.llm import endpoint_posture
 from server.memory.domain import memory_stage, pr_block_select, record_kinds
-from server.memory.domain.code_change import confirmed, located, relocation, worst
+from server.memory.domain.code_change import (
+    confirmed,
+    dependencies,
+    dependency_fields,
+    located,
+    relocation,
+    worst,
+)
 from server.memory.domain.decision_schema import CONSTRAINT_TAG
 from server.memory.store import code_links as links_store
 from server.memory.store import code_plane_reads as reads
@@ -92,8 +99,9 @@ async def lessons_for_symbol(
     """The served memories of `namespaces` linked to this symbol, current ones first,
     each with the state of the symbol's code on the branch read, `rev` (the first 12
     characters of the commit its link was anchored at), `first_written` (the day it was
-    first written) and `code_moved` when the read found that code at another path or
-    symbol than the memory was written against (`_moved_here`).
+    first written), `code_moved` when the read found that code at another path or
+    symbol than the memory was written against (`_moved_here`) and, on trunk, what that
+    code calls or reads that changed (`code_change.dependencies`).
     `fresh_at_commit` restricts the answer to lessons confirmed fresh at that revision.
     Otherwise an unreadable branch uses trunk's state."""
     from server.code.app import memory_links as code
@@ -103,6 +111,7 @@ async def lessons_for_symbol(
     if not namespaces:
         return []
     trunk = code.trunk_namespace(org, code_namespace) or code_namespace
+    on_trunk = code_namespace == trunk
     stored, head = await asyncio.gather(
         links_store.for_paths(
             org, [trunk], list(paths), include_former=True, namespaces=list(namespaces)
@@ -131,7 +140,7 @@ async def lessons_for_symbol(
         trunk_only = frozenset(a["memory_id"] for a, _, _ in matched)
     else:
         matched = _matched(
-            links, here, on_trunk=code_namespace == trunk, require_fingerprint=bool(fresh_at_commit)
+            links, here, on_trunk=on_trunk, require_fingerprint=bool(fresh_at_commit)
         )
     if fresh_at_commit:
         matched = [entry for entry in matched if entry[1] == "fresh"]
@@ -149,9 +158,9 @@ async def lessons_for_symbol(
     served, _dropped = await current_file_rows(org, served)
     rows = {str(r["mid"]): r for r in served}
     # a place in the trunk repository is named only to a caller who may read it
-    names_trunk = any(relocation(_on_branch(a, state)) for a, state, _ in matched) and bool(
-        await readable_namespaces(org, {trunk})
-    )
+    names_trunk = any(
+        a["deps_changed"] or relocation(_on_branch(a, state)) for a, state, _ in matched
+    ) and bool(await readable_namespaces(org, {trunk}))
     out: dict[str, tuple[tuple[Any, ...], dict[str, Any], dict[str, Any]]] = {}
     local_code_changes: set[str] = set()
     for a, state, suggestion in matched:
@@ -176,6 +185,8 @@ async def lessons_for_symbol(
         }
         if names_trunk and (moved := _moved_here(a, state, here)):
             lesson["code_moved"] = moved
+        if names_trunk and on_trunk:  # a mark names a commit of trunk
+            lesson |= dependency_fields(*dependencies([_on_branch(a, state)]))
         out[row["mid"]] = (rank, row, lesson)
     ranked = sorted(out.values(), key=lambda x: x[0])[:limit]
     await guided_file_rows(

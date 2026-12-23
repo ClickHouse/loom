@@ -210,6 +210,7 @@ def _link(mid: str, *, qn: str = "src.a::Reader::read", state: str = "fresh", **
         "fingerprint_version": kw.get("version", fingerprint_version()),
         "checked_commit": kw.get("checked", "a" * 40),
         "covered": kw.get("covered", 0),
+        "deps_changed": kw.get("deps", []),
     }
 
 
@@ -873,15 +874,35 @@ async def test_a_lesson_names_what_the_memory_was_written_as_when_the_code_was_r
 
 
 @pytest.mark.asyncio
+async def test_a_lesson_names_on_trunk_the_changed_code_its_code_relies_on(monkeypatch) -> None:
+    mark = {"path": "src/b.py", "name": "src.b::f", "commit": "c2", "at": datetime(2026, 3, 3)}
+    links = [_link(mid, body=body, deps=[mark]) for mid, body in (("m1", "h1"), ("m2", "h0"))]
+    excerpts = [_excerpt("m1", "k1"), _excerpt("m2", "k2")]
+    defs = [("src/a.py", "src.a::Reader::read", "h1")]
+    fresh, changed = await _lessons(monkeypatch, links, excerpts, defs)
+    assert (fresh["code_state"], changed["code_state"]) == ("fresh", "changed")
+    assert fresh["dependencies_changed"] == [
+        {"path": "src/b.py", "symbol": "src.b::f", "changed_since": "c2"}
+    ]
+    assert fresh["dependencies_note"].startswith("Code it relies on changed: `f` in `src/b.py`")
+    assert "dependencies_changed_more" not in fresh
+    # the linked code itself changed, and a branch may not have the commit the mark names
+    elsewhere = await _lessons(monkeypatch, links, excerpts, defs, ns="code-a-26-8")
+    for lesson in (changed, *elsewhere):
+        assert not [k for k in lesson if k.startswith("dependencies_")]
+
+
+@pytest.mark.asyncio
 async def test_a_lesson_names_no_place_in_a_trunk_the_caller_may_not_read(monkeypatch) -> None:
     async def readable(org: str, nss: set[str]) -> set[str]:
         return set()
 
     monkeypatch.setattr("server.memory.app.code_link_reads.readable_namespaces", readable)
-    (lesson,) = await _lessons(
-        monkeypatch, [_renamed("m1")], [_excerpt("m1", "k1")], [], has_mirror=False
-    )
-    assert (lesson["code_state"], "code_moved" in lesson) == ("moved", False)
+    mark = {"path": "src/b.py", "name": "src.b::f", "commit": "c2", "at": datetime(2026, 3, 3)}
+    link = _renamed("m1") | {"deps_changed": [mark]}
+    (lesson,) = await _lessons(monkeypatch, [link], [_excerpt("m1", "k1")], [], has_mirror=False)
+    assert lesson["code_state"] == "moved"
+    assert lesson.keys().isdisjoint({"code_moved", "dependencies_changed", "dependencies_note"})
 
 
 @pytest.mark.asyncio

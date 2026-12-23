@@ -71,6 +71,7 @@ from server.code.domain.lesson import code_lessons
 from server.code.store.index import CodeRepo
 from server.core.errors import ValidationError
 from server.identity.app.request_scope import request_narrowed
+from server.memory.domain import code_change
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 from server.settings import settings
@@ -479,7 +480,8 @@ def _member_lessons(
 ) -> list[dict[str, Any]]:
     """The lessons of the matched members `names`, one read each (`groups`), as one
     list: a memory linked to several members in the same state is one lesson that names
-    them in `linked_symbols` and carries each member's relocated link in `code_moved`.
+    them in `linked_symbols`, carries each member's relocated link in `code_moved` and
+    what any of them relies on that changed, unless another of them changed itself.
     A member whose read was cut off or failed (None) is added to `unread`."""
     notes: dict[tuple[str, str, str, str, str], dict[str, Any]] = {}
     for name, group in zip(names, groups, strict=True):
@@ -494,12 +496,20 @@ def _member_lessons(
                 note.get("changed_since") or "",
                 note.get("suggestion") or "",
             )
-            linked = notes.setdefault(key, {**note, "linked_symbols": []})
+            linked = notes.get(key)
+            if linked is None:
+                notes[key] = {**note, "linked_symbols": [name]}
+                continue
             linked["linked_symbols"].append(name)
             listed = linked.get("code_moved", [])
             if more := [m for m in note.get("code_moved", []) if m not in listed]:
                 linked["code_moved"] = [*listed, *more]
-    return list(notes.values())
+            linked |= code_change.joined_dependency_fields([linked, note])
+    stale = {key[:2] for key in notes if key[2] in code_change.STALE}
+    return [
+        code_change.without_dependencies(note) if key[:2] in stale else note
+        for key, note in notes.items()
+    ]
 
 
 async def _owner_and_test_links(
