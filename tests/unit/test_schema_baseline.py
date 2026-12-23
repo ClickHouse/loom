@@ -393,6 +393,7 @@ def test_the_journal_files() -> None:
         "358_run_reads.sql",
         "363_person_erasure_derived_gate.sql",
         "364_speaker_outside_rows.sql",
+        "365_person_added_rows_gate.sql",
     ]
 
 

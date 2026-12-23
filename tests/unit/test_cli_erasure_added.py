@@ -1,0 +1,182 @@
+"""`loom erasure speaker preview --add-rows`: the identifier search's file sent as pages,
+20 a call, the first with the preview and the rest to its record; every page of the
+added rows listed and printed with its label's words and the lines that name the person;
+`--skip-document` leaving an added row out by NS/KEY; the search printed after the
+preview; and `erase` naming the follow-up of a repository document whose text it kept.
+
+A defect these fail on: a page past the 20 a call takes sent anyway, an added row's
+listing cut at its first page, a hash from a call before the last, an added row's token
+sent as a document the preview never listed, or a kept repository document's follow-up
+lost with the deleted preview file."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+from loom import cli, cli_erasure, cli_erasure_saga
+from loom.erasure import search_commands, speaker_request_from_preview
+
+from tests.unit.test_cli_erasure import _answer, _block, _doc, _Wire
+
+MEMORY = "8f0c1d2e-3a4b-4c5d-8e6f-7a8b9c0d1e2f"
+
+
+def _rows_file(tmp_path: Path, n_docs: int = 2) -> Path:
+    lines = [{"namespace": "eng", "source_uri": f"drive://d/{i}"} for i in range(n_docs)]
+    path = tmp_path / "rows.json"
+    path.write_text(
+        json.dumps({"lines": lines}, indent=2) + json.dumps({"entries": [{"memory_id": MEMORY}]})
+    )
+    return path
+
+
+def _row(key: str, **kw: Any) -> dict[str, Any]:
+    return {
+        "namespace": "eng",
+        "key": key,
+        "kind": "document",
+        "label": "erased_whole",
+        "words": "erased whole, every author's text",
+        "lines": [{"line": 2, "text": "owner: ana@acme.com"}],
+        "lines_gone": 0,
+        **kw,
+    }
+
+
+def _args(tmp_path: Path, *argv: str) -> Any:
+    return cli.build_parser().parse_args(["erasure", "speaker", "preview", *argv])
+
+
+def test_an_added_rows_token_leaves_the_row_out_and_a_document_token_the_document(
+    tmp_path: Path,
+) -> None:
+    rows = _rows_file(tmp_path)
+    args = _args(
+        tmp_path,
+        "--namespace",
+        "eng",
+        "--email",
+        "ana@acme.com",
+        "--add-rows",
+        str(rows),
+        "--skip-document",
+        "eng/drive://d/1",
+        "--skip-document",
+        f"eng/{MEMORY}",
+        "--skip-document",
+        "eng/zoom://1/rest",
+    )
+    body = cli_erasure.build_request(args)
+    assert body["added_rows"] == [
+        {"namespace": "eng", "documents": ["drive://d/0", "drive://d/1"]},
+        {"memories": [MEMORY]},
+    ]
+    assert body["added_left_out"] == ["eng/drive://d/1", f"eng/{MEMORY}"]
+    assert body["selection"] == {"eng": {"zoom://1/rest": []}}
+
+
+def test_pages_go_20_a_call_and_every_listed_page_is_read(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from tests.unit.test_cli_curator import _wired
+
+    monkeypatch.setattr(cli_erasure, "MAX_ADDED_PAGES", 1)
+    first = _answer(_block(documents=[_doc("zoom://1/rest")]), preview_id="p-1")
+    first["search_forms"] = ["ana@acme.com"]
+    first["added_rows"] = [_row("drive://d/0")]
+    second = {**_answer(), "preview_id": "p-1", "added_rows": [_row("drive://d/0")]}
+    second["added_next"] = {"op": cli_erasure.OP, "arguments": {"added_cursor": "c2"}}
+    second["preview_sha256"] = "f" * 64
+    third = {**_answer(), "preview_id": "p-1", "added_rows": [_row(MEMORY, kind="memory")]}
+    third["preview_sha256"] = "e" * 64
+    third["added_rows_total"] = 2
+    wire = _wired(monkeypatch, tmp_path, _Wire((200, first), (200, second), (200, third)))
+    rows = _rows_file(tmp_path, n_docs=1)
+    save = tmp_path / "ana.json"
+    code = cli.main(
+        [
+            "erasure",
+            "speaker",
+            "preview",
+            "--namespace",
+            "eng",
+            "--email",
+            "ana@acme.com",
+            "--add-rows",
+            str(rows),
+            "--save",
+            str(save),
+        ]
+    )
+    out = capsys.readouterr().out
+    assert code == 0
+    sent = [body for _op, body in wire.calls]
+    assert sent[0]["added_rows"] == [{"namespace": "eng", "documents": ["drive://d/0"]}]
+    assert (sent[1]["preview_id"], sent[1]["added_rows"]) == ("p-1", [{"memories": [MEMORY]}])
+    assert (sent[2]["preview_id"], sent[2]["added_cursor"]) == ("p-1", "c2")
+    saved = json.loads(save.read_text())["answer"]
+    assert [r["key"] for r in saved["added_rows"]] == ["drive://d/0", MEMORY]
+    assert saved["preview_sha256"] == "e" * 64
+    assert "Rows added from the identifier search (2; leave one out" in out
+    assert "    line 2: owner: ana@acme.com" in out
+    assert f"eng/{MEMORY}" in out
+    head = "Search for rows this preview cannot find:\n"
+    assert head + search_commands(["ana@acme.com"]) in out + "\n"
+
+
+def test_the_request_carries_every_leave_out_and_none_when_there_is_none() -> None:
+    answer = {**_answer(_block()), "preview_id": "p-1", "added_left_out": ["eng/a"]}
+    saved = {
+        "request": {"identifiers": {"emails": ["ana@acme.com"]}, "added_left_out": ["eng/b"]},
+        "answer": answer,
+    }
+    body = speaker_request_from_preview(saved, requester="ops@acme.com", added_left_out=["e/c"])
+    assert json.loads(body["scope_value"])["added_left_out"] == ["eng/a", "eng/b", "e/c"]
+    saved = {"request": {"identifiers": {"emails": ["ana@acme.com"]}}, "answer": _answer(_block())}
+    body = speaker_request_from_preview(saved, requester="ops@acme.com")
+    assert "added_left_out" not in json.loads(body["scope_value"])
+
+
+def test_a_kept_repository_head_is_named_with_its_follow_up() -> None:
+    saved = {
+        "request": {"added_left_out": ["eng/repo-doc:r1:B.md"]},
+        "answer": {
+            "added_rows": [
+                {"namespace": "eng", "key": "repo-doc:r1:B.md", "label": "head_kept"},
+                {"namespace": "eng", "key": "drive://d/0", "label": "erased_whole"},
+            ]
+        },
+    }
+    assert not cli_erasure_saga._keeps_a_head(saved)
+    saved["answer"]["added_rows"].append(
+        {"namespace": "eng", "key": "repo-doc:r1:A.md", "label": "head_kept"}
+    )
+    assert cli_erasure_saga._keeps_a_head(saved)
+
+
+def test_the_receipt_lists_the_added_rows_and_their_namespaces() -> None:
+    status = {
+        "added_rows_total": 2,
+        "added_erased": {"document": 1, "memory": 0, "shadow": 0},
+        "added_rows": [
+            {"namespace": "eng", "key": "drive://d/0", "outcome": "erased"},
+            {
+                "namespace": "ops",
+                "key": "repo-doc:r1:A.md",
+                "outcome": "head_kept",
+                "follow_up": "F",
+            },
+        ],
+        "added_namespaces": ["ops"],
+        "added_namespaces_label": "reached only for the rows added here",
+    }
+    lines = cli_erasure_saga._added_lines(status)
+    assert lines[0].startswith("Rows added from the identifier search: 2")
+    assert "  head_kept" in lines[2] and lines[3] == "    F"
+    assert lines[-1] == (
+        "Namespaces reached for added rows: ops (reached only for the rows added here)"
+    )
+    assert cli_erasure_saga._added_lines({}) == []

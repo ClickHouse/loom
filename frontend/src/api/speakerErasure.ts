@@ -2,6 +2,7 @@
 // what an erasure of them would change. Imported by path, so it loads with the Erasures tab and
 // not at boot. Types mirror `server/erasure/api/models_speaker.py`.
 import { post } from "../api";
+import type { AddedRowsPage } from "../lib/addedRows";
 import { utcDay } from "../lib/format";
 
 export type MatchBasis = "email" | "uid" | "slack_id" | "name_only";
@@ -52,7 +53,19 @@ export interface SpeakerPreviewBody {
   /** An earlier answer's `turn_sha256s`, which the answer's `changes` compare with. */
   earlier?: PerDocument<string[]>;
   earlier_revisions?: PerDocument<number>;
+  /** An earlier answer's `preview_id`: the pages are added to its record, or its added rows
+   *  listed from `added_cursor`, without previewing again; sent with the same identifiers. */
+  preview_id?: string;
+  /** Pages of the rows the identifier search found, at most `MAX_ADDED_PAGES` a call. */
+  added_rows?: AddedRowsPage[];
+  added_cursor?: string;
+  /** A completed person erasure's id: its namespaces previewed again, carrying its added
+   *  rows and their leave-outs. */
+  from_erasure?: string;
 }
+
+/** The `added_rows` pages one preview call takes. */
+export const MAX_ADDED_PAGES = 20;
 
 export interface SpeakerPreviewDocument {
   source_uri: string;
@@ -189,6 +202,46 @@ export interface SpeakerOutsideRow {
   basis: "quotes" | "names";
 }
 
+/** What an erasure does with a row added from the identifier search. */
+export type AddedLabel =
+  | "covered_by_selection"
+  | "matched_item"
+  | "matched_name_only"
+  | "not_erased_outside"
+  | "head_kept"
+  | "head_clear"
+  | "erased_whole";
+
+/** A row the requester added from the identifier search, as the preview record keeps it. */
+export interface SpeakerAddedRow {
+  namespace: string;
+  /** A document's address, or a memory's id. */
+  key: string;
+  kind: "document" | "memory" | "shadow";
+  label: AddedLabel;
+  /** The label's fixed words, the same on every client. */
+  words: string;
+  synced: boolean;
+  held: boolean;
+  repo_file: boolean;
+  /** In a namespace the preview did not search: the answer's `not_searched_line` applies. */
+  not_searched: boolean;
+  /** The lines that name the person, read from its current text now; `line` counts from 1. */
+  lines: { line: number; text: string }[];
+  lines_gone: number;
+  /** A high-sensitivity memory, listed without its value. */
+  value_withheld: boolean;
+}
+
+/** A key a call did not add, with why in the same words on every client. */
+export interface SpeakerAddedUnrecorded {
+  /** "" for a memory id no namespace answered. */
+  namespace: string;
+  key: string;
+  reason: string;
+  words: string;
+}
+
 export interface SpeakerPreviewNamespace {
   namespace: string;
   documents: SpeakerPreviewDocument[];
@@ -249,6 +302,21 @@ export interface SpeakerPreview {
   /** Who erases a copy an erasure leaves outside its reach: the same words on every
    *  preview and receipt. */
   outside_line?: string;
+  // The fields below are absent from an older server's answer during an upgrade.
+  /** True on a call with `preview_id`: the added rows and the hash, the earlier answer's
+   *  namespaces standing. */
+  continued?: boolean;
+  /** A page of the added rows (500 at most); `added_next` reads the next one. */
+  added_rows?: SpeakerAddedRow[];
+  added_rows_total?: number;
+  added_next?: { op: string; arguments: SpeakerPreviewBody } | null;
+  added_unrecorded?: SpeakerAddedUnrecorded[];
+  /** NS/KEY of the added rows a completed erasure left, carried by `from_erasure`. */
+  added_left_out?: string[];
+  not_searched_line?: string;
+  follow_up_line?: string;
+  /** The inputs this server did not read: an older server names `from_erasure` here. */
+  ignored_args?: string[];
 }
 
 /** The op's `client_timeout_s` of 60 s plus a margin for the network. */
@@ -274,6 +342,8 @@ export interface SpeakerErasureChoices {
   /** The removal request the erasure answers: it takes the request, and resolves it when it
    *  finishes. */
   reportId?: string;
+  /** NS/KEY of the added rows the erasure leaves, besides those the answer carries. */
+  addedLeftOut?: string[];
 }
 
 /** The `erasure.request` body of a speaker erasure, without `org`. */
@@ -324,9 +394,10 @@ function added(values: string[], more: string[]): string[] {
  *  choice per title it may rewrite (a Slack channel's name is never sent). Each matched
  *  chat member id joins `slack_user_ids`, as it keyed every block the request names; one
  *  the preview left out is matched in no block. The other matched ids, the change-history
- *  rows and the mirror lines enter no request. Throws for a kept title the answer does not
- *  list, and for a preview by upstream ids alone, which names no identifier an erasure
- *  takes. */
+ *  rows and the mirror lines enter no request. An added row the answer or the choices leave
+ *  out is named in `added_left_out`; every other one is erased by its label. Throws for a
+ *  kept title the answer does not list, and for a preview by upstream ids alone, which
+ *  names no identifier an erasure takes. */
 export function speakerRequestFromPreview(answer: SpeakerPreview, choices: SpeakerErasureChoices): ErasureRequestBody {
   const identifiers: SpeakerIdentifiers = {
     emails: added(choices.identifiers.emails ?? [], []),
@@ -362,6 +433,7 @@ export function speakerRequestFromPreview(answer: SpeakerPreview, choices: Speak
     if (!listed.has(token)) throw new Error(`keep_titles names no title of this preview: ${token}`);
   }
   if (!namesAnyone(identifiers)) throw new Error(NO_IDENTIFIER);
+  const addedLeftOut = added(answer.added_left_out ?? [], choices.addedLeftOut ?? []);
   const scope = {
     preview_id: answer.preview_id ?? "",
     namespaces,
@@ -370,6 +442,8 @@ export function speakerRequestFromPreview(answer: SpeakerPreview, choices: Speak
     titles,
     include_naming_decisions: choices.includeNamingDecisions,
     retitle_later: choices.retitleLater,
+    // Only when there are any, as the Python SDK sends it.
+    ...(addedLeftOut.length > 0 ? { added_left_out: addedLeftOut } : {}),
   };
   return {
     scope_type: "speaker",

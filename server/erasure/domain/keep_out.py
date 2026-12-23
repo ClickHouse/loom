@@ -14,6 +14,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
+from typing import Literal
 
 from server.core.keyed_hash import CONTACT_RE
 from server.erasure.domain.person_hash import (
@@ -33,12 +34,17 @@ from server.erasure.domain.speaker_match import SuppressionEntry
 KEEP_OUT_UIDS_MIGRATION = 296  # not a setting: the number of the migration
 # The most active entries a build before KEEP_OUT_UIDS_MIGRATION reads in one namespace.
 KEEP_OUT_BEFORE_GATE = 10_000  # not a setting: the bound of the previous release
+# How a text writes one of the person's forms: an email, login or raw mention, a mention
+# of a display name, or the words of a name.
+FormKind = Literal["identifier", "display_name", "name"]
 
 # A chat's unrendered mention of an account, `<@U024BE7LH>` or `<@U024BE7LH|ana>`.
 _RAW_MENTION = re.compile(r"<@([\w.-]+)(?:\|[^>]*)?>")
 # An `@` that starts a mention: not inside an email, a raw mention or another word.
 _MENTION_AT = re.compile(r"(?<![\w.+<-])@(?=\w)")
 _LOGIN = re.compile(r"\w(?:[\w.-]*\w)?")
+# A mention of a display name: `@` and a word, never an email or a raw mention.
+_DISPLAY_MENTION = re.compile(r"@\w")
 _WORD = re.compile(r"\w+")
 
 
@@ -114,15 +120,23 @@ def _text_forms(text: str) -> Iterator[str]:
     yield from (m.group() for m in _LOGIN.finditer(text))
 
 
-def form_hashes(org: str, text: str) -> Iterator[str]:
-    """The hash of every form `text` may write the person by: each identifier-shaped token
-    as `person_hash(org, "form", ...)` hashes it, then each run of up to MAX_NGRAM words as
-    a name's run hash (`run_hashes`). Lazy and unsorted, so a test stops at its first hit
-    and a long text is never held as a set of hashes."""
+def form_hits(org: str, text: str) -> Iterator[tuple[FormKind, str]]:
+    """(kind, hash) of every form `text` may write the person by: each identifier-shaped
+    token as `person_hash(org, "form", ...)` hashes it, a mention of a display name (`@`
+    and words) as `display_name` and any other as `identifier`, then each run of up to
+    MAX_NGRAM words as a `name`'s run hash (`run_hashes`). Lazy and unsorted."""
     for f in _text_forms(text):
         if normalize_form(f):
-            yield person_hash(org, "form", f)
-    yield from run_hashes(org, text)
+            kind: FormKind = "display_name" if _DISPLAY_MENTION.match(f) else "identifier"
+            yield kind, person_hash(org, "form", f)
+    yield from (("name", h) for h in run_hashes(org, text))
+
+
+def form_hashes(org: str, text: str) -> Iterator[str]:
+    """The hash of every form `text` may write the person by (`form_hits`). Lazy and
+    unsorted, so a test stops at its first hit and a long text is never held as a set of
+    hashes."""
+    return (h for _kind, h in form_hits(org, text))
 
 
 def version_held(
@@ -143,8 +157,10 @@ def version_held(
 __all__ = [
     "KEEP_OUT_BEFORE_GATE",
     "KEEP_OUT_UIDS_MIGRATION",
+    "FormKind",
     "Identifiers",
     "form_hashes",
+    "form_hits",
     "form_sha256",
     "forms_of",
     "version_held",

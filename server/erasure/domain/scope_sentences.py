@@ -30,4 +30,17 @@ OUTSIDE_LINE: Final = (
     "preview by an admin of their namespace or an org-wide admin."
 )
 
-__all__ = ["DERIVED_LINE", "HELD_SENTENCE", "OUTSIDE_LINE"]
+# On every person receipt, beside the namespaces an erasure reached only to erase rows its
+# requester added from the identifier search: what it did not do there.
+ADDED_NAMESPACES_LABEL: Final = (
+    "reached only for the rows added here and the derived records quoting the person: the "
+    "person's other items here, and the read receipts and ledger rows naming them by an "
+    "identifier that is not a Loom user id, are erased, and their later turns kept out, only "
+    "by a confirmation whose preview searched this namespace, which no preview does where "
+    "the namespace holds no document of a kind it searches; a user erasure, never a person "
+    "erasure, erases the read receipts and ledger rows naming a Loom user id; where none "
+    "does, the receipts leave when the receipt retention expires and the ledger rows with "
+    "the ledger's retention, never while it is 0, as it is by default"
+)
+
+__all__ = ["ADDED_NAMESPACES_LABEL", "DERIVED_LINE", "HELD_SENTENCE", "OUTSIDE_LINE"]

@@ -210,6 +210,23 @@ class HeldDerived(BaseModel):
     source_uri: str
 
 
+class AddedOutcome(BaseModel):
+    # A row the requester added from the identifier search, as the erasure left it:
+    # `erased` (with every version), `units_removed` (the person's item: only their units),
+    # `head_kept` (a repository's document: its current text kept, versions below it
+    # purged), `held` (until its legal hold is released) or `already_removed`.
+    namespace: str
+    key: str  # a document's address, or a memory's id
+    kind: str  # document | memory | shadow
+    label: str
+    outcome: str
+    repo_file: bool = False
+    # Beside a repository's document whose current text keeps the person's forms.
+    follow_up: str = ""
+    # The source a synced document came from: it holds the item upstream.
+    source: str = ""
+
+
 class MemoriesWrittenLeft(BaseModel):
     # A namespace holding memories the erased user wrote under their own account.
     namespace: str
@@ -401,6 +418,15 @@ class ErasureStatusOutput(BaseModel):
     # The derived documents a legal hold keeps from this erasure, in namespaces you
     # administer, until the hold is released.
     held_derived: list[HeldDerived] | None = None
+    # A `speaker` erasure's rows its requester added from the identifier search (None
+    # for other scopes): each one in a namespace you read (500 at most), how many it kept,
+    # those erased by kind (a held document once its hold is released), and the
+    # namespaces its preview did not search where it erased one, under their label.
+    added_rows: list[AddedOutcome] | None = None
+    added_rows_total: int | None = None
+    added_erased: dict[str, int] | None = None
+    added_namespaces: list[str] | None = None
+    added_namespaces_label: str | None = None
     # How held derived documents are erased and what the census covers of them, and how
     # derived rows are judged: the same words on every person receipt.
     held_sentence: str | None = None

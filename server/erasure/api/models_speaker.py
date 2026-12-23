@@ -13,7 +13,14 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from server.core.content_tag import CONTENT
 from server.core.hashing import valid_unicode
 from server.core.input_bounds import ClosedModel
-from server.core.read_envelope import AudienceEcho, AudienceInput
+from server.core.read_envelope import AudienceEcho, AudienceInput, NextCall
+from server.erasure.domain.added_rows import (
+    ADDED_PAGE_KEYS,
+    MAX_ADDED_PAGES,
+    AddedKind,
+    Unrecorded,
+)
+from server.erasure.domain.added_rows import Label as AddedLabel
 from server.erasure.domain.person_hash import name_tokens, strong_tokens
 from server.erasure.domain.scopes import MAX_PREVIEW_DOCUMENTS, MAX_SPEAKER_NAMESPACES
 from server.erasure.domain.speaker_match import UPSTREAM_KINDS, DocRole, Step
@@ -57,6 +64,8 @@ _NamesByAddress = Annotated[dict[_Address, _Names], _AddressCount]
 _TurnsByAddress = Annotated[dict[_Address, _TurnHashes], _AddressCount]
 _RevisionByAddress = Annotated[dict[_Address, Annotated[int, Field(ge=0)]], _AddressCount]
 _SlackId = Annotated[str, Field(pattern=r"^[UW][A-Z0-9]{2,20}$")]
+_UUID = r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+_MAX_MEMORY_ID_CHARS = 64  # not a setting: wire contract, one memory id
 
 
 class SpeakerIdentifiersInput(ClosedModel):
@@ -133,6 +142,35 @@ def _check_upstream_ids(values: list[str]) -> None:
             )
 
 
+class AddedRowsPage(ClosedModel):
+    """One page of the rows the identifier search found: the documents of one namespace,
+    or memory ids, at most 500 of each."""
+
+    namespace: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=256,
+        description="The namespace of the page's documents; null for memory ids from "
+        "memory.list answers, each found in the one namespace holding it that you read.",
+    )
+    documents: list[_Address] = Field(
+        default_factory=list,
+        max_length=ADDED_PAGE_KEYS,
+        description="Document addresses (source_uri) a knowledge.grep answer listed. Default [].",
+    )
+    memories: list[Annotated[str, Field(min_length=1, max_length=_MAX_MEMORY_ID_CHARS)]] = Field(
+        default_factory=list,
+        max_length=ADDED_PAGE_KEYS,
+        description="Memory ids a memory.list answer listed. Default [].",
+    )
+
+    @model_validator(mode="after")
+    def _documents_name_a_namespace(self) -> AddedRowsPage:
+        if self.documents and self.namespace is None:
+            raise ValueError("added_rows: a page of documents names their namespace")
+        return self
+
+
 class ErasureSpeakerPreviewInput(ReplyChars, AudienceInput):
     """Preview one person's words and items across the sources of one or more namespaces:
     the meeting, chat and issue documents and turns that match, each upstream id
@@ -182,11 +220,40 @@ class ErasureSpeakerPreviewInput(ReplyChars, AudienceInput):
         "document still at it is not reported as changed. Default {}; at most 2,000 a "
         "namespace.",
     )
+    preview_id: str | None = Field(
+        default=None,
+        pattern=_UUID,
+        description="An earlier answer's preview_id: add the added_rows pages to that "
+        "preview's record, or list its added rows from added_cursor, without previewing "
+        "again; send the same identifiers. Default null.",
+    )
+    added_rows: list[AddedRowsPage] = Field(
+        default_factory=list,
+        max_length=MAX_ADDED_PAGES,
+        description="Pages of the documents and memories the identifier search found, at "
+        "most 20: each is read again and listed with the lines that name the person, or "
+        "answered missing. Default [].",
+    )
+    added_cursor: str | None = Field(
+        default=None,
+        description="added_next's cursor: the next page of the added rows listed. Default null.",
+    )
+    from_erasure: str | None = Field(
+        default=None,
+        pattern=_UUID,
+        description="A completed person erasure's id, requested less than 89 days ago: "
+        "preview its namespaces again, carrying its added rows, their leave-outs and the "
+        "documents it left out. Default null.",
+    )
 
     @model_validator(mode="after")
     def _star_alone(self) -> ErasureSpeakerPreviewInput:
         if "*" in self.namespaces and self.namespaces != ["*"]:
             raise ValueError('namespaces: ["*"] stands alone')
+        if self.preview_id and self.from_erasure:
+            raise ValueError("send preview_id or from_erasure, not both")
+        if self.added_cursor and not self.preview_id:
+            raise ValueError("added_cursor continues a preview: send its preview_id")
         return self
 
 
@@ -382,6 +449,44 @@ class SpeakerPreviewNamespace(BaseModel):
     derived_outside_scope: int = 0
 
 
+class SpeakerAddedLine(BaseModel):
+    line: int  # from 1, as knowledge.get `lines` counts it
+    text: Annotated[str, CONTENT]  # cut past 500 characters, marked with "…"
+
+
+class SpeakerAddedRow(BaseModel):
+    """A row the requester added from the identifier search, as the preview record keeps
+    it: its label decides what the erasure does with it."""
+
+    namespace: str
+    key: str  # a document's address, or a memory's id
+    kind: AddedKind
+    label: AddedLabel
+    # The label's fixed words: the same on the dashboard, the CLI and `loom call`.
+    words: str
+    synced: bool = False  # a document a source syncs
+    held: bool = False  # under a legal hold now: erased when the hold is released
+    repo_file: bool = False  # a repository's document, which its repository writes again
+    # In a namespace this preview did not search (the answer's not_searched_line).
+    not_searched: bool = False
+    # The lines that name the person, read from its current text now.
+    lines: list[SpeakerAddedLine] = Field(default_factory=list)
+    # Lines that named the person when it was added and are no longer in its current text.
+    lines_gone: int = 0
+    # A high-sensitivity memory: matched by its key alone and listed without its value.
+    value_withheld: bool = False
+
+
+class SpeakerAddedUnrecorded(BaseModel):
+    """A key this call did not add: one you cannot read or that does not exist (one
+    answer for both), or whose current text names the person on no line."""
+
+    namespace: str = ""  # '' for a memory id no namespace answered
+    key: str
+    reason: Unrecorded
+    words: str
+
+
 class ErasureSpeakerPreviewOutput(AudienceEcho):
     namespaces: list[SpeakerPreviewNamespace]
     # The preview record's id: the erasure request names it, with only the edits of the
@@ -416,6 +521,24 @@ class ErasureSpeakerPreviewOutput(AudienceEcho):
     # Who erases a copy an erasure leaves outside its reach: the same words on every
     # preview and receipt.
     outside_line: str = ""
+    # True on a call with preview_id: the answer carries the added rows and the hash, and
+    # the namespaces of the earlier answer stand.
+    continued: bool = False
+    # The rows the requester added from the identifier search, a page from added_cursor
+    # (at most 500), each read from its current text now; added_next reads the next page.
+    added_rows: list[SpeakerAddedRow] = Field(default_factory=list)
+    # Every row the preview record holds as added.
+    added_rows_total: int = 0
+    added_next: NextCall | None = None
+    # The keys of this call's pages it did not add, each with why.
+    added_unrecorded: list[SpeakerAddedUnrecorded] = Field(default_factory=list)
+    # The added rows an erasure built from this answer leaves, as NS/KEY: those a
+    # completed erasure left, carried by from_erasure.
+    added_left_out: list[str] = Field(default_factory=list)
+    # Beside an added row in a namespace this preview did not search.
+    not_searched_line: str = ""
+    # Beside a repository's document whose current text keeps the person's forms.
+    follow_up_line: str = ""
 
 
 class ErasureSuppressionsListInput(BaseModel):
@@ -501,6 +624,7 @@ class ErasureSuppressionsRemoveOutput(BaseModel):
 
 __all__ = [
     "MAX_IDENTIFIERS",
+    "AddedRowsPage",
     "CodeRowKind",
     "ErasureSpeakerPreviewInput",
     "ErasureSpeakerPreviewOutput",
@@ -509,6 +633,9 @@ __all__ = [
     "ErasureSuppressionsRemoveInput",
     "ErasureSuppressionsRemoveOutput",
     "MatchBasis",
+    "SpeakerAddedLine",
+    "SpeakerAddedRow",
+    "SpeakerAddedUnrecorded",
     "SpeakerCodeRow",
     "SpeakerDerivedRow",
     "SpeakerHeld",

@@ -10,6 +10,7 @@ import {
   getErasureStatus,
   listErasures,
   requestErasure,
+  type AddedOutcome,
   type ErasureExport,
   type ErasureListRow,
   type ErasureScope,
@@ -822,6 +823,14 @@ function SpeakerCounts({ status, onSpeaker }: { status: ErasureStatus; onSpeaker
         </MetaRow>
       )}
       <DerivedCounts status={status} />
+      <AddedCounts
+        status={status}
+        onAgain={
+          onSpeaker && !elsewhere && status.status === "completed"
+            ? () => onSpeaker({ namespaces, fromErasure: status.erasure_id })
+            : undefined
+        }
+      />
       {(status.reached_namespaces ?? []).length > 0 && (
         <MetaRow label="Namespaces reached">{(status.reached_namespaces ?? []).join(", ")}</MetaRow>
       )}
@@ -875,6 +884,62 @@ function DerivedCounts({ status }: { status: ErasureStatus }) {
       )}
       {status.held_sentence && <MetaRow label="Legal holds">{status.held_sentence}</MetaRow>}
       {status.derived_line && <MetaRow label="Derived records">{status.derived_line}</MetaRow>}
+    </>
+  );
+}
+
+const OUTCOME_WORDS: Record<AddedOutcome["outcome"], string> = {
+  erased: "erased with every version",
+  units_removed: "their units removed",
+  head_kept: "current text kept, versions below it purged",
+  held: "on legal hold: erased when the hold is released",
+  already_removed: "already removed",
+};
+
+/** A speaker erasure's rows added from the identifier search: how many it kept, those
+ *  erased by kind, each one you read with its outcome and a repository document's
+ *  follow-up, and the namespaces reached only for them. `onAgain` previews the erasure's
+ *  namespaces again, carrying its added rows and their leave-outs. Nothing from a server a
+ *  release behind, or an erasure with none. */
+function AddedCounts({ status, onAgain }: { status: ErasureStatus; onAgain?: () => void }) {
+  const total = status.added_rows_total ?? 0;
+  if (total === 0) return null;
+  const rows = status.added_rows ?? [];
+  const namespaces = status.added_namespaces ?? [];
+  return (
+    <>
+      <MetaRow label="Added from search">
+        {total.toLocaleString()} {total === 1 ? "row" : "rows"} · erased {derivedText(status.added_erased) || "none"}
+        {onAgain && (
+          <>
+            {" · "}
+            <Link component="button" type="button" size="sm" onClick={onAgain}>
+              Preview again
+            </Link>
+          </>
+        )}
+      </MetaRow>
+      {rows.length > 0 && (
+        <MetaRow label="Added rows">
+          <ul className="space-y-1">
+            {rows.map((r) => (
+              <li key={`${r.namespace}/${r.key}`}>
+                <span className="font-mono text-xs">
+                  {r.namespace}/{r.key}
+                </span>{" "}
+                · {OUTCOME_WORDS[r.outcome] ?? r.outcome}
+                {r.follow_up && <p className="text-xs text-text-muted">{r.follow_up}</p>}
+              </li>
+            ))}
+          </ul>
+        </MetaRow>
+      )}
+      {namespaces.length > 0 && (
+        <MetaRow label="Reached for added rows">
+          {namespaces.join(", ")}
+          {status.added_namespaces_label && <p className="text-xs text-text-muted">{status.added_namespaces_label}</p>}
+        </MetaRow>
+      )}
     </>
   );
 }

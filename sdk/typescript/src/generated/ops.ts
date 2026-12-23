@@ -6036,6 +6036,15 @@ export interface SpeakerIdentifiersInput {
   left_out_slack_user_ids?: string[];
 }
 
+export interface AddedRowsPage {
+  /** The namespace of the page's documents; null for memory ids from memory.list answers, each found in the one namespace holding it that you read. */
+  namespace?: string | null;
+  /** Document addresses (source_uri) a knowledge.grep answer listed. Default []. */
+  documents?: string[];
+  /** Memory ids a memory.list answer listed. Default []. */
+  memories?: string[];
+}
+
 export interface ErasureSpeakerPreviewInput {
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
@@ -6051,6 +6060,14 @@ export interface ErasureSpeakerPreviewInput {
   earlier?: Record<string, Record<string, string[]>>;
   /** Per namespace and address of an earlier answer, its revision; a document still at it is not reported as changed. Default {}; at most 2,000 a namespace. */
   earlier_revisions?: Record<string, Record<string, number>>;
+  /** An earlier answer's preview_id: add the added_rows pages to that preview's record, or list its added rows from added_cursor, without previewing again; send the  */
+  preview_id?: string | null;
+  /** Pages of the documents and memories the identifier search found, at most 20: each is read again and listed with the lines that name the person, or answered miss */
+  added_rows?: AddedRowsPage[];
+  /** added_next's cursor: the next page of the added rows listed. Default null. */
+  added_cursor?: string | null;
+  /** A completed person erasure's id, requested less than 89 days ago: preview its namespaces again, carrying its added rows, their leave-outs and the documents it l */
+  from_erasure?: string | null;
 }
 
 export interface SpeakerPreviewNamespace {
@@ -6190,6 +6207,38 @@ export interface SpeakerOutsideRow {
   basis: "quotes" | "names";
 }
 
+export interface SpeakerAddedRow {
+  namespace: string;
+  key: string;
+  kind: "document" | "memory" | "shadow";
+  label: "covered_by_selection" | "matched_item" | "matched_name_only" | "not_erased_outside" | "head_kept" | "head_clear" | "erased_whole";
+  words: string;
+  synced?: boolean;
+  held?: boolean;
+  repo_file?: boolean;
+  not_searched?: boolean;
+  lines?: SpeakerAddedLine[];
+  lines_gone?: number;
+  value_withheld?: boolean;
+}
+
+export interface SpeakerAddedLine {
+  line: number;
+  text: string;
+}
+
+export interface NextCall {
+  op: string;
+  arguments?: Record<string, unknown>;
+}
+
+export interface SpeakerAddedUnrecorded {
+  namespace?: string;
+  key: string;
+  reason: "missing" | "no_match";
+  words: string;
+}
+
 export interface ErasureSpeakerPreviewOutput {
   audience?: string | null;
   namespaces: SpeakerPreviewNamespace[];
@@ -6204,6 +6253,14 @@ export interface ErasureSpeakerPreviewOutput {
   outside_rows?: SpeakerOutsideRow[];
   outside_rows_more?: number;
   outside_line?: string;
+  continued?: boolean;
+  added_rows?: SpeakerAddedRow[];
+  added_rows_total?: number;
+  added_next?: NextCall | null;
+  added_unrecorded?: SpeakerAddedUnrecorded[];
+  added_left_out?: string[];
+  not_searched_line?: string;
+  follow_up_line?: string;
 }
 
 export interface ErasureStatusInput {
@@ -6220,6 +6277,17 @@ export interface SourceWithoutReader {
 export interface HeldDerived {
   namespace: string;
   source_uri: string;
+}
+
+export interface AddedOutcome {
+  namespace: string;
+  key: string;
+  kind: string;
+  label: string;
+  outcome: string;
+  repo_file?: boolean;
+  follow_up?: string;
+  source?: string;
 }
 
 export interface ErasureStatusOutput {
@@ -6261,6 +6329,11 @@ export interface ErasureStatusOutput {
   derived_scrubbed?: Record<string, number> | null;
   derived_outside_scope?: number | null;
   held_derived?: HeldDerived[] | null;
+  added_rows?: AddedOutcome[] | null;
+  added_rows_total?: number | null;
+  added_erased?: Record<string, number> | null;
+  added_namespaces?: string[] | null;
+  added_namespaces_label?: string | null;
   held_sentence?: string | null;
   derived_line?: string | null;
   reached_namespaces?: string[] | null;
@@ -7454,11 +7527,6 @@ export interface Cut {
   remaining?: number | null;
   next?: NextCall | null;
   next_live?: NextCall | null;
-}
-
-export interface NextCall {
-  op: string;
-  arguments?: Record<string, unknown>;
 }
 
 export interface CatalogCard {

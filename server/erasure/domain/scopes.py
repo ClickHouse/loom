@@ -65,6 +65,12 @@ SPEAKER_ERASURE_MIGRATION = 261
 # step. tests/unit/test_speaker_derived_step.py ties it to the file. Not a setting.
 PERSON_DERIVED_MIGRATION = 363
 
+# The comment-only migration of the first build whose speaker saga runs `speaker.added`
+# and writes an entry's added addresses, forms and units: a confirmation whose preview
+# record keeps a row the requester added is accepted only once every live replica runs
+# it. tests/unit/test_speaker_added_prepare.py ties it to the file. Not a setting.
+PERSON_ADDED_MIGRATION = 365
+
 # The most namespaces one speaker preview searches, and one speaker erasure names, as a
 # `namespace_list` erasure's (`NAMESPACE_LIST_MAX`).
 MAX_SPEAKER_NAMESPACES = 500  # not a setting: the wire contract
@@ -381,6 +387,7 @@ _REQUEST_KEYS = frozenset(
         "titles",
         "include_naming_decisions",
         "retitle_later",
+        "added_left_out",
     }
 )
 # A request key that is accepted, never read, and named in `ignored_args`: the preview
@@ -393,6 +400,7 @@ _STORED_KEYS = _REQUEST_KEYS | {
     "decisions_reach",
     "preview_sha256",
     "report",
+    "added_namespaces",
 }
 _IDENTIFIER_KINDS = ("emails", "slack_user_ids", "speaker_names")
 _SLACK_ID = re.compile(r"^[UW][A-Z0-9]{2,20}$")
@@ -430,6 +438,12 @@ class SpeakerScope:
     # stored: the documents whose labels the admin narrowed, copied to the entries
     narrowed: Mapping[str, Mapping[str, tuple[str, ...]]] = field(default_factory=dict)
     decisions_reach: DecisionReach = "scope"
+    # The rows the requester added from the identifier search that this erasure leaves,
+    # each NS/address or NS/memory_id as the preview listed it; every other added row the
+    # preview record holds is erased by its label.
+    added_left_out: tuple[str, ...] = ()
+    # stored: the namespaces the preview did not search that hold an added row it erases
+    added_namespaces: tuple[str, ...] = ()
 
 
 def _strings(value: object, what: str) -> tuple[str, ...]:
@@ -495,6 +509,19 @@ def _identifiers(value: object, *, hashed: bool) -> tuple[tuple[str, ...], ...]:
     if any(not normalize_identifier("name", n) for n in names):
         raise ValueError("speaker scope_value: a speaker name is blank")
     return found
+
+
+def _left_out(value: object) -> tuple[str, ...]:
+    tokens = _strings(value, "added_left_out")
+    if len(tokens) > MAX_SELECTED_DOCUMENTS:
+        raise ValueError(
+            f"speaker scope_value: leave out at most {MAX_SELECTED_DOCUMENTS:,} added rows"
+        )
+    for t in tokens:
+        ns, sep, key = t.partition("/")
+        if not sep or not ns or not key:
+            raise ValueError("speaker scope_value: an added_left_out entry is NS/KEY")
+    return tuple(dict.fromkeys(tokens))
 
 
 def _hashes(value: Mapping[str, Mapping[str, tuple[str, ...]]], what: str) -> int:
@@ -573,6 +600,8 @@ def parse_speaker_scope(scope_value: str) -> SpeakerScope:
         report=(str(report.get("namespace") or ""), str(report.get("report_id") or "")),
         narrowed=narrowed,
         decisions_reach=reach,
+        added_left_out=_left_out(parsed.get("added_left_out", [])),
+        added_namespaces=tuple(_strings(parsed.get("added_namespaces", []), "added_namespaces")),
     )
 
 
@@ -594,10 +623,13 @@ def hash_speaker_scope(
     narrowed: Mapping[str, Mapping[str, Sequence[str]]],
     decisions_reach: DecisionReach,
     report: tuple[str, str] = ("", ""),
+    added_namespaces: Sequence[str] = (),
 ) -> str:
     """The stored form of a request's scope: every identifier and selected label as its
     `person_hash`, the title token hashes added; `narrowed` holds name hashes already.
-    Sorted keys, compact: the text the ledger and every fence reader hold."""
+    The added rows' leave-outs and namespaces only when there are any, so a scope with
+    none reads as an earlier build stored it. Sorted keys, compact: the text the ledger
+    and every fence reader hold."""
     stored = {
         "v": _STORED,
         "preview_id": scope.preview_id,
@@ -620,6 +652,10 @@ def hash_speaker_scope(
         "preview_sha256": preview_sha256,
         "report": {"namespace": report[0], "report_id": report[1]},
     }
+    if scope.added_left_out:
+        stored["added_left_out"] = list(scope.added_left_out)
+    if added_namespaces:
+        stored["added_namespaces"] = sorted(set(added_namespaces))
     return json.dumps(stored, sort_keys=True, separators=(",", ":"))
 
 

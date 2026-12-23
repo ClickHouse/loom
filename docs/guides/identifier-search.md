@@ -1,0 +1,116 @@
+# Find a person's words outside the sources a preview reads
+
+A person erasure's preview finds the person in meetings, chats, issues and change
+history, and in the documents and memories built from them. A wiki page, an uploaded
+note or a memory an agent wrote that names them is found by searching for the forms
+they are written by. This guide runs that search with the `loom` CLI and adds what it
+finds to the preview, so the erasure erases it too.
+
+You need the `loom` CLI signed in to the server with the token you preview with, and
+`jq`. The search reads only what that token may read.
+
+## Preview and save
+
+```bash
+loom erasure speaker preview --namespace eng --email ana@acme.com --save ana.json
+```
+
+The preview ends with the forms a text may name the person by and the search for them,
+under "Search for rows this preview cannot find:". On the dashboard, **Copy search
+commands** on the preview copies the same script; where the browser refuses the
+clipboard, the script is shown selected.
+
+## Run the search
+
+Save the script as `search.sh` and run it with `sh search.sh`. For the email
+`ana@acme.com` and the name `Ana Ruiz` it reads:
+
+```sh
+#!/bin/sh
+# The identifier search: every answer is appended to rows.json, the file
+# `loom erasure speaker preview --add-rows rows.json` and the dashboard read.
+set -eu
+out=rows.json
+namespaces=''
+cursor=''
+while :; do
+  if [ -n "$cursor" ]; then
+    page=$(loom call namespace.list limit:=2000 cursor="$cursor")
+  else
+    page=$(loom call namespace.list limit:=2000)
+  fi
+  namespaces="$namespaces $(printf '%s' "$page" | jq -r '.rows[].namespace')"
+  cursor=$(printf '%s' "$page" | jq -r '.next_cursor // empty')
+  [ -n "$cursor" ] || break
+done
+
+search() {
+  for ns in $namespaces; do
+    cursor=''
+    while :; do
+      if [ -n "$cursor" ]; then
+        page=$(loom call knowledge.grep pattern="$1" namespace="$ns" \
+          ignore_case:=true limit:=1000 cursor="$cursor")
+      else
+        page=$(loom call knowledge.grep pattern="$1" namespace="$ns" \
+          ignore_case:=true limit:=1000)
+      fi
+      printf '%s\n' "$page" >> "$out"
+      cursor=$(printf '%s' "$page" | jq -r '.next_cursor // empty')
+      [ -n "$cursor" ] || break
+    done
+    offset=0
+    while :; do
+      page=$(loom call memory.list namespace="$ns" agent='*' user_id='*' session_id='*' \
+        contains="$1" offset:="$offset")
+      printf '%s\n' "$page" >> "$out"
+      [ "$(printf '%s' "$page" | jq -r '.truncated')" = true ] || break
+      offset=$((offset + $(printf '%s' "$page" | jq -r '.rows_read')))
+    done
+  done
+}
+
+search 'ana@acme.com'
+search 'Ana Ruiz'
+```
+
+It lists every namespace you can read, 2,000 a page, following `next_cursor`. Then, for
+each form and each namespace:
+
+- `knowledge.grep` matches the form in any case, 1,000 lines a call, and follows
+  `next_cursor` until the last page;
+- `memory.list` with `contains` reads every agent, user and session, and advances
+  `offset` by `rows_read` until `truncated` is false, so a page whose rows were all
+  filtered out does not end the loop.
+
+Each answer is appended to `rows.json` unchanged. A form is quoted as one shell word, so
+a name with a quote or a space is searched as written.
+
+## Add the rows
+
+```bash
+loom erasure speaker preview --from-preview ana.json --add-rows rows.json --save ana.json
+```
+
+On the dashboard, **Add rows found by search** on the preview takes the same file. Loom
+reads each document and memory again and lists it with the lines that name the person
+now and what an erasure does with it: erased whole, only the person's units removed, a
+repository's document kept at its current text with the versions below it purged, or
+left. A key you cannot read or that does not exist is answered "not found, or not
+readable by you"; a row whose current text names the person on no line is not added. A
+file that holds no search answer is refused before anything is sent.
+
+Leave out a row that is not about the person with `--skip-document NS/ADDRESS` or
+`--skip-document NS/MEMORY_ID`, or its checkbox on the dashboard, then erase as for any
+person erasure:
+
+```bash
+loom erasure speaker erase --preview-file ana.json --reference PRIV-4411 --confirm erase
+```
+
+A repository's document keeps its current text, since its repository writes it again:
+edit the file, then follow up from the erasure's **Preview again** within 89 days of its
+request, or later with `--from-preview` from a preview file kept with `--keep-preview`.
+
+How the rows are matched, recorded and erased:
+[rows added from the identifier search](../architecture/speaker-erasure.md#rows-added-from-the-identifier-search).

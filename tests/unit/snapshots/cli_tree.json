@@ -16907,7 +16907,7 @@
     "erasure": {
      "prog": "loom erasure",
      "usage": null,
-     "description": "`loom erasure speaker preview`: where one person's words and items are across sources;\n`loom erasure request` and `export` (`loom.cli_erasure_saga`) erase or export what is filed\nunder a user id or namespaces; `loom erasure speaker erase`, `status` and `list` erase what\na saved preview answered and follow the erasures; `loom erasure suppressions`\n(`loom.cli_erasure_suppressions`) lists the words they keep out of later syncs and removes\nan entry.\n\n  loom erasure speaker preview --namespace eng --email ana@acme.com [--speaker-name \"Ana R.\"]... [--save ana.json]\n  loom erasure speaker preview --all-namespaces --email ana@acme.com\n  loom erasure speaker preview --namespace code-app --email ana@acme.com --upstream-id github:octo\n  loom erasure speaker preview --from-preview ana.json --speaker-name \"Ana R.\" --skip-document eng/ADDRESS --save ana.json\n  loom erasure speaker preview --from-preview ana.json --leave-out-slack-user-id U0123ABC --save ana.json\n  loom erasure speaker preview --unchecked-from ana.json --save ana-2.json\n\nLists, per namespace, the documents and turns that match the person (by email, Slack\nmember id, account or name) in meetings, chats and written threads, each account matched\nwith how it was found, a repository's change-history rows by the person's login, the\nmirrors of per-item sources, what could not be checked and why, names the person may\nappear under, titles that name them, documents on legal hold, and the decisions that\nquote or name them. Nothing is changed: the server keeps a record of what it listed\n(hashes, no text) for the erasure to read, and one audit row with the identifiers hashed;\nthe matched accounts are printed for you and stored nowhere. A Slack member id found from\nthe email that is not this person's is left out with --leave-out-slack-user-id. Each\ndocument line ends with its NS/ADDRESS, the token --skip-document takes to leave that document out\nof a later preview. --save writes the request and answer to a file only you can read;\n--from-preview reads one back and previews again with what the flags add.\n--unchecked-from reads one back and previews the next 500 namespaces it did not check,\nfor the same person; the answer, and the file --save writes, list the rest as not\nchecked, so further previews reach every namespace once.\nNeeds admin on each namespace (an org admin for several, or for --all-namespaces).\n--json prints the server's answer and no lines. Exit 0 on an answer, 1 when the server\nrefuses, 2 on a usage error.\n",
+     "description": "`loom erasure speaker preview`: where one person's words and items are across sources;\n`loom erasure request` and `export` (`loom.cli_erasure_saga`) erase or export what is filed\nunder a user id or namespaces; `loom erasure speaker erase`, `status` and `list` erase what\na saved preview answered and follow the erasures; `loom erasure suppressions`\n(`loom.cli_erasure_suppressions`) lists the words they keep out of later syncs and removes\nan entry.\n\n  loom erasure speaker preview --namespace eng --email ana@acme.com [--speaker-name \"Ana R.\"]... [--save ana.json]\n  loom erasure speaker preview --all-namespaces --email ana@acme.com\n  loom erasure speaker preview --namespace code-app --email ana@acme.com --upstream-id github:octo\n  loom erasure speaker preview --from-preview ana.json --speaker-name \"Ana R.\" --skip-document eng/ADDRESS --save ana.json\n  loom erasure speaker preview --from-preview ana.json --leave-out-slack-user-id U0123ABC --save ana.json\n  loom erasure speaker preview --unchecked-from ana.json --save ana-2.json\n  loom erasure speaker preview --from-preview ana.json --add-rows rows.json --skip-document eng/MEMORY_ID --save ana.json\n\nLists, per namespace, the documents and turns that match the person (by email, Slack\nmember id, account or name) in meetings, chats and written threads, each account matched\nwith how it was found, a repository's change-history rows by the person's login, the\nmirrors of per-item sources, what could not be checked and why, names the person may\nappear under, titles that name them, documents on legal hold, and the decisions that\nquote or name them. Nothing is changed: the server keeps a record of what it listed\n(hashes, no text) for the erasure to read, and one audit row with the identifiers hashed;\nthe matched accounts are printed for you and stored nowhere. A Slack member id found from\nthe email that is not this person's is left out with --leave-out-slack-user-id. Each\ndocument line ends with its NS/ADDRESS, the token --skip-document takes to leave that document out\nof a later preview. --save writes the request and answer to a file only you can read;\n--from-preview reads one back and previews again with what the flags add.\n--unchecked-from reads one back and previews the next 500 namespaces it did not check,\nfor the same person; the answer, and the file --save writes, list the rest as not\nchecked, so further previews reach every namespace once.\nAfter the preview it prints the identifier search, a shell script over the forms that\nname the person, which writes rows.json; --add-rows reads that file, and each row found\nis read again and listed with the lines that name the person and what the erasure does\nwith it. --skip-document NS/ADDRESS or NS/MEMORY_ID leaves an added row out too, and\n--from-preview carries the saved preview's added rows and leave-outs.\nNeeds admin on each namespace (an org admin for several, or for --all-namespaces).\n--json prints the server's answer and no lines. Exit 0 on an answer, 1 when the server\nrefuses, 2 on a usage error.\n",
      "epilog": null,
      "formatter_class": "argparse:RawDescriptionHelpFormatter",
      "add_help": true,
@@ -17046,6 +17046,7 @@
                 "leave_out_slack_user_id",
                 "from_preview",
                 "skip_document",
+                "add_rows",
                 "limit",
                 "save",
                 "json",
@@ -17229,8 +17230,23 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "leave this document out, as a document line ends (repeatable)",
+               "help": "leave this document out, as a document line ends, or an added row, by NS/ADDRESS or NS/MEMORY_ID as its line ends (repeatable)",
                "metavar": "NS/ADDRESS"
+              },
+              {
+               "option_strings": [
+                "--add-rows"
+               ],
+               "dest": "add_rows",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "the identifier search's file (rows.json): list and erase the documents and memories it found that name the person",
+               "metavar": "FILE"
               },
               {
                "option_strings": [

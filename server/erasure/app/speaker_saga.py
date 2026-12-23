@@ -49,6 +49,7 @@ from server.erasure.api.erasure import ErasureRequestInput
 from server.erasure.app import hold_waits, speaker_entries
 from server.erasure.app.speaker_authz import across_namespaces
 from server.erasure.domain import speaker_match as sm
+from server.erasure.domain.added_rows import ADDED_PART
 from server.erasure.domain.person_hash import label_hashes, person_hash, text_names_person
 from server.erasure.domain.scopes import (
     DecisionReach,
@@ -121,13 +122,20 @@ SPEAKER_STEP_NAMES = (
     "speaker.suppress",
     "speaker.decisions",
     "speaker.derived",
+    "speaker.added",
     "speaker.rewrite",
     "speaker.receipts",
     "speaker.purge_versions",
 )
 # The steps with Postgres writes, each marked in the Postgres ledger once they commit.
 SPEAKER_PG_STEPS = frozenset(
-    {"speaker.decisions", "speaker.derived", "speaker.rewrite", "speaker.purge_versions"}
+    {
+        "speaker.decisions",
+        "speaker.derived",
+        "speaker.added",
+        "speaker.rewrite",
+        "speaker.purge_versions",
+    }
 )
 _SLACK_ITEMS = ("slack_thread", "slack_channel_day")
 _TRAILING_UTC = re.compile(r"(\d{4}-\d{2}-\d{2} \d{2}:\d{2}) UTC$")
@@ -469,19 +477,25 @@ async def prepare(
         stale += [{"namespace": ns, "source_uri": u} for u in gone]
     if not parts:
         raise _stale_without_record(_RECORD_GONE, scope)
-    if len(parts) < len(scope.namespaces) or sm.preview_sha256(parts) != input.preview_sha256:
+    from server.erasure.app import speaker_added  # it imports this module
+
+    added = await speaker_added.plan(org, scope)
+    hashed = {**parts, ADDED_PART: added.part} if added.part else parts
+    if len(parts) < len(scope.namespaces) or sm.preview_sha256(hashed) != input.preview_sha256:
         raise ValidationError(
             "preview_sha256 is not the hash of this preview's record with this selection; "
             "build the request from the preview answer, or preview again",
             reason="preview_mismatch",
         )
-    if stale:
+    if stale or added.stale:
         raise PreconditionFailedError(
-            "This person's words in a selected document changed since the preview. Preview "
-            "again; your choices are kept.",
+            "This person's words in a selected document or an added row changed since the "
+            "preview. Preview again; your choices are kept.",
             reason="preview_stale",
             documents=stale,
+            added_rows=added.stale,
         )
+    await speaker_added.check_entries(org, added.entries)
     return input.model_copy(
         update={
             "scope_value": hash_speaker_scope(
@@ -491,6 +505,7 @@ async def prepare(
                 narrowed=narrowed,
                 decisions_reach=decisions_reach,
                 report=report,
+                added_namespaces=sorted(added.namespaces),
             ),
             "requester": _stored_requester(org, input.requester, scope),
             "preview_sha256": "",
@@ -619,7 +634,11 @@ async def _copy_preview(run: SpeakerRun) -> None:
     preview_id = run.scope.preview_id
     if not preview_id:
         return
+    from server.erasure.app import speaker_added  # it imports this module
+
     batch = speaker_items.ItemBatch(run.record)
+    # Before the first marker: a saga that holds one holds the added rows too.
+    await speaker_added.copy_rows(run, batch)
     for ns in run.scope.namespaces:
         marker = await speaker_items.preview_marker(
             run.org, preview_id, ns, younger_than=speaker_items.PREVIEW_COPYABLE
@@ -647,9 +666,16 @@ async def step_suppress(run: SpeakerRun) -> int:
     """The preview record copied, an entry per namespace (written again by a resume,
     never revived once removed), then a wait for the sync turns that read the entries
     before they existed."""
+    from server.erasure.app import speaker_added  # it imports this module
+
     await _copy_preview(run)
+    added, forms = await speaker_added.entry_parts(run)
     written = 0
-    for ns in run.scope.namespaces:
+    # A namespace the preview did not search gets an entry only where a kept added row
+    # needs one, and that entry applies only at the addresses it holds.
+    limited = [ns for ns in run.scope.added_namespaces if ns in added]
+    for ns in [*run.scope.namespaces, *limited]:
+        part = added.get(ns, speaker_added.EntryPart())
         entry_id = speaker_entries.entry_id_of(run.erasure_id, ns)
         if await entries_store.entry(run.org, ns, entry_id) is not None:
             continue
@@ -675,6 +701,10 @@ async def step_suppress(run: SpeakerRun) -> int:
             include_naming_decisions=run.scope.include_naming_decisions,
             retitle_later=run.scope.retitle_later,
             counts=_identifier_counts(run.scope),
+            added=part.added,
+            forms=forms if part.added else (),
+            units=part.units,
+            limited=ns not in run.scope.namespaces,
         )
         written += 1
     if "suppressed_at" not in run.detail:
@@ -1013,6 +1043,16 @@ async def step_derived(run: SpeakerRun) -> int:
 
     erased = await speaker_derived.step(run)
     await _mark_pg_step(run, "speaker.derived")
+    return erased
+
+
+async def step_added(run: SpeakerRun) -> int:
+    """The rows the requester added from the identifier search, each erased by its label
+    (`speaker_added.step`); marked in the Postgres ledger once its writes committed."""
+    from server.erasure.app import speaker_added  # it imports this module
+
+    erased = await speaker_added.step(run)
+    await _mark_pg_step(run, "speaker.added")
     return erased
 
 
@@ -1548,6 +1588,10 @@ async def _speaker_residue(run: SpeakerRun) -> dict[str, int]:
 
     for key, n in (await speaker_derived.residue(run)).items():
         _bump(out, key, n)
+    from server.erasure.app import speaker_added  # it imports this module
+
+    for key, n in (await speaker_added.residue(run)).items():
+        _bump(out, key, n)
     namespaces, spellings = await receipt_scope(run)
     counted = await steps_ledgers.count_speaker_rows(run.org, namespaces, spellings)
     for table, n in counted.items():
@@ -1588,6 +1632,7 @@ SPEAKER_STEPS: tuple[SpeakerStep, ...] = (
     ("speaker.suppress", step_suppress),
     ("speaker.decisions", step_decisions),
     ("speaker.derived", step_derived),
+    ("speaker.added", step_added),
     ("speaker.rewrite", step_rewrite),
     ("speaker.receipts", step_receipts),
     ("speaker.purge_versions", step_purge_versions),

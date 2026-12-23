@@ -1428,7 +1428,8 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.erasure_requests": "the erasure ledger; scope_value names the scope, 90-day TTL.",
     "loom.speaker_erasure_items": (
         "a speaker erasure's write-ahead lists and a person preview's record: addresses, "
-        "revisions read, name, turn and quote-run hashes and decision keys; no text; 90-day TTL."
+        "memory ids, revisions read, name, form, turn, quote-run and matched-line hashes and "
+        "decision keys; no text; 90-day TTL."
     ),
     "loom.erasure_reversals": "reversal ledger: memory ids/keys restored after an erasure.",
     "loom.audit_log": (
@@ -1826,11 +1827,13 @@ def steps_to_reopen(residue: Mapping[str, Any] | str | None, scope_type: str) ->
 # (`notes:loom.knowledge_source_rules`), ledger and spend rollup rows still naming
 # them (`events:<table>`, tables the census does not count in any scope of its own), and
 # the rows of the derived documents, memories and shadow rows it erased or scrubbed
-# (`derived:<table>`).
+# (`derived:<table>`), and those of the rows the requester added that it erased
+# (`added:<table>`).
 SPEAKER_PREFIXES: dict[str, str] = {
     "versions:": "speaker.purge_versions",
     "decisions:": "speaker.decisions",
     "derived:": "speaker.derived",
+    "added:": "speaker.added",
     "notes:": "speaker.rewrite",
     "events:": "speaker.receipts",
 }

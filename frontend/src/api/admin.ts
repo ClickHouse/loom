@@ -905,6 +905,29 @@ export interface ErasureStatus extends ErasureHoldFields, MemoriesWrittenLeftFie
    *  preview lists it, and who erases them: the same words on every person receipt. */
   outside_left?: number | null;
   outside_line?: string | null;
+  /** A speaker erasure's rows its requester added from the identifier search: each in a
+   *  namespace you read (500 at most), how many it kept, those erased by kind, and the
+   *  namespaces its preview did not search where it erased one, under their label. */
+  added_rows?: AddedOutcome[] | null;
+  added_rows_total?: number | null;
+  added_erased?: Record<string, number> | null;
+  added_namespaces?: string[] | null;
+  added_namespaces_label?: string | null;
+}
+
+/** Mirrors `server/erasure/api/erasure.py::AddedOutcome`. */
+export interface AddedOutcome {
+  namespace: string;
+  /** A document's address, or a memory's id. */
+  key: string;
+  kind: string;
+  label: string;
+  outcome: "erased" | "units_removed" | "head_kept" | "held" | "already_removed";
+  repo_file: boolean;
+  /** Beside a repository's document whose current text keeps the person's forms. */
+  follow_up: string;
+  /** The source a synced document came from: it holds the item upstream. */
+  source: string;
 }
 
 /** Mirrors `server/erasure/api/erasure.py::SourceWithoutReader`. */

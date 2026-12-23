@@ -46,7 +46,12 @@ from server.auth.org_view import OrgWideView, admits_org_wide, org_wide_view
 from server.code.app import person_rows
 from server.core.background import bounded_gather
 from server.core.datetimes import naive_utc_now
-from server.core.errors import AuthInsufficientError, HoldsUnreadableError, ValidationError
+from server.core.errors import (
+    AuthInsufficientError,
+    HoldsUnreadableError,
+    PreconditionFailedError,
+    ValidationError,
+)
 from server.core.listed_names import quoted_name
 from server.core.naming import RESERVED_REFUSED, is_reserved_name
 from server.erasure.api.models_speaker import (
@@ -68,9 +73,9 @@ from server.erasure.api.models_speaker import (
     SpeakerTitle,
     SpeakerUnchecked,
 )
-from server.erasure.app import speaker_derived, speaker_outside
+from server.erasure.app import speaker_added, speaker_derived, speaker_outside
 from server.erasure.app.speaker_authz import across_namespaces
-from server.erasure.domain import keep_out
+from server.erasure.domain import added_rows, keep_out
 from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.person_hash import (
     SPEAKER_KINDS,
@@ -502,6 +507,8 @@ async def speaker_preview(
     caller: AuthInfo | None,
     clock: Callable[[], float] = time.monotonic,
 ) -> ErasureSpeakerPreviewOutput:
+    if input.preview_id:
+        return await _continue(input, caller)
     org, given = input.org, input.identifiers
     person = sm.ClearPerson.of(given.emails, given.slack_user_ids, given.speaker_names)
     emails = sorted(person.emails)
@@ -512,6 +519,7 @@ async def speaker_preview(
     deadline = clock() + PREVIEW_DEADLINE_S
     lookups_by = time.monotonic() + LOOKUP_S
     reach = await _authorized_namespaces(input, caller)
+    carried = await speaker_added.carried(org, input.from_erasure) if input.from_erasure else None
     logins = _logins(input)
     # Only an entry whose history is read from the code host names its authors by login;
     # another's block says its history was not searched.
@@ -594,8 +602,11 @@ async def speaker_preview(
         return block
 
     blocks = await bounded_gather(PREVIEW_CONCURRENCY, [one(ns) for ns in searched])
-    await record.close()
     answered = [b for b in blocks if b is not None]
+    # Closes the record: every row is written before the answer.
+    added = await _person_and_added(
+        input, caller, (preview_id, record), person, ids, answered, carried
+    )
     unchecked_ns = sorted(
         {ns for ns, b in zip(searched, blocks, strict=True) if b is None}
         | set(past_cap)
@@ -603,25 +614,190 @@ async def speaker_preview(
         | srcs.uncounted
         | over
     )
-    matched_any = any(b.documents or b.code_rows for b in answered)
-    # A mirror whose count the caller may not see is a place the answer could not check.
-    unchecked_any = bool(unchecked_ns) or any(
-        b.unchecked or any(m.count is None for m in b.mirrors) for b in answered
-    )
     return ErasureSpeakerPreviewOutput(
         namespaces=answered,
         preview_id=preview_id,
-        preview_sha256=_preview_hash(org, answered),
-        leads_with_unchecked=not matched_any and unchecked_any,
+        leads_with_unchecked=_leads_with_unchecked(answered, unchecked_ns),
         as_of=naive_utc_now(),
         truncated=any(b.documents_more or b.code_rows_more for b in answered) or bool(unchecked_ns),
         unchecked_namespaces=unchecked_ns,
-        search_forms=_search_forms(input, ids.logins, answered),
         derived_line=DERIVED_LINE,
         **await _left_outside(
             org, caller, person.with_slack(m.id for m in ids.chat), namespaces, ctx.may_admin
         ),
+        **added,
     )
+
+
+def _leads_with_unchecked(
+    answered: Sequence[SpeakerPreviewNamespace], unchecked_ns: Sequence[str]
+) -> bool:
+    """Nothing matched and something could not be checked; a mirror whose count the
+    caller may not see is a place the answer could not check."""
+    matched_any = any(b.documents or b.code_rows for b in answered)
+    return not matched_any and (
+        bool(unchecked_ns)
+        or any(b.unchecked or any(m.count is None for m in b.mirrors) for b in answered)
+    )
+
+
+async def _person_and_added(
+    input: ErasureSpeakerPreviewInput,
+    caller: AuthInfo | None,
+    writing: tuple[str, speaker_items.PreviewWriter],
+    person: sm.ClearPerson,
+    ids: _Ids,
+    answered: Sequence[SpeakerPreviewNamespace],
+    carried: speaker_added.Carried | None,
+) -> dict[str, Any]:
+    """The record's person row, then the rows this call adds with those a completed
+    erasure carries, which close the record; answers the answer's search forms and added
+    fields."""
+    org, given = input.org, input.identifiers
+    preview_id, record = writing
+    identifiers = _identifiers(input, ids.logins, answered)
+    keyed = person.with_slack(m.id for m in ids.chat).with_uids(
+        _uid(sm.CODE_HOST_KIND, login) for login in ids.logins
+    )
+    person_row = speaker_added.PersonRecord(
+        at=record.at,
+        digest=_digest(input),
+        person=speaker_added.hashed_person(org, keyed),
+        forms=keep_out.form_sha256(org, identifiers, given.speaker_names),
+        parts=_hash_parts(org, answered),
+    )
+    await record.add([person_row.item()])
+    resolver = speaker_added.Resolver(
+        org, preview_id, person_row, record, _may_erase(org, caller, person_row.parts)
+    )
+    await resolver.add([*input.added_rows, *(carried.pages if carried else [])])
+    forms = {"search_forms": list(keep_out.forms_of(identifiers, given.speaker_names))}
+    if not resolver.recorded:
+        return {**forms, **_no_added(person_row, resolver.unrecorded)}
+    left_out = carried.left_out if carried else ()
+    fields = await _added_fields(input, preview_id, person_row, resolver.unrecorded, left_out)
+    return {**forms, **fields}
+
+
+async def _continue(
+    input: ErasureSpeakerPreviewInput, caller: AuthInfo | None
+) -> ErasureSpeakerPreviewOutput:
+    """A call with `preview_id`: its pages added to that preview's record, with the
+    record's stamp, and the record's added rows listed from `added_cursor`, without
+    previewing again. The caller must still be allowed to preview the namespaces, and
+    send the identifiers the preview was asked for (else 422 `preview_mismatch`)."""
+    org, preview_id = input.org, str(input.preview_id)
+    await _authorized_namespaces(input, caller)
+    record = await speaker_added.person_record(org, preview_id)
+    if record is None:
+        raise PreconditionFailedError(_CONTINUE_GONE, reason="preview_stale")
+    if record.digest != _digest(input):
+        raise ValidationError(
+            "send the identifiers this preview was asked for", reason="preview_mismatch"
+        )
+    unrecorded = []
+    if input.added_rows:
+        writer = speaker_items.PreviewWriter(org, preview_id, at=record.at)
+        resolver = speaker_added.Resolver(
+            org, preview_id, record, writer, _may_erase(org, caller, record.parts)
+        )
+        await resolver.add(input.added_rows)
+        unrecorded = resolver.unrecorded
+    return ErasureSpeakerPreviewOutput(
+        namespaces=[],
+        preview_id=preview_id,
+        leads_with_unchecked=False,
+        as_of=naive_utc_now(),
+        continued=True,
+        derived_line=DERIVED_LINE,
+        outside_line=OUTSIDE_LINE,
+        **await _added_fields(input, preview_id, record, unrecorded, ()),
+    )
+
+
+_CONTINUE_GONE = (
+    "This preview can no longer take added rows: it is more than 89 days old, Loom no "
+    "longer holds it, or an earlier release made it. Preview again; your choices are kept."
+)
+
+
+def _digest(input: ErasureSpeakerPreviewInput) -> str:
+    given = input.identifiers
+    return speaker_added.identifiers_digest(
+        input.org, given.emails, given.slack_user_ids, given.speaker_names, given.upstream_ids
+    )
+
+
+def _may_erase(
+    org: str, caller: AuthInfo | None, searched: Iterable[str]
+) -> Callable[[str], Awaitable[bool]]:
+    """Whether a confirmation may erase an added row of a namespace: one the preview
+    searched, or for an org-wide caller one it administers, a restricted one only with
+    its grant. Asked once a namespace."""
+    known: dict[str, bool] = dict.fromkeys(searched, True)
+    org_wide = caller is None or authz.org_wide_admin(caller, org)
+
+    async def may(ns: str) -> bool:
+        if ns not in known:
+            known[ns] = org_wide and await authz.row_in_scope(
+                org, ns, Role.ADMIN, hides_answer=False
+            )
+        return known[ns]
+
+    return may
+
+
+async def _added_fields(
+    input: ErasureSpeakerPreviewInput,
+    preview_id: str,
+    record: speaker_added.PersonRecord,
+    unrecorded: Sequence[Any],
+    left_out: Sequence[str],
+) -> dict[str, Any]:
+    """The answer's added rows from `added_cursor`, the call that lists the next page,
+    and the hash over the record with them; a leave-out carried from an erasure is kept
+    only for a row this preview recorded again."""
+    org = input.org
+    page = await speaker_added.listing(org, preview_id, record, input.added_cursor)
+    part = await speaker_added.added_part(org, preview_id)
+    parts = {**record.parts, added_rows.ADDED_PART: part} if part else dict(record.parts)
+    arguments = {
+        "namespaces": input.namespaces,
+        "identifiers": input.identifiers.model_dump(exclude_defaults=True),
+        "preview_id": preview_id,
+    }
+    return {
+        "preview_sha256": sm.preview_sha256(parts),
+        "added_rows": page.rows,
+        "added_rows_total": page.total,
+        "added_next": speaker_added.next_call(arguments, page.next_cursor),
+        "added_unrecorded": list(unrecorded),
+        "added_left_out": await _recorded_tokens(org, preview_id, left_out),
+        "not_searched_line": added_rows.NOT_SEARCHED_LINE,
+        "follow_up_line": added_rows.FOLLOW_UP_LINE,
+    }
+
+
+def _no_added(record: speaker_added.PersonRecord, unrecorded: Sequence[Any]) -> dict[str, Any]:
+    """`_added_fields` of a new preview that recorded no added row: nothing to read."""
+    return {
+        "preview_sha256": sm.preview_sha256(record.parts),
+        "added_unrecorded": list(unrecorded),
+        "not_searched_line": added_rows.NOT_SEARCHED_LINE,
+        "follow_up_line": added_rows.FOLLOW_UP_LINE,
+    }
+
+
+async def _recorded_tokens(org: str, preview_id: str, tokens: Sequence[str]) -> list[str]:
+    by_ns: dict[str, list[str]] = {}
+    for t in tokens:
+        ns, key = added_rows.parse_token(t)
+        by_ns.setdefault(ns, []).append(key)
+    out: list[str] = []
+    for ns, keys in sorted(by_ns.items()):
+        found = await speaker_items.values(org, preview_id, speaker_items.PREVIEW_ADDED, ns, keys)
+        out += [added_rows.token(ns, k) for k in keys if k in found]
+    return out
 
 
 async def _left_outside(
@@ -639,15 +815,15 @@ async def _left_outside(
     return {"outside_rows": left.rows, "outside_rows_more": left.more, "outside_line": OUTSIDE_LINE}
 
 
-def _search_forms(
+def _identifiers(
     input: ErasureSpeakerPreviewInput,
     logins: Sequence[str],
     blocks: Sequence[SpeakerPreviewNamespace],
-) -> list[str]:
-    """Every form a text may name the person by (`keep_out.forms_of`): the emails, each
-    code-host login as the histories searched write it (every upstream id given is one,
-    `UPSTREAM_KINDS`), each chat member id given or matched with its display names and
-    current name, and the names given."""
+) -> keep_out.Identifiers:
+    """The identifiers a text may name the person by (`keep_out.forms_of` reads their
+    forms): the emails, each code-host login as the histories searched write it (every
+    upstream id given is one, `UPSTREAM_KINDS`), each chat member id given or matched
+    with its display names and current name."""
     given = input.identifiers
     members: dict[str, list[str]] = {i: [] for i in given.slack_user_ids}
     for b in blocks:
@@ -655,24 +831,22 @@ def _search_forms(
             if m.kind == sm.CHAT_KIND:
                 shown = members.setdefault(m.id, [])
                 shown += [n for n in (*m.display_names, m.current_name) if n and n not in shown]
-    identifiers = keep_out.Identifiers(
+    return keep_out.Identifiers(
         emails=given.emails,
         upstream_ids=[_uid(sm.CODE_HOST_KIND, login) for login in logins],
         member_ids=members,
     )
-    return list(keep_out.forms_of(identifiers, given.speaker_names))
 
 
-def _preview_hash(org: str, blocks: Sequence[SpeakerPreviewNamespace]) -> str:
-    return sm.preview_sha256(
-        {
-            b.namespace: sm.preview_namespace_sha256(
-                {d.source_uri: label_hashes(org, d.selected_names) for d in b.documents},
-                {d.source_uri: d.turn_sha256s for d in b.documents if d.selected_names},
-            )
-            for b in blocks
-        }
-    )
+def _hash_parts(org: str, blocks: Sequence[SpeakerPreviewNamespace]) -> dict[str, str]:
+    """Each namespace answered -> its part of `preview_sha256`."""
+    return {
+        b.namespace: sm.preview_namespace_sha256(
+            {d.source_uri: label_hashes(org, d.selected_names) for d in b.documents},
+            {d.source_uri: d.turn_sha256s for d in b.documents if d.selected_names},
+        )
+        for b in blocks
+    }
 
 
 def _admin_check(org: str, authorized: Sequence[str]) -> Callable[[str], Awaitable[bool]]:

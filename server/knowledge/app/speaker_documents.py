@@ -1098,6 +1098,45 @@ async def erase_derived(
     return res
 
 
+async def erase_synced(
+    org: str, ns: str, uris: Sequence[str], *, erasure_id: str, held: HeldSet
+) -> PurgeResult:
+    """`erase_derived` for documents a source syncs: each removal record names the
+    source its head names and how the erasure was decided for it
+    (`decided_for(source, "erasure")`), so a later sync of the same item is judged by
+    the keep-out entry, not written back as new."""
+    if not uris:
+        return PurgeResult(done=[], left=[], statements=0)
+    facts = await document_state.head_facts(org, ns, list(uris))
+    by_source: dict[str, list[str]] = {}
+    for uri in uris:
+        head = facts.get(uri)
+        name = source_name_of(head.tags) if head is not None else None
+        by_source.setdefault(name or "", []).append(uri)
+    done: list[str] = []
+    left: list[str] = []
+    statements = 0
+    for name, group in sorted(by_source.items()):
+        src = await sources_store.get_source(org, ns, name) if name else None
+        removed = await document_removals.privacy_remove(
+            org,
+            ns,
+            group,
+            cause="erasure",
+            source=src,
+            pass_id=erasure_id,
+            actor=SPEAKER_ERASURE_ACTOR,
+            held=held,
+            decided=document_removals.decided_for(src, "erasure"),
+        )
+        docs = {u: facts[u].doc_id for u in removed.removed if u in facts}
+        res = await purge_deleted(org, ns, docs, erasure_id=erasure_id, actor=SPEAKER_ERASURE_ACTOR)
+        done += res.done
+        left += [*res.left, *removed.deferred]
+        statements += res.statements
+    return PurgeResult(done=sorted(done), left=sorted(set(left)), statements=statements)
+
+
 async def derived_residue(org: str, ns: str, docs: Mapping[str, str]) -> dict[str, int]:
     """What an erased derived document left (address -> the doc_id its removal names), as
     `deleted_residue` counts it."""

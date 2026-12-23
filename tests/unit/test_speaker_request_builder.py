@@ -142,7 +142,12 @@ async def test_the_server_accepts_the_fixture_request(
 
     monkeypatch.setattr(speaker_entries, "active_count", no_entries)
     monkeypatch.setattr(speaker_saga, "_narrowed", unchanged)
+
+    async def no_person(org: str, preview_id: str, **kw: Any) -> None:
+        return None  # a record with no row added from the identifier search
+
     monkeypatch.setattr(speaker_items, "read_preview", read_preview)
+    monkeypatch.setattr(speaker_items, "preview_person", no_person)
     body = ErasureRequestInput(org="acme", **fixture["request"])
     stored = await speaker_saga.prepare(body, decisions_reach="scope")
     assert stored.preview_sha256 == ""

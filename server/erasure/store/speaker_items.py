@@ -36,6 +36,13 @@ PREVIEW_RUNS = "preview_runs"
 PREVIEW_DERIVED = "preview_derived"
 # The record's rows a saga copies before the namespace's marker.
 PREVIEW_ROWS = (PREVIEW_DOC, PREVIEW_RUNS, PREVIEW_DERIVED)
+# Beside the namespaces: one row (namespace and key '') with the person's hashes, the
+# namespaces the preview answered and each one's part of its hash, which a later call
+# adding rows reads; and one row per row the requester added from the identifier search,
+# under the row's own namespace, keyed by its address or memory id. A saga copies them
+# before the first namespace's marker.
+PREVIEW_PERSON = "preview_person"
+PREVIEW_ADDED = "preview_added"
 # not a setting: rows one insert or one page read carries
 WRITE_PAGE = 1000
 # not a setting: value bytes one insert of the record carries (a document's run hashes
@@ -338,10 +345,15 @@ class PreviewWriter(ItemBatch):
     namespace's marker holds it for a confirmation to judge the record's age. The answer
     waits for `close`."""
 
-    def __init__(self, org: str, preview_id: str) -> None:
+    def __init__(self, org: str, preview_id: str, *, at: datetime | None = None) -> None:
         super().__init__(self._insert)
         self._org, self._id = org, preview_id
-        self._at = naive_utc_now()
+        # A later call adding rows writes them with the record's own stamp.
+        self._at = at or naive_utc_now()
+
+    @property
+    def at(self) -> datetime:
+        return self._at
 
     def marker(self, namespace: str) -> Item:
         """The namespace's marker row: it tells a namespace answered with nothing listed
@@ -393,6 +405,64 @@ async def preview_marker(
     return rows[0] if rows and _younger(rows[0][3], younger_than) else None
 
 
+async def preview_person(
+    org: str, preview_id: str, *, younger_than: timedelta, ch: _CHClient | None = None
+) -> dict[str, Any] | None:
+    """The record's person row, its value read, written less than `younger_than` ago;
+    None when the record holds none (an earlier build's preview, or one past its TTL) or
+    is older."""
+    rows = await preview_page(org, preview_id, PREVIEW_PERSON, "", None, 1, ch=ch)
+    if not rows or not _younger(rows[0][3], younger_than):
+        return None
+    value = json.loads(rows[0][3] or "{}")
+    return value if isinstance(value, dict) else None
+
+
+async def preview_added_page(
+    org: str, preview_id: str, after: After, limit: int, *, ch: _CHClient | None = None
+) -> list[Item]:
+    """One page of the rows a preview's requester added, every namespace, in (namespace,
+    key) order after `after`."""
+    return await _page_ch(
+        org, preview_id, PREVIEW_ADDED, None, after, limit, ch or _default_client()
+    )
+
+
+async def preview_keys(
+    org: str, preview_id: str, kind: str, keys: Sequence[str], *, ch: _CHClient | None = None
+) -> set[str]:
+    """Of `keys`, those a preview record holds as `kind` in any namespace."""
+    if not keys:
+        return set()
+    with sequential_reads():
+        found = await (ch or _default_client()).query_all(
+            f"SELECT DISTINCT key FROM {TABLE} FINAL WHERE org = {{org:String}}"
+            " AND erasure_id = {id:UUID} AND kind = {kind:String} AND key IN {keys:Array(String)}",
+            {"org": org, "id": preview_id, "kind": kind, "keys": sorted(set(keys))},
+        )
+    return {str(r["key"]) for r in found}
+
+
+async def preview_count(
+    org: str, preview_id: str, kind: str, *, ch: _CHClient | None = None
+) -> int:
+    """How many rows of `kind` a preview record holds, every namespace."""
+    with sequential_reads():
+        found = await (ch or _default_client()).query_all(
+            f"SELECT count() AS n FROM {TABLE} FINAL WHERE {_ch_where(None)}",
+            {"org": org, "id": preview_id, "kind": kind},
+        )
+    return int(found[0]["n"]) if found else 0
+
+
+async def items_page(
+    org: str, erasure_id: str, kind: str, after: After, limit: int, *, ch: _CHClient | None = None
+) -> list[Item]:
+    """One page of a saga's items of `kind`, every namespace, read from ClickHouse alone,
+    which every write reaches: what a receipt lists, writing nothing back."""
+    return await _page_ch(org, erasure_id, kind, None, after, limit, ch or _default_client())
+
+
 async def read_preview(
     org: str, preview_id: str, namespace: str, *, ch: _CHClient | None = None
 ) -> dict[str, dict[str, Any]] | None:
@@ -420,10 +490,13 @@ async def read_preview(
 
 __all__ = [
     "KINDS",
+    "PREVIEW_ADDED",
+    "PREVIEW_CONFIRMABLE",
     "PREVIEW_COPYABLE",
     "PREVIEW_DERIVED",
     "PREVIEW_DOC",
     "PREVIEW_NAMESPACE",
+    "PREVIEW_PERSON",
     "PREVIEW_ROWS",
     "PREVIEW_RUNS",
     "RUNS_PAGE",
@@ -436,11 +509,16 @@ __all__ = [
     "decision_item",
     "dumps",
     "insert_items",
+    "items_page",
     "key_of",
     "key_text",
     "page",
+    "preview_added_page",
+    "preview_count",
+    "preview_keys",
     "preview_marker",
     "preview_page",
+    "preview_person",
     "read_preview",
     "values",
     "write_preview",

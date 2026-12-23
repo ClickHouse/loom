@@ -275,7 +275,29 @@ def _speaker_lines(s: Mapping[str, Any]) -> list[str]:
         )
     if reached := s.get("reached_namespaces") or []:
         lines.append(f"Namespaces reached: {', '.join(_line(ns) for ns in reached)}")
-    return lines + _derived_lines(s) + _outside_lines(s)
+    return lines + _derived_lines(s) + _added_lines(s) + _outside_lines(s)
+
+
+def _added_lines(s: Mapping[str, Any]) -> list[str]:
+    """The rows added from the identifier search: how many the erasure kept, those erased
+    by kind, each one you read with its outcome, a repository document's follow-up, and
+    the namespaces reached only for them under their label. Nothing from a server a
+    release behind."""
+    total = int(s.get("added_rows_total") or 0)
+    if not total:
+        return []
+    erased = _by_kind(s.get("added_erased"))
+    lines = [f"Rows added from the identifier search: {total:,}{_DOT}erased {erased}"]
+    for r in s.get("added_rows") or []:
+        token = _escaped(f"{r.get('namespace')}/{r.get('key')}")
+        lines.append(f"  {_line(r.get('outcome'))}{_DOT}{token}")
+        if follow := r.get("follow_up"):
+            lines.append(f"    {follow}")
+    if namespaces := s.get("added_namespaces") or []:
+        label = _line(s.get("added_namespaces_label") or "")
+        names = ", ".join(_line(n) for n in namespaces)
+        lines.append(f"Namespaces reached for added rows: {names} ({label})")
+    return lines
 
 
 def _outside_lines(s: Mapping[str, Any]) -> list[str]:
@@ -547,12 +569,27 @@ def run_erase(args: argparse.Namespace, base_url: str | None) -> int:
         with contextlib.suppress(FileNotFoundError):
             os.remove(path)
         line += f" Deleted {_escaped(path)}."
+        if _keeps_a_head(saved):
+            line += (
+                " It kept a repository document's current text: follow up from this "
+                "erasure's Preview again on the dashboard within 89 days of its request."
+            )
     status = cli_output.printed_command(
         ["loom", "erasure", "status", str(answer.get("erasure_id") or "")], session
     )
     print(f"{line} Follow it with: {status}")
     cli_output.print_notes(answer)
     return 0
+
+
+def _keeps_a_head(saved: Mapping[str, Any]) -> bool:
+    """Whether the saved preview keeps a repository document's current text: an added
+    row labelled head_kept that the request does not leave out."""
+    left = set((saved.get("request") or {}).get("added_left_out") or [])
+    return any(
+        r.get("label") == "head_kept" and f"{r.get('namespace')}/{r.get('key')}" not in left
+        for r in (saved.get("answer") or {}).get("added_rows") or []
+    )
 
 
 def scope_of(args: argparse.Namespace) -> tuple[str, str]:

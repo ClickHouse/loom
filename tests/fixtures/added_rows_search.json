@@ -1,0 +1,38 @@
+{
+  "file": "{\n  \"lines\": [\n    {\n      \"namespace\": \"eng\",\n      \"source_uri\": \"drive://acme/budget\",\n      \"line\": 4,\n      \"text\": \"owner: ana.ruiz@example.com\",\n      \"context_before\": [],\n      \"context_after\": [],\n      \"hidden\": \"\"\n    },\n    {\n      \"namespace\": \"eng\",\n      \"source_uri\": \"drive://acme/budget\",\n      \"line\": 9,\n      \"text\": \"cc ana.ruiz@example.com\",\n      \"context_before\": [],\n      \"context_after\": [],\n      \"hidden\": \"\"\n    },\n    {\n      \"namespace\": \"ops\",\n      \"source_uri\": \"upload://acme/handbook.md\",\n      \"line\": 2,\n      \"text\": \"Ana Ruiz runs onboarding\",\n      \"context_before\": [],\n      \"context_after\": [],\n      \"hidden\": \"\"\n    }\n  ],\n  \"truncated\": false,\n  \"scanned_documents\": 40,\n  \"next_cursor\": \"c1\"\n}\n{\"lines\": [{\"namespace\": \"eng\", \"source_uri\": \"repo-doc:r1:README.md\", \"line\": 12, \"text\": \"maintainer: @octo-ana\", \"context_before\": [], \"context_after\": [], \"hidden\": \"\"}, {\"namespace\": \"eng\", \"source_uri\": \"drive://acme/budget\", \"line\": 4, \"text\": \"owner: ana.ruiz@example.com\", \"context_before\": [], \"context_after\": [], \"hidden\": \"\"}], \"truncated\": false, \"scanned_documents\": 12, \"next_cursor\": null}\n{\"entries\": [{\"memory_id\": \"8f0c1d2e-3a4b-4c5d-8e6f-7a8b9c0d1e2f\", \"namespace\": \"eng\", \"memory_key\": \"owner\", \"value\": \"ana.ruiz@example.com owns the budget\"}], \"truncated\": true, \"rows_read\": 3, \"total\": 3}\n{\"entries\": [{\"memory_id\": \"8f0c1d2e-3a4b-4c5d-8e6f-7a8b9c0d1e2f\"}, {\"memory_id\": \"1b2c3d4e-5f60-4718-8293-a4b5c6d7e8f9\"}], \"truncated\": false, \"rows_read\": 2}\n",
+  "pages": [
+    {
+      "namespace": "eng",
+      "documents": [
+        "drive://acme/budget",
+        "repo-doc:r1:README.md"
+      ]
+    },
+    {
+      "namespace": "ops",
+      "documents": [
+        "upload://acme/handbook.md"
+      ]
+    },
+    {
+      "memories": [
+        "8f0c1d2e-3a4b-4c5d-8e6f-7a8b9c0d1e2f",
+        "1b2c3d4e-5f60-4718-8293-a4b5c6d7e8f9"
+      ]
+    }
+  ],
+  "errors": [
+    {
+      "file": "  \n",
+      "words": "This file holds no search answers; run the identifier search and add its file."
+    },
+    {
+      "file": "{\"lines\": [{\"namespace\": \"eng\", \"source_uri\": \"repo-doc:r1:README.md\", \"line\": 12, \"text\": \"maintainer: @octo-ana\", \"context_before\": [], \"context_after\": [], \"hidden\": \"\"}, {\"namespace\": \"eng\", \"source_uri\": \"drive://acme/budget\", \"line\": 4, \"text\": \"owner: ana.ruiz@example.com\", \"context_before\": [], \"context_after\": [], \"hidden\": \"\"}], \"truncated\": false, \"scanned_documents\": 12, \"next_cursor\": null}\n{\"rows\": []}\n",
+      "words": "Item 2 of this file is not a knowledge.grep or memory.list answer; add the file the search wrote, unchanged."
+    },
+    {
+      "file": "{\"lines\": [] ",
+      "words": "Item 1 of this file is not a knowledge.grep or memory.list answer; add the file the search wrote, unchanged."
+    }
+  ]
+}

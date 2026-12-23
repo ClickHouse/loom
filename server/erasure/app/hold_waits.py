@@ -533,6 +533,7 @@ RELEASE_RUNNERS: dict[str, ReleaseRunner] = {
 RUNNER_MODULES: tuple[str, ...] = (
     "server.erasure.app.speaker_saga",
     "server.erasure.app.speaker_derived",
+    "server.erasure.app.speaker_added",
 )
 _loaded = False
 

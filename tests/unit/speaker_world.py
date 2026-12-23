@@ -404,6 +404,26 @@ class World:
             at = None if after is None else (namespace, after)
             return stored_page(preview_id, kind, namespace, at, limit)
 
+        async def preview_added_page(
+            org: str, preview_id: str, after: After, limit: int, **kw: Any
+        ) -> list[Item]:
+            return stored_page(preview_id, speaker_items.PREVIEW_ADDED, None, after, limit)
+
+        async def items_page(
+            org: str, erasure_id: str, kind: str, after: After, limit: int, **kw: Any
+        ) -> list[Item]:
+            return stored_page(erasure_id, kind, None, after, limit)
+
+        async def preview_keys(
+            org: str, preview_id: str, kind: str, keys: Sequence[str], **kw: Any
+        ) -> set[str]:
+            return {k for (e, kd, _n, k) in w.item_store if (e, kd) == (preview_id, kind)} & set(
+                keys
+            )
+
+        async def preview_count(org: str, preview_id: str, kind: str, **kw: Any) -> int:
+            return sum(1 for (e, kd, _n, _k) in w.item_store if (e, kd) == (preview_id, kind))
+
         async def entry(org: str, ns: str, entry_id: str) -> Any:
             return w.entries.get((ns, entry_id))
 
@@ -685,6 +705,10 @@ class World:
         monkeypatch.setattr(speaker_items, "page", page)
         monkeypatch.setattr(speaker_items, "values", values)
         monkeypatch.setattr(speaker_items, "preview_page", preview_page)
+        monkeypatch.setattr(speaker_items, "preview_added_page", preview_added_page)
+        monkeypatch.setattr(speaker_items, "items_page", items_page)
+        monkeypatch.setattr(speaker_items, "preview_keys", preview_keys)
+        monkeypatch.setattr(speaker_items, "preview_count", preview_count)
         monkeypatch.setattr(speaker_saga.pg, "enabled", lambda: False)
         monkeypatch.setattr(speaker_suppressions, "entry", entry)
         monkeypatch.setattr(speaker_suppressions, "active_count", active_count)

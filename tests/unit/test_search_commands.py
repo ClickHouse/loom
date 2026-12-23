@@ -1,0 +1,92 @@
+"""`loom.erasure.search_commands`: the identifier search as a POSIX shell script, the same
+bytes the dashboard's Copy search commands gives (tests/fixtures/search_commands_cases.json).
+The namespace listing and every grep call follow `next_cursor`, a grep reading any case
+1,000 lines at a time; every memory.list call reads every agent, user and session and
+advances `offset` by `rows_read` until `truncated` is false; a form is one shell word
+whatever it holds. The script runs against a fake `loom` and writes every answer to
+rows.json, which reads as the pages the preview takes.
+
+A defect these fail on: a namespace past the listing's first page left unsearched, a grep
+that misses a form stored in another case, a memory loop that stops at a page whose rows
+were filtered out, a form split or run by the shell, or the two clients giving different
+scripts."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import stat
+import subprocess
+from pathlib import Path
+
+import pytest
+from loom import erasure
+
+ROOT = Path(__file__).resolve().parents[2]
+CASES = json.loads((ROOT / "tests" / "fixtures" / "search_commands_cases.json").read_text())
+
+
+@pytest.mark.parametrize("case", CASES["cases"], ids=lambda c: c["name"])
+def test_the_script_is_the_fixtures(case: dict[str, object]) -> None:
+    assert erasure.search_commands(case["forms"]) == case["script"]  # type: ignore[arg-type]
+
+
+def test_every_call_carries_its_paging_arguments() -> None:
+    script = erasure.search_commands(["a"])
+    grep_calls = script.count("loom call knowledge.grep")
+    assert grep_calls == 2 == script.count("ignore_case:=true limit:=1000")
+    assert script.count('cursor="$cursor"') == 2  # namespace.list and knowledge.grep
+    assert "agent='*' user_id='*' session_id='*'" in script
+    assert "offset=$((offset + $(printf '%s' \"$page\" | jq -r '.rows_read')))" in script
+    assert "jq -r '.truncated')\" = true ] || break" in script
+
+
+# A fake `loom call` answering two namespace.list pages, then per namespace two grep
+# pages and two memory.list pages (the first truncated, with more rows read than listed),
+# as the guide's loop meets them.
+FAKE_LOOM = r"""#!/bin/sh
+shift  # call
+op=$1; shift
+ns=''
+for arg in "$@"; do
+  case "$arg" in namespace=*) ns=${arg#namespace=} ;; esac
+done
+case "$op" in
+namespace.list)
+  case "$*" in
+  *cursor=n1*) echo '{"rows": [{"namespace": "ops"}], "next_cursor": null}' ;;
+  *) echo '{"rows": [{"namespace": "eng"}], "next_cursor": "n1"}' ;;
+  esac ;;
+knowledge.grep)
+  case "$*" in
+  *cursor=c1*) echo "{\"lines\": [{\"namespace\": \"$ns\", \"source_uri\": \"drive://b\"}], \"next_cursor\": null}" ;;
+  *) echo "{\"lines\": [{\"namespace\": \"$ns\", \"source_uri\": \"drive://a\"}], \"next_cursor\": \"c1\"}" ;;
+  esac ;;
+memory.list)
+  case "$*" in
+  *offset:=0*) echo '{"entries": [{"memory_id": "m1"}], "truncated": true, "rows_read": 3}' ;;
+  *offset:=3*) echo '{"entries": [{"memory_id": "m2"}], "truncated": false, "rows_read": 1}' ;;
+  *) echo "unexpected offset: $*" >&2; exit 1 ;;
+  esac ;;
+esac
+"""
+
+
+@pytest.mark.skipif(shutil.which("jq") is None, reason="the script reads answers with jq")
+def test_the_script_writes_every_page_to_rows_json(tmp_path: Path) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    loom = bin_dir / "loom"
+    loom.write_text(FAKE_LOOM)
+    loom.chmod(loom.stat().st_mode | stat.S_IEXEC)
+    script = tmp_path / "search.sh"
+    script.write_text(erasure.search_commands(["Ana O'Brien"]))
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+    subprocess.run(["sh", str(script)], cwd=tmp_path, env=env, check=True, timeout=60)
+    pages = erasure.read_added_file(tmp_path / "rows.json")
+    assert pages == [
+        {"namespace": "eng", "documents": ["drive://a", "drive://b"]},
+        {"namespace": "ops", "documents": ["drive://a", "drive://b"]},
+        {"memories": ["m1", "m2"]},
+    ]

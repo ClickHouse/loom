@@ -1378,15 +1378,18 @@ async def test_each_page_hands_its_rows_to_the_writer_before_the_next_page_loads
 async def test_a_namespace_answered_with_nothing_listed_keeps_its_marker(world: World) -> None:
     out = await _preview(world)
     assert out.namespaces[0].documents == []
-    assert [k[1:] for k in world.record] == [(speaker_items.PREVIEW_NAMESPACE, "eng", "")]
+    assert sorted(k[1:] for k in world.record) == [
+        (speaker_items.PREVIEW_NAMESPACE, "eng", ""),
+        (speaker_items.PREVIEW_PERSON, "", ""),
+    ]
 
 
-async def test_a_namespace_left_unchecked_writes_no_record(world: World) -> None:
+async def test_a_namespace_left_unchecked_writes_only_the_person_row(world: World) -> None:
     world.docs = [_ana()]
     world.owed_too_many = {"eng"}
     out = await _preview(world)
     assert out.unchecked_namespaces == ["eng"]
-    assert world.record == {}
+    assert [k[1:] for k in world.record] == [(speaker_items.PREVIEW_PERSON, "", "")]
 
 
 async def test_the_record_keeps_every_decision_listed_past_its_cap_or_outside(

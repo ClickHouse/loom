@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 from server.core.datetimes import naive_utc_now, to_naive_utc
@@ -37,6 +38,37 @@ async def namespace_for_id(
         return None
     request_work.note_row_namespace(org, reachable[0])
     return reachable[0]
+
+
+async def namespaces_for_ids(
+    org: str, memory_ids: Sequence[str], role: Role = Role.VIEWER
+) -> dict[str, str]:
+    """`namespace_for_id`'s rule for many ids at once: memory id -> the one namespace
+    holding a live head of it that the caller reaches with `role`. An id it reaches in
+    none or several namespaces, or whose holder's grant could not be read, is absent, one
+    answer for each. One read of the heads (`LIVE_HEADS_IDS_MAX` ids at most, read
+    current), and each namespace's reach asked once."""
+    import server.memory.store as memory_repo
+    from server.auth.authz import row_reach
+    from server.auth.fail_closed import note_answered_unverified
+
+    holders: dict[str, set[str]] = {}
+    for head in await memory_repo.live_heads(org, list(memory_ids), strong=True):
+        if head.tombstoned_at is None:
+            holders.setdefault(head.memory_id, set()).add(head.namespace)
+    verdicts: dict[str, bool | None] = {}
+    for ns in sorted({ns for found in holders.values() for ns in found}):
+        verdicts[ns] = await row_reach(org, ns, role)
+    if any(v is None for v in verdicts.values()):
+        note_answered_unverified()
+    out: dict[str, str] = {}
+    for memory_id, found in holders.items():
+        if any(verdicts[ns] is None for ns in found):
+            continue
+        reachable = [ns for ns in found if verdicts[ns]]
+        if len(reachable) == 1:
+            out[memory_id] = reachable[0]
+    return out
 
 
 def refuse_wildcard_row(namespace: str) -> None:

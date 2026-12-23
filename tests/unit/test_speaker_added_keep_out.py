@@ -1,0 +1,123 @@
+"""The keep-out entries a person erasure writes for the rows its requester added from the
+identifier search: a namespace the preview searched gets its full entry with the address
+of each kept synced document erased whole and the person's forms; one it did not search
+gets a limited entry only where a kept row needs one, holding only those rows'
+addresses; an erased memory or upload needs none.
+
+A defect these fail on: a limited entry that keeps every later item of the person out of
+a namespace no preview searched, an address of a left-out or memory row in an entry, or
+a synced document erased with no form its content test can find."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import pytest
+
+from server.core.datetimes import naive_utc_now
+from server.erasure.app import speaker_added, speaker_saga
+from server.erasure.domain import added_rows as ar
+from server.erasure.domain import keep_out, scopes
+from server.erasure.domain import speaker_match as sm
+from server.erasure.store import speaker_items
+from server.knowledge.app.removal_audit import address_sha256
+from tests.unit import speaker_world as sw
+from tests.unit.speaker_world import DEMO, EMAIL, NS, ORG, PREVIEW_ID, SHIP, World
+
+FORMS = keep_out.form_sha256(ORG, keep_out.Identifiers(emails=[EMAIL]), [])
+SYNCED = "drive://acme/sheet"
+MEMORY = "11111111-1111-4111-8111-111111111111"
+
+
+@pytest.fixture
+def world(monkeypatch: pytest.MonkeyPatch) -> World:
+    w = World().install(monkeypatch)
+    d = sw.meeting("zoom://acme/meetings/planning", [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)])
+    w.add(d)
+    w.preview(d)
+    record = speaker_added.PersonRecord(
+        at=naive_utc_now(),
+        digest="d",
+        person=sm.HashedPerson(ORG, frozenset(), frozenset(), frozenset()),
+        forms=FORMS,
+        parts={NS: "p"},
+    )
+    kind, ns, key, value = record.item()
+    w.item_store[(PREVIEW_ID, kind, ns, key)] = value
+    return w
+
+
+def _added(world: World, ns: str, key: str, label: str, *, synced: bool, kind: str) -> None:
+    value = {"kind": kind, "label": label, "synced": synced, "searched": ns == NS}
+    world.item_store[(PREVIEW_ID, speaker_items.PREVIEW_ADDED, ns, key)] = speaker_items.dumps(
+        value
+    )
+
+
+def _run(left_out: list[str], added_namespaces: list[str]) -> speaker_saga.SpeakerRun:
+    req = {**sw.request(preview_id=PREVIEW_ID), "added_left_out": left_out}
+    stored = scopes.hash_speaker_scope(
+        ORG,
+        scopes.parse_speaker_scope(json.dumps(req)),
+        preview_sha256="",
+        narrowed={},
+        decisions_reach="scope",
+        added_namespaces=added_namespaces,
+    )
+    return sw.run_of(stored)
+
+
+def _entry(world: World, ns: str) -> dict[str, Any]:
+    [kw] = [kw for (n, _id), kw in world.entries.items() if n == ns]
+    return kw
+
+
+async def test_entries_hold_only_the_addresses_of_rows_that_need_one(world: World) -> None:
+    _added(world, NS, SYNCED, "erased_whole", synced=True, kind="document")
+    _added(world, NS, "upload://eng/notes", "erased_whole", synced=False, kind="document")
+    _added(world, "ops", "drive://ops/synced", "erased_whole", synced=True, kind="document")
+    _added(world, "ops", "drive://ops/left", "erased_whole", synced=True, kind="document")
+    _added(world, "ops", "zoom://ops/standup", "matched_item", synced=False, kind="document")
+    _added(world, "ops", MEMORY, "erased_whole", synced=False, kind="memory")
+    _added(world, "misc", "upload://misc/x", "erased_whole", synced=False, kind="document")
+    _added(world, "hr", "drive://hr/kept", "not_erased_outside", synced=True, kind="document")
+    run = _run(["ops/drive://ops/left"], ["ops", "misc"])
+    await speaker_saga.step_suppress(run)
+    assert sorted({n for n, _id in world.entries}) == [NS, "ops"]
+    full = _entry(world, NS)
+    assert (full["limited"], full["added"], full["units"]) == (
+        False,
+        {address_sha256(SYNCED)},
+        set(),
+    )
+    assert full["forms"] == FORMS
+    limited = _entry(world, "ops")
+    assert limited["limited"] is True
+    assert limited["added"] == {address_sha256("drive://ops/synced")}
+    assert limited["units"] == {address_sha256("zoom://ops/standup")}
+    assert limited["forms"] == FORMS
+
+
+async def test_a_searched_namespace_with_no_kept_synced_document_stores_no_form(
+    world: World,
+) -> None:
+    _added(world, NS, MEMORY, "erased_whole", synced=False, kind="memory")
+    await speaker_saga.step_suppress(_run([], []))
+    entry = _entry(world, NS)
+    assert (entry["added"], entry["forms"], entry["units"], entry["limited"]) == (
+        set(),
+        (),
+        set(),
+        False,
+    )
+
+
+async def test_the_saga_copies_the_added_rows_before_the_first_marker(world: World) -> None:
+    _added(world, "ops", "drive://ops/synced", "erased_whole", synced=True, kind="document")
+    await speaker_saga.step_suppress(_run([], ["ops"]))
+    kinds = [k for k, _n, _key, _v in world.items]
+    assert kinds.index(speaker_items.PREVIEW_ADDED) < kinds.index(speaker_items.PREVIEW_NAMESPACE)
+    assert ar.token("ops", "drive://ops/synced") in {
+        ar.token(n, key) for k, n, key, _v in world.items if k == speaker_items.PREVIEW_ADDED
+    }
