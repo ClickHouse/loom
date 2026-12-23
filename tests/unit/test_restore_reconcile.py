@@ -33,6 +33,7 @@ from server.erasure.app.saga_steps import (
 from server.erasure.domain.held_scope import DocFilter, HeldScope
 from server.erasure.domain.scopes import PERSON_COLUMNS
 from server.erasure.store import org_deletions
+from server.erasure.store.ledger import abandoned_since as _abandoned_since
 from server.erasure.store.ledger import trusted_row as _trusted_row
 from server.knowledge.app import (
     latch_boot,
@@ -107,6 +108,7 @@ def _restored_reads(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ledger, "trusted_row", none)
     monkeypatch.setattr(ledger, "mirror_mark", none)
     monkeypatch.setattr(ledger, "promote_mirror_mark", none)
+    monkeypatch.setattr(ledger, "abandoned_since", no_rows)
     monkeypatch.setattr(knowledge_reconcile, "held_sources", no_sources)
     monkeypatch.setattr(knowledge_reconcile, "dataset_sources_lost", no_lost)
     # No document index state to reset.
@@ -1543,6 +1545,70 @@ def test_a_dry_run_writes_nothing(
     assert "    erasure e2: org p, namespace n\n" in out
     assert "memory republication: the journal's rows committed after" in out
     assert "every head is republished too" not in out
+
+
+@pytest.mark.parametrize("apply", [False, True])
+def test_a_postgres_reconcile_lists_the_erasures_abandoned_since_the_point(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], apply: bool
+) -> None:
+    """After a Postgres restore the plan and the applied run name each erasure abandoned
+    since the point, oldest first, after the count of the open ones, with the command
+    that runs one again. The reconcile runs none of them, counts them in its `list` step
+    and exits 0."""
+    from server.erasure.store import ledger
+
+    point = _now()
+    _timed_steps(monkeypatch, ManualClock(t=100.0))
+
+    async def abandoned(since: datetime) -> list[dict[str, Any]]:
+        assert since == point
+        return [
+            {"id": "e1", "org": "org-a", "scope_type": "user_id", "scope_value": "ci"},
+            {"id": "e2", "org": "org-b", "scope_type": "namespace", "scope_value": "team"},
+        ]
+
+    async def none(*a: Any) -> list[Any]:
+        return []
+
+    async def forbidden(*a: Any, **k: Any) -> Any:
+        raise AssertionError("the reconcile ran an erasure")
+
+    monkeypatch.setattr(ledger, "abandoned_since", abandoned)
+    monkeypatch.setattr(replay, "completed_since", none)
+    monkeypatch.setattr(replay, "still_open", none)
+    monkeypatch.setattr(replay, "replay", forbidden)
+    monkeypatch.setattr(replay, "requeue", forbidden)
+    steps: list[cli_restore.StepTime] = []
+    rc = asyncio.run(cli_restore.reconcile("postgres", point, apply=apply, ch=_CH(), steps=steps))
+    assert rc == 0
+    assert (
+        "  erasures still open: 0, left to the recovery worker unless the restored ledger "
+        "shows them ended\n"
+        "  erasures abandoned since: 2, each to run again with "
+        "`loom erasure-re-verify --id <id> --resume` once the deployment runs\n"
+        "    erasure e1: org org-a, user_id ci\n"
+        "    erasure e2: org org-b, namespace team\n"
+    ) in capsys.readouterr().out
+    (listing,) = [step for step in steps if step.step == "list"]
+    assert listing.rows == 3  # the two, beside the one redaction to run again
+
+
+def test_a_clickhouse_reconcile_reads_no_erasure_abandoned_since_the_point(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """After a ClickHouse restore the list of the erasures abandoned since the point is
+    not read and no line names it."""
+    from server.erasure.store import ledger
+
+    async def unread(since: datetime) -> list[dict[str, Any]]:
+        raise AssertionError("a ClickHouse restore read the erasures abandoned since")
+
+    _timed_steps(monkeypatch, ManualClock(t=100.0))
+    monkeypatch.setattr(ledger, "abandoned_since", unread)
+    rc = asyncio.run(cli_restore.reconcile("clickhouse", _now(), apply=True, ch=_CH(), steps=[]))
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "erasures still open: 1" in out and "erasures abandoned since" not in out
 
 
 def test_a_dry_run_says_when_every_head_is_republished(
@@ -4459,18 +4525,13 @@ def test_a_requeue_keeps_the_postgres_steps_the_authority_records(
         assert ck["steps_completed"] == ["pg_knowledge.delete", "pg_memory.delete"]
 
 
-@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
-def test_the_erasures_stopped_since_the_point_are_those_abandoned_since_and_any_pending() -> None:
-    """Fails when the copy after a Postgres restore leaves out an erasure no reconcile
-    runs whose captures may have run after the point: one abandoned since the point, or
-    one a replay left pending, whose row is written before the steps it runs. One
-    abandoned before the point captured before it; a completed, failed or running one is
-    listed with the erasures run again or requeued."""
+def _ledger_around_a_point() -> tuple[list[str], datetime]:
+    """`loom.erasure_requests` with six rows of org `o`, each scope named for its state
+    and whether its last checkpoint is an hour before or after the point; and the point."""
     from server.erasure.domain.failure_reason import (
         ABANDONED_REASON_PREFIX,
         REPLAY_PENDING_REASON,
     )
-    from server.erasure.store import ledger
 
     before, after = "2026-01-02 11:00:00", "2026-01-02 13:00:00"
     abandoned = f"{ABANDONED_REASON_PREFIX}5) exceeded"
@@ -4491,9 +4552,38 @@ def test_the_erasures_stopped_since_the_point_are_those_abandoned_since_and_any_
             for value, (status, reason, at) in rows.items()
         ),
     ]
-    point = datetime(2026, 1, 2, 12, 0, 0, 500_000, tzinfo=UTC)
+    return setup, datetime(2026, 1, 2, 12, 0, 0, 500_000, tzinfo=UTC)
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_erasures_stopped_since_the_point_are_those_abandoned_since_and_any_pending() -> None:
+    """Fails when the copy after a Postgres restore leaves out an erasure no reconcile
+    runs whose captures may have run after the point: one abandoned since the point, or
+    one a replay left pending, whose row is written before the steps it runs. One
+    abandoned before the point captured before it; a completed, failed or running one is
+    listed with the erasures run again or requeued."""
+    from server.erasure.store import ledger
+
+    setup, point = _ledger_around_a_point()
     stopped = asyncio.run(ledger.stopped_since(point, ch=clickhouse_local.LocalCH(*setup)))
     assert sorted(r["scope_value"] for r in stopped) == ["abandoned after", "pending before"]
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_erasures_abandoned_since_the_point_are_those_out_of_attempts_after_it() -> None:
+    """The list a Postgres restore's reconcile prints: of the six rows, the one abandoned
+    (out of attempts) since the point, with the fields its line names. One abandoned
+    before the point, one a replay left pending and a completed, failed or running one
+    are not in it."""
+    setup, point = _ledger_around_a_point()
+    # The real read: the autouse fixture stubs `ledger.abandoned_since`.
+    (row,) = asyncio.run(_abandoned_since(point, ch=clickhouse_local.LocalCH(*setup)))
+    assert (row["org"], row["scope_type"], row["scope_value"]) == (
+        "o",
+        "namespace",
+        "abandoned after",
+    )
+    assert row["id"]
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")

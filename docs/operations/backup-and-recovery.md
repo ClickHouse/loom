@@ -621,6 +621,10 @@ says; then:
    and a dataset's rows live in ClickHouse alone, and `loom rechunk` skips a file
    `knowledge.ingest` stored from an upload, which only a new ingest of its original
    (`knowledge.download` returns it) cuts again.
+7. After a Postgres restore, once the deployment runs, run again each erasure the
+   reconcile listed under "erasures abandoned since", with
+   `loom erasure-re-verify --id <id> --resume`: the run writes the erasure's record, then
+   runs every Postgres step the restored ledger row does not record.
 
 Under the ClickHouse authority the legal holds live in ClickHouse alone, and a restore
 returns them to the backup's time: a hold placed since is absent, one released since is
@@ -816,7 +820,10 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   does one that completed after the point while its Postgres ledger row missed the
   completion, an edge the recovery pass closes at its first pass ten minutes after the
   request, or after the completion if that is later. An abandoned one is never run
-  (`loom erasure-re-verify` owns it). A session erasure runs again after a ClickHouse
+  by the reconcile (`loom erasure-re-verify` owns it). After a Postgres restore the
+  reconcile lists each one abandoned since the point, and its run again
+  (`loom erasure-re-verify --id <id> --resume`) runs every Postgres step the restored
+  ledger row does not record. A session erasure runs again after a ClickHouse
   restore, which holds the session's turns, and after a Postgres restore runs its
   extraction jobs step and its thread and message head steps (`pg_cell_jobs.delete`,
   `pg_threads.delete`, `pg_conversation_states.delete`) alone; `loom erasure-re-verify`

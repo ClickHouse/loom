@@ -86,6 +86,8 @@ the erasure ledger and the pattern's row keep the whole text. An erasure's recor
 id `uuid5(OUTBOX_NS, "erasure:" + erasure_id)`, the same for every run of its saga.
 It is also the id of the record `loom reconcile` writes before it runs an erasure again
 or requeues it.
+It is the id, too, of the record a run again of an abandoned erasure writes under the
+Postgres authority, before that run's first write (`loom erasure-re-verify --resume`).
 
 `committed_at` is the store's clock, never the server's: ClickHouse's `now64(6)` or
 Postgres's `clock_timestamp()`.

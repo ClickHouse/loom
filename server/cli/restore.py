@@ -1076,7 +1076,8 @@ async def _listed(
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
     """The erasures to run again, each named with its scope, those still open and the
     redactions to run again, printed with the document vector indexes to build again and
-    the sources to ingest again."""
+    the sources to ingest again. After a Postgres restore it also prints each erasure
+    abandoned since the point, which the operator runs again."""
     from server.erasure.app import replay as erasure_replay
     from server.erasure.domain.scopes import shown_scope
     from server.knowledge.app import restore_reconcile as knowledge_reconcile
@@ -1085,22 +1086,33 @@ async def _listed(
     with _timed(steps, "list") as step:
         erasures = await erasure_replay.completed_since(store, point)
         still_open = await erasure_replay.still_open(store)
+        abandoned = await erasure_replay.abandoned_since(store, point)
         redactions = await restore_reconcile.redactions_lost_by(store, after)
         indexes = await knowledge_reconcile.count_document_indexes()
         # A dataset's rows live in ClickHouse alone too, and only an ingest builds them.
         lost: list[dict[str, Any]] = []
         if store == "clickhouse":
             lost = await knowledge_reconcile.dataset_sources_lost(after)
-        step.rows = len(erasures) + len(still_open) + len(redactions) + len(lost)
+        step.rows = len(erasures) + len(still_open) + len(abandoned) + len(redactions) + len(lost)
+
+    def named(entries: list[dict[str, Any]]) -> None:
+        for e in entries:
+            scope = shown_scope(e["scope_type"], e["scope_value"])
+            print(f"    erasure {e['id']}: org {e['org']}, {e['scope_type']} {scope}")
+
     print(f"restored: {store}, point {point.isoformat()}, counting from {after.isoformat()}")
     print(f"  erasures completed since, to run again: {len(erasures)}")
-    for e in erasures:
-        scope = shown_scope(e["scope_type"], e["scope_value"])
-        print(f"    erasure {e['id']}: org {e['org']}, {e['scope_type']} {scope}")
+    named(erasures)
     print(
         f"  erasures still open: {len(still_open)}, left to the recovery worker unless "
         "the restored ledger shows them ended"
     )
+    if store == "postgres":
+        print(
+            f"  erasures abandoned since: {len(abandoned)}, each to run again with "
+            "`loom erasure-re-verify --id <id> --resume` once the deployment runs"
+        )
+        named(abandoned)
     print(f"  redactions to run again: {len(redactions)}")
     print(
         f"  document vector indexes to build again: {indexes}, searches scanning until each "
