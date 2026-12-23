@@ -250,10 +250,14 @@ spends the link, the person's opt-out id, which every group-consent token issued
 names among its parents, as an opt-out does: a group token issued before ends on every
 replica within the revocation list's refresh (`jwt_revocation_cache_ttl_seconds`, 30 s by
 default) rather than at its own expiry. The revocation holds for the longest a delegation
-token lives (900 s) plus the JWT leeway, so a group token issued for the person in that
-time is refused too, should their own consent end that soon. The bound audience is read
-from the token, not the consent row, so a consent the person approves again with other
-audiences binds the next token; one issued before lives out its few minutes.
+token lives (900 s) plus the JWT leeway at its cap (300 s), which a replica whose leeway
+was raised during a roll verifies within. A group token the exchange issues for the person
+while it holds is issued all the same, and each request with it answers 401 `revoked`:
+when their own consent ends that soon, or when the approval does not land (a spend answered
+503 that is not sent again, a link already spent, or a consent write that fails after the
+spend). The bound audience is read from the token, not the consent row, so a consent the
+person approves again with other audiences binds the next token; one issued before lives
+out its few minutes.
 
 Before a person consents, a bot registered with `delegation: consented` can still read
 for them with its own token under the person's audience (`user:<person>`), within the
@@ -371,8 +375,9 @@ setting is turned on again ([rolling upgrades](rolling-upgrades.md), rule 683).
 - **Letting a group token outlive an approval that binds audiences.** It would read for the
   person unbound for up to `auth_delegation_token_ttl_s` after they consented to the bot
   for an audience alone. Their opt-out id is a parent of every such token already, so
-  revoking it ends them with no new claim; the cost is the refusal of a group token issued
-  for them while the revocation holds, should their own consent end that soon.
+  revoking it ends them with no new claim. The cost: while the revocation holds, a group
+  token issued for them answers 401 `revoked` on each request, should their own consent end
+  that soon or the approval not land.
 - **An op that undoes an opt-out.** It would let anyone who reaches the person's session
   turn the bot back on with no page, and a person's own consent already does it with the
   page that names what the bot reads.

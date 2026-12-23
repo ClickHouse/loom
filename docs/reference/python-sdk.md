@@ -701,11 +701,12 @@ token that reads as one person from `agent.delegation`, a `DelegationClient`:
   the person's own consent: after a refused grant, with `audience` asked or a `person`
   that is no address, those the lapsed consent bound, if any; after a refused person
   assertion, those their live consent binds, if any. Otherwise it asks for `audience`, if
-  one was asked. When the lapsed consent's audiences make the link longer than a sign-in
-  carries, the server sends none, and the link asks for `audience` alone, or
-  `consent_link` is empty when none was asked. `audience` binds the token to one of the
-  audiences the consent names, needed when it names several; a group consent binds none.
-  `client_state` rides through the approval to the return URL.
+  one was asked. When those audiences make the link longer than a sign-in carries, the
+  server sends none: after a refused grant the link then asks for `audience` alone, or
+  `consent_link` is empty when none was asked; after a refused person assertion
+  `consent_link` is empty. `audience` binds the token to one of the audiences the consent
+  names, needed when it names several; a group consent binds none. `client_state` rides
+  through the approval to the return URL.
 - `await agent.delegation.consent_link(person, *, audiences=(), client_state="")` answers a
   consent link for `person`; `audiences` (`group:<id>`, `everyone`, `public`) binds every
   token of the consent to one of them

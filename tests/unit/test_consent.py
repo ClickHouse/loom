@@ -1085,6 +1085,7 @@ async def test_an_approval_bound_to_an_audience_ends_the_persons_group_tokens_fi
         return await use_once(key, until)
 
     monkeypatch.setattr(oauth.store, "use_once", spend)
+    monkeypatch.setattr(settings, "jwt_leeway_seconds", 0)
     approval = {
         "org": "acme",
         "verified_email": "ada@example.com",
@@ -1096,8 +1097,10 @@ async def test_an_approval_bound_to_an_audience_ends_the_persons_group_tokens_fi
     token_id, kw = store.log[0][1]
     assert token_id == consent.opt_out_id("acme", "helpdesk", "ada")
     assert (kw["reason"], kw["revoked_by"]) == ("delegation_bound", "ada")
+    # Past every token's lifetime and the leeway at its cap, whatever this replica's is.
+    lifetime = consent.TOKEN_TTL_MAX_S + oauth.setting_cap("jwt_leeway_seconds")
     left = (kw["expires_at"] - _now()).total_seconds()
-    assert consent.TOKEN_TTL_MAX_S < left <= consent.TOKEN_TTL_MAX_S + settings.jwt_leeway_seconds
+    assert lifetime - 60 < left <= lifetime
     del store.log[:]
     await consent.approve(_bound_link(), person="ada", **approval)
     assert "revocation" not in [step for step, _ in store.log]
@@ -1133,6 +1136,58 @@ async def test_an_approval_whose_group_tokens_cannot_be_ended_spends_nothing(
     assert store.rows == [] and "revocation" not in [step for step, _ in store.log]
     monkeypatch.setattr(*target, held)
     _, url = await consent.approve(link, signed_in_at=_iat(), **approval)
+    assert url.startswith(f"{RETURN}?code=") and len(store.rows) == 1
+
+
+async def test_an_approval_that_does_not_land_still_ends_the_persons_group_tokens(
+    store: Store, directory: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pins the cost of revoking before the spend. An approval bound to an audience whose
+    spend answers 503, and which the person does not send again, records no consent and
+    leaves the link unspent, but its revocation stands: a group token the bot is issued for
+    the person while it holds answers 401 `revoked` on each request."""
+    from server.auth import claims, oauth
+
+    monkeypatch.setattr(oauth, "store", MemoryOAuthStore())
+    monkeypatch.setattr(machines, "get", AsyncMock(return_value=_bot()))
+    use_once = oauth.store.use_once
+    monkeypatch.setattr(oauth.store, "use_once", AsyncMock(side_effect=claims.Busy("away")))
+    link = _bound_link("group:eng")
+    approval = {
+        "person": "ada",
+        "org": "acme",
+        "verified_email": "ada@example.com",
+        "signed_in_at": _iat(),
+        "shown": AsyncMock(return_value=[("support", "viewer")]),
+    }
+    with pytest.raises(consent.ConsentUnavailable):
+        await consent.approve(link, **approval)
+    [(token_id, _)] = [kw for step, kw in store.log if step == "revocation"]
+    assert token_id == consent.opt_out_id("acme", "helpdesk", "ada") and store.rows == []
+    # The group consent still covers ada, whose own consent never landed: the exchange
+    # issues her a group token, which reads until the revocation list carries the id.
+    group = consent.Consent(
+        org="acme",
+        bot="helpdesk",
+        person="",
+        consent_id="9" * 32,
+        kind=consent.ADMIN_GROUP,
+        group="eng",
+        roles=(("support", "viewer"),),
+        granted_at=_now(),
+        expires_at=_now() + timedelta(days=1),
+        revoked=False,
+        granted_by="lead@example.com",
+    )
+    issued = await consent._mint(_bot(), group, {"support": "viewer"}, _iat(), member="ada")
+    assert verify_token(issued["access_token"]).delegation_group == "eng"
+    monkeypatch.setattr(revocation, "_revoked_jtis", frozenset({token_id}))
+    with pytest.raises(TokenError) as refused:
+        verify_token(issued["access_token"])
+    assert refused.value.reason == "revoked"
+    # The link was not spent: sent again, the approval lands.
+    monkeypatch.setattr(oauth.store, "use_once", use_once)
+    _, url = await consent.approve(link, **approval)
     assert url.startswith(f"{RETURN}?code=") and len(store.rows) == 1
 
 

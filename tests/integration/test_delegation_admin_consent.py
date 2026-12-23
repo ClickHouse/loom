@@ -21,11 +21,12 @@ from urllib.parse import parse_qs, urlsplit
 import httpx
 import jwt as pyjwt
 import pytest
+import pytest_asyncio
 
 from server.core.ch import sequential_reads
 from tests.integration._delegation import CHALLENGE, RETURN, World, key_proof, stored_now
 from tests.integration._delegation import call_op as _op
-from tests.integration._delegation import world as world  # the fixture
+from tests.integration._delegation import world as unlinked_world  # noqa: F401 — the fixture
 from tests.integration._resources import grant_rows, unique_org
 from tests.integration.test_delegation_consent import _rows
 from tests.integration.test_delegation_tokens import (
@@ -42,6 +43,20 @@ from tests.integration.test_delegation_tokens import served as served  # the fix
 pytestmark = pytest.mark.asyncio
 
 JWT = "urn:ietf:params:oauth:token-type:jwt"
+
+
+@pytest_asyncio.fixture
+async def world(unlinked_world: World) -> World:  # noqa: F811 — the fixture imported above
+    """`_delegation.world`, with each person's address linked to their home account as an
+    SSO sign-in links it: the exchange finds the person a person assertion names by that
+    address (`login.resolve_identity_for_email`), which never reaches a password account
+    no link names."""
+    from server.auth import sso_links
+
+    w = unlinked_world
+    for person in (w.ada, w.bob):
+        await sso_links.link(person, [(w.org, w.homes[person])], "test")
+    return w
 
 
 def _admin(w: World, org: str = "", subject: str = "") -> str:
@@ -63,12 +78,13 @@ def _as_missing(r: httpx.Response, consent_id: str) -> str:
     return json.dumps(detail, sort_keys=True).replace(consent_id, "<id>")
 
 
-async def _group(w: World, members: list[str], group: str = "") -> str:
-    """A group of the world's org holding `members`; its id."""
+async def _group(w: World, members: list[str], group: str = "", org: str = "") -> str:
+    """A group of the world's org (or `org`) holding `members`; its id."""
     from server.identity.app import scim_groups
 
     gid = group or f"team-{uuid.uuid4().hex[:6]}"
-    row = scim_groups.group_row(w.org, gid, display_name=gid, external_id="", members=members)
+    held = org or w.org
+    row = scim_groups.group_row(held, gid, display_name=gid, external_id="", members=members)
     await scim_groups._write(row, event="scim.group_changed", actor="sa:test")
     return gid
 
@@ -249,7 +265,8 @@ async def test_delegation_admin_consent_set_out_of_reach_answers_as_missing(
     world: World,
 ) -> None:
     """A person who is no org admin is refused; an org admin of another org naming a bot
-    of this one is answered as for a bot that does not exist, and nothing is written."""
+    of this one, with a group of their own org (the group is checked first), is answered
+    as for a bot that does not exist, and nothing is written."""
     w = world
     bot = f"desk{uuid.uuid4().hex[:6]}x"
     await _keyed_bot(w, bot)
@@ -258,8 +275,9 @@ async def test_delegation_admin_consent_set_out_of_reach_answers_as_missing(
     assert (await _set(w, w.session(w.bob), bot, group)).status_code == 403
     other = unique_org("delegation-other")
     elsewhere = _admin(w, other)
-    theirs = await _set(w, elsewhere, bot, group, org=other)
-    unknown = await _set(w, elsewhere, f"none{uuid.uuid4().hex[:6]}x", group, org=other)
+    theirs_group = await _group(w, ["kim@example.com"], org=other)
+    theirs = await _set(w, elsewhere, bot, theirs_group, org=other)
+    unknown = await _set(w, elsewhere, f"none{uuid.uuid4().hex[:6]}x", theirs_group, org=other)
     assert theirs.status_code == unknown.status_code == 404, theirs.text[:300]
     assert theirs.json()["detail"]["code"] == unknown.json()["detail"]["code"]
     listed = await _op(w, _admin(w), "delegation.admin_consent.list", {"org": w.org, "bot": bot})

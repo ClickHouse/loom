@@ -893,10 +893,15 @@ def opt_out_id(org: str, bot: str, person: str) -> str:
 async def _end_group_tokens(org: str, bot: str, person: str, *, reason: str) -> None:
     """Revoke every group-consent token of `bot` issued for `person`, the canonical subject
     an exchange names: each names `opt_out_id` among its parents. The revocation outlives
-    every token issued before it, so they end on every replica within the revocation
-    list's refresh; one issued while it holds is refused too. ConsentUnavailable when it
-    cannot be written."""
-    until = datetime.now(UTC) + timedelta(seconds=TOKEN_TTL_MAX_S + settings.jwt_leeway_seconds)
+    every token issued before it, past the longest lifetime and the leeway at the setting's
+    cap, which a replica whose leeway was raised during a roll verifies within, so they end
+    on every replica within the revocation list's refresh; one issued while it holds
+    answers 401 `revoked` on each request too. ConsentUnavailable when it cannot be
+    written."""
+    from server.auth.oauth import setting_cap
+
+    lifetime = TOKEN_TTL_MAX_S + setting_cap("jwt_leeway_seconds")
+    until = datetime.now(UTC) + timedelta(seconds=lifetime)
     with unavailable("revoke the bot's tokens"):
         await revocation.revoke(
             opt_out_id(org, bot, person), expires_at=until, reason=reason, revoked_by=person
