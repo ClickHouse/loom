@@ -9,6 +9,7 @@ import logging
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, cast
 
+from server.core.background import gather_or_cancel
 from server.core.ch import get_client
 from server.core.errors import ValidationError
 from server.embedding import get_embedder
@@ -16,7 +17,7 @@ from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import READ_SCOPE_KEY, stored_read_scope
 from server.memory.api.models_identity import IdentityEntry
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
-from server.memory.app.search import date_window, pg_validation, taken_up, term_leg
+from server.memory.app.search import date_window, pg_validation, private, taken_up, term_leg
 from server.memory.app.search.context import SearchContext, entities_for
 from server.memory.app.search.evidence import _decorate_hits
 from server.memory.app.search.guidance import attach_search_guidance, hit_in_read_scope
@@ -194,6 +195,8 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
         bool(payload.get("reviewed_only")), payload.get("date_window"), payload.get("tag_filter")
     )
     out._reply_cut = bool(payload.get("reply_cut"))
+    # A note of a namespace the caller no longer reads is among the withheld rows.
+    out._counted_notes = tuple(ns for ns in payload.get("counted_notes") or () if ns in readable)
     return out
 
 
@@ -717,32 +720,38 @@ def _build_search_output(
         term_leg=ctx.term_leg_status,
     )
     if getattr(input, "render", "") == "reader":
-        from server.memory.app.ask.reader_render import reader_instructions
-
         # in memory.ask's order, not `kinds_first`'s
         _output._reader_rows = tuple(ctx.reader_order or final_hits)
-        _output.reader_block, fenced = _reader_block(_output._reader_rows, input)
-        # A block rendered again fences the same rows: which are copied does not change.
-        _output.reader_instructions = reader_instructions(fenced=fenced)
+        _render_reader_block(_output, input)
     _output.set_expansion_phrases = len(ctx.set_expansion_phrases)
     return _output
 
 
-def _reader_block(rows: Sequence[_MemorySearchHit], input: MemorySearchInput) -> tuple[str, bool]:
-    """The reader block of `rows` for the search `input` settled, and whether it fences
-    any text; a row served short ends with the call that reads the rest."""
-    from server.memory.app.ask.reader_render import READER_EXCERPT_CHARS, reader_block
-
-    return reader_block(
-        [marked(h, READER_EXCERPT_CHARS) for h in rows], input.query, namespace=input.namespace
+def _render_reader_block(out: MemorySearchOutput, input: MemorySearchInput) -> None:
+    """Set the reader block of `out`'s rows for the search `input` settled, and how to read
+    it; a row served short ends with the call that reads the rest."""
+    from server.memory.app.ask.reader_render import (
+        READER_EXCERPT_CHARS,
+        reader_block,
+        reader_instructions,
     )
+
+    rows = [marked(h, READER_EXCERPT_CHARS) for h in out._reader_rows]
+    out.reader_block, fenced = reader_block(rows, input.query, namespace=input.namespace)
+    out.reader_instructions = reader_instructions(fenced=fenced)
 
 
 def render_reader_block_again(out: MemorySearchOutput) -> None:
     """`out.reader_block`, when the search rendered one, rendered again from its rows as
     their labels read now: a label set after the search is in the block too."""
     if out.reader_block and out._settled_input is not None:
-        out.reader_block, _ = _reader_block(out._reader_rows, out._settled_input)
+        _render_reader_block(out, out._settled_input)
+
+
+async def finish_beside(ctx: SearchContext, output: MemorySearchOutput) -> None:
+    """Join the reads of other namespaces the pass made beside its own, whose hits `output`
+    answers apart from its results: the taken-up ones and the caller's private notes."""
+    await gather_or_cancel(taken_up.finish(ctx, output), private.finish(ctx, output))
 
 
 async def _finish_search_output(
@@ -757,6 +766,7 @@ async def _finish_search_output(
     # The count is free and always on; the handle costs one small insert and is made only when
     # asked for and only when there is a tail to serve.
     _output.candidates_total = max(int(ctx.candidates_total), len(final_hits))
+    _output._counted_notes = private.counted(ctx, final_hits)
     # What a caller re-renders the reader block with, or credits a merged pass with.
     _output._settled_input = input
     if getattr(input, "_merged_into_parent", False):
@@ -784,6 +794,7 @@ async def _finish_search_output(
                 reviewed_only=input.reviewed_only,
                 date_window=date_window.parked_window(input),
                 tag_filter=parked_tag_filter(input),
+                counted_notes=_output._counted_notes,
             )
             _blob_key = await _pages.store_page(
                 get_client(), **_pages.page_owner(input), content=_content
@@ -810,7 +821,7 @@ async def _finish_search_output(
     )
     _record_gap_miss(input, _output)
     _disclose_and_expose(ctx, _output)
-    await taken_up.finish(ctx, _output)
+    await finish_beside(ctx, _output)
     if _output.results:
         from server.memory.api.models_common import run_next_hint
 

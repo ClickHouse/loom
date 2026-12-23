@@ -79,6 +79,7 @@ from server.memory.api.models_loom_search import (
     SearchInput,
 )
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
+from server.memory.app import private_notes
 from server.memory.app.agent_rules import request_rule_agent, served_hits
 from server.memory.app.ask.reader_render import (
     READER_EXCERPT_CHARS,
@@ -635,6 +636,7 @@ def _memory_input(plan: SearchPlan) -> MemorySearchInput:
     )
     # Each decision hit of the first page says where its outcome quote was said.
     asked._serve_quotes = True
+    asked._private_notes = True
     asked._parked = plan.parked
     return asked
 
@@ -776,9 +778,10 @@ class _MemorySection:
             found = await memory_with_repo_decisions(
                 _memory_input(plan), repo_namespace="" if page else plan.repo_namespace
             )
-        await drop_off_line_search_hits(
-            plan.org, memory_home(plan), found.results, plan.input.include_scoped
-        )
+        for hits in (found.results, found.private_results):
+            await drop_off_line_search_hits(
+                plan.org, memory_home(plan), hits, plan.input.include_scoped
+            )
         fanned = list(plan.namespaces_skipped)
         unread = list(dict.fromkeys([*fanned, *found.namespaces_skipped]))
         result = _searched(self.name, found, unread, "fanout_limit" if fanned else "scope_ceiling")
@@ -1288,21 +1291,10 @@ async def search_sections(plan: SearchPlan, deadline: Deadline) -> tuple[dict[st
         _note_marks_of_served(payload["knowledge"])
         _note_folds_of_served(payload["knowledge"], knowledge)
         if settled is not None:
-            # The block is rendered from the rows left after trimming, through their models:
-            # the dumps hide the score_components the restatement notes read. The
-            # repository's rows are labelled, unless the search is addressed to it.
-            label = "" if plan.repo_namespace == home else plan.repo_namespace
-            memory = payload["memory"]
-            memory["reader_block"], fenced = reader_block(
-                [marked(m, READER_EXCERPT_CHARS) for m in read_in],
-                settled.query,
-                label_namespace=label,
-                namespace=home,
-            )
-            if memory.get("reader_instructions"):
-                # Said of the block as rendered here: the rows trimmed may hold every copy.
-                memory["reader_instructions"] = reader_instructions(fenced=fenced)
+            _render_reader(payload, read_in, plan, settled.query)
         payload[SERVED_MEMORY_HITS] = _served_models(payload, models)
+        if payload["memory"].get("private_results"):
+            payload[SERVED_PRIVATE_HITS] = results["memory"].value.private_results
         payload[SERVED_APPLIED] = [
             a for r in results.values() if r.leg.state in SERVED_STATES for a in r.applied
         ]
@@ -1316,6 +1308,33 @@ async def search_sections(plan: SearchPlan, deadline: Deadline) -> tuple[dict[st
                 knowledge.notes, [hit["ref"] for hit in payload["knowledge"].get("results", ())]
             )
         return payload, _coverage(results.values(), payload, held, cut=reach.audience_cut())
+
+
+def _render_reader(
+    payload: dict[str, Any], rows: list[_MemorySearchHit], plan: SearchPlan, query: str
+) -> None:
+    """Render the memory section's reader block from `rows`, those left after trimming,
+    through their models: the dumps hide the score_components the restatement notes read.
+    The repository's rows are labelled, unless the search is addressed to it. When private
+    notes of another namespace are among them, `SERVED_TEAM_BLOCK` holds the block without."""
+    memory, home = payload["memory"], memory_home(plan)
+
+    def fields(rows: list[_MemorySearchHit]) -> dict[str, str]:
+        block, fenced = reader_block(
+            [marked(m, READER_EXCERPT_CHARS) for m in rows],
+            query,
+            label_namespace="" if plan.repo_namespace == home else plan.repo_namespace,
+            namespace=home,
+        )
+        if not memory.get("reader_instructions"):
+            return {"reader_block": block}
+        # Said of the block as rendered here: the rows trimmed may hold every copy.
+        return {"reader_block": block, "reader_instructions": reader_instructions(fenced=fenced)}
+
+    team = private_notes.team_rows(rows, plan.namespace)
+    if len(team) < len(rows):
+        payload[SERVED_TEAM_BLOCK] = fields(team)
+    memory.update(fields(rows))
 
 
 # Each dumped memory row and its search model, by the row's id. Holding the row keeps its
@@ -1490,6 +1509,11 @@ def _first_matched_by(section: Any) -> Sequence[str]:
 # models on the output (`SearchOutput._memory_hits`). The models ride in the payload, not
 # beside it, so a function that stands in for the fan-out returns sections alone.
 SERVED_MEMORY_HITS = "_memory_hits"
+# The same for the caller's private notes beside them (`SearchOutput._private_hits`).
+SERVED_PRIVATE_HITS = "_private_hits"
+# The section's reader fields without the private notes among its rows, set when it holds
+# any (`SearchOutput._team_part`).
+SERVED_TEAM_BLOCK = "_team_block"
 # The same for the live legs the live section served (`SearchOutput._live_legs`).
 SERVED_LIVE_LEGS = "_live_legs"
 # The payload key of the request options the served sections served otherwise than sent,

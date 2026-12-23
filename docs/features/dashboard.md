@@ -3300,12 +3300,12 @@ namespace switch opens the first queue of the new namespace where something wait
 counts come from `namespace.worklist` calls with `count_only`, each naming at most 20
 kinds (what one call takes), the counts the rail's badge sums, read again after each
 decision taken in the Review queue, a draft review or a skill's page with `fresh`, so the
-count holds that decision. Those calls leave the suggestions out: the page counts them in a `namespace.worklist` read of the
-`link_suggestion` kind alone, with `count_only`, again each time a worklist answer
-arrives, the rail's included, so it moves with the other counts, with `fresh` after a
-decision; the rail's badge leaves them out. Conflicts
-are counted as a person decides them: two memories that are flagged against each other
-are one conflict, not two. A queue whose count could not be read, was cut short before it
+count holds that decision. Those calls leave out the kinds and links Loom suggested: the
+page counts them in a `namespace.worklist` read of the `link_suggestion` kind alone, with
+`count_only`, again each time a worklist answer arrives, the rail's included, so it moves
+with the other counts, with `fresh` after a decision; the rail's badge leaves them out.
+Conflicts are counted as a person decides them: two memories that are flagged against each
+other are one conflict, not two. A queue whose count could not be read, was cut short before it
 found any, or whose kind a server a release behind does not know, shows with no count,
 unless the caller's role is known not to read it, and the page opens on it only when no
 queue has a count above 0. A queue of kinds the caller's role is not shown has no tab,
@@ -3339,9 +3339,26 @@ The To decide tabs, in order:
   are zero. **Show resolver suggestions** lists the pairs the
   resolver judged an update, or says it has no suggestion for these conflicts.
 - **Proposals**: facts on trial, each accepted or rejected.
-- **Suggestions**: the kinds and links Loom suggested from coding sessions
-  ([link suggestions](memory/link-suggestions.md)), grouped by workstream, those of no
-  workstream last, then by the memory each was suggested for. An item reads as the
+- **Suggestions**, in two halves, each read on its own, so one that fails leaves the other.
+  The first, **Changes agents ask for**, is what agents
+  [ask a person to change](memory/conflicts-and-refusal.md#asking-for-a-change) on pinned
+  and protected memories, one card a memory, the one asked about last first; it is left out
+  while none waits. A card shows the memory's text now beside each suggested text with the
+  changed words marked, how often it was asked ("asked 4 times by 2 agents"), the last
+  agent, when and why, and who changed the memory since. No words are marked when either
+  text is over 20,000 characters or the two differ too much. A person with the writer role
+  decides: **Accept** writes the suggested text as their own change and keeps the pin and
+  the protection, and **Reject**, which asks first, closes the request, so the agent that
+  asks again is told. A change with no new text reads as a sentence ("An agent asks to
+  delete this memory: …") with **Open memory** in place of **Accept**: the person makes the
+  change there, which closes the card. A new text for a memory labelled highly sensitive
+  after the ask is shown the same way, as a sentence with **Open memory**, and its card
+  withholds both texts and the reason. A decision is bound to the version shown: when the
+  memory changed since, nothing is written and the card shows the newer text. An accept that
+  a pin on another memory of the key or a lock refuses says so on the card.
+  The second, **Kinds and links Loom suggested**, is what Loom suggested from coding
+  sessions ([link suggestions](memory/link-suggestions.md)), grouped by workstream, those of
+  no workstream last, then by the memory each was suggested for. An item reads as the
   suggested kind and status, or as the relation's words around the other memory's text
   with that memory's state (refuted, or set aside and why), then the reason and who said
   what a link rests on. A high-sensitivity memory's text is withheld and named by its key.
@@ -3353,8 +3370,8 @@ The To decide tabs, in order:
   it; reload"). **From my sessions** lists the suggestions from the caller's own sessions.
   Lines say when suggestions are paused and why, and how many suggestions name a memory
   the caller cannot read or one that changed since the suggestion was made. While a
-  replica still runs a build without suggestions, their count reads 0 and the tab, opened
-  by its address, says so.
+  replica still runs a build without these suggestions, their count reads 0 and this half
+  says so.
 - **Skills**: the skill drafts that wait for review.
 - **Document drafts**: for a writer, the agents' document drafts that wait for review,
   each opening its [draft review](#draft-review).
@@ -3450,9 +3467,10 @@ entry.
 
 The entry counts the decisions waiting that the caller's role makes: the To decide counts
 of the kinds whose settling role (`settle_role`) the role holds, from the page's
-`namespace.worklist` read. Suggestions are not among them: that read leaves them out,
-and the rail does not read them. A writer counts what a writer settles, such as disputed
-definitions and document drafts, and an admin every kind; a viewer settles no kind, so
+`namespace.worklist` read. The changes agents ask for are among them. The kinds and links
+Loom suggested are not: that read leaves them out, and the rail does not read them. A
+writer counts what a writer settles, such as disputed definitions and document drafts, and
+an admin every kind; a viewer settles no kind, so
 its entry shows no count and the rail reads nothing for it. The icon warns while
 conflicts the role decides wait. The count is read when a page loads, every fifth minute,
 and at once after a decision in the Review queue, on a skill's page or in a draft review.

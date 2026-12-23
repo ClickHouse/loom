@@ -35,6 +35,12 @@ from server.transport.mcp_runs import caller_session
 from tests.unit._mcp_request import handle_request
 from tests.unit._search_plan import SEARCHED
 
+# A verified caller: a handshake runs as its token, so the cases that need one hand it a
+# real principal.
+_VERIFIED = AuthInfo(
+    subject="sa:client", org="o", namespaces=("ns",), roles=(), is_service_account=True
+)
+
 # ---- Tool annotations (derived from registry metadata) ----
 
 
@@ -231,7 +237,7 @@ def test_startup_instructions_name_the_agent_the_session_writes_as(
         resp = asyncio.run(
             handle_request(
                 {"jsonrpc": "2.0", "id": 1, "method": method, "params": {}},
-                auth=object(),
+                auth=_VERIFIED,
                 client_name=client_name,
             )
         )
@@ -296,7 +302,7 @@ def test_initialize_with_profile_leaves_a_ledger_row(monkeypatch: pytest.MonkeyP
     asyncio.run(
         handle_request(
             {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
-            auth=object(),
+            auth=_VERIFIED,
             client_name="cursor",
         )
     )
@@ -316,7 +322,7 @@ def test_initialize_with_profile_leaves_a_ledger_row(monkeypatch: pytest.MonkeyP
     asyncio.run(
         handle_request(
             {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
-            auth=object(),
+            auth=_VERIFIED,
             toolset="coding",
             schema_profile="plugin-code",
         )
@@ -344,7 +350,7 @@ def test_initialize_survives_ledger_failure(monkeypatch: pytest.MonkeyPatch) -> 
     resp = asyncio.run(
         handle_request(
             {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
-            auth=object(),
+            auth=_VERIFIED,
         )
     )
     assert resp["result"]["instructions"] == "PRIMER"

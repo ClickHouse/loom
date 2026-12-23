@@ -835,6 +835,40 @@ def test_an_evidence_record_is_appended_and_never_made_again(
     assert run.report.recovery_target_met
 
 
+def test_a_record_the_outbox_holds_a_row_of_for_each_attempt_is_taken_once(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when each outbox row is taken as a record of its own: the ClickHouse outbox
+    keeps a row for each write of a record id every attempt shares (a removal recorded
+    again, a checkpoint handed again), and the run counted, appended and made again the
+    record once per row. Each record is taken once, from its first row."""
+    revoked = _revoke(T0 + timedelta(minutes=1))
+    body = {"window_start": 1, "note": ""}
+    checkpoint = outbox_row(T0 + timedelta(minutes=2), body=body, kind="audit.checkpoint")
+    again = [
+        {**row, "committed_at": T0 + timedelta(minutes=3 + n)}
+        for n, row in enumerate((revoked, checkpoint))
+    ]
+    store = _journal(ring, [])
+    _drained(monkeypatch, [revoked, checkpoint, *again])
+    heads = _Heads(monkeypatch, _sa_head())
+    run = _run(store)
+    assert asyncio.run(run.prepare("clickhouse")) == 0
+    assert asyncio.run(run.drain(apply=True, ch=None)) == 0
+    assert run.report.drained == {"audit.checkpoint": 1, "service_accounts": 1}
+    assert run.report.evidence == {"audit.checkpoint": 1}
+    head = asyncio.run(store.head())
+    assert head is not None and head.seq == 3  # the genesis, then each record once
+    assert [(r.record_id, r.committed_at) for r in run.records] == [
+        (revoked["record_id"], revoked["committed_at"])
+    ]
+    assert asyncio.run(run.replay("clickhouse", apply=True, ch=None)) == 0
+    assert [(r.record_id, r.status) for r in run.report.restrictive] == [
+        (revoked["record_id"], "applied")
+    ]
+    assert len(heads.written) == 1
+
+
 def test_a_restored_outbox_row_of_a_kind_this_build_does_not_know_refuses(
     ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch
 ) -> None:

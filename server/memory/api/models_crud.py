@@ -31,10 +31,12 @@ from server.memory.api.models_common import (
     AS_OF_HELP,
     KNOWN_AS_OF_HELP,
     FileRefs,
+    HoldsPrivateNotes,
     IdentityName,
     MemorySetPeer,
     MemoryType,
     PastTimeItem,
+    PrivateNoteOptional,
     _Identity,
     version_number,
     without_past_time_fields,
@@ -112,8 +114,8 @@ class MemoryGetInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     stated_dates_only: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # A whitelist of output field names (`value`, `tags`,
     # `status`, `memory_type`, `recall_count`, `created_at`, …). The response
-    # carries only those plus `found` / `unchanged` (and `resolved_from` and `next` when set);
-    # an unknown name is a 422.
+    # carries only those plus `found` / `unchanged` (and `resolved_from`, `next` and what
+    # marks a private note when set); an unknown name is a 422.
     # Empty (the default) = every field.
     fields: list[str] = Field(default_factory=list, max_length=64)
     # Serve the live canonical a `status='duplicate'` row
@@ -226,6 +228,7 @@ class MemoryGetOutput(
     DependenciesOptional,
     DecisionTrustOptional,
     KindStateOptional,
+    PrivateNoteOptional,
     AudienceEcho,
 ):
     # `_projection` (a ProjectedRow) is the requested field
@@ -284,8 +287,9 @@ class MemoryGetOutput(
         return _project_fields(data, self._projection)
 
     @model_validator(mode="after")
-    def _version_text(self) -> MemoryGetOutput:
+    def _derived(self) -> MemoryGetOutput:
         self.version_text = None if self.version is None else str(self.version)
+        self.mark_private(self.tags)
         return self
 
     # False when no live, unexpired row of this user holds the key. With a time field:
@@ -294,6 +298,9 @@ class MemoryGetOutput(
     # On a miss of a get that named no user, the user_id the key is live under and how to
     # read it; left out of the response when empty.
     next: str = ""
+    # The caller's own namespace, on a private note of theirs that answers for a key the
+    # namespace asked holds no row of; left out of any other answer.
+    namespace: str = Field(default="", exclude_if=operator.not_)
     # What an answer for another time covers and what it may leave out; only on an
     # answer to a request that sent a time field.
     coverage: Coverage | None = None
@@ -1260,6 +1267,10 @@ class MemoryListInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     # Require every one of `tags` instead of any one; default off. Not in the MCP listing:
     # the dashboard's stacked tag chips set it.
     tags_every: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+    # Only the private notes about this team's namespace. Send it with your own namespace,
+    # which `private_namespace` names, to read past the 50 a team's list shows. '' = no
+    # filter. Hidden from the MCP listing.
+    private_to: str = Field(default="", json_schema_extra=MCP_HIDDEN)
     # Only rows whose value or key holds this text, any case (a high row by its key
     # only) — the keyword filter of a browse page's search box, which must find every
     # row that names a word (a ranked search returns its top k and misses the rest).
@@ -1304,15 +1315,24 @@ class MemoryListInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     # The `namespace_version` a previous answer
     # carried. When the namespace's newest version is still that one the
     # answer is `unchanged: true` with no rows, no total and no today-count
-    # — a poll that learns "nothing moved" costs one small read. Omit it
-    # (agents, first loads) for the full answer.
+    # — a poll that learns "nothing moved" costs one small read. A first page
+    # still carries the caller's private notes, which the version leaves out.
+    # Omit it (agents, first loads) for the full answer.
     # A decimal STRING on the wire: the version is a nanosecond timestamp
     # above 2^53, which a JavaScript client rounds when it is a number.
     known_version: int | str | None = None
+    # Not on the wire. False skips the count behind `today`: the list of the private notes
+    # beside a team's page has no use for it.
+    _count_today: bool = True
 
 
 class _MemoryListEntry(
-    ProjectedRow, PastTimeItem, CodeStateOptional, DecisionTrustOptional, KindStateOptional
+    ProjectedRow,
+    PastTimeItem,
+    CodeStateOptional,
+    DecisionTrustOptional,
+    KindStateOptional,
+    PrivateNoteOptional,
 ):
     # See MemoryGetOutput._projection; `memory_key` always rides.
     @model_serializer(mode="wrap")
@@ -1420,10 +1440,11 @@ class _MemoryListEntry(
             pinned=self.pinned,
         )
         self.fact_scope, self.fact_branch = wire_of(self.tags)
+        self.mark_private(self.tags)
         return self
 
 
-class MemoryListOutput(AudienceEcho):
+class MemoryListOutput(AudienceEcho, HoldsPrivateNotes):
     @model_serializer(mode="wrap")
     def _omit_past_time_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         # `coverage` and `next_cursor` only on a list at another time.
@@ -1456,7 +1477,9 @@ class MemoryListOutput(AudienceEcho):
     # rows were read.
     namespace_version: str = ""
     # True when `known_version` matched: entries, total and today were not
-    # read and are their defaults.
+    # read and are their defaults, but a first page still carries the private
+    # notes below. A client reads those on every poll: a saved note does not
+    # move `namespace_version`.
     unchanged: bool = False
     # When a `prefix` listing is empty, how many rows under
     # the prefix it left out as `duplicate`/`superseded`, and the flag that
@@ -1473,9 +1496,21 @@ class MemoryListOutput(AudienceEcho):
     # the same time fields and filters. Set exactly when `truncated` is true.
     next_cursor: str | None = None
     # The parts of the answer that could not be read, as "<op>: <what is missing>":
-    # `memory.list: code_links_dropped` when no entry could carry its `code_state`. Left
-    # out when the answer is whole.
+    # `memory.list: code_links_dropped` when no entry could carry its `code_state`,
+    # `memory.list: private_notes_unread` when some private notes are missing. Those are the
+    # caller's own notes below, not read in time or with no room in the reply. Left out when
+    # the answer is whole.
     degraded: list[str] = Field(default_factory=list)
+    # On a first page, an `unchanged` one included, the caller's own private notes about
+    # this namespace that pass the list's filters (its `agent` aside), in the list's own
+    # order and at most 50, each with `private: true`. They are in no count above. Left out,
+    # as the two fields below are, for a caller who has none.
+    private_entries: list[_MemoryListEntry] = Field(default_factory=list, exclude_if=operator.not_)
+    # How many of those notes there are; the one private field of a `count_only` answer.
+    private_total: int = Field(default=0, exclude_if=operator.not_)
+    # The caller's own namespace, which holds them. Past 50, list it with `private_to` set
+    # to this namespace.
+    private_namespace: str = Field(default="", exclude_if=operator.not_)
 
 
 # ============================================================

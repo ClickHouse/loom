@@ -53,6 +53,11 @@ from typing import Any, Literal, NamedTuple, cast
 
 from server.code.api.models_common import CHANGES_MAX
 from server.code.app.common import record_code_overlay
+from server.code.domain.extract.registrations import (
+    MAX_SOURCE_BYTES,
+    Registration,
+    registrations,
+)
 from server.code.domain.index.overlay_merge import (
     OVERLAY_TIER,
     SURE,
@@ -212,6 +217,9 @@ class PrOverlay:
     changes_known: bool = False  # each file in `replaced` was compared with its index rows
     # replaced path -> its calls that the extractor or the index declined
     misses: dict[str, tuple[CallSite, ...]] = field(default_factory=dict)
+    # replaced path -> what its text registers, in place of its `code_registrations` rows,
+    # which stay when that could not be read
+    registrations: dict[str, tuple[Registration, ...]] = field(default_factory=dict)
     # changed file that keeps its index rows -> why (`LANGUAGE` and the reasons below it)
     unused: dict[str, str] = field(default_factory=dict)
     kind: Kind = "pr"
@@ -922,12 +930,14 @@ class _Facts(NamedTuple):
     sites: tuple[CallSite, ...] | None = None
     text: SentText = SentText()
     lang: str = ""  # '' when no parser reads it
+    registrations: tuple[Registration, ...] | None = ()  # None: they could not be read
 
     def weight(self) -> int:
         """Bytes it holds, near enough for the cache's `maxweight`: a repository chooses the
         size of its files."""
         text = len(self.text.code) + len(self.text.quoted) + len(self.text.imported)
-        return text + 500 * len(self.symbols) + 100 * len(self.sites or ())
+        rows = len(self.sites or ()) + len(self.registrations or ())
+        return text + 500 * len(self.symbols) + 100 * rows
 
 
 class _Edges(NamedTuple):
@@ -1102,6 +1112,7 @@ class ParsedSymbols(NamedTuple):
     lang: str  # '' when no parser reads the file
     kept: bool  # its facts, which are whole, were in the per-file cache: no parse ran
     code: str  # `SentText.code`; '' when its calls could not be listed
+    registrations: tuple[Registration, ...] | None  # as `_Facts` has them
 
 
 async def parse_symbols(
@@ -1116,7 +1127,9 @@ async def parse_symbols(
         return None
     pf, facts = got
     kept = pf is None and not facts.degraded  # a parse that failed leaves no `pf` either
-    return ParsedSymbols(facts.symbols, facts.degraded, facts.lang, kept, facts.text.code)
+    return ParsedSymbols(
+        facts.symbols, facts.degraded, facts.lang, kept, facts.text.code, facts.registrations
+    )
 
 
 def _parsed_facts(path: str, source: bytes) -> tuple[Any, _Facts] | None:
@@ -1154,8 +1167,21 @@ def _parsed_facts(path: str, source: bytes) -> tuple[Any, _Facts] | None:
         sites=sites,
         text=text,
         lang=pf.lang,
+        registrations=_registrations(pf, path, len(source)),
     )
     return pf, facts
+
+
+def _registrations(pf: Any, path: str, size: int) -> tuple[Registration, ...] | None:
+    """What the parsed file `path` of `size` bytes registers, as the ingest reads it; None
+    when that cannot be read."""
+    if size > MAX_SOURCE_BYTES or not settings.code_registration_facts:
+        return ()
+    try:
+        return tuple(registrations(pf, path))
+    except Exception as e:  # noqa: BLE001 — registrations never fail the file's symbols and calls
+        logger.debug("pr_overlay: registrations of %s failed: %s", path, e)
+        return None
 
 
 def _parsed_edges(path: str, source: bytes, names: _Names) -> _Edges | None:
@@ -1253,6 +1279,8 @@ async def _parse_post_image(
     )
     await _bind_files((org, ns), ov, sent, bindable, deadline, hard_end)
     ov.replaced = _replaced_paths(ov, sent, deleted)  # not a file whose calls did not bind
+    stated = {p: sent[p].facts.registrations if p in sent else () for p in ov.replaced}
+    ov.registrations = {p: facts for p, facts in stated.items() if facts is not None}
     left_out += await _merge_index(repo, org, ns, ov, sent, deleted, index)
     _note_left_out(ov, sent, left_out)
 

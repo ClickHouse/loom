@@ -248,8 +248,11 @@ async def mark_ended(
                 if merged and created_at and created_at <= merged:
                     item.fact_scope_ended = True
                     if isinstance(item, _MemorySearchHit):
-                        item.fact_scope_label = served_label.scope_label(
+                        merged_label = served_label.scope_label(
                             "branch", here=False, branch=item.fact_branch, ended=True
+                        )
+                        item.fact_scope_label = served_label.note_label(
+                            merged_label, private=item.private
                         )
                         labelled = True
     except Exception as e:  # noqa: BLE001 — an unread end leaves the rows labelled as not ended
@@ -262,13 +265,14 @@ def _mark_session(item: Any, *, ended: bool, goal: str) -> bool:
     item.fact_scope_ended = ended
     if not (isinstance(item, _MemorySearchHit) and (ended or goal)):
         return False
-    item.fact_scope_label = served_label.scope_label(
+    label = served_label.scope_label(
         "session",
         here=False,
         ended=ended,
         written=served_label.written_day(parse_iso_dt(item.created_at)),
         goal=goal,
     )
+    item.fact_scope_label = served_label.note_label(label, private=item.private)
     return True
 
 
