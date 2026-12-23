@@ -48,6 +48,7 @@ from server.memory.app.conflicts import _writer_scope
 from server.memory.domain import fact_scope
 from server.memory.domain.conflicts import values_differ
 from server.memory.domain.memory_types import judged_alone
+from server.memory.store import protection_gate
 
 log = logging.getLogger(__name__)
 
@@ -327,7 +328,11 @@ async def link_value_updates(
             scoped = fact_scope.scope_key(row.tags, row.session_id) != fact_scope.EVERYWHERE_KEY
             return moved or scoped or refuses_cross_key_retirement(row)
 
-        tracker = RetirementTracker(_refused, behind=behind)
+        tracker = RetirementTracker(
+            _refused,
+            behind=behind,
+            protected=await protection_gate.skipper(org, namespace, "retire", ch=ch),
+        )
         try:
             for older_id, ln in by_older.items():
                 inv = _as_dt(newer_at.get(ln.newer_id))

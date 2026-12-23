@@ -104,7 +104,9 @@ async def handle_namespace_rollback(
         ch=ch,
     )
     truncated = len(rows) > input.max_keys
-    plan = svc.plan_rollback(rows[: input.max_keys])
+    plan, protected = await memory_rollback.without_protected(
+        input.org, input.namespace, svc.plan_rollback(rows[: input.max_keys]), ch=ch
+    )
     sample = [a.as_dict() for a in (plan.reinstate + plan.remove)[:_SAMPLE]]
     # Read with the plan, before the first write: a rollback with a held key writes nothing.
     held = await memory_rollback.held_by_suite(input.org, input.namespace, plan, ch=ch)
@@ -117,6 +119,7 @@ async def handle_namespace_rollback(
         remove=len(plan.remove),
         skipped_no_head=plan.skipped_no_head,
         skipped_already_gone=plan.skipped_already_gone,
+        skipped_protected=protected,
         truncated=truncated,
         sample=sample,
         held=[
@@ -158,6 +161,7 @@ async def handle_namespace_rollback(
                     "version_at": version_at,
                     "reinstate": applied.reinstated,
                     "remove": applied.removed,
+                    "skipped_protected": protected,
                     # False: an error stopped it after these landed.
                     "completed": completed,
                     "truncated": truncated,

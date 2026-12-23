@@ -76,6 +76,7 @@ from server.memory.app.decision_trust import apply_head_trust
 from server.memory.app.past_time import HistoryGuard, history_guard
 from server.memory.app.provenance import writer_actor
 from server.memory.app.upstream_worklist import dependents_total
+from server.memory.domain import protection
 from server.memory.domain.decision_schema import SCHEMA_NAME, is_decision, is_decision_key
 from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.past_time import is_correction, retirement_time, world_start
@@ -917,18 +918,20 @@ async def redact_version(
     require_registry_read()
 
     async with redaction_removal(org, target, memory_id, version):
-        return await _scrub_version(
-            org,
-            target,
-            version,
-            memory_id=memory_id,
-            identity=identity,
-            head=head,
-            profiles=profiles,
-            through=through,
-            reason=reason,
-            redacted_by=redacted_by,
-        )
+        # What the scrub takes with it, a person's text built from it too.
+        with protection.exempt("redaction"):
+            return await _scrub_version(
+                org,
+                target,
+                version,
+                memory_id=memory_id,
+                identity=identity,
+                head=head,
+                profiles=profiles,
+                through=through,
+                reason=reason,
+                redacted_by=redacted_by,
+            )
 
 
 async def _scrub_version(
@@ -1286,6 +1289,7 @@ async def handle_memory_import_curated(
 
     sections = _split_curated_doc(input.content, input.heading_level)
     rows: list[MemoryImportCuratedRow] = []
+    protected: list[str] = []
     written = merged = rejected = skipped = 0
 
     source_uri = (input.source_uri or "").strip() or CURATED_DOC_UNNAMED
@@ -1322,14 +1326,18 @@ async def handle_memory_import_curated(
 
         try:
             result = await handle_memory_set(set_input)
-        except ChecksRequiredError as e:
-            # The other sections are still written; this one waits for the suite's results.
+        except (ChecksRequiredError, protection.MemoryProtectedError) as e:
+            # The other sections are still written; this one waits for the suite's results, or
+            # for a person.
+            held = isinstance(e, ChecksRequiredError)
+            if not held:
+                protected.append(memory_key)
             rows.append(
                 MemoryImportCuratedRow(
                     memory_key=memory_key,
                     section_heading=heading,
                     bytes_written=0,
-                    verdict="rejected_checks_required",
+                    verdict="rejected_checks_required" if held else "rejected_protected",
                     rejection_reason=e.message,
                 )
             )
@@ -1406,6 +1414,7 @@ async def handle_memory_import_curated(
         merged=merged,
         rejected=rejected,
         skipped=skipped,
+        skipped_protected=protected,
     )
 
 

@@ -69,6 +69,7 @@ Accept reviewed update suggestions, each on its own.
 | `resolved` | `int` |  |
 | `stale` | `int` |  |
 | `failed` | `int` |  |
+| `skipped_protected` | `int` | The failed items that name a memory a person pinned or verified, which only a person's own call retires while the namespace's `memory_protection` is on (`reason` `memory_protected`). |
 
 ## `conflicts.list`
 

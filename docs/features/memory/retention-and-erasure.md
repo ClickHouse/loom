@@ -145,7 +145,10 @@ the row and its prior versions in `loom.memory_versions` stay on disk:
   confirms). `agent="*"` with a `user_id` clears that user's rows under every agent, and
   `user_id="*"` with an `agent` that agent's rows for every user. A scope that names nobody
   but `'-'` is refused, as a namespace-wide clear is. Locked rows stay and are counted in
-  `locked_skipped`. Cleared values receive the same permanent refusal as a point deletion.
+  `locked_skipped`, and so do
+  [protected memories](./conflicts-and-refusal.md#protected-memories), in
+  `skipped_protected`, unless a person clears them on their own call. Cleared values
+  receive the same permanent refusal as a point deletion.
 - A decision the extractor mined only from documents that have all been deleted, moved
   or retired is tombstoned by the decision cascade with no refusal. Restoring its
   document within 14 days brings it back; `memory.restore` brings it back alone, and it

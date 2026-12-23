@@ -4,13 +4,16 @@ a person's own call: the store cannot read the request's token."""
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from typing import Any
 
+from server.core.ch import current_query_tag
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.domain import protection
 from server.memory.domain.proposal_review import row_field
-from server.memory.domain.protection import Action, Protection
+from server.memory.domain.protection import Action, MemoryProtectedError, Protection
+from server.observability import metrics
 from server.settings import settings
 
 _own_call: Callable[[], bool] | None = None
@@ -70,4 +73,45 @@ async def refuse_early(heads: Iterable[Any], action: Action) -> None:
         if (held := protection.held_by(head)) and await of(
             str(row_field(head, "org")), str(row_field(head, "namespace"))
         ):
-            raise protection.refusal(head, held, action)
+            with counting_refusals():
+                raise protection.refusal(head, held, action)
+
+
+async def skipper(
+    org: str, namespace: str, action: Action, *, ch: _CHClient | None = None
+) -> Callable[[Any], bool]:
+    """The test a bulk operation or a worker asks of each head before it does `action`:
+    whether it leaves the row as it is, for the namespace's rule protects it. One read of
+    the rule a call: a row that turns protected later is refused at its commit."""
+    if not await of(org, namespace, ch=ch):
+        return lambda _head: False
+
+    def leaves(head: Any) -> bool:
+        if not protection.is_protected(head):
+            return False
+        count_skipped(action)
+        return True
+
+    return leaves
+
+
+def count_skipped(action: Action, n: int = 1) -> None:
+    """Count `n` protected rows a bulk operation or a worker left."""
+    metrics.record_memory_protected(op=_op(), action=action, outcome="skipped", n=n)
+
+
+@contextmanager
+def counting_refusals() -> Iterator[None]:
+    """Count a refusal of the protection that leaves the block."""
+    try:
+        yield
+    except MemoryProtectedError as e:
+        metrics.record_memory_protected(
+            op=_op(), action=str(e.extra["refused_action"]), outcome="refused"
+        )
+        raise
+
+
+def _op() -> str:
+    """The op or the worker that writes, as the query log names it."""
+    return current_query_tag().split(" ", 1)[0]

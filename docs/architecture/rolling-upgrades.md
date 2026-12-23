@@ -16249,8 +16249,12 @@ in ClickHouse as before.
      depends on the table:
      - `memory_protection` and `clean_up_auto` of `loom.namespaces`: under the ClickHouse
        authority a `namespace.register` that N-1 serves writes the row without them, which
-       turns both off, as it does a curator mode (rule 80). Postgres keeps them. So set
-       them once every replica runs N, and check them after a rollback.
+       turns both off, as it does a curator mode (rule 80). Postgres keeps them. So
+       `people` is refused with 503 `rollout_incomplete` until every live process runs
+       `372_memory_protection_gate.sql`, the first build whose bulk operations and workers
+       leave a protected memory and go on
+       (`server.memory.domain.protection.MEMORY_PROTECTION_MIGRATION`); `off` waits for
+       none. After a rollback under ClickHouse, check the rule and set it again.
      - `pinned_by`, `verified_via` and `confirmed_at` of a memory: ClickHouse rows keep
        them (rule 2). N-1's rewrite of a Postgres head drops them: the pin and the
        verification then read as a person's, and the text as never confirmed. In
@@ -16261,7 +16265,8 @@ in ClickHouse as before.
        person's withdraw undid for N included, so the attestation it projects from one
        protects the decision until N projects it again.
      - A commit N-1 serves reads no `memory_protection`: it stores an agent's change of a
-       protected memory.
+       protected memory. A build that enforces the rule and does not skip refuses a whole
+       bulk call because of one protected row.
      - `changed_at`, `deps_changed`, `deps_more` and `deps_checked_commit` of
        `loom.memory_code_links`: N-1's rewrite of a link resets all four. N reads the time
        of a mark without one as the link's last check, and an empty `deps_checked_commit`

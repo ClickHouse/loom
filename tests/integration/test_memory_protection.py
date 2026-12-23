@@ -5,8 +5,11 @@ service account's token or calls over MCP with the person's own; the person's ow
 makes it. A pin or a confirmation an agent makes keeps the person's, and one made with the
 person's token is marked as an agent's and protects nothing until the person confirms it.
 
-The rule is written to the registry row, as no op stores it. Runs under both authorities (the
-`integration-postgres` job names the file). Skips without LOOM_BASE_URL and LOOM_CH_HOST.
+An operation or a worker that changes many memories leaves such a row, counts it and goes on;
+erasure, redaction and expiry take it. The person turns the rule on and off; the other tests
+write it to the registry row, which waits for no replica's heartbeat. Runs under both
+authorities (the `integration-postgres` job names the file). Skips without LOOM_BASE_URL and
+LOOM_CH_HOST.
 """
 
 from __future__ import annotations
@@ -19,9 +22,15 @@ import httpx
 import pytest
 
 from server.core.datetimes import naive_utc_now
-from server.memory.app import decision_review
-from server.memory.store import MemoryRow, reads
+from server.memory.api.models_bulk import MemoryBulkSetInput
+from server.memory.app import bulk_set, decision_review, pipeline
+from server.memory.app.pipeline_state import WorkflowState
+from server.memory.domain import protection
+from server.memory.store import MemoryRow, protection_gate, reads
+from server.settings import settings
 from tests.integration import _in_process
+from tests.integration._eventually import wait_until
+from tests.integration._publisher_wait import publisher_wait_s
 from tests.integration._resources import protect_from_agents, unique_org
 from tests.integration._spawn import loom_server
 
@@ -56,10 +65,11 @@ class _Team:
     def __init__(self, url: str, mint: Callable[..., str], ch: Any) -> None:
         self.ch = ch
         self.org = unique_org("memory-protection")
-        self.http = httpx.Client(base_url=url, timeout=60)
+        self.http = httpx.Client(base_url=url, timeout=60 + 2 * publisher_wait_s())  # an erasure
         person = mint(org=self.org, roles=["admin"], subject=ANN, is_service_account=False)
         bot = mint(org=self.org, roles=["admin"], subject="release-bot", is_service_account=True)
-        self.tokens = {"ann": person, "bot": bot}
+        ops = mint(org=self.org, roles=["org_admin"], subject="ops-bot", is_service_account=True)
+        self.tokens = {"ann": person, "bot": bot, "ops": ops}
         self.base = {"org": self.org, "namespace": NS}
         protect_from_agents(ch, self.org, NS)
 
@@ -283,7 +293,7 @@ def test_restate_update_then_pin_beside_a_persons_pin_is_refused(team: _Team) ->
     assert r.status_code == 409, r.text[:400]
     team.refused(mid, "text", team.post("bot", "memory.pin", **_note(OTHER, agent="other")))
     out = team.call("bot", "memory.bulk_set", agent="other", entries=[_pinned_entry(OTHER)])
-    assert out["skipped_pinned"] == [KEY], out
+    assert (out["skipped_protected"], out["skipped_pinned"]) == ([KEY], []), out
     # The person pins it there themselves.
     team.call("ann", "memory.pin", **_note(OTHER, agent="other"))
 
@@ -299,7 +309,7 @@ def test_a_new_text_under_an_agents_own_pin_beside_a_persons_is_refused(team: _T
     for value, skipped in ((OTHER, [KEY]), (TEXT, [])):
         entries = [_pinned_entry(value)]
         out = team.call("bot", "memory.bulk_set", agent="other", entries=entries)
-        assert out["skipped_pinned"] == skipped, out
+        assert (out["skipped_protected"], out["skipped_pinned"]) == (skipped, []), out
     kept = team.head(own)
     assert (kept.value, kept.pinned, kept.pinned_by) == (TEXT, True, "agent")
 
@@ -388,3 +398,224 @@ def test_agent_verify_then_dashboard_confirm_protects_a_decision(team: _Team) ->
     assert replayed() == (f"human:{ANN}", "")
     changed = {**DECISION, "outcome": "Refunds take ten days."}
     team.refused(mid, "text", team.post("bot", "decision.record", **changed))
+
+
+# ---- operations and workers that change many memories ----------------------------------
+
+PLAIN = "office-dog"
+
+
+@pytest.fixture
+def pair(team: _Team) -> tuple[str, str]:
+    """The ids of a memory ann pinned and of one nobody stands behind."""
+    plain = team.set("bot", "The office dog is Mog.", memory_key=PLAIN)
+    return team.set("ann", pinned=True)["memory_id"], plain["memory_id"]
+
+
+def _gone(team: _Team, memory_id: str) -> bool:
+    return not team.call("ann", "memory.get_by_id", memory_id=memory_id)["found"]
+
+
+@pytest.fixture
+def as_agent(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A call in this process is an agent's, on a server that requires sign-in."""
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(settings, "identity_provider", "")
+
+
+@pytest.mark.parametrize("dry_run", [True, False], ids=["preview", "applied"])
+def test_apply_skips_and_counts(team: _Team, pair: tuple[str, str], dry_run: bool) -> None:
+    pinned, plain = pair
+    keys = {PLAIN: team.head(plain).version, KEY: team.head(pinned).version}
+    rows = [{"memory_key": k, "version": v} for k, v in keys.items()]
+    body = {"action": "delete", "target": {"rows": rows}, "reason": "clean-up"}
+    out = team.call("bot", "memory.apply", agent=AGENT, dry_run=dry_run, **body)
+    answered = {r["memory_key"]: (r["status"], r["detail"]) for r in out["rows"]}
+    assert answered[KEY] == ("refused", "memory_protected"), out
+    assert answered[PLAIN][0] != "refused", out
+    assert out["skipped_protected"] == 1
+    assert (_gone(team, pinned), _gone(team, plain)) == (False, not dry_run)
+
+
+def test_clear_leaves_protected_rows_and_their_vectors(
+    team: _Team, pair: tuple[str, str], ch_client: Any
+) -> None:
+    pinned, plain = pair
+
+    def vectors() -> set[str]:
+        rows = ch_client.query(
+            "SELECT memory_key FROM loom.memory_embeddings FINAL WHERE org = {org:String} "
+            "AND tombstoned_at IS NULL AND embedding_dim > 0",
+            parameters={"org": team.org},
+        ).result_rows
+        return {str(key) for (key,) in rows}
+
+    wait_until(lambda: vectors() == {KEY, PLAIN}, max_wait=60, description="both vectors")
+    scope = {"agent": AGENT, "confirm_subject": AGENT}
+    out = team.call("bot", "memory.clear", **scope)
+    assert (out["skipped_protected"], out["locked_skipped"]) == (1, 0), out
+    assert (_gone(team, pinned), _gone(team, plain)) == (False, True)
+    wait_until(lambda: vectors() == {KEY}, max_wait=60, description="the plain row's vector gone")
+    # The person's own clear takes it.
+    assert team.call("ann", "memory.clear", **scope)["skipped_protected"] == 0
+    assert _gone(team, pinned)
+
+
+def test_blacklist_sweep_skips(team: _Team, pair: tuple[str, str]) -> None:
+    pinned, plain = pair
+    team.call("bot", "memory.update", memory_key=PLAIN, value="Refunds are slow.")
+    out = team.call("bot", "blacklist.add", pattern="refunds", sweep=True)
+    assert (out["swept"], out["skipped_protected"]) == (1, 1), out
+    assert (_gone(team, pinned), _gone(team, plain)) == (False, True)
+    again = team.call("bot", "blacklist.sweep", pattern_id=out["pattern_id"])
+    assert again["skipped_protected"] == 1, again
+    assert not _gone(team, pinned)
+
+
+@pytest.mark.usefixtures("as_agent")
+def test_forget_request_over_a_protected_row_keeps_the_capture(
+    team: _Team, pair: tuple[str, str]
+) -> None:
+    pinned, plain = pair
+    state = WorkflowState(org=team.org, namespace=NS, agent=AGENT)
+    assert _in_process.run(lambda: pipeline._retire_forgotten(state, {KEY, PLAIN})) == 1
+    assert state.skipped_protected == [KEY]
+    assert (_gone(team, pinned), _gone(team, plain)) == (False, True)
+
+
+def test_consolidation_keeps_a_protected_member(team: _Team) -> None:
+    """The rows a merge may take, which a dry run counts without asking a model."""
+    for n in range(3):
+        team.set("bot", f"Refunds take five days to settle, says bank {n}.", memory_key=f"k{n}")
+    row = team.call("ann", "memory.get", agent=AGENT, memory_key="k0")
+    team.call("ann", "memory.verify", memory_id=row["memory_id"])
+
+    def examined(who: str) -> int:
+        body = {"agent": AGENT, "dry_run": True, "min_age_seconds": 0}
+        return int(team.call(who, "memory.consolidate", **body)["examined"])
+
+    wait_until(lambda: examined("ann") == 3, max_wait=60, description="three rows to merge")
+    assert examined("bot") == 2
+
+
+def test_move_refused_before_the_new_key_exists(team: _Team, pair: tuple[str, str]) -> None:
+    pinned, _ = pair
+    move = {"agent": AGENT, "from_key": KEY, "to_key": "refund-days"}
+    team.refused(pinned, "move", team.post("bot", "memory.move", **move))
+    assert not team.call("ann", "memory.get", agent=AGENT, memory_key="refund-days")["found"]
+    assert team.head(pinned).status == "active"
+
+
+def test_redact_erase_and_expiry_still_work(team: _Team, pair: tuple[str, str]) -> None:
+    pinned, _ = pair
+
+    def in_clickhouse(memory_id: str) -> bool:
+        stored = (
+            "SELECT count() FROM loom.memory WHERE org = {org:String} AND memory_id = {id:UUID}"
+        )
+        found = team.ch.query(stored, parameters={"org": team.org, "id": memory_id})
+        return bool(found.result_rows[0][0])
+
+    mine = {"pinned": True, "memory_key": "mine", "user_id": "u1"}
+    private = team.set("ann", "Ann is away on Fridays.", **mine)["memory_id"]
+    first = team.head(pinned).version
+    team.call("ann", "memory.update", memory_key=KEY, value=OTHER)
+    team.call("bot", "memory.redact", memory_id=pinned, version=str(first), reason="a secret")
+    assert team.head(pinned).value == OTHER
+    expired = team.expired_pin(memory_key="old")
+    # A pass takes its candidates from ClickHouse, which may lag the write.
+    wait_until(
+        lambda: team.call("bot", "memory.sweep_expired")["tombstoned"] == 1,
+        max_wait=60,
+        description="the sweep to end the expired row",
+    )
+    assert _gone(team, expired)
+    # An erasure waits out the lease of a row still on its way to ClickHouse.
+    wait_until(lambda: in_clickhouse(private), max_wait=60, description="the private row")
+    scope = {"scope_type": "user_id", "scope_value": "u1", "requester": "ops"}
+    assert team.call("ops", "erasure.request", **scope)["status"] == "completed"
+    assert _gone(team, private)
+
+
+@pytest.mark.usefixtures("as_agent")
+def test_rule_turned_on_during_a_bulk_write(
+    team: _Team, pair: tuple[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The batch read the rule off, and its commit reads it on: the protected key is left
+    and the rest of the batch is written."""
+    pinned, plain = pair
+
+    async def off(*_: Any, **__: Any) -> protection.Protection:
+        return protection.NONE
+
+    monkeypatch.setattr(protection_gate, "of", off)
+    batch = MemoryBulkSetInput(
+        org=team.org,
+        namespace=NS,
+        agent=AGENT,
+        entries=[_pinned_entry(OTHER), _entry(OTHER, memory_key=PLAIN)],
+    )
+    out = _in_process.run(lambda: bulk_set.handle_memory_bulk_set(batch))
+    assert out.skipped_protected == [KEY]
+    assert [w.conflict_verdict for w in out.written if w.memory_key == KEY] == ["memory_protected"]
+    assert (team.head(pinned).value, team.head(plain).value) == (TEXT, OTHER)
+
+
+def test_rows_say_protected(team: _Team, pair: tuple[str, str]) -> None:
+    """Whoever reads, on the rows the rule covers alone."""
+    for who in ("bot", "ann"):
+        reads_ = {
+            "get": [team.call(who, "memory.get", agent=AGENT, memory_key=k) for k in (KEY, PLAIN)],
+            "list": team.call(who, "memory.list", agent=AGENT)["entries"],
+            "score": team.call(who, "memory.list", agent=AGENT, sort_by="score")["entries"],
+        }
+        for read, rows in reads_.items():
+            marks = {r["tags"] is not None and r["value"]: r.get("protected") for r in rows}
+            assert marks == {TEXT: True, "The office dog is Mog.": None}, (read, rows)
+
+    def hits() -> dict[str, Any]:
+        found = team.call("bot", "memory.search", agent=AGENT, query="refunds and the office dog")
+        return {h["memory_key"]: h.get("protected") for h in found["results"]}
+
+    wait_until(lambda: hits() == {KEY: True, PLAIN: None}, max_wait=60, description="both hits")
+
+
+def test_agent_pin_answer_names_the_step(team: _Team) -> None:
+    said = team.call("bot", "memory.pin", **_note())["next"]
+    assert said == protection.AGENTS_PIN
+    assert team.call("ann", "memory.pin", **_note(OTHER))["next"] == ""
+    protect_from_agents(team.ch, team.org, NS, on=False)
+    assert team.call("bot", "memory.pin", **_note(memory_key=PLAIN))["next"] == ""
+
+
+def test_a_person_turns_it_on_and_off(team: _Team, pair: tuple[str, str]) -> None:
+    pinned, _ = pair
+    row = team.call("ann", "namespace.get")
+    register = {"owner_email": row["owner_email"], "tags": row["tags"]}
+    off = {**register, "memory_protection": "off"}
+    refused = team.post("bot", "namespace.register", **off)
+    assert refused.status_code == 403, refused.text[:400]
+    assert team.call("ann", "namespace.register", **off)["memory_protection"] == "off"
+    team.call("bot", "memory.unpin", agent=AGENT, memory_key=KEY)
+    team.set("ann", pinned=True)
+    # On waits for the heartbeat of every replica to say it runs this build.
+    on = {**register, "memory_protection": "people"}
+    wait_until(
+        lambda: team.post("ann", "namespace.register", **on).status_code == 200,
+        max_wait=60,
+        interval=1,
+        description="every replica to report this build",
+    )
+    team.refused(pinned, "unpin", team.post("bot", "memory.unpin", agent=AGENT, memory_key=KEY))
+    # A register that leaves it out keeps it.
+    assert team.call("ann", "namespace.register", **register)["memory_protection"] == "people"
+    counts = {"protected_counts": True}
+    wait_until(
+        lambda: (
+            team.call("ann", "namespace.get", **counts)["protected_counts"]
+            == {"pinned": 1, "verified": 0}
+        ),
+        max_wait=90,
+        interval=5,
+        description="the pinned memory to be counted",
+    )

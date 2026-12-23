@@ -880,6 +880,7 @@ async def _set_from_messages(
         foresight=int(getattr(state, "foresight", 0) or 0),
         forgotten=int(getattr(state, "forgotten", 0) or 0),
         forgotten_keys=list(getattr(state, "forgotten_keys", []) or []),
+        skipped_protected=list(state.skipped_protected),
         forget_requests=int(getattr(state, "forget_requests", 0) or 0),
         about_other=int(getattr(state, "about_other", 0) or 0),
         premise_facts=int(getattr(state, "premise_facts", 0) or 0),

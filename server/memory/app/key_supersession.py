@@ -32,7 +32,7 @@ from server.memory.app.auto_resolution import (
 )
 from server.memory.domain import fact_scope, lock, memory_stage
 from server.memory.domain.memory_types import is_namespace_definition
-from server.memory.store import pg_memory
+from server.memory.store import pg_memory, protection_gate
 
 log = logging.getLogger(__name__)
 
@@ -327,7 +327,11 @@ async def supersede_same_key_rows(
         # The tracker also refuses a row retired since the read (it is not re-pointed),
         # and one whose standing is above the new row's: that pair goes to review.
         behind = await row_standing.behind(org, namespace, victims, ch=ch, known=new_rows)
-        tracker = RetirementTracker(lock.refuses_retirement, behind=behind)
+        tracker = RetirementTracker(
+            lock.refuses_retirement,
+            behind=behind,
+            protected=await protection_gate.skipper(org, namespace, "retire", ch=ch),
+        )
         planned = [{**v, "superseded_by_key": v["memory_key"]} for v in victims]
         intent = await owe_retirements(
             org=org, namespace=namespace, victims=planned, reason=SAME_KEY_NEWEST_WINS, agent=agent

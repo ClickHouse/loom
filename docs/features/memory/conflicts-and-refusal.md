@@ -231,6 +231,58 @@ would change, and not to save its version under another key. The change is the u
 decision: on the pinned row, `memory.update` keeps the pin, and a `memory.set` with
 `pinned: true` pins the new value.
 
+### Protected memories
+
+A namespace's `memory_protection` says who may change a memory a person pinned or verified:
+
+- **`off`** (the default): any writer the rules above let through.
+- **`people`**: only a person, on their own call: from the dashboard, after `loom login`, or
+  with their own token over HTTP. A service account, a background worker, a token made for
+  an agent and a person's token used over MCP are an agent's call.
+
+A memory is protected while a person's pin or a person's verification of its current text
+stands. A pin or a verification an agent makes protects nothing, and the answer to an
+agent's pin says who can: "Pinned. An agent set this pin, so other agents can still change
+it. To protect it, a person opens it in the dashboard and presses Verify."
+
+- **An agent's change is refused** with 423 `LOCKED`, `reason: "memory_protected"`: another
+  text, a delete, a retirement, a rename, an unpin, a lower confidence, an earlier expiry
+  and the sensitivity `high`, which takes it out of search.
+  Saying the same text again, a use, a tag and a conflict mark pass.
+- **A call over many memories goes on.** It leaves each protected memory as it is and
+  counts it in `skipped_protected`: `memory.apply` (the row answers `refused` with the
+  detail `memory_protected`), `memory.clear`, `blacklist.add` with `sweep`,
+  `blacklist.sweep` and `conflicts.bulk_accept`. `memory.bulk_set`, `memory.import`,
+  `memory.import_curated` and `memory.set_from_messages` list the keys there.
+  `namespace.rollback` and a restore into an existing namespace keep the protected
+  memories as they are.
+- **Workers leave it too**: consolidation, the conflict resolver, the retirement of an
+  older row of a key and a request to forget said in a conversation.
+- **Erasure, redaction, retention and a memory's own expiry date still remove it**, and so
+  does the removal of a source its owner or its provider's terms took away. The sensitivity
+  sweep still labels one that holds a secret `high`.
+- **Reads say so.** `memory.get`, `memory.bulk_get`, `memory.list` and `memory.search`
+  carry `protected: true` on such a row, whoever reads, within 30 seconds of a change of
+  the rule.
+
+A person who administers the namespace turns it on and off on their own call, with
+`loom namespace set <namespace> memory_protection=people --apply` or
+`namespace.register`; MCP refuses the field. `people` needs a server that requires sign-in
+(422, `reason: "signed_out"`), and every replica on a build that keeps it (503,
+`reason: "rollout_incomplete"`, until then; `namespace.get` answers
+`memory_protection_ready`). `off` waits for neither. The change leaves an audit row
+`namespace.memory_protection` with the two values. `namespace.get` with
+`protected_counts: true` tells an administrator how many memories `people` covers: those a
+person pinned, and the others a person verified.
+
+On a server whose sign-in is turned off, no call can be told from a person's: the rule
+keeps nothing, and the server logs the namespaces that have it when it starts. It holds
+again once sign-in is required. After a rollback to a build that does not keep the rule,
+check it and set it again
+([rolling upgrades](../../architecture/rolling-upgrades.md#the-rules)).
+
+An agent with a shell and a person's login acts as that person.
+
 ### A replaced value's restatements
 
 A write that replaces a live value also judges the value it replaced. Another memory

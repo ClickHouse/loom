@@ -249,6 +249,9 @@ class MemoryGetOutput(
             data.pop("events", None)
         if not self.next:
             data.pop("next", None)
+        # Only a row the namespace's protection covers says so.
+        if not self.protected:
+            data.pop("protected", None)
         # A row whose writer stated no evidence class pays no tokens for it.
         if not self.evidence_class:
             data.pop("evidence_class", None)
@@ -470,6 +473,9 @@ class MemoryGetOutput(
     # human | process: attested and unchanged since; stale: the content changed
     # after the attestation; none.
     verification: str = "none"
+    # True where the namespace's `memory_protection` is `people` and a person pinned the
+    # row or verified its current text: only a person may change it. Left out otherwise.
+    protected: bool = False
     # Who said it, from the row's `source_role:user` and `source_role:assistant` tags
     # (memory_stage.said_by_of); "" for a row with neither.
     said_by: SaidBy = ""
@@ -791,7 +797,8 @@ class MemorySetOutput(AudienceEcho):
     # A short machine hint naming the op to reach for: memory.update(key) on a
     # conflict, the key to read on a merge into another key, memory.set with
     # pinned=true on a merge the store has seen before, who decides a row stored as a
-    # proposal, "" otherwise.
+    # proposal, who can protect an agent's pin where only people change protected
+    # memories, "" otherwise.
     next: str = ""
     # True when this call wrote nothing: a `merge` (the store already held the
     # fact; its row was reinforced instead) or a dry run.
@@ -1062,6 +1069,9 @@ class MemoryClearOutput(BaseModel):
     total: int  # sum across all tables
     # Live rows in scope that carried a lock in force and were left alone.
     locked_skipped: int = 0
+    # Live rows in scope that were left because a person pinned or verified them and the
+    # namespace's `memory_protection` lets only a person's own call delete one.
+    skipped_protected: int = 0
 
 
 class MemoryTouchInput(_Identity):
@@ -1256,6 +1266,9 @@ class _MemoryListEntry(
         # An org that never synced an instruction file pays no tokens for the field.
         if not self.instruction_refs:
             data.pop("instruction_refs", None)
+        # Only a row the namespace's protection covers says so.
+        if not self.protected:
+            data.pop("protected", None)
         without_unscoped_fields(data)
         without_unset_code_state(data)
         without_unset_trust(data, self)
@@ -1286,6 +1299,9 @@ class _MemoryListEntry(
     pinned: bool = False
     verified_by: str = ""
     verification: str = "none"  # human | process | stale | none
+    # True where the namespace's `memory_protection` is `people` and a person pinned the
+    # row or verified its current text: only a person may change it. Left out otherwise.
+    protected: bool = False
     # Who said it and whether anyone decided it, as on memory.get; derived from `tags`,
     # `memory_type`, `pinned` and `verification`. `stage` rides every projected entry.
     said_by: SaidBy = ""

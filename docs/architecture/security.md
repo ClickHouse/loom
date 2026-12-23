@@ -1754,7 +1754,7 @@ its policy generation.
 
 A namespace's `memory_protection` (`loom.namespaces.memory_protection`: `''` is off, and
 any other stored value, `people` among them, reads as on) keeps a memory a person stands
-behind from every caller but a person. No op sets it. The admission of a memory commit
+behind from every caller but a person. The admission of a memory commit
 enforces it beside the review rule, under either authority, whoever the row belongs to
 and in every scope.
 
@@ -1778,7 +1778,8 @@ and in every scope.
 - **What stands beside it.** Reads would rank an agent's pin above the person's row, so
   an agent's new pin, and a new text or scope under a pin an agent made, answer the same 423
   while a pinned row a person stands behind holds the key and scope under another identity
-  (`pin_guard.pin_refusal`). A `memory.bulk_set` answers such an entry in `skipped_pinned`.
+  (`pin_guard.pin_refusal`). A `memory.bulk_set` answers such an entry in
+  `skipped_protected`.
 - **An agent's word keeps the person's.** An agent's pin over a person's stays the person's.
   An agent's `memory.verify` over a person's attestation of the same text moves
   `confirmed_at` alone, and its `memory.set` of the same text over a protected row keeps the
@@ -1790,8 +1791,8 @@ and in every scope.
   protected row as a duplicate of a near one (`protection.undemoted`). A `memory.bulk_set`
   entry that repeats the text and changes no pin, expiry, sensitivity, scope or stage writes
   no row, whatever repository it names. One that changes any of them is stored as sent,
-  except that one with no scope keeps the row's `repo:` tags, and under the rule the commit
-  refuses the batch when that weakens the row.
+  except that one with no scope keeps the row's `repo:` tags, and under the rule one that
+  weakens the row is left out of the batch.
 - **Who a pin belongs to.** A person's own call that asks for the pin makes an agent's pin
   theirs. A pin a write only carries keeps its maker (`provenance.carried_pin`): a rename
   that keeps the text (`memory.move`), `decision.outcome` and a correction in
@@ -1804,15 +1805,36 @@ and in every scope.
 - **Before the first write.** The commit reads both rules in one statement an organisation
   (`review_gate.rules_for`) with sequential consistency and no cache, and a read that
   fails refuses with 503 `OVERLOADED`. `decision.review` and `memory.verify` of a decision
-  store a review record first, so they ask before it (`protection_gate.refuse_early`): a
-  stored record is judged, and the review worker writes what it says inside
-  `protection.exempt("review_record")`. The sensitivity sweep labels what its detector reads
-  as a secret inside `protection.exempt("sensitivity")`; nothing else is exempt.
+  store a review record first, so they ask before it (`protection_gate.refuse_early`), and
+  so do a delete, which journals its removal first, `memory.move` and
+  `memory.dedup_resolve`, whose first write would stand after a refusal of the second.
 - **One read a pass.** `memory.set`, `memory.update` and `memory.bulk_set` hand a rule they
   read before their commit to it (`review_policy.known`), so one answer judges the write.
   Under Postgres they take the policy generations before that read, so a rule changed after
   it stops the commit.
-- **Sign-in off.** No call can be told from a person's, so the rule judges none.
+- **Skip and count.** An operation or a worker over many memories asks once
+  (`protection_gate.skipper`) and leaves each protected row, counted in
+  `loom.memory.protected` and, where the operation answers, in `skipped_protected`. The
+  commit stays behind it: a row that turns protected in between is refused there, and is
+  one more row left, never a failed call.
+- **Exempt.** `protection.exempt(cause)` is opened by a handler or a worker's tick, never
+  by a store function, for one of seven causes: what a stored review record says
+  (`review_record`), the label of a secret the sensitivity sweep's detector reads
+  (`sensitivity`), an erasure, a redaction, a memory's own expiry (`retention`), the
+  import of an exported instance (`restore`) and the removal of a source
+  (`source_purge`).
+- **Every writing op has a class.** `protection.ROUTES` names what the rule does in each op
+  that can change a memory (`checked`, `skips_and_counts`, `exempt`) and lists the modules
+  that skip or are exempt. `tests/unit/test_memory_protection_routes.py` fails for an op
+  or a module it does not name.
+- **Turning it on and off** (`namespace.admit_person_rule`, which also judges the review
+  rule). Only the person's own call changes it: a token they made for an agent would
+  otherwise turn it off and then change what it protects. `people` waits until every live
+  process runs `MEMORY_PROTECTION_MIGRATION`
+  ([rolling-upgrade rule 705](rolling-upgrades.md#the-rules)). The write, its audit row
+  (`namespace.memory_protection`) and the generations it moves are the review rule's.
+- **Sign-in off.** No call can be told from a person's, so the rule judges none, and the
+  server logs at start the namespaces whose stored rule rests.
 - **The cost** is the review rule's read, also for the commits that rule does not cover: a
   private write, a person's write through an agent, and an agent's or a worker's delete,
   rejection or proposal. Under Postgres those commits hold the policy generation too, so a

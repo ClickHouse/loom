@@ -23,9 +23,10 @@ from server.core.hashing import hash_text
 from server.core.nesting import MAX_NESTING, nests_past
 from server.identity.app.request_scope import request_narrowed
 from server.memory.app import suite_holds
+from server.memory.domain import protection
 from server.memory.domain.delete_marks import copied_trace, set_aside_marked
 from server.memory.domain.redaction_lineage import is_content_hash
-from server.memory.store import pg_memory
+from server.memory.store import pg_memory, protection_gate
 from server.memory.store.lifecycle import hear_new_rows
 from server.memory.store.rows import identity_key
 from server.settings import settings
@@ -222,6 +223,24 @@ async def without_erased(
     erased = await pg_memory.erased_ids(org, namespace, [m.memory_id for m in memories])
     kept = [m for m in memories if m.memory_id not in erased]
     return kept, len(memories) - len(kept)
+
+
+async def without_protected(
+    org: str, namespace: str, rows: Sequence[dict[str, Any]], *, ch: Any
+) -> tuple[list[dict[str, Any]], int]:
+    """The restore's rows less those over a memory of `namespace` only a person may change,
+    and how many it left out. A namespace whose rule does not judge the call, as one the
+    restore creates, reads no head."""
+    if not rows or not await protection_gate.of(org, namespace, ch=ch):
+        return list(rows), 0
+    heads = await store.memory_rows_by_identity_keys(
+        [identity_key(r) for r in rows], ch=ch, sequential=True
+    )
+    protected = {k for k, head in heads.items() if protection.is_protected(head)}
+    kept = [r for r in rows if identity_key(r) not in protected]
+    if left := len(rows) - len(kept):
+        protection_gate.count_skipped("text", left)
+    return kept, len(rows) - len(kept)
 
 
 async def refuse_held(rows: Sequence[Mapping[str, Any]], *, ch: Any) -> None:

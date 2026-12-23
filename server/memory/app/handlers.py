@@ -81,6 +81,7 @@ from server.memory.app.get_output import (
     row_output,
     verdict_from_status,
 )
+from server.memory.app.protected_marks import mark_protected
 from server.memory.app.provenance import writer_actor
 from server.memory.app.upstream import RowUpstream, upstream_changes
 from server.memory.app.write import handle_memory_set
@@ -97,7 +98,7 @@ from server.memory.domain.resolved_head import assert_head_at
 from server.memory.domain.served import served_totals
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.domain.webhook_events import memory_change
-from server.memory.store import key_write_lock, pg_delete_checks
+from server.memory.store import key_write_lock, pg_delete_checks, protection_gate
 from server.memory.store.delete_checks import (
     WITHDRAWAL_MIGRATION,
     checked_state_sha256,
@@ -978,6 +979,7 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
     set_states([out], states)
     set_dependencies(out, states)
     apply_row_trust(out, trust, upstream_state=upstream_read.state)
+    await mark_protected(input.org, [(out, row)])
     await _read_flagged_fields(input, row, sha, out)
     return out
 
@@ -1160,6 +1162,8 @@ async def handle_memory_delete(
         assert_head_at(existing, expected_version)
     _lock.assert_unlocked(existing, "delete", op="memory.delete")
     assert_own_row(existing, op="memory.delete")
+    # Before the removal's record: replayed, it would delete a row this call may not.
+    await protection_gate.refuse_early([existing], "delete")
     # The version is drawn here, right before the insert: the vector retire skips rows at
     # or above it, so the later it is drawn the fewer late vector writes it leaves live.
     version = version_over(existing)
@@ -1273,6 +1277,7 @@ async def _delete_version_locked(
         return MemoryDeleteVersionOutput(tombstoned=False, reason="version_changed")
     _lock.assert_unlocked(existing, "delete", op="memory.delete_version")
     assert_own_row(existing, op="memory.delete_version")
+    await protection_gate.refuse_early([existing], "delete")  # as handle_memory_delete does
     version = version_over(existing)
     # The check this delete owes after its tombstone, recorded first: when the check
     # cannot run now, a retry or the delete_version_check worker runs it, so a write it
@@ -2079,11 +2084,13 @@ async def handle_memory_clear(input: MemoryClearInput) -> MemoryClearOutput:
             on_tombstoned=announce_page if subscribed else None,
         )
     locked_skipped = int(counts.pop("locked_skipped", 0) or 0)
+    skipped_protected = int(counts.pop("skipped_protected", 0) or 0)
     return MemoryClearOutput(
         cleared_at=naive_utc_now(),
         rows_affected=counts,
         total=sum(counts.values()),
         locked_skipped=locked_skipped,
+        skipped_protected=skipped_protected,
     )
 
 

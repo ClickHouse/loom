@@ -193,8 +193,9 @@ async def handle_namespace_snapshot(
 
 async def _restore_payload(
     input: NamespaceRestoreInput, version_base: int
-) -> tuple[list[dict[str, Any]], int]:
-    """Validate all restored values before the namespace or its grants change."""
+) -> tuple[list[dict[str, Any]], int, int]:
+    """Validate all restored values before the namespace or its grants change. Returns the
+    rows, and how many the restore leaves out as erased and as protected."""
     memories, erased = await memory_snapshot.without_erased(
         input.org, input.target_namespace, input.payload.memories
     )
@@ -207,6 +208,9 @@ async def _restore_payload(
             version_base=version_base,
             actor=writer_actor(),
         )
+    )
+    rows, protected = await memory_snapshot.without_protected(
+        input.org, input.target_namespace, rows, ch=get_client()
     )
     await blacklist_guard.enforce_rows(rows)
     # Its batches commit one by one: a restore past the org's memories limit is refused
@@ -221,7 +225,7 @@ async def _restore_payload(
     # Last: a refused restore leaves the target's namespace row, its grants and its
     # memory as they were, and writes no audit row, so the same snapshot restores later.
     await memory_snapshot.refuse_held(rows, ch=get_client())
-    return rows, erased
+    return rows, erased, protected
 
 
 async def _write_target_row(
@@ -353,7 +357,7 @@ async def handle_namespace_restore(
             )
 
         version_base = _time.time_ns()
-        rows, erased = await _restore_payload(input, version_base)
+        rows, erased, protected = await _restore_payload(input, version_base)
         now = naive_utc_now_seconds()
 
         # Only CREATE the namespace row when absent — an RMT insert over an
@@ -397,6 +401,8 @@ async def handle_namespace_restore(
         "grants": payload.grant_count,
         "erased_skipped": erased,
     }
+    if protected:
+        counts["skipped_protected"] = protected
     if reserved := len(payload.grants) - len(grants):
         counts["grants_public_reserved"] = reserved
 

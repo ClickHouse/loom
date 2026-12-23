@@ -113,6 +113,7 @@ POLICY_FIELDS = (
     "visibility",
     "retention_days",
     "review_policy",
+    "memory_protection",
     "curator_mode",
     "reminder_inbox",
     "proposal_policy",
@@ -281,6 +282,9 @@ What the settings `loom namespace show` prints first take:
                     deployment's retention
   review_policy     `off` or `independent`; only a signed-in person who administers
                     the namespace changes it
+  memory_protection `off` or `people`: with `people` only a person changes a memory
+                    a person pinned or verified; only a signed-in person who
+                    administers the namespace changes it
   curator_mode      `off`, `findings` or `assist`; `loom curator mode --help` lists
                     what `assist` sends to the deployment's model provider
   reminder_inbox    a task inbox the namespace owns; `reminder_inbox=` with nothing

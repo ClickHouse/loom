@@ -8,7 +8,7 @@ import contextlib
 import json
 import logging
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 
@@ -18,13 +18,13 @@ from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError
 from server.memory.app import graph_write_marks, suite_holds, webhooks
+from server.memory.domain import protection, suite_gate
 from server.memory.domain import rollback as svc
-from server.memory.domain import suite_gate
 from server.memory.domain.delete_marks import carried_trace, set_aside_trace
 from server.memory.domain.record_kinds import state_value
 from server.memory.domain.suite_gate import Held
 from server.memory.domain.webhook_events import EventType
-from server.memory.store import pg_memory
+from server.memory.store import pg_memory, protection_gate
 from server.memory.store.rows import stored_value_text
 
 log = logging.getLogger(__name__)
@@ -90,6 +90,35 @@ async def change_rows(
             now_s=int(now.timestamp()),
             ch=ch,
         )
+
+
+async def without_protected(
+    org: str, namespace: str, plan: svc.RollbackPlan, *, ch: Any
+) -> tuple[svc.RollbackPlan, int]:
+    """`plan` without the keys whose head only a person may change, and how many those are:
+    read with the plan, so a dry run counts them too. A namespace whose rule does not judge
+    the call reads no head."""
+    if not plan.changes or not await protection_gate.of(org, namespace, ch=ch):
+        return plan, 0
+
+    def key(a: svc.RollbackAction) -> store.IdentityKey:
+        return (org, namespace, a.agent, a.user_id, a.session_id, a.memory_key)
+
+    actions = [*plan.reinstate, *plan.remove]
+    protected: set[store.IdentityKey] = set()
+    for start in range(0, len(actions), _INSERT_BATCH):
+        heads = await store.memory_rows_by_identity_keys(
+            [key(a) for a in actions[start : start + _INSERT_BATCH]], ch=ch, sequential=True
+        )
+        protected |= {k for k, head in heads.items() if protection.is_protected(head)}
+    if protected:
+        protection_gate.count_skipped("text", len(protected))
+    kept = replace(
+        plan,
+        reinstate=[a for a in plan.reinstate if key(a) not in protected],
+        remove=[a for a in plan.remove if key(a) not in protected],
+    )
+    return kept, len(protected)
 
 
 async def held_by_suite(org: str, namespace: str, plan: svc.RollbackPlan, *, ch: Any) -> list[Held]:

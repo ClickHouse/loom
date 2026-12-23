@@ -42,10 +42,11 @@ from server.memory.app import capture_review, definition_allow, webhooks
 from server.memory.app.decision_trust import apply_page_trust, wanted_trust_fields
 from server.memory.app.review_routes import refuse_non_person
 from server.memory.domain import conflict_resolution as cr
-from server.memory.domain import review_policy
+from server.memory.domain import protection, review_policy
 from server.memory.domain.definitions import DEFINITION_KEY_PREFIX
 from server.memory.domain.sensitivity import HIGH
 from server.memory.domain.temporal_sql import PROPOSED_STATUS, SERVED_STATUSES
+from server.memory.store import protection_gate
 from server.memory.store.rows import stored_value_text
 from server.observability import degradations
 from server.operations.read_projection import project_rows
@@ -655,6 +656,9 @@ async def handle_conflicts_bulk_accept(
                 # The rule's answer for this item, in its words: no failure of the call.
                 results.append(_bulk_accept_result(item, "failed", review_policy.REVIEW_REQUIRED))
                 continue
+            if isinstance(e, protection.MemoryProtectedError):
+                results.append(_bulk_accept_result(item, "failed", protection.REASON))
+                continue
             degradations.partial("conflicts.bulk_accept", "item_unresolved", e)
             if isinstance(e, AdmissionContendedError):
                 result = _bulk_accept_result(item, "stale", "A memory changed during acceptance")
@@ -672,6 +676,7 @@ async def handle_conflicts_bulk_accept(
         resolved=sum(r.status == "resolved" for r in results),
         stale=sum(r.status == "stale" for r in results),
         failed=sum(r.status == "failed" for r in results),
+        skipped_protected=sum(r.reason == protection.REASON for r in results),
     )
 
 
@@ -737,6 +742,9 @@ async def _resolve_reviewed_pair(
             return _bulk_accept_result(item, "stale", "Memory revision or conflict changed")
         if _bulk_pair_is_protected(winner, loser):
             return _bulk_accept_result(item, "failed", "A memory is protected from bulk acceptance")
+        leaves = await protection_gate.skipper(input.org, input.namespace, "retire")
+        if leaves(winner) or leaves(loser):
+            return _bulk_accept_result(item, "failed", protection.REASON)
         # The resolver's own order and standing checks: a pair it would not retire is a
         # person's to decide one at a time (`conflicts.resolve`).
         action = await resolver._ordered_pair_action(

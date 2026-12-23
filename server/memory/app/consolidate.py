@@ -53,6 +53,7 @@ from server.memory.domain.entity_sentinels import SENTINEL_ENTITIES
 from server.memory.domain.lock import refuses_cross_key_retirement
 from server.memory.domain.memory_types import JUDGED_ALONE_TYPES
 from server.memory.domain.proposal_review import pending_review
+from server.memory.domain.protection import MemoryProtectedError, protected_sql
 from server.memory.domain.record_kinds import holds_reserved, reserved_sql
 from server.memory.domain.sensitivity import (
     Sensitivity,
@@ -60,7 +61,7 @@ from server.memory.domain.sensitivity import (
     sensitivity_tags,
     value_reads_high,
 )
-from server.memory.store import consolidation_runs
+from server.memory.store import consolidation_runs, protection_gate
 from server.memory.store import vector_index as memory_vector_index
 from server.memory.store.pg_memory import AdmissionContendedError, MemoryErased
 from server.memory.store.rows import next_version
@@ -438,6 +439,11 @@ WHERE m.org = {org:String}
   -- Pinned and locked rows stay out of a cluster; one pinned or locked
   -- since this read is left by `_held_since`.
   AND m.pinned = 0
+  -- nor is a memory only a person may change merged away (`guarded`: the namespace's rule
+  -- judges this call)
+  AND ({guarded:UInt8} = 0 OR NOT """
+    + protected_sql("m.")
+    + """)
   AND (m.lock_mode = '' OR (m.lock_until IS NOT NULL AND m.lock_until <= now()))
   -- a row judged alone (a definition, requirement, hypothesis or experiment) under
   -- another key is another row, never a revision to merge
@@ -500,6 +506,7 @@ async def candidates(
         "model": model,
         "unmerged": sorted(JUDGED_ALONE_TYPES),
         "sent": sorted(SENTINEL_ENTITIES),
+        "guarded": int(bool(await protection_gate.of(identity.org, identity.namespace, ch=ch))),
     }
     sql = await label_scope.filled(
         _CONSOLIDATION_CANDIDATES_SQL, params, org=identity.org, targets=[identity.namespace]
@@ -689,7 +696,8 @@ class _Forgotten(_Unmerged):
 
 class _HeldSince(_Unmerged):
     """A row the merge reads or writes over is not its to take: a merged row changed,
-    pinned, locked, redacted, deleted or erased since the read."""
+    pinned, verified where only people change protected memories, locked, redacted, deleted
+    or erased since the read."""
 
     drop, reason = "held_since_read", "a merged row changed since the read"
 
@@ -894,7 +902,7 @@ async def _write_canonical(
                 policy=policy,
                 on_commit=answer.mark_committed,
             )
-    except (AdmissionContendedError, MemoryErased) as e:
+    except (AdmissionContendedError, MemoryErased, MemoryProtectedError) as e:
         raise _HeldSince(canonical_key) from e
     except ChecksRequiredError as e:
         raise _ChecksRequired(canonical_key) from e
@@ -1019,7 +1027,7 @@ async def _retire_merged(
     held_ids: set[str] = set()  # a row deleted since is not held: it is gone
 
     def _skip_held(row: memory_repo.MemoryRow) -> bool:
-        if _held_since(row, merged[str(row.memory_id)]):
+        if _held_since(row, merged[str(row.memory_id)]) or leaves(row):
             held_ids.add(str(row.memory_id))
             return True
         return False
@@ -1029,8 +1037,9 @@ async def _retire_merged(
         return {"tombstoned_at": _ts, "expires_at": None, "version": version}
 
     # Under Postgres one moved head refuses the batch: read again, it is skipped as held.
-    # On ClickHouse nothing refuses it, so the first round writes.
+    # On ClickHouse only a protection turned on since refuses it.
     for _ in range(settings.pg_admission_rounds):
+        leaves = await protection_gate.skipper(input.org, input.namespace, "delete", ch=ch)
         try:
             await memory_repo.write_versions_by_ids(
                 input.org,
@@ -1042,7 +1051,7 @@ async def _retire_merged(
                 strong=True,
             )
             break
-        except (AdmissionContendedError, MemoryErased) as e:
+        except (AdmissionContendedError, MemoryErased, MemoryProtectedError) as e:
             versions.clear()
             held_ids.clear()
             log.info("memory.consolidate: merged rows moved; read again: %s", error_summary(e))

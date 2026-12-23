@@ -74,6 +74,7 @@ from server.memory.domain.memory_types import (
 from server.memory.domain.temporal_sql import LIVE_STATUSES
 from server.memory.domain.vector_index import state_spec
 from server.memory.store import conflicts as _conflicts_repo
+from server.memory.store import protection_gate
 from server.memory.store.conflict_candidates import (
     _PEER_ROWS_SQL,
     PEER_LIMIT,
@@ -1066,6 +1067,7 @@ async def apply_refines(
                 refuses_cross_key_retirement(row) or (skip_peer is not None and skip_peer(row))
             ),
             behind=behind,
+            protected=await protection_gate.skipper(org, namespace, "retire", ch=ch),
         )
         reason = reason or NEWEST_WINS_CONTRADICTION
         agent = str(getattr(new_row, "agent", "") or "")

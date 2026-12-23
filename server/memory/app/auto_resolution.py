@@ -102,9 +102,10 @@ class RetirementTracker:
     Pass `skip`, `written` and `unconfirmed` to `supersede_duplicates` /
     `write_versions_by_ids`. `skip` refuses a row `base` refuses
     (`server.memory.domain.lock`), a pinned row, a row that is no longer live
-    (`LIVE_STATUSES`) and a row whose standing is above the row it would retire behind
+    (`LIVE_STATUSES`), a row whose standing is above the row it would retire behind
     (`behind`: victim id -> that row's standing, from `app.standing.behind`; a victim
-    it does not name is judged against the lowest). `written` hears the rows whose
+    it does not name is judged against the lowest) and a row only a person may retire
+    (`protected`: the call's `protection_gate.skipper`). `written` hears the rows whose
     retirement the re-read confirmed, `unconfirmed` those it could not tell about.
     `retired(victims)` keeps the victims among both, the second marked `unconfirmed`,
     so a refused, vanished, overtaken or never-written row is never recorded. `rows`
@@ -116,9 +117,11 @@ class RetirementTracker:
         base: Callable[[MemoryRow], bool] | None = None,
         *,
         behind: Mapping[str, float] | None = None,
+        protected: Callable[[MemoryRow], bool] | None = None,
     ) -> None:
         self._base = base
         self._behind = behind or {}
+        self._protected = protected
         self.ids: set[str] = set()
         self.unconfirmed_ids: set[str] = set()
         self.rows: list[Mapping[str, Any]] = []
@@ -139,7 +142,7 @@ class RetirementTracker:
         if standing.outranks(standing.of_row(row), successor):
             self.outranked.append(row)
             return True
-        return False
+        return self._protected is not None and self._protected(row)
 
     def written(self, rows: Iterable[Mapping[str, Any]]) -> None:
         rows = list(rows)

@@ -708,9 +708,9 @@ batch form of the point write:
 - one insert per table, then links, projections and follow-row supersessions.
 
 Versions are nanosecond stamps, so last-writer-wins holds per key inside a batch. A
-blacklisted entry is skipped, not raised; pinned and locked keys come back in
-`skipped_pinned` and `skipped_locked`. One hash-only `memory.bulk_set` audit row records
-the write.
+blacklisted entry is skipped, not raised; pinned, locked and protected keys come back in
+`skipped_pinned`, `skipped_locked` and `skipped_protected`. One hash-only
+`memory.bulk_set` audit row records the write.
 
 An entry that repeats a key's stored bytes writes a version only when it names a new
 sensitivity, adds a pin or sets `ttl_seconds`; otherwise it counts in `skipped_unchanged`.

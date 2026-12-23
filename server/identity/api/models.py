@@ -343,6 +343,20 @@ class NamespaceRegisterInput(BaseModel):
             "None keeps the stored rule."
         ),
     )
+    memory_protection: Literal["off", "people"] | None = Field(
+        default=None,
+        description=(
+            "Who may change a memory a person pinned or verified: `off` (the default), any "
+            "writer, or `people`, only a person on their own call. Under `people` an agent, "
+            "a service account or a background worker that would delete, reword, retire, "
+            "unpin or weaken one is refused with 423 `LOCKED`, reason `memory_protected`, "
+            "and a bulk operation leaves it and counts it in `skipped_protected`. Only a "
+            "signed-in person who administers the namespace changes it, and it turns on "
+            "only on a server that requires sign-in, once every replica runs a build that "
+            "keeps it (503 `OVERLOADED`, reason `rollout_incomplete`, until then). "
+            "None keeps the stored rule."
+        ),
+    )
     # The namespace's archive; each written once every replica runs its migration (503
     # `OVERLOADED` until then).
     archived_on: ArchivedOnField = None
@@ -372,6 +386,8 @@ class NamespaceRegisterOutput(BaseModel):
     retention_applies_by: datetime | None = None
     # The review rule stored by this write: `off`, or the stored word.
     review_policy: str = "off"
+    # The memory protection stored by this write: `off`, or the stored word.
+    memory_protection: str = "off"
     # The namespace's document rules as stored, when the call named `document_repo`,
     # `document_auto_anchors`, `protected_prefixes` or `document_review`; None otherwise.
     document_rules: DocumentRulesOut | None = None
@@ -412,6 +428,9 @@ class _NamespaceEntry(BaseModel):
     # Whether new shared memory from a writer who is not a person is refused: `off` for
     # a row that never set the rule, else the stored word (`independent`).
     review_policy: str = "off"
+    # Whether only a person may change a memory a person pinned or verified: `off` for a
+    # row that never set the rule, else the stored word (`people`).
+    memory_protection: str = "off"
     # False when user-correction counting is off here; None when never set.
     user_corrections: bool | None = None
     # False when link and kind suggestions are off here; None when never set.
@@ -436,6 +455,19 @@ class NamespaceListOutput(AudienceEcho):
 class NamespaceGetInput(ReplyResume, PerItemInput, AudienceInput):
     org: str
     namespace: str
+    # True asks for `protected_counts`, which only an administrator of the namespace is
+    # answered.
+    protected_counts: bool = False
+
+
+class ProtectedCounts(BaseModel):
+    """The memories the namespace's `memory_protection` keeps from agents under `people`,
+    each counted once."""
+
+    # Pinned by a person.
+    pinned: int
+    # Not pinned by a person, and verified by one with its current text.
+    verified: int
 
 
 class NamespaceGetOutput(AudienceEcho):
@@ -541,6 +573,15 @@ class NamespaceGetOutput(AudienceEcho):
     # Whether new shared memory from a writer who is not a person is refused: `off` for
     # a row that never set the rule, else the stored word (`independent`).
     review_policy: str | None = None
+    # Whether only a person may change a memory a person pinned or verified: `off` for a
+    # row that never set the rule, else the stored word (`people`).
+    memory_protection: str | None = None
+    # Whether every replica runs a build that keeps the protection, which `people` waits
+    # for.
+    memory_protection_ready: bool = False
+    # Only when the input asks and the caller administers the namespace; None too when they
+    # could not be counted in time or are too many to count.
+    protected_counts: ProtectedCounts | None = None
     # Per-tag configuration rows (retention, dedup threshold, hot quota, conflict policy);
     # empty when none are registered.
     tag_registry: list[dict[str, Any]] | None = None
@@ -1029,9 +1070,10 @@ class NamespaceRestoreOutput(BaseModel):
     snapshot_id: str
     # `memories`, `types` and `grants` as the payload counted them, and `erased_skipped`,
     # how many of its memories an erasure had removed from the target (always 0 under
-    # ClickHouse), and `grants_public_reserved`, its grants to the reserved subject
-    # `public` left out, when there were any; on a replay, the counts its first restore
-    # recorded.
+    # ClickHouse), and when there were any, `skipped_protected`, its memories left out
+    # because only a person may change the one the target holds (`memory_protection`), and
+    # `grants_public_reserved`, its grants to the reserved subject `public` left out; on a
+    # replay, the counts its first restore recorded.
     counts: dict[str, int]
 
 
@@ -1074,6 +1116,9 @@ class NamespaceRollbackOutput(BaseModel):
     skipped_no_head: int = 0
     # Keys created after as_of that are already tombstoned.
     skipped_already_gone: int = 0
+    # Keys left as they are: a person pinned or verified the memory, and the namespace's
+    # `memory_protection` lets only a person's own call change one.
+    skipped_protected: int = 0
     # More keys differ than max_keys; call again (or narrow memory_keys).
     truncated: bool = False
     # Up to 20 planned moves (`memory_key`, `agent`, `action`, `version_from`, `version_to`).
