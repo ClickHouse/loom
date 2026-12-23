@@ -24,7 +24,7 @@ from server.auth.directory import ClassificationUnavailable, repositories_read_o
 from server.auth.fail_closed import note_answered_unverified, noting_failures
 from server.auth.jwt import AuthInfo
 from server.code.app.audit_names import listed_namespaces
-from server.core import ch, mode_steps, pg
+from server.core import ch, mode_steps, pg, request_work
 from server.core.ch_params import has_one_of, one_of
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.errors import (
@@ -724,6 +724,7 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
     await _audit_high_rows(input.org, mem_rows)
     await _audit_high_rows(input.org, conv_rows, _CONVERSATION_SUBJECT)
     await _audit_high_rows(input.org, thread_rows, _THREAD_SUBJECT)
+    _note_exported(input, (mem_rows, know_rows, conv_rows, thread_rows, evt_rows, aud_rows))
 
     counts = {
         "memory": mem_count,
@@ -763,6 +764,23 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
         agent_events=ErasureExportSection(rows=evt_rows, count=evt_count, truncated=evt_trunc),
         audit_log=ErasureExportSection(rows=aud_rows, count=aud_count, truncated=aud_trunc),
     )
+
+
+def _note_exported(
+    input: ErasureExportInput, sections: tuple[list[dict[str, object]], ...]
+) -> None:
+    """Note the namespaces the export serves from as its run's reads
+    (`request_work.note_served`): the one a namespace export names, which its answer
+    speaks of even where it holds no row, and that of each row it serves. The answer can
+    hold every section at `section_limit`, too many values for the record to read back
+    from it."""
+    if input.scope_type == "namespace":
+        request_work.note_served(input.scope_value)
+    for rows in sections:
+        for row in rows:
+            namespace = row.get("namespace")
+            if isinstance(namespace, str):
+                request_work.note_served(namespace)
 
 
 async def _reads_unnamed(auth: AuthInfo | None, row_org: str, namespace: str) -> bool | None:

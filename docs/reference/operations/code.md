@@ -1008,6 +1008,10 @@ Before editing, read source, tests and notes.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
+| `overlay_unused` | `list[OverlayUnused]` | The changed files the answer did not use, each with the reason. |
+| `overlay_changes` | `list[OverlayChangeWire]` | What the edits changed among the rows this answer read (at most 200). |
+| `overlay_changes_more` | `int` | How many changes `overlay_changes` leaves out. |
+| `overlay_changes_known` | `bool` | True when the sent text was compared with the index. |
 | `lead` | `list[dict[str, Any]]` | code.symbol only (code.edit_context never reads it), first on the wire: for the first function, method, class or type definition outside test files and documents, what a text search cannot answer. {symbol, path, line, callers, tested… |
 | `definitions` | `list[CodeUnit]` | Up to 10 name matches, or the members matched by file clues, fitted to `token_budget`. |
 | `lessons_left_out` | `int` | Whole linked lessons omitted to preserve definitions within an explicit request budget. |
@@ -1033,6 +1037,8 @@ Before editing, read source, tests and notes.
 | `names_not_read` | `list[str]` | code.edit_context with a `diff`, or `names` and a `token_budget`: up to 256 names it did not answer, in the diff's or the batch's order, to send as `names`, eight per call, with the same `at_commit` and `token_budget`: one per definition… |
 | `names_not_listed` | `int` | code.edit_context with a `diff`: how many names it neither answered nor lists, the runs in no definition past the bound among them; send a smaller diff for them. |
 | `read_sources` | `list[CodeEditReadSource] \| None` | Edit context only. |
+| `overlay` | `bool` | code.symbol only, on the wire when a working tree was sent: true = a definition of a file in `working_files` has its lines, signature and body from that text (tier `overlay`, no `body_hash`) and the ids of its index row, and one in… |
+| `overlay_head_sha` | `str` | `working:` and a digest of what was sent. |
 
 ## `code.enclosing`
 
@@ -1583,6 +1589,9 @@ Tell loom what you did with a code answer, by its trace_run_id: 'used_in_answer'
 | `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `include_lessons` | `bool` | `True` | Attach `lessons`: the memories about the answer's top files (for code.context_pack, a `task` briefing's only). |
 | `lesson_namespaces` | `list[str]` | *(computed)* | The memory namespaces `lessons` reads besides the repository's team rules (over MCP the caller's memory home, filled in); one the caller cannot read is skipped. |
+| `working_files` | `dict[str, str]` | *(computed)* | Repo-relative path -> the file's full text as the checkout holds it, for each edited or new file (at most 50, within the request body cap). |
+| `working_deleted` | `list[str]` | *(computed)* | Repo-relative paths the checkout no longer holds, a renamed file's old path included (at most 200): their index rows are left out of the answer. |
+| `working_diff` | `str` | `''` | The unified diff of the same edits (at most 1,500,000 characters): its hunks say which functions were modified. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | `''` | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -1596,10 +1605,14 @@ Tell loom what you did with a code answer, by its trace_run_id: 'used_in_answer'
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
+| `overlay_unused` | `list[OverlayUnused]` | The changed files the answer did not use, each with the reason. |
+| `overlay_changes` | `list[OverlayChangeWire]` | What the edits changed among the rows this answer read (at most 200). |
+| `overlay_changes_more` | `int` | How many changes `overlay_changes` leaves out. |
+| `overlay_changes_known` | `bool` | True when the sent text was compared with the index. |
 | `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`; each row {path, memory_key, namespace, excerpt, code_state}, with `rev`, `first_written`, `changed_since`, `code_moved`, `dependencies_changed`… |
 | `lessons_left_out` | `int` | How many rows about those files the lessons' token cap or a cut left out, with the rows another row read for the answer supersedes. |
 | `path` | `str` | The repo-relative path read, normalised from the request. |
-| `entries` | `list[dict[str, Any]]` | source order: {kind, qualified_name, signature, start_line, end_line, tier} |
+| `entries` | `list[dict[str, Any]]` | source order: {kind, qualified_name, signature, start_line, end_line, tier}; every entry of a file sent in `working_files` comes from its text, with tier `overlay` |
 | `total` | `int` | declarations found for the requested kinds |
 | `returned` | `int` | Entries in `entries`. |
 | `elided` | `int` | Declarations left out because `token_budget` ran out (`total - returned`). |
@@ -1612,6 +1625,9 @@ Tell loom what you did with a code answer, by its trace_run_id: 'used_in_answer'
 | `head_truncated` | `bool` | True when the fixture is longer than the `head` returned; omitted with `head`. |
 | `as_of` | `dict[str, Any]` | Provenance + freshness: branch, commit, indexed_at, lag_commits (int, -1 unknown), stale (bool: lag > LOOM_CODE_STALE_AFTER_COMMITS). |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
+| `overlay` | `bool` | On the wire only when a working tree was sent: true = the file is answered as the checkout has it, from its text when that was sent and is not in `overlay_unused`. |
+| `overlay_head_sha` | `str` | `working:` and a digest of what was sent. |
+| `overlay_note` | `str` | Says that the edits delete the file; omitted for any other file. |
 
 ## `code.path_guards`
 
@@ -2599,6 +2615,9 @@ Find an exact definition by name or path:line.
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
 | `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
+| `working_files` | `dict[str, str]` | *(computed)* | Repo-relative path -> the file's full text as the checkout holds it, for each edited or new file (at most 50, within the request body cap). |
+| `working_deleted` | `list[str]` | *(computed)* | Repo-relative paths the checkout no longer holds, a renamed file's old path included (at most 200): their index rows are left out of the answer. |
+| `working_diff` | `str` | `''` | The unified diff of the same edits (at most 1,500,000 characters): its hunks say which functions were modified. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | `''` | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -2633,6 +2652,10 @@ Find an exact definition by name or path:line.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
+| `overlay_unused` | `list[OverlayUnused]` | The changed files the answer did not use, each with the reason. |
+| `overlay_changes` | `list[OverlayChangeWire]` | What the edits changed among the rows this answer read (at most 200). |
+| `overlay_changes_more` | `int` | How many changes `overlay_changes` leaves out. |
+| `overlay_changes_known` | `bool` | True when the sent text was compared with the index. |
 | `lead` | `list[dict[str, Any]]` | code.symbol only (code.edit_context never reads it), first on the wire: for the first function, method, class or type definition outside test files and documents, what a text search cannot answer. {symbol, path, line, callers, tested… |
 | `definitions` | `list[CodeUnit]` | Up to 10 name matches, or the members matched by file clues, fitted to `token_budget`. |
 | `lessons_left_out` | `int` | Whole linked lessons omitted to preserve definitions within an explicit request budget. |
@@ -2658,6 +2681,8 @@ Find an exact definition by name or path:line.
 | `names_not_read` | `list[str]` | code.edit_context with a `diff`, or `names` and a `token_budget`: up to 256 names it did not answer, in the diff's or the batch's order, to send as `names`, eight per call, with the same `at_commit` and `token_budget`: one per definition… |
 | `names_not_listed` | `int` | code.edit_context with a `diff`: how many names it neither answered nor lists, the runs in no definition past the bound among them; send a smaller diff for them. |
 | `read_sources` | `list[CodeEditReadSource] \| None` | Edit context only. |
+| `overlay` | `bool` | code.symbol only, on the wire when a working tree was sent: true = a definition of a file in `working_files` has its lines, signature and body from that text (tier `overlay`, no `body_hash`) and the ids of its index row, and one in… |
+| `overlay_head_sha` | `str` | `working:` and a digest of what was sent. |
 
 ## `code.symbol_history`
 

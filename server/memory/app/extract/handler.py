@@ -385,6 +385,7 @@ async def _set_record_from_messages(
         written=[r.model_copy() for r in written],
         refused=[*forgotten, *refused_facts(results)],
         proposed=list(getattr(bulk_out, "proposed", None) or []),
+        skipped_protected=list(getattr(bulk_out, "skipped_protected", None) or []),
         tokens_in=llm.tokens_in,
         tokens_out=llm.tokens_out,
         llm_provider=llm.provider,
@@ -880,6 +881,8 @@ async def _set_from_messages(
         foresight=int(getattr(state, "foresight", 0) or 0),
         forgotten=int(getattr(state, "forgotten", 0) or 0),
         forgotten_keys=list(getattr(state, "forgotten_keys", []) or []),
+        # Once a key: a forget request names one the batch then writes a replacement under.
+        skipped_protected=list(dict.fromkeys(state.skipped_protected)),
         forget_requests=int(getattr(state, "forget_requests", 0) or 0),
         about_other=int(getattr(state, "about_other", 0) or 0),
         premise_facts=int(getattr(state, "premise_facts", 0) or 0),

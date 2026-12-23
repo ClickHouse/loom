@@ -10,7 +10,6 @@ statement in. The handlers name no engine: they read the adapter.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
@@ -100,7 +99,9 @@ def _promql_options(i: LiveSourceAddInput) -> str:
 
 
 def _promql_fields(engine_json: str) -> Mapping[str, Any]:
-    return {"promql": json.loads(engine_json or "{}")}
+    """The stored options as the `promql` add field: the validated model, which an admin's
+    view and a re-add's merge take without validating it again."""
+    return {"promql": promql.options_of(engine_json)}
 
 
 def _promql_mode(i: LiveSourceAddInput) -> str:

@@ -112,6 +112,13 @@ class SettingNames:
         """The caps profile's own stamp: the digest of the caps it holds."""
         return f"{self.prefix}loom_analyst_caps_digest"
 
+    @property
+    def every(self) -> frozenset[str]:
+        """The scope settings and the profiles' stamps."""
+        return frozenset(
+            {self.org, self.ns, self.exp, self.sig, self.version, self.digest, self.caps_digest}
+        )
+
 
 # Logged statement text is cut to "(removed N characters)"; the formatted copy,
 # which the cut misses, is not written. Cloud pins log_queries but not these.
@@ -456,8 +463,9 @@ def key_spellings(key: bytes) -> list[str]:
 
 
 # A hex literal in a policy's text, as written or TSV-escaped: the key and
-# its pads are spelled so.
-KEY_LITERAL = re.compile(r"unhex\(\\?'([0-9A-Fa-f]+)\\?'\)")
+# its pads are spelled so. The closing quote is optional: a syntax error quotes
+# the statement cut to 160 characters, which can end inside a literal.
+KEY_LITERAL = re.compile(r"unhex\(\\?'([0-9A-Fa-f]+)(?:\\?'\))?")
 
 
 def _hmac_sql(key: bytes, payload: str) -> str:
@@ -648,12 +656,10 @@ def entity_sql(
     one, then every grant and role the user holds outside the allowlist
     (`granted` and `roles` are what it holds now) is revoked, and then the
     event views are written, and then the allowlist is granted, since a table's revoke
-    also takes the column grants
-    under it. The profile's pins come after every policy, so on an upgrade
-    the older profile's `log_queries = 0` holds until no policy has the pads
-    in clear, and before every grant, so a new pin is in force before the
-    grant it guards. A private table keeps a policy that reads nothing. The
-    stamp comes last, so a write cut short is written again by the next boot.
+    also takes the column grants under it. The profile's pins come after every
+    policy and before every grant, so a new pin is in force before the grant it
+    guards. A private table keeps a policy that reads nothing. The stamp comes
+    last, so a write cut short is written again by the next boot.
     The main profile inherits the operator's profile `inherit` ('' for none) first,
     so Loom's pins and caps win over it. `db` is already quoted."""
     user = f"`{ANALYST_USER}`"
@@ -792,6 +798,27 @@ def profile_missing(code: int | None, text: str, profile: str) -> bool:
         and bool(profile)
         and (f"`{profile}`" in text or f"'{profile}'" in text)
     )
+
+
+# ClickHouse's refusal of a setting a statement changes names the setting at the head of
+# its message, after the user's name on some versions: SETTING_CONSTRAINT_VIOLATION for
+# one a profile holds CONST or bounds, READONLY for one a readonly profile holds.
+_REFUSED_SETTING = {
+    452: re.compile(r"(?:\S+: )?Setting (\S+) should(?: not|n't) be "),
+    164: re.compile(r"(?:\S+: )?Cannot modify '([^']+)' setting "),
+}
+_MESSAGE_HEAD = "DB::Exception: "
+
+
+def refused_setting(code: int | None, text: str) -> str:
+    """The setting ClickHouse refused a statement for changing, or '' for any other
+    error. Only the head of the message counts: what follows can quote the statement."""
+    pattern = _REFUSED_SETTING.get(code) if code is not None else None
+    head = text.find(_MESSAGE_HEAD)
+    if pattern is None or head < 0:
+        return ""
+    m = pattern.match(text, head + len(_MESSAGE_HEAD))
+    return m.group(1) if m else ""
 
 
 def error_cause(code: int, name: str | None, text: str, *, profile: str = "") -> tuple[str, str]:

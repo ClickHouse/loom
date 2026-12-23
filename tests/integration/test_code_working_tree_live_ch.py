@@ -24,7 +24,7 @@ from tests.integration.test_code_overlay_live_ch import (
 
 pytestmark = pytest.mark.asyncio
 
-RUN, IDLE = "pkg.app::run", "pkg.app::idle"
+RUN, IDLE, REST = "pkg.app::run", "pkg.app::idle", "pkg.app::rest"
 LOAD, STORE = "pkg.util::load", "pkg.util::store"
 # `load` is no longer called by `run`, `store` is one line lower, `idle` calls `load`
 EDITED = APP_TEXT.replace("    load()\n", "    a = 1\n    b = 2\n").replace(
@@ -84,6 +84,35 @@ async def test_a_deleted_file_leaves_the_calls_of_its_functions_unresolved(
     assert cited["citations"][0]["verdict"] == "unresolved"
 
 
+async def test_a_definition_and_an_outline_are_read_from_the_sent_text(
+    indexed: str,  # noqa: F811
+) -> None:
+    before = await _ask("code.symbol", indexed, name=RUN)
+    now = await _ask("code.symbol", indexed, name=RUN, working_files={APP: EDITED})
+    [was], [unit] = before["definitions"], now["definitions"]
+    assert unit["body"] == "def run():\n    a = 1\n    b = 2\n    return store()"
+    assert (unit["start_line"], unit["end_line"], unit["tier"]) == (4, 7, "overlay")
+    assert unit["unit_id"] == was["unit_id"]
+    assert _changes(now) == []  # it starts where it did
+    # one that only the text has, one it no longer has
+    text = EDITED.replace("def idle", "def rest")
+    new = await _ask("code.symbol", indexed, name="rest", working_files={APP: text})
+    assert _changes(new) == [("added", "", REST, 0, 10)]
+    gone = await _ask("code.symbol", indexed, name=IDLE, working_files={APP: text})
+    assert gone["definitions"] == []
+    assert [c["qualified_name"] for c in gone["candidates"]] == [REST]
+    assert _changes(gone) == [("removed", "", IDLE, 9, 9)]
+
+    outline = await _ask("code.outline", indexed, path=APP, working_files={APP: EDITED})
+    assert [(e["qualified_name"], e["start_line"], e["end_line"]) for e in outline["entries"]] == [
+        (RUN, 4, 7),
+        (IDLE, 10, 11),
+    ]
+    assert _changes(outline) == [("moved", "", IDLE, 9, 10)]
+    deleted = await _ask("code.outline", indexed, path=APP, working_deleted=[APP])
+    assert (deleted["entries"], deleted["overlay_note"]) == ([], "deleted in the sent files")
+
+
 async def test_nothing_sent_is_written(
     indexed: str,  # noqa: F811
     ch_client: Any,
@@ -115,6 +144,8 @@ async def test_nothing_sent_is_written(
             ("code.callers", {"name": LOAD}),
             ("code.callees", {"name": RUN}),
             ("code.impact", {}),
+            ("code.symbol", {"name": RUN}),
+            ("code.outline", {"path": APP}),
             ("code.verify_citations", {"text": f"{APP}:11"}),
             ("code.review_brief", {"store": True}),
         ):

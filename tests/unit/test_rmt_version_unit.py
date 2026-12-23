@@ -24,6 +24,12 @@ _NOT_A_VERSION = {
     # `turn_ms`: a transcript turn's time, compared with the plugin's off-record spans,
     # which are milliseconds (`turnMs`); no table stores it.
     "server/cli/client_state.py": 1,
+    # `row_key`: an audit row's `ts` in a verification walk's keyset, bound back through
+    # `fromUnixTimestamp64Milli`; no table stores it.
+    "server/insights/store/audit.py": 1,
+    # `_millis`: a link's newest assertion time in its place in a node's served links; no
+    # table stores it.
+    "server/knowledge/domain/item_links.py": 1,
     # `deleted_ms`: a tombstone's time, compared with an audit row's
     # `toUnixTimestamp64Milli(ts)`; no table stores it.
     "server/knowledge/store/deletions.py": 1,

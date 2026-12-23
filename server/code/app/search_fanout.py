@@ -14,7 +14,10 @@ gets only what is left of that budget, so queueing never stretches the reply pas
 (`fanout_timeout_ms`, `budget_left`). Every namespace is authorized before anything
 runs, because the transport bound only `namespace`: one unreadable namespace refuses
 the whole request; nothing is silently dropped. A repository group's members arrive
-authorized (`groups.scope_of`, on the caller's own grants), up to 16 of them.
+authorized (`groups.scope_of`, on the caller's own grants), up to 16 of them. Each
+namespace authorized here counts as one the reply serves from (`request_work.note_served`),
+whatever its search finds: the run's record of its reads names every namespace the answer
+speaks of.
 
 Under an audience that narrows what the caller reads, the list is authorized on the
 caller's own grants, then cut to the namespaces the audience reads, and only those are
@@ -46,7 +49,7 @@ from server.code.app import shipments
 from server.code.app.search_legs import resolve_deadline_ms
 from server.code.domain import deadline as code_deadline
 from server.code.domain.repo_groups import MAX_GROUP_MEMBERS
-from server.core import cut_deadline
+from server.core import cut_deadline, request_work
 from server.core.ch import stops_when_cut
 from server.core.listed_names import quoted_name, quoted_names
 from server.core.read_envelope import LegCoverage, present_coverage
@@ -273,7 +276,8 @@ def _audience_coverage(out: CodeSearchOutput, n: int | None) -> None:
 async def authorize(org: str, namespaces: list[str], *, op: str = "code.search") -> None:
     """Fail closed: every namespace must be readable by the principal, else the request
     is refused (403) — never trimmed to the readable subset. Shared with the presence
-    mode of code.symbol / code.grep."""
+    mode of code.symbol / code.grep. Once admitted, each counts as one the reply serves
+    from."""
     from server.auth.authz import row_in_scope, scope_refusal
     from server.operations.base import Role
 
@@ -292,6 +296,8 @@ async def authorize(org: str, namespaces: list[str], *, op: str = "code.search")
             org,
             *refused,
         )
+    for ns in namespaces:
+        request_work.note_served(ns)
 
 
 async def readable_subset(
@@ -301,7 +307,8 @@ async def readable_subset(
     "not_readable"}`. Only for namespaces LOOM added on its own (a release-branch fan-out,
     a trunk or sibling namespace); a list the caller named goes through `authorize`, which
     fails closed. One whose grant could not be read is skipped too and noted
-    (`identity: fanout_unverified`), naming no namespace."""
+    (`identity: fanout_unverified`), naming no namespace. Each readable one counts as one
+    the reply serves from."""
     from server.auth.authz import row_reach
     from server.observability import degradations
     from server.operations.base import Role
@@ -310,6 +317,8 @@ async def readable_subset(
     if None in verdicts:
         degradations.partial("identity", "fanout_unverified")
     readable = [ns for ns, ok in zip(namespaces, verdicts, strict=True) if ok]
+    for ns in readable:
+        request_work.note_served(ns)
     skipped = [
         {"namespace": ns, "reason": "not_readable"}
         for ns, ok in zip(namespaces, verdicts, strict=True)

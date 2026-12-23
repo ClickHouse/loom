@@ -166,6 +166,18 @@ describe("Bots rows", () => {
     expect(rowOf("b2").getAllByRole("cell")[2]).toHaveTextContent("–");
   });
 
+  it("shows a read-only bot's companion writer and derivation flags in the server's words", async () => {
+    const flags = { ...bot().flags!, read_only: true, companion_writer: "writer", declares_derivation: true };
+    api.adminListBots.mockResolvedValue(
+      page([bot({ label: "read-only, writes through writer, declares derivation", flags })]),
+    );
+    render(<Bots />);
+    await screen.findByRole("table", { name: "Bots" });
+    expect(rowOf("b1").getAllByRole("cell")[2]).toHaveTextContent(
+      "read-only, writes through writer, declares derivation",
+    );
+  });
+
   it("words the use within the reader's view, an unread ledger and an answer without a window", async () => {
     api.adminListBots.mockResolvedValueOnce(page([bot({ use: { requests: 2, cost_usd: 0.5 } })]));
     const { unmount } = render(<Bots />);

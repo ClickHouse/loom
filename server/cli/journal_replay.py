@@ -1057,7 +1057,11 @@ class _Run:
                 written_before=before,
                 ch=self.ch,
             )
-        return "applied", f"{counts.get('loom.memory', 0)} memory rows tombstoned"
+        done = f"{counts.get('loom.memory', 0)} memory rows tombstoned"
+        if left := counts.get("skipped_protected", 0):
+            # The record does not say whether a person cleared, whose clear took these too.
+            return "re-issue", f"{done}, {left} that only a person changes left"
+        return "applied", done
 
     async def _read_registry(self) -> None:
         """A redaction checks the code registry (`require_registry_read`), which only a

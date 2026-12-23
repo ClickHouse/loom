@@ -1037,6 +1037,7 @@ def _recorder(seen: list[dict[str, Any]]) -> Any:
         ns,
         rows,
         *,
+        indexed=None,
         agent,
         user_id,
         started,

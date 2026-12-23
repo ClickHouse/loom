@@ -143,15 +143,13 @@ class Chunk:
     # The speakers of the turns a chat's or a transcript's chunk holds, as the text shows
     # them, in the order they first speak.
     speakers: tuple[str, ...] = ()
+    # The exact lookup keys `<kind>:<value>` a source extractor's key output gave the
+    # passage (`item_keys.assign`); () for a passage no key extractor matched.
+    keys: tuple[str, ...] = ()
 
     @property
     def breadcrumb(self) -> str:
         return SEPARATOR.join(self.section_path)
-
-    @property
-    def keys(self) -> tuple[str, ...]:
-        """A text chunk has no exact lookup keys."""
-        return ()
 
     @property
     def meta(self) -> dict[str, object]:

@@ -4283,7 +4283,7 @@
           "maximum": 10000,
           "minimum": 10,
           "type": "integer",
-          "description": "The distinct extractor matches one item keeps across its extractors, in profile order, 10 to 10,000; the rest are counted per item and extractor (`capped`)."
+          "description": "The distinct extractor matches one item keeps, 10 to 10,000, in profile order: its extractors with a link or mention output share one allowance, the rest counted per item and extractor (`capped`), and those with a key output share another, the rest giving no key and counted in a dry run's totals (`key_capped`)."
         },
         "knowledge_extractors_per_source_max": {
           "default": 64,
@@ -5277,7 +5277,7 @@
         "latency_budget_multiplier": {
           "default": 1.0,
           "type": "number",
-          "description": "Scales every op's p99 budget (OP_BUDGETS_P99_MS in server/settings/catalog.py, tuned for local CH) at the comparison site, and sets the entity identity read's timeout (50 ms times this; past it a read matches names as written and lists identity_unavailable) and the upstream notes read's (50 ms times this; past it a read lists no upstream change and names upstream_unavailable). Set e.g. 20.0 on Cloud so SLO alerts don't fire on baseline RTT, name-matching reads keep their clusters and reads name changed upstreams."
+          "description": "Scales every op's p99 budget (OP_BUDGETS_P99_MS in server/settings/catalog.py, tuned for local CH) at the comparison site, and sets the entity identity read's timeout (50 ms times this; past it a read matches names as written and lists identity_unavailable), the upstream notes read's (50 ms times this; past it a read lists no upstream change and names upstream_unavailable) and the one that confirms names_replaced (100 ms times this; past it a read leaves the field out and names names_replaced_unread). Set e.g. 20.0 on Cloud so SLO alerts don't fire on baseline RTT, name-matching reads keep their clusters and reads name changed upstreams."
         },
         "latency_budget_overrides": {
           "default": "",
@@ -8842,6 +8842,13 @@
           "type": "string",
           "description": "Who sees the presence of runs in namespaces they cannot read, which shows at most the person, agent, client, namespace, branch, files and symbols, state, check results, open questions and PR numbers of an active run, and the start, outcome and requirement ids of a run linked to a PR; never goals, summaries, replies or commands. \"maintainers\" (admins of the repository's code namespace; its other readers get anonymous overlaps), \"readers\" (every reader of its code index, who then sees unpushed branch names and paths) or \"off\". No one outside a restricted namespace sees its runs. Advertised in GET /v1/health as run_presence_scope."
         },
+        "run_reads_retention_days": {
+          "default": 30,
+          "maximum": 365,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Days a run's record of the namespaces it read is kept: a run begun within it may be continued (`run.begin` `parent_run`), and an older one reads as unknown. Rows carry their expiry from the write, so a change applies to rows written after it."
+        },
         "run_stuck_fail_streak": {
           "default": 3,
           "maximum": 50,
@@ -10053,6 +10060,13 @@
           "type": "integer",
           "description": "Seconds between re-reads of which vector columns are coded and which coded tables carry patch parts. A write that embeds reads again on its own when the reading is older than a few seconds (codes_state.FRESH_READING_S)."
         },
+        "vector_cold_read_ms": {
+          "default": 150,
+          "maximum": 60000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Milliseconds of server time at which one statement of a document search's vector leg names the leg's read cold (`tier: cold` in coverage)."
+        },
         "vector_index_builds_in_flight": {
           "default": 2,
           "maximum": 32,
@@ -10228,6 +10242,13 @@
           "minimum": 10000,
           "type": "integer",
           "description": "The scan threshold of tracker items, 10,000 to 50,000,000. Reserved: nothing reads it yet."
+        },
+        "vector_scan_concurrent_read_min_rows": {
+          "default": 1024,
+          "maximum": 10000000,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Rows below which ClickHouse reads a range on one thread, sent on every vector-ranked read; 0 sends nothing, so the engine's default (163,840) applies."
         },
         "vector_search_quantized_codes": {
           "default": true,

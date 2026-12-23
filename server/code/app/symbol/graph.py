@@ -574,7 +574,7 @@ async def graph_seeds(
             span_attrs(sp, results=len(overlay.symbols) if overlay.ok else 0)
     with code_span(f"{direction}.resolve") as sp:
         seeds = await _resolve_symbols(repo, org, ns, symbol_id=input.symbol_id, name=input.name)
-        seeds = _with_overlay_seeds(seeds, overlay, input.name)
+        seeds = _with_overlay_seeds(seeds, overlay, input.name, input.symbol_id)
         span_attrs(sp, results=len(seeds), tier=tier_of(seeds))
     return seeds, overlay
 

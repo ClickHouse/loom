@@ -672,6 +672,19 @@ _PATHS: dict[str, PathRule] = {
             "past it again"
         ),
     ),
+    # The upkeep of a clustered document copy (`vector_ivf_maintenance`), and the
+    # generations an erasure's re-centre leaves unserved.
+    "knowledge.vector_upkeep": PathRule(
+        "housekeeping",
+        frozenset({"loom.chunk_ivf", "loom.vector_centroids"}),
+        "worker",
+        reason=(
+            "moves coded-copy rows into another cluster, each deleted row's key held under "
+            "the cluster it moved to; drops a moved row whose source a purge took meanwhile, "
+            "the copies a stopped split made of rows still in place, and the centroid "
+            "generations no read routes by"
+        ),
+    ),
     "knowledge.document_purge": PathRule(
         "housekeeping",
         # A whole purge also takes the rest of `document_purge.WHOLE_ONLY`: the address's
@@ -1455,13 +1468,29 @@ def _kind(table: str) -> str:
     return table.removeprefix("loom.")
 
 
+def refuse_keyed_apart(table: str) -> None:
+    """Under the Postgres authority, refuse the table's own stored-row read of a table whose
+    head keys its rows apart from the ClickHouse table (in `PG_GOVERNANCE_TABLES`, not
+    `in_postgres`): its caller passes the head's rows (`governed_write`'s `stored`). Its
+    ClickHouse rows are not the head: a narrowing compared with them could be read as no
+    change, and its restrictive record never written. The unit suite's stand-in for the
+    read refuses by this too (`tests/unit/conftest.py`)."""
+    if pg.enabled() and table in PG_GOVERNANCE_TABLES and not TABLE_KEYS[table].in_postgres:
+        raise RuntimeError(
+            f"{table}'s Postgres head keys its rows apart from its ClickHouse table: "
+            "pass the head's rows as the governed write's stored rows"
+        )
+
+
 async def stored_rows(
     table: str, rows: Sequence[Mapping[str, Any]], pg_conn: Any = None, *, client: Any = None
 ) -> Sequence[Mapping[str, Any]]:
     """The stored rows of the keys `rows` name, read from the table's store at sequential
     consistency, never a cache: a Postgres head on the caller's connection when there is
-    one, else ClickHouse's newest version, through `client` when given."""
+    one, else ClickHouse's newest version, through `client` when given. Refused under the
+    Postgres authority for a head keyed apart (`refuse_keyed_apart`)."""
     spec = TABLE_KEYS[table]
+    refuse_keyed_apart(table)
     keys = list(rows_by_key(table, rows))
     if not keys:
         return []

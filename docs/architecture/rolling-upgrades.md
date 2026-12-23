@@ -458,7 +458,8 @@ in ClickHouse as before.
     written since the saga's census (orphan row links). Of the saga's steps it runs two
     again: `read_receipts.delete`, bounded to the receipts that landed after the saga's
     census ([read receipts](read-receipts.md#erasure)), and `shared_versions.delete`,
-    bounded to the versions stamped before that census (rule 158). It touches nothing
+    bounded to the versions stamped before that census (rule 158). It also re-centres
+    the clustered document copies such an erasure left (rule 730). It touches nothing
     else:
     data written in the scope after the erasure finished, its links included, stays,
     tombstoned by `memory.delete` or not.
@@ -15918,7 +15919,7 @@ in ClickHouse as before.
      change or reset the embedder only once every replica runs N
      ([provider reconfiguration](provider-reconfiguration.md#activation-and-admission)).
      Before a rollback, stop the last process of N, empty the table and delete its
-     namespaces' `copy/documents` and `generation` state rows
+     namespaces' `copy/documents`, `generation`, `maintenance` and `recentre` state rows
      ([rollback](../operations/upgrades.md#rollback)): N-1's erasure does not reach the
      table, and a `ready` row kept over the emptied table would have N, once upgraded to
      again, read the namespace from a copy that lacks its rows. With them gone, N
@@ -16249,8 +16250,12 @@ in ClickHouse as before.
      depends on the table:
      - `memory_protection` and `clean_up_auto` of `loom.namespaces`: under the ClickHouse
        authority a `namespace.register` that N-1 serves writes the row without them, which
-       turns both off, as it does a curator mode (rule 80). Postgres keeps them. So set
-       them once every replica runs N, and check them after a rollback.
+       turns both off, as it does a curator mode (rule 80). Postgres keeps them. So
+       `people` is refused with 503 `rollout_incomplete` until every live process runs
+       `372_memory_protection_gate.sql`, the first build whose bulk operations and workers
+       leave a protected memory and go on
+       (`server.memory.domain.protection.MEMORY_PROTECTION_MIGRATION`); `off` waits for
+       none. After a rollback under ClickHouse, check the rule and set it again.
      - `pinned_by`, `verified_via` and `confirmed_at` of a memory: ClickHouse rows keep
        them (rule 2). N-1's rewrite of a Postgres head drops them: the pin and the
        verification then read as a person's, and the text as never confirmed. In
@@ -16261,7 +16266,8 @@ in ClickHouse as before.
        person's withdraw undid for N included, so the attestation it projects from one
        protects the decision until N projects it again.
      - A commit N-1 serves reads no `memory_protection`: it stores an agent's change of a
-       protected memory.
+       protected memory. A build that enforces the rule and does not skip refuses a whole
+       bulk call because of one protected row.
      - `changed_at`, `deps_changed`, `deps_more` and `deps_checked_commit` of
        `loom.memory_code_links`: N-1's rewrite of a link resets all four. N reads the time
        of a mark without one as the link's last check, and an empty `deps_checked_commit`
@@ -16730,14 +16736,14 @@ in ClickHouse as before.
      (`370_copy_backfill_gate.sql`, no statement; `vector_copy.COPY_BACKFILL_MIGRATION`):
      N's user and namespace erasure of `loom.chunk_ivf` waits out every back-fill batch
      and training begun inside `vi.COPY_FILL_LIMIT_SECONDS` of its start, which the
-     back-fill stamps on the namespace's `copy/documents` row, and the user erasure has
-     that row forget the generation a back-fill trained before it deletes the
-     namespace's centroids. N-1, a build that runs migrations 361 and 363 but not this
-     one, waits out neither: beside it a batch that read a user's chunk rows before the
-     erasure would write their copy rows back after its delete, and a training that
-     sampled them would write its centroids back. So N's back-fill begins only once
-     every live replica of every deployment runs migration 370
-     (`machines.fleet_at_cached`), which also puts every writer past 361; until then
+     back-fill stamps on the namespace's `copy/documents` row, and the user erasure
+     deletes the centroids a back-fill trained on a sample of `loom.chunks` that no read
+     serves yet, then has that row forget their generation. N-1, a build that runs
+     migrations 361 and 363 but not this one, waits out neither: beside it a batch that
+     read a user's chunk rows before the erasure would write their copy rows back after
+     its delete, and a training that sampled them would write its centroids back. So N's
+     back-fill begins only once every live replica of every deployment runs migration
+     370 (`machines.fleet_at_cached`), which also puts every writer past 361; until then
      the status, the gauge and `loom doctor` count its namespaces `waiting`. The
      fleet's read of the heartbeats is its own, so the gate opens in a workers child,
      which keeps no replica list. N's publication of an embedding rebuild clears the
@@ -16812,7 +16818,137 @@ in ClickHouse as before.
      ClickHouse authority nothing changes. No gate holds the rollout, and the mixed-version
      gate does not check this rule.
 
-727. **A Go module the tier moved past without building** (no migration): N's
+727. **A decision of a branch's inheritance keeps the registry row's `updated_at`** (no
+     migration; no stored form; no wire change). N's refresher writes a decided
+     `inherits_trunk_access` and a new `version`, and keeps every other column of the
+     branch's registry row as stored, `updated_at` among them, in ClickHouse and on the
+     Postgres head. N-1's writes the time of the decision into `updated_at`. The
+     registrar of either build orders a registry row's `updated_at` against its
+     directory row's to tell which row holds the newer access, so a row that N-1 decided
+     reads to it as written at the decision, until the row's next access change. A
+     `code.repo.set_access` on the branch writes both rows with the access it names.
+     Rollback: nothing stored differs in form.
+     `tests/unit/test_code_repo_decision_time.py` and `tests/unit/test_pg_code_repos.py`
+     check N's side; the mixed-version gate does not check this rule.
+
+728. **A person erasure reads an included mirror by every stored version**
+     (`371_speaker_mirror_versions_gate.sql`, no statement;
+     `scopes.MIRROR_VERSIONS_MIGRATION`): in each mirror a `speaker` erasure includes,
+     N's saga reads every document any stored version of which names the person by
+     email, Slack id or upstream id, not only those whose head does. It records `erased`
+     one whose head no longer holds the person, or has none, and purges the versions
+     below its head, or every row under a deleted head that does not name them by a name
+     alone; the mirror line counts those too, and N's census counts such a document the
+     saga did not record and reopens `speaker.rewrite`. N-1 reads a mirror by its heads
+     alone: it leaves the versions below a head edited or deleted since the preview, and
+     its census counts none of them. So N's confirmation that includes a mirror line
+     answers 503 `OVERLOADED`, reason `rollout_incomplete`, until `machines.fleet_at`
+     says every live replica runs migration 371, which implies 327 (rule 607), erasing
+     nothing; and N stores such a scope with `mirror_versions: true`, a top-level key
+     N-1's parser refuses, as it refuses any key it does not know (rule 695). An N-1
+     replica that resumes a saga N started fails it before any step, having erased
+     nothing more, and N-1's `erasure.status` and `erasure.list` read the scope as
+     unreadable and show it to an org-wide admin only; N's
+     `loom erasure-re-verify --resume` finishes it, after a rollback once N serves
+     again. A scope with no included mirror holds no such key and runs on either build
+     alike. A scope N-1 stored with an included mirror parses on N: N resumes it reading
+     the mirror by every version from the step it resumes at, and its census, which ends
+     every run, counts what a step N-1 completed left there, so the next resume runs
+     that step again. When N-1 then runs `speaker.purge_versions` of such a saga, it
+     purges the documents N recorded `erased` there but leaves them out of the mirror
+     line's count, which a platform admin alone reads. N-1's release runner judges a
+     held mirror document N recorded `erased` by every match: once its hold is released
+     while N-1 serves, a head that names the person by a name alone is rewritten, or
+     removed for good when deleted, as is a deleted head written since the hold, where N
+     keeps the head and purges only the rows below it. It does nothing for a held
+     deleted head that holds no turn or participant of the person and that no `erased`
+     record names, such as one held for its title alone or one written during the hold
+     over a document held: the head and every row below it stay, where N removes the
+     first and purges below the second. The fence form of a speaker saga is unchanged,
+     so N-1's fences hold N's sagas as before. A saga a build before 371 completed with
+     a mirror included may have left such versions: once N serves alone,
+     `loom erasure-re-verify --completed-since <time> --resume` counts them and runs the
+     steps that own them again. `tests/unit/test_speaker_prepare_refusals.py`,
+     `tests/unit/test_speaker_scope.py` and `tests/unit/test_speaker_saga_steps.py`
+     check N's side; the mixed-version gate does not check this rule.
+
+729. **Extractor key outputs key a synced item's chunks, and `kinds` takes a key kind**
+     (no migration: `key_kinds` in a source's `p_profile` row, a `keys` part among a
+     derivation record's digests, and the chunks' existing `keys`; wire change): N-1
+     refuses an add, and an apply or a dry run that sends `extractors` or `container`,
+     whose profile holds a key output (422 `extractor_output_unsupported`), and takes a
+     change of its other keys. Under a profile N applied with one, N-1's derive
+     writes the extractor's mentions and links, skips its key outputs and defers
+     nothing, and N-1's sync writes store unkeyed chunks and records with no `keys`
+     part. N's sync and catch-up do not compare that write-path class, so such an item
+     keeps its unkeyed chunks until N writes it again, and a record N-1 rewrites drops
+     its `keys` part, which N's next sync write of the item stamps again. N-1 reads a key
+     kind in a search's or a document set's `kinds` as a kind no source has and answers
+     an empty page or set, with nothing in `ignored_args`: send a key kind once every
+     replica runs N. N-1 keeps the profile row's `key_kinds` as a key a later build wrote
+     and writes it back on its own apply, so an apply on N-1 that removes a profile's last
+     key output leaves the source declaring those kinds: a search on N still selects it
+     by them and finds the chunks that still hold their keys, until N applies the profile
+     again. N's `extractors` digest leaves out an extractor whose outputs are all keys,
+     which N-1's covers, so under a profile with one each build reads the other's records
+     behind and derives those copies again, up to 2,000 a turn, until every replica runs
+     N. A rollback leaves the chunk keys, which N-1 matches by no search and erases with
+     their chunks, and the records' `keys` parts and the rows' `key_kinds`, which it
+     ignores; its derive skips the stored key outputs as during the roll
+     ([links](links.md#profiles-and-trust)). The mixed-version gate checks N-1's sync
+     write and derive under N's profile with a `mention` and a `key` output
+     (`key_outputs_across`); `tests/unit/test_item_links_write_keys.py`,
+     `tests/unit/test_source_filter.py` and
+     `tests/unit/test_source_profile_extractors.py` check N's side.
+
+730. **An erasure N-1 runs deletes coded-copy rows without re-centring their clusters**
+     (no migration): N's copy step, `chunk_ivf.recentre`, moves each cluster an erased
+     row was in to the mean of its rows left, under the namespace's clusters lease, and
+     deletes every generation but the serving one. N-1's step, `chunk_ivf.delete`,
+     resets each `ivf` namespace around its delete, so the namespace trains again, and
+     deletes every generation of each namespace that holds a row or a document of the
+     erased user (of the erased namespace, under a legal hold's filter), emptying its
+     `generation` row but for the ids, so the copy is read as one cluster until a build
+     trains it again. A saga either build resumes runs the other's step again, which
+     finds nothing more to delete. N-1 takes no clusters lease, and N's split and
+     assignment, which copy rows within the copy, neither stamp a batch N-1 waits out
+     nor stop at its reset: beside an erasure N-1 runs they can copy back a row it
+     deletes. N's build stops at N-1's reset as before. The other way round, N's erasure
+     writes no reset, so an `ivf` build N-1 runs does not stop at it: a rewrite batch
+     that begins after N's fill wait can read a row N is deleting and insert it again
+     under its cluster, with the row's `created_at`. N's re-centre also deletes the
+     generation of a build under way where the erased user wrote; an N-1 build whose
+     generation is gone fails its turn each pass until N's pass trains it again. N-1's
+     erasure also empties the `generation` row of a namespace where N's split has
+     switched, maybe after its moved-row deletes began: N's split then goes on with them
+     and keeps the rows it copied under their new ids, which a read of the copy as one
+     cluster scans and the next training files, where undoing it would delete the only
+     rows of the keys whose former rows are gone. Once N-1 stops serving,
+     `loom erasure-re-verify --completed-since <rollout start> --resume` (rule 14), for
+     each completed saga whose `steps_completed` names `chunk_ivf.delete`, re-centres
+     every clustered copy of its scope (of every namespace of the org, for a user) whose
+     centroids were all last taken before the saga's census (its `generation` row's
+     `trained_at`, which a re-centre or a split keeps, or the `recentred_at` such a run
+     stamps), and each that still holds a copy row of the scope written before it, among
+     them a row either release copied back, from the rows left beside the documents a
+     legal hold covers, then deletes those rows. A saga only N ran is left as it is. Run
+     it with `--completed-since` at the rollout of the release that first clustered a
+     copy (migration 363) to cover the erasures before this release too. A generation
+     N-1 served may be no mean of the rows each of its ids holds (a first training's
+     last mean step takes each sample row by the centroids before it), so a re-centre of
+     only the clusters an erasure touched could leave an erased vector in another; N-1
+     names no generation `of_members` on its `generation` row, and N's first re-centre
+     of one, by an erasure, the upkeep, a split's end or the re-verify, moves every
+     cluster of it, over as many holds of the clusters lease as that takes. N-1's
+     retired-version purge, document purge and delete of a write's own chunk versions
+     record no cluster in the `recentre` state row, which N-1 never reads: a version N-1
+     deletes leaves its vector in its cluster's centroid until that cluster is next
+     re-centred, split or trained. `tests/unit/test_erasure_ivf_recentre.py` checks the
+     re-verify and the first re-centre of a generation N-1 served, and
+     `tests/unit/test_ivf_maintenance.py` a split whose `generation` row N-1 emptied
+     after its deletes began; the mixed-version gate does not check this rule.
+
+731. **A Go module the tier moved past without building** (no migration): N's
      `code_scip_go_delta` marks each changed file of it that holds compiler rows, and
      every such file of it when the window changed its own `go.mod` or `go.sum`, a
      `go.work` or `go.work.sum` in its directory or above it, or, below a `go.work` the
@@ -16820,7 +16956,7 @@ in ClickHouse as before.
      value `unbuilt:` and the run's base), before it moves `scip_commit_go`, and a later
      run from that base that builds the module ends the mark, also for a file whose change
      was reverted, which no apply names, unless the file's fast-tier row holds bytes the
-     run's target lacks: the mark then becomes the target's revision mark (rule 728), one
+     run's target lacks: the mark then becomes the target's revision mark (rule 732), one
      an unbuilt mark may have replaced. N-1 reads
      the mark as in force, as it reads any non-empty one, and empties it when it applies
      the file. A base build older than rule 150 neither reads nor empties any mark, and
@@ -16851,7 +16987,7 @@ in ClickHouse as before.
      lacks or the batch's read of the builds' manifests passed 100,000 names before that
      build's. It takes and
      gives up the namespace's
-     file-rows fence (rule 728) before its first read, then inside the fence reads the rows
+     file-rows fence (rule 732) before its first read, then inside the fence reads the rows
      stamped since and writes the
      watermark, stamped two seconds before the second it took the fence in again. N-1's
      apply worker writes no mark, takes no fence and stamps the watermark when it writes
@@ -16890,7 +17026,7 @@ in ClickHouse as before.
      module it would run from a commit, or does not run: unless a run of the pass builds
      the module in full, the pass marks each file of the module with compiler rows
      (`scip_stale:go:<path>`, value `unbuilt:` and an empty base) before its move, keeps
-     a mark that stands there other than a revision mark (rule 728), which the move can
+     a mark that stands there other than a revision mark (rule 732), which the move can
      end, ends none of the module's marks after the move, and leaves the module owed in
      full past it. N also keeps each other entry another pass wrote there after its read:
      a module it does not name stays owed from that entry's base past its move unless a
@@ -16993,7 +17129,7 @@ in ClickHouse as before.
      N-1 alone, until a window N runs that changes the file or that config, or N's next
      full run. The mixed-version gate does not check this rule.
 
-728. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
+732. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
      compiler delta of any tier but the JVM's marks each file it applied whose fast-tier
      row, no newer than the tier's watermark, was indexed at a commit the delta's commit
      does not contain, with a blob other than the file's there, by the entry's mirror
@@ -17008,7 +17144,7 @@ in ClickHouse as before.
      commit, where N-1 reads the rows by their age. An apply that finds the row covered ends
      the mark, and so does a later N move that finds the row holding the bytes of the mark's
      commit; a Go module that does not build replaces the mark with its unbuilt one (rule
-     727), and so does an uploaded Go batch for a file of a module whose `go.mod` or
+     731), and so does an uploaded Go batch for a file of a module whose `go.mod` or
      `go.sum` changed, or in the directory of a `go.work` or `go.work.sum` that did or below
      it, or in that of any `go.work` of the batch's commit where any `go.mod` or `go.sum`
      changed, and a batch past an unbuilt window for a file it marks. N's fast tier stamps every live file row, and inserts it, inside the namespace's
@@ -17476,6 +17612,11 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   `loom_op`, are applied by this build; a base build that does not know the field names
   it in `ignored_args`, on which the Python SDK raises `NotAppliedError`
   (`recheck_across`, rule 674; a base build that knows it answers as this build does);
+- this build applies a source profile whose extractor has a `mention` and a `key`
+  output, and the base build's sync write of an item that matches it, run in the base
+  build's tree, derives the `mentions` link, defers no document and leaves the item's
+  record `current` (`key_outputs_across`, rule 729; skipped where the base build runs no
+  reference extractor);
 - `cost.summary` grouped by `model` on this build books the ledger row of an op each
   build served, which called no model, under `''`, and splits a row stored with
   `cost_by_model` into one row per model whose costs sum to the op's, counting the op,

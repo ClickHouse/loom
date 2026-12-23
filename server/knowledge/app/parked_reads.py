@@ -378,6 +378,7 @@ async def written_since(
         words=words,
         tokens=words,
         source_homes=request.sources.homes if request.sources is not None else (),
+        kind_keys=request.kind_keys(),
     )
     ch = get_client()
     where, params = await search._where(query, ch)

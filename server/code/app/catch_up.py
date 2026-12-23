@@ -6,9 +6,11 @@ called changed definitions, the runs linked to it that the caller reads or sees 
 presence, its decisions and a summary of those runs' checks.
 
 A position is a read receipt (`server.memory.app.read_receipts.note_catch_up`), written
-only when the call asks with `remember`; a read moves nothing. The list starts after the
-pair `(merged_at, pr_number)` of the position, so a page that ends between two pull
-requests merged in one second loses neither (`server.code.domain.catch_up`).
+only when the call asks with `remember`, and only once the reply may leave
+(`read_receipts.once_served`): a list its run's record refuses moves nothing, and a read
+moves nothing. The list starts after the pair `(merged_at, pr_number)` of the position,
+so a page that ends between two pull requests merged in one second loses neither
+(`server.code.domain.catch_up`).
 
 Like `code.why`, the op is gated in the handler: a repository whose code namespace the
 caller cannot read answers as one that is not indexed, and a linked run in a namespace
@@ -58,7 +60,7 @@ from server.core.datetimes import naive_utc_now_seconds as _now
 from server.core.errors import ValidationError
 from server.identity.app.policy_gate import gate_row
 from server.memory.app.code_plane_reads import PER_PATH_ROWS, decisions_for_paths
-from server.memory.app.read_receipts import catch_up_watermark, note_catch_up
+from server.memory.app.read_receipts import catch_up_watermark, note_catch_up, once_served
 from server.observability import degradations
 from server.observability.budgets import request_time_left_s
 from server.settings import settings
@@ -168,9 +170,14 @@ async def handle_code_catch_up(input: CodeCatchUpInput) -> CodeCatchUpOutput:
             # A list from the caller's position ends past it; one from a date or a commit
             # can end before it.
             position = cu.encode_cursor(last["merged_at"], last["pr_number"])
-            out.remembered, out.remember_cause = await note_catch_up(
-                input, org, target.namespace, key, position, past_kept=since.kind == "last"
-            )
+            past_kept = since.kind == "last"
+
+            async def remember() -> None:
+                out.remembered, out.remember_cause = await note_catch_up(
+                    input, org, target.namespace, key, position, past_kept=past_kept
+                )
+
+            await once_served(remember)
     # The file or folder the list read, or the symbol's definition files.
     read = paths if kind == "symbol" else [scope]
     return _traced(out, input, org, key, read, rows, started)
