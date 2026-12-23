@@ -2093,11 +2093,16 @@ were last written at, `''` on a link they are not computed for.
   function or constant that `code_symbol_uses_hub_fan_in` or more definitions outside tests
   use, under all the signatures it had, is not recorded on the memories of its callers; a
   definition that uses several overloads of it counts once for each.
-- **Which definition.** An edge names its callee by symbol id, which holds the name and the
-  signature. Two C or C++ files may each define a function of one name and signature (a
-  static function, one in an anonymous namespace, `main`) under one id, whose row in the
-  index names one of the files. Code calls the one in its own file, and a link to either
-  takes the ids of its definition from the text of its own file.
+- **Which definition.** An edge names its callee by symbol id, which holds the name and
+  the signature. Two C or C++ files may each define a function of one name and signature
+  (a static function, one in an anonymous namespace, `main`) under one id, whose row in
+  the index names one of the files. Code calls the one in its own file. A link to either
+  takes the ids of its definition and what is declared inside it from the text of its own
+  file, and of the 200 call sites read for an id, those in the linked files come first. Go
+  qualifies a name by its package, not its file: two files of a package with no
+  `//go:build` line that define one function with one signature (`open_linux.go` and
+  `open_windows.go`) share an id, as do two `init` functions on the same line of two files
+  (`init@L<n>`), and the pass takes such a definition for the one its row names.
 - **A range.** The pass compares the two ends of each file changed since the head in
   `memory_deps_checked`, finds the callers of what differs through the edges, and compares
   each callee with its text at the commit the link was written against

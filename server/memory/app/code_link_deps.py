@@ -321,11 +321,13 @@ class _Dependencies:
             and a["anchored_commit"]
             and await self.files.has(a["anchored_commit"])
         ]
-        called = await self._called(known, head)
         spare = self.files.versions_left // 2
+        called, unread = await self._called(known, head, spare)
         read: list[tuple[LinkRow, dict[Place, ChangedCallee], list[Change]]] = []
         for a in known:
-            if self.files.versions_left <= spare and (read or a["path"] != known[0]["path"]):
+            if a["path"] == unread or (
+                self.files.versions_left <= spare and (read or a["path"] != known[0]["path"])
+            ):
                 left = max((k["path"] for k in known if k["path"] < a["path"]), default=after)
                 break
             changes = await self._changes_of(a, _callees(a, called), head)
@@ -353,18 +355,41 @@ class _Dependencies:
         await store.write_deps(rows, head)
         return left
 
-    async def _called(self, links: Sequence[LinkRow], head: str) -> Called:
-        """What the code of `links` calls or reads at `head`, utilities left out."""
+    async def _called(
+        self, links: Sequence[LinkRow], head: str, spare: int
+    ) -> tuple[Called, str | None]:
+        """What the code of `links` calls or reads at `head`, utilities left out, and the
+        path of the first C or C++ link whose file it did not read. Such a file gives the
+        link's own ids; it is read while the pass may read more than `spare` versions, and
+        the first link's whatever is left, as `_backfill` reads its links. The links from
+        the path it did not read on are left to the next pass."""
         linked = sorted({(a["path"], a["qualified_name"]) for a in links})
         ids = await code.symbol_ids_at(self.org, self.cns, linked, members=True)
         callers = {symbol_id for some in ids.values() for symbol_id in some}
+        unread = None
         for path, name in linked:
+            if not pathless(path):
+                continue
             # a C or C++ definition that shares its id with another file's may have its row
             # name that file (`_definition_called`): the link's own file gives its ids
-            if pathless(path):
-                prints = await self._prints(head, path) or {}
-                callers |= {i for p in prints.values() if _inside(p.name, name) for i in p.ids}
-        edges, full = await code.one_hop(self.org, self.cns, sorted(callers), direction="callees")
+            if (
+                self.files.versions_left <= spare
+                and path != linked[0][0]
+                and (head, path) not in self._read
+            ):
+                unread = path
+                break
+            prints = await self._prints(head, path) or {}
+            callers |= {i for p in prints.values() if _inside(p.name, name) for i in p.ids}
+        # an id that many files share, such as `main`'s, has its calls in the linked files
+        # read first, ahead of the others that fill its room
+        edges, full = await code.one_hop(
+            self.org,
+            self.cns,
+            sorted(callers),
+            direction="callees",
+            first_paths=sorted({path for path, _ in linked}),
+        )
         self.result.deps_cut += full
         callees = sorted({str(e["to_qualified_name"]) for e in edges})
         defs = sorted(
@@ -375,7 +400,7 @@ class _Dependencies:
         # by id: unrelated functions of two C files may have one name
         stored = await code.symbol_ids_at(self.org, self.cns, defs)
         at, _ = await self._by_id({place: stored.get(place, ()) for place in defs})
-        return Called(_by_caller(edges), at)
+        return Called(_by_caller(edges), at), unread
 
     async def _changes_of(
         self, a: LinkRow, places: Sequence[Place], head: str
@@ -516,8 +541,9 @@ class _Dependencies:
 
     async def _definition_called(self, path: str, place: Place, end: str) -> Place:
         """The definition that code in `path` calls where the index says `place`. Two C or
-        C++ files may each define a static function of one name and signature: they share an
-        id, whose row names one of the files, and each file calls its own."""
+        C++ files may each define a function of one name and signature (a static function,
+        one in an anonymous namespace, `main`): they share an id, whose row names one of the
+        files, and each file calls its own."""
         if path == place[0] or not pathless(path):
             return place
         own = (await self._prints(end, path) or {}).get(_local(place))

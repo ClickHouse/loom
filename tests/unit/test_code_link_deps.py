@@ -47,7 +47,8 @@ async def _defined(commit: str, path: str, name: str) -> Definition:
 class _Index(_State):
     """The definitions, edges and state of `loom.code_*` that a pass reads. An edge names
     the id its callee had when its caller was indexed, and an id two files share holds the
-    file indexed last, as a merged row does."""
+    file indexed last, as a merged row does. The sites of an id are read in `first_paths`
+    first, then in path order, as the statement orders them."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -76,7 +77,7 @@ class _Index(_State):
 
     async def edges_for_symbols(
         self, org: str, ns: str, ids: list[str], *, direction: str, per_match: int, limit: int,
-        production_only: bool, **_: Any,
+        production_only: bool, first_paths: Sequence[str] = (), **_: Any,
     ) -> list[dict[str, Any]]:  # fmt: skip
         self.reads.append("edges")
         of = "to_symbol_id" if direction == "callers" else "from_symbol_id"
@@ -86,7 +87,7 @@ class _Index(_State):
                 for e in self.edges
                 if e[of] in ids and not (production_only and is_test_path(e["path"]))
             ),
-            key=lambda e: e[of],
+            key=lambda e: (e[of], e["path"] not in first_paths, e["path"]),
         )
         return [e for _, some in groupby(rows, lambda e: e[of]) for e in list(some)[:per_match]][
             :limit
@@ -398,6 +399,83 @@ async def test_a_static_function_whose_row_names_its_namesake_has_its_callees_fo
     head = world.repo.commit({a: mine.replace("return 1", "return 2")})
     await world.follow(head)
     assert (world.marks(), world.links[0]["deps_checked_commit"]) == ([("check", head)], head)
+
+
+@pytest.mark.parametrize("computed", [True, False])
+async def test_a_class_whose_rows_name_its_namesake_has_the_callees_of_its_methods_followed(
+    world, computed
+):
+    """Fails when a link computed whole on a class takes from its file the ids of the class's
+    own name alone: `Visitor` and `Visitor::visit` of `a.cpp`, in an anonymous namespace,
+    share their ids with those of `b.cpp`, whose rows name `b.cpp`, so the change of `weigh`
+    that `visit` calls is never marked."""
+    a, b = "src/a.cpp", "src/b.cpp"
+    mine = "struct Node { int n; };\n\nnamespace {\nint weigh(Node &n) { return 1; }\n\n"
+    mine += "class Visitor {\n  void visit(Node &n) { weigh(n); }\n};\n}\n"
+    theirs = "struct Node { int n; };\n\nnamespace {\n"
+    theirs += "class Visitor {\n  void visit(Node &n) { n.n = 0; }\n};\n}\n"
+    base = world.repo.commit({a: mine, b: theirs})
+    await world.calls(base, (a, "visit"), (a, "weigh"))
+    for name in ("Visitor", "visit"):
+        world.index.holds(await _defined(base, b, name))
+    await world.follow(base)
+    await world.link(base, a, "Visitor", computed=computed)
+    head = world.repo.commit({a: mine.replace("return 1", "return 2")})
+    await world.follow(head)
+    assert (world.marks(), world.links[0]["deps_checked_commit"]) == ([("weigh", head)], head)
+
+
+async def test_the_calls_of_a_shared_id_are_read_from_the_linked_file_first(world, monkeypatch):
+    """Fails when the callee read cuts the sites of an id two files share in path order
+    alone: with room for one site an id, `parse` of `a.c` fills it, and the change of `check`
+    that `parse` of `z.c` calls is never marked on the link to `z.c`."""
+    monkeypatch.setattr(memory_links, "SITES_PER_SYMBOL", 1)
+    a, z = "src/a.c", "src/z.c"
+    mine = "static int check(char *s) { return 1; }\n"
+    mine += "static int parse(char *s) { return check(s); }\n"
+    theirs = mine.replace("check", "other")
+    base = world.repo.commit({a: theirs, z: mine})
+    await world.calls(base, (a, "parse"), (a, "other"))
+    await world.calls(base, (z, "parse"), (z, "check"))
+    await world.follow(base)
+    await world.link(base, z, "parse", computed=False)
+    head = world.repo.commit({z: mine.replace("return 1", "return 2")})
+    await world.follow(head)
+    assert world.marks() == [("check", head)]
+
+
+async def test_a_short_budget_reads_the_files_of_some_c_links_and_resumes(world, monkeypatch):
+    """Fails when a pass reads the file of every C link it may compute whatever it may still
+    read: with four versions, the first pass reads all six at the head. The links are all
+    computed over the passes that follow."""
+    files = [f"src/a{i}.c" for i in range(6)]
+    mine = "static int check(char *s) { return 1; }\n"
+    mine += "static int parse(char *s) { return check(s); }\n"
+    base = world.repo.commit(dict.fromkeys(files, mine))
+    for path in files:
+        await world.calls(base, (path, "parse"), (path, "check"))
+    changed = world.repo.commit(dict.fromkeys(files, mine.replace("return 1", "return 2")))
+    await world.follow(changed)
+    for path in files:
+        await world.link(base, path, "parse", computed=False)
+    head = world.repo.commit({"vendor/x.c": "int x;\n"})
+    read: list[tuple[str, str]] = []
+    parsed = memory_links.parsed
+
+    async def counted(org: str, cns: str, commit: str, path: str, **kw: Any) -> Any:
+        read.append((commit, path))
+        return await parsed(org, cns, commit, path, **kw)
+
+    monkeypatch.setattr(memory_links, "parsed", counted)
+    world.versions = 4
+    await world.follow(head)
+    assert 0 < len({path for commit, path in read if commit == head}) < len(files)
+    passes = 1
+    while world.mark != head:
+        await world.follow(head)
+        passes += 1
+        assert passes < 12
+    assert [world.marks(i) for i in range(6)] == [[("check", changed)]] * 6
 
 
 @pytest.mark.parametrize("computed", [True, False])
