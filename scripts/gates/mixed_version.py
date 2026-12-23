@@ -249,6 +249,11 @@ Then it writes from each build and reads from the other, and checks:
   source two days unverified as for a missing document; N-1 answers both
   without an error, which prints whether it served the copy, and stays ready
   after N set an override of the withhold setting;
+- a chat source whose private channels' copies their members read answers
+  `knowledge.source.list` and `inspect` to a platform admin and to the namespace's admin on
+  N-1 within what N answers the same caller, channel by channel and field by field, while
+  N shows that admin the channel by name, and neither build shows a viewer the channel or
+  its id (skipped where N-1 reads no private channel);
 - a preview of an assignment sent to an N-1 that does not serve it answers 404
   and neither build then lists a source of the name;
 - a worker turn N claimed lists `contract_v2` and asks to qualify; its last commit,
@@ -941,6 +946,7 @@ class Scenario:
         self.vector_methods_across()
         self.decision_schema_across()
         self.withheld_copy_across()
+        self.private_channels_across()
         self.assignment_preview_unknown_to_base()
         self.qualification_across()
         self.declared_contract_across()
@@ -4638,6 +4644,100 @@ class Scenario:
         finally:
             # The later checks run with no assigned source in the store.
             retired = dataclasses.replace(source, active=False)
+            asyncio.run(sources_store.insert_source(retired, ch=rows))
+
+    def private_channels_across(self) -> None:
+        """A chat source whose private channels' copies their members read, with one
+        channel and no copy, as `knowledge.source.list` and `inspect` answer it. N-1's
+        answer to a platform admin and to the namespace's admin is within N's to the same
+        caller, channel by channel and field by field, and item by item; N shows the admin
+        the channel by name, so the comparison is not empty; and neither build shows a
+        viewer the channel or its id: a fleet mid-upgrade never shows a caller more of a
+        private channel than N does (skipped where N-1 reads no private channel)."""
+        from server.core.naming import new_mirror_name
+        from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
+        from server.knowledge.store import mirrors as mirrors_store
+        from server.knowledge.store import sources as sources_store
+
+        base = self.builds["N-1"].tree / "server" / "knowledge" / "domain" / "sources.py"
+        if "def private_slack" not in base.read_text():
+            print("  skip  N-1 reads no private channel")
+            return
+        scope = {"org": self.org, "namespace": "mixed-private"}
+        channel, name = "C0MIXED01", "gate-private-chat"
+        now = datetime.now(UTC).replace(microsecond=0)
+        src = KnowledgeSource(
+            **scope,
+            name=name,
+            kind="slack",
+            source_id=str(uuid.uuid4()),
+            created_at=now,
+            items=[{"type": "channel", "id": channel}],
+            kind_options={"private_channels": {"access": "members"}},
+            access=MIRRORED_ACCESS,
+            active=True,
+        )
+        mirror, rows = new_mirror_name(), StoreRows(self.ch_port)
+        entry = {"name": "gate-plans", "status": "ok", "private": "1"}
+        tokens = {
+            "platform admin": mint(self.org, "*", role="platform_admin"),
+            "namespace admin": mint(self.org, scope["namespace"], subject="sa:mixed-admin"),
+            "viewer": mint(self.org, scope["namespace"], "viewer", "sa:mixed-viewer"),
+        }
+
+        def shown(label: str, who: str) -> list[dict[str, Any]]:
+            """The source's list entry and its inspect answer on `label` to `who`."""
+            listed = self.call(label, "knowledge.source.list", scope, tokens[who])
+            [found] = [s for s in listed.get("sources") or [] if s.get("name") == name]
+            body = {**scope, "name": name}
+            return [found, self.call(label, "knowledge.source.inspect", body, tokens[who])]
+
+        def within(old: dict[str, Any], new: dict[str, Any]) -> bool:
+            """Whether every channel and item `old` shows, `new` shows with the same fields."""
+            channels = new.get("channels") or []
+            return all(
+                any(all(c.get(k) == v for k, v in o.items()) for c in channels)
+                for o in old.get("channels") or []
+            ) and all(i in (new.get("items") or []) for i in old.get("items") or [])
+
+        try:
+            asyncio.run(sources_store.insert_source(src, ch=rows))
+            asyncio.run(mirrors_store.add_mirror(self.org, scope["namespace"], mirror, ch=rows))
+            asyncio.run(
+                mirrors_store.record_listing(self.org, mirror, src.source_id, name, now, ch=rows)
+            )
+            asyncio.run(
+                sources_store.write_state(
+                    self.org,
+                    mirror,
+                    src.source_id,
+                    source_id=src.source_id,
+                    state_value="",
+                    detail={"slack_channels": {channel: entry}},
+                    ch=rows,
+                )
+            )
+            for who in ("platform admin", "namespace admin"):
+                old, new = shown("N-1", who), shown("N", who)
+                self.check(
+                    all(within(o, n) for o, n in zip(old, new, strict=True)),
+                    f"N-1 shows the {who} no more of a private channel than N does",
+                )
+                self.check(
+                    all(channel in [c.get("id") for c in n.get("channels") or []] for n in new),
+                    f"N shows the {who} the private channel",
+                )
+            for label in self.builds:
+                self.check(
+                    channel not in json.dumps(shown(label, "viewer")),
+                    f"{label} shows a viewer no private channel and no id of one",
+                )
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "each build answers list and inspect of a source of private channels")
+        finally:
+            # The later checks run with no source of private channels in the store.
+            retired = dataclasses.replace(src, active=False)
             asyncio.run(sources_store.insert_source(retired, ch=rows))
 
     def assignment_preview_unknown_to_base(self) -> None:
