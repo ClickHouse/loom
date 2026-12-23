@@ -675,18 +675,20 @@ def test_live_rows_are_read_past_one_page(
     monkeypatch.setattr(cli_okf, "_BULK", 2)
     root = _bundle(tmp_path / "b", [_entry(f"k{i}") for i in range(5)])
 
-    def by_key() -> list[int]:
-        return [len(b["memory_keys"]) for op, b in loom.calls if op == "memory.bulk_get"]
+    def by_key() -> list[tuple[int, list[str]]]:
+        reads = [b for op, b in loom.calls if op == "memory.bulk_get"]
+        return [(len(b["memory_keys"]), b["fields"]) for b in reads]
 
     assert _run(root) == 0
-    # No listing returned these keys yet: they are read by key in the same batches.
-    assert by_key() == [2, 2, 1]
+    # No listing returned these keys yet: they are read by key in the same batches, for
+    # what tells a rejected row and no more.
+    assert by_key() == [(n, cli_okf._REJECTED_FIELDS) for n in (2, 2, 1)]
     loom.calls.clear()
     assert _run(root) == 0
     assert loom.writes() == []
     offsets = [b["offset"] for op, b in loom.calls if op == "memory.list"]
     assert offsets == [0, 2, 4]
-    assert by_key() == [2, 2, 1]
+    assert by_key() == [(n, cli_okf._BULK_FIELDS) for n in (2, 2, 1)]
 
 
 def test_an_import_without_an_agent_reads_in_full_only_the_rows_it_may_write(
@@ -967,25 +969,75 @@ def test_a_dry_run_names_a_rejected_copy_and_leaves_it_out_of_the_rows_it_would_
     assert "dry run: 0 of 2 rows (1 unchanged, 1 rejected at the target)" in printed.out
 
 
-def test_a_rejected_copy_that_holds_its_concepts_pin_and_files_is_skipped(
-    tmp_path: Path, loom: _FakeLoom, capsys: pytest.CaptureFixture[str]
+_VERIFIED = {"verification": "human", "verified_by": "human:alice@example.com"}
+_PIN_AND_FILES = {"pinned": True, "files": ["src/retry.py"]}
+
+
+@pytest.mark.parametrize(
+    ("held", "then", "sent_once_back"),
+    [
+        ({}, {"tags": ["lesson", "storage"]}, True),
+        ({}, {"status": "conflicted"}, True),  # the bundle gains `okf:status:draft`
+        ({}, {"confidence": 0.5}, True),
+        ({}, _VERIFIED, True),  # the bundle gains `okf:verified_by:`
+        ({}, _PIN_AND_FILES, True),
+        ({"source_resource_id": "doc://runbook"}, {}, True),  # no read returns the source
+        (_PIN_AND_FILES, {}, False),
+    ],
+    ids=["a_tag", "okf_status", "confidence", "verified_by", "gains_pin_and_files", "a_source"]
+    + ["holds_pin_and_files"],
+)
+def test_a_rejected_copy_is_compared_by_its_text_alone(
+    tmp_path: Path,
+    loom: _FakeLoom,
+    capsys: pytest.CaptureFixture[str],
+    held: dict[str, Any],
+    then: dict[str, Any],
+    sent_once_back: bool,
 ) -> None:
-    """Fails when the read by key does not ask for the pin or the files of a rejected
-    copy, so a pinned concept, or one that names files, reads as changed on every run
-    and is written over the copy the target rejected."""
-    pinned = _entry("b", pinned=True, files=["src/retry.py"])
-    root = _bundle(tmp_path / "b", [_entry("a"), pinned])
-    assert _run(root) == 0
+    """Fails when a concept whose copy the target marked wrong is sent again although its
+    text is the one rejected, because something else of it differs from the copy or cannot
+    be read from it: a tag, a supersession or conflict flag at the source (`okf:status:`),
+    its confidence, a verification, a pin, files, or a source resource. Each would return
+    the copy as active on the next run. Or when the read by key of the copy asks for more
+    than tells a rejected row, or the changed metadata does not reach the target once the
+    copy is brought back."""
+    assert _run(_bundle(tmp_path / "1", [_entry("a"), _entry("b", **held)])) == 0
     loom.mark_wrong("okf-sync", "b")
-    held = dict(loom.rows[("okf-sync", "-", "b")])
-    assert (held["pinned"], held["files"]) == (True, ["src/retry.py"])
+    copy = dict(loom.rows[("okf-sync", "-", "b")])
+    root = _bundle(tmp_path / "2", [_entry("a"), _entry("b", **held, **then)])
+    for _ in range(2):
+        loom.calls.clear()
+        capsys.readouterr()
+        assert _run(root) == 0
+        assert loom.writes() == [] and loom.rows[("okf-sync", "-", "b")] == copy
+        printed = capsys.readouterr().out
+        assert _REJECTED_B in printed.splitlines()
+        assert "0 written, 1 unchanged, 0 failed, 1 rejected at the target (" in printed
+        asked = [b["fields"] for op, b in loom.calls if op == "memory.bulk_get"]
+        assert cli_okf._REJECTED_FIELDS in asked and len(asked) == 2  # the other read is a's
+    # A reopen makes the copy a pending proposal, which is compared as a live row is: the
+    # next run sends the concept to it, and the one after that finds nothing to send.
+    loom.decide("b", "reopen")
     loom.calls.clear()
-    capsys.readouterr()
     assert _run(root) == 0
-    assert loom.writes() == [] and loom.rows[("okf-sync", "-", "b")] == held
-    printed = capsys.readouterr().out
-    assert _REJECTED_B in printed.splitlines()
-    assert "0 written, 1 unchanged, 0 failed, 1 rejected at the target (" in printed
+    assert _sets(loom) == ([("b", True)] if sent_once_back else [])
+    loom.calls.clear()
+    assert _run(root) == 0
+    assert _sets(loom) == ([("b", True)] if "source_resource_id" in held else [])
+
+
+def test_a_first_import_of_a_bundle_with_files_asks_no_target_for_them(
+    tmp_path: Path, loom: _FakeLoom
+) -> None:
+    """Fails when the read by key of concepts no listing returned asks for `files`: a
+    target that predates the field answers 422 for it, so the first import of a bundle
+    that names files would exit 1 there before any write."""
+    root = _bundle(tmp_path / "b", [_entry("a", files=["src/retry.py"]), _entry("b")])
+    assert _run(root) == 0
+    asked = [b["fields"] for op, b in loom.calls if op == "memory.bulk_get"]
+    assert asked == [cli_okf._REJECTED_FIELDS]
+    assert loom.rows[("okf-sync", "-", "a")]["files"] == ["src/retry.py"]
 
 
 def test_a_rejected_row_that_answers_for_another_key_is_not_the_concepts_copy(
@@ -1031,8 +1083,9 @@ def test_a_row_rejected_since_the_export_is_not_read_as_changed_in_loom(
 ) -> None:
     """Fails when a row no import wrote that was marked wrong after the export counts as
     changed in Loom since the export, which exits 1 and writes nothing: the row whose
-    file was edited is written, and the one whose file holds the same content is named
-    as rejected and not sent."""
+    file was edited is written, and the one whose file holds the same text is named as
+    rejected and not sent, also where the file cannot carry the stored value exactly and
+    only the hash the export recorded says so."""
     for key in ("a", "b"):  # rows written in this Loom, not by an import
         loom.put("claude", key, value=f"{key} holds", memory_type="semantic", confidence=1.0)
         loom.rows[("claude", "-", key)].update(
@@ -1041,6 +1094,10 @@ def test_a_row_rejected_since_the_export_is_not_read_as_changed_in_loom(
             content_sha256=sha256_value(f"{key} holds"),
             updated_at="2026-09-01T00:00:00",
         )
+    # b's stored value ends in a newline, which its file cannot carry
+    loom.rows[("claude", "-", "b")].update(
+        value="b holds\n", content_sha256=sha256_value("b holds\n")
+    )
     repo = tmp_path / "repo"
     _export(repo)
     for key in ("a", "b"):
@@ -1053,7 +1110,7 @@ def test_a_row_rejected_since_the_export_is_not_read_as_changed_in_loom(
     assert _run(repo, agent=None) == 0
     assert _sets(loom) == [("a", None)]
     held = {key: (row["status"], row["value"]) for (_a, _s, key), row in loom.rows.items()}
-    assert held == {"a": ("active", "a holds twice"), "b": ("rejected", "b holds")}
+    assert held == {"a": ("active", "a holds twice"), "b": ("rejected", "b holds\n")}
     printed = capsys.readouterr()
     assert "changed in Loom since the export" not in printed.err  # the lint names the edit
     assert _REJECTED_B in printed.out.splitlines()
@@ -1100,6 +1157,50 @@ def test_a_row_edited_in_loom_and_then_rejected_is_not_written_over(
         assert f"{path}: changed in Loom since the export, not written" in printed.err
     assert "0 written, 0 unchanged, 0 failed, 2 changed in Loom since the export (" in printed.out
     assert "rejected at the target" not in printed.out
+
+
+def test_a_row_edited_and_then_rejected_fails_no_run_once_its_file_left_or_the_row_is_back(
+    tmp_path: Path, loom: _FakeLoom, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the line of a row edited in Loom and then rejected tells its reader to
+    export again, which rewrites no file of a rejected row and so ends no failing run; or
+    when what the line gives instead stops holding: the run fails no more once the file
+    is removed (a), or once the row is served again and an export rewrote its file (b)."""
+    for key in ("a", "b", "c"):  # rows written in this Loom, not by an import
+        loom.put("claude", key, value=f"{key} holds", memory_type="semantic", confidence=1.0)
+        loom.rows[("claude", "-", key)].update(
+            source_trace="mcp:loom_memory_set",
+            tags=["lesson"],
+            content_sha256=sha256_value(f"{key} holds"),
+            updated_at="2026-09-01T00:00:00",
+        )
+    repo = tmp_path / "repo"
+    _export(repo)
+    for key in ("a", "b"):
+        revised = f"{key} holds more"
+        loom.rows[("claude", "-", key)].update(
+            value=revised, content_sha256=sha256_value(revised), updated_at="2026-09-02"
+        )
+        loom.mark_wrong("claude", key)
+        loom.rows[("claude", "-", key)]["updated_at"] = "2026-09-03"  # the mark is a write
+    a, b = repo / "semantic" / "a.md", repo / "semantic" / "b.md"
+    capsys.readouterr()
+    assert _run(repo, agent=None) == 1
+    err = capsys.readouterr().err
+    for path in ("semantic/a.md", "semantic/b.md"):
+        line = f"{path}: changed in Loom since the export, not written: the row is rejected"
+        assert line in err
+    assert "no export writes it" in err and "export again and re-apply" not in err
+    _export(repo)
+    assert "b holds more" not in b.read_text()  # the export wrote no file of a rejected row
+    loom.rows[("claude", "-", "b")].update(status="active", updated_at="2026-09-04")
+    _export(repo)
+    assert "b holds more" in b.read_text()
+    a.unlink()
+    capsys.readouterr()
+    assert _run(repo, agent=None) == 0
+    assert loom.writes() == []
+    assert "0 written, 2 unchanged, 0 failed (" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(
@@ -2082,7 +2183,8 @@ def test_a_bundle_coming_home_leaves_a_row_changed_since_the_export(
     assert _run(repo, agent=None) == 1
     assert [b["memory_key"] for op, b in loom.calls if op == "memory.set"] == ["a"]
     assert loom.rows[("claude", "-", "b")]["tags"] == ["lesson", "revised"]
-    assert "semantic/b.md: changed in Loom since the export" in capsys.readouterr().err
+    line = "semantic/b.md: changed in Loom since the export, not written: export again"
+    assert line in capsys.readouterr().err
 
 
 def test_a_bundle_coming_home_leaves_a_row_only_the_server_tagged_since_the_export(

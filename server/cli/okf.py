@@ -32,7 +32,7 @@ to conflict detection. A concept whose live row or pending proposal already hold
 everything the set would write is skipped, as is an edge that is already live: re-sending
 them would count as reinforcement and write version and audit rows, so a
 scheduled sync stays a no-op until the source changes. A concept whose copy was rejected
-at the target is not sent again until its content changes. `--prune` deletes the
+at the target is not sent again until its text changes. `--prune` deletes the
 rows an earlier import wrote whose key has left the bundle, and retracts the caller's own
 row of each link an earlier import wrote that has left it, when the export marked its
 typed links complete. With
@@ -128,22 +128,12 @@ _LIVE_FIELDS = [
     "pinned",
 ]
 # What memory.list does not return, or blanks for a high row (its hash and entities are
-# served by key only).
-_UNLISTED_FIELDS = ["valid_to", "source_class", "content_sha256", "entities"]
-# What memory.bulk_get is asked of each row the import may write: those, and the rest
-# `_unchanged` and `_moved_on` read of a row no listing returns, a rejected one, with the
-# status that says so.
-_BULK_FIELDS = [
-    *_UNLISTED_FIELDS,
-    "memory_type",
-    "confidence",
-    "source_trace",
-    "valid_at",
-    "tags",
-    "pinned",
-    "updated_at",
-    "status",
-]
+# served by key only); read with memory.bulk_get.
+_BULK_FIELDS = ["valid_to", "source_class", "content_sha256", "entities"]
+# What memory.bulk_get is asked of a concept no listing returned, to find the row the target
+# rejected: its status, the hash of its text, and what `_moved_on` reads. Nothing a live
+# row is compared by, so a field that comparison gains never brings a rejected copy back.
+_REJECTED_FIELDS = ["status", "content_sha256", "source_trace", "updated_at"]
 
 
 def _resolve_token(args: argparse.Namespace) -> str:
@@ -1268,9 +1258,9 @@ async def _live_rows(
     (agent, user_id, session_id, memory_key): under `--agent`, that agent's; without it,
     every writer's. A `planned` row also carries every field memory.set writes that a read
     returns, `files` only `with_files`; the rest only what the listing returns, which is all
-    prune reads. With them, the `planned` rows the target holds as rejected: no listing
-    returns one and the read by key does. They are kept apart, so nothing reads one as a
-    live row."""
+    prune reads. With them, the `planned` rows the target holds as rejected, each with
+    `_REJECTED_FIELDS` alone: no listing returns one and the read by key does. They are
+    kept apart, so nothing reads one as a live row."""
     agent = args.agent or "*"
     user_id = (args.user_id or SENTINEL) if args.agent else "*"
     sessions = "*" if args.keep_sessions or not args.agent else (args.session_id or SENTINEL)
@@ -1314,34 +1304,43 @@ async def _live_rows(
         offset += len(entries)
 
     # A server that predates `files` answers 422 for it, so only a bundle that has files asks.
-    files = ["files"] if with_files else []
-    rejected: dict[Row, dict[str, Any]] = {}
+    fields = [*_BULK_FIELDS, "files"] if with_files else _BULK_FIELDS
+    listed = rows.keys() & planned
+    for row, g in (await _read_by_key(client, org, args.namespace, listed, fields)).items():
+        rows[row].update({f: g.get(f) for f in fields})
+    unlisted = planned - rows.keys()
+    by_key = await _read_by_key(client, org, args.namespace, unlisted, _REJECTED_FIELDS)
+    return rows, {row: g for row, g in by_key.items() if g.get("status") == "rejected"}
+
+
+async def _read_by_key(
+    client: _Client, org: str, namespace: str, rows: Collection[Row], fields: list[str]
+) -> dict[Row, dict[str, Any]]:
+    """`fields` of each of `rows` that memory.bulk_get answers with the row asked for: one
+    call per `_BULK` keys of a writer."""
     by_writer: dict[tuple[str, str, str], list[str]] = {}
-    for a, u, sid, key in sorted(planned):
+    for a, u, sid, key in sorted(rows):
         by_writer.setdefault((a, u, sid), []).append(key)
+    read: dict[Row, dict[str, Any]] = {}
     for (a, u, sid), keys in by_writer.items():
         for i in range(0, len(keys), _BULK):
             got = await client.post(
                 "memory.bulk_get",
                 {
                     "org": org,
-                    "namespace": args.namespace,
+                    "namespace": namespace,
                     "agent": a,
                     "user_id": u,
                     "session_id": sid,
                     "memory_keys": keys[i : i + _BULK],
-                    "fields": [*_BULK_FIELDS, *files],
+                    "fields": fields,
                 },
             )
             for key, g in (got.get("results") or {}).items():
-                ident = (a, u, sid, key)
                 if g.get("resolved_from"):
                     continue  # another row answered (the row asked for is gone): not its fields
-                if ident in rows:
-                    rows[ident].update({f: g.get(f) for f in [*_UNLISTED_FIELDS, *files]})
-                elif g.get("status") == "rejected":
-                    rejected[ident] = g
-    return rows, rejected
+                read[(a, u, sid, key)] = g
+    return read
 
 
 def _when(v: Any) -> datetime | str | None:
@@ -1397,9 +1396,10 @@ def _home(row: dict[str, Any]) -> bool:
 
 def _moved_on(row: dict[str, Any], c: okf.Concept) -> bool:
     """A row coming home that Loom changed after the file was exported: writing the file
-    would undo that change. A rejection is itself a write, so a rejected row counts only
-    when it also holds other content than the export recorded: it was edited, then
-    rejected."""
+    would undo that change. `memory.reject` and a decision's mark are writes that move
+    `updated_at`, so a rejected row counts only when it also holds other content than the
+    export recorded: it was edited, then rejected. A rejected proposal, whose rejection
+    leaves `updated_at` as its last write set it, counts on the same two conditions."""
     exported, live = _when(c.loom.get("updated_at")), _when(row.get("updated_at"))
     later = (
         _home(row)
@@ -1414,13 +1414,12 @@ def _moved_on(row: dict[str, Any], c: okf.Concept) -> bool:
 
 
 def _unchanged(payload: dict[str, Any], row: dict[str, Any], exported_sha256: str) -> bool:
-    """True when the row, live, a pending proposal or a rejected one, holds the content
-    and metadata memory.set would write. `content_sha256` covers the value only, so the
-    metadata is compared too. The row's status is not compared: only
-    `memory.proposal_decide` moves a fact out of its trial, so the import leaves a pending
-    proposal that holds the concept as it is and sends a changed concept to it as a
-    proposal (`_set_body`), whoever runs it, and a rejection stands for the content it
-    judged. A row no import wrote (its trace is not `okf:`) is the concept coming
+    """True when the row, live or a pending proposal, holds the content and metadata
+    memory.set would write. `content_sha256` covers the value only, so the metadata is
+    compared too. The row's status is not compared: only `memory.proposal_decide` moves
+    a fact out of its trial, so the import leaves a pending proposal that holds the
+    concept as it is and sends a changed concept to it as a proposal (`_set_body`),
+    whoever runs it. A row no import wrote (its trace is not `okf:`) is the concept coming
     home: the import's own marks, its trace, the class that trace implies and the `okf:`
     tags, are not compared, so an unedited round trip leaves the row as it was."""
     if payload.get("source_resource_id"):
@@ -1452,12 +1451,16 @@ def _unchanged(payload: dict[str, Any], row: dict[str, Any], exported_sha256: st
     )
 
 
-def _holds_text_and_pin(payload: dict[str, Any], row: dict[str, Any], exported_sha256: str) -> bool:
-    """Whether the row holds the concept's text, as the file reads or as it was exported,
-    and its pin. An import never takes a pin away: a bundle without the mark says nothing
-    of it."""
+def _holds_text(payload: dict[str, Any], row: dict[str, Any], exported_sha256: str) -> bool:
+    """Whether the row holds the concept's text, as the file reads or as it was exported."""
     texts = {sha256_value(payload["value"]), exported_sha256} - {""}
-    return row.get("content_sha256") in texts and (
+    return row.get("content_sha256") in texts
+
+
+def _holds_text_and_pin(payload: dict[str, Any], row: dict[str, Any], exported_sha256: str) -> bool:
+    """Whether the row holds the concept's text and its pin. An import never takes a pin
+    away: a bundle without the mark says nothing of it."""
+    return _holds_text(payload, row, exported_sha256) and (
         not payload.get("pinned") or bool(row.get("pinned"))
     )
 
@@ -1537,6 +1540,15 @@ def _merge_text(payload: dict[str, Any]) -> str:
     return canonical(json.dumps(payload["value"]))
 
 
+# What to do about a row that changed in Loom since the export. No export writes a rejected
+# row, so exporting again leaves its file as it is.
+_MOVED_ON = "export again and re-apply any edit of this file"
+_MOVED_ON_REJECTED = (
+    "the row is rejected there and no export writes it: remove this file, or bring the row "
+    "back and export again"
+)
+
+
 async def _import_concepts(
     client: _Client,
     org: str,
@@ -1551,9 +1563,9 @@ async def _import_concepts(
     server stored as a proposal is counted apart from the written ones and its key joins
     `waiting`, as does the key of a pending proposal that already holds the concept. A
     changed concept whose row is a pending proposal is written as one (`_set_body`). A
-    concept whose `rejected` row holds it is not sent: the rejection stands until the
-    concept changes, and is counted apart. Nor is one whose row, live or rejected, changed
-    in Loom since the export (`_moved_on`)."""
+    concept whose `rejected` row holds its text is not sent, whatever else of it changed:
+    the target binds a rejection to the text it judged, and the concept is counted apart.
+    Nor is one whose row, live or rejected, changed in Loom since the export (`_moved_on`)."""
     n: Counter[str] = Counter()
     for c, payload in _in_write_order(planned):
         bundle_actor = okf.human_verified_actor(c)
@@ -1561,17 +1573,17 @@ async def _import_concepts(
         if row is not None and _unchanged(payload, row, _exported_sha256(c)):
             n.update(await _left_as_is(client, org, args, c, payload, row, waiting))
             continue
-        if rejected_row is not None and _unchanged(payload, rejected_row, _exported_sha256(c)):
-            # The target judged this content: sending it again would undo that.
+        if rejected_row is not None and _holds_text(payload, rejected_row, _exported_sha256(c)):
+            # The target judged this text: sending it again would undo that.
             n["rejected"] += 1
             print(f"  skipped {c.path}: rejected at the target")
             continue
         held = row if row is not None else rejected_row
         if held is not None and _moved_on(held, c):
             n["moved_on"] += 1
+            remedy = _MOVED_ON if row is not None else _MOVED_ON_REJECTED
             print(
-                f"  ✗ {c.path}: changed in Loom since the export, not written: export "
-                "again and re-apply any edit of this file",
+                f"  ✗ {c.path}: changed in Loom since the export, not written: {remedy}",
                 file=sys.stderr,
             )
             continue

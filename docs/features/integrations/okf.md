@@ -190,13 +190,21 @@ A row no import wrote that Loom changed after the export (its `updated_at` later
 file's `loom.updated_at`) is not written, so the import does not undo that change: it
 names the file and exits 1. Keep any edit of that file, export again (the export rewrites
 it) and re-apply the edit. A supersession, a conflict flag or a verification leaves
-`updated_at` as it was, so it does not count. A rejection moves `updated_at`, so a rejected
-row counts only when its value is also not the one the export recorded
-(`loom.content_sha256`), which is a row edited in Loom and then rejected; an edit that left
-its value as it was, such as other tags, is not seen on a rejected row. A concept whose
-copy was rejected at the target is skipped while the bundle holds the same content:
-[a copy rejected at the target](#a-copy-rejected-at-the-target). A concept whose text was
-deleted at the target is skipped, not failed:
+`updated_at` as it was, so it does not count.
+
+A rejected row no import wrote counts only when its value is also not the one the export
+recorded (`loom.content_sha256`): a row edited in Loom and then rejected. `memory.reject`
+and a mark set with `decision.review` move `updated_at`, so the time alone would count
+every row rejected since the export; a rejected proposal keeps the `updated_at` of its
+last write, and the same two conditions decide for it. An edit that left the value as it
+was, such as other tags, is not seen on a rejected row. No export writes a rejected row,
+so exporting again does not rewrite its file, and the run's line says so: the file fails
+each run until it is removed, or until the row is
+[brought back](#a-copy-rejected-at-the-target) and an export rewrites the file.
+
+A concept whose copy was rejected at the target is skipped while the bundle holds the same
+text: [a copy rejected at the target](#a-copy-rejected-at-the-target). A concept whose text
+was deleted at the target is skipped, not failed:
 [a text deleted at the target](#a-text-deleted-at-the-target).
 
 A row an import wrote (an `okf:` trace) is the bundle's copy: the next import puts the
@@ -252,7 +260,8 @@ run sends and that the next run's reads still do not show that way is sent again
 them:
 
 - a concept with `sources:`, which is written on every run because the reads the import
-  makes do not return its source;
+  makes do not return its source (not over a copy rejected at the target, which is
+  compared by its text alone);
 - a concept the target merges into another key, which is sent again on every run and
   reinforces that row (counted as merged); that row takes no pin from a pinned concept, and
   each run names the file and the key on standard error;
@@ -272,7 +281,7 @@ every caller, also one the review rule does not cover (a person, or anyone once 
 is off): only `memory.proposal_decide` moves a fact out of its trial, and the target
 refuses a write that would serve a proposal without that decision. A concept whose
 proposal an administrator rejected is not proposed again while the bundle holds the same
-content: [a copy rejected at the target](#a-copy-rejected-at-the-target).
+text: [a copy rejected at the target](#a-copy-rejected-at-the-target).
 
 The last line counts the target rows written, stored as proposals, unchanged, merged and
 failed, and the concepts refused by a previous deletion or rejected at the target. A
@@ -320,20 +329,27 @@ import on a schedule.
 
 ### A copy rejected at the target
 
-A rejection at the target stands until the concept's content changes. That holds for a
+A rejection at the target stands until the concept's text changes. That holds for a
 proposal a reviewer rejected (`memory.proposal_decide`) and for a served copy marked wrong
-(`memory.reject`). No listing returns a rejected row, so the import reads each concept of
-the bundle by key (`memory.bulk_get`) and compares a rejected copy the way it compares a
-live row.
+(`memory.reject`). No listing returns a rejected row, so the import reads by key
+(`memory.bulk_get`) each concept of the bundle that the listing did not return, and
+compares a rejected copy by its text alone: the copy's `content_sha256` is the hash of the
+value the write would send, or the one the file records (`loom.content_sha256`) while its
+body is the one the export wrote.
 
-While the rejected copy holds what the write would send, the import sends nothing. It
-prints `skipped <path>: rejected at the target`, counts the concept apart in the last line
+While the rejected copy holds that text, the import sends nothing, whatever else of the
+concept differs from the copy: its tags (a supersession or a conflict flag at the source
+travels as an `okf:status:` tag, a verification as `okf:verified_by:`), type, confidence,
+validity, class, entities, pin, files or source resource. That metadata reaches the target
+only with a changed text, or once the copy is brought back, as below: the next run then
+compares it as a live row or a pending proposal and sends the concept. The run prints
+`skipped <path>: rejected at the target`, counts the concept apart in the last line
 (`0 failed, 1 rejected at the target`), neither as unchanged nor as failed, does not name
 its key among the writes that wait, and exits 0 when nothing else failed. `--dry-run`
 prints the same line and leaves the concept out of the rows it would write.
 
-A concept whose content changed since the rejection is sent, because the rejection judged
-other content:
+A concept whose text changed since the rejection is sent, because the rejection judged
+another text:
 
 - Over a rejected proposal the target stores it as a proposal, which waits for a review,
   whoever runs the import. From a caller the review rule does not cover, the target
@@ -346,11 +362,8 @@ other content:
 No read tells the import which of the two the target holds, so `--dry-run` lists the
 changed concept among the rows it would write and does not name its key as waiting.
 
-Two cases fall outside the rule. A rejected row no import wrote that was edited in Loom
-after the export is [not written](#import), as a live row in that state is not. A concept
-with `sources:` always reads as changed, because the reads the import makes do not return
-its source: every run sends it, over a rejected copy too, so a rejection of such a copy
-lasts only until the next run.
+One case falls outside the rule: a rejected row no import wrote that was edited in Loom
+after the export is [not written](#import), as a live row in that state is not.
 
 How a rejected copy comes back depends on what rejected it:
 
@@ -363,8 +376,8 @@ How a rejected copy comes back depends on what rejected it:
   withdrawn with `decision.review`, by the person who made it with that operation or by a
   namespace administrator
   ([reviewing a decision](../tasks-and-decisions.md#reviewing-a-decision)).
-- Either comes back with other content when the concept changes at the source, which the
-  next run sends.
+- Either comes back with another text when the concept's text changes at the source,
+  which the next run sends.
 
 `--prune` leaves a rejected copy whose key left the bundle as it is.
 
