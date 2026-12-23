@@ -82,7 +82,7 @@ def _no_git(monkeypatch: pytest.MonkeyPatch) -> None:
     async def refuse(*a: Any, **kw: Any) -> Any:
         raise AssertionError("a posted post-image must not read git")
 
-    for name in ("run", "show_file", "ref_tips", "merge_base", "diff_name_only"):
+    for name in ("run", "show_file", "ref_tips", "merge_base", "diff_paths_renamed"):
         monkeypatch.setattr(gitrepo, name, refuse)
     # an entry with no remote: the mirror is not on this host, and no read may clone it
     cfg = repo_config(org="acme", namespace="code-ch", git_dir="/no/mirror", git_branch="master")
@@ -201,7 +201,7 @@ def test_a_file_over_the_ingest_cap_is_accepted_and_left_unparsed(
     img_wide = po.PostImage(pr_number=7, files={PATH: POST, BIG: wide}, diff=DIFF + BIG_DIFF)
     ov = asyncio.run(po.load_posted_overlay(_Repo(), "acme", "code-ch", img_wide))
     assert ov.parsed == [PATH] and ov.note == OVER_CAP
-    # nothing else parsed: the note is written on the early return
+    # nothing else parsed: the note is still written
     alone = po.PostImage(pr_number=7, files={BIG: wide}, diff=BIG_DIFF)
     ov = asyncio.run(po.load_posted_overlay(_Repo(), "acme", "code-ch", alone))
     assert ov.ok and ov.parsed == [] and ov.note == OVER_CAP
@@ -287,8 +287,8 @@ def test_a_mirror_file_over_the_ingest_cap_is_counted_and_left_unparsed(
     async def diff(*a: Any, **kw: Any) -> str:
         return DIFF + BIG_DIFF
 
-    async def names(*a: Any) -> list[str]:
-        return [PATH, BIG]
+    async def names(*a: Any) -> dict[str, str]:
+        return {PATH: PATH, BIG: BIG}
 
     caps: list[int] = []
 
@@ -298,7 +298,7 @@ def test_a_mirror_file_over_the_ingest_cap_is_counted_and_left_unparsed(
             raise gitrepo.BlobTooLarge(path, max_bytes + 1, "d" * 40, max_bytes, b"def")
         return POST.encode()
 
-    for name, fake in (("merge_base", base), ("run", diff), ("diff_name_only", names)):
+    for name, fake in (("merge_base", base), ("run", diff), ("diff_paths_renamed", names)):
         monkeypatch.setattr(gitrepo, name, fake)
     monkeypatch.setattr(gitrepo, "show_file", show)
     monkeypatch.setattr(history_bound, "pull_tips", tips)
@@ -337,7 +337,7 @@ def test_a_mirror_without_the_branch_has_no_merge_base_and_no_failed_read(
     assert ov.reason == po.NO_MERGE_BASE and notes == [] and ov.head_sha == "a" * 40
 
 
-@pytest.mark.parametrize("failing", ["merge_base", "run", "diff_name_only"])
+@pytest.mark.parametrize("failing", ["merge_base", "run", "diff_paths_renamed"])
 def test_a_failed_read_of_the_mirror_is_degraded_and_never_kept(
     monkeypatch: pytest.MonkeyPatch, failing: str
 ) -> None:
@@ -353,9 +353,9 @@ def test_a_failed_read_of_the_mirror_is_degraded_and_never_kept(
         calls.append("run")
         return DIFF
 
-    async def names(*a: Any) -> list[str]:
-        calls.append("diff_name_only")
-        return [PATH]
+    async def names(*a: Any) -> dict[str, str]:
+        calls.append("diff_paths_renamed")
+        return {PATH: PATH}
 
     async def broken(*a: Any, **kw: Any) -> Any:
         calls.append(failing)
@@ -364,7 +364,7 @@ def test_a_failed_read_of_the_mirror_is_degraded_and_never_kept(
     async def show(git_dir: str, sha: str, path: str, max_bytes: int = 0) -> bytes:
         return POST.encode()
 
-    for name, fake in (("merge_base", base), ("run", diff), ("diff_name_only", names)):
+    for name, fake in (("merge_base", base), ("run", diff), ("diff_paths_renamed", names)):
         monkeypatch.setattr(gitrepo, name, fake)
     monkeypatch.setattr(gitrepo, failing, broken)
     monkeypatch.setattr(gitrepo, "show_file", show)
@@ -380,12 +380,12 @@ def test_a_failed_read_of_the_mirror_is_degraded_and_never_kept(
     effect = {
         "merge_base": "merge_base_unread",
         "run": "overlay_diff_unread",
-        "diff_name_only": "overlay_paths_unread",
+        "diff_paths_renamed": "overlay_paths_unread",
     }[failing]
     for _ in range(2):
         ov, notes = asyncio.run(load())
         # an overlay that is off names the failure, not an absence
-        assert ov.ok is (failing == "diff_name_only")
+        assert ov.ok is (failing == "diff_paths_renamed")
         assert ov.ok or ov.reason == po.LOAD_FAILED
         assert notes == [f"git_mirror: {effect} (GitError)"]
     assert calls.count(failing) == 2  # the second load reads the mirror again
@@ -776,13 +776,13 @@ def test_a_noted_overlay_is_not_kept_and_the_next_load_parses_again(
     async def diff(*a: Any, **kw: Any) -> str:
         return DIFF
 
-    async def names(*a: Any) -> list[str]:
-        return [PATH]
+    async def names(*a: Any) -> dict[str, str]:
+        return {PATH: PATH}
 
     async def show(*a: Any, **kw: Any) -> bytes:
         return POST.encode()
 
-    for name, fake in (("merge_base", base), ("run", diff), ("diff_name_only", names)):
+    for name, fake in (("merge_base", base), ("run", diff), ("diff_paths_renamed", names)):
         monkeypatch.setattr(gitrepo, name, fake)
     monkeypatch.setattr(gitrepo, "show_file", show)
     monkeypatch.setattr(history_bound, "pull_tips", tips)
@@ -1296,8 +1296,8 @@ def test_a_mirrored_overlay_with_unreached_files_is_not_cached(
     async def run(git_dir: str, *args: str) -> str:
         return DIFF
 
-    async def names(git_dir: str, base: str, head: str) -> list[str]:
-        return [PATH]
+    async def names(git_dir: str, base: str, head: str) -> dict[str, str]:
+        return {PATH: PATH}
 
     async def show(git_dir: str, head: str, path: str, **kw: Any) -> bytes:
         return POST.encode()
@@ -1306,7 +1306,7 @@ def test_a_mirrored_overlay_with_unreached_files_is_not_cached(
         ("ref_tips", head),
         ("merge_base", base),
         ("run", run),
-        ("diff_name_only", names),
+        ("diff_paths_renamed", names),
         ("show_file", show),
     ):
         monkeypatch.setattr(gitrepo, name, fake)
@@ -1349,8 +1349,8 @@ def test_a_mirrored_overlay_is_cached_for_the_namespace_it_classified_against(
     async def run(git_dir: str, *args: str) -> str:
         return DIFF
 
-    async def names(git_dir: str, base: str, head: str) -> list[str]:
-        return [PATH]
+    async def names(git_dir: str, base: str, head: str) -> dict[str, str]:
+        return {PATH: PATH}
 
     async def show(git_dir: str, head: str, path: str, **kw: Any) -> bytes:
         return POST.encode()
@@ -1359,7 +1359,7 @@ def test_a_mirrored_overlay_is_cached_for_the_namespace_it_classified_against(
         ("ref_tips", head),
         ("merge_base", base),
         ("run", run),
-        ("diff_name_only", names),
+        ("diff_paths_renamed", names),
         ("show_file", show),
     ):
         monkeypatch.setattr(gitrepo, name, fake)
@@ -1423,11 +1423,12 @@ class _Mirror:
         self.tips = {"master": "a1" * 20, "release": "b2" * 20}
         self.bases = {"a1" * 20: "c3" * 20, "b2" * 20: "d4" * 20}
         self.diffs = {"c3" * 20: DIFF, "d4" * 20: FIRST_HUNK_ONLY}
+        self.paths = {PATH: PATH}  # old path -> its path at the head, "" when deleted
         for name, fake in (
             ("ref_tips", self.ref_tips),
             ("merge_base", self.merge_base),
             ("run", self.run),
-            ("diff_name_only", self.names),
+            ("diff_paths_renamed", self.names),
             ("show_file", self.show),
         ):
             monkeypatch.setattr(gitrepo, name, fake)
@@ -1453,8 +1454,8 @@ class _Mirror:
     async def run(self, git_dir: str, *args: str) -> str:
         return self.diffs[args[-2]]
 
-    async def names(self, git_dir: str, base: str, head: str) -> list[str]:
-        return [PATH]
+    async def names(self, git_dir: str, base: str, head: str) -> dict[str, str]:
+        return self.paths
 
     async def show(self, git_dir: str, head: str, path: str, **kw: Any) -> bytes:
         return POST.encode()
@@ -1712,30 +1713,30 @@ OTHER_WAS = "from pkg.util import store\n\n\ndef other():\n    return store()\n"
 
 class _Index:
     """An index of `files` by the parser: the reads of the graph ops and of the overlay give
-    its rows, and `reads` names each one made. `edges` are (caller, callee, path, line)."""
+    its rows, and `reads` names each one made. As in the table, a name and signature that
+    several files define has one row, of the last. `edges` are (caller, callee, path, line)."""
 
     def __init__(self, files: dict[str, str], edges: list[tuple[str, str, str, int]]) -> None:
         self.reads: list[str] = []
         self.misses: list[dict[str, Any]] = []
-        self.symbols: list[dict[str, Any]] = []
+        rows: dict[str, dict[str, Any]] = {}  # by id, which hashes the name and signature
         for path, text in files.items():
             got = po._parsed_facts(path, text.encode())
             assert got is not None
             for s in got[1].symbols:
                 d = po._sent_definition(s)
-                self.symbols.append(
-                    {
-                        "symbol_id": d.symbol_id,
-                        "qualified_name": d.name,
-                        "name": s.name,
-                        "kind": d.kind,
-                        "signature": s.signature,
-                        "path": path,
-                        "start_line": d.start,
-                        "end_line": d.end,
-                        "tier": "treesitter",
-                    }
-                )
+                rows[d.symbol_id] = {
+                    "symbol_id": d.symbol_id,
+                    "qualified_name": d.name,
+                    "name": s.name,
+                    "kind": d.kind,
+                    "signature": s.signature,
+                    "path": path,
+                    "start_line": d.start,
+                    "end_line": d.end,
+                    "tier": "treesitter",
+                }
+        self.symbols = list(rows.values())
         ids = {r["qualified_name"]: r["symbol_id"] for r in self.symbols}
         self.edges = [
             {
@@ -1914,12 +1915,51 @@ def test_a_changed_file_that_still_calls_a_removed_definition_is_unresolved_too(
     ]
 
 
-def test_a_removed_definition_another_file_still_has_is_not_gone() -> None:
+def test_a_removed_definition_the_other_tier_has_in_another_file_is_not_gone() -> None:
     index = _index()
     now = UTIL_WAS.replace("def store", "def save")
     twin = next(r for r in index.symbols if r["qualified_name"] == "pkg.util::store")
-    index.symbols.append({**twin, "path": "pkg/compat.py"})
+    index.symbols.append({**twin, "path": "pkg/compat.py", "tier": "scip"})
     assert _overlay_of(index, {UTIL: now}).gone == frozenset()
+
+
+def test_a_call_of_a_static_function_of_its_own_file_stays_resolved() -> None:
+    """Two C files define `usage`, and its one row in the index names the changed one."""
+
+    def tool(main: str) -> str:
+        return f"static void usage(void)\n{{\n}}\n\nint {main}(void)\n{{\n    usage();\n}}\n"
+
+    index = _Index(
+        {"src/b.c": tool("b_main"), "src/a.c": tool("a_main"), "src/c.c": "int c_main(void) {}\n"},
+        [
+            ("b_main", "usage", "src/b.c", 7),
+            ("a_main", "usage", "src/a.c", 7),
+            ("c_main", "usage", "src/c.c", 1),
+        ],
+    )
+    index.edges[2]["confidence"] = 0.6  # bound by its name alone
+    ov = _overlay_of(index, {"src/a.c": "int a_main(void)\n{\n}\n"})
+    merged = po.apply_overlay(index.edges, ov, ov.gone, direction="callers")
+    assert [(r["path"], r.get("resolved", True)) for r in merged.rows] == [
+        ("src/b.c", True),
+        ("src/c.c", False),
+    ]
+    assert [(c.change, c.path) for c in merged.changes] == [
+        ("removed", "src/a.c"),
+        ("unresolved", "src/c.c"),
+    ]
+
+
+def test_a_go_call_of_a_removed_function_of_another_package_is_unresolved() -> None:
+    """The import binds it, as surely as a call inside one file."""
+    store = "package store\n\nfunc Open() {}\n"
+    index = _Index(
+        {"svc/store/a.go": store, "cmd/b.go": "package main\n\nfunc run() { store.Open() }\n"},
+        [("cmd.main::run", "svc.store.store::Open", "cmd/b.go", 3)],
+    )
+    ov = _overlay_of(index, {"svc/store/a.go": store.replace("Open", "New")})
+    [row] = po.apply_overlay(index.edges, ov, ov.gone, direction="callers").rows
+    assert row["resolved"] is False
 
 
 STORE = "pkg/store.py"
@@ -2051,6 +2091,17 @@ def test_the_changed_files_past_the_most_an_overlay_parses_keep_their_rows() -> 
 CPP_WAS = "namespace DB\n{\nvoid load()\n{\n}\n\nvoid run()\n{\n    load();\n}\n}\n"
 
 
+def _renamed_index() -> _Index:
+    """The index before `src/a.cpp` moves to `src/b.cpp`."""
+    return _Index(
+        {
+            "src/a.cpp": CPP_WAS,
+            "src/c.cpp": "namespace DB\n{\nvoid other()\n{\n    load();\n}\n}\n",
+        },
+        [("DB::run", "DB::load", "src/a.cpp", 9), ("DB::other", "DB::load", "src/c.cpp", 5)],
+    )
+
+
 @pytest.mark.parametrize("state", ["no text", "calls unbound", "sent"])
 def test_a_renamed_file_keeps_its_rows_until_the_calls_of_its_new_path_are_known(
     monkeypatch: pytest.MonkeyPatch, state: str
@@ -2064,13 +2115,7 @@ def test_a_renamed_file_keeps_its_rows_until_the_calls_of_its_new_path_are_known
     if state == "calls unbound":
         monkeypatch.setattr(edges_treesitter, "extract_edges_and_misses", boom)
     known = state == "sent"
-    index = _Index(
-        {
-            "src/a.cpp": CPP_WAS,
-            "src/c.cpp": "namespace DB\n{\nvoid other()\n{\n    load();\n}\n}\n",
-        },
-        [("DB::run", "DB::load", "src/a.cpp", 9), ("DB::other", "DB::load", "src/c.cpp", 5)],
-    )
+    index = _renamed_index()
     diff = (
         "diff --git a/src/a.cpp b/src/b.cpp\nsimilarity index 100%\n"
         "rename from src/a.cpp\nrename to src/b.cpp\n"
@@ -2092,6 +2137,37 @@ def test_a_renamed_file_keeps_its_rows_until_the_calls_of_its_new_path_are_known
             "sent": "",
         }[state]
     )
+
+
+@pytest.mark.parametrize("state", ["past the cap", "past the cut", "read"])
+def test_a_file_renamed_in_the_mirror_keeps_its_rows_until_its_new_path_is_read(
+    monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    """The mirror's diff is without renames: its hunks have every line of the new path."""
+    mirror = _Mirror(monkeypatch)
+    old, new, empty = "src/a.cpp", "src/b.cpp", "src/__init__.py"
+    mirror.paths = {old: new, empty: "lib/__init__.py"}
+    mirror.diffs["c3" * 20] = (
+        f"diff --git a/{old} b/{old}\ndeleted file mode 100644\n--- a/{old}\n+++ /dev/null\n"
+        f"@@ -1,11 +0,0 @@\n-namespace DB\n"
+        f"diff --git a/{new} b/{new}\nnew file mode 100644\n--- /dev/null\n+++ b/{new}\n"
+        f"@@ -0,0 +1,11 @@\n+namespace DB\n"
+    )
+
+    async def show(git_dir: str, head: str, path: str, **kw: Any) -> bytes:
+        return CPP_WAS.encode()
+
+    monkeypatch.setattr(gitrepo, "show_file", show)
+    if state == "past the cap":
+        monkeypatch.setattr(po, "MAX_FILES", 0)
+    index, read = _renamed_index(), state == "read"
+    ov = _load(index, diff_max_bytes=200 if state == "past the cut" else po.MAX_DIFF_BYTES)
+    load = next(r["symbol_id"] for r in index.symbols if r["name"] == "load")
+    merged = po.apply_overlay(index.edges, ov, [load], direction="callers")
+    assert sorted(r["path"] for r in merged.rows) == [new if read else old, "src/c.cpp"]
+    assert not any("resolved" in r for r in merged.rows)
+    # the empty file has no line in the diff and nothing to read: it is no unread file
+    assert ov.unused == ({} if read else {new: po.OVER_CAP}) and empty in ov.replaced
 
 
 def test_an_unread_file_leaves_only_names_of_a_module_removed(
@@ -2238,3 +2314,39 @@ def test_the_candidate_sites_of_a_changed_file_are_those_of_its_sent_text(
         assert [(s["path"], s["line"], s["caller"], s["candidates"]) for s in sites] == [
             (APP, 7, "pkg.app::run", 2)
         ]
+
+
+@pytest.mark.parametrize(
+    ("path", "text", "seed", "caller"),
+    [
+        (
+            "pkg/job.py",
+            "class Job:\n    def run(self, a):\n        a.save()\n",
+            "pkg.job::Job",
+            "pkg.job::Job::run",
+        ),
+        (
+            "src/Job.java",
+            "class Job {\n  void run(Other a) {\n    a.save(); } }\n",
+            "src.Job::Job",
+            "src.Job::Job.run",
+        ),
+    ],
+)
+def test_the_candidate_sites_of_a_class_are_those_of_its_methods(
+    path: str, text: str, seed: str, caller: str
+) -> None:
+    from server.code.app.candidates import callee_candidates
+
+    site = po.CallSite(caller, "save", 3, "a.save", "ambiguous", 2)
+    other = po.CallSite(f"{seed}s", "save", 9, "a.save", "ambiguous", 2)
+    ov = po.PrOverlay(
+        pr_number=7, head_sha="h", replaced=frozenset({path}), misses={path: (site, other)}
+    )
+    index = _Index({path: text}, [])
+    assert caller in {r["qualified_name"] for r in index.symbols}
+    seeds = [r for r in index.symbols if r["qualified_name"] == seed]
+    block = asyncio.run(
+        callee_candidates(index, "acme", "code-ch", seeds, max_nodes=9, overlay=ov)  # type: ignore[arg-type]
+    )
+    assert [(s.line, s.caller) for g in block.groups for s in g.sites] == [(3, caller)]

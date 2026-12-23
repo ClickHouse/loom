@@ -19,6 +19,7 @@ from dataclasses import dataclass, field, replace
 from functools import cached_property
 from typing import Any, Literal
 
+from server.code.domain.extract.lang_sql_model import STATEMENT_KIND
 from server.code.domain.extract.spans import last_span_at
 from server.core.ttl_cache import memo
 
@@ -38,8 +39,8 @@ _CONSTRUCTORS = frozenset({"constructor", "__init__", "__new__", "__construct", 
 _SEPARATOR = re.compile(r"::|[./#]")
 _OPERATOR = re.compile(r"operator(\W.*)")
 _WORD = re.compile(r"[\w$]+")
-# The kinds an SQL statement in a string can hold
-_IN_STRINGS = frozenset({"reads", "writes"})
+# Starts the kind of a group whose rows come from the SQL in the file's strings
+_SQL = "sql "
 
 # bare name -> its definitions, each (symbol id, qualified name, kind)
 NameTable = dict[str, list[tuple[str, str, str]]]
@@ -171,6 +172,11 @@ def _constructor(callees: Iterable[str]) -> str:
     return next((name for c in callees if (name := _segments(c)[1])), "")
 
 
+def inside(name: str, scope: str) -> bool:
+    """Whether `name` is of a definition in the definition `scope`, both in one spelling."""
+    return name.startswith(scope) and _SEPARATOR.match(name, len(scope)) is not None
+
+
 def one_target(a: str, b: str) -> bool:
     """Whether two spellings can name one definition: their last two parts agree, or all of
     the shorter one (`a.b.util::Recv.Name`, `example.com/a/b::Recv::Name`)."""
@@ -183,11 +189,15 @@ def one_target(a: str, b: str) -> bool:
 
 
 class _Definitions:
-    """The definitions of one version of the file, by name and by line."""
+    """The definitions of one version of the file, by name and by line. An SQL statement in a
+    string is none: its number changes with every statement above it, and the function around
+    it, else the file, holds its text."""
 
     def __init__(self, path: str, defs: Iterable[Definition]) -> None:
         self.path = path
-        self.all = sorted(defs, key=lambda d: (d.start, -d.end))
+        ordered = sorted(defs, key=lambda d: (d.start, -d.end))
+        self.all = [d for d in ordered if d.kind != STATEMENT_KIND]
+        self.statements = frozenset(d.name for d in ordered if d.kind == STATEMENT_KIND)
         self._named: dict[str, list[Definition]] = {}
         self._bare: dict[str, list[Definition]] = {}
         for d in self.all:
@@ -210,7 +220,8 @@ class _Definitions:
     def unit(self, name: str, line: int) -> Definition | str:
         """The definition the parser calls `name`, else the function around `line`, else the
         file or a unit the parse does not define, by its name."""
-        return self.named(name, line) or self.function_at(line) or name
+        found = self.named(name, line) or self.function_at(line)
+        return found or (self.path if name in self.statements else name)
 
     def spelled(self, name: str, line: int) -> Definition | None:
         """The definition of `name` in either tier's spelling, None when it could be one of
@@ -318,15 +329,11 @@ class _Words:
         return start
 
     def holding(self, name: str, start: int, end: int, *, quoted: bool) -> list[int]:
-        """The lines of `start`..`end` whose code, or strings too when `quoted`, hold `name`
-        as a whole word, or the sign of an operator."""
+        """The lines of `start`..`end` whose code, or whose strings when `quoted`, hold `name`
+        as a whole word, or whose code holds the sign of an operator."""
         if _WORD.fullmatch(name):
-            return [
-                n
-                for words in ((self._code, self._quoted) if quoted else (self._code,))
-                for found in (words.get(name, []),)
-                for n in found[bisect_left(found, start) : bisect_right(found, end)]
-            ]
+            found = (self._quoted if quoted else self._code).get(name, [])
+            return found[bisect_left(found, start) : bisect_right(found, end)]
         sign = _OPERATOR.fullmatch(name)
         text = {"()": "(", "[]": "["}.get(s := sign[1].strip(), s) if sign else name
         if _WORD.fullmatch(text):  # `operator bool`
@@ -444,6 +451,9 @@ class _Merge:
         """The caller's form in the sent text, None when it is gone."""
         return self.now.spelled(was, line) or was if isinstance(was, str) else self.kept.get(was)
 
+    def _of_statement(self, r: Mapping[str, Any]) -> bool:
+        return str(r["from_qualified_name"]) in self.was.statements
+
     def _group(self, kind: str, caller: _Caller, callee: str, was: _Caller = "") -> _Group:
         name = bare(callee)
         group = self.groups.setdefault((kind, caller, name), _Group(kind, caller, name, was))
@@ -456,14 +466,18 @@ class _Merge:
         stood_for: dict[tuple[str, str, str, int], set[str]] = {}
         for t in twins:
             stood_for.setdefault(_twin_key(t), set()).add(str(t["to_qualified_name"]))
-        for r in sorted(rows, key=lambda r: int(r["line"])):
+        rows = sorted(rows, key=lambda r: int(r["line"]))
+        # in a script the function around a statement has the same rows as the statement
+        in_sql = {_reference(r) for r in rows if self._of_statement(r)}
+        for r in rows:
             line, callee = int(r["line"]), str(r["to_qualified_name"])
             was = self.was.caller_of(r)
             now = self._now_of(was, line)
             if now is None:
                 self._remove(r)
                 continue
-            group = self._group(str(r["edge_kind"]), now, callee, was)
+            kind = f"{_SQL if _reference(r) in in_sql else ''}{r['edge_kind']}"
+            group = self._group(kind, now, callee, was)
             callees = {callee, *stood_for.get(_twin_key(r), ())}
             here = group.calls[bisect_left(group.calls, line, key=lambda c: c.line) :]
             same = next((c for c in here if _share_target(c.callees, callees)), None)
@@ -619,11 +633,12 @@ class _Merge:
         caller = group.caller
         if isinstance(caller, str):
             start, end = 1, len(self._words.lines)
-        elif group.kind == "inherits" and self.path.endswith(".go"):
-            return [caller.start]  # a Go type does not write the interfaces it satisfies
+        elif group.kind == "overrides" or (group.kind == "inherits" and self.path.endswith(".go")):
+            # a method does not write what it overrides, nor a Go type its interfaces
+            return [call.line + group.shift for call in group.calls]
         else:
             start, end = self._words.decorated(caller.start), caller.end
-        quoted = group.kind in _IN_STRINGS
+        quoted = group.kind.startswith(_SQL)
         held = {n for w in names for n in self._words.holding(w, start, end, quoted=quoted)}
         held -= group.used().keys()
         held -= {n for w in names for n in self.now.starts_of(w)}  # its own definition
@@ -637,7 +652,12 @@ class _Merge:
         caller, was = group.caller, group.was
         for r in call.rows:
             edge = _edge_of(r, self.path, line)
-            if not isinstance(caller, str) and not isinstance(was, str) and caller.name != was.name:
+            if (
+                isinstance(caller, Definition)
+                and isinstance(was, Definition)
+                and caller.name != was.name
+                and not self._of_statement(r)
+            ):
                 edge = replace(
                     edge, from_symbol_id=caller.symbol_id, from_qualified_name=caller.name
                 )
@@ -696,6 +716,11 @@ def _edge_of(r: Mapping[str, Any], path: str, line: int) -> OverlayEdge:
         line=line,
         confidence=float(r["confidence"]),
     )
+
+
+def _reference(r: Mapping[str, Any]) -> tuple[str, str, int]:
+    """What the rows of one reference agree on, whoever its caller is."""
+    return str(r["edge_kind"]), str(r["to_symbol_id"]), int(r["line"])
 
 
 def _targets(call: _Call) -> Iterator[str]:
@@ -766,10 +791,12 @@ def lost_definitions(
     removes: the parser's whose name is not in `sent`, the names every sent file defines,
     and the compiler's that stand on one of those. The tiers can name one definition
     differently, so a compiler's name alone never decides, and one that stands on no parser
-    definition stays."""
+    definition stays. Nothing calls an SQL statement."""
     lost: list[tuple[str, str]] = []
     stands_on: dict[str, list[tuple[int, int, bool]]] = {}
     for r in parser:
+        if r["kind"] == STATEMENT_KIND:
+            continue
         name = norm(str(r["qualified_name"]))
         removed = name not in sent
         if removed:

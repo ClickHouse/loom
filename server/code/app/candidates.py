@@ -29,7 +29,7 @@ from server.code.api.models_symbol import (
     CodeCandidateSiteWire,
 )
 from server.code.domain.extract.treesitter import lang_for_path
-from server.code.domain.index.overlay_merge import one_target
+from server.code.domain.index.overlay_merge import inside, one_target
 from server.observability import degradations
 
 if TYPE_CHECKING:
@@ -336,7 +336,7 @@ def _sent_sites_of(
     return [
         _sent_row(path, m)
         for m in overlay.misses.get(path, ())
-        if any(one_target(m.caller, q) for q in names)
+        if any(one_target(m.caller, q) or inside(m.caller, q) for q in names)
     ]
 
 

@@ -632,8 +632,16 @@ in the new text (`server/code/domain/index/overlay_merge.py`):
 
 Steps 3 and 4 also look for the names that the file's imports give the callee. A row found
 keeps the target the index gave it, at its new line; one not found is removed. A function that
-moved or was renamed keeps its calls. A parsed edge that answers to no row is new, unless it is
-below 0.8 and the index declined that call: it stays a candidate site.
+moved or was renamed keeps its calls. An `overrides` row moves with its method, whose text does
+not name the base. A parsed edge that answers to no row is new, unless it is below 0.8 and the
+index declined that call: it stays a candidate site.
+
+The caller of a table is the SQL statement in a string, named by its number in the file
+(`jobs.store::stmt_0002`). A statement added above it changes that number, so its rows are
+looked for by the name of the table in the strings of the function around it, or, for a
+statement in no function, in the strings outside every function. A row found keeps the indexed
+name of its statement. The overlay parses no SQL: a statement that the pull request adds, or
+moves to another function, has no edge in the answer.
 
 Any other changed file keeps its index rows and hides nothing: its language has no call list,
 its parse, its calls or their binding failed, it was not reached in time, it is over the
@@ -644,9 +652,11 @@ while the calls of the new path are not known.
 A call that still names a definition the pull request removes or renames stays, with
 `resolved: false`. A compiler-tier definition counts as removed only with the parser-tier
 definition around its line, since the two tiers can spell one name differently, and none does
-while a file outside the change still defines its id. While a changed source file is unread, a
-definition counts as removed only when its name holds its module (`pkg.util::store`): any other
-(`DB::load`) can be in that file now.
+while the index names a file outside the change for its id. For each tier the index holds one
+file for a name and signature. So when two C files define `static void usage()`, it can name
+only the changed one: a call that the parser bound inside its own C or C++ file is never marked.
+While a changed source file is unread, a definition counts as removed only when its name holds
+its module (`pkg.util::store`): any other (`DB::load`) can be in that file now.
 
 A call follows a definition that the pull request moves to another module when the import of
 the caller does: the file's imports decide between the removed definition and the added one.

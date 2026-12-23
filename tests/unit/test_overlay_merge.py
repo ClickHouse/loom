@@ -8,7 +8,9 @@ from typing import Any
 import pytest
 
 from server.code.app.index import pr_overlay as po
-from server.code.app.index.ingest_parse import parse_for_ingest
+from server.code.app.index.ingest_parse import _code_sql_units, parse_for_ingest
+from server.code.domain.extract import lang_ts_islands
+from server.code.domain.extract.lang_sql_objects import sql_edges
 from server.code.domain.extract.overlay_sites import lists_calls
 from server.code.domain.index.overlay_merge import (
     CallSite,
@@ -60,9 +62,10 @@ def _merge(
     *,
     table: dict[str, list[tuple[str, str, str]]] | None = None,
     declined: tuple[CallSite, ...] = (),
+    added: tuple[Definition, ...] = (),
 ) -> FileMerge:
     """The merge of `now` with the rows the index holds of `was`. `table` is the index's
-    definitions outside the file."""
+    definitions outside the file, `added` those of the file that its parse does not have."""
     got = po._parsed_facts(path, now.encode())
     assert got is not None
     pf, facts = got
@@ -79,7 +82,7 @@ def _merge(
         sites=facts.sites,
         missed=edges.misses,
         declined=declined,
-        was=_definitions(path, was, indexed=True),
+        was=[*_definitions(path, was, indexed=True), *added],
         now=[po._sent_definition(s) for s in facts.symbols],
         text=facts.text,
     )
@@ -484,6 +487,7 @@ def test_a_comment_line_above_a_call_the_parse_cannot_bind_only_moves_it(
     [
         ("inherits", "pkg.job::Job", "pkg.base::Base", 5),
         ("fixture_use", "pkg.job::Job::run", "pkg.conv::convert", 10),
+        ("overrides", "pkg.job::Job::run", "pkg.base::Base::run", 8),
     ],
 )
 def test_another_kind_of_edge_moves_with_its_line_and_is_no_changed_call(
@@ -499,21 +503,126 @@ def test_another_kind_of_edge_moves_with_its_line_and_is_no_changed_call(
 
 
 def test_a_name_in_a_string_is_no_call_and_an_sql_statement_holds_its_table() -> None:
-    was = "def run(ch):\\n    log(load)\\n    ch.query('SELECT 1 FROM events')\\n"
+    was = "def run(ch):\n    log(load)\n    ch.query('SELECT 1 FROM events')\n"
     now = (
         "def run(ch):\n"
         '    """Runs `load` once\n'
         "    and then load again.\n"
         '    """\n'
         "    log(\"load failed\", 'load failed')  # was log(load())\n"
-        "    ch.query('SELECT 1 FROM events')\\n"
+        "    ch.query('SELECT 1 FROM events')\n"
     )
-    rows = [("m::run", "pkg.api::load", 2), ("m::run", "db.events", 3, "reads")]
-    m = _merge("m.py", was, now, rows)
+    statement = Definition("m::stmt_0001", "id:m::stmt_0001", "statement", 3, 3)
+    rows = [("m::run", "pkg.api::load", 2), (statement.name, "db.events", 3, "reads")]
+    m = _merge("m.py", was, now, rows, added=(statement,))
     assert [(e.edge_kind, e.to_qualified_name, e.line) for e in m.edges] == [
         ("reads", "db.events", 6)
     ]
     assert _changes(m) == [("removed", "pkg.api::load", 2, 2)]
+
+
+GO_SQL = """\
+package jobs
+
+func (s *Store) Load() {
+	s.db.Query("SELECT id FROM events")
+}
+
+func (s *Store) Clear(events []Event) {
+	s.db.Exec("DELETE FROM events")
+	s.db.Query("SELECT refresh_totals()")
+}
+"""
+JAVA_SQL = """\
+class Store {
+  static final String ALL = "SELECT id FROM events";
+
+  void load() {
+    db.prepareStatement("SELECT id FROM events");
+  }
+}
+"""
+TS_SQL = """\
+const all = `
+  SELECT id FROM events`;
+
+export function load() {
+  return queryClickhouse(`SELECT refresh_totals() FROM events`);
+}
+"""
+
+
+def _sql_rows(path: str, text: str) -> tuple[list[_Row], tuple[Definition, ...]]:
+    """The rows the ingest writes for the SQL in the strings of `text`, and the definitions
+    of its statements, which for a script the parse does not have."""
+    pf, _ = parse_for_ingest(path, text.encode())
+    assert pf is not None
+    table = {
+        "events": [("id:db.schema::events", "db.schema::events", "table")],
+        "refresh_totals": [
+            ("id:db.schema::refresh_totals", "db.schema::refresh_totals", "function")
+        ],
+    }
+    if pf.lang == "typescript":
+        statements, scopes, _ = lang_ts_islands.island_records(pf)
+        edges = lang_ts_islands.island_edges(pf, statements, scopes, table, rw_kinds=True)
+        symbols = lang_ts_islands.ts_units(pf, []).symbols
+    else:
+        units = _code_sql_units(pf)
+        edges = sql_edges(path, units.scope, units.statements, pf.symbols, table, rw_kinds=True)
+        symbols = []
+    return (
+        [(e.from_qualified_name, e.to_qualified_name, e.line, e.edge_kind) for e in edges],
+        tuple(map(po._sent_definition, symbols)),
+    )
+
+
+@pytest.mark.parametrize(
+    ("path", "was", "at", "inserted", "n"),
+    [
+        ("jobs/store.go", GO_SQL, "	s.db.Query", '	s.db.Query("SELECT id FROM users")\n', 3),
+        ("src/Store.java", JAVA_SQL, "  static", '  String u = "SELECT id FROM users";\n', 2),
+        ("src/store.ts", TS_SQL, "const all", "const u = `SELECT id FROM users`;\n", 5),
+    ],
+)
+def test_an_sql_statement_keeps_its_rows_where_its_text_is(
+    path: str, was: str, at: str, inserted: str, n: int
+) -> None:
+    """A statement calls the table, and one inserted above it changes its number."""
+    rows, statements = _sql_rows(path, was)
+    assert len(rows) == n
+    m = _merge(path, was, was.replace(at, inserted + at, 1), rows, added=statements)
+    assert _edges(m) == sorted((caller, callee, line + 1) for caller, callee, line, _ in rows)
+    assert {c.change for c in m.changes} <= {"moved"}
+
+
+def test_a_deleted_sql_statement_takes_its_rows_with_it() -> None:
+    rows, _ = _sql_rows("jobs/store.go", GO_SQL)
+    [loads, clears, refreshes] = rows
+    now = GO_SQL.replace('	s.db.Exec("DELETE FROM events")\n', "	drop(events)\n")
+    m = _merge("jobs/store.go", GO_SQL, now, rows)
+    assert _edges(m) == sorted([loads[:3], refreshes[:3]]) and m.changes == ()
+    now = GO_SQL.replace("SELECT refresh_totals()", "SELECT 1")
+    m = _merge("jobs/store.go", GO_SQL, now, rows)
+    assert _edges(m) == sorted([loads[:3], clears[:3]])
+    assert _changes(m) == [("removed", "db.schema::refresh_totals", 9, 9)]
+    # of two at the top of a file, the one whose text is left stays
+    two = (
+        'class A {\n  String a = "SELECT 1 FROM events";\n  String b = "SELECT 2 FROM events";\n}\n'
+    )
+    rows, _ = _sql_rows("src/A.java", two)
+    m = _merge("src/A.java", two, two.replace('  String a = "SELECT 1 FROM events";\n', "\n"), rows)
+    assert _edges(m) == [("src.A::stmt_0002", "db.schema::events", 3)]
+
+
+def test_a_statement_keeps_its_name_in_a_renamed_function() -> None:
+    rows, statements = _sql_rows("src/store.ts", TS_SQL)
+    m = _merge("src/store.ts", TS_SQL, TS_SQL.replace("load", "fetchAll"), rows, added=statements)
+    assert {e.from_qualified_name for e in m.edges} == {
+        "src.store::stmt_0001",
+        "src.store::load::stmt_0002",
+        "src.store::fetchAll",
+    }
 
 
 def test_a_deleted_element_does_not_move_to_the_closing_tag_of_another() -> None:
@@ -694,11 +803,11 @@ def test_a_call_added_to_a_function_whose_signature_changed_is_found_from_both_e
     assert (edge.from_symbol_id, edge.to_symbol_id) == ("id:pkg.m::run", "id:pkg.m::helper")
 
 
-def _symbol(name: str, start: int, end: int) -> dict[str, Any]:
+def _symbol(name: str, start: int, end: int, kind: str = "function") -> dict[str, Any]:
     return {
         "qualified_name": name,
         "symbol_id": f"id:{name}",
-        "kind": "function",
+        "kind": kind,
         "start_line": start,
         "end_line": end,
     }
@@ -715,6 +824,8 @@ def test_a_definition_is_lost_when_no_sent_file_defines_its_name() -> None:
         ("src/foo.c::helper", "id:src/foo.c::helper"),
     ]
     assert lost_definitions(parser, compiler, set())[1] == ("run", "id:run")
+    # nothing calls an SQL statement, and the sent text of a script does not list its own
+    assert lost_definitions([_symbol("m::stmt_0001", 2, 2, "statement")], [], set()) == []
 
 
 def test_the_languages_whose_calls_can_be_listed() -> None:

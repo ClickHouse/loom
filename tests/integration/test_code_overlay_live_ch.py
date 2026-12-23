@@ -32,11 +32,26 @@ def idle():
 COMMIT = "a" * 40
 
 
+async def _ingest(org: str, files: dict[str, str]) -> None:
+    from server.code.app.index.ingest import ingest_file
+    from server.code.store.index import CodeRepo
+
+    for path, text in files.items():
+        await ingest_file(
+            CodeRepo(),
+            org,
+            NS,
+            path=path,
+            source=text.encode(),
+            commit_sha=COMMIT,
+            embedding_model="fake-ngram-1024",
+        )
+
+
 @pytest.fixture
 async def indexed(ch_client: Any, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
     """The org whose code namespace holds both files."""
     from server.code.app.index import pr_overlay
-    from server.code.app.index.ingest import ingest_file
     from server.code.domain.index.repos import RepoConfig, set_registry_repos
     from server.code.store.index import CodeRepo
     from server.core.ch import get_client
@@ -58,18 +73,8 @@ async def indexed(ch_client: Any, monkeypatch: pytest.MonkeyPatch) -> AsyncItera
     )
     set_registry_repos([entry], frozenset())
     pr_overlay.reset_cache_for_tests()
-    repo = CodeRepo()
-    for path, text in ((UTIL, UTIL_TEXT), (APP, APP_TEXT)):
-        await ingest_file(
-            repo,
-            org,
-            NS,
-            path=path,
-            source=text.encode(),
-            commit_sha=COMMIT,
-            embedding_model="fake-ngram-1024",
-        )
-    await repo.set_state(org, NS, "git_head", COMMIT)
+    await _ingest(org, {UTIL: UTIL_TEXT, APP: APP_TEXT})
+    await CodeRepo().set_state(org, NS, "git_head", COMMIT)
     yield org
     set_registry_repos([], frozenset())
     pr_overlay.reset_cache_for_tests()
@@ -109,6 +114,27 @@ async def test_a_removed_definition_leaves_its_callers_unresolved(indexed: str) 
     now = UTIL_TEXT.replace("def store", "def save")
     got = await _hop(indexed, "callers", "pkg.util::store", pr_number=8, pr_files={UTIL: now})
     assert got == [("pkg.app::run", "pkg.util::store", APP, 6, False)]
+
+
+async def test_a_table_keeps_the_callers_whose_sql_is_in_the_sent_files(
+    indexed: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The SQL of a string calls the table by the name of its statement."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "code_sql_statement_records", True)
+    table, go, ts = "db.schema::events", "jobs/store.go", "web/store.ts"
+    files = {
+        "db/schema.sql": "CREATE TABLE events (id UInt64) ENGINE = Memory;\n",
+        go: 'package jobs\n\nfunc Load() {\n\tdb.Query("SELECT id FROM events")\n}\n',
+        ts: "const all = `SELECT id FROM events`;\n",
+    }
+    await _ingest(indexed, files)
+    before = await _hop(indexed, "callers", table)
+    assert [(path, line) for _, _, path, line, _ in before] == [(go, 4), (ts, 1)]
+    sent = {go: files[go].replace("func", "// a note\nfunc"), ts: "\n" + files[ts]}
+    after = await _hop(indexed, "callers", table, pr_number=9, pr_files=sent)
+    assert after == [(caller, to, path, line + 1, ok) for caller, to, path, line, ok in before]
 
 
 async def test_the_ids_defined_outside_read_by_the_primary_key(

@@ -439,11 +439,24 @@ def apply_overlay(
     changes = [c for c in overlay.changes if getattr(c, near_change) in wanted]
     out = []
     for r in (*sent, *kept):
-        if str(r["to_symbol_id"]) in overlay.gone:
+        if str(r["to_symbol_id"]) in overlay.gone and not _bound_in_own_file(r):
             r = {**r, "resolved": False}
             changes.append(_unresolved(r))
         out.append(r)
     return Merged(out, tuple(changes))
+
+
+def _bound_in_own_file(r: dict[str, Any]) -> bool:
+    """Whether the index bound a C or C++ call to a definition in the caller's file. These
+    names hold no file: every file's `static void usage()` has one id, of which the index
+    keeps one file, so the change can remove that one and not the one this call names."""
+    from server.code.app.index.ingest_parse import detect_lang
+
+    return (
+        str(r["tier"]) == "treesitter"
+        and float(r["confidence"]) == 1.0
+        and detect_lang(str(r["path"]), b"") == "cpp"
+    )
 
 
 def _edge_key(r: dict[str, Any]) -> tuple[str, str, str, str]:
@@ -605,12 +618,7 @@ async def load_pr_overlay(
         )
 
     with degradations.unit():
-        try:
-            ov.changed_paths = await gitrepo.diff_name_only(git_dir, base, head)
-        except gitrepo.GitError as e:
-            # the hunks miss deleted, binary and cut files: noted, so the overlay is not cached
-            degradations.partial("git_mirror", "overlay_paths_unread", e)
-            ov.changed_paths = list(ov.hunks)
+        deleted = await _changed_in_mirror(ov, git_dir)
         await _parse_post_image(
             repo,
             org,
@@ -619,12 +627,34 @@ async def load_pr_overlay(
             read=from_mirror,
             path_prefixes=path_prefixes,
             table_at=_table_at(index_head, generation),
-            deleted=deleted_paths(raw),
+            deleted=deleted,
         )
         # the next request finishes a partial one, or one a failed read left smaller
         if key and not ov.unreached and degradations.keepable():
             _CACHE.put(key, ov)
     return ov
+
+
+async def _changed_in_mirror(ov: PrOverlay, git_dir: str) -> dict[str, str]:
+    """The paths the PR removes, in the shape of `deleted_paths`: the mirror's diff has no
+    renames, so git lists them apart. Sets `ov.changed_paths` too."""
+    from server.code.app.index import gitrepo
+
+    try:
+        moves = await gitrepo.diff_paths_renamed(git_dir, ov.base_sha, ov.head_sha)
+    except gitrepo.GitError as e:
+        # the hunks miss deleted, binary and cut files, and which files moved: noted, so the
+        # overlay is not cached
+        degradations.partial("git_mirror", "overlay_paths_unread", e)
+        ov.changed_paths = list(ov.hunks)
+        return {}
+    ov.changed_paths = sorted({*moves, *filter(None, moves.values())})
+    # a new path without a line in the diff is empty or binary: it has no calls
+    return {
+        old: new if new in ov.hunks or new in ov.unused else ""
+        for old, new in moves.items()
+        if new != old
+    }
 
 
 async def load_posted_overlay(
@@ -964,11 +994,11 @@ async def _parse_post_image(
 ) -> None:
     """Parse the post-image into `ov`, classifying and binding against the name table
     `table_at` names (`_table_at`; None: its answers are read, not kept), then merge the
-    edges of the files it replaces with their index rows (`_merge_index`). `deleted` are the
-    diff's `deleted_paths`. An overlay starts no parse once `code_pr_overlay_parse_window_s`
-    have passed since it began. A file over `code_ingest_max_file_bytes` is not parsed, as
-    the ingest parses none; the note counts it when a brief would place its added lines
-    (`diff.new_side_paths`)."""
+    edges of the files it replaces with their index rows (`_merge_index`). `deleted` holds the
+    paths the change removes, in the shape of `deleted_paths`. An overlay starts no parse once
+    `code_pr_overlay_parse_window_s` have passed since it began. A file over
+    `code_ingest_max_file_bytes` is not parsed, as the ingest parses none; the note counts it
+    when a brief would place its added lines (`diff.new_side_paths`)."""
     paths = parsable_paths(ov.changed_paths, path_prefixes, ov.hunks)
     ov.unused.update(dict.fromkeys(paths[MAX_FILES:], OVER_CAP))
     deadline = time.monotonic() + settings.code_pr_overlay_parse_window_s
@@ -1014,7 +1044,7 @@ def _indexed_deletions(
         if path_prefixes and not moved_to.startswith(path_prefixes):
             moved_to = ""
         if moved_to and moved_to not in ov.hunks:
-            ov.unused[moved_to] = NOT_PARSED
+            ov.unused.setdefault(moved_to, NOT_PARSED)
         out[path] = moved_to
     return out
 
