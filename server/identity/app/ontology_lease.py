@@ -22,7 +22,8 @@ LEASE_PREFIX: Final = "namespace-ontology:"
 # not a setting: a register is two reads, the code-ref resolution and one insert, and the
 # TTL is margin for a slow statement of them
 REGISTER_TTL_S: Final = 30.0
-# not a setting: long enough for another register of the scope to end
+# not a setting: long enough for a register of usual speed to end; one that meets a slower
+# register retries
 REGISTER_WAIT_S: Final = 5.0
 
 

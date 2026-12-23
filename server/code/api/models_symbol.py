@@ -32,6 +32,8 @@ from server.code.api.models_common import (
     _PrPostImage,
     _ResultLessons,
     _trim_namespaces,
+    _WorkingTree,
+    _WorkingTreeOut,
 )
 from server.code.api.models_grep import GrepText
 from server.code.api.models_repo_groups import CrossRepoBlock
@@ -446,7 +448,13 @@ class CodeSymbolOutput(AudienceEcho):
 
 
 class CodeCallersInput(
-    _CodeIdentity, _PrPostImage, _ResultLessons, ReplyResume, PerItemInput, AudienceInput
+    _CodeIdentity,
+    _PrPostImage,
+    _WorkingTree,
+    _ResultLessons,
+    ReplyResume,
+    PerItemInput,
+    AudienceInput,
 ):
     # Bare, qualified or partly qualified name of the seed symbol, or `path:line` for the
     # innermost function containing that line.
@@ -582,7 +590,7 @@ class CodeCandidateSitesWire(BaseModel):
     note: str = ""
 
 
-class CodeCallersOutput(_LessonsOut, AudienceEcho):
+class CodeCallersOutput(_LessonsOut, _WorkingTreeOut, AudienceEcho):
     @model_serializer(mode="wrap")
     def _drop_unrequested_candidates(
         self, handler: SerializerFunctionWrapHandler
@@ -601,13 +609,15 @@ class CodeCallersOutput(_LessonsOut, AudienceEcho):
     # Qualified names of the definitions the walk started from; empty when refused as
     # ambiguous.
     seed_symbols: Annotated[list[str], CONTENT]
-    # On the wire only when `pr_number` was given. `overlay` true = the PR's post-image
-    # was laid over the index (edges of tier `overlay` are the calls of the files it
-    # changes; a seed the PR adds has no index row); `overlay_head_sha` the head parsed;
-    # `overlay_added` how many functions the PR adds in its parsed files; `overlay_note`
-    # why the overlay is off or how many changed files a live one did not fully read.
+    # On the wire only when `pr_number` or `working_files` was given. `overlay` true = the
+    # PR's post-image, or the working tree, was laid over the index (edges of tier `overlay`
+    # are the calls of the files it changes; a seed it adds has no index row);
+    # `overlay_head_sha` the head parsed; `overlay_added` how many functions it adds in its
+    # parsed files; `overlay_note` why the overlay is off or how many changed files a live
+    # one did not fully read.
     overlay: bool = False
-    # The PR head commit whose post-image was parsed; "" when there is no overlay.
+    # The PR head commit whose post-image was parsed, `posted:` or `working:` and a digest of
+    # the text for one sent without its commit; "" when there is no overlay.
     overlay_head_sha: str = ""
     # How many functions the PR adds in its parsed files.
     overlay_added: int = 0
@@ -700,7 +710,13 @@ class CodeCallersOutput(_LessonsOut, AudienceEcho):
 
 
 class CodeImpactInput(
-    _CodeIdentity, _PrPostImage, _ResultLessons, ReplyResume, PerItemInput, AudienceInput
+    _CodeIdentity,
+    _PrPostImage,
+    _WorkingTree,
+    _ResultLessons,
+    ReplyResume,
+    PerItemInput,
+    AudienceInput,
 ):
     """Symbol-shaped (name/symbol_id) or diff-shaped (files/diff) blast
     radius. Diff-shaped is the CI/pre-commit question — "I changed these
@@ -756,7 +772,7 @@ class CodeImpactInput(
     repo_group: str = ""
 
 
-class CodeImpactOutput(_LessonsOut, AudienceEcho):
+class CodeImpactOutput(_LessonsOut, _WorkingTreeOut, AudienceEcho):
     @model_serializer(mode="wrap")
     def _drop_unset(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data: dict[str, Any] = handler(self)
@@ -886,7 +902,7 @@ class CodeImpactOutput(_LessonsOut, AudienceEcho):
     # `overlay_added` counts the functions the PR adds in its parsed post-image files;
     # each is a `touched_symbols` seed.
     overlay: bool = False
-    # The PR head commit whose post-image was parsed; "" when there is no overlay.
+    # As on code.callers: the head parsed, or `working:` and a digest of the files sent.
     overlay_head_sha: str = ""
     # How many functions the PR adds in its parsed files, each a `touched_symbols` seed.
     overlay_added: int = 0

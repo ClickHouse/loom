@@ -151,7 +151,9 @@ def test_every_kind_a_build_records_is_a_field_a_removal_a_control_or_evidence()
         assert set(journal_replay.groups_of(kind)) <= set(GROUPS)
     assert set(journal_replay._REPLAYS) <= recording
     assert {journal_replay.family(k) for k in journal_store.CONTROL_KINDS} == {"control"}
-    assert {journal_replay.family(k) for k in governance_journal.EVIDENCE_KINDS} == {"evidence"}
+    evidence = governance_journal.EVIDENCE_KINDS
+    assert {journal_replay.family(k) for k in evidence} == {"evidence"}
+    assert not evidence & set(journal_replay._REPLAYS)
     assert journal_replay.family("ledger.entry") is None
 
 
@@ -994,6 +996,31 @@ def _erasure(scope_type: str, scope_value: str) -> dict[str, Any]:
     return {**outbox_row(AT, body=body, kind="erasure.request"), "namespace": ""}
 
 
+def _receipt(
+    erasure_id: str,
+    completed: datetime,
+    *,
+    requested: datetime = AT,
+    scope_type: str = "user_id",
+    org: str = "acme",
+) -> dict[str, Any]:
+    """An erasure's completion record, as its saga writes it once every step ran."""
+    body = {
+        "erasure_id": erasure_id,
+        "scope_type": scope_type,
+        "requester": "dpo@example.com",
+        "urgency": "urgent",
+        "requested_at": requested.isoformat(timespec="milliseconds"),
+        "completed_at": completed.isoformat(timespec="milliseconds"),
+        "steps_completed": ["memory.delete"],
+        "residue": 0,
+        "mirror_marked": False,
+    }
+    record_id = governance_journal.stable_record_id("erasure.receipt", erasure_id)
+    row = outbox_row(completed, body=body, kind="erasure.receipt", record_id=record_id)
+    return {**row, "org": org, "namespace": ""}
+
+
 class _Census:
     """The erasure replay run again and its census, as each is called."""
 
@@ -1002,11 +1029,23 @@ class _Census:
         from server.erasure.store import mutations
 
         self.replayed: list[tuple[str, str]] = []
+        self.entries: list[Mapping[str, Any]] = []
+        self.discover: list[bool] = []
+        self.requeued: list[tuple[str, str]] = []
         self.counted: list[tuple[Any, ...]] = []
+        self.lost: set[str] = set()  # the speaker erasures whose preview record is gone
+        self.asked: list[str] = []
 
-        async def replay(entry: Mapping[str, Any], restored: str, point: datetime) -> str:
+        async def replay(
+            entry: Mapping[str, Any], restored: str, point: datetime, *, discover: bool = False
+        ) -> str:
             self.replayed.append((str(entry["id"]), restored))
+            self.entries.append(entry)
+            self.discover.append(discover)
             return "completed"
+
+        async def requeue(entry: Mapping[str, Any], restored: str, point: datetime) -> None:
+            self.requeued.append((str(entry["id"]), restored))
 
         async def spellings(org: str, scope_type: str, scope: object) -> list[str]:
             return ["ada", "ada@example.com"] if scope_type == "user_id" else []
@@ -1028,12 +1067,18 @@ class _Census:
             self.counted.append((*run, mutations.recorded()))
             return {"loom.discussion_turns": residue}
 
+        async def preview_lost(org: str, erasure_id: str, scope_value: str) -> bool:
+            self.asked.append(erasure_id)
+            return erasure_id in self.lost
+
         monkeypatch.setattr(erasure_replay, "replay", replay)
+        monkeypatch.setattr(erasure_replay, "requeue", requeue)
         monkeypatch.setattr(erasure_replay, "census_spellings", spellings)
         monkeypatch.setattr(erasure_replay, "erased_scope", erased_scope)
         monkeypatch.setattr(erasure_replay.erasure_census, "residue_census", residue_census)
         monkeypatch.setattr(erasure_replay.speaker_saga, "start_run", start_run)
         monkeypatch.setattr(erasure_replay.speaker_saga, "speaker_residue", speaker_residue)
+        monkeypatch.setattr(erasure_replay.speaker_saga, "preview_lost", preview_lost)
 
 
 RECORDED = AT.replace(microsecond=0)
@@ -1066,11 +1111,17 @@ def test_an_erasure_made_again_is_counted_as_its_saga_counts_it(
 ) -> None:
     """Each scope is counted with what its saga's census needs: a user's spellings, a
     namespace scope expanded to its mirrors, a speaker's own census; and up to the second
-    the erasure was recorded in, which its record's commit stands for."""
+    the erasure was recorded in, which its receipt names."""
     census = _Census(monkeypatch)
-    run = _run(_journal(ring, [_erasure(scope_type, scope_value)]))
+    done = _receipt("e-1", AT + timedelta(minutes=1), scope_type=scope_type)
+    run = _run(_journal(ring, [_erasure(scope_type, scope_value), done]))
     assert _replayed(run) == [("erasure.request", "applied")]
     assert census.replayed == [("e-1", "clickhouse")]
+    # With no Postgres authority, the restore took back what a speaker saga recorded,
+    # and the report says the erasure found its decisions again.
+    assert census.discover == [scope_type == "speaker"]
+    shown = f"{scope_type}, discover" if scope_type == "speaker" else scope_type
+    assert run.report.restrictive[0].detail == f"erasure e-1 ({shown})"
     assert asyncio.run(run.census()) == 0
     assert census.counted == [counted]
     assert [(c.erasure_id, c.rows) for c in run.report.census] == [("e-1", 0)]
@@ -1080,7 +1131,7 @@ def test_residue_after_an_erasure_made_again_fails_the_run(
     ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _Census(monkeypatch, residue=2)
-    run = _run(_journal(ring, [_erasure("user_id", "ada")]))
+    run = _run(_journal(ring, [_erasure("user_id", "ada"), _receipt("e-1", AT)]))
     _replayed(run)
     assert asyncio.run(run.census()) == 1
     assert [(c.erasure_id, c.rows) for c in run.report.census] == [("e-1", 2)]
@@ -1098,6 +1149,140 @@ def test_an_erasure_the_ledger_runs_is_run_once(
     assert asyncio.run(run.replay("clickhouse", apply=True, ch=None, from_ledger=["e-1"])) == 0
     assert [r.status for r in run.report.restrictive] == ["skipped"]
     assert census.replayed == [] and run.erased == []
+
+
+def test_an_erasure_runs_again_under_its_receipts_requester_and_times(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The receipt, opened with its sealed requester, gives the entry the saga's requester,
+    urgency, times and steps, whether the journal holds it or the outbox row the drain
+    took; a receipt of another org is not the erasure's."""
+    census = _Census(monkeypatch)
+    done = AT + timedelta(minutes=3)
+    run = _run(_journal(ring, [_erasure("user_id", "ada"), _receipt("e-1", done)]))
+    assert _replayed(run) == [("erasure.request", "applied")]
+    (entry,) = census.entries
+    assert {k: entry[k] for k in ("requester", "urgency", "steps_completed")} == {
+        "requester": "dpo@example.com",
+        "urgency": "urgent",
+        "steps_completed": ["memory.delete"],
+    }
+    assert entry["requested_at"] == AT.replace(microsecond=250_000)
+    assert entry["completed_at"] == done.replace(microsecond=250_000)
+    assert run.counts() == {"erasures": 1, "open_erasures": 0, "redactions": 0}
+
+    elsewhere = _receipt("e-1", done, org="globex")
+    census = _Census(monkeypatch)
+    run = _run(_journal(ring, [_erasure("user_id", "ada"), elsewhere]))
+    _replayed(run)
+    assert census.replayed == [] and census.requeued == [("e-1", "clickhouse")]
+
+
+def test_a_receipt_the_drain_takes_from_the_outbox_is_the_erasures_too(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A receipt the drainer had not appended when the workers stopped is read from the
+    outbox, and the erasure the journal holds runs again under it. The other evidence
+    the drain takes is counted and kept out of the run's records, as the journal's is."""
+    census = _Census(monkeypatch)
+    store = _journal(ring, [_erasure("user_id", "ada")])
+    checkpoint = outbox_row(AT, body={"window_start": 1, "note": ""}, kind="audit.checkpoint")
+    _drained(monkeypatch, [_receipt("e-1", AT + timedelta(minutes=1)), checkpoint])
+    run = _run(store)
+    assert asyncio.run(run.prepare("clickhouse")) == 0
+    assert asyncio.run(run.drain(apply=True, ch=None)) == 0
+    assert run.report.drained == {"audit.checkpoint": 1, "erasure.receipt": 1}
+    assert run.report.evidence == {"audit.checkpoint": 1, "erasure.receipt": 1}
+    assert [r.kind for r in run.records] == ["erasure.request", "erasure.receipt"]
+    assert asyncio.run(run.replay("clickhouse", apply=True, ch=None)) == 0
+    assert census.replayed == [("e-1", "clickhouse")] and census.requeued == []
+
+
+def test_an_erasure_with_no_receipt_is_left_to_the_recovery_worker(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A saga writes its receipt once every step ran: with none, the erasure did not
+    complete, and is queued for the recovery worker rather than run as completed. Its
+    census is not counted, and a dry run queues nothing."""
+    census = _Census(monkeypatch)
+    run = _run(_journal(ring, [_erasure("user_id", "ada")]))
+    assert _replayed(run) == [("erasure.request", "applied")]
+    assert "recovery worker" in run.report.restrictive[0].detail
+    assert census.requeued == [("e-1", "clickhouse")] and census.replayed == []
+    assert run.erased == [] and asyncio.run(run.census()) == 0
+    assert run.counts() == {"erasures": 0, "open_erasures": 1, "redactions": 0}
+    census = _Census(monkeypatch)
+    dry = _run(_journal(ring, [_erasure("user_id", "ada")]), apply=False)
+    assert _replayed(dry, apply=False) == [("erasure.request", "would apply")]
+    assert census.requeued == []
+
+
+def test_a_speaker_erasure_finds_its_decisions_again_only_without_the_postgres_authority(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under the Postgres authority the items a speaker saga recorded are in Postgres too,
+    which a ClickHouse restore leaves: the replay purges those alone."""
+    census = _Census(monkeypatch)
+    rows = [_erasure("speaker", SPEAKER), _receipt("e-1", AT, scope_type="speaker")]
+    store = _journal(ring, rows)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    run = _run(store)
+    assert _replayed(run) == [("erasure.request", "applied")]
+    assert census.discover == [False]
+    assert run.report.restrictive[0].detail == "erasure e-1 (speaker)"
+
+
+def test_a_speaker_erasure_whose_preview_record_the_restore_took_back_is_listed(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A speaker saga erases the documents its preview record lists and stops at its first
+    step without it. With no Postgres authority the restore took back the saga's copy of
+    the record, so an erasure whose record it took back too is listed for re-issue, with a
+    receipt or none, and neither run again nor left to the recovery worker."""
+    done = _receipt("e-1", AT, scope_type="speaker")
+    for rows in ([_erasure("speaker", SPEAKER), done], [_erasure("speaker", SPEAKER)]):
+        census = _Census(monkeypatch)
+        census.lost = {"e-1"}
+        run = _run(_journal(ring, rows))
+        assert _replayed(run) == [("erasure.request", "re-issue")]
+        assert run.report.restrictive[0].detail == journal_replay.PREVIEW_LOST
+        assert census.replayed == [] and census.requeued == [] and census.asked == ["e-1"]
+        assert run.counts() == {"erasures": 0, "open_erasures": 0, "redactions": 0}
+        assert not run.report.recovery_target_met
+    # Under the Postgres authority the saga's copy is kept: the record is not looked for.
+    census = _Census(monkeypatch)
+    census.lost = {"e-1"}
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    _replayed(_run(_journal(ring, [_erasure("speaker", SPEAKER), done])))
+    assert census.asked == [] and census.replayed == [("e-1", "clickhouse")]
+
+
+def test_evidence_records_are_read_and_never_made_again(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A checkpoint, an evidence pack's manifest, a receipt and a restore's record change
+    nothing: the run opens the journal past them, selects none, and the report counts
+    each kind."""
+    at = T0 + timedelta(minutes=2)
+    rows = [
+        outbox_row(at, body={"window_start": 1, "note": ""}, kind="audit.checkpoint"),
+        outbox_row(at, body={"window_start": 2, "note": ""}, kind="audit.checkpoint"),
+        outbox_row(at, body={"export_id": "x-1"}, kind="compliance.export"),
+        outbox_row(at, body={"run_id": "r-1", "points": []}, kind="restore.reconciled"),
+        _receipt("e-9", at),
+    ]
+    run = _run(_journal(ring, rows))
+    assert _replayed(run) == []
+    assert [r.kind for r in run.records] == ["erasure.receipt"]
+    assert not any(journal_replay.selected(r, run.points) for r in run.records)
+    assert run.report.evidence == {
+        "audit.checkpoint": 2,
+        "compliance.export": 1,
+        "erasure.receipt": 1,
+        "restore.reconciled": 1,
+    }
+    text = restore_report.render_text(run.report)
+    assert "  evidence records read: audit.checkpoint 2" in text.splitlines()
 
 
 def test_a_redaction_and_a_clear_are_made_again_in_the_restored_store(
@@ -1307,13 +1492,12 @@ def test_a_hold_not_made_again_holds_back_the_erasures_of_its_org(
     ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The restored store lacks a hold placed after the point, and an erasure keeps the
-    documents a hold names only through the holds it reads. An erasure's record is
-    written as its saga starts and holds no completion time, so one recorded before the
-    hold may have been running when the hold was placed: every erasure of the org the
-    journal holds is listed, not run. One of another org runs, and so does every one once
-    the restored store holds the hold. The erasure ledger's entries carry their
-    completion: one that completed before the hold runs, one that completed after it, the
-    hold placed while it ran, is listed. A clear runs: a hold covers documents alone."""
+    documents a hold names only through the holds it reads. An erasure's receipt carries
+    its completion: one recorded before the hold that completed after it, the hold placed
+    while it ran, is listed, not run, as is one recorded after it. One of another org
+    runs, and so does every one once the restored store holds the hold. The erasure
+    ledger's entries carry their completion too: one that completed before the hold runs,
+    one that completed after it is listed. A clear runs: a hold covers documents alone."""
     import server.memory.store as memory_repo
 
     async def bulk_tombstone_scope(**kw: Any) -> dict[str, int]:
@@ -1331,8 +1515,11 @@ def test_a_hold_not_made_again_holds_back_the_erasures_of_its_org(
     rows = [
         _erase(at - timedelta(minutes=1), "e-running"),
         _hold(at),
+        _receipt("e-running", at + timedelta(seconds=30), requested=at - timedelta(minutes=1)),
         _erase(at + timedelta(minutes=1), "e-after"),
+        _receipt("e-after", at + timedelta(seconds=90), requested=at + timedelta(minutes=1)),
         _erase(at + timedelta(minutes=2), "e-other", org="globex"),
+        _receipt("e-other", at + timedelta(minutes=3), org="globex"),
         clear,
     ]
     run = _run(_journal(ring, rows))
@@ -1408,7 +1595,12 @@ def test_a_hold_the_run_makes_again_holds_nothing_back(
     monkeypatch.setattr(governance_replay, "heads", heads)
     monkeypatch.setattr(governance_replay, "column_types", column_types)
     at = T0 + timedelta(minutes=2)
-    run = _run(_journal(ring, [_hold(at), _erase(at + timedelta(minutes=1), "e-after")]))
+    rows = [
+        _hold(at),
+        _erase(at + timedelta(minutes=1), "e-after"),
+        _receipt("e-after", at + timedelta(minutes=2)),
+    ]
+    run = _run(_journal(ring, rows))
     assert _replayed(run) == [("legal_holds", "held"), ("erasure.request", "applied")]
     assert census.replayed == [("e-after", "clickhouse")]
     assert run.unplaced == [] and run.hold_back([{"id": "l-1", "org": "acme"}])

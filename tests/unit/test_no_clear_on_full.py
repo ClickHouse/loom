@@ -108,6 +108,7 @@ UNBOUNDED: dict[str, str] = {
     "server/code/app/index/pass_fetch.py::_UNPINNED": _PER_MIRROR,
     "server/code/app/index/shards.py::_unkept_since": "code-keyed: a configured entry's mirror, pruned to them at each sweep",
     "server/code/app/index/tier_health.py::_HELD": "per-mirror: a not-due tier of an entry this host indexes, dropped when the entry is forgotten",
+    "server/code/app/index/pr_overlay.py::_BINDING": _IN_FLIGHT,
     "server/code/app/index/pr_overlay.py::_RUNNING": _IN_FLIGHT,
     "server/code/app/index_status.py::_ledger_passes_inflight": _IN_FLIGHT,
     "server/code/app/index_status.py::_status_refreshing": _IN_FLIGHT,

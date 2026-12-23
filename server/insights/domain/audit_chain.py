@@ -22,9 +22,9 @@ removed receipts' marker insert in `server/erasure/store/removal_markers.py`.
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any, Final, Literal
 
 from server.core.datetimes import as_aware_utc, to_naive_utc
@@ -139,6 +139,7 @@ REMOVED_KEEP_MARGIN: Final = timedelta(days=2)
 BUCKETS: Final = "0123456789abcdef"
 STREAMS: Final = ("audit", "receipts")
 NOTE_HEADER: Final = "loom-audit-checkpoint/v1"
+MARK_HEADER: Final = "loom-restore-reconciled/v1"
 
 Signature = Literal["ok", "bad", "none", "unchecked"]
 WindowState = Literal[
@@ -182,6 +183,11 @@ def stream_start(row: Mapping[str, Any] | None) -> datetime | None:
 def epoch(ts: datetime) -> int:
     """Unix seconds of `ts`, a naive one read as UTC."""
     return int(as_aware_utc(ts).timestamp())
+
+
+def naive_time(seconds: int) -> datetime:
+    """Unix seconds as the naive UTC time a checkpoint row holds: `epoch`'s inverse."""
+    return datetime.fromtimestamp(seconds, UTC).replace(tzinfo=None)
 
 
 def _text(column: str, value: Any) -> str:
@@ -434,3 +440,163 @@ def classify_window(
         breaks[0]["kind"] if breaks else "unsigned" if signature == "none" else "verified"
     )
     return Verdict(state, frozenset(removals), tuple(breaks))
+
+
+# -- the checkpoints in the governance journal ----------------------------------------------
+
+# A window's state against the governance journal's `audit.checkpoint` records, apart from
+# its recount's (`WindowState`); docs/operations/backup-and-recovery.md has the full rules.
+JournalState = Literal[
+    "matched",  # the row is the journal's one record of the window
+    "restored",  # each later record follows a restore that took back the row before it
+    "pending",  # the journal is still owed the row's record, or a restore took the row back
+    "journal_missing",  # the verifier handed the row, and the journal holds no record of it
+    "journal_mismatch",  # a row is no record, or an earlier one with no restore after the latest
+    "journal_rewrite",  # two records of the window with no restore between them
+    "ch_missing",  # a record with no row, and no restore took the row back
+]
+JOURNAL_BREAKS: Final = frozenset(
+    {"journal_missing", "journal_mismatch", "journal_rewrite", "ch_missing"}
+)
+
+
+def checkpoint_body(cp: Checkpoint) -> dict[str, Any]:
+    """The body of a checkpoint's `audit.checkpoint` governance record: its row as sealed,
+    the window as epoch seconds."""
+    return {
+        "window_start": epoch(cp.window_start),
+        "window_end": epoch(cp.window_end),
+        "row_count": cp.row_count,
+        "rows_digest": cp.rows_digest,
+        "prev_checkpoint_hash": cp.prev_checkpoint_hash,
+        "checkpoint_hash": cp.checkpoint_hash,
+        "receipt_count": cp.receipt_count,
+        "receipts_digest": cp.receipts_digest,
+        "note": cp.note,
+        "key_id": cp.key_id,
+        "receipts_chain": cp.receipts_chain,
+    }
+
+
+@dataclass(frozen=True)
+class JournalCheckpoint:
+    """An `audit.checkpoint` record: its journal seq, its body (`checkpoint_body`) and its
+    commit, as epoch seconds. Its row was inserted before its commit, since the verifier
+    hands the outbox a checkpoint once the table holds it."""
+
+    seq: int
+    body: Mapping[str, Any]
+    committed_at: int
+
+    @property
+    def window_start(self) -> int:
+        return int(self.body["window_start"])
+
+    @property
+    def window_end(self) -> int:
+        return int(self.body["window_end"])
+
+
+def mark_text(run_id: str, earliest_point: int, reconciled_at: int) -> str:
+    """The text a `restore.reconciled` record's note signs: its run, the earliest restore
+    point it names and when the run ended, as epoch seconds. The audit key signs it, so a
+    record no reconcile run wrote is no restore, and a copy of a run's record takes back
+    no row that run's own did not."""
+    return f"{MARK_HEADER}\n{run_id}\n{earliest_point}\n{reconciled_at}\n"
+
+
+@dataclass(frozen=True)
+class RestoreMark:
+    """A `restore.reconciled` record whose note the audit key signed (`mark_text`): its
+    journal seq, the earliest restore point it names and when its run ended, as epoch
+    seconds."""
+
+    seq: int
+    earliest_point: int
+    reconciled_at: int
+
+
+def _marked(record: JournalCheckpoint, before: int | None, marks: Sequence[RestoreMark]) -> bool:
+    """Whether the journal records, after `record` and before seq `before` (None: its
+    head), a restore that may have taken back `record`'s row: to a point before the
+    record's commit, which follows the row's insert, by a run that ended after it. Whole
+    seconds, so a point or an end in the commit's own second counts."""
+    return any(
+        m.earliest_point <= record.committed_at <= m.reconciled_at
+        and record.seq < m.seq
+        and (before is None or m.seq < before)
+        for m in marks
+    )
+
+
+def journal_state(
+    rows: Sequence[Mapping[str, Any]],
+    records: Sequence[JournalCheckpoint],
+    marks: Sequence[RestoreMark],
+    *,
+    waiting: bool,
+    unhanded: bool,
+) -> JournalState:
+    """One window's journal state from its rows in the table (`checkpoint_body` each), its
+    records in seq order, the journal's restore marks, whether the record of a row the
+    journal does not hold waits in the outbox (`waiting`), and whether the verifier has
+    not handed the window yet (`unhanded`). Such a row is `pending` while its record
+    waits. Unhanded, it is `pending` too while the journal holds no record of the window,
+    and otherwise only after a restore that took the latest record's row back, the one
+    case the verifier seals a window again: its progress row is ClickHouse's, so a
+    rewrite of that row never defers the match with a record the journal holds."""
+    bodies = [dict(r.body) for r in records]
+    unrecorded = [row for row in rows if dict(row) not in bodies]
+    for old, new in zip(records, records[1:], strict=False):
+        if not _marked(old, new.seq, marks):
+            return "journal_rewrite"
+    if not records:
+        return "pending" if waiting or unhanded else "journal_missing"
+    # A restore after the latest record may have taken its row back: with no row the
+    # verifier seals the window again, and a row of an earlier record is one the restore
+    # brought back, which the verifier keeps.
+    taken = _marked(records[-1], None, marks)
+    if unrecorded and (waiting or (taken and unhanded)):
+        return "pending"
+    if not rows:
+        return "pending" if taken else "ch_missing"
+    if unrecorded:
+        return "journal_mismatch"
+    if bodies[-1] in [dict(row) for row in rows]:
+        return "restored" if len(records) > 1 else "matched"
+    return "restored" if taken else "journal_mismatch"
+
+
+def journal_states(
+    rows: Mapping[int, Sequence[Mapping[str, Any]]],
+    records: Sequence[JournalCheckpoint],
+    marks: Sequence[RestoreMark],
+    *,
+    waiting: Collection[int] = (),
+    unhanded: Collection[int] = (),
+) -> dict[int, JournalState]:
+    """The journal state of every window either side holds, by window start (epoch
+    seconds): `rows` the table's rows of each window, `records` the journal's checkpoint
+    records in seq order, `waiting` the windows a row of which has its record in the
+    outbox, `unhanded` those the verifier has not handed yet (`journal_state`)."""
+    by_window: dict[int, list[JournalCheckpoint]] = {}
+    for record in records:
+        by_window.setdefault(record.window_start, []).append(record)
+    return {
+        ws: journal_state(
+            rows.get(ws, ()),
+            by_window.get(ws, []),
+            marks,
+            waiting=ws in waiting,
+            unhanded=ws in unhanded,
+        )
+        for ws in sorted(rows.keys() | by_window.keys())
+    }
+
+
+def untrusted(key_id: str, seq: int | None, compromised: Mapping[str, int | None]) -> bool:
+    """Whether a note signed by `key_id` whose journal record is at `seq` (None: none) is
+    past the last record its key is trusted for: a key rotated for compromise is trusted
+    up to its `compromised_after` seq alone."""
+    after = compromised.get(key_id)
+    return after is not None and (seq is None or seq > after)

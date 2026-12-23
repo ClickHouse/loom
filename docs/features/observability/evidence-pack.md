@@ -120,10 +120,18 @@ stream's own (`stream_failed`), an outbox that refused the record (`evidence_una
 or an audit row that could not be written, holds no signature and never verifies, even
 with its central directory rebuilt from the entries it holds; its export row is `failed`
 and a `compliance.export_failed` audit row names the reason. The journal store itself may
-be down: only the outbox must take the record. A pack that stops after its record, such
-as one whose `compliance.exported` row was refused, keeps the record: it names the
-manifest whether or not the pack completed, and the export row, `done` or `failed`, says
-which. An export refused once its row is written ends the same way: its
+be down: only the outbox must take the record. With a store configured, the manifest's
+key history is the journal's (its genesis and rotation records), and only a key it lists
+signs: the process serves the history it kept from the journal while the store does not
+answer. A process that has read none, or whose history does not list the signing key yet,
+refuses the export before it streams with 503 `evidence_unavailable`, its message naming
+the journal's key history. A key rotated while the pack streams, which the history does
+not list yet, stops it before its manifest with the same reason. Retry once the store
+answers or the drainer has recorded the key's rotation
+([audit](./audit.md#checkpoints-in-the-governance-journal)). A pack that stops after its
+record, such as one whose `compliance.exported` row was refused, keeps the record: it
+names the manifest whether or not the pack completed, and the export row, `done` or
+`failed`, says which. An export refused once its row is written ends the same way: its
 `compliance.export` audit row could not be written, its lease was lost, the steps before
 the stream ran out of time (`prepare_timeout`), or the server stopped during them
 (`cancelled`). The export lease is given back before a whole pack's response ends, so the
