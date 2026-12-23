@@ -82,7 +82,7 @@ async def test_only_the_caller_is_told_that_their_notes_were_not_read(
     """The read of the notes failed, or only the question whether the caller has any did: a
     get, whose ledger row counts its whole answer, is filed in no team."""
 
-    async def failing(*_: Any) -> None:
+    async def failing(*_: Any, **__: Any) -> None:
         raise TimeoutError
 
     monkeypatch.setattr(private_notes, fails, failing)

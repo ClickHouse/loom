@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from server.core import cut_deadline
+from server.identity.app import namespace_visibility
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app import private_notes, search_pages
 from server.memory.app.search import guidance, handle_memory_search, handler, taken_up
@@ -18,6 +19,7 @@ from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.record_kinds import private_where
 from server.memory.domain.search_types import SearchHit
 from server.observability import degradations
+from server.settings import settings
 from tests.unit._memory_search_pkg import patch_handler_name
 from tests.unit._search_pages_fakes import PageStore, search_hit
 from tests.unit.memory_search_fakes import install_search_fakes
@@ -153,28 +155,41 @@ async def test_a_search_that_serves_none_asks_for_none(world: Any, asked: dict[s
 
 @pytest.fixture
 def all_mine(world: Any, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """What an `all_mine` search from the team over it and its caller's home asks with."""
+    """What an `all_mine` search from the team asks with, over it, its caller's home and,
+    after no close hit in those two, a public namespace that holds nothing."""
 
     async def mine(org: str, subject: str | None = None) -> list[str]:
-        return [TEAM, HOME]
+        return [TEAM, HOME, "wiki"]
+
+    async def visibility(org: str, namespaces: list[str]) -> dict[str, str]:
+        return {TEAM: "private", HOME: "private", "wiki": "public"}
 
     monkeypatch.setattr("server.auth.context.resolve_my_namespaces", mine)
+    monkeypatch.setattr(namespace_visibility, "visibility_map", visibility)
     monkeypatch.setattr(guidance, "guidance_heads", taken_up.guidance_heads)
     return {"private": False, "namespace_scope": "all_mine"}
 
 
-@pytest.mark.parametrize("ranked", [False, True])
+@pytest.mark.parametrize(("ranked", "abstains"), [(False, False), (True, False), (True, True)])
 async def test_a_note_that_answers_alone_is_an_empty_answer_to_the_team(
-    world: Any, all_mine: dict[str, Any], monkeypatch: pytest.MonkeyPatch, ranked: bool
+    world: Any,
+    all_mine: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    ranked: bool,
+    abstains: bool,
 ) -> None:
-    """Beside no result of the team, or ranked among those of an `all_mine` search: the
-    caller reads no word of where it looked, and the team's part says what the same search
-    says to a person who wrote none."""
+    """Beside no result of the team, or ranked among those of an `all_mine` search, which it
+    ends before the public namespace: the caller reads no word of where it looked, or over
+    MCP, when the search abstains, the namespaces it read. The team's part says what the same
+    search says to a person who wrote none."""
 
     async def looks(org: str, team: str) -> bool:
         return True
 
     monkeypatch.setattr(private_notes, "searched", looks)
+    if abstains:
+        monkeypatch.setattr(handler, "call_transport", lambda: "mcp")
+        monkeypatch.setattr(settings, "memory_search_abstain_threshold", 0.95)
     asked = {**all_mine, "private": True} if ranked else {}
     world.hits_by_ns[TEAM] = []
     noted = await _search(**asked)
@@ -185,7 +200,8 @@ async def test_a_note_that_answers_alone_is_an_empty_answer_to_the_team(
 
     where = await handler._where(noted._settled_input, noted)
     nothing = await handler._where(empty._settled_input, empty)
-    assert where == ("", nothing.own) and nothing.own == nothing.team != ""
+    assert where.team == nothing.team == nothing.own and ("wiki" in nothing.own) == ranked
+    assert where.own == (nothing.own.replace(", wiki", "") if abstains else "")
     part = handler._without_notes(noted, TEAM, where.team)
     assert part is not None and (part.results, part.private_results) == ([], [])
     assert part.searched == nothing.team

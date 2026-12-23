@@ -225,7 +225,8 @@ async def test_loom_search_names_what_its_sections_read_of_their_namespaces(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The memory search ended before `deploy` and one of its reads failed; the knowledge
-    search ended before `wiki`, on a hit its section then left out."""
+    search ended before `wiki`, on a hit its section then left out. The team's ledger does
+    not say where a search ended, which can be on the caller's note."""
     memory = MemorySearchOutput(results=[], embedding_model="m", abstain=True)
     memory._looked = Looked(("deploy",), ["ops"])
     documents = KnowledgeSearchOutput(results=[], embedding_model="m")
@@ -259,7 +260,10 @@ async def test_loom_search_names_what_its_sections_read_of_their_namespaces(
     payload, cov = await fanout.search_sections(plan, NO_DEADLINE)
     out = SearchOutput(coverage=cov, memory=payload["memory"])
     told = await handler._where(plan, cov, payload[fanout.SERVED_LOOKED], out)
-    assert told.own == "Nothing found. Searched: home, nothing else. Not searched in time: ops."
+    assert told == (
+        "Nothing found. Searched: home, nothing else. Not searched in time: ops.",
+        "Nothing found. Searched: home, deploy, wiki, nothing else. Not searched in time: ops.",
+    )
 
 
 async def _memory_says(**asked: Any) -> str:

@@ -427,7 +427,11 @@ class Looked:
 
     def read(self, scope: Iterable[str]) -> list[str]:
         """The namespaces of `scope` it read to the end."""
-        return [ns for ns in scope if ns not in self.unreached and ns not in self.failed]
+        return [ns for ns in self.whole(scope) if ns not in self.unreached]
+
+    def whole(self, scope: Iterable[str]) -> list[str]:
+        """The namespaces of `scope` it read to the end or ended before."""
+        return [ns for ns in scope if ns not in self.failed]
 
 
 class RowKey(NamedTuple):

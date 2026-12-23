@@ -271,6 +271,7 @@ async def _where(input: MemorySearchInput, out: MemorySearchOutput) -> searched.
         input.org,
         input.namespace,
         looked.read(out.namespaces_searched),
+        whole=looked.whole(out.namespaces_searched),
         unread=looked.failed,
         notes=looked.notes,
     )

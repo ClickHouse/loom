@@ -211,10 +211,12 @@ async def _where(
     if found or plan.input.page.strip() or ran.isdisjoint(("memory", "knowledge")):
         return searched.Told()
     read: list[str] = []
+    whole: list[str] = []
     unread: list[str] = []
     for leg, namespaces, dropped in _reads(plan):
         if leg in answered and not dropped:
             read.extend(looked[leg].read(namespaces))
+            whole.extend(looked[leg].whole(namespaces))
             unread.extend(looked[leg].failed)
         elif leg in ran:
             unread.extend(namespaces)
@@ -224,7 +226,7 @@ async def _where(
     elif "memory" in ran and plan.instants is None:
         notes = "cut"
     told = await searched.told(
-        "search.query", plan.org, memory_home(plan), read, unread=unread, notes=notes
+        "search.query", plan.org, memory_home(plan), read, whole=whole, unread=unread, notes=notes
     )
     return told._replace(own="") if ranked or out._private_hits else told
 
