@@ -136,7 +136,7 @@ Then it writes from each build and reads from the other, and checks:
   audiences with a 503 `rollout_incomplete` and a 30-second retry and serves one that asks
   for none, whose approval through N-1 stores no audience; once N-1 stops, N serves the
   audiences and binds the approved consent's token to its one audience, and N-1, started
-  again, refuses another audience on that token 403 `audience_bound` (rule 681; skipped
+  again, refuses another audience on that token 403 `audience_bound` (rule 683; skipped
   where N-1 carries the consent audience migration or serves no delegation, and the
   refusal where N-1 reads no audience);
 - a workstream brief each build saves from its own branch reads on N with both
@@ -3229,7 +3229,7 @@ class Scenario:
         Once N-1 stops, N serves the link with its audiences, and the person's approval
         through N gives the bot a token bound to the audience, which N-1, started again
         as in a rollback, refuses 403 `audience_bound` under another audience where it
-        carries the audience gate (rule 681 of `docs/architecture/rolling-upgrades.md`).
+        carries the audience gate (rule 683 of `docs/architecture/rolling-upgrades.md`).
         Delegation is turned on for the case and cleared after it. A base build that
         carries the migration, or serves no delegation, is no such replica."""
         migrations = self.builds["N-1"].tree / "schemas" / "migrations"
