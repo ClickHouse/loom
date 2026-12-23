@@ -649,29 +649,41 @@ def decides_as_single_user(base_url: str) -> bool:
 def require_independent_review(client: Any, org: str, namespace: str) -> None:
     """Store `review_policy = 'independent'` for a namespace, as a person's turn-on stores
     it on a server that requires sign-in; a server without sign-in, as CI's main pass
-    runs, refuses the turn-on itself. A namespace with no record gets one that holds the
-    rule and nothing else, so no grant is made. Under the Postgres authority the stored
-    row goes to the registry's head too, which the review gate reads uncached
-    (`server.memory.store.review_gate.read`). `client` is the sync `ch_client`."""
-    params = {"org": org, "ns": namespace}
+    runs, refuses the turn-on itself. Its readers see it as `_store_rule` says."""
+    _store_rule(client, org, namespace, "review_policy", "independent")
+
+
+def protect_from_agents(client: Any, org: str, namespace: str, *, on: bool = True) -> None:
+    """Store `memory_protection = 'people'` for a namespace, or '' (not `on`): only a person
+    changes the memories a person pinned or verified. Its readers see it as `_store_rule`
+    says."""
+    _store_rule(client, org, namespace, "memory_protection", "people" if on else "")
+
+
+def _store_rule(client: Any, org: str, namespace: str, column: str, value: str) -> None:
+    """Store a namespace's rule on its registry row. A namespace with no record gets one that
+    holds the rule and nothing else, so no grant is made. Under the Postgres authority the
+    stored row goes to the registry's head too, which the commit's read of the rules reads
+    uncached (`server.memory.store.review_gate.read`). `client` is the sync `ch_client`."""
+    params = {"org": org, "ns": namespace, "value": value}
     where = "WHERE org = {org:String} AND namespace = {ns:String}"
     [(registered,)] = client.query(
         f"SELECT count() FROM loom.namespaces FINAL {where}", parameters=params
     ).result_rows
     if registered:
         client.command(
-            "INSERT INTO loom.namespaces SELECT * REPLACE ('independent' AS review_policy, "
+            f"INSERT INTO loom.namespaces SELECT * REPLACE ({{value:String}} AS {column}, "
             f"updated_at + INTERVAL 1 SECOND AS updated_at) FROM loom.namespaces FINAL {where}",
             parameters=params,
         )
     else:
         client.command(
-            "INSERT INTO loom.namespaces (org, namespace, owner_email, review_policy) "
-            "VALUES ({org:String}, {ns:String}, '', 'independent')",
+            f"INSERT INTO loom.namespaces (org, namespace, owner_email, {column}) "
+            "VALUES ({org:String}, {ns:String}, '', {value:String})",
             parameters=params,
         )
     stored = client.query(
-        f"SELECT toString(review_policy) FROM loom.namespaces FINAL {where}", parameters=params
+        f"SELECT toString({column}) FROM loom.namespaces FINAL {where}", parameters=params
     ).result_rows
-    assert stored == [("independent",)], stored
+    assert stored == [(value,)], stored
     _copy_to_heads(client, {(org, namespace)})

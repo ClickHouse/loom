@@ -52,6 +52,7 @@ from server.knowledge.domain.screen import strip_link_signature
 from server.memory.domain.trust import fold_principal
 
 if TYPE_CHECKING:
+    from server.knowledge.domain.extraction import CompiledExtractor, ContainerSpec, MatchNote
     from server.knowledge.domain.source_profile import StoredProfile
 
 # schemas/migrations/317_item_links.sql: the tables.
@@ -268,6 +269,12 @@ def field_asserter(name: str) -> str:
 def extractor_asserter(source_key: str, extractor_id: str, version: int) -> str:
     """`extractor:<source key>/<id>@<version>`: a source's reference extractor."""
     return _asserter("extractor", source_key, "/", extractor_id, "@", str(version))
+
+
+def extractor_versions(source_key: str, extractor_id: str) -> str:
+    """`extractor:<source key>/<id>@`: every version of a source's reference extractor,
+    as `owns` reads an entry ending in `@`."""
+    return _asserter("extractor", source_key, "/", extractor_id, "@")
 
 
 def block_asserter(source_key: str, block_id: str, version: int) -> str:
@@ -714,10 +721,18 @@ class WriteCounts:
     refused: Mapping[str, int] = field(default_factory=dict)
     capped: int = 0
     reasons: Mapping[str, int] = field(default_factory=dict)
+    # the reference extractors' matches dropped before asserting (`Contribution`)
+    matches_dropped: int = 0
 
     @classmethod
     def of(
-        cls, reasons: Mapping[str, int], *, written: int, retracted: int, capped: int
+        cls,
+        reasons: Mapping[str, int],
+        *,
+        written: int,
+        retracted: int,
+        capped: int,
+        matches_dropped: int = 0,
     ) -> WriteCounts:
         """The counts of a write that counted `reasons`."""
         return cls(
@@ -727,6 +742,7 @@ class WriteCounts:
             refused={r: n for r, n in reasons.items() if r in REFUSALS},
             capped=capped,
             reasons=dict(reasons),
+            matches_dropped=matches_dropped,
         )
 
     def derivation(self) -> DerivationCounts:
@@ -737,8 +753,55 @@ class WriteCounts:
             links_invalid=self.invalid,
             links_refused=sum(self.refused.values()),
             links_capped=self.capped,
+            matches_dropped=self.matches_dropped,
             counts=self.reasons,
         )
+
+
+@dataclass
+class ExtractorCount:
+    """What one reference extractor did: the matches it accepted, the link and mention
+    outputs it asserted, every candidate or output it did not assert, by reason,
+    exclusions included, and the items its scan stopped short in, at the scan budget or
+    the reads, so the rest of each went unread."""
+
+    matched: int = 0
+    linked: int = 0
+    dropped: Counter[str] = field(default_factory=Counter)
+    read_in_part: int = 0
+
+    def add(self, other: ExtractorCount) -> None:
+        self.matched += other.matched
+        self.linked += other.linked
+        self.dropped.update(other.dropped)
+        self.read_in_part += other.read_in_part
+
+    @classmethod
+    def stored(cls, value: object) -> ExtractorCount:
+        """The counts a sync state stores, read back; a value of another shape reads as
+        none."""
+        out = cls()
+        if not isinstance(value, Mapping):
+            return out
+        out.matched = _count(value.get("matched"))
+        out.linked = _count(value.get("linked"))
+        dropped = value.get("dropped")
+        if isinstance(dropped, Mapping):
+            out.dropped.update({str(r): n for r, v in dropped.items() if (n := _count(v))})
+        out.read_in_part = _count(value.get("read_in_part"))
+        return out
+
+    def stored_form(self) -> dict[str, Any]:
+        return {
+            "matched": self.matched,
+            "linked": self.linked,
+            "dropped": dict(self.dropped),
+            "read_in_part": self.read_in_part,
+        }
+
+
+def _count(value: object) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
 
 
 @dataclass
@@ -750,6 +813,10 @@ class LinkTally:
     invalid: int = 0
     capped: int = 0
     refused: Counter[str] = field(default_factory=Counter)
+    # each reference extractor's counts, by label (`<origin>/<id>@<version>`)
+    extractors: dict[str, ExtractorCount] = field(default_factory=dict)
+    # the labels of every extractor the turn's derives ran; None while none read a profile
+    running: set[str] | None = None
 
     def add(self, c: WriteCounts) -> None:
         self.written += c.written
@@ -757,6 +824,28 @@ class LinkTally:
         self.invalid += c.invalid
         self.capped += c.capped
         self.refused.update(c.refused)
+
+    def add_extractors(self, counts: Mapping[str, ExtractorCount]) -> None:
+        for label, c in counts.items():
+            self.extractors.setdefault(label, ExtractorCount()).add(c)
+
+    def ran(self, labels: Iterable[str]) -> None:
+        """A derive ran the extractors `labels` under the source's profile."""
+        self.running = (self.running or set()) | set(labels)
+
+    def extractor_counts(self, stored: object) -> dict[str, dict[str, Any]]:
+        """Each extractor's counts since its version first ran: the `stored` ones with
+        this turn's added, a label naming one version. Once a derive read the profile, a
+        label it no longer runs is dropped."""
+        out = {
+            str(label): ExtractorCount.stored(v)
+            for label, v in (stored.items() if isinstance(stored, Mapping) else ())
+        }
+        for label, c in self.extractors.items():
+            out.setdefault(label, ExtractorCount()).add(c)
+        if self.running is not None:
+            out = {label: c for label, c in out.items() if label in self.running}
+        return {label: c.stored_form() for label, c in sorted(out.items())}
 
     def detail(self) -> dict[str, Any]:
         return {
@@ -780,16 +869,35 @@ class DeriveInput:
     metadata: Mapping[str, Any]
     profile: StoredProfile  # the source's profile: the defaults while none is stored
     writer_is_sync: bool
+    # the highest number known under each container prefix of the wave's items
+    known_numbers: Mapping[str, int] = field(default_factory=dict)
+    # the profile's reference extractors and container rule, compiled before the wave's
+    # contributors run; no container rule is None
+    extractors: tuple[CompiledExtractor, ...] = ()
+    container: ContainerSpec | None = None
+    # the ids of the extractors the profile names that this build does not run (a later
+    # build's default, a rule it cannot compile): their links are kept as stored
+    unloaded: tuple[str, ...] = ()
+    # a preview's: the matches kept as notes per item
+    notes: int = 0
 
 
 @dataclass(frozen=True, slots=True)
 class Contribution:
     """What a contributor asserts for one item, and what it dropped before asserting, by
-    reason."""
+    reason; a reference extractor's also its matches dropped, its counts by extractor
+    label, the asserters whose links it holds and, for a preview, its notes."""
 
     links: tuple[LinkAssertion, ...] = ()
     aliases: tuple[AliasAssertion, ...] = ()
     counts: Mapping[str, int] = field(default_factory=dict)
+    matches_dropped: int = 0
+    extractors: Mapping[str, ExtractorCount] = field(default_factory=dict)
+    # asserters whose references are unknown, not absent: past a scan's stop, or of an
+    # extractor this build does not run (an entry ending in `@`, every version, as `owns`
+    # reads it). The write keeps the live links they hold as stored.
+    held: frozenset[str] = frozenset()
+    notes: tuple[MatchNote, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

@@ -464,7 +464,9 @@ What a client gets with and without a plugin is in
   names no configured, readable repository adds no tag, and an explicit `repo:` tag
   always stays. On a `coding` connection whose URL carries `schema_profile=compact`
   the header also narrows `tools/list`, `prompts/list`, `resources/list` and the
-  startup instructions to the code tools ([Endpoint](#endpoint)).
+  startup instructions to the code tools ([Endpoint](#endpoint)). The entry that sends it,
+  per client, is in
+  [Bind a client to a repository](../features/integrations/mcp-clients.md#bind-a-client-to-a-repository).
 - **The repository of an unnamed code read.** A `code.*` read that names no namespace
   takes the code scope, else the repository `X-Loom-Repo` names, when it is a
   repository the caller may be told of, else the deployment's default, else, on a
@@ -877,6 +879,8 @@ does.
 | `reply_chars`         | yes    | At most this many characters in the reply.                                                        |
 | `format`              | yes    | `table` sends each section's hits as columns and rows.                                            |
 | `live`                | yes    | Also search the asker's connected sources.                                                        |
+| `linked_to`           | yes    | Only documents with a visible link to one item, `direction` read from the item's side.            |
+| `not_linked`          | yes    | Only documents with no visible link of these relations, `direction` read from the document's.     |
 | `uri_prefix`          | hidden | Documents whose address starts with one of these prefixes.                                        |
 | `literal`             | hidden | `auto` also runs identifier-shaped query words as whole-identifier passes.                        |
 | `min_similarity`      | hidden | The knowledge similarity floor of this call; 0 turns it off.                                      |
@@ -948,7 +952,11 @@ does.
 and `limit`, since listing each nested option's schema would cost the tool more than the
 sentence does. Every option of `links`, `authority`, `cursor`, `as_of` and `derived`
 included, is served when sent, and a value past a bound is refused by name. A read serves
-strong links unless `authority` is `all`.
+strong links unless `authority` is `all`. `loom_search` lists its `linked_to` and
+`not_linked` the same way: the sentence of `linked_to` names `address`, `namespace`,
+`relations` and `direction`, and that of `not_linked` names `relations` and `direction`,
+which it requires. `authority` is served on both when sent
+([link filters](../features/knowledge.md#link-filters)).
 
 #### `loom_query` on `context`
 
@@ -1071,9 +1079,9 @@ The default listing is 9 tools, 21,739 bytes (21.7 KB) and 5,434 tokens. The bud
 | --- | ---: | ---: | ---: | ---: |
 | Default: `core`, `standard` | 9 | 21,739 | 21.7 | 5,434 |
 | `core`, `compact` | 9 | 13,414 | 13.4 | 3,353 |
-| `core`, `full` | 9 | 100,131 | 100.1 | 25,032 |
-| `core`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 17 | 35,604 | 35.6 | 8,901 |
-| `coding`, `standard` | 24 | 42,310 | 42.3 | 10,577 |
+| `core`, `full` | 9 | 100,564 | 100.6 | 25,141 |
+| `core`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 17 | 35,603 | 35.6 | 8,900 |
+| `coding`, `standard` | 24 | 42,309 | 42.3 | 10,577 |
 | `coding`, `compact` | 24 | 29,645 | 29.6 | 7,411 |
 | `coding`, `compact`, `X-Loom-Code-Scope` set | 14 | 16,117 | 16.1 | 4,029 |
 | `coding`, `plugin` | 21 | 26,754 | 26.8 | 6,688 |
@@ -1081,13 +1089,13 @@ The default listing is 9 tools, 21,739 bytes (21.7 KB) and 5,434 tokens. The bud
 | `coding`, `plugin`, `mode=code` | 14 | 16,185 | 16.2 | 4,046 |
 | `atomic`, `standard` | 11 | 23,644 | 23.6 | 5,911 |
 | `tasks`, `standard` | 16 | 19,434 | 19.4 | 4,858 |
-| `tracker`, `standard` | 16 | 24,454 | 24.5 | 6,113 |
-| `readonly`, `standard` | 47 | 55,944 | 55.9 | 13,986 |
-| `assistant`, `standard` | 36 | 59,123 | 59.1 | 14,780 |
-| `all`, `standard` | 80 | 117,489 | 117.5 | 29,372 |
-| `context`, `standard` | 4 | 12,092 | 12.1 | 3,023 |
-| `core+context`, `standard` | 11 | 29,174 | 29.2 | 7,293 |
-| `coding+context`, `standard` | 26 | 50,797 | 50.8 | 12,699 |
+| `tracker`, `standard` | 16 | 24,458 | 24.5 | 6,114 |
+| `readonly`, `standard` | 47 | 56,848 | 56.8 | 14,212 |
+| `assistant`, `standard` | 36 | 60,931 | 60.9 | 15,232 |
+| `all`, `standard` | 80 | 118,393 | 118.4 | 29,598 |
+| `context`, `standard` | 4 | 12,398 | 12.4 | 3,099 |
+| `core+context`, `standard` | 11 | 29,480 | 29.5 | 7,370 |
+| `coding+context`, `standard` | 26 | 51,102 | 51.1 | 12,775 |
 
 Other combinations of the selectors:
 
@@ -1096,18 +1104,18 @@ Other combinations of the selectors:
 | `atomic`, `compact` | 11 | 18,540 | 18.5 | 4,635 |
 | `tasks`, `compact` | 16 | 14,126 | 14.1 | 3,531 |
 | `tracker`, `compact` | 16 | 14,583 | 14.6 | 3,645 |
-| `readonly`, `compact` | 47 | 43,466 | 43.5 | 10,866 |
-| `assistant`, `compact` | 36 | 47,435 | 47.4 | 11,858 |
-| `all`, `compact` | 80 | 86,918 | 86.9 | 21,729 |
-| `context`, `compact` | 4 | 10,226 | 10.2 | 2,556 |
-| `core+context`, `compact` | 11 | 20,718 | 20.7 | 5,179 |
-| `coding+context`, `compact` | 26 | 38,824 | 38.8 | 9,706 |
-| `all`, `full` | 80 | 499,143 | 499.1 | 124,785 |
-| `coding+tracker`, `standard` | 34 | 53,368 | 53.4 | 13,342 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 97 | 140,253 | 140.3 | 35,063 |
-| `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 64 | 78,708 | 78.7 | 19,677 |
-| `core+context`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 19 | 43,039 | 43.0 | 10,759 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 99 | 141,288 | 141.3 | 35,322 |
+| `readonly`, `compact` | 47 | 44,370 | 44.4 | 11,092 |
+| `assistant`, `compact` | 36 | 49,243 | 49.2 | 12,310 |
+| `all`, `compact` | 80 | 87,822 | 87.8 | 21,955 |
+| `context`, `compact` | 4 | 10,532 | 10.5 | 2,633 |
+| `core+context`, `compact` | 11 | 21,024 | 21.0 | 5,256 |
+| `coding+context`, `compact` | 26 | 39,130 | 39.1 | 9,782 |
+| `all`, `full` | 80 | 500,480 | 500.5 | 125,120 |
+| `coding+tracker`, `standard` | 34 | 53,367 | 53.4 | 13,341 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 97 | 141,160 | 141.2 | 35,290 |
+| `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 64 | 79,615 | 79.6 | 19,903 |
+| `core+context`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 19 | 43,344 | 43.3 | 10,836 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 99 | 142,195 | 142.2 | 35,548 |
 | `coding`, `plugin`, `X-Loom-Tool-Loading: on-demand` | 21 | 26,640 | 26.6 | 6,660 |
 | `coding`, `plugin`, `mode=code`, `X-Loom-Tool-Loading: on-demand` | 14 | 16,071 | 16.1 | 4,017 |
 

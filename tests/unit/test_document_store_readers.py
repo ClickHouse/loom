@@ -83,6 +83,7 @@ READS: dict[str, frozenset[str]] = {
             "head_labels",
             "heads_owed_at",
             "heads_owed_in",
+            "highest_number",
             "holds_protected",
             "known_uris",
             "label_hidden",
@@ -207,12 +208,14 @@ NOT_READS: dict[str, frozenset[str]] = {
             "new_source",
             "not_replaced_sql",
             "path_after_sql",
+            "prefix_term",
             "prefixes_sql",
             "property_equals_sql",
             "protected_term",  # a term over the protection columns, no statement
             "publish",
             "row_of",
             "serves_original",
+            "source_homes_term",
             "version_of",
             "version_past",
         }
@@ -308,9 +311,12 @@ APPLIES = frozenset(
         "knowledge.app.inspect._Inspect.one",
         "knowledge.app.inspect._Inspect.withheld",
         "knowledge.app.item_links_read._placed",
-        "knowledge.app.item_links_read._seeds",
+        "knowledge.app.item_links_read.seed_refs",
         "knowledge.app.item_links_read.resolve",
         "knowledge.app.item_links_read.visible",
+        "knowledge.app.link_filters._holding",
+        "knowledge.app.link_filters._holding_among",
+        "knowledge.app.link_filters._not_linked",
         "knowledge.app.link_targets._not_withheld",
         "knowledge.app.link_targets._usable_targets",
         "knowledge.app.link_targets.newly_replaced",
@@ -332,6 +338,7 @@ APPLIES = frozenset(
         "knowledge.app.search._where",
         "knowledge.app.source_corpus.load",
         "knowledge.app.source_profile._readable",
+        "knowledge.app.source_profile.preview",
         "knowledge.app.tune._chunking",
         "knowledge.app.tune._routes",
         "knowledge.app.vector_index_read.plan",
@@ -403,6 +410,9 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.document_reads.document_tally": "count",
     "knowledge.app.document_reads.has_shared_document": "count",
     "knowledge.app.document_reads.shared_document_count": "count",
+    "knowledge.app.source_profile.known_numbers": "count",
+    # the texts of the items `_readable` served the preview
+    "knowledge.app.source_profile._texts": ("inner", "knowledge.app.source_profile.preview"),
     # the lineage of a mined decision records its document's head as stored
     "knowledge.app.document_state.head_facts": "writer",
     "knowledge.app.grep.served": ("inner", "knowledge.app.grep.run_grep"),
@@ -445,13 +455,15 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # aliases it writes under the new one
     "knowledge.app.item_links_write.record_move": "writer",
     # the heads a links read finds the items it starts from at, or resolves an end or an
-    # owner to, and those a search's expansion places each hit's item by, each then
-    # checked by `visible`
-    "knowledge.app.item_links_read._heads": (
+    # owner to, those a search's expansion places each hit's item by, and those of the
+    # documents a later page of a link-filtered search serves again, each then checked by
+    # `visible`
+    "knowledge.app.item_links_read.head_rows": (
         "inner",
         "knowledge.app.item_links_read._placed",
-        "knowledge.app.item_links_read._seeds",
+        "knowledge.app.item_links_read.seed_refs",
         "knowledge.app.item_links_read.resolve",
+        "knowledge.app.link_filters._holding_among",
     ),
     # a leak probe checks the canary copy its turn put, read only in the source's mirror
     "knowledge.app.leak_probe._probe": "mirror",
@@ -658,6 +670,7 @@ TABLE_MODULES: dict[str, str] = {
     "through: knowledge.app.inspect._Inspect.named",
     "server/knowledge/store/documents.py": "store",
     "server/knowledge/store/inspect.py": "store",
+    "server/knowledge/store/item_links.py": "through: knowledge.app.link_filters._not_linked",
     "server/knowledge/store/near_duplicates.py": "count, "
     "through: knowledge.app.inspect._Inspect.named",
     "server/knowledge/store/legal_holds.py": "hold",

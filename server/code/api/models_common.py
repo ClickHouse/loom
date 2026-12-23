@@ -95,7 +95,8 @@ class _LessonsOut(BaseModel):
 
     # The memories about the answer's top files, best first, capped at
     # `code_result_lessons_tokens`; each row {path, memory_key, namespace, excerpt,
-    # code_state}, with `rev`, `first_written`, `changed_since`, `code_moved` and
+    # code_state}, with `rev`, `first_written`, `changed_since`, `code_moved`,
+    # `dependencies_changed`, `dependencies_changed_more`, `dependencies_note` and
     # `supersedes_key` when set.
     # `code_state` is the worst state of the row's links to code in the file: `fresh`,
     # `moved`, or `changed`, `unresolved` or `missing` when that code differs from what the
@@ -115,6 +116,10 @@ class _LessonsOut(BaseModel):
     # where the code is (`path`, with `symbol`, `start_line` and `end_line` for a
     # definition), its `state` (with `changed_since` when it changed) and what the
     # memory's text still calls it (`was_path`, with `was_symbol` for a definition);
+    # `dependencies_changed` names up to five definitions that code calls or reads and that
+    # changed since the memory was written, on an answer from trunk whose row's code is
+    # `fresh` or `moved`, `dependencies_changed_more` counts the others, and
+    # `dependencies_note` says both in a sentence;
     # `supersedes_key` the key of the older row it replaces.
     lessons: list[CodeLesson] = Field(default_factory=list)
     # How many rows about those files the lessons' token cap or a cut left out, with

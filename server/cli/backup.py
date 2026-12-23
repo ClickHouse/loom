@@ -764,14 +764,17 @@ def _migrate(target: int | None) -> int:
 
 
 def _next_steps(parsed: dict[Group, BackupPath]) -> list[str]:
-    """What the operator runs next, from the earliest replay start of the paths: the
-    reconcile under the Postgres authority, else the removals to issue again; and a line
-    for each path taken while mutations were in flight."""
+    """What the operator runs next: the reconcile from each group's point (its backup
+    point, or the earlier time mutations were in flight from) under the Postgres authority
+    or with a governance journal store, else the removals to issue again from the earliest;
+    and a line for each path taken while mutations were in flight."""
+    from server.core import governance_journal_store as journal_store
     from server.core import pg
 
     start = iso_utc_ms(min(p.replay_from for p in parsed.values()))
-    if pg.enabled():
-        lines = [f"next: loom reconcile --restored clickhouse --point {start}"]
+    if pg.enabled() or journal_store.configured():
+        points = " ".join(f"--point {g}={iso_utc_ms(p.replay_from)}" for g, p in parsed.items())
+        lines = [f"next: loom reconcile --restored clickhouse {points}"]
     else:
         lines = [
             f"next: loom restore-cleanup, then issue again the deletes, refusals and "
@@ -780,8 +783,8 @@ def _next_steps(parsed: dict[Group, BackupPath]) -> list[str]:
     for group, p in parsed.items():
         if p.in_flight_since is not None:
             lines.append(
-                f"  {group}: mutations were in flight from {iso_utc_ms(p.in_flight_since)}; the "
-                "replay starts there"
+                f"  {group}: mutations were in flight from {iso_utc_ms(p.in_flight_since)}; its "
+                "point is that time"
             )
     return lines
 

@@ -1,6 +1,6 @@
 // Whether a hook may read memory for its event, and what the session's automatic recall
-// did. The start, prompt, subagent and file hooks ask `mayRecall` before they read, and
-// loom-pr-offer, which runs in every mode, asks `memoryFree` and `recallArm` alone.
+// did. The start, prompt, subagent, error and file hooks ask `mayRecall` before they read,
+// and loom-pr-offer, which runs in every mode, asks `memoryFree` and `recallArm` alone.
 //
 // The session's log (lib/session-log.mjs) holds times, counts and words of this file, never
 // text of a prompt or a memory. A line is one of:
@@ -186,9 +186,9 @@ export function recallLine({ notes, calls, errors, silent, pauses, pausedUntil }
 /** The headers of a hook's request for memory: the session's run and what started the
  *  recall (`trigger`, a word of RECALL_TRIGGERS in server/core/recall_labels.py), labels of
  *  its ledger row and never a filter; its `cause`, the end of a file's path in the
- *  checkout, when no part of it is a secret and a header can carry it; and every
- *  repository the checkout answers to (`repoIds`, checkoutRepoIds), by which a pack leaves
- *  out another repository's memories. */
+ *  checkout or a failed command's program and subcommand, when no part of it is a secret
+ *  and a header can carry it; and every repository the checkout answers to (`repoIds`,
+ *  checkoutRepoIds), by which a pack leaves out another repository's memories. */
 export function recallHeaders(payload, { trigger, cause = "", repoIds = [] }) {
   const runId = sessionRunId(payload.session_id);
   // Judged whole: a cut could leave the end of a secret that no pattern knows.

@@ -1805,17 +1805,18 @@ def _no_suite_read(request: pytest.FixtureRequest) -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def _no_review_rule_read(request: pytest.FixtureRequest) -> Iterator[None]:
-    """A memory commit by a writer who is not a person reads the review rule of the
-    namespaces it brings shared content to (`review_gate.read`). A unit test's client
-    holds no namespace row, so the read answers every namespace as off unless a test is
-    marked `review_gate`."""
+    """A memory commit by a writer who is not a person reads the review rule and the
+    memory protection of its namespaces (`review_gate.read`). A unit test's client holds
+    no namespace row, so the read answers both as off unless a test is marked
+    `review_gate`."""
     if request.node.get_closest_marker("review_gate"):
         yield
         return
+    from server.memory.domain.review_policy import NamespaceRules
     from server.memory.store import review_gate
 
-    async def _all_off(_ch: object, _org: str, namespaces: Any) -> dict[str, str]:
-        return dict.fromkeys(namespaces, "")
+    async def _all_off(_ch: object, _org: str, namespaces: Any) -> dict[str, NamespaceRules]:
+        return dict.fromkeys(namespaces, NamespaceRules())
 
     before = review_gate.read
     review_gate.read = _all_off  # type: ignore[assignment]

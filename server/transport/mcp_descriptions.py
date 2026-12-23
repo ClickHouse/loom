@@ -183,6 +183,14 @@ CONTEXT_FIELD_DESCRIPTIONS: dict[tuple[str, str], str] = {
         "Also search the asker's connected sources, storing only hits a cut drops, briefly, "
         "for cut.next_live; default false."
     ),
+    ("loom_search", "linked_to"): (
+        "Only documents linked to an item: address, namespace, relations (a list), direction "
+        "(read from the address)."
+    ),
+    ("loom_search", "not_linked"): (
+        "Only documents with no link of relations (a list) in direction (read from the "
+        "document), both required."
+    ),
     (
         "loom_fetch",
         "source_uri",
@@ -2128,10 +2136,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "SCIP edges are compiler-resolved. Tree-sitter edges carry confidence. "
         "`include_ambiguous: true` adds candidate sites and virtual dispatch via overrides. "
         "For implementations or subclasses, set `edge_kinds: ['inherits']`. "
-        "Use code.impact for tests and co-change history. "
-        "`by_hop_counts` gives totals when results are truncated. "
+        "Use code.impact for tests and co-changes. "
+        "`by_hop_counts` gives totals when truncated. "
         "`resolved_by` discloses alternate naming, including factory registrations. "
-        "`pr_number` overlays an open change's source and call sites. "
+        "`pr_number` overlays an open change; `resolved: false`: it removes the callee. "
         "`repo_group` adds `cross_repo`: callers in the group's other repositories "
         "through HTTP routes, IDL and packages, a lower bound."
     ),
@@ -2266,8 +2274,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         " `pr_number` (an OPEN PR whose head the mirror holds): with no files "
         "/ diff the PR's own range is the diff, and its post-image is merged "
         "over the index — the functions the PR ADDS are `touched_symbols` "
-        "seeds (`via: 'added'`, tier 'overlay') and the call sites inside the "
-        "PR count as callers; `overlay: true` / `overlay_head_sha` / "
+        "seeds (`via: 'added'`, tier 'overlay'), its call sites count as "
+        "callers, deleted ones do not; `overlay: true` / `overlay_head_sha` / "
         "`overlay_added` disclose it, `overlay_note` why not or what it skipped."
         " `repo_group` adds `cross_repo`: sites in the group's other repositories that "
         "consume the touched symbols through an HTTP route, IDL type or published package "

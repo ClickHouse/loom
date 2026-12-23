@@ -5,8 +5,8 @@ hash of a symbol.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
-from itertools import zip_longest
+from collections.abc import Collection, Iterator, Sequence
+from itertools import batched, zip_longest
 from typing import Any
 
 from clickhouse_connect.driver.binding import format_bind_value
@@ -26,7 +26,7 @@ from server.code.store.index.symbol_rank import (
     demote_noise_paths,
     return_type_from_signature,
 )
-from server.core.ch_params import FIELD_BYTES, chunks, chunks_multi, rendered_width
+from server.core.ch_params import FIELD_BYTES, chunks, chunks_multi, pair_widths, rendered_width
 
 NameCandidates = dict[str, list[tuple[str, str, str]]]
 # The kinds `functions_for_paths` reads unless asked for others.
@@ -37,6 +37,10 @@ TYPE_READ_S = 10
 # not a setting: the keys one `type_rows_by_key` statement binds, CALLER_COUNT_IDS_MAX's
 # size for the same reason
 TYPE_ROW_KEYS_MAX = 800
+# not a setting: the definitions one `ids_at_paths` statement asks for
+IDS_PLACES = 500
+# not a setting: the ids one page of that statement returns
+IDS_PAGE = 5_000
 
 # The callers note names three marked paths; a bounded read returns one more, so the
 # note can tell whether there are others.
@@ -316,6 +320,29 @@ class SymbolsMixin(CodeRepoBase):
             )
             for r in rows:
                 out[(str(r["qualified_name"]), str(r["symbol_id"]))] = str(r["kind"])
+        return out
+
+    async def ids_defined_outside(
+        self, org: str, ns: str, keys: list[tuple[str, str]], paths: Collection[str]
+    ) -> set[str]:
+        """The symbol ids of `keys` ((qualified_name, symbol_id)) that either tier defines in
+        a file not in `paths`. The key is the table's sort key under the tier, so the primary
+        index serves the read; it holds one path a tier for a key, so `paths`, which can be
+        thousands of deleted files, is compared here and never bound."""
+        out: set[str] = set()
+        for batch in _batched(keys, 500):
+            key_match, key_params = _reconcile_key_match(batch)
+            rows = await self._ch.query_all(
+                f"""
+                SELECT symbol_id, path FROM loom.code_symbols FINAL
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND tier IN ('treesitter', 'scip') AND {key_match}
+                  AND tombstoned_at IS NULL
+                LIMIT 1000
+                """,
+                {"org": org, "ns": ns, **key_params},
+            )
+            out.update(str(r["symbol_id"]) for r in rows if str(r["path"]) not in paths)
         return out
 
     async def name_candidates(self, org: str, ns: str, names: list[str]) -> NameCandidates:
@@ -1353,6 +1380,53 @@ class SymbolsMixin(CodeRepoBase):
                 {"org": org, "ns": ns, "ids": batch},
             )
             out |= {str(r["path"]) for r in rows if r.get("path")}
+        return out
+
+    async def ids_at_paths(
+        self, org: str, ns: str, places: Sequence[tuple[str, str]], *, members: bool = False
+    ) -> dict[tuple[str, str], list[str]]:
+        """(path, qualified name) -> every symbol id either tier ever stored of the
+        definitions at `places`; with `members`, of those declared inside them too. No
+        liveness filter: an id holds the signature, and an unchanged caller's edge names the
+        id its callee had before a change of signature. Read a page at a time: a class has
+        an id for each signature its members ever had."""
+        inside = (
+            """OR arrayExists(n -> startsWith(qualified_name, concat(n, '::'))
+                                OR startsWith(qualified_name, concat(n, '.')),
+                           {names:Array(String)})"""
+            if members
+            else ""
+        )
+        out: dict[tuple[str, str], list[str]] = {}
+        batches = batched(places, IDS_PLACES)
+        for part in (p for some in batches for p in chunks_multi(some, widths=pair_widths)):
+            after = "", "", ""
+            while True:
+                rows = await self._ch.query_all(
+                    f"""
+                    SELECT DISTINCT path, qualified_name, symbol_id FROM loom.code_symbols
+                    WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                      AND path IN {{paths:Array(String)}}
+                      AND (qualified_name IN {{names:Array(String)}} {inside})
+                      AND (path, qualified_name, symbol_id)
+                          > {{after:Tuple(String, String, String)}}
+                    ORDER BY path, qualified_name, symbol_id
+                    LIMIT {{limit:UInt32}}
+                    """,
+                    {
+                        "org": org,
+                        "ns": ns,
+                        "paths": sorted({path for path, _ in part}),
+                        "names": sorted({name for _, name in part}),
+                        "after": after,
+                        "limit": IDS_PAGE,
+                    },
+                )
+                for r in rows:
+                    after = str(r["path"]), str(r["qualified_name"]), str(r["symbol_id"])
+                    out.setdefault(after[:2], []).append(after[2])
+                if len(rows) < IDS_PAGE:
+                    break
         return out
 
     async def symbols_by_signatures(

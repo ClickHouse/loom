@@ -48,7 +48,15 @@ from server.code.app import repo_admin
 from server.code.app.index import mirrors, repo_registry, retire
 from server.code.app.index import registry as code_registry
 from server.code.store.index import code_repo_audience
-from server.core import backup_points, ch, control_state, grant_cache, idempotency, lease_writes
+from server.core import (
+    backup_points,
+    ch,
+    control_state,
+    governance_replay,
+    grant_cache,
+    idempotency,
+    lease_writes,
+)
 from server.core.ch_params import chunks
 from server.core.store import governance_outbox
 from server.erasure.app import org_delete, speaker_entries, speaker_saga
@@ -112,6 +120,7 @@ from server.knowledge.store.ingestions import Lane
 # Imported before the unit suite's stand-in replaces the module's function for every read
 # of a namespace's active holds (`_no_legal_holds`).
 from server.knowledge.store.legal_holds import active_count as _active_count
+from server.knowledge.store.legal_holds import active_rows as _active_rows
 
 # Imported before the unit suite's stand-in replaces the module's function for every read
 # of copy stamps (`_no_assigned_sources`).
@@ -436,6 +445,50 @@ async def _held_originals(client: _SettingsRecorder) -> None:
     count, originals = (sql for sql, _ in client.sent)
     assert "count() AS n FROM loom.legal_holds" in count
     assert "arrayJoin([blob_path, artifact_sha256])" in originals
+    assert all(sent.get("select_sequential_consistency") == 1 for _, sent in client.sent)
+
+
+async def _held_originals_under_postgres(client: _SettingsRecorder) -> None:
+    """A document purge's hold read under the Postgres authority, for a hash the originals
+    statement leaves: after the count and the originals, the namespace's hold rows, sent
+    and then answered as one hold on a source, and the addresses whose stored versions
+    name the hash, sent and then answered as one address, whose head committed in
+    Postgres the hold may cover. All four statements read at sequential consistency."""
+    addresses_naming = legal_holds.addresses_naming
+
+    async def one_hold(org: str, namespace: str, *, ch: Any = None) -> int:
+        await _active_count(org, namespace, ch=ch)
+        return 1
+
+    async def hold_on_a_source(org: str, namespace: str, *, ch: Any = None) -> list[dict[str, Any]]:
+        await _active_rows(org, namespace, ch=ch)
+        at, by = datetime(2026, 12, 3, 9, 30), "human:ana@acme.com"
+        row = {"org": org, "namespace": namespace, "hold_no": 1, "state": "active"}
+        row |= {"reason": "M", "targets": [("source", "plans", "")], "version": 1}
+        row |= {"placed_by": by, "placed_at": at, "updated_by": by, "updated_at": at}
+        return [row | {"released_by": "", "released_at": None, "erased_at": None}]
+
+    async def one_address(
+        org: str, namespace: str, shas: list[str], *, ch: Any = None
+    ) -> dict[str, list[str]]:
+        await addresses_naming(org, namespace, shas, ch=ch)
+        return {"doc://a": list(shas)}
+
+    async def no_head(*_: Any, **__: Any) -> dict[str, Any]:
+        return {}
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(legal_holds.pg, "enabled", lambda: True)
+        patch.setattr(legal_holds, "active_count", one_hold)
+        patch.setattr(legal_holds, "addresses_naming", one_address)
+        patch.setattr(legal_holds.pg_documents, "heads", no_head)
+        patch.setattr(legal_holds, "active_rows", hold_on_a_source)
+        await legal_holds.held_originals("acme", "docs", ["a" * 64], ch=client)  # type: ignore[arg-type]
+    count, originals, holds, addresses = (sql for sql, _ in client.sent)
+    assert "count() AS n FROM loom.legal_holds" in count
+    assert "arrayJoin([blob_path, artifact_sha256])" in originals
+    assert holds.startswith("SELECT org, namespace, hold_no, state, reason, targets")
+    assert addresses.startswith("SELECT source_uri, groupUniqArray(sha) AS shas")
     assert all(sent.get("select_sequential_consistency") == 1 for _, sent in client.sent)
 
 
@@ -869,6 +922,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     # The originals a document purge keeps beside a hold, read next to its delete.
     "purge held originals": _held_originals,
+    "purge held originals under postgres": _held_originals_under_postgres,
     "erasure catalog walk": _catalog_walk,
     "erasure wait rows": lambda c: hold_waits.waiting_addresses(
         "acme",
@@ -1334,6 +1388,12 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "journal keys a backup still needs": lambda c: backup_points.oldest_replay_start(
         730,
         ch=c,  # type: ignore[arg-type]
+    ),
+    # A journal replay writes a restrictive change again by the restored head it reads.
+    "journal replay head": lambda c: governance_replay.heads(
+        "loom.service_accounts",
+        [{"org": "acme", "name": "ci"}],
+        ch=c,
     ),
     # A namespace erasure's receipt counts the transcriptions it cuts by this read.
     "open transcriptions of an erased namespace": lambda c: ingestions.open_in_lane(

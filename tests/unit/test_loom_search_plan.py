@@ -402,3 +402,65 @@ def test_the_memory_search_is_addressed_inside_what_its_leg_reads() -> None:
     assert memory_home(plan) == "kb"
     plan.named, plan.namespaces = ("kb", "ops"), ("kb", "ops")
     assert memory_home(plan) == "kb"
+
+
+async def test_a_link_filter_is_compiled_before_the_scope_and_skips_other_sections(
+    asked: _Asked, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a link filter is compiled after the knowledge scope is prepared, or a
+    section that cannot apply it serves hits instead of naming it `filtered_out`."""
+    from server.knowledge.app import knowledge_search
+
+    compiled: list[tuple[Any, int]] = []
+
+    async def compile_links(input: Any, **_k: Any) -> None:
+        compiled.append((input.linked_to, len(asked.knowledge)))
+
+    monkeypatch.setattr(knowledge_search, "compile_links", compile_links)
+    asked.tracker = _TRACKER
+    plan = await loom_plan.build_plan(_input(linked_to={"address": "issues/1.md"}))
+    assert [(sent.address, prepared) for sent, prepared in compiled] == [("issues/1.md", 0)]
+    assert len(asked.knowledge) == 1 and plan.filters == {"linked_to"}
+    skips = _skips(dataclasses.replace(plan, sections=frozenset({"live", *plan.sections})))
+    assert skips["knowledge"] is None
+    for name in ("memory", "profile", "conversations", "tracker", "catalog", "live"):
+        assert skips[name] == "filtered_out", name
+
+
+async def test_a_refused_link_filter_refuses_the_request(
+    asked: _Asked, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a link filter the compile refuses is left to the knowledge section,
+    so the request answers the other sections unfiltered."""
+    from server.core.errors import ValidationError
+    from server.knowledge.app import knowledge_search
+
+    async def compile_links(input: Any, **_k: Any) -> None:
+        raise ValidationError("not_linked: too many", reason="limit_exceeded")
+
+    monkeypatch.setattr(knowledge_search, "compile_links", compile_links)
+    with pytest.raises(ValidationError, match="too many"):
+        await loom_plan.build_plan(_input(not_linked={"relations": ["fixes"], "direction": "in"}))
+    assert asked.knowledge == []
+    # A request that does not run the knowledge section compiles nothing.
+    plan = await loom_plan.build_plan(
+        _input(sections=["memory"], not_linked={"relations": ["fixes"], "direction": "in"})
+    )
+    assert plan.filters == {"not_linked"}
+
+
+@pytest.mark.parametrize(
+    "sent",
+    [
+        {"linked_to": {"address": "issues/1.md"}},
+        {"not_linked": {"relations": ["fixes"], "direction": "in"}},
+    ],
+)
+async def test_a_link_filter_is_refused_beside_a_time_field(
+    asked: _Asked, sent: dict[str, Any]
+) -> None:
+    """Fails when a search at a record time reads today's links."""
+    from server.core.errors import PastTimeUnsupportedError
+
+    with pytest.raises(PastTimeUnsupportedError, match=next(iter(sent))):
+        await loom_plan.build_plan(_input(known_as_of=T, **sent))

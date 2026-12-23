@@ -109,6 +109,8 @@ ClickHouse Loom's own pages. For a team sharing one codebase, the pick is ClickH
 
 ## Evaluate a workflow
 
+- [Evaluate team memory with one command](evaluate-team-memory.md).
+  Check on your own server that agents share, change, protect and export one decision.
 - [Memory tools for coding agents compared](compare-coding-agent-memory.md).
   What each tool's own docs say it is for, where ClickHouse Loom fits, and where another tool fits.
 - [ClickHouse Loom vs Mem0](loom-vs-mem0.md),

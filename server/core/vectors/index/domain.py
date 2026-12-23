@@ -185,6 +185,16 @@ STATE_CACHE_SECONDS: Final = 30.0
 # start. The statement itself is stopped sooner than this, by a margin the store names.
 # not a setting: the fill statement and every wait before a drop share it.
 FILL_TIME_LIMIT_SECONDS: Final = 120
+# How long a training of the copy back-fill may run past the latest time its sample's
+# read may end.
+# not a setting: with that read it bounds the training's start to its write
+COPY_TRAIN_SECONDS: Final = 60
+# How long after a start that a coded copy's `copy/documents` row records, of a batch or
+# of a training of its back-fill, it can still write: the fill limit, and a training's
+# own time on top of the sample's read. An erasure waits it out before it deletes copy
+# rows or forgets clusters.
+# not a setting: derived from those two
+COPY_FILL_LIMIT_SECONDS: Final = FILL_TIME_LIMIT_SECONDS + COPY_TRAIN_SECONDS
 # The key of a `build` row's `detail` that holds the start of its last fill statement.
 FILL_STARTED_AT: Final = "fill_started_at"
 # The other times a `build` row's `detail` holds, each ClickHouse's clock when the row
@@ -273,6 +283,17 @@ SKIP_REASONS: Final = (
 )
 # The reasons an answer names in `degraded`: the others are how the method works.
 NOTED_SKIPS: Final = frozenset({SKIP_UNVERIFIED, SKIP_FAILED})
+
+# The namespaces whose document vectors the coded copy (`loom.chunk_ivf`) is to hold,
+# each with its rows: every namespace holding live chunk rows of the model bound as
+# `{model:String}` that carry a vector. The copy back-fill walks these namespaces, and
+# a check of the upgrade lists the same ones, so the statement is one constant. It reads
+# narrow columns only: no vector.
+COPY_NAMESPACES: Final = (
+    "SELECT org, namespace, count() AS n FROM loom.chunks "
+    "WHERE embedding_model = {model:String} AND embedding_dim > 0 "
+    "AND doc_superseded_at IS NULL GROUP BY org, namespace"
+)
 
 # A pending window that closes this little after a request's `due_by` counts as no
 # later: two hosts' clocks never write a row a call.
