@@ -828,28 +828,43 @@ def _json_value(value: Any) -> Any:
     return str(value)
 
 
+def _quoted(e: BaseException, limit: int = 200) -> str:
+    """ClickHouse's first line, its `unhex('…')` literals cut out before the line is
+    cut to `limit`, so no part of one is left."""
+    return _scrubbed(error_line(e, len(str(e))))[:limit]
+
+
 def _refusal(e: BaseException) -> ValidationError | None:
     """A 422 quoting ClickHouse for an error the statement caused, else None.
-    A message that names the scope settings may quote a row policy, whose
-    text holds the scope key, so it is never quoted."""
+    A message that names the scope settings may quote a row policy, so it is
+    never quoted; any other is quoted without its `unhex('…')` literals, the
+    form a policy holds the key in. ClickHouse quotes the statement as well,
+    so only a refusal of a setting change that names one of them says the
+    statement set the scope settings."""
     code = error_code(e)
     if code not in _STATEMENT_CODES:
         return None
     # A 241 here is the statement's own memory cap: the client answers the server's or the
     # user's memory running short as OverloadedError.
     text = str(e)
-    quotes_scope = any(f"{p}loom_" in text for p in boundary.SETTING_PREFIXES)
-    if quotes_scope or boundary.KEY_LITERAL.search(text):
+    if boundary.refused_setting(code, text) in _names().every:
+        cause, _ = shown_cause(e)
         return ValidationError(
-            f"ClickHouse refused the statement (code {code}) while checking the analysis "
-            "scope; a statement must not set the scope settings"
+            f"ClickHouse refused the statement with {cause}: a statement must not set "
+            "the scope settings"
+        )
+    if any(f"{p}loom_" in text for p in boundary.SETTING_PREFIXES):
+        cause, _ = shown_cause(e)
+        return ValidationError(
+            f"ClickHouse refused the statement with {cause}; Loom does not quote a "
+            "message that names the scope settings"
         )
     if code in {158, 159, 241, 307, 396}:
         return ValidationError(
             f"the statement needs more rows, time or memory than one analysis may use "
-            f"({error_line(e)}); add a time or key filter, aggregate, or lower the limit"
+            f"({_quoted(e)}); add a time or key filter, aggregate, or lower the limit"
         )
-    return ValidationError(f"ClickHouse refused the statement: {error_line(e, 400)}")
+    return ValidationError(f"ClickHouse refused the statement: {_quoted(e, 400)}")
 
 
 async def handle_insights_query(input: InsightsQueryInput) -> InsightsQueryOutput:
