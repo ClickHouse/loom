@@ -14,8 +14,9 @@ import pytest
 
 from server.auth import authz, namespace_labels, reach
 from server.auth.context import set_current_auth
+from server.auth.fail_closed import answered_unverified
 from server.auth.jwt import AuthInfo
-from server.core import grant_cache
+from server.core import grant_cache, request_work
 from server.operations.base import Role
 
 ORG = "acme"
@@ -57,7 +58,7 @@ def gate(monkeypatch: pytest.MonkeyPatch) -> Gate:
         return g.own.get(namespace, False)
 
     async def audience_withholds(org: str, namespace: str) -> bool:
-        return namespace in g.cut
+        return reach.narrowed() and namespace in g.cut
 
     grant_cache.clear()
     set_current_auth(None)
@@ -129,6 +130,22 @@ async def test_each_label_namespace_is_checked_once_per_request(gate: Gate) -> N
     assert sorted(gate.asked) == ["k", "k", "m"]
 
 
+async def test_a_check_before_the_audience_is_bound_never_admits_under_it(gate: Gate) -> None:
+    """The gate may check a label namespace before it binds the request's audience (a
+    branch name resolved first): the caller's own answer is kept, and the audience bound
+    later is asked at each check."""
+    auth = _token()
+    set_current_auth(auth)
+    gate.own["t"] = True
+    gate.cut = {"m"}
+    await namespace_labels.filter_reach(auth, ORG, "t", Role.VIEWER)
+    with reach.bound(reach.Reach(org=ORG, audience=reach.Audience("group", "eng"))):
+        with pytest.raises(namespace_labels.LabelWithheld):
+            await namespace_labels.filter_reach(auth, ORG, "t", Role.VIEWER)
+        assert await namespace_labels.hidden_names(ORG) == ["t"]
+    assert sorted(gate.asked) == ["k", "m", "t"]
+
+
 async def test_an_unverified_check_holds_nothing_and_is_asked_again(gate: Gate) -> None:
     auth = _token()
     set_current_auth(auth)
@@ -138,6 +155,28 @@ async def test_an_unverified_check_holds_nothing_and_is_asked_again(gate: Gate) 
     gate.own["k"] = True
     await namespace_labels.filter_reach(auth, ORG, "u", Role.VIEWER)
     assert gate.asked == ["k", "k"]
+
+
+async def test_a_listing_that_hid_a_name_for_an_unverified_check_is_marked(gate: Gate) -> None:
+    """`hidden_names` hides a namespace whose label namespace could not be checked, and
+    marks the request's answer as the server's."""
+    set_current_auth(_token())
+    request_work.begin()
+    gate.own["m"] = None
+    assert await namespace_labels.hidden_names(ORG) == ["k", "t"]
+    assert answered_unverified()
+
+
+async def test_a_namespace_withheld_for_its_label_is_counted_and_an_audience_cut_is_not(
+    gate: Gate,
+) -> None:
+    gate.cut = {"m"}
+    with reach.bound(reach.Reach(org=ORG, audience=reach.Audience("group", "eng"))):
+        with pytest.raises(namespace_labels.LabelWithheld):
+            await namespace_labels.filter_reach(_token(), ORG, "t", Role.VIEWER)
+        reach.note_withheld("team")
+        assert reach.withheld_counts() == {"label": 1}
+    assert reach.withheld_counts() == {}
 
 
 async def test_unloaded_settings_refuse_with_a_retry(

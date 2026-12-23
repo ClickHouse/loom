@@ -43,7 +43,7 @@ class Labels:
     """The label settings store, the gate's answers and the grants a change reads."""
 
     stored: dict[str, NamespaceLabelFacts] = field(default_factory=dict)
-    puts: list[tuple[str, str, dict[str, Any]]] = field(default_factory=list)
+    puts: list[tuple[str, str, NamespaceLabelFacts]] = field(default_factory=list)
     events: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
     readable: set[str] = field(default_factory=lambda: {"k", "m"})
     unverified: set[str] = field(default_factory=set)
@@ -68,11 +68,11 @@ def labels(monkeypatch: pytest.MonkeyPatch) -> Labels:
     async def facts(org: str, names: Any) -> dict[str, NamespaceLabelFacts]:
         return {n: w.stored.get(n, NamespaceLabelFacts()) for n in names}
 
-    async def put_settings(org: str, ns: str, *, set_by: str = "", **changes: Any) -> None:
-        w.puts.append((ns, set_by, changes))
-        w.stored[ns] = namespace_labels.with_settings(
-            w.stored.get(ns, NamespaceLabelFacts()), **changes
-        )
+    async def put_settings(
+        org: str, ns: str, new: NamespaceLabelFacts, *, set_by: str = ""
+    ) -> None:
+        w.puts.append((ns, set_by, new))
+        w.stored[ns] = new
 
     async def removals_now(org: str, target: str) -> tuple[Removal, ...]:
         return tuple(r for r in w.removals if r.target == target)
@@ -467,7 +467,7 @@ async def test_the_dry_runs_value_confirms_the_change_once(
     assert done.label_preview.preview_sha256 == ""
     assert done.label_settings is not None and done.label_settings.default_label == ["k"]
     [(ns, set_by, written)] = labels.puts
-    assert (ns, written["default_label"], written["declassify_role"]) == ("t", ("k",), "admin")
+    assert (ns, written.default_label, written.declassify_role) == ("t", ("k",), "admin")
     assert set_by.endswith(OWNER)
     [(event, subject)] = labels.events
     assert event == label_settings.CHANGED_EVENT
@@ -542,7 +542,7 @@ async def test_label_person_writes_is_stored_with_no_value_and_echoed(
     assert out.registered and out.label_person_writes is True and out.label_preview is None
     assert out.label_settings is not None and out.label_settings.label_person_writes is True
     [(_, _, written)] = labels.puts
-    assert written["label_person_writes"] is True
+    assert written.label_person_writes is True
     [(_, subject)] = labels.events
     assert subject["preview_sha256"] == ""
 
@@ -614,6 +614,43 @@ async def test_the_settings_read_back_name_only_namespaces_the_caller_reads(
     out = await label_settings.settings_out(ORG, "t")
     assert out is not None and out.default_label == ["k"] and out.default_label_hidden == 1
     assert out.working_for == ["x"]
+
+
+async def test_a_collection_whose_label_the_request_does_not_hold_is_not_listed(
+    monkeypatch: pytest.MonkeyPatch, labels: Labels
+) -> None:
+    """`collection.list` reads a labelled collection the request does not hold as the gate
+    does, missing: neither its name nor its count is listed."""
+    from server.identity.api.models_collections import CollectionListInput
+    from server.identity.app import collections, namespace_membership
+
+    async def tree(org: str) -> Any:
+        return SimpleNamespace(parent={"col-a": "", "col-p": ""})
+
+    async def readable(*_a: Any) -> list[str]:
+        return ["col-a", "col-p"]
+
+    async def roles(_auth: Any, _org: str, names: list[str]) -> dict[str, Role | None]:
+        return dict.fromkeys(names, Role.VIEWER)
+
+    async def hidden_names(org: str) -> list[str]:
+        return ["col-p"]
+
+    async def no_titles(*_a: Any) -> dict[str, Any]:
+        return {}
+
+    async def none_taken(*_a: Any, **_k: Any) -> list[str]:
+        return []
+
+    monkeypatch.setattr(collections, "current_auth", lambda: object())
+    monkeypatch.setattr(collections.sharing, "tree", tree)
+    monkeypatch.setattr(collections.sharing, "readable", readable)
+    monkeypatch.setattr(collections.sharing, "roles", roles)
+    monkeypatch.setattr(namespace_labels, "hidden_names", hidden_names)
+    monkeypatch.setattr(collections.namespaces_repo, "labels", no_titles)
+    monkeypatch.setattr(namespace_membership, "taken_up", none_taken)
+    out = await collections.handle_collection_list(CollectionListInput(org=ORG))
+    assert [c.namespace for c in out.collections] == ["col-a"] and out.next_cursor is None
 
 
 @pytest.mark.parametrize(

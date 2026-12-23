@@ -155,20 +155,26 @@ The gate's last step, `namespace_labels.filter_reach` at the end of
 request holds every namespace the label names: its caller reads each by its own reach
 (`authz.claims_reach`), and under a narrowed audience the audience reads it too
 (`authz.audience_withholds`). The default labels of those namespaces are not applied in
-turn, so a cycle refuses nobody. Each one is checked once per request
-(`namespace_labels.held_memo`).
+turn, so a cycle refuses nobody. The caller's own check of each runs once per request
+(`namespace_labels.reads_memo`); the audience is asked at every check, since the gate can
+check a namespace before it binds the request's audience. A check whose grant could not be
+read holds nothing and marks the answer as the server's.
 
 - A caller who does not read one is refused in the words of a namespace that does not
   exist.
 - A caller who reads them all while its audience does not is refused as an audience cut
-  (`LabelWithheld`), and the namespace is noted as withheld with reason `label`.
+  (`LabelWithheld`), and the namespace is noted as withheld with reason `label`. The
+  coverage of `memory.search`, `knowledge.search`, the search fan-out and the context pack
+  counts those namespaces under `withheld.label` (`reach.withheld_counts`); a namespace
+  the audience alone cuts is not counted, and only marks the legs partly searched.
 
 Every request form passes through the step: `check_authorized`, `row_reach`,
-`row_in_scope` and the cached gate. An org-wide read leaves out each labelled namespace
-the request does not hold (`namespace_labels.hidden_names`), and a label set that names
-a labelled namespace is held only with that namespace's label (`_admission`). A copy rule
-from a labelled namespace is judged as any other, since its copies carry the label. With
-auth off every namespace is read, so the step admits each one and reads no label state.
+`row_in_scope` and the cached gate. An org-wide read and `collection.list` leave out each
+labelled namespace the request does not hold (`namespace_labels.hidden_names`), and a
+label set that names a labelled namespace is held only with that namespace's label
+(`_admission`). A copy rule from a labelled namespace is judged as any other, since its
+copies carry the label. With auth off every namespace is read, so the step admits each one
+and reads no label state.
 
 `authz.claims_reach`, which decides an authority Loom keeps for an owner rather than a
 read, does not take the label step.

@@ -6,12 +6,18 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import type { NamespaceInfo } from "../../api";
+import { toast } from "../../components/Toast";
 import { useStore } from "../../lib/state";
 import { roleState } from "../../test/renderAsRoles";
 import { act, render, screen, within } from "../../test/rtl";
 import { GovernanceTab } from "./GovernanceTab";
 import { labelPreviewLines } from "./LabelSettingsPanel";
 import type { SettingsSubject } from "./tabs";
+
+vi.mock("../../components/Toast", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../components/Toast")>()),
+  toast: vi.fn(),
+}));
 
 const HASH = "c".repeat(64);
 const NAMESPACE: SettingsSubject = { kind: "namespace", org: "dev", namespace: "team" };
@@ -54,14 +60,14 @@ const posted = () =>
     .map(([path, init]) => [path, JSON.parse(init.body) as Record<string, unknown>] as const);
 const settle = () => act(async () => void (await new Promise((resolve) => setTimeout(resolve, 0))));
 
-async function panel(subject: SettingsSubject = NAMESPACE) {
+async function panel(subject: SettingsSubject = NAMESPACE, info: NamespaceInfo = INFO) {
   render(
     <GovernanceTab
       subject={subject}
-      info={INFO}
+      info={info}
       admin
       locked={false}
-      reread={async () => INFO}
+      reread={async () => info}
       hold={(run) => run()}
     />,
   );
@@ -141,6 +147,35 @@ describe("the label settings", () => {
     expect(within(step).getByText("The namespace changed since the dry run. Run it again.")).toBeInTheDocument();
     expect(within(step).getByRole("button", { name: "Dry run" })).toBeInTheDocument();
     expect(within(step).queryByRole("button", { name: "Confirm" })).toBeNull();
+  });
+
+  // Fails when the stored names in another order, or repeated, read as a change.
+  it("offers no dry run for the stored label in another order", async () => {
+    const labelled = {
+      ...INFO,
+      label_settings: {
+        default_label: ["k", "m"],
+        default_label_hidden: 0,
+        working_for: [],
+        declassify_role: "admin",
+        label_person_writes: false,
+        declassify_review: false,
+      },
+    } as NamespaceInfo;
+    const row = await panel(NAMESPACE, labelled);
+    const field = within(row).getByLabelText("Default label");
+    await userEvent.clear(field);
+    await userEvent.type(field, "m, k, m");
+    expect(within(row).getByRole("button", { name: "Dry run…" })).toBeDisabled();
+  });
+
+  // Fails when a dry run that finds the values held reads as a server fault.
+  it("says nothing is left to change when the dry run answers no counts", async () => {
+    answers = [{ registered: false }];
+    const row = await dryRunOf("k");
+    expect(within(row).queryByRole("group", { name: "Dry run" })).toBeNull();
+    expect(within(row).queryByRole("alert")).toBeNull();
+    expect(toast).toHaveBeenCalledWith("Nothing to change: the labels already hold these values", "ok");
   });
 
   // Fails when a namespace admin who is no org admin gets the org admin's controls.

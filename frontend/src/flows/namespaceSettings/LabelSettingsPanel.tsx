@@ -90,7 +90,9 @@ export function LabelSettingsPanel({ field, subject, info, admin, disabled, rere
   const [error, setError] = useState<unknown>(null);
   const [unread, setUnread] = useState<string | null>(null);
 
-  const same = (a: readonly string[], b: readonly string[]) => a.join("\n") === b.join("\n");
+  // The server stores a list de-duplicated and sorted, so order and repeats change nothing.
+  const asStored = (names: readonly string[]) => [...new Set(names)].sort().join("\n");
+  const same = (a: readonly string[], b: readonly string[]) => asStored(a) === asStored(b);
   const labelNames = preferredEntries(label);
   const botNames = preferredEntries(workingFor);
   const previewed: SettingValues = {
@@ -121,15 +123,16 @@ export function LabelSettingsPanel({ field, subject, info, admin, disabled, rere
       setBusy(false);
     }
   };
-  const dryRun = async (values: SettingValues): Promise<Preview> => {
+  // A dry run without counts finds the values held already (another admin set them since
+  // the read): nothing is left to confirm.
+  const dryRun = async (values: SettingValues) => {
     const preview = await saveFields(subject, values, { dryRun: true });
-    if (!preview) throw new Error("The server answered the dry run without its counts.");
-    return preview;
+    if (preview) return setStep({ values, preview });
+    setStep(null);
+    await reread_();
+    toast("Nothing to change: the labels already hold these values", "ok");
   };
-  const start = () =>
-    run(async () => {
-      setStep({ values: previewed, preview: await dryRun(previewed) });
-    });
+  const start = () => run(() => dryRun(previewed));
   const confirm = (current: Step, hash: string) =>
     hold(async () => {
       await saveFields(subject, current.values, { previewSha256: hash });
@@ -199,7 +202,7 @@ export function LabelSettingsPanel({ field, subject, info, admin, disabled, rere
               }
               locked={locked}
               confirm={(hash) => confirm(step, hash)}
-              rerun={async () => setStep({ ...step, preview: await dryRun(step.values) })}
+              rerun={() => dryRun(step.values)}
               cancel={() => setStep(null)}
             />
           )}

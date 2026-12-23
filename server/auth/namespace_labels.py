@@ -125,7 +125,7 @@ async def facts(org: str, names: Iterable[str]) -> Mapping[str, NamespaceLabelFa
 
 async def hidden_names(org: str) -> list[str]:
     """The org's namespaces with a default label the current request does not hold, sorted:
-    the gate reads each as missing to it (`filter_reach`). None with auth off. Raises
+    the gate reads each as missing to it (`filter_reach`). Empty with auth off. Raises
     `LabelStateUnavailable` when unread."""
     from server.auth.context import current_auth
 
@@ -143,10 +143,11 @@ async def hidden_names(org: str) -> list[str]:
 # Whether a request holds a namespace a default label names: its caller reads it and the
 # request's audience does too, read through, or the audience does not.
 Holding = Literal["yes", "audience", "no"]
-# What the current request holds of each (org, namespace) a default label names; binding
-# a principal clears it (`context.set_current_auth`).
-held_memo: ContextVar[dict[tuple[str, str], Holding] | None] = ContextVar(
-    "loom_label_held", default=None
+# Whether the current request's caller reads each (org, namespace) a default label names,
+# by its own check; binding a principal clears it (`context.set_current_auth`). The
+# audience is asked at each check, since the gate binds it after a first check may run.
+reads_memo: ContextVar[dict[tuple[str, str], bool] | None] = ContextVar(
+    "loom_label_reads", default=None
 )
 # Set while a default label's namespaces are checked: their own default labels are not
 # applied, so the namespaces a request holds stay a reach set and a cycle refuses no one.
@@ -183,41 +184,49 @@ async def filter_reach(
 async def _holding(auth: AuthorizationClaims, org: str, labels: Iterable[str]) -> Holding:
     """`no` when the caller does not read one of `labels`, else `audience` when the
     request's audience does not read one, else `yes`. A reach that could not be verified
-    holds nothing, and stays noted for the check that asked."""
+    holds nothing, and marks the request's answer unverified."""
     verdicts = {await _held(auth, org, k) for k in labels}
     return "no" if "no" in verdicts else "audience" if "audience" in verdicts else "yes"
 
 
 async def _held(auth: AuthorizationClaims, org: str, namespace: str) -> Holding:
-    """Whether the request holds `namespace`, by its caller's own check at viewer and its
-    audience, never the namespace's own default label; kept for the rest of the request
-    when `auth` is its principal."""
+    """Whether the request holds `namespace`: its caller's own check at viewer, kept for
+    the rest of the request when `auth` is its principal, then the audience bound now.
+    The namespace's own default label is never applied."""
+    from server.auth import authz
+    from server.auth.fail_closed import note_answered_unverified
+
+    reads = await _caller_reads(auth, org, namespace)
+    if reads is None:
+        # A namespace hidden because its grant could not be read is the server's answer.
+        note_answered_unverified()
+    if not reads:
+        return "no"
+    return "audience" if await authz.audience_withholds(org, namespace) else "yes"
+
+
+async def _caller_reads(auth: AuthorizationClaims, org: str, namespace: str) -> bool | None:
+    """Whether the caller reads `namespace` by its own check (None: unverified). An
+    unverified answer is not kept: it is asked again, so each check it refuses is marked."""
     from server.auth import authz
     from server.auth.context import current_auth
 
     memo = None
     if auth is current_auth():
-        memo = held_memo.get()
+        memo = reads_memo.get()
         if memo is None:
             memo = {}
-            held_memo.set(memo)
+            reads_memo.set(memo)
         if (found := memo.get((org, namespace))) is not None:
             return found
     token = _checking.set(True)
     try:
         reads = await authz.claims_reach(auth, org, namespace)
-        if not reads:
-            verdict: Holding = "no"
-        elif await authz.audience_withholds(org, namespace):
-            verdict = "audience"
-        else:
-            verdict = "yes"
     finally:
         _checking.reset(token)
-    # An unverified answer is asked again, so each check it refuses is marked unverified.
     if memo is not None and reads is not None:
-        memo[(org, namespace)] = verdict
-    return verdict
+        memo[(org, namespace)] = reads
+    return reads
 
 
 async def label_writes_ready() -> bool:
@@ -271,13 +280,11 @@ def with_settings(stored: NamespaceLabelFacts, **changes: Any) -> NamespaceLabel
     return replace(stored, **_coerced(changes))
 
 
-async def put_settings(org: str, namespace: str, *, set_by: str = "", **changes: Any) -> None:
-    """Write the namespace's label settings: its stored settings with `changes` over them
-    (`with_settings`; every setting sent reads none), as one full row, then move the org's
-    watermark."""
-    whole = set(changes) >= set(SETTINGS_FIELDS)
-    stored = _DEFAULT if whole else (await _load(org)).facts.get(namespace, _DEFAULT)
-    new = with_settings(stored, **changes)
+async def put_settings(
+    org: str, namespace: str, new: NamespaceLabelFacts, *, set_by: str = ""
+) -> None:
+    """Write `new` as the namespace's label settings, one full row (its incarnation is an
+    erasure's, never written here), then move the org's watermark."""
     row = {
         "org": org,
         "namespace": namespace,
@@ -306,13 +313,23 @@ async def removals_now(org: str, target: str) -> tuple[Removal, ...]:
     """`target`'s removal entries as stored now, cleared ones included, read past this
     process's copy. Raises `LabelStateUnavailable` when the summary cannot be read or the
     org holds more than `label_removals_max`."""
+    return tuple(r for r in await _removals(org, fresh=True) if r.target == target)
+
+
+async def _removals(org: str, *, fresh: bool = False) -> tuple[Removal, ...]:
+    """The org's removal summary, cleared entries included: this process's copy, or with
+    `fresh` the stored one. Raises `LabelStateUnavailable` when it cannot be read or is
+    past `label_removals_max`."""
     try:
-        removals = await _load_removals(org)
+        if fresh:
+            removals = await _load_removals(org)
+        else:
+            removals = await grant_cache.org_value(REMOVALS, org, _load_removals)
     except Exception as e:
         raise LabelStateUnavailable() from e
     if removals is None:
         raise LabelStateUnavailable()
-    return tuple(r for r in removals if r.target == target)
+    return removals
 
 
 def _coerced(changes: Mapping[str, Any]) -> dict[str, Any]:
@@ -514,14 +531,8 @@ async def removal_holders(org: str, targets: Iterable[str]) -> set[tuple[str, in
     """`(namespace, incarnation)` of every removal entry of `targets` in the org's summary,
     cleared ones included: what a row of them could carry. LabelStateUnavailable when the
     summary cannot be read or is past `label_removals_max`."""
-    try:
-        removals = await grant_cache.org_value(REMOVALS, org, _load_removals)
-    except Exception as e:
-        raise LabelStateUnavailable() from e
-    if removals is None:
-        raise LabelStateUnavailable()
     wanted = set(targets)
-    return {(r.namespace, r.incarnation) for r in removals if r.target in wanted}
+    return {(r.namespace, r.incarnation) for r in await _removals(org) if r.target in wanted}
 
 
 # --- The label sets a shadow holds ------------------------------------------------------

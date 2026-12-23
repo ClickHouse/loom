@@ -2243,6 +2243,28 @@ def test_a_held_default_label_is_not_sent(
     assert REGISTER not in server.ops()
 
 
+def test_a_held_default_label_given_in_another_order_is_not_sent(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The server stores a label de-duplicated and sorted, so a list given in another order
+    or with a repeat is the one it holds."""
+    server.row["label_settings"] = {**cli_namespace.LABEL_DEFAULTS, "default_label": ["hr", "ops"]}
+    code, out, err = _run(capsys, "set", "support", """default_label:=["ops","hr","ops"]""")
+    assert (code, err) == (0, "") and out == "already held, not sent: default_label\n"
+    assert server.calls == [(GET, SUPPORT)]
+
+
+def test_a_dry_run_answered_without_a_preview_says_the_label_is_held(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A server that holds the label sent (set since the row was read) answers no preview:
+    the command says so and exits 0."""
+    server.registered = {"registered": False, "updated_at": READ_AT}
+    code, out, err = _run(capsys, "set", "support", "default_label=hr")
+    assert (code, err) == (0, "") and out == "already held, not sent: default_label\n"
+    assert server.ops() == [GET, REGISTER]
+
+
 def test_a_list_written_as_text_is_one_name(
     server: _Server, capsys: pytest.CaptureFixture[str]
 ) -> None:

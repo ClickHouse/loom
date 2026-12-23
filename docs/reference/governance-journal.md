@@ -87,8 +87,10 @@ row it commits. A changed **governed** field writes a record of its effect: a
 after it. A write that changes both writes both, and a change of an **ordinary** column
 writes none. **Filed on** is where the record is filed: the row's namespace, its org, or the
 deployment. **Made again by** is the op or HTTP route that makes a widening change again, or
-why none does; a field every change of which restricts never widens. **Since migration** is
-the ClickHouse migration from which the field is journalled.
+why none does; a field every change of which restricts never widens. A collection's label
+settings (`loom.namespace_label_settings`) are made again by `collection.settings_set`,
+since `namespace.register` refuses a collection's name. **Since migration** is the
+ClickHouse migration from which the field is journalled.
 
 A new row records only what it widens against the columns' defaults, and a removed row only
 what it restricts, except where the table has a rule for **the row**, which a created or a

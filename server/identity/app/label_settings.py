@@ -14,6 +14,7 @@ from server.auth import authz, machines, namespace_labels, reach, sharing
 from server.auth.context import current_auth
 from server.auth.namespace_labels import NamespaceLabelFacts
 from server.core import governance_journal, label_scope, naming
+from server.core.background import bounded_gather
 from server.core.errors import AuthInsufficientError, ValidationError
 from server.core.principals import EVERYONE, GROUP, PUBLIC
 from server.identity.api.models_labels import (
@@ -34,8 +35,11 @@ TABLE: Final = "loom.namespace_label_settings"
 CHANGED_EVENT: Final = "namespace.label_settings"
 # The settings whose change answers a dry run first and is confirmed by its hash.
 PREVIEWED: Final = frozenset({"default_label", "working_for"})
-# How the journal reads `declassify_role`: a group's role widens who may declassify.
+# How the journal reads `declassify_role`, by class: the admins, or a group's role, which
+# widens who may declassify.
 DECLASSIFY_CLASSES: Final = ("admin", "group")
+# not a setting: the reads of what a grant holder reads that a dry run runs at once
+_READS_AT_ONCE: Final = 8
 _DEFAULTS: Final = NamespaceLabelFacts()
 _ORG_ADMIN = "default_label and working_for are set by an org admin"
 _UNREAD = (
@@ -218,12 +222,16 @@ async def _preview(
         read = await reach.audience_namespaces(org, audience)
         return set(old.default_label) <= read and not set(new.default_label) <= read
 
-    losing = [
-        p
-        for p in sorted(persons)
-        if (not all(reads.values()) if p == me else await loses(reach.Audience("user", p)))
-    ]
-    groups_losing = [g for g in groups if await loses(_audience(g))]
+    # The caller is judged by the gate's own check; every other grant holder, and each
+    # group, by what its own grants reach, a few reads at once.
+    others = sorted(p for p in persons if p != me)
+    audiences = [reach.Audience("user", p) for p in others] + [_audience(g) for g in groups]
+    lost = await bounded_gather(_READS_AT_ONCE, [loses(a) for a in audiences])
+    persons_lost, groups_lost = lost[: len(others)], lost[len(others) :]
+    losing = [p for p, gone in zip(others, persons_lost, strict=True) if gone]
+    if me in persons and not all(reads.values()):
+        losing = sorted([*losing, me])
+    groups_losing = [g for g, gone in zip(groups, groups_lost, strict=True) if gone]
     admins = [p for p in losing if persons[p] >= Role.ADMIN]
     dropped = set(old.default_label) - set(new.default_label)
     lapsing = [
@@ -284,12 +292,7 @@ async def apply(org: str, namespace: str, change: Plan, preview_sha256: str, *, 
     await governance_journal.governed_write(
         TABLE,
         [_journalled(org, namespace, new)],
-        lambda: namespace_labels.put_settings(
-            org,
-            namespace,
-            set_by=actor,
-            **{f: getattr(new, f) for f in namespace_labels.SETTINGS_FIELDS},
-        ),
+        lambda: namespace_labels.put_settings(org, namespace, new, set_by=actor),
         stored=[_journalled(org, namespace, old)],
     )
     fields = sorted(change.changed)
@@ -311,12 +314,13 @@ async def apply(org: str, namespace: str, change: Plan, preview_sha256: str, *, 
 def _journalled(org: str, namespace: str, facts: NamespaceLabelFacts) -> dict[str, Any]:
     """The row as the journal compares it: `declassify_role` by its class, since who a
     group's role admits is a grant's to record."""
+    admins, group = DECLASSIFY_CLASSES
     return {
         "org": org,
         "namespace": namespace,
         "default_label": list(facts.default_label),
         "working_for": list(facts.working_for),
-        "declassify_role": "group" if facts.declassify_role.startswith(GROUP) else "admin",
+        "declassify_role": group if facts.declassify_role.startswith(GROUP) else admins,
         "label_person_writes": facts.label_person_writes,
         "declassify_review": facts.declassify_review,
     }

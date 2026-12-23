@@ -423,7 +423,12 @@ async def handle_collection_list(input: CollectionListInput) -> CollectionListOu
     """The collections the caller can read, by name, one page at a time."""
     auth = current_auth()
     tree = await sharing.tree(input.org)
-    names = await sharing.readable(auth, input.org) if auth is not None else sorted(tree.parent)
+    if auth is None:
+        names = sorted(tree.parent)
+    else:
+        # A collection whose default label the request does not hold reads as missing.
+        hidden = set(await namespace_labels.hidden_names(input.org))
+        names = [ns for ns in await sharing.readable(auth, input.org) if ns not in hidden]
     names = [ns for ns in names if ns > (input.cursor or "")]
     page = names[: input.limit]
     if auth is None:
@@ -432,15 +437,17 @@ async def handle_collection_list(input: CollectionListInput) -> CollectionListOu
         roles = await sharing.roles(auth, input.org, page)
     authorized = [ns for ns in page if roles.get(ns) is not None]
     administered = [ns for ns in authorized if (r := roles.get(ns)) is not None and r >= Role.ADMIN]
-    labels, counts, in_sessions, rules, lifecycles, opt_outs = await asyncio.gather(
-        _labels(input.org, authorized),
+    titles, counts, in_sessions, rules, lifecycles, opt_outs = await asyncio.gather(
+        _titles(input.org, authorized),
         document_counts(input.org, authorized) if input.include_document_counts else _none(),
         _in_sessions(input.org, authorized),
         _page_rules(input.org, authorized),
         _page_lifecycles(input.org, authorized),
         _page_opt_outs(input.org, administered),
     )
-    # Outside the gather, typed for six at most: the org's label state is one cached value.
+    # Read after the gather: `asyncio.gather` types the results of six awaitables at most,
+    # and this read takes the org's one cached label state, so running it apart adds
+    # little wait.
     label_rules = await _page_label_settings(input.org, authorized)
     entries = [
         _CollectionEntry(
@@ -448,8 +455,8 @@ async def handle_collection_list(input: CollectionListInput) -> CollectionListOu
             parent=tree.parent.get(ns, ""),
             personal=sharing.is_personal(ns),
             role=role.name.lower(),
-            description=labels.get(ns, {}).get("description", ""),
-            title=labels.get(ns, {}).get("title", ""),
+            description=titles.get(ns, {}).get("description", ""),
+            title=titles.get(ns, {}).get("title", ""),
             document_count=counts.get(ns),
             in_sessions=in_sessions.get(ns),
             document_rules=rules.get(ns),
@@ -464,7 +471,7 @@ async def handle_collection_list(input: CollectionListInput) -> CollectionListOu
     return CollectionListOutput(collections=entries, next_cursor=page[-1] if more else None)
 
 
-async def _labels(org: str, names: list[str]) -> dict[str, dict[str, str]]:
+async def _titles(org: str, names: list[str]) -> dict[str, dict[str, str]]:
     with own_write_reads():  # a collection created on another replica a moment ago
         return await namespaces_repo.labels(org, names)
 

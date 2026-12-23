@@ -27,6 +27,7 @@ from decimal import Decimal
 from typing import Any, Final, Literal
 
 from server.core.datetimes import as_aware_utc, iso_utc_ms
+from server.core.label_scope import LABEL_READER_MIGRATION
 
 Effect = Literal["restrictive", "widening"]
 FiledOn = Literal["namespace", "org", "deployment"]
@@ -132,9 +133,6 @@ _CONSENT_REDO = "delegation.grant"
 _CONSENTS_SINCE: Final = 320
 # schemas/migrations/324_branch_inheritance.sql, which adds a branch's inheritance column.
 _INHERITANCE_SINCE: Final = 324
-# A namespace's label settings, written once every replica applies default labels
-# (`label_scope.LABEL_READER_MIGRATION`).
-_LABEL_SETTINGS_SINCE: Final = 332
 _LABELS = "loom.namespace_label_settings"
 _LIVE_GRANT = {"status": "active", "revoked_at": None}
 _OPEN_INVITE = {"state": "open"}
@@ -203,15 +201,16 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
     ("loom.namespaces", "active"): FieldRule(
         "flag_off_restrictive", "namespace", _NS_REDO, default=True
     ),
-    # -- a namespace's label settings (a collection's through collection.settings_set): a
-    # namespace added to the default label restricts who reads the rows, a bot added to
+    # -- a namespace's label settings, written once every replica applies default labels:
+    # a namespace added to the default label restricts who reads the rows, a bot added to
     # working_for widens what its writes read as; declassify_role by its class, as the
-    # label settings journal it
+    # label settings journal it. A collection's are made again by collection.settings_set,
+    # since namespace.register refuses a collection's name (the journal page says so).
     (_LABELS, "default_label"): FieldRule(
-        "set_diff", "namespace", _NS_REDO, added_restricts=True, since=_LABEL_SETTINGS_SINCE
+        "set_diff", "namespace", _NS_REDO, added_restricts=True, since=LABEL_READER_MIGRATION
     ),
     (_LABELS, "working_for"): FieldRule(
-        "set_diff", "namespace", _NS_REDO, since=_LABEL_SETTINGS_SINCE
+        "set_diff", "namespace", _NS_REDO, since=LABEL_READER_MIGRATION
     ),
     (_LABELS, "declassify_role"): FieldRule(
         "per_value",
@@ -219,13 +218,13 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
         _NS_REDO,
         values={"admin": "restrictive", "group": "widening"},
         default="admin",
-        since=_LABEL_SETTINGS_SINCE,
+        since=LABEL_READER_MIGRATION,
     ),
     (_LABELS, "label_person_writes"): FieldRule(
-        "flag_on_restrictive", "namespace", _NS_REDO, default=False, since=_LABEL_SETTINGS_SINCE
+        "flag_on_restrictive", "namespace", _NS_REDO, default=False, since=LABEL_READER_MIGRATION
     ),
     (_LABELS, "declassify_review"): FieldRule(
-        "flag_on_restrictive", "namespace", _NS_REDO, default=False, since=_LABEL_SETTINGS_SINCE
+        "flag_on_restrictive", "namespace", _NS_REDO, default=False, since=LABEL_READER_MIGRATION
     ),
     ("loom.namespaces", "owner_email"): FieldRule("any_restrictive", "namespace", default=""),
     ("loom.namespaces", "conversation_logging_enabled"): FieldRule(

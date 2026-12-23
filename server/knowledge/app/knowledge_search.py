@@ -361,8 +361,9 @@ def literal_first(hits: list[_SearchHit]) -> list[_SearchHit]:
 def _covered(input: KnowledgeSearchInput, output: KnowledgeSearchOutput) -> Coverage:
     """The coverage (`input.coverage`) of a knowledge.search answer, read once its every
     read ended: its documents leg (`knowledge_leg`), the sources of the namespaces it
-    read, the copies its reads left out for their state (`coverage_tally`) and the notes
-    its producers added to the output."""
+    read, the copies its reads left out for their state (`coverage_tally`), the
+    namespaces the request withheld for their default label (`reach.withheld_counts`) and
+    the notes its producers added to the output."""
     leg = knowledge_leg(
         output._lexical,
         output.namespaces_skipped,
@@ -376,7 +377,7 @@ def _covered(input: KnowledgeSearchInput, output: KnowledgeSearchOutput) -> Cove
     return present_coverage(
         [audience_marked(leg, reach.audience_cut())],
         sources=output._sources,
-        withheld=coverage_tally.withheld(),
+        withheld={**coverage_tally.withheld(), **reach.withheld_counts()},
         trimmed={"archived": output._archived_trimmed} if output._archived_trimmed else None,
         empty=not output.results and not live,
         view=input.coverage,

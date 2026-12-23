@@ -545,7 +545,7 @@ Create a shared memory workspace within an org; on a new name the caller (a dele
 | `archived_down_rank_factor` | `float \| None` | `None` | The factor, 0 to 1, a search with lifecycle down_rank multiplies this namespace's archived hits by; null uses the server's search_archived_down_rank_factor. |
 | `attribution_opt_out_add` | `list[str] \| None` | `None` | People to add to the attribution opt-out list: an email, or `Name <email>` so a transcript that shows only the name is covered too. |
 | `attribution_opt_out_remove` | `list[str] \| None` | `None` | Emails to take off the attribution opt-out list. |
-| `dry_run` | `bool` | `False` | Answer the preview of the call's previewed changes (the attribution opt-out list) with its `preview_sha256`, and write nothing. |
+| `dry_run` | `bool` | `False` | Answer the preview of the call's previewed changes (the attribution opt-out list, `default_label`, `working_for`) with its `preview_sha256`; write nothing. |
 | `preview_sha256` | `str \| None` | `None` | The `preview_sha256` the dry run of this same change answered: confirms every previewed change of the call. |
 | `default_label` | `list[str] \| None` | `None` | The namespaces every row here is labelled with: a reader is served its rows only while it reads each of them too. |
 | `working_for` | `list[str] \| None` | `None` | The bots this namespace works for, at most 16: their writes from what they read here carry its default label in place of the namespace. |

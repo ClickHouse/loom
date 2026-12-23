@@ -151,7 +151,10 @@ async def test_a_settings_write_moves_the_watermark_and_the_next_read_sees_it(
     stored: list[dict[str, Any]] = []
     ch = _reads(RecordingCH(), lambda sql, params: list(stored), []).install(monkeypatch)
     assert (await namespace_labels.facts(ORG, [HIDDEN]))[HIDDEN].default_label == ()
-    await namespace_labels.put_settings(ORG, HIDDEN, set_by="root", default_label=["hr", "hr"])
+    settings = namespace_labels.with_settings(
+        namespace_labels.NamespaceLabelFacts(), default_label=["hr", "hr"]
+    )
+    await namespace_labels.put_settings(ORG, HIDDEN, settings, set_by="root")
     row = ch.inserted("namespace_label_settings")[0]
     assert row["default_label"] == ["hr"] and row["set_by"] == "root"
     assert row["declassify_role"] == "admin" and row["version"] > 0
@@ -161,9 +164,9 @@ async def test_a_settings_write_moves_the_watermark_and_the_next_read_sees_it(
 
 
 @pytest.mark.parametrize("field", ["incarnation", "colour"])
-async def test_put_settings_takes_only_the_settings(field: str) -> None:
+def test_a_change_takes_only_the_settings(field: str) -> None:
     with pytest.raises(ValueError, match=field):
-        await namespace_labels.put_settings(ORG, OPEN, **{field: 1})
+        namespace_labels.with_settings(namespace_labels.NamespaceLabelFacts(), **{field: 1})
 
 
 async def test_an_incarnation_is_its_rows_version(monkeypatch: pytest.MonkeyPatch) -> None:

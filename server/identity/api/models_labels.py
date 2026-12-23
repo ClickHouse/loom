@@ -95,8 +95,10 @@ DeclassifyReviewField = Annotated[
 
 
 class LabelPreview(BaseModel):
-    """What a change of the label settings does to who reads the namespace: counted, never
-    covered by `preview_sha256`."""
+    """What a change of the default label or of the bots it works for does to who reads.
+
+    The counts are never covered by `preview_sha256`, so rows written since the dry run
+    never refuse its confirm."""
 
     grant_holders: int = Field(
         description="People who hold a grant on the namespace, directly or through a group."
@@ -151,7 +153,7 @@ LabelPreviewField = Annotated[
         description=(
             "The counts of a change of `default_label` or `working_for`: the dry run's, with "
             "the `preview_sha256` that confirms it, or the confirmed change's. Null when the "
-            "call sends no label setting."
+            "call changes neither."
         ),
     ),
 ]

@@ -221,13 +221,16 @@ def _coverage(input: MemorySearchInput, out: MemorySearchOutput) -> Coverage:
     or, under `taken_up`, past the third or the scope ceiling. The scope is the one the
     search settled (`_settle_scope`), so a `taken_up` request read as `all_mine` names the
     fan-out's limit; a parked page, which keeps no settled input, settles the request's.
-    Every path that answers the op (a search, a parked page) passes here."""
+    The namespaces the request withheld for their default label are counted
+    (`reach.withheld_counts`). Every path that answers the op (a search, a parked page)
+    passes here."""
     settled = out._settled_input or _settle_scope(input)
     reason = "scope_ceiling" if settled.namespace_scope == "taken_up" else "fanout_limit"
     leg = fanout_leg("memory", out.namespaces_skipped, reason=reason, hits=len(out.results))
     empty = not out.results and not out.taken_up_results
     return present_coverage(
         [audience_marked(leg, reach.audience_cut())],
+        withheld=reach.withheld_counts(),
         empty=empty,
         view=input.coverage,
         narrowed=reach.narrowed(),

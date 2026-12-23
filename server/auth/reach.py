@@ -458,6 +458,14 @@ def withheld_namespaces(reason: WithheldReason | None = None) -> frozenset[str]:
     return frozenset(n for n, why in state.withheld.items() if reason in (None, why))
 
 
+def withheld_counts() -> dict[WithheldReason, int]:
+    """What the bound request's coverage counts as withheld: the namespaces cut for their
+    default label (`label`). A namespace the audience alone cut is not counted; the legs
+    it would have fed read partly searched (`read_envelope.audience_marked`)."""
+    label = len(withheld_namespaces("label"))
+    return {"label": label} if label else {}
+
+
 def audience_cut() -> bool:
     """Whether the bound request's audience cut anything it would have read."""
     state = _BOUND.get()
@@ -493,5 +501,6 @@ __all__ = [
     "parse_audience",
     "resolve",
     "state",
+    "withheld_counts",
     "withheld_namespaces",
 ]

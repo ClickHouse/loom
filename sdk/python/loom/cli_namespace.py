@@ -660,7 +660,19 @@ def _compared(stored: Mapping[str, Any]) -> dict[str, Any]:
     if "label_settings" not in stored:
         return dict(stored)
     labels = stored["label_settings"] or {}
-    return {**stored, **{name: labels.get(name, held) for name, held in LABEL_DEFAULTS.items()}}
+    return {
+        **stored,
+        **{name: _as_stored(name, labels.get(name, held)) for name, held in LABEL_DEFAULTS.items()},
+    }
+
+
+def _as_stored(name: str, value: Any) -> Any:
+    """`value` as the server stores `name`: a label list of names de-duplicated and sorted,
+    so a list given in another order or with a repeat compares equal to the stored one."""
+    if name in LABEL_PREVIEWED and isinstance(value, list):
+        if all(isinstance(v, str) for v in value):
+            return sorted(set(value))
+    return value
 
 
 def register_row(
@@ -1139,7 +1151,7 @@ def _set_previewed(args: argparse.Namespace, base_url: str | None, given: dict[s
             stored = await stored_row(agent, args.namespace)
             org, compared = str(agent.org), _compared(stored)
             relabelled, held = _changes(
-                compared, {n: given[n] for n in LABEL_PREVIEWED if n in given}
+                compared, {n: _as_stored(n, given[n]) for n in LABEL_PREVIEWED if n in given}
             )
             previewed = {n: given[n] for n in OPT_OUT_FIELDS if n in given}
             previewed |= {n: v for n, (_, v) in relabelled.items()}
@@ -1148,6 +1160,10 @@ def _set_previewed(args: argparse.Namespace, base_url: str | None, given: dict[s
             if args.dry_run:
                 body = register_row(org, args.namespace, stored, {**previewed, "dry_run": True})
                 answer = await agent.call(REGISTER_OP, body, retry={"max_attempts": 1})
+                if not (answer.get("attribution_preview") or answer.get("label_preview")):
+                    # The namespace holds every value sent: another change set it since
+                    # the row was read.
+                    return {}, {}, [*held, *previewed], None
                 return previewed, {}, held, answer
             changed, kept = _changes(compared, others)
             after = {name: value for name, (_, value) in changed.items()}

@@ -13923,7 +13923,7 @@ class AttributionPreview(TypedDict, total=False):
 
 
 class LabelPreview(TypedDict, total=False):
-    "What a change of the label settings does to who reads the namespace: counted, never"
+    "What a change of the default label or of the bots it works for does to who reads."
 
     grant_holders: Required[int]
     persons_losing: Required[int]
