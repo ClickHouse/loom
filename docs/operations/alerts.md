@@ -46,9 +46,9 @@ access ([worker status](monitoring.md#worker-status)).
   `timeoutSeconds`, 15 minutes by default), so a
   release that exports nothing pages once, as LoomTelemetryAbsent.
 - **Groups.** `requests`, `objectives`, `clickhouse`, `process`, `workers`, `code-tiers`,
-  `vector-index`, `auth`, `retention`, `meter`, `sources`, `access` and `governance` always
-  render; `postgres` and `delivery` render with `postgres.host`, under the Postgres memory
-  authority. The thresholds are starting values: the ones the chart takes from
+  `vector-index`, `search`, `auth`, `retention`, `meter`, `sources`, `access` and `governance`
+  always render; `postgres` and `delivery` render with `postgres.host`, under the Postgres
+  memory authority. The thresholds are starting values: the ones the chart takes from
   `alerts.prometheusRule` state their formula in `values.yaml`.
 - The usage meter's rules (the `meter` group) cover server and worker processes. A `loom`
   command exports no metrics: its lost meter increments are in its own ERROR line
@@ -856,6 +856,56 @@ the workers-lease holder.
 First step: the cache size and the graphs' bytes on that replica. The other replicas'
 figures tell a replica whose cache was restarted or set smaller from one that is too
 small for every graph ([document vector index](deployment.md#document-vector-index)).
+
+## LoomSearchLegCpuHigh
+
+For 15 minutes, one search leg's searches of the last 10 minutes spent more ClickHouse CPU
+per search at the 95th percentile than the leg's target, with at least 20 searches: a
+document leg (`knowledge_vector`, `knowledge_lexical`, `knowledge_literal`) above
+`searchLegCpuDocumentsSeconds` (1.0), a memory leg (`memory_vector`, `memory_lexical`)
+above `searchLegCpuScopedSeconds` (0.5). Each statement of a leg ends its `log_comment`
+with `leg:<leg>:<search>`, and the census probe sums one search's statements of the leg
+from every replica's `system.query_log` through `clusterAllReplicas` over
+`LOOM_CH_CLUSTER`, once a minute on the workers-lease holder
+(`loom.search.leg_cpu_seconds`, `loom.search.leg_searches`). Searches stay correct and
+take longer, and other reads wait behind them for ClickHouse's cores.
+
+First step: the leg's most expensive statements, with the database's own figures:
+
+```sql
+SELECT extract(log_comment, 'leg:([a-z_]+):') AS leg,
+       splitByChar(' ', log_comment)[1] AS op,
+       round(quantileExact(0.95)(ProfileEvents['UserTimeMicroseconds']
+           + ProfileEvents['SystemTimeMicroseconds']) / 1e6, 3) AS cpu_s_p95,
+       formatReadableSize(avg(read_bytes)) AS read_avg,
+       count() AS statements
+FROM clusterAllReplicas('<cluster>', system.query_log)
+WHERE event_time > now() - INTERVAL 1 HOUR
+  AND type IN ('QueryFinish', 'ExceptionWhileProcessing')
+  AND position(log_comment, 'leg:') > 0
+GROUP BY leg, op ORDER BY cpu_s_p95 DESC
+```
+
+Then the settings that bound each leg:
+
+- `knowledge_vector`: the namespace's method decides what a search reads: the one
+  `knowledge.vector_search_set` stored, else `LOOM_VECTOR_METHOD_DEFAULT_DOCUMENTS`
+  ([document vector search method](../features/document-vector-search.md)). A brute-force
+  read scores every vector the namespace holds, in `loom.chunks` or in its complete coded
+  copy; a codes-first read's shortlist is `LOOM_VECTOR_SEARCH_QUANTIZED_FETCH_MULTIPLIER`
+  times the page. `hnsw`, which a namespace may set once it holds
+  `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS` live chunks, reads a graph. An `ivf` copy is
+  clustered past `LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS` live chunks, and a search then
+  reads the nearest clusters and the rows written since.
+- `knowledge_lexical`: a namespace of at least `LOOM_KNOWLEDGE_BM25_PRUNE_MIN_CHUNKS` live
+  chunks prunes its postings, and `LOOM_KNOWLEDGE_BM25_CAPPED_BLOCKS_MAX` caps the blocks of
+  one word it reads.
+- `knowledge_literal`: a `contains` or every-word filter, or the literal leg, reads the
+  chunks that hold the literal; a literal that most chunks hold reads most of them.
+- `memory_vector`: the fact leg scans a scope's vectors, codes first with a shortlist of
+  `LOOM_MEMORY_SEARCH_FACT_CODES_FETCH_MULTIPLIER` times the page, and
+  `LOOM_MEMORY_SEARCH_SCAN_MAX_THREADS` pins its threads.
+- `memory_lexical`: the lexical pool reads the scope's rows that hold a query word.
 
 ## LoomAgentTrustSurging
 
@@ -2076,6 +2126,51 @@ refused meanwhile logs a `not_ready_refusal` error line with its request id.
   field the app reads, and the check clears once every Loom replica serves the new one.
 - `embedded_store_taken`: a second Pod opened the embedded store's file, which serves one
   replica; the chart's `Recreate` strategy keeps an upgrade from doing so.
+
+## LoomRunLabelUnavailable
+
+For 10 minutes, Loom refused content calls or `run.begin` calls with 503
+`BACKEND_UNAVAILABLE`, reason `run_label_unavailable`: the run's record of the namespaces
+a call served could not be stored, so nothing the call found was sent
+([run reads](../features/runs.md#run-reads-and-parent-runs)).
+
+- A bot that can write is refused before its call runs, or once a read answered, an
+  audited read (`knowledge.synthesize`) or one above the viewer role (`erasure.export`)
+  included. A call that writes is refused only before it writes; one whose record fails
+  after it wrote is served, its run marked incomplete.
+- A person's call is served, its run marked incomplete. It is refused only when the run
+  the request names cannot be read, or when no marker lands either. Under `fleet_unread`
+  nothing is written for persons, since an older release may be serving.
+
+`loom.run.label_refusals` counts the refusals of bots and persons alike, by `reason`:
+
+- `store_unavailable`: the record's waited insert failed, or the run a request names could
+  not be read, or the record's quorum inserts queued past their wait. Its insert waits for
+  a majority of the table's replicas, so on two ClickHouse replicas one replica down is
+  enough; `run.begin` is refused then too, a person's included, and counted here.
+- `label_state`: the namespaces' label state could not be read.
+- `served_unknown`: the namespaces an answer served from could not be read.
+- `answer_too_large`: a bot's answer held more items than Loom reads to name their
+  namespaces. The call is refused with 422 `SCOPE_TOO_LARGE`, which a narrower call
+  clears, so the alert leaves this reason out.
+- `fleet_unread`: the record had begun in the deployment, or the process could not read
+  whether it had, and the process could not read which releases its replicas run.
+- `store`: a person's read whose incomplete marker failed too: the store took no write.
+
+First step: run `loom doctor`. Its `run_reads_durability` line names how the record is
+stored, and `clickhouse_reachable` whether ClickHouse answers.
+
+Then:
+
+- On two ClickHouse replicas, bring the stopped replica back; the refusals end once both
+  take writes. To serve through the next outage, configure the Postgres authority
+  (`LOOM_PG_DSN`) or add a third replica in a third zone, so a majority survives one
+  replica.
+- With `label_state`, read the `label_state_unavailable` refusals of the same window: the
+  label state's read fails for every op, not only this one.
+- With `served_unknown`, the server log names the answer whose items could not be read.
+- With `fleet_unread`, read the heartbeat errors in the server log: the process reads the
+  live replicas, and whether the record has begun, from the same store.
 
 ## Related
 

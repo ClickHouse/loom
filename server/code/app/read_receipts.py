@@ -142,10 +142,12 @@ receipted_code_edit_context = _receipted(unit_items)(handle_code_edit_context)
 receipted_code_trace = _receipted(unit_items)(handle_code_trace)
 receipted_code_ask = _receipted(cited_items)(handle_code_ask)
 receipted_code_why = _receipted(why_items)(handle_code_why)
-# An answer that kept the caller's position (`remembered`) moved it before its receipts
-# are built, so it queues them as a write does: a refusal would leave the position moved
-# and the list unserved, and a retry from it would skip the pull requests. A call that
-# asked and kept nothing is a read, and commits first as one.
+# An answer that has kept the caller's position (`remembered`) when its receipts are
+# committed queues them as a write does: a refusal would leave the position moved and the
+# list unserved, and a retry from it would skip the pull requests. The position is kept
+# once the reply may leave (`once_served`): after the receipts a held call commits on
+# release, which a refusal stops, and before those a reply budget holds to the flush. A
+# call that asked and kept nothing is a read, and commits first as one.
 receipted_code_catch_up = _receipted(catch_up_items, writes=lambda out: out.remembered)(
     handle_code_catch_up
 )

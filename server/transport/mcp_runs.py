@@ -190,6 +190,9 @@ class SessionRun:
     checked_at: float
     # The caller's ClickHouse quota key, which the detached begins and checks carry.
     quota_key: str = ""
+    # The verified token of the call that last began or checked the run, which the
+    # detached begin binds: the run's begin row names its writer from it.
+    auth: AuthInfo | None = None
     begin_task: asyncio.Task[None] | None = None
 
 
@@ -316,11 +319,13 @@ async def ensure(
     run_id = run_id_for(session_id, defaults, caller, now=now)
     if run_id is None:
         return None
+    from server.auth.context import current_auth
+
     run = _RUNS.get(run_id)
     if run is not None:
         if now - run.checked_at >= CHECK_INTERVAL_S:
             # A DELETE or the idle sweep may have closed it since: re-open it if so.
-            run.checked_at = now
+            run.checked_at, run.auth = now, current_auth()
             run.begin_task = _PENDING.spawn(
                 _begin(run, now=now, first=False), name=f"mcp-run-check:{run_id}", detached=True
             )
@@ -339,6 +344,7 @@ async def ensure(
         started_at=naive_utc_now(),
         checked_at=now,
         quota_key=quota_key_var.get(),
+        auth=current_auth(),
     )
     _RUNS.put(run_id, run)
     _BEGIN_FAILED_AT.pop(run_id)
@@ -349,8 +355,13 @@ async def ensure(
 
 
 async def _begin(run: SessionRun, *, now: float, first: bool) -> None:
-    """`run.begin` for a registered run unless a web process began it already. A
-    failed `first` begin forgets the run for CHECK_INTERVAL_S; a failed check keeps it."""
+    """`run.begin` for a registered run unless a web process began it already, as the
+    caller whose call began or checked it, so its begin row names that caller's run
+    family. A failed `first` begin forgets the run for CHECK_INTERVAL_S; a failed check
+    keeps it."""
+    from server.auth.context import set_current_auth
+
+    set_current_auth(run.auth)
     _attribute(run.quota_key)
     try:
         from server.core.datetimes import naive_utc_now

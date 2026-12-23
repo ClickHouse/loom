@@ -269,6 +269,28 @@ def _no_vector_copy_state() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _run_reads_gate_never_opened() -> Iterator[None]:
+    """No process of the deployment has found the run record's gate open: its key reads
+    absent and takes no write, with no statement, and no test carries this process's
+    answer to the next; a test of the gate replaces `run_reads.store.gate_opened` and
+    `note_gate_opened`. (Not `monkeypatch`, as `_no_usage_meter_state` says.)"""
+    from server.memory.app import run_reads
+    from server.memory.store import run_reads as store
+
+    async def absent() -> bool:
+        return False
+
+    async def no_write() -> None:
+        return None
+
+    real = store.gate_opened, store.note_gate_opened
+    store.gate_opened, store.note_gate_opened = absent, no_write  # type: ignore[assignment]
+    yield
+    store.gate_opened, store.note_gate_opened = real  # type: ignore[assignment]
+    run_reads._reset_for_tests()
+
+
+@pytest.fixture(autouse=True)
 def _no_speaker_suppressions() -> Iterator[None]:
     """Every write reads its namespace's speaker suppressions; here a namespace has none,
     with no read. A test of suppression replaces them with
@@ -961,6 +983,26 @@ def _no_source_controls(request: pytest.FixtureRequest) -> Iterator[None]:
     yield
     for (module, name), real in before.items():
         setattr(module, name, real)
+
+
+@pytest.fixture(autouse=True)
+def _nothing_replaced(request: pytest.FixtureRequest) -> Iterator[None]:
+    """memory.get and memory.get_by_id look the words of the row they serve up in the
+    namespace's list of replaced decisions (`server.memory.app.names_replaced`), which a
+    build behind the read fills. The unit fakes hold no history to list, so each list is
+    empty and no build starts unless a test is marked `names_replaced`. No `monkeypatch`,
+    as above."""
+    from server.memory.app import names_replaced
+
+    before = names_replaced.prepare
+    if not request.node.get_closest_marker("names_replaced"):
+
+        def _empty(_org: str, _namespace: str) -> names_replaced.Listed:
+            return names_replaced.Listed({}, float("inf"))
+
+        names_replaced.prepare = _empty
+    yield
+    names_replaced.prepare = before
 
 
 @pytest.fixture(autouse=True)
@@ -1827,7 +1869,9 @@ def _no_review_rule_read(request: pytest.FixtureRequest) -> Iterator[None]:
     from server.memory.domain.review_policy import NamespaceRules
     from server.memory.store import review_gate
 
-    async def _all_off(_ch: object, _org: str, namespaces: Any) -> dict[str, NamespaceRules]:
+    async def _all_off(
+        _ch: object, _org: str, namespaces: Any, *, current: bool = True
+    ) -> dict[str, NamespaceRules]:
         return dict.fromkeys(namespaces, NamespaceRules())
 
     before = review_gate.read

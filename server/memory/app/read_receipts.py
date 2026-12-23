@@ -27,6 +27,10 @@ declared:
   (`_kept_view`); an item only a dropped entry names is left out too. A direct answer
   and a held one commit through the same step (`_commit_answer`), a held one under the
   private work it was made in.
+- A content read's reply leaves only once its run's record of the namespaces it served is
+  stored, so the transport holds its answers until then (`holding`), budget or not, and
+  the waited writes the read leaves behind (`once_served`): a read the record refuses
+  records no receipt and moves no catch-up position.
 
 The write is gated: `read_receipts_enabled`, and every live replica on the migration that
 added the private table and the reader columns or later (an older one's erasure knows
@@ -168,16 +172,28 @@ class _Answer:
     private: bool
     # Committed before the reply, and the read refused when it cannot be (`_commits_first`).
     required: bool
+    # The test of an answer whose call writes only sometimes (`writes` on
+    # `records_receipts`), asked when the answer is committed: a write the call leaves
+    # until it may be served (`once_served`) may have run by then.
+    wrote: Callable[[Any], bool] | None = None
+
+    def commits_first(self) -> bool:
+        """Whether the answer's receipts are committed before the reply, asked as they
+        are: a call that has written by then queues them."""
+        return self.required and not (self.wrote is not None and self.wrote(self.out))
 
 
 @dataclasses.dataclass
 class _Deferred:
     """The receipted answers a request made under a reply budget, held until the transport
-    knows what its fitted reply carries."""
+    knows what its fitted reply carries; with `always`, made under any budget, with the
+    writes the request's read leaves behind (`once_served`)."""
 
     answers: list[_Answer] = dataclasses.field(default_factory=list)
     # The milliseconds `flush_deferred` spent committing them.
     commit_ms: int = 0
+    always: bool = False
+    writes: list[Callable[[], Awaitable[None]]] = dataclasses.field(default_factory=list)
 
 
 _deferred: ContextVar[_Deferred | None] = ContextVar("loom_deferred_receipts", default=None)
@@ -195,6 +211,59 @@ def deferring() -> Iterator[None]:
     finally:
         _deferred.reset(token)
         scope.answers.clear()
+
+
+@contextmanager
+def holding() -> Iterator[Callable[[], Awaitable[None]]]:
+    """Hold the receipts of the answers made in the block, under a reply budget or not,
+    and the writes its read leaves behind (`once_served`), until the `release` it yields
+    is awaited: a read's run record decides first whether the reply may leave. `release`
+    hands each receipted answer to the enclosing `deferring` block where that block holds
+    it (under a reply budget, or for a call that continues a cut answer), which commits it
+    once the reply is fitted, and commits it otherwise; then it runs the writes. An answer
+    not released records nothing and leaves nothing."""
+    outer = _deferred.get()
+    scope = _Deferred(always=True)
+    token = _deferred.set(scope)
+
+    async def release() -> None:
+        answers, scope.answers = scope.answers, []
+        writes, scope.writes = scope.writes, []
+        budget = current_budget().chars is not None
+        for answer in answers:
+            if outer is not None and (budget or continues(answer.input)):
+                outer.answers.append(answer)
+                continue
+            with private_work() if answer.private else nullcontext():
+                await _commit_answer(
+                    answer.name,
+                    answer.input,
+                    answer.out,
+                    answer.items_of,
+                    answer.bag,
+                    required=answer.commits_first(),
+                )
+        for write in writes:
+            await write()
+
+    try:
+        yield release
+    finally:
+        _deferred.reset(token)
+        scope.answers.clear()
+        scope.writes.clear()
+
+
+async def once_served(write: Callable[[], Awaitable[None]]) -> None:
+    """Run `write`, a waited write a read leaves behind (a kept catch-up position), once
+    the read may be served: now, or, while the transport holds the read's receipts for its
+    run record (`holding`), once it releases them, so a read the record refuses leaves
+    nothing behind."""
+    scope = _deferred.get()
+    if scope is not None and scope.always:
+        scope.writes.append(write)
+    else:
+        await write()
 
 
 async def flush_deferred(
@@ -227,7 +296,7 @@ async def flush_deferred(
                     answer.out,
                     answer.items_of,
                     answer.bag,
-                    required=answer.required,
+                    required=answer.commits_first(),
                     keep=keep,
                     kept=kept,
                 )
@@ -381,6 +450,7 @@ def note_memory(
     read holds; it is left out for a high-sensitivity row (a short secret's hash names it
     as well as the value does) and a redacted one (its stored hash is the removed
     text's)."""
+    request_work.note_served(namespace)
     notes = _open_notes()
     if notes is not None and namespace and key:
         noted = Noted(
@@ -399,6 +469,7 @@ def note_row(row: Any, *, high: bool = False) -> None:
     `high` says the row's key is `high` in another version: a read at another time
     serves a version labelled lower that can hold the same text, and its hash is left
     out as a `high` row's is."""
+    request_work.note_served(str(row.namespace))
     if _open_notes() is None:
         return
     note_memory(
@@ -417,6 +488,9 @@ def note_selected(namespace: str, rows: Iterable[Mapping[str, Any]]) -> None:
     each row's `memory_key` and `version`, with `content_sha256` when it was selected.
     The hash of a redacted row is left out, and of a high-sensitivity one when the
     statement selected `sensitivity`; a statement that does not must exclude those rows."""
+    rows = list(rows)
+    for row in rows:
+        request_work.note_served(str(row.get("namespace") or namespace))
     notes = _open_notes()
     if notes is None:
         return
@@ -437,6 +511,7 @@ def note_selected(namespace: str, rows: Iterable[Mapping[str, Any]]) -> None:
 @_never_fails
 def note_document(namespace: str, source_uri: str, *, revision: int, doc_version: int = 0) -> None:
     """Note the revision of a document the running op holds."""
+    request_work.note_served(namespace)
     notes = _open_notes()
     if notes is not None and namespace and source_uri:
         noted = Noted(int(revision or 0), "", int(doc_version or 0))
@@ -447,6 +522,7 @@ def note_document(namespace: str, source_uri: str, *, revision: int, doc_version
 def note_skill(namespace: str, name: str, *, revision: int, sha256: str) -> None:
     """Note the revision of a namespace's skill the running op serves, with the hash of
     its files."""
+    request_work.note_served(namespace)
     notes = _open_notes()
     if notes is not None and namespace and name:
         noted = Noted(int(revision or 0), sha256 if is_content_hash(sha256) else "")
@@ -498,7 +574,9 @@ def records_receipts(
     whose call changes state only sometimes) queues its receipts after the answer
     whatever `audit_reads_required` says, since refusing the reply would not undo the
     change; a dry run (`dry_run`) writes nothing and is a read like any other
-    (`_commits_first`)."""
+    (`_commits_first`). The test is asked when the receipts are committed: a write the
+    call leaves until its reply may leave (`once_served`) runs after the receipts a held
+    call commits on release, and before those a reply budget holds to the flush."""
 
     def wrap[I, O](handler: Callable[[I], Awaitable[O]]) -> Callable[[I], Awaitable[O]]:
         @functools.wraps(handler)
@@ -509,22 +587,27 @@ def records_receipts(
             if _notes.get() is not None or not (settings.read_receipts_enabled or required):
                 # Inside a receipted op, that op writes what its own answer carries.
                 # While the setting is off, nothing is noted either, unless the read
-                # must commit its receipts.
-                return await handle.__wrapped__(input)
+                # must commit its receipts. The run's record of the namespaces served is
+                # kept either way.
+                out = await handle.__wrapped__(input)
+                _note_items(items_of, input, out)
+                return out
             bag = _Bag()
             token = _notes.set(bag)
             try:
                 out = await handle.__wrapped__(input)
             finally:
                 _notes.reset(token)
-            if callable(writes) and writes(out):
-                required = False
+            _note_items(items_of, input, out)
+            wrote = writes if callable(writes) else None
             # No await from here to the built rows or the copy of the notes: a note a
             # background task of the request makes later is not this answer's.
             scope = _deferred.get()
             # A continued call's reply leaves out what earlier pages served, so it waits
             # for the fitted reply as a call under a budget does.
-            if scope is not None and (current_budget().chars is not None or continues(input)):
+            if scope is not None and (
+                scope.always or current_budget().chars is not None or continues(input)
+            ):
                 held = _Answer(
                     handler.__name__,
                     input,
@@ -533,12 +616,16 @@ def records_receipts(
                     bag.copy(),
                     private=codes_only(),
                     required=required,
+                    wrote=wrote,
                 )
                 scope.answers.append(held)
             else:
+                required = required and not (wrote is not None and wrote(out))
                 await _commit_answer(handler.__name__, input, out, items_of, bag, required=required)
             return out
 
+        # The census of content ops finds the receipted handlers by this mark.
+        handle.__loom_receipted__ = True  # type: ignore[attr-defined]
         return handle
 
     return wrap
@@ -566,6 +653,20 @@ def recording() -> bool:
     able to erase them, the gate `_replicas_can_erase` applies without its count and log.
     Only then is a source no receipt names one no answer read."""
     return settings.read_receipts_enabled and instances.every_live_replica_at(MIGRATION_V2)
+
+
+def _note_items(items_of: ItemsOf | None, input: Any, out: Any) -> None:
+    """Count each item's namespace as one the reply serves from. An answer whose items
+    cannot be read counts as unknown: the run's record then refuses a bot that can write,
+    rather than recording less than it read."""
+    if items_of is None:
+        return
+    try:
+        for item in items_of(input, out) or ():
+            request_work.note_served(item.namespace)
+    except Exception as e:  # noqa: BLE001 — the receipt path must not fail the read; the run record fails closed instead
+        request_work.note_served_unknown()
+        log.warning("served namespaces of an answer not read: %s", e)
 
 
 def _replicas_can_erase(*, refused: bool = False) -> bool:

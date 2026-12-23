@@ -3967,6 +3967,44 @@ def test_without_a_budget_an_answer_records_at_once(written: list[list[dict[str,
     assert _receipts(written) == [_receipt(MEMORY, "n", "a", 1, SHA)]
 
 
+@pytest.mark.parametrize("released", [True, False], ids=["recorded", "refused"])
+def test_an_answer_held_for_its_run_record_records_only_once_released(
+    written: list[list[dict[str, Any]]], released: bool
+) -> None:
+    """Without a reply budget too, a held answer waits for the run's record of the read:
+    a reply the record refuses records no receipt."""
+    op = _memory_op("a")
+
+    async def go() -> None:
+        with rr.deferring(), rr.holding() as release:
+            await op(_INPUT)
+            await after_write.drain()
+            assert written == []
+            if released:
+                await release()
+        await after_write.drain()
+
+    asyncio.run(go())
+    assert _receipts(written) == ([_receipt(MEMORY, "n", "a", 1, SHA)] if released else [])
+
+
+def test_a_released_answer_under_a_budget_waits_for_the_fitted_reply(
+    written: list[list[dict[str, Any]]],
+) -> None:
+    op = _memory_op("a")
+
+    async def go() -> None:
+        with rr.holding() as release:
+            await op(_INPUT)
+            await release()
+        await after_write.drain()
+        assert written == [], "the reply's fit commits it"
+        await rr.flush_deferred({})
+
+    _budgeted(go)
+    assert _receipts(written) == [_receipt(MEMORY, "n", "a", 1, SHA)]
+
+
 def test_a_note_made_after_a_held_answer_is_not_the_answers(
     written: list[list[dict[str, Any]]],
 ) -> None:

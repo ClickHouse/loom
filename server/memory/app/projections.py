@@ -14,6 +14,7 @@ that write's votes only and an entity keeps its type while another live row give
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import uuid
 from collections.abc import Collection, Sequence
@@ -1859,17 +1860,8 @@ async def _retire_memories_behind_repairs(
         agent=agent,
     )
     try:
-        # Read-your-writes: a lagging replica's row would be rebuilt over a revision.
-        n = await supersede_duplicates(
-            input.org,
-            victims,
-            namespace=input.namespace,
-            ch=ch,
-            skip=tracker.skip,
-            strong=True,
-            on_written=tracker.written,
-            on_unconfirmed=tracker.unconfirmed,
-        )
+        supersede = functools.partial(supersede_duplicates, input.org, victims)
+        n = await tracker.retire(supersede, org=input.org, namespace=input.namespace, ch=ch)
     finally:
         # What reached loom.memory, even when the embeddings mirror then failed.
         await record_or_owe(

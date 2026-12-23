@@ -297,6 +297,9 @@ export const UNDECIDED_TIP =
   "Undecided: put forward in a session, never decided. Left out of session start, prompts, " +
   "file edits and the profile; search still finds it, labelled. To decide it, pin it or edit it.";
 
+/** What the word Protected on a memory says. */
+export const PROTECTED_TIP = "Only a person can change it.";
+
 // Tags a chip prints in words; the stored tag stays the value a chip filters by.
 export const PROPOSED_TAG = "decision:proposed";
 const ASSISTANT_TAG = "source_role:assistant";

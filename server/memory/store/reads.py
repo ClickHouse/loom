@@ -866,6 +866,9 @@ _GUIDANCE_COLUMNS = (
     "actor",
     # A pin decides an undecided row (`memory_stage.row_stage`).
     "pinned",
+    # Who made the pin and the attestation (`protection.is_protected`).
+    "pinned_by",
+    "verified_via",
 )
 
 

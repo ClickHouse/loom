@@ -243,6 +243,93 @@ def test_a_catch_up_that_moves_the_position_queues_its_receipts(
     assert len(stored.queued) == 1
 
 
+@pytest.mark.parametrize("stores", [True, False])
+def test_a_held_catch_up_commits_before_it_keeps_the_position(
+    stored: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, stores: bool
+) -> None:
+    """While the transport holds a call's receipts for its run record (`holding`), the
+    position a bot's code.catch_up keeps waits for the release (`once_served`), which
+    commits the receipts first. Fails when the receipts queue, or when a refused commit
+    still moves the position."""
+    from server.code.api.models_history import CodeCatchUpInput
+
+    op, moved = _keeping_catch_up(monkeypatch)
+
+    async def down(_table: str, _rows: list[dict[str, Any]], **_kw: Any) -> None:
+        raise RuntimeError("quorum not reached")
+
+    if not stores:
+        monkeypatch.setattr(store, "insert_committed", down)
+
+    async def go() -> None:
+        set_current_auth(auth_shapes("b1")["own"])
+        with rr.holding() as release:
+            await op(CodeCatchUpInput(org="o", namespace="n", remember=True))
+            assert moved == [] and stored.committed == []
+            if stores:
+                await release()
+            else:
+                with pytest.raises(ReceiptsUnavailable):
+                    await release()
+        await after_write.drain()
+
+    asyncio.run(go())
+    assert stored.queued == []
+    assert moved == ([True] if stores else [])
+    assert [_keys(rows) for _, rows in stored.committed] == ([["k"]] if stores else [])
+
+
+def test_a_catch_up_held_to_a_budgets_flush_queues_once_its_position_moved(
+    stored: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under a reply budget, the release hands a held catch-up's receipts to the flush and
+    keeps its position before the reply is fitted. Fails when the flush then waits on its
+    receipts, which a refusal would answer with the position moved."""
+    from server.code.api.models_history import CodeCatchUpInput
+
+    op, moved = _keeping_catch_up(monkeypatch)
+
+    async def go() -> None:
+        with rr.holding() as release:
+            answer = await op(CodeCatchUpInput(org="o", namespace="n", remember=True))
+            await release()
+        assert moved == [True] and stored.committed == []
+        await rr.flush_deferred(answer.model_dump(mode="json"))
+
+    _budgeted(auth_shapes("b1")["own"], go)
+    assert stored.committed == [] and [_keys(rows) for rows in stored.queued] == [["k"]]
+
+
+def _keeping_catch_up(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, list[bool]]:
+    """The registered code.catch_up, receipts on and every process at the coverage gate,
+    its read stood in by one that lists a decision of memory `k` and keeps the position
+    once the reply may leave; with the list of positions kept."""
+    from server.code.api.models_history import CodeCatchUpOutput
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    moved: list[bool] = []
+    ref = {"memory_key": "k", "namespace": "n"}
+
+    async def read(_input: Any) -> Any:
+        _note_k()
+        out = CodeCatchUpOutput(
+            groups=[{"module": "m", "prs": [{"pr_number": 1, "decisions": [ref]}]}]
+        )
+
+        async def remember() -> None:
+            moved.append(True)
+            out.remembered = True
+
+        await rr.once_served(remember)
+        return out
+
+    op = OPERATIONS_BY_NAME["code.catch_up"].handler
+    monkeypatch.setattr(op, "__wrapped__", read)
+    monkeypatch.setattr(settings, "read_receipts_enabled", True)
+    _live_at(monkeypatch, RECEIPT_COVERAGE_MIGRATION)
+    return op, moved
+
+
 @pytest.mark.parametrize("table", [store.TABLE, store.PRIVATE_TABLE])
 def test_the_commit_is_a_waited_async_insert_under_a_majority_quorum(
     monkeypatch: pytest.MonkeyPatch, table: str

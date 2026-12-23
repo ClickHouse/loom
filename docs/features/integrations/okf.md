@@ -190,9 +190,26 @@ A row no import wrote that Loom changed after the export (its `updated_at` later
 file's `loom.updated_at`) is not written, so the import does not undo that change: it
 names the file and exits 1. Keep any edit of that file, export again (the export rewrites
 it) and re-apply the edit. A supersession, a conflict flag or a verification leaves
-`updated_at` as it was, so it does not count. A rejected row can return as active on
-import. Reject it at the source too, or remove its file. A concept whose text was deleted
-at the target is skipped, not failed:
+`updated_at` as it was, so it does not count.
+
+A rejected row no import wrote counts only when its value is also not the one the export
+recorded (`loom.content_sha256`): a row edited in Loom and then rejected. `memory.reject`
+and a mark set with `decision.review` move `updated_at`, so the time alone would count
+every row rejected since the export; a rejected proposal keeps the `updated_at` of its
+last write, and the same two conditions decide for it. An edit that left the value as it
+was, such as other tags, is not seen on a rejected row. No export writes a rejected row
+or a pending proposal, so exporting again does not rewrite the file, and the run's line
+says so. Two things end the failure. One is removing the file. The other is having the
+row [served again](#a-copy-rejected-at-the-target) (a reopen that a review then accepts,
+or, for a decision, a withdrawn mark) and then exporting again, which rewrites the file:
+keep any edit of the file before that export and re-apply it after. A pending proposal no
+import wrote that changed after the export, such as that row once it is reopened, is not
+written either, and its line says to remove the file, or to have a review accept the row
+and then export again and re-apply the edit.
+
+A concept whose copy was rejected at the target is skipped while the bundle holds the same
+text: [a copy rejected at the target](#a-copy-rejected-at-the-target). A concept whose text
+was deleted at the target is skipped, not failed:
 [a text deleted at the target](#a-text-deleted-at-the-target).
 
 A row an import wrote (an `okf:` trace) is the bundle's copy: the next import puts the
@@ -248,7 +265,8 @@ run sends and that the next run's reads still do not show that way is sent again
 them:
 
 - a concept with `sources:`, which is written on every run because the reads the import
-  makes do not return its source;
+  makes do not return its source (not over a copy rejected at the target, which is
+  compared by its text alone);
 - a concept the target merges into another key, which is sent again on every run and
   reinforces that row (counted as merged); that row takes no pin from a pinned concept, and
   each run names the file and the key on standard error;
@@ -267,14 +285,12 @@ holds the new content, is counted as stored as a proposal and still waits. Both 
 every caller, also one the review rule does not cover (a person, or anyone once the rule
 is off): only `memory.proposal_decide` moves a fact out of its trial, and the target
 refuses a write that would serve a proposal without that decision. A concept whose
-proposal an administrator rejected reads as new to the next run. Under the review rule
-that run proposes it again (counted as stored as a proposal) and it then waits like any
-pending proposal; from a caller the rule does not cover the target refuses the write, and
-each run counts the concept as failed.
+proposal an administrator rejected is not proposed again while the bundle holds the same
+text: [a copy rejected at the target](#a-copy-rejected-at-the-target).
 
 The last line counts the target rows written, stored as proposals, unchanged, merged and
-failed, and the concepts refused by a previous deletion. A concept the target refuses
-because a [required regression
+failed, and the concepts refused by a previous deletion or rejected at the target. A
+concept the target refuses because a [required regression
 suite](../../architecture/regression-suites.md#a-batch-write) covers its key prints its
 path, the suite and the content hash to record results under; it is counted as failed,
 and the last line adds how many were "refused by a required suite".
@@ -316,12 +332,68 @@ without removing its files no longer matches its digest; a complete export remov
 them. [Copying a namespace to another Loom](../../operations/okf-sync.md) runs export and
 import on a schedule.
 
+### A copy rejected at the target
+
+A rejection at the target stands until the concept's text changes. That holds for a
+proposal a reviewer rejected (`memory.proposal_decide`) and for a served copy marked wrong
+(`memory.reject`). No listing returns a rejected row, so the import reads by key
+(`memory.bulk_get`) each concept of the bundle that the listing did not return, and
+compares a rejected copy by its text alone: the copy's `content_sha256` is the hash of the
+value the write would send, or the one the file records (`loom.content_sha256`) while its
+body is the one the export wrote.
+
+While the rejected copy holds that text, the import sends nothing, whatever else of the
+concept differs from the copy: its tags (a supersession or a conflict flag at the source
+travels as an `okf:status:` tag, a verification as `okf:verified_by:`), type, confidence,
+validity, class, entities, pin, files or source resource. That metadata reaches the target
+only with a changed text, or once the copy is brought back, as below: the next run then
+compares it as a live row or a pending proposal and sends the concept. The run prints
+`skipped <path>: rejected at the target`, counts the concept apart in the last line
+(`0 failed, 1 rejected at the target`), neither as unchanged nor as failed, does not name
+its key among the writes that wait, and exits 0 when nothing else failed. `--dry-run`
+prints the same line and leaves the concept out of the rows it would write.
+
+A concept whose text changed since the rejection is sent, because the rejection judged
+another text:
+
+- Over a rejected proposal the target stores it as a proposal, which waits for a review,
+  whoever runs the import. From a caller the review rule does not cover, the target
+  refuses the plain write over a rejected proposal (403), and the import then sends the
+  concept as a proposal (`proposed`).
+- Over a copy marked wrong with `memory.reject` the target stores the write as it stores a
+  new concept: served, or, from a caller the review rule covers, as a proposal that waits
+  for a review.
+
+No read tells the import which of the two the target holds, so `--dry-run` lists the
+changed concept among the rows it would write and does not name its key as waiting.
+
+One case falls outside the rule: a rejected row no import wrote that was edited in Loom
+after the export is [not written](#import), as a live row in that state is not.
+
+How a rejected copy comes back depends on what rejected it:
+
+- A rejected proposal is reopened with `memory.proposal_decide` and `reopen`
+  ([proposals](../memory/writing.md#proposals)). It waits for a review again, and each
+  run counts it as a pending proposal.
+- A copy marked wrong with `memory.reject` is reopened the same way and becomes a pending
+  proposal too: it was served before the rejection and is served again only once a
+  review accepts it. A copy of type `decision` is served again as it was when the mark is
+  withdrawn with `decision.review`, by the person who made it with that operation or by a
+  namespace administrator
+  ([reviewing a decision](../tasks-and-decisions.md#reviewing-a-decision)).
+- Either comes back with another text when the concept's text changes at the source,
+  which the next run sends.
+
+`--prune` leaves a rejected copy whose key left the bundle as it is: it deletes only rows
+the target's listing returns, and no listing returns a rejected row.
+
 ### A text deleted at the target
 
 The target refuses a text that was deleted there. The refusal is permanent
 ([delete is not erase](../memory/retention-and-erasure.md#delete-is-not-erase)) and does
 not say who deleted the text. [Memory consent](../../architecture/memory-consent.md)
-lists the removals that record it and how a later text is compared.
+lists the removals that record it, how a later text is compared and how the target
+checks the items of a call.
 
 The import does not count the refused concept as failed. It prints
 `skipped <path>: refused by a previous deletion`, counts it apart in the last line
@@ -358,9 +430,6 @@ id and the target left out the chunk of one, the line names both:
 A chunk left out gets no vector, no row and no link. Each run sends it again, until
 the file the import names leaves the bundle or `--no-evidence` leaves the evidence out.
 
-The target checks each user's chunks and digests separately. If a group contains
-several items and a deletion matches any of them, the target finds all matches in
-one batch. More users or larger sets of fingerprints can require more reads.
 If the target does not answer within 60 seconds, the import counts every item in
 the call as failed, names no file for that call and exits 1.
 

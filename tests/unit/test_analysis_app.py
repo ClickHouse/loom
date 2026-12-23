@@ -134,6 +134,83 @@ def test_a_refusal_naming_a_scope_setting_quotes_no_clickhouse_text(
     with pytest.raises(ValidationError) as caught:
         asyncio.run(app.handle_insights_query(_query()))
     assert f"{prefix}loom_sig" not in str(caught.value) and "quoting" not in str(caught.value)
+    # The name can come from the statement ClickHouse quotes: no cause is made up.
+    assert "Code 62" in str(caught.value) and "must not set" not in str(caught.value)
+    assert "does not quote a message that names Loom's analysis settings" in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("message", "shown"),
+    [
+        (
+            "Code: 452. DB::Exception: Setting SQL_loom_analyst_version should not be changed. "
+            "(SETTING_CONSTRAINT_VIOLATION) (version 26.5.1.882 (official build))",
+            "Code 452 (SETTING_CONSTRAINT_VIOLATION)",
+        ),
+        (
+            "Code: 452. DB::Exception: loom_analyst: Setting SQL_loom_exp shouldn't be greater "
+            "than 1. (SETTING_CONSTRAINT_VIOLATION) (version 26.5.1.882 (official build))",
+            "Code 452 (SETTING_CONSTRAINT_VIOLATION)",
+        ),
+        (
+            "Code: 164. DB::Exception: loom_analyst: Cannot modify 'SQL_loom_org' setting in "
+            "readonly mode. (READONLY) (version 26.5.1.882 (official build))",
+            "Code 164 (READONLY)",
+        ),
+    ],
+)
+def test_a_refused_change_of_an_analysis_setting_says_so(
+    monkeypatch: pytest.MonkeyPatch, ready: None, message: str, shown: str
+) -> None:
+    code = message.removeprefix("Code: ").split(".")[0]
+    refused = f"Received ClickHouse exception, code: {code}, server response: {message}"
+    monkeypatch.setattr(app.store, "run_statement", _failing(refused))
+    with pytest.raises(ValidationError) as caught:
+        asyncio.run(app.handle_insights_query(_query()))
+    assert f"ClickHouse refused the statement with {shown}: " in str(caught.value)
+    assert "a statement must not set Loom's analysis settings" in str(caught.value)
+    assert "SQL_loom_" not in str(caught.value)
+
+
+def test_a_statement_using_unhex_keeps_clickhouse_s_cause(
+    monkeypatch: pytest.MonkeyPatch, ready: None
+) -> None:
+    failed = (
+        "Code: 43. DB::Exception: Illegal types of arguments (String, UInt8) of function "
+        "plus: In scope SELECT unhex('4142') + 1. (ILLEGAL_TYPE_OF_ARGUMENT) "
+        "(version 26.5.1.882 (official build))"
+    )
+    monkeypatch.setattr(app.store, "run_statement", _failing(failed))
+    with pytest.raises(ValidationError) as caught:
+        asyncio.run(app.handle_insights_query(_query()))
+    answer = str(caught.value)
+    assert "Illegal types of arguments (String, UInt8) of function plus" in answer
+    assert "ILLEGAL_TYPE_OF_ARGUMENT" in answer and "must not set" not in answer
+    # A statement's literal looks like a key's: it is cut out all the same.
+    assert "SELECT unhex(…) + 1" in answer and "4142" not in answer
+
+
+def test_a_quote_cut_short_leaves_no_part_of_a_key_literal(
+    monkeypatch: pytest.MonkeyPatch, ready: None
+) -> None:
+    # The 400-character cut falls inside the literal.
+    leak = "Code: 62. DB::Exception: " + "x" * 360 + " unhex('" + "36" * 64 + "')"
+    monkeypatch.setattr(app.store, "run_statement", _failing(leak))
+    with pytest.raises(ValidationError) as caught:
+        asyncio.run(app.handle_insights_query(_query()))
+    assert "x" * 360 in str(caught.value) and "3636" not in str(caught.value)
+
+
+@pytest.mark.parametrize("code", [62, 209])
+def test_a_probe_error_cut_short_logs_no_part_of_a_key_literal(
+    monkeypatch: pytest.MonkeyPatch, ready: None, caplog: pytest.LogCaptureFixture, code: int
+) -> None:
+    # The log's 200-character cut falls inside the literal: a 62 is a finding, a 209 no answer.
+    leak = f"Code: {code}. DB::Exception: " + "x" * 160 + " unhex('" + "36" * 64 + "')"
+    monkeypatch.setattr(app, "_unreached_kind", "")
+    monkeypatch.setattr(app, "_unreached_since", 0.0)
+    app._probe_failed("probing loom_analyst failed", RuntimeError(leak))
+    assert "x" * 160 in caplog.text and "3636" not in caplog.text
 
 
 def test_a_namespace_with_a_comma_is_refused(ready: None) -> None:
@@ -538,6 +615,24 @@ def test_ch_setups_analyst_line_advises_guarded_apply_only_where_no_fix_fits(
     assert line.startswith("· loom_analyst (insights.query): not written (")
     assert ("--apply-analyst-sql" in line) is advised
     assert ("DROP USER IF EXISTS loom_analyst" in line) is own_fix
+
+
+def test_ch_setups_analyst_line_leaves_no_part_of_a_key_literal(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from server.cli import ch_setup
+
+    # A refused policy statement quoted in full, the 200-character cut inside the literal.
+    leak = "Code: 62. DB::Exception: Syntax error: " + "x" * 140 + " unhex('" + "36" * 64 + "')"
+
+    async def fail() -> None:
+        raise RuntimeError(leak)
+
+    monkeypatch.setattr(app, "rewrite", fail)
+    monkeypatch.setattr(ch_setup, "run_connected", lambda fn, **_declared: asyncio.run(fn(None)))
+    ch_setup._write_analyst()
+    out = capsys.readouterr().out
+    assert "x" * 140 in out and "3636" not in out
 
 
 def test_ch_setups_analyst_step_survives_a_connect_that_fails(

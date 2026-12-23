@@ -1727,7 +1727,7 @@ at most once a minute for each table (`read receipts not committed to <table>`).
 Not every receipted op is covered alike. `memory.history`, `knowledge.grep`,
 `live.query`, the code reads, `decision.pr_block`, `run.get`, `memory.timeline`,
 `memory.related` and `memory.inspect` are receipted from `RECEIPT_COVERAGE_MIGRATION`
-(`372_receipt_coverage_gate.sql`) on, and an older release serves them with no receipt.
+(`374_receipt_coverage_gate.sql`) on, and an older release serves them with no receipt.
 While a live process is known to run one, a covered read of those ops queues its
 receipts as at `off`; once every live process runs this release it commits them, and
 with no recent read of the replica list it commits or is refused as any covered read is
@@ -2237,7 +2237,7 @@ code read, `decision.pr_block`, `run.get`, `memory.timeline`, `memory.related`,
 `memory.inspect`, a write's `peers` or `decision.record`'s resting documents, and over
 MCP labels none of `knowledge.grep`, `live.query`, `memory.inspect`, `run.get` and the
 code reads with the session's run, so a session of code reads alone begins no run there
-(rule 730). While both builds serve, such a read has receipts or none by the replica
+(rule 732). While both builds serve, such a read has receipts or none by the replica
 that answered it, and a missing receipt means "not recorded". A `code_unit` row has the
 columns of any receipt, so both builds erase it by namespace and by reader, and neither
 build's `run.reliance` lists it. Under `audit_reads_required` those ops queue their

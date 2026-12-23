@@ -46,6 +46,7 @@ from server.memory.app import scope_ended, serve_line
 from server.memory.app.code_state import read_states, set_states, wants_states
 from server.memory.app.decision_trust import apply_page_trust, wanted_trust_fields
 from server.memory.app.get_output import duplicate_of_shown, reads_usage_totals, row_output
+from server.memory.app.protected_marks import mark_protected
 from server.memory.app.provenance import writer_actor
 from server.memory.app.serve_line import person_label
 from server.memory.app.served_superseded import ServedFlags, shown_successors
@@ -508,7 +509,9 @@ async def _handle_memory_list(
         rows_read=rows_read,
     )
     want = wanted_trust_fields(input.fields)
-    await apply_page_trust(input.org, list(zip(out.entries, rows, strict=True)), want=want)
+    pairs = list(zip(out.entries, rows, strict=True))
+    await apply_page_trust(input.org, pairs, want=want)
+    await mark_protected(input.org, pairs)
     if code_states:
         set_states(out.entries, await read_states("memory.list", input.org, rows))
     return _project_entries(out, keep)
@@ -721,11 +724,11 @@ async def _list_by_score(
     sql = f"""
         SELECT
             memory_id, memory_key, memory_type, confidence, version,
-            created_at, expires_at, valid_at, pinned, status,
+            created_at, expires_at, valid_at, pinned, pinned_by, status,
             evidence_count, recall_count, last_recalled_at,
             tags, entities, files, source_trace, sensitivity,
-            verified_by, verified_sha256, verified_at, confirmed_at, content_sha256,
-            agent, user_id, session_id, actor, redacted_at,
+            verified_by, verified_sha256, verified_at, verified_via, confirmed_at,
+            content_sha256, agent, user_id, session_id, actor, redacted_at,
             value_preview AS value,
             value_len > 2048 AS value_truncated
         FROM loom.memory FINAL
@@ -772,6 +775,7 @@ async def _score_entries(
     entries = [_score_entry(r, refs.get(str(r["memory_id"]), [])) for r in rows]
     pairs = list(zip(entries, rows, strict=True))
     await apply_page_trust(input.org, pairs, want=wanted_trust_fields(input.fields))
+    await mark_protected(input.org, pairs)
     if code_states:
         set_states(entries, await read_states("memory.list", input.org, rows))
     return entries
@@ -1158,6 +1162,7 @@ async def handle_memory_bulk_get(
         )
         out._projection = keep
         fetched[r.memory_key] = (r, out)
+    await mark_protected(input.org, [(out, r) for r, out in fetched.values()])
     # Only the keys asked are served (and audited): a parent read to fill a chunk-id alias
     # answers under that alias, never under its own key unless that was asked too.
     results: dict[str, MemoryGetOutput] = {}

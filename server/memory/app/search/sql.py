@@ -7,7 +7,7 @@ from typing import Any
 
 from server.core import label_scope
 from server.core.label_scope import LabelScope
-from server.core.vectors.search_settings import vector_search_settings
+from server.core.vectors.search_settings import codes_first_applies, vector_search_settings
 from server.memory.app.served_superseded import served_flags as _served
 from server.memory.domain.search_sql import (
     agent_filter,
@@ -111,8 +111,9 @@ def anchor_pool_sql(where_sql: str, limit: int) -> str:
     distance alone and the outer one puts the rows it took in row order where they tie. It
     returns the rows its codes kept: of rows that hold one value any number can be missing,
     wherever they rank, as on every codes-first read."""
-    codes_sql = vector_search_settings(limit=limit, table="loom.memory_embeddings")
-    if not codes_sql:
+    codes = codes_first_applies(table="loom.memory_embeddings")
+    settings_sql = vector_search_settings(limit=limit, quantized=codes)
+    if not codes:
         return f"""
                 SELECT e.memory_key AS memory_key,
                        e.memory_type AS memory_type,
@@ -136,6 +137,7 @@ def anchor_pool_sql(where_sql: str, limit: int) -> str:
                 ORDER BY cosineDistance(e.embedding, {{qv:Array(Float32)}}) ASC,
                          e.agent, e.user_id, e.session_id, e.memory_key
                 LIMIT {{limit:UInt32}}
+                {settings_sql}
             """
     return f"""
                 SELECT * EXCEPT (distance)
@@ -164,7 +166,7 @@ def anchor_pool_sql(where_sql: str, limit: int) -> str:
                 )
                 -- the rows the codes kept: those that tie on distance go in row order
                 ORDER BY distance ASC, agent, user_id, session_id, memory_key
-                {codes_sql}
+                {settings_sql}
             """
 
 

@@ -113,7 +113,11 @@ leaves the leg `partial` with `lexical_capped`); it is absent when no keyword ra
 says what the request's literal did: `filter` when every hit holds `contains`, `first` when
 the literal leg ran and one of its matches leads the answer, `none` when it ran and none
 leads, and `dropped` when it failed; it is absent when neither applied
-([identifiers in the query](../features/knowledge.md#identifiers-in-the-query)).
+([identifiers in the query](../features/knowledge.md#identifiers-in-the-query)). Its
+`tier` says how its vector reads ran: `cold` when one of their statements took
+`LOOM_VECTOR_COLD_READ_MS` (150) or more of ClickHouse's time, as a read whose vectors are
+not in memory does, else `warm`; it is absent when no vector read ran or none was measured
+([document vector search method](../features/document-vector-search.md#warm-and-cold-reads)).
 
 | State          | Meaning                                         |
 | -------------- | ----------------------------------------------- |

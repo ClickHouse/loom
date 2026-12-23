@@ -60,6 +60,7 @@ from server.memory.domain.record_kinds import (
     state_sql,
 )
 from server.memory.domain.temporal_sql import served_status_sql
+from server.memory.domain.transcript_rows import EVENT_SOURCE_TRACE
 from server.memory.domain.upstream import (
     EPOCH,
     NO_UNTIL,
@@ -90,7 +91,7 @@ _HOLDERS = """(agent, user_id, session_id, memory_key) IN (
 # `past_time._LADDER_SQL` with the columns the rule reads and, while the condition reads
 # them (`/*label_columns*/`), the label columns `ladder_versions` judges each version by.
 # The move marker is cut out of the trace here, so no trace leaves the server; a
-# `memory.amend` correction is flagged.
+# `memory.amend` correction and an event distilled from a run are flagged.
 _LADDER_VERSIONS_SQL = (
     """
         SELECT namespace, agent, user_id, session_id, memory_key,
@@ -102,6 +103,7 @@ _LADDER_VERSIONS_SQL = (
                redacted_at, redaction_reason, pinned, lock_mode, lock_until,
                startsWith(source_trace, {amend:String}) AS correction,
                startsWith(source_trace, {aside:String}) AS aside,
+               startsWith(source_trace, {event:String}) AS event,
                if(position(source_trace, {marker:String}) > 0,
                   substring(source_trace,
                             position(source_trace, {marker:String}) + length({marker:String})),
@@ -167,6 +169,7 @@ def _version(r: dict[str, Any]) -> Version:
         redaction_reason=str(r["redaction_reason"] or ""),
         moved_from=moved_from(MOVE_MARK + r["moved"]) if r["moved"] else None,
         correction=bool(r["correction"]),
+        event=bool(r["event"]),
         held=code_change.held(r | {"sha": sha}),
         pinned=bool(r["pinned"]),
     )
@@ -205,6 +208,7 @@ async def ladder_versions(
         "amend": AMEND_TRACE,
         "marker": MOVE_MARK,
         "aside": SET_ASIDE_TRACE,
+        "event": EVENT_SOURCE_TRACE,
     }
     if label is None:
         label = await label_scope.scope(org, [namespace])

@@ -95,6 +95,7 @@ from server.knowledge.domain.legal_holds import HoldsUnreadable, unreadable_mess
 from server.memory.app import webhooks
 from server.memory.app.kind_status import WaitsForErasure
 from server.memory.app.provenance import writer_actor
+from server.memory.domain import protection
 from server.observability import audit
 from server.settings import settings
 
@@ -1194,7 +1195,8 @@ async def _do_step(
     # step: the reason on the ledger says which step stopped the saga, whatever the
     # cause's own message.
     try:
-        with erasure_mutations.step_scope(step_name):
+        # An erasure is asked by an administrator and by law: it takes a protected memory.
+        with erasure_mutations.step_scope(step_name), protection.exempt("erasure"):
             n = await step_fn()
     except HoldsUnreadable as e:
         # Unread holds keep every document: the step is not done, and runs again.

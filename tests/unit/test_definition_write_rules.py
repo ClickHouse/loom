@@ -81,6 +81,7 @@ def test_consolidation_reads_no_row_judged_alone() -> None:
         "unmerged": sorted(JUDGED_ALONE_TYPES),
         "sent": sorted(SENTINEL_ENTITIES),
         "age_cutoff": datetime.now(UTC).replace(tzinfo=None),
+        "guarded": 0,
         "ids": [],  # a preview's read: no id and no key named
         "keys": [],
     }
