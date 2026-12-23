@@ -108,9 +108,6 @@ def _half(
         return [_row(s, o, w, "out", relation) for s, objs in edges.items() for o, w in objs]
     return [_row(o, s, w, "in", relation) for s, objs in edges.items() for o, w in objs]
 
-    def hops(self) -> list[dict[str, Any]]:
-        return [p for _, p in self.calls if "frontier" in p]
-
 
 def _row(
     src: str, dst: str, w: int, direction: str = "out", relation: str = "depend_on"
@@ -262,6 +259,30 @@ async def test_a_closure_walks_the_facts_stored_under_the_inverse_too(
     await _closure(monkeypatch, plain)
     assert all("irels" not in h for h in plain.hops())
     assert all("object IN {frontier" not in sql for sql, p in plain.calls if "frontier" in p)
+
+
+@pytest.mark.asyncio
+async def test_a_verb_that_is_its_own_inverse_walks_its_facts_from_both_ends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fails when a symmetric verb's closure reads only its facts' stored direction, or
+    # serves a fact read from its far end against the walk's direction: `pricing
+    # depends_on cart` states `cart depends_on pricing`, walked out from `cart`.
+    _verbs(monkeypatch, RelationDef("depends_on", inverse="depends_on", transitive=True))
+    graph = {"checkout": [("cart", 5)], "pricing": [("cart", 3)]}
+    ch = ClosureCH(graph, inverse=graph, inverse_form="depend_on")
+    out = await _closure(monkeypatch, ch)
+    assert {n.entity: n.hop for n in out.nodes} == {"cart": 1, "pricing": 2}
+    pricing = next(n for n in out.nodes if n.entity == "pricing")
+    assert [
+        (e.entity_a, e.entity_b, e.relation, e.direction, e.via_inverse, e.read_from)
+        for e in pricing.chain
+    ] == [
+        ("checkout", "cart", "depends_on", "out", False, None),
+        ("cart", "pricing", "depends_on", "out", True, "depends_on"),
+    ]
+    assert pricing.relation_stored is None
+    assert all(h["rels"] == h["irels"] == ["depend_on"] for h in ch.hops())
 
 
 @pytest.mark.asyncio

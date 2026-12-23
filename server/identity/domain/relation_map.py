@@ -23,7 +23,7 @@ register builds the claims from the rows it read under the scope's claim.
 from __future__ import annotations
 
 from collections.abc import Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from types import MappingProxyType
 from typing import Literal, NamedTuple
@@ -72,11 +72,18 @@ class Forms:
         """A verb that is its own inverse reads the same forms both ways."""
         return self.fwd == self.bwd
 
+    def read_by(self, anchor: Anchor) -> Forms:
+        """The forms a read anchored by `anchor` reads: a symmetric verb with no side anchor
+        reads its forms as stated only, since read the other way too each fact would be
+        served twice."""
+        if self.symmetric and anchor != "side":
+            return replace(self, bwd=frozenset())
+        return self
+
     def trivial(self, anchor: Anchor) -> bool:
-        """Whether the read is the one statement over one stored form: one form and no
-        inverse, or a symmetric verb's one form with no side anchor, where reading it the
-        other way too would serve each fact twice."""
-        return len(self.fwd) == 1 and (not self.bwd or (self.symmetric and anchor != "side"))
+        """Whether the read (`read_by`) is the one statement over one stored form."""
+        read = self.read_by(anchor)
+        return len(read.fwd) == 1 and not read.bwd
 
 
 @dataclass(frozen=True, slots=True)

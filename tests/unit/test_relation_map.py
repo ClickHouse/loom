@@ -255,6 +255,22 @@ def test_a_read_is_trivial_with_one_form_and_no_inverse_or_a_symmetric_one_unsid
     assert aliased is not None and not aliased.trivial("pair")
 
 
+def test_a_symmetric_verb_reads_the_other_way_only_from_one_side() -> None:
+    # Fails when an unsided read of a symmetric verb keeps its backward forms: a consumer
+    # of the forms would then read, or attribute, each fact in both orientations.
+    rmap = relation_map.build(
+        [RelationDef("married_to", inverse="married_to", aliases=("wed_to",))]
+    )
+    wed = rmap.forms("marri_to")
+    assert wed is not None and wed.symmetric
+    assert wed.read_by("side") is wed
+    for anchor in ("pair", "entity", "none"):
+        read = wed.read_by(anchor)
+        assert (read.fwd, read.bwd, read.shown) == (wed.fwd, frozenset(), wed.shown)
+    owns = relation_map.build([OWNS]).forms("own")
+    assert owns is not None and owns.read_by("none") is owns
+
+
 def test_display_names_a_stored_form_in_the_orientation_it_is_read() -> None:
     rmap = relation_map.build([OWNS, RelationDef("rents")])
     assert rmap.display("hold") == rmap.display("own") == "owns"

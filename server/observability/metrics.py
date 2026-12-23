@@ -122,6 +122,7 @@ _enumeration_shaped: Any = None
 _attribute_tagged: Any = None
 _graph_support_rereads: Any = None
 _names_replaced_cut: Any = None
+_oriented_reads: Any = None
 _policy_decisions: Any = None
 _procedure_runs: Any = None
 _procedure_evolve: Any = None
@@ -406,7 +407,7 @@ def _init_memory_instruments(meter: Any) -> None:
     """The memory lifecycle instruments."""
     global _paid_errors, _memory_writes, _policy_decisions, _memory_drops
     global _enumeration_shaped, _attribute_tagged, _graph_support_rereads, _instruction_plans
-    global _names_replaced_cut
+    global _names_replaced_cut, _oriented_reads
     global _suggestion_events, _links_refused, _vocabulary_reads, _links_written
     global _links_deferred, _link_read_seconds, _links_unresolved, _link_read_cuts
     global _extractor_matches, _memory_protected
@@ -562,6 +563,17 @@ def _init_memory_instruments(meter: Any) -> None:
         description=(
             "Lists of a namespace's replaced decisions that left the oldest out at a cap, "
             "one a refresh"
+        ),
+        unit="1",
+    )
+
+    # A facts.list asked for a registered relation with aliases or an inverse reads every
+    # stored spelling in one statement, in the orientation asked.
+    _oriented_reads = meter.create_counter(
+        name="loom.ontology.oriented_reads",
+        description=(
+            "facts.list reads of a registered relation over its aliases' and inverse's "
+            "facts, in the orientation asked"
         ),
         unit="1",
     )
@@ -3200,6 +3212,18 @@ def record_attribute_tagged(*, attribute: str) -> None:
         return
     try:
         _attribute_tagged.add(1, attributes={"attribute": str(attribute)[:32]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_oriented_read() -> None:
+    """Count one `facts.list` read over a registered relation's aliases and inverse
+    (`server.memory.app.facts._oriented_list_sql`)."""
+    if _oriented_reads is None:
+        return
+    try:
+        _oriented_reads.add(1)
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

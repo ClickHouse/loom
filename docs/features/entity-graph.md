@@ -409,11 +409,17 @@ alias is served under the verb's name, and a fact stored under the verb's invers
   under the inverse is read by the pair asked the other way round, and served under the name with `via_inverse`. The
   dashboard's Inspector reads an edge's pair both ways and merges the rows.
 - **One row a fact.** Rows that then state one fact are merged: `co_occur` summed, the latest `last_seen` and the
-  strongest tier, the sources of both, `stale` and not `current` only when both are. A merged page may hold fewer than
-  `limit` rows with `truncated: true`: raise `limit`. Walked edges of one pair and relation merge the same way.
+  strongest tier, the sources of both, `stale` only when both are and `current` only when both are. A merged page may
+  hold fewer than `limit` rows with `truncated: true`: raise `limit`. Walked edges of one pair and relation merge the
+  same way.
 - **`relation`.** A list or a walk asked for a registered name, an alias or the inverse reads every spelling of the
   verb: its name and aliases as stated, its inverse with the ends swapped, in one statement, and serves the rows under
-  the name asked: `relation=owned_by` lists `acme owned_by bob` for `bob owns acme`.
+  the name asked: `relation=owned_by` lists `acme owned_by bob` for `bob owns acme`. A list's statements carry
+  `facts.oriented` after the request's tag in `system.query_log.log_comment`, and each such list is counted in
+  `loom.ontology.oriented_reads` ([telemetry](observability/telemetry.md#retrieval-quality)).
+- **`min_co_occur`.** A list asked for a `relation` tests the count of the merged row. A walk or a path tests each
+  stored spelling's count before its edges merge, so an edge whose count is split between an alias and the inverse can
+  pass the list and not the walk.
 - **`relation_stored`.** A row, node or edge carries the verb as stored when it is not the stored form of the name
   served (an alias's, or the inverse's). The command line and the dashboard print `read_from` and never the stored
   verb; `--json` and the API carry it.
@@ -568,7 +574,9 @@ relation field: `references` marked transitive walks the `related_to` facts too.
 The inverse walks the other way: `out` over `needed_by`, the inverse of `depends_on`, lists what depends on the seed.
 Every hop reads the facts stored under the relation's name and each alias, and those stored under its inverse from the
 other end: a fact written `payment needed_by checkout` is walked as `checkout depends_on payment`, with
-`via_inverse` and `read_from` ([relation names](#relation-names)). Otherwise the call is refused 422 with reason
+`via_inverse` and `read_from` ([relation names](#relation-names)). A relation that is its own inverse is walked from
+both ends of its facts: from `ann`, `bob linked_to ann` is walked as `ann linked_to bob`, with `via_inverse` and
+`read_from`. Otherwise the call is refused 422 with reason
 `relation_not_transitive` and `detail.relation`. The message says why: not marked, pending, retired, no such
 relation, two relations stored as one verb, one relation that stores a spelling both as stated and from the other end
 (an alias, or its name, stored as its inverse is), or a name stored as no verb (one character or none, under which no
@@ -584,7 +592,7 @@ is refused as `caused_by`, with the command that marks it. A relation whose own 
 pending `fixed_by` of the namespace is refused as `fixed_by`, with the command that accepts it, not as the seed `fixes`
 whose inverse it spells.
 
-A closure reads one direction of the typed triples per hop, with no `top_k_per_hop` trim and no hub stop. It walks 4
+A closure reads one direction of the relation per hop, with no `top_k_per_hop` trim and no hub stop. It walks 4
 hops unless `max_hops` is sent, and stops at `max_nodes`, with `truncated: true` when more nodes were left. Each entity
 is listed once, at the first hop that reaches it, through its strongest fact, so a cycle ends the chain it closes. Each
 node carries `chain`, the stored facts from the seed to it in order: `entity_a` is the end nearer the seed, and

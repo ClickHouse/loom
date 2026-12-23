@@ -109,8 +109,8 @@ function readFrom(e: { via_inverse?: boolean; read_from?: string | null }): Pick
  *  ends each find the facts stored with that end first, so a fact stored both ways, or
  *  read the other way from its inverse, comes once from each. Keyed by the displayed
  *  subject, relation and object, in the order first read: co-mentions summed, the latest
- *  sighting, the sources of both, stale and not current only when both are, and the
- *  inverse a row is read from when either is. */
+ *  sighting, the sources of both, stale only when both are and current only when both
+ *  are, and the inverse a row is read from when either is. */
 export function mergeFacts(rows: readonly FactRow[]): FactRow[] {
   const out = new Map<string, FactRow>();
   for (const row of rows) {

@@ -169,11 +169,17 @@ async def test_a_trivial_relation_is_served_under_the_name_asked(
 
 
 def _oriented_row(
-    subject: str, object: str, *, via: int, stored: list[str], co_occur: int = 1
+    subject: str,
+    object: str,
+    *,
+    via: int,
+    stored: list[str],
+    co_occur: int = 1,
+    relation: str = "owned_by",
 ) -> dict[str, Any]:
     return {
         "subject": subject,
-        "relation": "owned_by",
+        "relation": relation,
         "object": object,
         "co_occur": co_occur,
         "last_seen": SEEN,
@@ -206,6 +212,93 @@ async def test_a_relation_with_an_inverse_reads_both_halves_in_the_orientation_a
     ]
     assert [r.relation_stored for r in out.rows] == ["hold", None]
     assert out.rows[0]._stored == ("hold", "own_by")
+
+
+class SourcedCH(TriplesCH):
+    """`TriplesCH` that answers the read of the memories behind stored triples with
+    `sources`, and records the query tag of every statement."""
+
+    def __init__(self, rows: list[dict[str, Any]], sources: list[dict[str, Any]]) -> None:
+        super().__init__(rows)
+        self.sources = sources
+        self.tags: list[str] = []
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
+        from server.core.ch import current_query_tag
+
+        self.tags.append(current_query_tag())
+        if "loom.entity_triple_memories" in sql:
+            self.calls.append((sql, dict(params or {})))
+            return [dict(r) for r in self.sources]
+        return await super().query_all(sql, params)
+
+
+@pytest.mark.asyncio
+async def test_an_unsided_symmetric_read_lists_each_rows_own_sources(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fails when the sources of an unsided read of a symmetric verb are looked up in both
+    # orientations: the read serves each fact once, as stated, so `ann married_to bob`
+    # would also carry the memory behind `bob wed_to ann`, and the reverse.
+    from server.memory.api.models_facts import FactsListInput
+    from server.memory.app import facts as facts_handlers
+
+    _registered(
+        monkeypatch,
+        relation_map.build([RelationDef("married_to", inverse="married_to", aliases=("wed_to",))]),
+    )
+    rows = [
+        _oriented_row("ann", "bob", via=0, stored=["marri_to"], relation="married_to"),
+        _oriented_row("bob", "ann", via=0, stored=["wed_to"], relation="married_to"),
+    ]
+    sources = [
+        {"subject": "ann", "relation": "marri_to", "object": "bob", "source_keys": ["k-ann"]},
+        {"subject": "bob", "relation": "wed_to", "object": "ann", "source_keys": ["k-bob"]},
+    ]
+    ch = SourcedCH(rows, sources)
+    monkeypatch.setattr(facts_handlers, "get_client", lambda: ch)
+    out = await facts_handlers.handle_facts_list(
+        FactsListInput(
+            org="o", namespace="n", entity="ann", relation="married_to", include_sources=True
+        )
+    )
+    page = next(p for s, p in ch.calls if "{lim:UInt32}" in s)
+    assert "bwd" not in page
+    assert [(r.subject, r.object, r.source_keys) for r in out.rows] == [
+        ("ann", "bob", ["k-ann"]),
+        ("bob", "ann", ["k-bob"]),
+    ]
+    read_tags = [t for (s, _), t in zip(ch.calls, ch.tags, strict=True) if "memories" in s]
+    assert read_tags == ["facts.oriented"]
+
+
+@pytest.mark.asyncio
+async def test_an_oriented_read_is_tagged_and_counted(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Fails when the statements of a read over a relation's halves cannot be told apart in
+    # `system.query_log`, or the read is not counted; a read of one form is neither.
+    from server.core.ch import query_tag
+    from server.memory.api.models_facts import FactsListInput
+    from server.memory.app import facts as facts_handlers
+    from server.observability import metrics
+
+    counted: list[None] = []
+    monkeypatch.setattr(metrics, "record_oriented_read", lambda: counted.append(None))
+    _registered(monkeypatch, RMAP)
+
+    async def read(**ask: Any) -> SourcedCH:
+        ch = SourcedCH([], [])
+        monkeypatch.setattr(facts_handlers, "get_client", lambda: ch)
+        with query_tag("facts.list req-1"):
+            await facts_handlers.handle_facts_list(FactsListInput(org="o", namespace="n", **ask))
+        return ch
+
+    def tags(ch: SourcedCH) -> list[str]:
+        return [t for (s, _), t in zip(ch.calls, ch.tags, strict=True) if "{lim:UInt32}" in s]
+
+    oriented = await read(relation="owned_by", subject="acme")
+    assert tags(oriented) == ["facts.list req-1 facts.oriented"] and len(counted) == 1
+    plain = await read(relation="rents")
+    assert tags(plain) == ["facts.list req-1"] and len(counted) == 1
 
 
 @pytest.mark.asyncio

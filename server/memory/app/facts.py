@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import logging
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
@@ -13,7 +14,7 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple
 from pydantic import BaseModel
 
 from server.core import governance_journal
-from server.core.ch import get_client
+from server.core.ch import get_client, query_step_tag
 from server.core.ch_params import chunks, fitting, one_of
 from server.core.datetimes import iso_utc_ms, utc_now
 from server.core.past_time import kind_coverage, todays_coverage
@@ -61,6 +62,10 @@ if TYPE_CHECKING:
     from server.memory.app.graph_write_marks import LastWrite
 
 log = logging.getLogger(__name__)
+
+# The step an oriented `facts.list` read (`_oriented_list_sql`) adds after the request's tag
+# in `system.query_log.log_comment`, on its page and source statements.
+ORIENTED_TAG: Final = "facts.oriented"
 
 
 def query_relation(raw: str) -> str:
@@ -233,7 +238,7 @@ async def _facts_list(input: FactsListInput) -> FactsListOutput:
     rmap = await _relation_map_for_read(input.org, input.namespace, "facts.list")
     asked = asked_forms(rmap, input.relation)
     anchor = anchor_of(input)
-    oriented = asked if asked is not None and not asked.trivial(anchor) else None
+    oriented = asked.read_by(anchor) if asked is not None and not asked.trivial(anchor) else None
     filters = _list_filters(input, identity, oriented=oriented is not None)
     if filters is None:
         return FactsListOutput(rows=[], identity=block)
@@ -241,7 +246,8 @@ async def _facts_list(input: FactsListInput) -> FactsListOutput:
     supported = await _needs_support(input.org, input.namespace)
     cut_short = False
     if oriented is not None:
-        first, second, sql = _oriented_list_sql(input, oriented, anchor, where, params, supported)
+        metrics.record_oriented_read()
+        first, second, sql = _oriented_list_sql(input, oriented, where, params, supported)
     elif supported:
         named = (input.entity, input.subject, input.object, input.relation)
         first, second = fact_relations.list_statements(
@@ -257,9 +263,10 @@ async def _facts_list(input: FactsListInput) -> FactsListOutput:
     async def relations(lim: int) -> list[dict[str, Any]]:
         nonlocal cut_short
         at = {**params, "lim": lim}
-        if not supported:
-            return await ch.query_all(sql, params=at)
-        rows = await _supported_rows(ch, "facts.list", first, second, at)
+        with query_step_tag(ORIENTED_TAG) if oriented is not None else nullcontext():
+            if not supported:
+                return await ch.query_all(sql, params=at)
+            rows = await _supported_rows(ch, "facts.list", first, second, at)
         # A read of the whole namespace that is still short found fewer supported
         # relations than a page among the candidates it may test: what it found is
         # served as a truncated answer.
@@ -367,16 +374,14 @@ async def _page_sources(
 def _oriented_list_sql(
     input: FactsListInput,
     asked: Forms,
-    anchor: Any,
     where: list[str],
     params: dict[str, Any],
     supported: bool,
 ) -> tuple[str, str, str]:
     """(the first read, the read made when the first is short, the read with no support
-    test) of a `facts.list` over `asked`'s halves, whose parameters it binds in `params`;
-    the reads the page does not make are "". A symmetric verb read with no side anchor
-    reads its forms once: read the other way too, each fact would be served twice."""
-    backward = bool(asked.bwd) and not (asked.symmetric and anchor != "side")
+    test) of a `facts.list` over `asked`'s halves (as `Forms.read_by` narrows them), whose
+    parameters it binds in `params`; the reads the page does not make are ""."""
+    backward = bool(asked.bwd)
     params |= {"fwd": sorted(asked.fwd), "shown": asked.shown}
     if backward:
         params["bwd"] = sorted(asked.bwd)
@@ -491,20 +496,21 @@ async def _oriented_source_keys(
     ch: Any, input: FactsListInput, page: list[dict[str, Any]], asked: Forms
 ) -> dict[tuple[str, str, str], list[str]]:
     """`_source_keys_for` of an oriented page: the keys of its stored triples, each served
-    row's pair under its stored forms in both orientations, by the row they are served
-    in."""
+    row's pair under its stored forms in the orientations `asked` reads, by the row they
+    are served in."""
     pairs = {(str(r["subject"]), str(r["object"])) for r in page}
     ends = sorted({end for pair in pairs for end in pair})
-    src_rows = await ch.query_all(
-        fact_relations.KEY_SOURCES_SQL,
-        params={
-            "org": input.org,
-            "ns": input.namespace,
-            "subjects": ends,
-            "relations": sorted({str(f) for r in page for f in r["stored_relations"]}),
-            "objects": ends,
-        },
-    )
+    with query_step_tag(ORIENTED_TAG):
+        src_rows = await ch.query_all(
+            fact_relations.KEY_SOURCES_SQL,
+            params={
+                "org": input.org,
+                "ns": input.namespace,
+                "subjects": ends,
+                "relations": sorted({str(f) for r in page for f in r["stored_relations"]}),
+                "objects": ends,
+            },
+        )
     out: dict[tuple[str, str, str], list[str]] = {}
     for src in src_rows:
         subject, relation, obj = _triple_of(src)

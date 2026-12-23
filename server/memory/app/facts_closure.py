@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import shlex
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Final, Literal
 
 from server.core.ch import query_step_tag
@@ -60,8 +60,9 @@ INVERSE_SQL: Final = "AND relation IN {irels:Array(String)}"
 @dataclass(frozen=True, slots=True)
 class Closure:
     """What a closure walks: the stored forms of the verb's name and aliases, read in
-    `direction`, and those of its inverse, read the other way, its edges served as the
-    spelling sent reads them (`asked`)."""
+    `direction`, and those of its inverse (for a verb that is its own inverse, its own
+    forms again), read the other way, its edges served as the spelling sent reads them
+    (`asked`)."""
 
     forms: tuple[str, ...]
     direction: Literal["out", "in"]
@@ -102,7 +103,7 @@ async def closure_walk(input: FactsTraverseInput, follow: Closure, ch: Any) -> F
                 # The first of the seed's names with an edge, as a walk names the seed.
                 with_edges = {str(r["src"]) for r in rows}
                 seed = next((s for s in setup.seeds if s in with_edges), seed)
-            walk.take(serve_edges(rows, [follow.asked]), seen)
+            walk.take(_walked(rows, follow.asked, input.closure), seen)
     nodes = sorted((_node(walk, n) for n in walk.nodes.values()), key=lambda n: (n.hop, n.entity))
     seed_cid = await colour_by_community(ch, input.org, input.namespace, seed, nodes)
     return FactsTraverseOutput(
@@ -149,6 +150,21 @@ async def _hop(
     return rows, seen
 
 
+def _walked(
+    rows: list[dict[str, Any]], asked: Forms, direction: str | None
+) -> list[dict[str, Any]]:
+    """A hop's edges as `asked` serves them, each in the walk's `direction`: an edge the
+    hop read in its other half is read the other way round. The half is told by the edge's
+    direction, not its stored form, which a verb that is its own inverse reads in both."""
+    every = asked.fwd | asked.bwd
+    stated = replace(asked, fwd=every, bwd=frozenset())
+    swapped = replace(asked, fwd=frozenset(), bwd=every)
+    return [
+        *serve_edges([r for r in rows if r["direction"] == direction], [stated]),
+        *serve_edges([r for r in rows if r["direction"] != direction], [swapped]),
+    ]
+
+
 def _node(walk: ClosureWalk, node: ClosureNode) -> _TraversalNode:
     """A listed node, its edge fields those of the last edge of its chain."""
     path, edges = walk.chain(node.reached)
@@ -176,7 +192,8 @@ async def require_transitive(input: FactsTraverseInput) -> Closure:
     """What the closure walks: the accepted verb its relation names in the namespace's
     relation map, which must be marked transitive. The verb's name or an alias walks in
     the direction asked, its inverse the other way, each over the stored forms of the
-    verb's name and aliases and, the other way round, of its inverse. Refuse (422) a
+    verb's name and aliases and, the other way round, of its inverse; a verb that is its
+    own inverse reads its own forms the other way round too. Refuse (422) a
     closure that does not follow one relation, or whose relation names no accepted verb
     marked transitive with a form in the map, or a verb whose name or an alias stores as
     a collision (`_collided`). A failed read of the namespace's ontology raises: a

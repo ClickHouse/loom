@@ -170,6 +170,12 @@ class FactsClient:
         in memories, not code imports: for code dependencies use `code.impact` or
         `code.callers`.
 
+        A typed walk or closure serves each edge under the name the namespace
+        registers for it, and walks the facts stored under its aliases and its
+        inverse: an edge read from the inverse has `via_direction` flipped and
+        carries `via_inverse` with `read_from`, the registered name it is stored
+        under.
+
         Returns `{"seed": <echoed>, "nodes": [{entity, hop,
         cumulative_weight, via_co_occur, hub, path}], "hubs": [...]}`
         where `path` is the chain of nodes to the node, each by its `entity`;
@@ -222,6 +228,12 @@ class FactsClient:
         valid_to}], "hops", "truncated"}`. `found=False, truncated=False`
         means not connected within the budget; `truncated=True` means the
         budget or the per-hop trim may have hidden a path.
+
+        A typed path (`labeled` / `relations`) serves each edge under the name
+        the namespace registers for it, and walks the facts stored under its
+        aliases and its inverse: an edge read from the inverse has `direction`
+        flipped and carries `via_inverse` with `read_from`, the registered name
+        it is stored under.
         """
         payload: dict[str, Any] = {
             "org": self._agent.org,
