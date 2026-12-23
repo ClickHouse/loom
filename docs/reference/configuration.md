@@ -1388,6 +1388,9 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_LINKS_TRAVERSE_MAX_NODES` | `int` | `2500` | live | The most nodes one links read answers, the items read included, 100 to 20,000; past it the graph is cut with reason `nodes` and a `next` that reads on. |
 | `LOOM_KNOWLEDGE_LINKS_EXPAND_MAX` | `int` | `10` | live | The most linked items one search hit carries under `expand.links`, 0 to 100; a larger request `limit` is served at this value and named in `applied`, and 0 turns expansion off. |
 | `LOOM_KNOWLEDGE_ENTITY_CATALOG_HISTORY_DAYS` | `int` | `180` | live | Days a retired entity record still resolves its address, 1 to 3,650; a record retired longer ago reads as absent. |
+| `LOOM_KNOWLEDGE_ENTITY_SUGGESTIONS_MAX` | `int` | `10000` | live | Open entity suggestions kept per namespace, 100 to 1,000,000; past it the oldest open suggestion is dropped and counted. |
+| `LOOM_KNOWLEDGE_ENTITY_NAME_CANDIDATES_MAX` | `int` | `4` | live | Suggestions a name-only entity mention gets at most, 1 to 10, best name score first. |
+| `LOOM_KNOWLEDGE_ENTITY_RESOLUTION_INTERVAL_S` | `int` | `300` |  | Seconds between entity suggestion passes, 60 to 86,400. |
 | `LOOM_KNOWLEDGE_LINKS_TRAVERSE_MAX_HOPS` | `int` | `3` | live | The most hops one links read walks, 1 to 4; a deeper `depth` is read at this one and named in `applied`. |
 | `LOOM_KNOWLEDGE_LINKS_TRAVERSE_MAX_SEEDS` | `int` | `50` | live | The most items one links read starts from, 1 to 200 (the wire bound of `items`); a `knowledge.get` with `links` and more `items` is refused with 422 `limit_exceeded` naming this setting. |
 | `LOOM_KNOWLEDGE_EXTRACTORS_PER_SOURCE_MAX` | `int` | `64` | live | The reference extractors one source profile runs, Loom's defaults it names included, 1 to 512; a profile past it is refused with 422 `extractors_max`. |

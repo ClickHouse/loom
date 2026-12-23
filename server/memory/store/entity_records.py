@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from datetime import datetime
+from itertools import batched
 from typing import Any, Final, NamedTuple
 
 from server.core import ch_params
@@ -53,7 +54,8 @@ LIVE_WINDOW: Final = (
 )
 _RECORD: Final = (
     "namespace, kind, key, origin, partition, names, name_keys, aliases, match_keys, "
-    "attributes, toString(state) AS state, retired_at, first_seen, last_seen, version"
+    "person_keys, attributes, toString(state) AS state, retired_at, first_seen, last_seen, "
+    "version"
 )
 _OWNERS: Final = (
     "SELECT key, origin, toString(state) AS state, digest, first_seen, version "
@@ -79,6 +81,35 @@ _BY_MATCH_KEYS: Final = (
     "AND hasAny(match_keys, {mks:Array(String)}) "
     f"AND {LIVE_WINDOW} ORDER BY mk, namespace, key LIMIT {{limit:UInt32}} BY mk, namespace"
 )
+# The suggestion pass's window: the namespace's rows written after its watermark, oldest
+# first (`idx_version`), retired ones too.
+_CHANGED_SINCE: Final = (
+    f"SELECT {_RECORD} FROM {TABLE} FINAL "
+    "WHERE org = {org:String} AND namespace = {ns:String} AND version > {v:UInt64} "
+    "ORDER BY version LIMIT {limit:UInt32}"
+)
+# The blocking read of many names in one statement: each query `(index, keys)` keeps its
+# `pool` records with the most keys in common, the union of every query's keys on
+# `idx_name_keys`.
+_BY_NAME_KEYS: Final = (
+    f"SELECT q.1 AS qi, {_RECORD}, length(arrayIntersect(name_keys, q.2)) AS overlap "
+    f"FROM {TABLE} FINAL "
+    "ARRAY JOIN {queries:Array(Tuple(UInt32, Array(String)))} AS q "
+    "WHERE org = {org:String} AND namespace = {ns:String} AND kind = {kind:String} "
+    "AND hasAny(name_keys, {qk:Array(String)}) AND hasAny(name_keys, q.2) "
+    f"AND {LIVE_WINDOW} ORDER BY qi, overlap DESC, key "
+    "LIMIT {pool:UInt32} BY qi LIMIT {limit:UInt32}"
+)
+# The holders of many match keys in one namespace, at most `pool` of each.
+_HOLDERS_BY_MATCH_KEY: Final = (
+    f"SELECT mk, {_RECORD} FROM {TABLE} FINAL "
+    "ARRAY JOIN arrayIntersect(match_keys, {mks:Array(String)}) AS mk "
+    "WHERE org = {org:String} AND namespace = {ns:String} AND kind = {kind:String} "
+    "AND hasAny(match_keys, {mks:Array(String)}) "
+    f"AND {LIVE_WINDOW} ORDER BY mk, key LIMIT {{pool:UInt32}} BY mk LIMIT {{limit:UInt32}}"
+)
+NAME_QUERIES_MAX: Final = 200  # not a setting: the names one blocking read scores
+HOLDER_KEYS_MAX: Final = 1_000  # not a setting: the match keys one holders read binds
 
 
 class Owner(NamedTuple):
@@ -145,6 +176,7 @@ def _record(row: dict[str, Any]) -> EntityRecord:
         name_keys=tuple(row["name_keys"]),
         aliases=tuple(row["aliases"]),
         match_keys=tuple(row["match_keys"]),
+        person_keys=tuple(row.get("person_keys") or ()),
         attributes=dict(row["attributes"]),
         state=str(row["state"]),
         retired_at=to_naive_utc(retired) if retired else None,
@@ -248,4 +280,83 @@ async def by_match_keys(
         )
         for r in rows:
             out.setdefault((str(r["namespace"]), str(r["mk"])), []).append(_record(r))
+    return out
+
+
+async def changed_since(
+    org: str, namespace: str, after_version: int, *, limit: int, ch: _CHClient | None = None
+) -> list[EntityRecord]:
+    """The namespace's records written after `after_version`, oldest first, at most
+    `limit`, retired ones too."""
+    rows = await (ch or _default_client()).query_all(
+        _CHANGED_SINCE, params={"org": org, "ns": namespace, "v": after_version, "limit": limit}
+    )
+    return [_record(r) for r in rows]
+
+
+async def by_name_keys(
+    org: str,
+    namespace: str,
+    kind: str,
+    queries: Sequence[Sequence[str]],
+    *,
+    history_days: int,
+    pool: int,
+    ch: _CHClient | None = None,
+) -> list[list[EntityRecord]]:
+    """For each of `queries`, a name's blocking keys, the served records of `kind` in the
+    namespace filed under one of them, the `pool` with most keys in common first and then
+    by key: one statement per NAME_QUERIES_MAX queries, none for a query with no key."""
+    client = ch or _default_client()
+    out: list[list[EntityRecord]] = [[] for _ in queries]
+    asked = [(i, sorted(set(q))) for i, q in enumerate(queries) if q]
+    for part in batched(asked, NAME_QUERIES_MAX):
+        rows = await client.query_all(
+            _BY_NAME_KEYS,
+            params={
+                "org": org,
+                "ns": namespace,
+                "kind": kind,
+                "queries": list(part),
+                "qk": sorted({k for _, keys in part for k in keys}),
+                "history_days": history_days,
+                "pool": pool,
+                "limit": pool * len(part),
+            },
+        )
+        for r in rows:
+            out[int(r["qi"])].append(_record(r))
+    return out
+
+
+async def holders_by_match_key(
+    org: str,
+    namespace: str,
+    kind: str,
+    match_keys: Sequence[str],
+    *,
+    history_days: int,
+    pool: int,
+    ch: _CHClient | None = None,
+) -> dict[str, list[EntityRecord]]:
+    """Match key -> the served records of `kind` in the namespace that hold it, by key, at
+    most `pool` of each; a key no record holds is absent. One statement per
+    HOLDER_KEYS_MAX keys."""
+    client = ch or _default_client()
+    out: dict[str, list[EntityRecord]] = {}
+    for part in batched(sorted(set(match_keys)), HOLDER_KEYS_MAX):
+        rows = await client.query_all(
+            _HOLDERS_BY_MATCH_KEY,
+            params={
+                "org": org,
+                "ns": namespace,
+                "kind": kind,
+                "mks": list(part),
+                "history_days": history_days,
+                "pool": pool,
+                "limit": pool * len(part),
+            },
+        )
+        for r in rows:
+            out.setdefault(str(r["mk"]), []).append(_record(r))
     return out

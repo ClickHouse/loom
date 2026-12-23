@@ -8648,6 +8648,14 @@ type EntityHistoryOutput struct {
 	NextCursor             Optional[string]             `json:"next_cursor,omitempty"`
 }
 
+// EntityResolution is a model used by Loom operations.
+type EntityResolution struct {
+	Targets  *[]string        `json:"targets,omitempty"`
+	Strength Optional[string] `json:"strength,omitempty"`
+	Outcome  string           `json:"outcome"`
+	Rule     Optional[string] `json:"rule,omitempty"`
+}
+
 // EntitySpec is a model used by Loom operations.
 type EntitySpec struct {
 	KeyPattern         string          `json:"key_pattern"`
@@ -9865,16 +9873,17 @@ type GraphCut struct {
 
 // GraphEdge is a model used by Loom operations.
 type GraphEdge struct {
-	From       string             `json:"from"`
-	To         string             `json:"to"`
-	Relation   string             `json:"relation"`
-	Direction  string             `json:"direction"`
-	Authority  string             `json:"authority"`
-	Basis      string             `json:"basis"`
-	Asserters  []string           `json:"asserters"`
-	Attributes *map[string]string `json:"attributes,omitempty"`
-	Validity   *Validity          `json:"validity,omitempty"`
-	Hop        int64              `json:"hop"`
+	From       string                     `json:"from"`
+	To         string                     `json:"to"`
+	Relation   string                     `json:"relation"`
+	Direction  string                     `json:"direction"`
+	Authority  string                     `json:"authority"`
+	Basis      string                     `json:"basis"`
+	Asserters  []string                   `json:"asserters"`
+	Attributes *map[string]string         `json:"attributes,omitempty"`
+	Validity   *Validity                  `json:"validity,omitempty"`
+	Hop        int64                      `json:"hop"`
+	Entity     Optional[EntityResolution] `json:"entity,omitempty"`
 }
 
 // GraphNode is a model used by Loom operations.

@@ -23622,6 +23622,7 @@ GraphEdge = TypedDict(
         "attributes": NotRequired[dict[str, str]],
         "validity": NotRequired["Validity"],
         "hop": Required[int],
+        "entity": NotRequired[Optional["EntityResolution"]],
     },
     total=False,
 )
@@ -23635,6 +23636,15 @@ Validity = TypedDict(
     },
     total=False,
 )
+
+
+class EntityResolution(TypedDict, total=False):
+    "How a link to an entity address resolves for the caller."
+
+    targets: NotRequired[list[str]]
+    strength: NotRequired[Optional[Literal["strong", "lead"]]]
+    outcome: Required[Literal["exact", "verified", "suggested", "tied", "unresolved"]]
+    rule: NotRequired[Optional[str]]
 
 
 class GraphCut(TypedDict, total=False):

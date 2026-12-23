@@ -18,7 +18,7 @@ from server.knowledge.domain.recording_scope import RECORDING_SCOPE_MIGRATION
 from server.knowledge.store.catalog import INDEX_MIGRATION
 from server.live.domain.cards import CATALOG_LINES_MIGRATION
 from server.memory.domain.change_requests import CHANGE_REQUESTS_MIGRATION
-from server.memory.domain.entity_kinds import ENTITY_RECORDS_MIGRATION
+from server.memory.domain.entity_kinds import ENTITY_PAIRS_MIGRATION, ENTITY_RECORDS_MIGRATION
 from server.memory.domain.protection import MEMORY_PROTECTION_MIGRATION
 from server.memory.domain.usage_score import USAGE_FORMULA_MIGRATION
 from tests.unit.schema_ddl import ddl, objects, schema_text, tables, ttl, views
@@ -457,6 +457,7 @@ def test_the_journal_files() -> None:
         "374_receipt_coverage_gate.sql",
         "375_memory_change_requests.sql",
         "376_github_retention_gate.sql",
+        "377_entity_pairs.sql",
     ]
 
 
@@ -468,6 +469,7 @@ def test_the_gate_constants_name_their_files() -> None:
     assert (MIGRATIONS / f"{CHANGE_REQUESTS_MIGRATION}_memory_change_requests.sql").is_file()
     assert (MIGRATIONS / f"{CODE_REFS_MIGRATION}_ontology_code_refs.sql").is_file()
     assert (MIGRATIONS / f"{ENTITY_RECORDS_MIGRATION}_entity_records.sql").is_file()
+    assert (MIGRATIONS / f"{ENTITY_PAIRS_MIGRATION}_entity_pairs.sql").is_file()
     assert (MIGRATIONS / f"{PROVENANCE_MIGRATION}_provenance_columns.sql").is_file()
     assert (MIGRATIONS / f"{HOLD_COLUMNS_MIGRATION}_context_plane_columns.sql").is_file()
     assert (MIGRATIONS / f"{MEMORY_PROTECTION_MIGRATION}_memory_protection_gate.sql").is_file()

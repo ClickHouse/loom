@@ -6363,15 +6363,21 @@ loom call knowledge.get source_uri=<uri> links.depth:=2 links.limit:=50
 Each edge names `from` and `to` by node address, the `relation` as the node it was read
 at reads it (its inverse name for a link to that node), `direction`, `authority`,
 `basis` (`declared`, `stated`, `inferred` or `decided`), the `asserters` at the served
-authority, the link's `attributes`, its `validity` and the `hop` it was served at. Each
-node names its `address` (read it with `knowledge.get` in its `namespace`), `title`,
-`kind` (the kind of source that wrote it, `document`, or an entity's kind), `namespace`,
-`source_class` (where its text came from, as a document read names it; left out for an
-entity) and `state`: `live`; `revised` when a link that found it names an older revision
-of it; `gone` when it is deleted; or `unresolved` for an entity no item stands for. A
-node whose item moved names the address the link holds in `moved_from`. An address is
-one node: when the links to one address find items in different namespaces, all of them
-name the first live item a link finds in key order (below), else the first deleted one.
+authority, the link's `attributes`, its `validity` and the `hop` it was served at. An
+edge to an entity address also names `entity`, how the mention of the item it is listed
+under resolves for you: the entity records it names (`targets`), `strength` (`strong`,
+or `lead` for records it ties between), `outcome` (`exact`, `verified`, `tied`,
+`suggested` or `unresolved`) and the `rule` that picked one record when one did
+([entity suggestions](entity-graph.md#entity-suggestions)). Each node names its
+`address` (read it with `knowledge.get` in its `namespace`), `title`, `kind` (the kind
+of source that wrote it, `document`, or an entity's kind), `namespace`, `source_class`
+(where its text came from, as a document read names it; left out for an entity) and
+`state`: `live`; `revised` when a link that found it names an older revision of it;
+`gone` when it is deleted; or `unresolved` for an entity that resolves to no record, or
+only to leads. A node whose item moved names the address the link holds in
+`moved_from`. An address is one node: when the links to one address find items in
+different namespaces, all of them name the first live item a link finds in key order
+(below), else the first deleted one.
 
 A link is served only when you read the item that asserts it and the item at its other
 end, and the walk goes on only through items you read: nothing is reached through an

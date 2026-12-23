@@ -29,7 +29,7 @@ import logging
 import shlex
 import time
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from functools import cached_property
@@ -1775,6 +1775,14 @@ async def kind_namespaces(org: str, kind: str) -> tuple[str, ...]:
     if hit[1]:
         degradations.partial("identity", "entity_namespaces_capped")
     return hit[0]
+
+
+async def next_entity_namespace(
+    org: str, namespace: str, refused: Collection[str]
+) -> tuple[str, str] | None:
+    """The first `(org, namespace)` after (`org`, `namespace`) holding an entity kind,
+    leaving out the orgs `refused` lists; None past the last."""
+    return await store.next_entity_namespace(org, namespace, refused)
 
 
 async def snapshot_or_none(org: str, namespace: str) -> OntologySnapshot | None:

@@ -83,6 +83,8 @@ _link_read_seconds: Any = None
 _link_read_cuts: Any = None
 _links_unresolved: Any = None
 _extractor_matches: Any = None
+_entity_resolutions: Any = None
+_entity_suggestions: Any = None
 _instruction_plans: Any = None
 _suggestion_events: dict[str, Any] = {}
 _anchoring: Any = None
@@ -416,7 +418,7 @@ def _init_memory_instruments(meter: Any) -> None:
     global _names_replaced_cut, _oriented_reads
     global _suggestion_events, _links_refused, _vocabulary_reads, _links_written
     global _links_deferred, _link_read_seconds, _links_unresolved, _link_read_cuts
-    global _extractor_matches, _memory_protected
+    global _extractor_matches, _memory_protected, _entity_resolutions, _entity_suggestions
     # --- Memory lifecycle --------------------------------------------
     # Belief revision outcomes. `outcome` is a closed enum, so this stays
     # low-cardinality while answering "are writes being merged, flagged as
@@ -517,6 +519,18 @@ def _init_memory_instruments(meter: Any) -> None:
     _extractor_matches = meter.create_counter(
         name="loom.extractor.matches",
         description="Reference extractor matches in derives, by origin and outcome",
+        unit="1",
+    )
+    # Entity links resolved per served link, by `outcome` (exact, verified, suggested,
+    # tied, unresolved); and suggestion rows the entity pass opened or dropped, by `state`.
+    _entity_resolutions = meter.create_counter(
+        name="loom.entity.resolution",
+        description="Entity links resolved per served link, by outcome",
+        unit="1",
+    )
+    _entity_suggestions = meter.create_counter(
+        name="loom.entity.suggestions",
+        description="Entity suggestions the suggestion pass opened or dropped, by state",
         unit="1",
     )
 
@@ -2870,6 +2884,30 @@ def record_links_written(written: Mapping[tuple[str, str], int]) -> None:
         for (relation, authority), n in written.items():
             attrs = {"relation": str(relation)[:64], "authority": str(authority)[:8]}
             _links_written.add(int(n), attributes=attrs)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_entity_resolution(outcome: str, n: int = 1) -> None:
+    """Count `n` served entity links that resolved to `outcome`, a closed enum. Never
+    raises."""
+    if _entity_resolutions is None:
+        return
+    try:
+        _entity_resolutions.add(int(n), attributes={"outcome": str(outcome)[:16]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_entity_suggestions(state: str, n: int) -> None:
+    """Count `n` entity suggestions that entered `state` (open, dropped). Never
+    raises."""
+    if _entity_suggestions is None or n <= 0:
+        return
+    try:
+        _entity_suggestions.add(int(n), attributes={"state": str(state)[:16]})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

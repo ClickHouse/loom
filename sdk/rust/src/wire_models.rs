@@ -8090,6 +8090,42 @@ pub struct Validity {
     pub to: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum EntityResolutionStrength {
+    #[serde(rename = "strong")]
+    Strong,
+    #[serde(rename = "lead")]
+    Lead,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum EntityResolutionOutcome {
+    #[serde(rename = "exact")]
+    Exact,
+    #[serde(rename = "verified")]
+    Verified,
+    #[serde(rename = "suggested")]
+    Suggested,
+    #[serde(rename = "tied")]
+    Tied,
+    #[serde(rename = "unresolved")]
+    Unresolved,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct EntityResolution {
+    #[serde(default = "default_entity_resolution_targets")]
+    pub targets: Vec<String>,
+    #[serde(default = "default_entity_resolution_strength")]
+    pub strength: Option<EntityResolutionStrength>,
+    pub outcome: EntityResolutionOutcome,
+    #[serde(default = "default_entity_resolution_rule")]
+    pub rule: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct GraphEdge {
@@ -8105,6 +8141,8 @@ pub struct GraphEdge {
     #[serde(default = "default_graph_edge_validity")]
     pub validity: Validity,
     pub hop: Integer,
+    #[serde(default = "default_graph_edge_entity")]
+    pub entity: Option<EntityResolution>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -147304,6 +147342,18 @@ fn default_validity_to() -> Option<String> {
 }
 fn default_graph_edge_validity() -> Validity {
     serde_json::from_str("{\"from\":null,\"to\":null}").expect("schema default")
+}
+fn default_entity_resolution_targets() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_entity_resolution_strength() -> Option<EntityResolutionStrength> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_entity_resolution_rule() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_graph_edge_entity() -> Option<EntityResolution> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_graph_truncated() -> bool {
     serde_json::from_str("false").expect("schema default")

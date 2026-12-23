@@ -825,10 +825,40 @@ is never visited again, also by a walk that starts over once its cursor expires 
 `memory.health` reports the pass in `identity`: `pending`, `swept` or `not_needed`, with the namespace's counts once it
 has swept it.
 
+## Entity suggestions
+
+A link to an entity address (`entity:<kind>/<value>`, as an extractor writes a mention) resolves when it is read,
+for the caller who reads it: by the record's key or a declared alias (`exact`), by a value a record holds as a
+verified key (`verified`), or to several records that stay leads (`tied`) unless the kind's tie rule picks one by the
+mentioning item's facet or by recency. A links read carries the answer on each entity edge as `entity`, with
+`targets`, `strength`, `outcome` and the `rule` that chose
+([resolving a mention](../architecture/entity-identity.md#resolving-a-mention)).
+
+A mention that names no record, only a name, never resolves to one. The `entity_resolution` worker pairs it with the
+records whose names score best, and pairs two records whose names score alike or that hold one key without being one
+identity, as suggestions for a namespace admin; the mention's outcome is then `suggested`. The name score is
+deterministic, and a pair is never derived from two other pairs
+([the suggestion pass](../architecture/entity-identity.md#the-suggestion-pass)).
+
+| Setting                                       | Default | What it bounds                                                       |
+| --------------------------------------------- | ------- | -------------------------------------------------------------------- |
+| `LOOM_KNOWLEDGE_ENTITY_NAME_CANDIDATES_MAX`   | 4       | Suggestions one name-only mention keeps open, best name score first. |
+| `LOOM_KNOWLEDGE_ENTITY_SUGGESTIONS_MAX`       | 10,000  | Open suggestions a namespace keeps; past it the oldest are dropped.  |
+| `LOOM_KNOWLEDGE_ENTITY_RESOLUTION_INTERVAL_S` | 300     | Seconds between suggestion passes.                                   |
+
+Limits:
+
+- A pass reads at most 2,000 new mention links and 2,000 changed records a namespace; the rest wait for the next pass.
+- A verified key joins at most 8 records, each from a different origin. A key held by more is a shared address, and
+  its holders stay leads.
+- A dropped suggestion keeps its pair shut for 90 days, then may open again from new evidence.
+- A resolution names at most 10 records.
+
 ## Settings
 
 | Setting                                      | Section                                                                                                                      |
 | -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `LOOM_KNOWLEDGE_ENTITY_*`                    | [Knowledge](../reference/configuration.md#knowledge)                                                                         |
 | `LOOM_FACTS_TRAVERSE_HUB_SHARE`, `…_RANK_BY` | [Namespace health, knowledge graph, communities](../reference/configuration.md#namespace-health-knowledge-graph-communities) |
 | `LOOM_ENTITY_COMMUNITIES_*`                  | Same section.                                                                                                                |
 | `LOOM_ENTITY_EXTRACT_*`                      | [Consolidation](../reference/configuration.md#consolidation)                                                                 |

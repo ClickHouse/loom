@@ -1,0 +1,284 @@
+"""What the entity suggestion pass proposes
+(docs/architecture/entity-identity.md#the-suggestion-pass).
+
+A pair joins two entity addresses for a namespace admin to decide on: a name-only mention
+and a record whose names score at least the kind's `suggest_min_score` against the
+mention's value (`mention_record`), or two records (`record_record`) whose names score
+so with no match key in common, or that share a match key without being one identity
+(`entity_kinds.verified_join`): a reused key, or more holders than the bound. A pair is
+planned only between a mention and a record, or between a record and a record it shares a
+name key or a match key with, never from two other pairs, so suggestions never chain.
+
+Pure: no I/O.
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Final, Literal
+
+from server.knowledge.domain.addresses import canonical
+from server.knowledge.domain.discussion import normalize_name
+from server.memory.domain.entity_blocking import query_keys, token_keys
+from server.memory.domain.entity_kinds import (
+    EntityRecord,
+    EntitySpec,
+    pair_ends,
+    parse_address,
+    verified_join,
+)
+from server.memory.domain.entity_score import candidates, name_score
+
+POOL_MAX: Final = 500  # not a setting: the records read to score one mention or record
+PAIRS_PER_PASS_MAX: Final = 2_000  # not a setting: one namespace's window of a pass
+# not a setting: how long a dropped suggestion keeps its pair from opening again; past it
+# the pair may open again from new evidence
+DROPPED_KEEP_DAYS: Final = 90
+
+# The actor of every suggestion row the pass writes.
+ACTOR: Final = "process:entity-resolution"
+
+PairKind = Literal["mention_record", "record_record"]
+
+
+def name_query_keys(names: Iterable[str]) -> list[str]:
+    """The stored name keys (`EntityRecord.name_keys`) a record filed under one of
+    `names` may hold: each name's blocking keys, and each of its words as a whole name
+    and as a part, so "Lovelace, Ada" finds "Ada Lovelace". The scorer decides."""
+    out: set[str] = set()
+    for name in names:
+        n = normalize_name(name)
+        out.update(f"{q.kind}:{q.key}" for q in query_keys(n))
+        for t in token_keys(n):
+            out.update((f"w:{t}", f"t:{t}"))
+    return sorted(out)
+
+
+@dataclass(frozen=True, slots=True)
+class PairEvidence:
+    """A planned pair: its canonical ends, lesser first, and what suggests it. `mention`
+    is a `mention_record` pair's mention end."""
+
+    kind: str
+    left: str
+    right: str
+    pair_kind: PairKind
+    name_score: float
+    shared_keys: tuple[str, ...] = ()
+    person_keys: tuple[str, ...] = ()
+    mention: str = ""
+
+    @property
+    def ends(self) -> tuple[str, str]:
+        return (self.left, self.right)
+
+    def other(self, end: str) -> str:
+        return self.right if end == self.left else self.left
+
+
+@dataclass(frozen=True, slots=True)
+class PairRow:
+    """A stored row of `loom.entity_pairs` as a read serves it: a pair's suggestion row
+    (`decision_id` '') or one of its decisions."""
+
+    namespace: str
+    kind: str
+    left: str
+    right: str
+    decision_id: str
+    pair_kind: str
+    state: str
+    name_score: float
+    shared_keys: tuple[str, ...]
+    co_mentions: int
+    person_keys: tuple[str, ...]
+    keep: str
+    reason: str
+    opened_at: datetime
+    decided_at: datetime | None
+    revoked_at: datetime | None
+    version: int
+
+    @property
+    def ends(self) -> tuple[str, str]:
+        return (self.left, self.right)
+
+
+@dataclass(frozen=True, slots=True)
+class PairCut:
+    """A suggestion row to age out: every version of it up to `version`."""
+
+    kind: str
+    left: str
+    right: str
+    version: int
+
+
+@dataclass(frozen=True, slots=True)
+class Cursor:
+    """Where the pass walks: the last `(org, namespace)` it finished; empty at the start."""
+
+    org: str = ""
+    namespace: str = ""
+
+    @classmethod
+    def parse(cls, text: str) -> Cursor:
+        org, sep, namespace = text.partition("\0")
+        return cls(org, namespace) if sep else cls()
+
+    def text(self) -> str:
+        return f"{self.org}\0{self.namespace}" if self.org else ""
+
+
+def _pair(
+    kind: str,
+    a: str,
+    b: EntityRecord,
+    pair_kind: PairKind,
+    score: float,
+    shared: Sequence[str] = (),
+    person_keys: Sequence[str] = (),
+    mention: str = "",
+) -> PairEvidence:
+    left, right = pair_ends(a, b.address)
+    return PairEvidence(
+        kind,
+        left,
+        right,
+        pair_kind,
+        score,
+        tuple(sorted(set(shared))),
+        tuple(sorted(set(person_keys))),
+        mention,
+    )
+
+
+def plan_mention(
+    mention: str, kind: str, spec: EntitySpec, pool: Sequence[EntityRecord], *, limit: int
+) -> list[PairEvidence]:
+    """The pairs of the name-only `mention` (`entity:<kind>/<value>`): the records of
+    `pool` whose names score at least the kind's floor against the value, best first, at
+    most `limit`. The mention end is the mention's own address."""
+    ref = parse_address(mention)
+    if ref is None:
+        return []
+    found = candidates([ref.key], pool, limit=limit, floor=spec.suggest_min_score)
+    return [
+        _pair(
+            kind,
+            mention,
+            c.record,
+            "mention_record",
+            c.score,
+            person_keys=c.record.person_keys,
+            mention=canonical(mention),
+        )
+        for c in found
+    ]
+
+
+def plan_record(
+    record: EntityRecord,
+    kind: str,
+    spec: EntitySpec,
+    name_pool: Sequence[EntityRecord],
+    key_holders: Mapping[str, Sequence[EntityRecord]],
+    *,
+    limit: int,
+) -> list[PairEvidence]:
+    """The pairs of `record`: each record of `name_pool` whose names score at least the
+    kind's floor with no match key in common (best first, at most `limit`), and for each
+    of its match keys whose holders (`key_holders`, the record among them) are not one
+    identity, each other holder, those of the record's own origin first, then by name
+    score, at most `limit` a key. A pair found both ways names every shared key."""
+    own = set(record.match_keys)
+    shares = {
+        r.address: sorted(own & set(r.match_keys))
+        for r in name_pool
+        if r.address != record.address and own & set(r.match_keys)
+    }
+    twins = candidates(
+        record.names,
+        [r for r in name_pool if r.address != record.address and r.address not in shares],
+        limit=limit,
+        floor=spec.suggest_min_score,
+    )
+    found: dict[str, PairEvidence] = {}
+    for c in twins:
+        found[c.record.address] = _pair(
+            kind,
+            record.address,
+            c.record,
+            "record_record",
+            c.score,
+            person_keys=(*record.person_keys, *c.record.person_keys),
+        )
+    shared: dict[str, set[str]] = defaultdict(set)
+    others: dict[str, EntityRecord] = {}
+    for mk in record.match_keys:
+        holders = list(key_holders.get(mk, ()))
+        if all(h.address != record.address for h in holders):
+            holders.append(record)
+        if verified_join(holders):
+            continue
+        rest = [h for h in holders if h.address != record.address]
+        rest.sort(
+            key=lambda h: (
+                h.origin != record.origin,
+                -name_score(record.names, h.names),
+                h.address,
+            )
+        )
+        for h in rest[:limit]:
+            shared[h.address].add(mk.partition(":")[0])
+            others[h.address] = h
+    for address, names in shared.items():
+        h = others[address]
+        found[address] = _pair(
+            kind,
+            record.address,
+            h,
+            "record_record",
+            name_score(record.names, h.names),
+            sorted(names),
+            (*record.person_keys, *h.person_keys),
+        )
+    return sorted(found.values(), key=lambda e: e.ends)
+
+
+def keep_open(
+    existing_open: Sequence[PairRow], planned: Sequence[PairEvidence], *, limit: int
+) -> tuple[list[PairEvidence], list[PairRow]]:
+    """For each mention of `planned`, the open set is its best `limit` pairs of those
+    planned and those already open, by name score and then the record's address. Returns
+    the planned pairs in it, and the open rows outranked out of it, to drop."""
+    by_mention: dict[str, list[PairEvidence]] = defaultdict(list)
+    for e in planned:
+        if e.pair_kind == "mention_record" and e.mention:
+            by_mention[e.mention].append(e)
+    write: list[PairEvidence] = [e for e in planned if e.pair_kind != "mention_record"]
+    drop: list[PairRow] = []
+    for mention, plans in by_mention.items():
+        ranked: dict[str, tuple[float, PairEvidence | PairRow]] = {}
+        for row in existing_open:
+            if mention in row.ends:
+                other = row.right if row.left == mention else row.left
+                ranked[other] = (row.name_score, row)
+        for e in plans:
+            ranked[e.other(mention)] = (e.name_score, e)
+        order = sorted(ranked.items(), key=lambda kv: (-kv[1][0], kv[0]))
+        for i, (_, (_, item)) in enumerate(order):
+            if isinstance(item, PairEvidence):
+                if i < limit:
+                    write.append(item)
+            elif i >= limit:
+                drop.append(item)
+    return write, drop
+
+
+def over_cap(open_total: int, cap: int) -> int:
+    """The open suggestions past `cap`, to drop oldest first."""
+    return max(0, open_total - cap)
