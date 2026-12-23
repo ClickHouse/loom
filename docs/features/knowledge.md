@@ -308,8 +308,8 @@ operation.
   turn says whether a person or a bot wrote it in `author_kind`; a meeting's turns, and
   the turns of a map written before author kinds were kept, answer an empty string. The
   links its namespace's rules derive come with `links.derived`
-  (`loom call knowledge.get links.derived:=true`, or `loom_fetch` sent the field), not
-  in the dashboard yet ([derived links](#derived-links)).
+  (`loom call knowledge.get source_uri=<uri> links.derived:=true`, or `loom_fetch` sent
+  the field), not in the dashboard yet ([derived links](#derived-links)).
 - `knowledge.ingest_retry` ([reference](../reference/operations/knowledge.md#knowledgeingest_retry)):
   in the dashboard, a failed upload's **Retry** in Add document, for a namespace admin;
   `loom call knowledge.ingest_retry --namespace <ns> ingestion_id=<id>`; over MCP, through

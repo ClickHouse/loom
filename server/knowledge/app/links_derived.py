@@ -50,6 +50,7 @@ from server.knowledge.domain import derived_rules
 from server.knowledge.domain.derived_rules import DerivedRule
 from server.knowledge.domain.item_links import AuthorityTerms
 from server.observability import label_cap, metrics
+from server.observability.budget_shape import note_budget_shape
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -114,12 +115,15 @@ async def add(input: KnowledgeGetInput, graph: Graph, seeded: Seeded | None) -> 
     rules compute from that item, as `input.links` asks, within the node cap the read
     left. `graph.derived_warnings` is set, [] when no rule answered fewer links than it
     could, also when the read had no item to start from (`seeded` None) and on a later
-    page of a paged read (`links.cursor`), whose first page served the derived links."""
+    page of a paged read (`links.cursor`), whose first page served the derived links.
+    Those two walk nothing and keep the op's budget; any other read is priced as
+    DERIVED_SHAPE."""
     req = input.links
     assert req is not None
     graph.derived_warnings = []
     if seeded is None or req.cursor is not None:
         return
+    note_budget_shape(DERIVED_SHAPE)
     named = None
     if req.relations is not None:  # every name is registered: the links read refused others
         named = {hit[0] for n in req.relations if (hit := seeded.ix.spellings.get(fold(n)))}
@@ -138,15 +142,13 @@ async def add(input: KnowledgeGetInput, graph: Graph, seeded: Seeded | None) -> 
 
 @dataclass(slots=True)
 class DerivedGraph:
-    """What the rules of one read derived, in rule order: their edges, the nodes they
-    reached (each once), why a rule answered fewer links, and whether a bound cut one."""
+    """What derived rules computed, in rule order: their edges, the nodes they reached
+    (each once), why a rule answered fewer links, and whether a bound cut one."""
 
     edges: list[GraphEdge] = field(default_factory=list)
     nodes: list[GraphNode] = field(default_factory=list)
     warnings: list[DerivedWarning] = field(default_factory=list)
     cut: bool = False
-    # one rule's walk: the budget units it charged, one per distinct node it reached
-    used: int = 0
 
 
 async def evaluate(
@@ -168,13 +170,13 @@ async def evaluate(
     for wave in batched(rules, RULES_AT_ONCE):
         share = max(nodes_left, 0) // len(wave)
         done = await gather_or_cancel(*(_walk(scope, seed, r, terms, ix, share) for r in wave))
-        for r in done:
+        for r, used in done:
             out.edges += r.edges
             out.nodes += [n for n in r.nodes if (n.namespace, n.address) not in shown]
             shown.update((n.namespace, n.address) for n in r.nodes)
             out.warnings += r.warnings
             out.cut = out.cut or r.cut
-            nodes_left -= r.used
+            nodes_left -= used
     return out
 
 
@@ -231,19 +233,20 @@ async def _walk(
     terms: AuthorityTerms,
     ix: RelationIndex,
     nodes_left: int,
-) -> DerivedGraph:
-    """One rule's derived links from `seed`, charging one of `nodes_left` per distinct item
-    it reaches. A rule over a relation that is no longer an accepted stored relation reads
-    nothing. A step past FRONTIER_MAX items, or past the node budget, stops the walk; past
-    the first step an item with more than knowledge_links_hub_degree links is a hub that no
-    path continues through. Each (end, path) keeps the first path that reached it, the
-    shortest, preferring one of strong links alone at the same length."""
+) -> tuple[DerivedGraph, int]:
+    """One rule's derived links from `seed`, and the budget it used: one of `nodes_left`
+    per distinct item it reaches. A rule over a relation that is no longer an accepted
+    stored relation reads nothing. A step past FRONTIER_MAX items, or past the node
+    budget, stops the walk; past the first step an item with more than
+    knowledge_links_hub_degree links is a hub that no path continues through. Each (end,
+    path) keeps the first path that reached it, the shortest, preferring one of strong
+    links alone at the same length."""
     started = time.perf_counter()
     retired = next((s.relation for s in rule.path if not _stored(ix, s.relation)), None)
     if retired is not None:
         metrics.record_derived_evaluation("relation_retired")
         warning = DerivedWarning(rule=rule.name, reason="relation_retired", relation=retired)
-        return DerivedGraph(warnings=[warning])
+        return DerivedGraph(warnings=[warning]), 0
     end_at = derived_rules.end_steps(rule)
     start = Resolved(seed.address, seed.namespace, seed.shown_namespace, seed.source_uri, "live")
     walk = _Walk(seed, nodes_left, {(seed.namespace, seed.source_uri): (start, _Path((), False))})
@@ -259,14 +262,14 @@ async def _walk(
                 walk.ends.setdefault(stored, found)
     out = await _answer(scope.org, seed, rule, walk.ends)
     out.warnings = [DerivedWarning(rule=rule.name, reason=r) for r in walk.reasons]
-    out.cut, out.used = bool(walk.reasons.keys() - {"hub"}), len(walk.seen)
+    out.cut = bool(walk.reasons.keys() - {"hub"})
     metrics.record_link_read(
         time.perf_counter() - started,
         depth=len(rule.path),
         rule=label_cap.capped("derived_rule", rule.name),
     )
     metrics.record_derived_evaluation("cut" if out.cut else "ok")
-    return out
+    return out, len(walk.seen)
 
 
 async def _step(

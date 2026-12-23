@@ -2,9 +2,9 @@
 from the item read, one stored relation per step, through the links read's reach and
 authority checks, within the node cap and the frontier and hub bounds; each end a derived
 edge with the items its path passed and the linked item's facet values, read where the
-item is stored. Rules answer in name order whatever order their reads end in, a paged
-read walks them on its first page alone, and no row stored under a rule's name is read
-as a link."""
+item is stored. Rules answer in name order whatever order their reads end in, a walk
+that fails stops the others of its wave, a paged read walks them on its first page
+alone, and no row stored under a rule's name is read as a link."""
 
 from __future__ import annotations
 
@@ -21,6 +21,7 @@ from server.knowledge.api.models_knowledge import KnowledgeGetInput
 from server.knowledge.api.models_links import Graph
 from server.knowledge.app import facet_reads, item_links_read, links_derived
 from server.knowledge.domain.derived_rules import DerivedRule, Step, to_json
+from server.observability.budget_shape import current_budget_shape, note_budget_shape
 from server.settings import settings
 from tests.fixtures.links.link_world import ORG, LinkWorld, next_call
 
@@ -43,8 +44,10 @@ class Derived:
         self.defs: list[RelationDef] = []
         self.calls: list[tuple[list[str], list[tuple[str, str]], int]] = []
         self.in_flight = self.most = 0
-        # the seconds the nth links read waits before it answers, and the order they end
+        # the seconds the nth links read waits before it answers, the reads that then fail,
+        # and the order the others answer in
         self.delay: Callable[[int], float] = lambda _n: 0
+        self.failing: set[int] = set()
         self.finished: list[int] = []
         self.values: dict[tuple[str, str], list[str]] = {}
         self.value_reads: list[tuple[list[tuple[str, str]], str, int]] = []
@@ -62,10 +65,13 @@ class Derived:
         self.most = max(self.most, self.in_flight)
         try:
             await asyncio.sleep(self.delay(n))
-            return await item_links_read.node_links(scope, seeds, pairs, terms, want)
+            if n in self.failing:
+                raise ConnectionError("the links read failed")
+            found = await item_links_read.node_links(scope, seeds, pairs, terms, want)
         finally:
             self.in_flight -= 1
-            self.finished.append(n)
+        self.finished.append(n)
+        return found
 
     async def _values_of(
         self, org: str, stored: list[tuple[str, str]], field: str, *, per: int
@@ -335,6 +341,21 @@ async def test_rules_answer_in_name_order_whatever_order_their_reads_end_in(
     ]
 
 
+async def test_a_failing_walk_stops_the_others_of_its_wave_before_its_error_escapes(
+    derived: Derived,
+) -> None:
+    derived.defs = [rule(f"r{i}", FIXES) for i in range(6)]
+    derived.delay = lambda n: 0 if n == 1 else 60
+    derived.failing = {1}
+
+    with pytest.raises(ConnectionError):
+        await derived.get()
+
+    # The wave's other walks were stopped, none answered, and the next wave never started.
+    assert derived.in_flight == 0 and derived.finished == []
+    assert len(derived.calls) == links_derived.RULES_AT_ONCE
+
+
 async def test_a_mirrored_end_is_shown_bare_and_its_values_read_where_it_is_stored(
     world: LinkWorld, derived: Derived
 ) -> None:
@@ -362,11 +383,14 @@ async def test_a_paged_read_walks_its_rules_on_its_first_page_alone(derived: Der
     first = await derived.get(limit=1)
     nxt = next_call(first)
     assert nxt is not None and set(edges(first)) == {("owned_by", TEAM)}
+    assert current_budget_shape() == links_derived.DERIVED_SHAPE
     walked = len(derived.calls)
+    note_budget_shape("")
     later = await derived.get(**nxt["arguments"]["links"])
 
     assert edges(later) == {} and later["derived_warnings"] == []
     assert len(derived.calls) == walked
+    assert current_budget_shape() == ""  # it walks nothing and keeps the op's budget
 
 
 async def test_rows_stored_under_a_rules_name_are_not_read_as_links(
@@ -398,8 +422,10 @@ async def test_links_relations_names_the_rules_a_read_walks(derived: Derived) ->
 async def test_an_unlinkable_item_answers_no_warning() -> None:
     graph = Graph(nodes=[], edges=[])
     inp = KnowledgeGetInput(org=ORG, namespace="pub", source_uri=SEED, links={"derived": True})
+    note_budget_shape("")
     await links_derived.add(inp, graph, None)
     assert graph.derived_warnings == [] and graph.edges == []
+    assert current_budget_shape() == ""
 
 
 def test_the_rules_a_read_walks_and_why_others_are_left_out(

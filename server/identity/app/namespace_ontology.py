@@ -85,7 +85,7 @@ from server.identity.store import ontology as store
 from server.identity.store import ontology_refs as refs_store
 from server.identity.store.ontology_refs import RefRow
 from server.knowledge.app import facet_reads
-from server.knowledge.domain import derived_rules
+from server.knowledge.domain import derived_rules, facet_counts
 from server.knowledge.domain.addresses import KIND_RE
 from server.memory.domain.entity_kinds import (
     ENTITY_RECORDS_MIGRATION,
@@ -1064,7 +1064,7 @@ def _candidate(
     if sent:
         if base.derived and base.status != "tombstoned":
             text = _TEXT["relation_kind_change_to_stored"].format(name=input.name)
-            raise ValidationError(text, reason="relation_kind_change")
+            raise ValidationError(text, reason="relation_kind_change", field=next(iter(sent)))
         base = relations.inherited(replace(base, derived=""))
     changed: dict[str, Any] = {}
     for name, value in sent.items():
@@ -1126,16 +1126,16 @@ async def _check_project(org: str, namespace: str, field: str) -> None:
     """Refuses a facet to project that no source of the namespace declares, so a
     misspelt one is refused here rather than projecting nothing. The refusal names the
     declared fields in `declared` and `declared_more`, as a search's does."""
-    declared = sorted(await facet_reads.declared(org, [namespace]))
+    declared = await facet_reads.declared(org, [namespace])
     if field not in declared:
-        shown = declared[: facet_reads.DECLARED_NAMED_MAX]
+        shown, more = facet_counts.declared_named(declared)
         text = _TEXT["unknown_facet"].format(field=field, fields=", ".join(shown) or "none")
         raise ValidationError(
             text,
             reason="unknown_facet",
             field="derived.project",
             declared=shown,
-            declared_more=len(declared) - len(shown),
+            declared_more=more,
         )
 
 

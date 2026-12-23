@@ -10932,7 +10932,8 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # links read, then each derived rule of the namespace walked step by step, up to 16
     # rules in waves of 4, each step one alias read and one paged end read with its head,
     # reach and source kind reads, and a rule that projects a facet one keyed read per
-    # namespace of its ends. Not measured.
+    # namespace of its ends. A later page of a paged read, and a read of an item no link
+    # can name, walk nothing and are priced as the links read they are. Not measured.
     "knowledge.get": {
         "discussion": 50,
         "turns": 60,

@@ -171,7 +171,7 @@ async def test_a_live_relation_and_a_live_rule_never_change_kind(
     await _register(name="affects", derived=PATH)
     with pytest.raises(ValidationError) as refused:
         await _register(name="affects", inverse="affected_by")
-    assert refused.value.extra["reason"] == "relation_kind_change"
+    assert _reason(refused) == ("relation_kind_change", "inverse")
     assert refused.value.message == (
         "Not registered: affects is a derived rule and cannot become a stored relation; "
         "tombstone it first."
