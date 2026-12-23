@@ -33,6 +33,7 @@ import {
   registerRecordSchema,
   setProfileSchema,
   STALE_STATES,
+  termMoved,
   type Category,
   type ConfirmAnswer,
   type OntologyEntry,
@@ -80,6 +81,7 @@ import { fmtInt } from "../lib/format";
 import { openButtonRows, useRowNav } from "../lib/useRowNav";
 import { MORE_SHOWN, useShowMore } from "../lib/useShowMore";
 import { CodeRefChip, namesakeRepos, refParts } from "./structure/CodeRefChip";
+import { movedWords } from "./structure/MovedNotice";
 import { StaleTermPanel, confirmedLine, lastConfirmation } from "./structure/StaleTermPanel";
 import { TryPrompt } from "./structure/TryPrompt";
 
@@ -963,6 +965,14 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
       busy.current.add(key);
       setBusyKeys(new Set(busy.current));
       const name = e.name;
+      // A change refused because the term changed after the list was read says who changed
+      // it, and the list is read again, so a retry sends the term's new digest.
+      const failed = (err: unknown) => {
+        const moved = termMoved(err);
+        if (!moved) return toastError(docsText("ui.structure.change_failed", { name }), err);
+        toast(movedWords("ui.structure.moved_row", moved, name), "info");
+        refresh();
+      };
       try {
         const answer = await registerOntologyTerm(identity, e, { status: ACTION_STATUS[action] });
         if (action === "accept") {
@@ -973,10 +983,13 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
         else {
           // The answer says which it was: a term never accepted is rejected, any other retired.
           const said = answer.entry?.rejected ? "ui.structure.rejected" : "ui.structure.retired";
+          // Over the term as the list last read it, and only as this change left it.
           const undo = () =>
-            void registerOntologyTerm(identity, latest.current.entries.find((x) => termKey(x) === key) ?? e, {
-              status: e.status,
-            })
+            void registerOntologyTerm(
+              identity,
+              { ...(latest.current.entries.find((x) => termKey(x) === key) ?? e), sha256: answer.sha256 },
+              { status: e.status },
+            )
               .then(() => {
                 toast(
                   docsText(e.status === "pending" ? "ui.structure.restored_pending" : "ui.structure.restored", {
@@ -986,12 +999,12 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
                 );
                 refresh();
               })
-              .catch((err: unknown) => toastError(docsText("ui.structure.change_failed", { name }), err));
+              .catch(failed);
           toast(docsText(said, { name }), "ok", { action: { label: docsText("ui.structure.undo"), run: undo } });
         }
         refresh();
       } catch (err) {
-        toastError(docsText("ui.structure.change_failed", { name }), err);
+        failed(err);
       } finally {
         busy.current.delete(key);
         setBusyKeys(new Set(busy.current));

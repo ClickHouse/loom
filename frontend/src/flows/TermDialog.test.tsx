@@ -145,7 +145,12 @@ describe("TermDialog", () => {
     await userEvent.type(screen.getByLabelText("Aliases"), "client, account holder,");
     await save();
     await waitFor(() => expect(registerOntologyTerm).toHaveBeenCalledTimes(1));
-    expect(vi.mocked(registerOntologyTerm).mock.calls[0][1]).toMatchObject({ kind: "entity_type", name: "Customer" });
+    // Added only while no term has the name.
+    expect(vi.mocked(registerOntologyTerm).mock.calls[0][1]).toMatchObject({
+      kind: "entity_type",
+      name: "Customer",
+      sha256: "absent",
+    });
     expect(sent()).toEqual({
       description: "A paying account.",
       cardinality: "",
@@ -443,6 +448,74 @@ describe("TermDialog", () => {
     await save();
     expect(await screen.findByRole("alert")).toHaveTextContent(ROLLOUT_LINE);
     expect(registerOntologyTerm).toHaveBeenCalledTimes(1);
+  });
+
+  describe("a term changed after the dialog opened", () => {
+    const opened = term("entity_type", "Customer", { description: "A paying account.", sha256: "a".repeat(64) });
+    const now = { ...opened, description: "Pays monthly.", usage_notes: "Excludes tests.", sha256: "b".repeat(64) };
+    const moved = () =>
+      new ApiError({
+        status: 409,
+        code: "PRECONDITION_FAILED",
+        message: "Customer changed since it was read",
+        detail: {
+          reason: "ontology_entry_moved",
+          current_sha256: "b".repeat(64),
+          changed_by: "ann@acme.com",
+          changed_at: new Date(Date.now() - 12 * 60_000 - 5_000).toISOString(),
+        },
+      });
+
+    // Fails if a save lands over a change made since the dialog opened, or if the form is
+    // lost when it is refused.
+    it("says who changed it and what, and saves over it with the digest it holds now", async () => {
+      vi.mocked(registerOntologyTerm).mockRejectedValueOnce(moved());
+      let read: (found: OntologyEntry[]) => void = () => undefined;
+      vi.mocked(listOntologyNames).mockReturnValueOnce(
+        new Promise((resolve) => {
+          read = resolve;
+        }),
+      );
+      const { onClose } = open(opened);
+      await userEvent.type(screen.getByLabelText("Usage notes"), "Mine.");
+      await save();
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "ann@acme.com changed this term 12m ago, after you opened it.",
+      );
+      expect(screen.getByText("Checking what changed…")).toBeInTheDocument();
+      expect(vi.mocked(registerOntologyTerm).mock.calls[0][1]).toMatchObject({ sha256: "a".repeat(64) });
+      expect(listOntologyNames).toHaveBeenCalledWith(scope, ["Customer"]);
+      act(() => read([now]));
+      const table = await screen.findByRole("table", { name: "What changed in Customer" });
+      expect(
+        within(table)
+          .getAllByRole("row")
+          .map((r) => r.textContent),
+      ).toEqual(["FieldBeforeNow", "DescriptionA paying account.Pays monthly.", "Usage notesNoneExcludes tests."]);
+      expect(screen.getByLabelText("Usage notes")).toHaveValue("Mine.");
+      expect(await axeViolations(screen.getByRole("dialog", { name: "Entity type Customer" }))).toEqual([]);
+      await userEvent.click(screen.getByRole("button", { name: "Save mine over it" }));
+      await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+      const [, over, changes] = vi.mocked(registerOntologyTerm).mock.calls[1];
+      expect(over).toMatchObject({ sha256: "b".repeat(64) });
+      expect(changes).toMatchObject({ usage_notes: "Mine." });
+    });
+
+    it("reloads the term as read, and reads it again when that read failed", async () => {
+      vi.mocked(registerOntologyTerm).mockRejectedValueOnce(moved());
+      vi.mocked(listOntologyNames).mockRejectedValueOnce(new Error("down")).mockResolvedValueOnce([now]);
+      const { onOpenOther } = open(opened);
+      await save();
+      expect(await screen.findByText("Couldn't read the term as it is now.")).toBeInTheDocument();
+      expect(screen.getByRole("alert")).toHaveTextContent("ann@acme.com changed this term 12m ago");
+      expect(screen.queryByRole("table")).toBeNull();
+      expect(screen.getByRole("button", { name: "Save mine over it" })).toBeInTheDocument();
+      await userEvent.click(screen.getByRole("button", { name: "Reload" }));
+      await screen.findByRole("table", { name: "What changed in Customer" });
+      expect(onOpenOther).not.toHaveBeenCalled();
+      await userEvent.click(screen.getByRole("button", { name: "Reload" }));
+      expect(onOpenOther).toHaveBeenCalledWith(now);
+    });
   });
 
   describe("code refs", () => {

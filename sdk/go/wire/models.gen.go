@@ -20064,26 +20064,28 @@ type NamespaceRegisterInput struct {
 
 // NamespaceRegisterOntologyInput is the request to namespace.register_ontology.
 type NamespaceRegisterOntologyInput struct {
-	Audience       Optional[string]                `json:"audience,omitempty"`
-	Org            string                          `json:"org"`
-	Namespace      string                          `json:"namespace"`
-	Kind           string                          `json:"kind"`
-	Name           string                          `json:"name"`
-	Description    *string                         `json:"description,omitempty"`
-	UsageNotes     Optional[string]                `json:"usage_notes,omitempty"`
-	CodeRefs       Optional[[]string]              `json:"code_refs,omitempty"`
-	Transitive     Optional[bool]                  `json:"transitive,omitempty"`
-	Status         *string                         `json:"status,omitempty"`
-	Cardinality    *string                         `json:"cardinality,omitempty"`
-	Inverse        Optional[string]                `json:"inverse,omitempty"`
-	Direction      Optional[string]                `json:"direction,omitempty"`
-	AuthorityClass Optional[string]                `json:"authority_class,omitempty"`
-	FromTypes      Optional[[]string]              `json:"from_types,omitempty"`
-	ToTypes        Optional[[]string]              `json:"to_types,omitempty"`
-	Attributes     Optional[[]RelationAttributeIn] `json:"attributes,omitempty"`
-	Aliases        Optional[[]string]              `json:"aliases,omitempty"`
-	Entity         Optional[EntitySpec]            `json:"entity,omitempty"`
-	IncludePerItem json.RawMessage                 `json:"include_per_item,omitempty"`
+	Audience               Optional[string]                `json:"audience,omitempty"`
+	Org                    string                          `json:"org"`
+	Namespace              string                          `json:"namespace"`
+	Kind                   string                          `json:"kind"`
+	Name                   string                          `json:"name"`
+	Description            *string                         `json:"description,omitempty"`
+	UsageNotes             Optional[string]                `json:"usage_notes,omitempty"`
+	CodeRefs               Optional[[]string]              `json:"code_refs,omitempty"`
+	Transitive             Optional[bool]                  `json:"transitive,omitempty"`
+	Status                 *string                         `json:"status,omitempty"`
+	Cardinality            *string                         `json:"cardinality,omitempty"`
+	Inverse                Optional[string]                `json:"inverse,omitempty"`
+	Direction              Optional[string]                `json:"direction,omitempty"`
+	AuthorityClass         Optional[string]                `json:"authority_class,omitempty"`
+	FromTypes              Optional[[]string]              `json:"from_types,omitempty"`
+	ToTypes                Optional[[]string]              `json:"to_types,omitempty"`
+	Attributes             Optional[[]RelationAttributeIn] `json:"attributes,omitempty"`
+	Aliases                Optional[[]string]              `json:"aliases,omitempty"`
+	Entity                 Optional[EntitySpec]            `json:"entity,omitempty"`
+	IfMatchSHA256          Optional[string]                `json:"if_match_sha256,omitempty"`
+	IfMatchInheritedSHA256 Optional[string]                `json:"if_match_inherited_sha256,omitempty"`
+	IncludePerItem         json.RawMessage                 `json:"include_per_item,omitempty"`
 }
 
 // NamespaceRegisterOntologyOutput is the response from namespace.register_ontology.
@@ -20101,6 +20103,8 @@ type NamespaceRegisterOntologyOutput struct {
 	Status      string                  `json:"status"`
 	Previous    Optional[OntologyEntry] `json:"previous,omitempty"`
 	Entry       Optional[OntologyEntry] `json:"entry,omitempty"`
+	SHA256      *string                 `json:"sha256,omitempty"`
+	Written     *bool                   `json:"written,omitempty"`
 }
 
 // NamespaceRegisterOutput is the response from namespace.register.
@@ -20648,6 +20652,7 @@ type OntologyEntry struct {
 	Rejected         *bool                `json:"rejected,omitempty"`
 	Delivered        *bool                `json:"delivered,omitempty"`
 	Entity           Optional[EntitySpec] `json:"entity,omitempty"`
+	SHA256           *string              `json:"sha256,omitempty"`
 }
 
 // OntologyRef is a model used by Loom operations.

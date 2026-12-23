@@ -6,9 +6,11 @@ retry, `--json` per subcommand, and the exit codes."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shlex
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -49,8 +51,14 @@ def _term(
         "code_refs_hidden": 0,
         "transitive": False,
         "rejected": False,
+        "sha256": _sha(name),
         **fields,
     }
+
+
+def _sha(name: str) -> str:
+    """A stand-in for the digest the list serves for the term."""
+    return hashlib.sha256(name.encode()).hexdigest()
 
 
 def _shown(ref: str) -> str:
@@ -60,8 +68,8 @@ def _shown(ref: str) -> str:
 
 class Server:
     """namespace.list_ontology over `terms` (the names filter folded as the server folds
-    it), and a register that answers the term as sent; `refusal` answers the register
-    instead. namespace.try_ontology answers `tried`, or the 404 of a server without the
+    it), and a register that answers the term as sent, `written` as set; `refusal` answers
+    the register instead. namespace.try_ontology answers `tried`, or the 404 of a server without the
     route. Records each body sent."""
 
     def __init__(self, *terms: dict[str, Any]) -> None:
@@ -70,6 +78,7 @@ class Server:
         self.refusal: tuple[int, dict[str, Any]] | None = None
         self.ignored: list[str] = []
         self.degraded: list[str] = []
+        self.written = True
         # The caller's grants, as namespace.list_mine answers them: none known by default.
         self.roles: list[dict[str, Any]] = []
         # The answers of namespace.confirm_ontology, in order.
@@ -130,6 +139,8 @@ class Server:
             "status": status,
             "previous": stored,
             "entry": entry,
+            "sha256": entry["sha256"],
+            "written": self.written,
         }
         return answer | ({"ignored_args": self.ignored} if self.ignored else {})
 
@@ -302,6 +313,7 @@ def test_set_prints_a_field_diff_and_sends_nothing_without_apply(
             "description": "A paying account.",
             "status": "accepted",
             "usage_notes": "",
+            "if_match_sha256": _sha("customer"),
         },
         "preview": None,
         "new": False,
@@ -333,7 +345,8 @@ def test_set_apply_sends_the_stored_fields_back_with_the_changed_ones(
         "--apply",
     )
     assert (code, err) == (0, "")
-    # A kept ref goes back in its id form, and the pending term stays pending.
+    # A kept ref goes back in its id form, the pending term stays pending, and the save
+    # is only over the term as read.
     assert _sent(server.bodies(REGISTER)[0]) == {
         "kind": "entity_type",
         "name": "invoice",
@@ -341,6 +354,7 @@ def test_set_apply_sends_the_stored_fields_back_with_the_changed_ones(
         "status": "pending",
         "usage_notes": "Net of tax.",
         "code_refs": [f"{BILLING}:models/invoice.py#Invoice", "acme/billing:models/line.py"],
+        "if_match_sha256": _sha("invoice"),
     }
     assert out == (
         "Registered entity type invoice (pending). Code: acme/billing:models/invoice.py#Invoice, "
@@ -407,14 +421,12 @@ def test_set_of_a_new_name_says_what_apply_adds(
         "custmer is not registered: --apply adds a new attribute custmer (pending)."
     )
     code, out, _ = _run(capsys, "set", "custmer", "--json")
-    assert json.loads(out) == {
-        "register_ontology": {"kind": "entity_type", "name": "custmer"},
-        "preview": None,
-        "new": True,
-    }
+    # Added only while no term has the name.
+    new = {"kind": "entity_type", "name": "custmer", "if_match_sha256": "absent"}
+    assert json.loads(out) == {"register_ontology": new, "preview": None, "new": True}
     code, out, _ = _run(capsys, "set", "custmer", "--apply")
     assert (code, out) == (0, "Added entity type custmer (accepted).\n")
-    assert _sent(server.bodies(REGISTER)[-1]) == {"kind": "entity_type", "name": "custmer"}
+    assert _sent(server.bodies(REGISTER)[-1]) == new
     code, out, _ = _run(capsys, "set", "custmer", "--apply", "--json")
     assert json.loads(out)["new"] is True and json.loads(out)["registered"] is True
 
@@ -432,12 +444,14 @@ def test_retire_and_restore_change_the_status_alone(
             "name": "customer",
             "description": "A paying account.",
             "status": "tombstoned",
+            "if_match_sha256": _sha("customer"),
         }
     }
     code, out, _ = _run(capsys, "retire", "customer", "--apply")
     assert (code, out) == (0, "Retired customer.\n")
     # The vocabulary fields are not sent, so the register keeps them.
-    assert set(_sent(server.bodies(REGISTER)[-1])) == {"kind", "name", "description", "status"}
+    sent = set(_sent(server.bodies(REGISTER)[-1]))
+    assert sent == {"kind", "name", "description", "status", "if_match_sha256"}
     code, _, err = _run(capsys, "restore", "customer")
     assert (code, err) == (0, "loom ontology restore: customer is accepted; nothing to restore\n")
     server.terms = [_term("customer", status="tombstoned")]
@@ -492,6 +506,55 @@ def test_an_older_server_is_said_as_such(
         "loom ontology: not applied by this server: usage_notes; the server stored the call "
         "without it\n"
     )
+
+
+def test_a_save_over_a_term_changed_after_it_was_read_stops_naming_who(
+    wired: Callable[..., Server], capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = wired(CUSTOMER)
+    at = (datetime.now(UTC) - timedelta(minutes=12, seconds=30)).isoformat()
+    moved = {"reason": "ontology_entry_moved", "current_sha256": "f" * 64}
+    server.refusal = (
+        409,
+        {
+            "detail": {
+                "code": "PRECONDITION_FAILED",
+                "message": "customer changed since it was read: ...",
+                **moved,
+                "changed_by": "ann@example.com",
+                "changed_at": at,
+            }
+        },
+    )
+    for action, flags in (("set", ["--usage-notes", "x"]), ("retire", [])):
+        code, _, err = _run(capsys, action, "customer", *flags, "--apply")
+        assert code == 1
+        assert err == (
+            f"loom ontology {action}: customer changed in billing after it was read "
+            f"(ann@example.com, 12 min ago); run `loom ontology {action} customer --org acme "
+            "--namespace billing` again\n"
+        )
+        assert server.bodies(REGISTER)[-1]["if_match_sha256"] == _sha("customer")
+    # Another refusal of the register is the server's own.
+    server.refusal = (409, {"detail": {"code": "PRECONDITION_FAILED", "message": "no"}})
+    code, _, err = _run(capsys, "set", "customer", "--usage-notes", "x", "--apply")
+    assert code == 1 and "after it was read" not in err
+
+
+def test_a_save_that_changes_nothing_says_so_and_an_older_listing_sends_no_digest(
+    wired: Callable[..., Server], capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = wired(CUSTOMER)
+    server.written = False
+    code, out, _ = _run(capsys, "set", "customer", "--alias", "client", "--apply")
+    assert (code, out) == (0, "customer already stores this; nothing changed.\n")
+    code, out, _ = _run(capsys, "retire", "customer", "--apply")
+    assert (code, out) == (0, "customer already stores this; nothing changed.\n")
+    # A server a release behind lists no digest: the save sends none it could not check.
+    server.terms = [{k: v for k, v in CUSTOMER.items() if k != "sha256"}]
+    for argv in (["set", "customer", "--usage-notes", "x"], ["retire", "customer"]):
+        assert _run(capsys, *argv, "--apply")[0] == 0
+        assert "if_match_sha256" not in server.bodies(REGISTER)[-1]
 
 
 def test_a_refused_code_ref_is_named_as_sent(

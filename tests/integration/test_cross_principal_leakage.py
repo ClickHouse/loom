@@ -7979,6 +7979,7 @@ async def _stale_vocabulary_entry(r: _AnchoredRepo, ns: str, commit: str) -> Non
             "code_refs": [changed, unresolved],
             "transitive": 0,
             "ever_accepted": 1,
+            "entity_spec": "",
         }
     )
     entry = {

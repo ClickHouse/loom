@@ -13,7 +13,7 @@ relation verbs, so a seed relation counts only once the namespace registers it.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from functools import lru_cache
 from types import MappingProxyType
@@ -21,6 +21,10 @@ from typing import Literal
 
 from server.identity.domain.relations import RelationDef
 from server.memory.domain.graph_quality import CARDINALITY_MANY, CARDINALITY_ONE, lemma_relation
+
+Role = Literal["name", "alias", "inverse"]
+# A verb's spelling with what it is to that verb: (verb name, spelling, role).
+Spelled = tuple[str, str, Role]
 
 
 @lru_cache(maxsize=65_536)
@@ -41,6 +45,20 @@ class Resolved:
 
 
 @dataclass(frozen=True, slots=True)
+class Collision:
+    """Why a register refuses a relation verb's spelling (`RelationMap.collides`)."""
+
+    reason: Literal["relation_spelling_taken", "relation_name_unstorable"]
+    spelling: str  # the spelling refused
+    field: str  # where the request holds it: name, inverse or aliases[i]
+    stored: str  # the form the triple writer would store it in
+    # relation_spelling_taken: the verb that holds the form, and its spelling stored so
+    other: str = ""
+    other_spelling: str = ""
+    role: Role | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class RelationMap:
     # stored form -> (registered name, whether the form reads the relation from its other end)
     by_stored: Mapping[str, tuple[str, bool]]
@@ -52,6 +70,9 @@ class RelationMap:
     collisions: Mapping[str, tuple[str, ...]]
     # `cardinality()`, built once with the map: every write with relations reads it
     _cardinality: Mapping[str, str] = field(repr=False)
+    # stored form -> the spellings of accepted or pending verbs stored so, collisions
+    # included: the forms a new spelling may not take (`collides`)
+    claims: Mapping[str, tuple[Spelled, ...]] = field(default_factory=dict, repr=False)
 
     def resolve(self, stored: str) -> Resolved | None:
         """The accepted verb with a spelling stored as `stored` (`lemma_relation` of the
@@ -72,21 +93,69 @@ class RelationMap:
         triple stored under the inverse has the other end as its subject."""
         return self._cardinality
 
+    def collides(self, candidate: RelationDef, *, known: Collection[str] = ()) -> Collision | None:
+        """Why `candidate`, as the registry serves it, may not be stored, or None: a spelling
+        stored as one character or none (the writer keeps no such verb), as a form another
+        accepted or pending verb holds, or as a form `candidate` reads from both ends. The
+        spellings in `known`, those the stored term already spells, are not checked again,
+        so a collision stored before this check never blocks an edit of the term."""
+        spelled = _fields(candidate)
+        forms: dict[str, list[tuple[str, bool, str]]] = {}
+        for spelling, is_inverse, at in spelled:
+            forms.setdefault(stored_form(spelling), []).append((spelling, is_inverse, at))
+        for spelling, is_inverse, at in spelled:
+            if spelling in known:
+                continue
+            stored = stored_form(spelling)
+            if len(stored) <= 1:
+                return Collision("relation_name_unstorable", spelling, at, stored)
+            # Read as stated and from the other end at once, the form has no orientation.
+            twin = next((o for o in forms[stored] if o[1] != is_inverse), None)
+            others = (c for c in self.claims.get(stored, ()) if c[0] != candidate.name)
+            taken = (
+                (candidate.name, twin[0], _role_at(twin[2]))
+                if twin is not None
+                else min(others, default=None)
+            )
+            if taken is not None:
+                verb, other, role = taken
+                return Collision("relation_spelling_taken", spelling, at, stored, verb, other, role)
+        return None
+
+
+def _fields(rel: RelationDef) -> list[tuple[str, bool, str]]:
+    """(spelling, is_inverse, request path) of each of `rel`'s spellings."""
+    out = [(rel.name, False, "name")]
+    if rel.inverse and rel.inverse != rel.name:
+        out.append((rel.inverse, True, "inverse"))
+    out.extend((alias, False, f"aliases[{i}]") for i, alias in enumerate(rel.aliases))
+    return out
+
+
+def _role_at(at: str) -> Role:
+    return "name" if at == "name" else "inverse" if at == "inverse" else "alias"
+
 
 def build(defs: Iterable[RelationDef]) -> RelationMap:
-    """The map of the accepted definitions among `defs`; the others claim nothing."""
-    accepted = {d.name: d for d in defs if d.status == "accepted"}
-    claims: dict[str, set[tuple[str, bool]]] = {}
+    """The map of the accepted definitions among `defs`; a pending one only claims its forms
+    for `collides`, and the others claim nothing."""
+    live = [d for d in defs if d.status in ("accepted", "pending")]
+    accepted = {d.name: d for d in live if d.status == "accepted"}
+    spelled: dict[str, list[Spelled]] = {}
+    for d in live:
+        for spelling, _is_inverse, at in _fields(d):
+            spelled.setdefault(stored_form(spelling), []).append((d.name, spelling, _role_at(at)))
+    held: dict[str, set[tuple[str, bool]]] = {}
     for d in accepted.values():
         for spelling, is_inverse in d.spellings():
             stored = stored_form(spelling)
             # One character or none stores no verb (`graph_quality.triple_kept`).
             if len(stored) > 1:
-                claims.setdefault(stored, set()).add((d.name, is_inverse))
+                held.setdefault(stored, set()).add((d.name, is_inverse))
     by_stored: dict[str, tuple[str, bool]] = {}
     forward: dict[str, set[str]] = {}
     collisions: dict[str, tuple[str, ...]] = {}
-    for stored, claimants in claims.items():
+    for stored, claimants in held.items():
         if len(claimants) > 1:
             collisions[stored] = tuple(sorted({name for name, _ in claimants}))
             continue
@@ -107,4 +176,5 @@ def build(defs: Iterable[RelationDef]) -> RelationMap:
         defs=MappingProxyType(accepted),
         collisions=MappingProxyType(collisions),
         _cardinality=MappingProxyType(declared),
+        claims=MappingProxyType({stored: tuple(names) for stored, names in spelled.items()}),
     )

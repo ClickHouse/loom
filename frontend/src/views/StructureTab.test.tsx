@@ -1001,6 +1001,53 @@ describe("StructureTab team vocabulary", () => {
     );
   });
 
+  // Fails if a row action or its Undo lands over a change made since the list was read, or
+  // is said as a failure with no way on.
+  it("says who changed a term a row action or its Undo was refused over, and reads the list again", async () => {
+    const customer = term("entity_type", "Customer", { sha256: "a".repeat(64) });
+    listed(customer);
+    signIn("admin");
+    const moved = new ApiError({
+      status: 409,
+      code: "PRECONDITION_FAILED",
+      message: "Customer changed since it was read",
+      detail: {
+        reason: "ontology_entry_moved",
+        current_sha256: "c".repeat(64),
+        changed_by: "ann@acme.com",
+        changed_at: new Date(Date.now() - 3 * 60_000 - 5_000).toISOString(),
+      },
+    });
+    vi.mocked(api.registerOntologyTerm).mockRejectedValueOnce(moved);
+    render(<StructureTab />);
+    const retire = await screen.findByRole("button", { name: "Retire Customer" });
+    const reads = vi.mocked(api.listOntology).mock.calls.length;
+    await userEvent.click(retire);
+    const said = "ann@acme.com changed Customer 3m ago, after this list was read; try again on the updated row.";
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(said, "info"));
+    expect(api.registerOntologyTerm).toHaveBeenCalledWith(expect.objectContaining(scope), customer, {
+      status: "tombstoned",
+    });
+    await waitFor(() => expect(vi.mocked(api.listOntology).mock.calls.length).toBeGreaterThan(reads));
+    expect(toastError).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Retire Customer" })).toHaveFocus();
+    // The retry lands, and its Undo goes only over the term as the retire left it.
+    vi.mocked(api.registerOntologyTerm)
+      .mockResolvedValueOnce({ registered: true, sha256: "b".repeat(64) })
+      .mockRejectedValueOnce(moved);
+    await userEvent.click(screen.getByRole("button", { name: "Retire Customer" }));
+    toastAction("Retired Customer.").run();
+    await waitFor(() =>
+      expect(api.registerOntologyTerm).toHaveBeenLastCalledWith(
+        expect.objectContaining(scope),
+        expect.objectContaining({ name: "Customer", sha256: "b".repeat(64) }),
+        { status: "accepted" },
+      ),
+    );
+    await waitFor(() => expect(vi.mocked(toast).mock.calls.filter((c) => c[0] === said)).toHaveLength(2));
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
   // A pending term accepted before is retired by a Reject, not rejected: the toast and the
   // row follow the answer.
   it.each([

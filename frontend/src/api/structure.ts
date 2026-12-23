@@ -328,6 +328,10 @@ export interface OntologyEntry extends Partial<RelationFields> {
   /** An entity type's entity kind spec; null or unset when it has none, and unset from a
    *  server that predates entity kinds. */
   entity?: EntitySpec | null;
+  /** Digest of the namespace's own row for the term, `absent` when it stores none: a save
+   *  sends it back so it lands only over the term as read. Unset from a server a release
+   *  behind. */
+  sha256?: string;
 }
 
 /** Whether agents are told the namespace's terms, from a list of every accepted term
@@ -417,8 +421,36 @@ export interface TermChanges extends Partial<RelationFields> {
   entity?: EntitySpec | null;
 }
 
-/** The term a save is of: the stored one, or the kind and name of a new one. */
-export type TermKey = Pick<OntologyEntry, "kind" | "name" | "description" | "cardinality" | "status">;
+/** The term a save is of: the stored one, or the kind and name of a new one (`sha256`
+ *  `absent`, so it is added only while no term has the name). */
+export type TermKey = Pick<OntologyEntry, "kind" | "name" | "description" | "cardinality" | "status" | "sha256">;
+
+/** What a save answers: the term as stored, its digest, and `written: false` when the term
+ *  already stood as sent and nothing was stored. */
+export interface RegisterAnswer {
+  registered: boolean;
+  entry?: OntologyEntry | null;
+  sha256?: string;
+  written?: boolean;
+  ignored_args?: string[];
+}
+
+/** Who changed a term after it was read, from a save's 409 (`ontology_entry_moved`): the
+ *  digest the term holds now, which a save over the change sends, and who changed it when
+ *  (both "" for a term no longer stored). */
+export interface TermMoved {
+  sha256: string;
+  changed_by: string;
+  changed_at: string;
+}
+
+/** The change a save was refused over, null for any other failure. */
+export function termMoved(e: unknown): TermMoved | null {
+  if (!(e instanceof ApiError) || e.status !== 409 || e.detail.reason !== "ontology_entry_moved") return null;
+  const text = (v: unknown) => (typeof v === "string" ? v : "");
+  const d = e.detail;
+  return { sha256: text(d.current_sha256), changed_by: text(d.changed_by), changed_at: text(d.changed_at) };
+}
 
 /** How a not-applied line names each optional field a server can ignore. */
 const FIELD_LABELS: Readonly<Record<string, string>> = {
@@ -439,18 +471,27 @@ const FIELD_LABELS: Readonly<Record<string, string>> = {
  *  cardinality and status with what it is sent, and stores an omitted status as accepted,
  *  so all three are always sent: the stored ones unless `changes` changes them (an edit of a
  *  pending term's notes leaves it pending). The other fields are sent only when changed,
- *  and a field the server ignored throws NotAppliedError (the rest was stored). */
+ *  and a field the server ignored throws NotAppliedError (the rest was stored). The term's
+ *  `sha256`, when it has one, goes as `if_match_sha256`: a term changed since it was read
+ *  is refused with 409 (`termMoved`), and a server a release behind saves without the
+ *  check, as before it. */
 export async function registerOntologyTerm(
   id: Scope,
   term: TermKey,
   changes: TermChanges = {},
-): Promise<{ registered: boolean; entry?: OntologyEntry | null; ignored_args?: string[] }> {
+): Promise<RegisterAnswer> {
   const { description = term.description, cardinality = term.cardinality, status = term.status, ...fields } = changes;
   const sent = Object.keys(fields).filter((k) => fields[k as keyof typeof fields] !== undefined);
-  const answer = await post<{ registered: boolean; entry?: OntologyEntry | null; ignored_args?: string[] }>(
-    "/v1/namespace.register_ontology",
-    { ...scope(id), kind: term.kind, name: term.name, description, cardinality, status, ...fields },
-  );
+  const answer = await post<RegisterAnswer>("/v1/namespace.register_ontology", {
+    ...scope(id),
+    kind: term.kind,
+    name: term.name,
+    description,
+    cardinality,
+    status,
+    ...fields,
+    ...(term.sha256 ? { if_match_sha256: term.sha256 } : {}),
+  });
   return requireApplied("namespace.register_ontology", answer, sent, { labels: FIELD_LABELS });
 }
 

@@ -3038,6 +3038,8 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         "namespace.register_ontology",
         &[
             ("code_refs", ""),
+            ("if_match_inherited_sha256", ""),
+            ("if_match_sha256", ""),
             ("transitive", ""),
             ("usage_notes", ""),
             ("audience", "audience"),
@@ -110406,6 +110408,8 @@ pub struct OntologyEntry {
     pub delivered: bool,
     #[serde(default = "default_ontology_entry_entity")]
     pub entity: Option<EntitySpec>,
+    #[serde(default = "default_ontology_entry_sha256")]
+    pub sha256: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -112086,6 +112090,10 @@ pub struct NamespaceRegisterOntologyOutput {
     pub previous: Option<OntologyEntry>,
     #[serde(default = "default_namespace_register_ontology_output_entry")]
     pub entry: Option<OntologyEntry>,
+    #[serde(default = "default_namespace_register_ontology_output_sha256")]
+    pub sha256: String,
+    #[serde(default = "default_namespace_register_ontology_output_written")]
+    pub written: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -112462,6 +112470,18 @@ pub struct NamespaceRegisterOntologyInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub if_match_sha256: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub if_match_inherited_sha256: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl NamespaceRegisterOntologyInput {
@@ -112486,6 +112506,8 @@ impl NamespaceRegisterOntologyInput {
             attributes: None,
             aliases: None,
             entity: None,
+            if_match_sha256: None,
+            if_match_inherited_sha256: None,
             include_per_item: None,
         }
     }
@@ -112606,6 +112628,25 @@ impl NamespaceRegisterOntologyInput {
     }
     pub fn entity_null(mut self) -> Self {
         self.entity = Some(None);
+        self
+    }
+    pub fn if_match_sha256(mut self, if_match_sha256: impl Into<String>) -> Self {
+        self.if_match_sha256 = Some(Some(if_match_sha256.into()));
+        self
+    }
+    pub fn if_match_sha256_null(mut self) -> Self {
+        self.if_match_sha256 = Some(None);
+        self
+    }
+    pub fn if_match_inherited_sha256(
+        mut self,
+        if_match_inherited_sha256: impl Into<String>,
+    ) -> Self {
+        self.if_match_inherited_sha256 = Some(Some(if_match_inherited_sha256.into()));
+        self
+    }
+    pub fn if_match_inherited_sha256_null(mut self) -> Self {
+        self.if_match_inherited_sha256 = Some(None);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -158503,6 +158544,9 @@ fn default_entity_spec_person() -> bool {
 fn default_ontology_entry_entity() -> Option<EntitySpec> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_ontology_entry_sha256() -> String {
+    serde_json::from_str("\"absent\"").expect("schema default")
+}
 fn default_namespace_list_ontology_output_delivery() -> Option<VocabularyDelivery> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -158535,6 +158579,12 @@ fn default_namespace_register_ontology_output_previous() -> Option<OntologyEntry
 }
 fn default_namespace_register_ontology_output_entry() -> Option<OntologyEntry> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_register_ontology_output_sha256() -> String {
+    serde_json::from_str("\"absent\"").expect("schema default")
+}
+fn default_namespace_register_ontology_output_written() -> bool {
+    serde_json::from_str("true").expect("schema default")
 }
 fn default_namespace_restore_output_publication_pending() -> bool {
     serde_json::from_str("false").expect("schema default")

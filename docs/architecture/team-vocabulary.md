@@ -48,13 +48,23 @@ A resolved ref carries its definition's kind and signature: the signatures of th
 
 1. a field the kind does not take: `transitive` off a relation verb, `aliases` on an attribute, another relation field off a relation verb;
 2. the fleet gates: the relation registry's for a relation field, `VOCABULARY_MIGRATION`'s, uncached, for `usage_notes`, `code_refs`, `transitive` or an entity type's `aliases` ([rolling upgrade](#rolling-upgrade)), and for `code_refs` also `code_refs.require_code_refs_writable`, the one gate every writer of refs asks, read at most once per 30 s per process;
-3. the stored entry, the namespace's snapshot rows where a check reads them, and the entry's live ref rows, under sequential consistency;
-4. `description_too_long` for a new or changed description over 4000 characters;
-5. a relation's definition and count checks;
-6. `alias_taken` and `name_taken` against the other accepted entries, with the aliases the list serves on both sides (`_served_aliases`: a relation verb that follows the seed has the seed's), for the name of a new entry or of one never accepted (`ever_accepted` 0) that the write accepts, and for the aliases the entry serves after the write, on such a write and on one that sends aliases or relation fields, which decide them: a write that first stores a seed relation is checked with the seed's aliases. A write that stores the entry retired checks nothing, as a retired entry matches no words, so a draft is always rejected; a status change of an entry accepted before checks nothing, so a collision stored earlier never blocks a retire or a restore. A refusal that names a fix on the term holding the word names removing the alias from that term where no third term holds a word that folds as it (`holders`, which counts a term once however many of its words fold alike) and `_frees` finds that the removal frees the word, judged from the register that removal makes, and that term's retire otherwise. A register of a relation this server cannot read (`_unreadable`) that sends fewer than all seven relation fields is refused `relation_unreadable`, the alias removal and the retire included, so no refusal names a command on it. A name such a relation holds is refused `name_taken` where that relation holds the word as its name and `alias_taken` where it holds it as an alias, with the `name_unreadable` text naming it, even when a readable term holds the name too, since retiring the readable term would leave it held;
-7. the refs: the sent ones resolved, then the stored refs the writer cannot read appended, never dropped; `code_refs_max` counts both;
-8. the insert, and the snapshot dropped (`_forget`);
-9. when the refs or whether the entry is accepted changed, its ref rows, in the code namespace of every ref before and after and of every live row, under their leases ([writers](#writers-and-the-refs-lease)). The registry row is written first and is the source of truth: a register never fails for a held lease, and a notes, alias or flag change takes no lease.
+3. the namespace's vocabulary claim ([saves of one namespace](#saves-of-one-namespace)), held from here to the insert;
+4. under it and under sequential consistency, one statement for the rows the checks read (`store.ontology.read_layers`): every accepted row and every relation verb, with an entity type's description cut to the characters the snapshot keeps, and the term's own row whole at any status; then the entry's live ref rows. The cached snapshot is not read, so a row another replica stored is checked;
+5. `description_too_long` for a new or changed description over 4000 characters;
+6. the save's digests ([the digest](#the-digest)): a save that would store the entry as it stands writes nothing and answers `written: false`; an `if_match_sha256` that is not the entry's digest is refused 409 `ontology_entry_moved`, with `changed_by` and `changed_at` from the stored row and `current_sha256`; an `if_match_inherited_sha256` that is not the inherited term's is refused 409 `inherited_entry_moved`;
+7. a relation's definition check, its stored forms (`RelationMap.collides` over the map built from the rows read, in which every accepted or pending relation verb claims the stored form of each spelling): a spelling another verb claims is refused `relation_spelling_taken` and one with a stored form of one character or none `relation_name_unstorable`, a spelling the stored entry already has is not checked again and a retire checks nothing; then the count check;
+8. `alias_taken` and `name_taken` against the other accepted entries, with the aliases the list serves on both sides (`_served_aliases`: a relation verb that follows the seed has the seed's), for the name of a new entry or of one never accepted (`ever_accepted` 0) that the write accepts, and for the aliases the entry serves after the write, on such a write and on one that sends aliases or relation fields, which decide them: a write that first stores a seed relation is checked with the seed's aliases. A write that stores the entry retired checks nothing, as a retired entry matches no words, so a draft is always rejected; a status change of an entry accepted before checks nothing, so a collision stored earlier never blocks a retire or a restore. A refusal that names a fix on the term holding the word names removing the alias from that term where no third term holds a word that folds as it (`holders`, which counts a term once however many of its words fold alike) and `_frees` finds that the removal frees the word, judged from the register that removal makes, and that term's retire otherwise. A register of a relation this server cannot read (`_unreadable`) that sends fewer than all seven relation fields is refused `relation_unreadable`, the alias removal and the retire included, so no refusal names a command on it. A name such a relation holds is refused `name_taken` where that relation holds the word as its name and `alias_taken` where it holds it as an alias, with the `name_unreadable` text naming it, even when a readable term holds the name too, since retiring the readable term would leave it held;
+9. the refs: the sent ones resolved, then the stored refs the writer cannot read appended, never dropped; `code_refs_max` counts both;
+10. the insert, and the snapshot dropped (`_forget`); the claim is released;
+11. when the refs or whether the entry is accepted changed, its ref rows, in the code namespace of every ref before and after and of every live row, under their leases ([writers](#writers-and-the-refs-lease)). The registry row is written first and is the source of truth: a register never fails for a held lease, and a notes, alias or flag change takes no lease.
+
+### Saves of one namespace
+
+`ontology_lease.scope_lease` holds the lease `namespace-ontology:["<org>","<namespace>"]` (`server.core.leases.holding`, a 30 s claim with `settle_writes`), so two saves of one namespace take turns: the second reads the rows the first stored, and a notes change and an alias change of one term both land. A save waits up to 5 s for the claim and then answers 503 `OVERLOADED` with `retry_after_s` 1; an unreachable lease store or a claim lost before the insert fails the save with nothing written. The ref rows are written after the claim is released, under their own leases.
+
+### The digest
+
+`server/identity/domain/ontology_hash.py` gives each entry a digest, `term_sha256`: the sha256 of the compact, key-sorted JSON of the fields that decide what the term means (`HASHED`), with the aliases, endpoint types and code refs sorted and every field at its default left out, so a field added later with a default leaves earlier digests alone. The code refs enter as the id forms the reader can read and the count of the others, as the list serves them. A term the namespace stores no row for is `absent`. The list serves it as each entry's `sha256` and the register as its answer's; a save sends it back as `if_match_sha256`. In this release the inherited term of `if_match_inherited_sha256` is the seed relation of the name; another name has none, `absent`.
 
 ## The refs table
 
@@ -190,6 +200,8 @@ The register's audit subject holds before and after of the entry without free te
 
 ## Rolling upgrade
 
+A build before the vocabulary claim saves without it, so its save is not ordered against this build's; it ignores `if_match_sha256` and `if_match_inherited_sha256`, names them in `ignored_args`, and the SDKs raise `NotAppliedError` (`APPLIED_FIELDS`). The dashboard takes its answer as saved, as before the check existed; `loom ontology` says the server stored the call without it and exits 1.
+
 A build before the migration rewrites a row without the four columns, which resets them. So the register stores a vocabulary field only once `machines.fleet_at` says every live replica runs `VOCABULARY_MIGRATION`; before then it answers 503 `rollout_incomplete`, and no row holds a vocabulary value while that build serves. An older build names the three fields and the list's `names` in `ignored_args`, and the SDKs raise `NotAppliedError` (`APPLIED_FIELDS`). The full rule is [entry 582](rolling-upgrades.md#the-rules). Delivery stores nothing; what an older replica answers while N serves is [entry 590](rolling-upgrades.md#the-rules).
 
 A build before the refs table writes no ref row: its register changes an entry's refs or status and leaves the rows as they were. So a register stores `code_refs` only once every live replica runs `CODE_REFS_MIGRATION` (316, `code_refs.require_code_refs_writable`). A register an older replica serves after that is repaired by the next reconcile pass, within the hour; until then every reader keeps only the rows of an accepted entry that still stores the ref, so an orphan row is never shown. An older replica runs neither worker and has no `ontology_code_refs.purge` step, so a retirement whose saga it runs leaves the rows, which the reconcile pass deletes. The full rule is [entry 588](rolling-upgrades.md#the-rules).
@@ -201,7 +213,9 @@ A build before the refs table writes no ref row: its register changes an entry's
 - `server/identity/domain/code_refs.py`: `parse_ref`, the stored and display forms.
 - `server/identity/app/code_refs.py`: `resolve_refs`, `readable_repo_ids`, the refusal texts.
 - `server/identity/app/namespace_ontology.py`: the register, the list, `load_snapshot`, the audit subject.
-- `server/identity/domain/relation_map.py`: `build`, `RelationMap.resolve`, `RelationMap.cardinality`.
+- `server/identity/app/ontology_lease.py`: the namespace's vocabulary claim.
+- `server/identity/domain/ontology_hash.py`: `term_sha256`, `form`.
+- `server/identity/domain/relation_map.py`: `build`, `RelationMap.resolve`, `RelationMap.cardinality`, `RelationMap.collides`.
 - `server/identity/store/ontology_refs.py`: the refs table's statements and rows.
 - `server/identity/domain/ontology_refs.py`: `material_change`, `shown_state`, `worst`, `direct_members`.
 - `server/identity/app/ontology_refs.py`: `writer_leases`, `reconcile_entry`, owed items, the reconcile pass.
@@ -221,6 +235,7 @@ A build before the refs table writes no ref row: its register changes an entry's
 ## Invariants
 
 - Every name check compares `key_text`; the fixture pins it.
+- Two saves of one namespace's vocabulary never interleave between the read their checks use and their insert.
 - A write never drops a stored ref its writer cannot read.
 - A reader is never told the name of a repository it cannot read, nor whether it exists.
 - No row holds a vocabulary value while a replica of an earlier build serves.

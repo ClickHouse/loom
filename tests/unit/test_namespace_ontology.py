@@ -22,15 +22,15 @@ import pytest
 from server.auth import authz, machines
 from server.auth import context as auth_ctx
 from server.core.ch import sequential_reads_active
-from server.core.errors import OverloadedError, ValidationError
+from server.core.errors import OverloadedError, PreconditionFailedError, ValidationError
 from server.identity.api.models_namespace_catalog import (
     NamespaceListOntologyInput,
     NamespaceRegisterOntologyInput,
     OntologyKind,
 )
-from server.identity.app import code_refs, ontology_refs
+from server.identity.app import code_refs, ontology_lease, ontology_refs
 from server.identity.app import namespace_ontology as onto
-from server.identity.domain import relation_map, relations
+from server.identity.domain import ontology_hash, relation_map, relations
 from server.identity.domain.vocabulary import (
     CODE_REFS_MIGRATION,
     DESCRIPTION_CHARS,
@@ -40,6 +40,7 @@ from server.identity.store import ontology as store
 from server.operations.base import Role
 from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.claims_fake import memory_claims
 from tests.unit.ontology_refs_fake import RefsTable
 from tests.unit.ontology_refs_fake import row as ref_row
 from tests.unit.test_cli_curator import _wired
@@ -69,6 +70,7 @@ class Ontology:
         self.ch = RecordingCH()
         self.verb_reads: list[bool] = []
         self.ch.on("AND name = {name:String}", self._entry)
+        self.ch.on("IN {keys:Array(Tuple(String, String))}", self._layers)
         self.ch.on("leftUTF8(description", self._snapshot)
         self.ch.on("kind = 'relation_verb' ORDER BY namespace", self._verbs)
         self.ch.on("FROM loom.namespace_ontology FINAL", self._entries)
@@ -120,6 +122,24 @@ class Ontology:
             and r["kind"] == "relation_verb"
         ]
 
+    def _layers(self, _sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        keys = {tuple(k) for k in params["keys"]}
+        cut = params["chars"]
+        return [
+            r
+            | {
+                "description": r["description"]
+                if (r["kind"], r["name"]) in keys
+                else r["description"][:cut]
+                if r["kind"] == "entity_type"
+                else ""
+            }
+            for r in self._scoped(params)
+            if r["status"] == "accepted"
+            or r["kind"] == "relation_verb"
+            or (r["kind"], r["name"]) in keys
+        ]
+
     def _entries(self, _sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         return [
             r
@@ -132,6 +152,8 @@ class Ontology:
 @pytest.fixture
 def table(monkeypatch: pytest.MonkeyPatch) -> Ontology:
     onto._ontology_cache.clear()
+    # The scope's claim, held in process memory: the fake has no lease table.
+    memory_claims(monkeypatch)
     return Ontology(monkeypatch)
 
 
@@ -360,13 +382,32 @@ async def test_a_bad_definition_is_refused_with_its_text(table: Ontology, fleet:
 
 
 @pytest.mark.parametrize("status", ["accepted", "pending", "tombstoned"])
-async def test_a_memory_verb_of_an_inverse_spelling_leaves_the_relation_editable(
+async def test_a_memory_verb_of_an_inverse_spelling_leaves_the_relation_editable_once_retired(
     table: Ontology, fleet: list[int], clock: list[datetime], status: str
 ) -> None:
+    # Links read `fixed_by` as the inverse of `fixes` whatever the memory verb's status. In
+    # memory facts both store as `fix_by`, so a live memory verb refuses the relation: the
+    # triple writer could not tell its facts from the inverse's.
     await _register(name="fixed_by", status=status)
     ix = await onto.load_relations("acme", "eng")
     assert ix.spellings["fixed_by"] == ("fixes", True)
-    out = await _register(name="fixes", inverse="fixed_by", direction="item:change->item:issue")
+    fixes = {"name": "fixes", "inverse": "fixed_by", "direction": "item:change->item:issue"}
+    if status != "tombstoned":
+        with pytest.raises(ValidationError) as refused:
+            await _register(**fixes)
+        extra = refused.value.extra
+        assert (extra["reason"], extra["field"], extra["other"]) == (
+            "relation_spelling_taken",
+            "inverse",
+            "fixed_by",
+        )
+        assert refused.value.message == (
+            "Not registered: fixed_by would be stored as the same verb as fixed_by (a "
+            "relation); choose another spelling."
+        )
+        clock[0] += timedelta(seconds=5)
+        await _register(name="fixed_by", status="tombstoned")
+    out = await _register(**fixes)
     assert out.registered
     ix = await onto.load_relations("acme", "eng")
     assert ix.spellings["fixed_by"] == ("fixes", True)
@@ -408,9 +449,11 @@ async def test_a_relation_stored_past_a_lowered_attribute_limit_is_still_retired
         assert (row["status"], len(json.loads(row["attributes"]))) == (status, 3)
     # An edit of another field keeps the stored attributes too.
     assert (await _register(name="rates", inverse="rated_in")).registered
-    # Sending the attributes holds them to the limit.
+    # Sending the stored attributes back changes nothing, so nothing is written; sending
+    # others holds them to the limit.
+    assert not (await _register(name="rates", attributes=attributes)).written
     with pytest.raises(ValidationError) as refused:
-        await _register(name="rates", attributes=attributes)
+        await _register(name="rates", attributes=attributes[::-1])
     assert refused.value.extra["reason"] == "relation_attributes_max"
 
 
@@ -1000,12 +1043,9 @@ async def test_a_draft_that_folds_as_an_accepted_name_is_rejected_and_checked_on
     table: Ontology, fleet: list[int], clock: list[datetime]
 ) -> None:
     await _entity(name="customer", aliases=["client"])
-    snapshots = len(table.ch.statements("leftUTF8(description"))
     for name in ("Customers", "clients"):
         out = await _entity(name=name, status="tombstoned")
         assert out.entry is not None and out.entry.rejected
-    # A write that stores an entry retired reads no other entry: it checks no name.
-    assert len(table.ch.statements("leftUTF8(description")) == snapshots
     # Brought back pending, the name is not checked; accepted, it is.
     clock[0] += timedelta(minutes=1)
     await _entity(name="Customers", status="pending")
@@ -2384,7 +2424,8 @@ async def test_a_stored_form_two_verbs_claim_is_logged_once_per_snapshot_build(
     # to its seed list for the form, and nothing else says so. Two verb drafts, each a
     # stored form, where `found_by` stems again to `find_by`.
     await _register(name="find_by", cardinality="one")
-    await _register(name="found_by", cardinality="one")
+    # Stored before a register refused a spelling another verb's form holds.
+    await table.ch.insert("loom.namespace_ontology", [_stored("found_by", cardinality="one")])
     with caplog.at_level(logging.WARNING, logger=onto.log.name):
         assert await onto.load_relation_cardinality("acme", "eng") == {}
         await onto.load_snapshot("acme", "eng")  # from the cache: no second line
@@ -2601,3 +2642,230 @@ async def test_the_list_says_which_entries_agents_are_told(
     off = await _listed(origin="namespace")
     assert off.delivery is not None and off.delivery.enabled is False
     assert not any(e.delivered for e in off.entries)
+
+
+def _as(monkeypatch: pytest.MonkeyPatch, subject: str) -> None:
+    """Make the following calls `subject`'s."""
+    monkeypatch.setattr(auth_ctx, "current_auth", lambda: SimpleNamespace(subject=subject))
+
+
+async def _read_term(kind: str, name: str) -> Any:
+    [entry] = [e for e in await _list(status=None) if (e.kind, e.name) == (kind, name)]
+    return entry
+
+
+async def test_a_save_over_a_term_changed_since_it_was_read_is_refused_naming_who(
+    table: Ontology, fleet: list[int], clock: list[datetime], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = await _entity(name="customer", description="Pays us.")
+    read = await _read_term("entity_type", "customer")
+    assert read.sha256 == out.sha256 == out.entry.sha256 and len(read.sha256) == 64
+    _as(monkeypatch, "ann@example.com")
+    clock[0] += timedelta(minutes=1)
+    changed = await _entity(name="customer", description="Pays us.", usage_notes="Not test.")
+    assert changed.previous.sha256 == read.sha256 != changed.sha256
+    _as(monkeypatch, "bob@example.com")
+    clock[0] += timedelta(minutes=12)
+    with pytest.raises(PreconditionFailedError) as moved:
+        await _entity(name="customer", description="Pays us yearly.", if_match_sha256=read.sha256)
+    assert moved.value.message == (
+        "customer changed since it was read: ann@example.com changed it 12 min ago; read it "
+        "again or send the new sha256"
+    )
+    assert moved.value.extra == {
+        "reason": "ontology_entry_moved",
+        "current_sha256": changed.sha256,
+        "changed_by": "ann@example.com",
+        "changed_at": "2026-05-01T12:01:00.000Z",
+    }
+    assert [r["created_by"] for r in table.final()] == ["ann@example.com"]
+    # The digest the refusal carries saves over the change.
+    saved = await _entity(
+        name="customer",
+        description="Pays us yearly.",
+        if_match_sha256=moved.value.extra["current_sha256"],
+    )
+    assert saved.written and table.final()[0]["usage_notes"] == "Not test."
+
+
+async def test_a_term_the_namespace_sets_nothing_of_is_absent(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    blocks = await _read_term("relation_verb", "blocks")
+    assert (blocks.origin, blocks.sha256) == ("seed", "absent")
+    assert (await _entity(name="customer", if_match_sha256="absent")).written
+    # A second create from the same read finds the term stored.
+    with pytest.raises(PreconditionFailedError) as moved:
+        await _entity(name="customer", status="pending", if_match_sha256="absent")
+    assert moved.value.extra["reason"] == "ontology_entry_moved"
+    # A save of a seed relation the namespace never stored creates its row.
+    saved = await _register(name="blocks", description="Ours.", if_match_sha256="absent")
+    assert saved.written and saved.previous.sha256 == "absent"
+
+
+async def test_the_precondition_answers_a_landed_save_then_each_digest_in_order(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    out = await _register(name="blocks", description="Ours.")
+    inherited = onto.layers_view([]).inherited_fields("relation_verb", "blocks")
+    seed = ontology_hash.term_sha256(inherited)
+    assert seed != "absent"
+    stale, wrong = "0" * 64, "f" * 64
+    # 1. The retry of a save that landed is answered, whatever digests it carries.
+    again = await _register(
+        name="blocks", description="Ours.", if_match_sha256=stale, if_match_inherited_sha256=wrong
+    )
+    assert (again.written, again.sha256, again.entry.sha256) == (False, out.sha256, out.sha256)
+    assert again.previous == again.entry and len(table.ch.inserted("namespace_ontology")) == 1
+    # 2. The entry's digest before the inherited one.
+    with pytest.raises(PreconditionFailedError) as moved:
+        await _register(
+            name="blocks",
+            description="Mine.",
+            if_match_sha256=stale,
+            if_match_inherited_sha256=wrong,
+        )
+    assert moved.value.extra["reason"] == "ontology_entry_moved"
+    # 3. The inherited digest: the seed relation's definition.
+    with pytest.raises(PreconditionFailedError) as moved:
+        await _register(
+            name="blocks",
+            description="Mine.",
+            if_match_sha256=out.sha256,
+            if_match_inherited_sha256=wrong,
+        )
+    assert moved.value.extra == {
+        "reason": "inherited_entry_moved",
+        "current_sha256": seed,
+        "changed_by": "",
+        "changed_at": None,
+    }
+    assert len(table.ch.inserted("namespace_ontology")) == 1
+    saved = await _register(
+        name="blocks",
+        description="Mine.",
+        if_match_sha256=out.sha256,
+        if_match_inherited_sha256=seed,
+    )
+    assert saved.written
+    # A term of no seed name inherits nothing.
+    assert (await _entity(name="customer", if_match_inherited_sha256="absent")).written
+
+
+async def test_two_saves_of_one_term_take_turns_and_both_fields_survive(
+    table: Ontology, fleet: list[int], clock: list[datetime], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fails without the scope's claim: both saves would read the row before either insert,
+    # and the later insert would drop the other's field.
+    await _entity(name="customer")
+    read = store.read_layers
+    held: list[bool] = []
+
+    async def slow_read(*args: Any, **kw: Any) -> list[dict[str, Any]]:
+        await asyncio.sleep(0.01)
+        return await read(*args, **kw)
+
+    async def insert(row: dict[str, Any]) -> None:
+        held.append(ontology_lease.lease_name("acme", "eng") in claims.held)
+        await table.ch.insert("loom.namespace_ontology", [row])
+
+    claims = memory_claims(monkeypatch)
+    monkeypatch.setattr(store, "read_layers", slow_read)
+    monkeypatch.setattr(store, "insert_entry", insert)
+    await asyncio.gather(
+        _entity(name="customer", usage_notes="Excludes test accounts."),
+        _entity(name="customer", aliases=["client"]),
+    )
+    [row] = table.final()
+    assert (row["usage_notes"], row["aliases"]) == ("Excludes test accounts.", ["client"])
+    assert held == [True, True]
+
+
+async def test_a_save_while_another_holds_the_scope_writes_nothing(
+    table: Ontology, fleet: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    claims = memory_claims(monkeypatch)
+    monkeypatch.setattr(ontology_lease, "REGISTER_WAIT_S", 0.05)
+    claims.held.add(ontology_lease.lease_name("acme", "eng"))
+    with pytest.raises(OverloadedError):
+        await _entity(name="customer")
+    # Another namespace's vocabulary is another claim.
+    await onto.handle_namespace_register_ontology(
+        NamespaceRegisterOntologyInput(org="acme", namespace="ops", kind="entity_type", name="x")
+    )
+    assert [r["namespace"] for r in table.ch.inserted("namespace_ontology")] == ["ops"]
+
+
+async def test_a_save_checks_the_rows_it_reads_not_a_warm_snapshot(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    await _entity(name="customer")
+    await onto.load_snapshot("acme", "eng")
+    # Another replica's register, which this process's cache has not seen.
+    row = _stored("client", kind="entity_type", aliases=["buyer"])
+    await table.ch.insert("loom.namespace_ontology", [row | {"usage_notes": "", "code_refs": []}])
+    with pytest.raises(ValidationError) as refused:
+        await _entity(name="vendor", aliases=["buyer"])
+    assert (refused.value.extra["reason"], refused.value.extra["other"]) == (
+        "alias_taken",
+        "client",
+    )
+
+
+async def test_a_spelling_stored_as_another_verbs_or_as_no_verb_is_refused(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    await _register(name="member_of", inverse="has_member")
+    with pytest.raises(ValidationError) as refused:
+        await _register(name="member")
+    assert refused.value.message == (
+        "Not registered: member would be stored as the same verb as has_member (the inverse of "
+        "member_of); choose another spelling."
+    )
+    assert refused.value.extra == {
+        "reason": "relation_spelling_taken",
+        "field": "name",
+        "spelling": "member",
+        "stored": "member",
+        "other_kind": "relation_verb",
+        "other": "member_of",
+        "other_spelling": "has_member",
+    }
+    with pytest.raises(ValidationError) as refused:
+        await _register(name="is_a", status="pending")
+    assert refused.value.message == (
+        "Not registered: is_a would be stored as 'a'. Use instance_of or kind_of."
+    )
+    assert (refused.value.extra["reason"], refused.value.extra["field"]) == (
+        "relation_name_unstorable",
+        "name",
+    )
+    with pytest.raises(ValidationError) as refused:
+        await _register(name="owns", inverse="owned_by", aliases=["own_by"])
+    assert refused.value.message.endswith(
+        "same verb as own_by (its own alias); choose another spelling."
+    )
+    assert [r["name"] for r in table.final()] == ["member_of"]
+
+
+async def test_a_collision_stored_before_the_check_blocks_no_edit_and_a_restore_is_checked(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    await _register(name="find_by")
+    await table.ch.insert("loom.namespace_ontology", [_stored("found_by")])
+    # Each verb keeps its edits and its retire, its stored spellings not checked again.
+    assert (await _register(name="found_by", description="Ours.")).written
+    clock[0] += timedelta(seconds=5)
+    await _register(name="find_by", status="tombstoned")
+    # Brought back, it is checked whole: `found_by` holds its form now.
+    clock[0] += timedelta(seconds=5)
+    with pytest.raises(ValidationError) as refused:
+        await _register(name="find_by")
+    assert (refused.value.extra["reason"], refused.value.extra["other"]) == (
+        "relation_spelling_taken",
+        "found_by",
+    )
+    # A pending verb holds its forms too.
+    await _register(name="depends_on", status="pending")
+    with pytest.raises(ValidationError):
+        await _register(name="depend_on")

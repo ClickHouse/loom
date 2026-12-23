@@ -285,10 +285,18 @@ inverse as an alias, is refused `relation_alias_conflict`, naming the other rela
 
 The grammar and the spelling checks apply only to an entry with relation fields, its
 own or, for a seed name, the seed's it takes, so a memory verb may keep a name outside
-that grammar. A memory verb, an entry with no relation fields, claims no spelling: its
-name reads as the verb only where no relation with fields spells it, and a registration
-never conflicts with it. A memory verb `fixed_by`, whatever its status, leaves `fixed_by`
-the inverse of `fixes`, and an override of `fixes` may still name `fixed_by` its inverse.
+that grammar. A memory verb, an entry with no relation fields, claims no spelling in the
+registry: its name reads as the verb only where no relation with fields spells it.
+
+Facts store a verb in the form the namespace's relation map gives it, so each stored
+form belongs to one verb. A registration of a spelling, a name, an alias or an inverse,
+that another accepted or pending relation of the namespace stores (a memory verb's name
+included) is refused `relation_spelling_taken`, naming that relation and the role the
+spelling has there; one stored as one character or none is refused
+`relation_name_unstorable`. A spelling the stored entry already has is not checked again,
+and a retire checks nothing, so a collision stored before the check blocks no edit. A
+live memory verb `fixed_by` keeps an override of `fixes` from naming `fixed_by` its
+inverse until it is retired.
 
 ```bash
 loom call namespace.register_ontology --data @relation.json

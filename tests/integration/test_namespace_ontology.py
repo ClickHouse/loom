@@ -1,12 +1,16 @@
 """namespace.register_ontology and namespace.list_ontology over HTTP against the real
 table: a relation's fields are stored and listed beside the seed vocabulary, each
 registration is audited before and after, `audit.list` reads one term's history, a
-retired seed relation stays listed, and the role and spelling checks refuse."""
+retired seed relation stays listed, the role and spelling checks refuse, two saves of one
+term both land, a save over a term changed since it was read is refused naming who, and
+a save checks the rows another replica stored."""
 
 from __future__ import annotations
 
 import json
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -204,3 +208,125 @@ def test_a_writer_cannot_register_and_a_taken_spelling_is_refused(
     )
     assert "closes" not in space.relations(status=None)
     assert "triggers" not in space.relations(status=None)
+
+
+def test_two_saves_of_one_term_at_once_both_land(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """Fails when two saves of one term read the same stored row and the later insert
+    drops the field the other one set."""
+    space = _Namespace(control_plane_url, mint_test_token, "ontology-turns")
+    names = [f"term{i}" for i in range(6)]
+    for name in names:
+        space.ok("namespace.register_ontology", kind="entity_type", name=name)
+    saves = [
+        (name, save)
+        for name in names
+        for save in ({"usage_notes": "Counted in cents."}, {"aliases": [f"{name} account"]})
+    ]
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        answers = list(
+            pool.map(
+                lambda job: space.ask(
+                    "namespace.register_ontology", kind="entity_type", name=job[0], **job[1]
+                ),
+                saves,
+            )
+        )
+    assert [r.status_code for r in answers] == [200] * len(answers), answers[0].text[:300]
+    listed = {
+        e["name"]: e
+        for e in space.ok("namespace.list_ontology", kind="entity_type", names=names)["entries"]
+    }
+    assert {n: (listed[n]["usage_notes"], listed[n]["aliases"]) for n in names} == {
+        n: ("Counted in cents.", [f"{n} account"]) for n in names
+    }
+
+
+def test_a_save_over_a_term_changed_since_it_was_read_names_who_and_writes_nothing(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    space = _Namespace(control_plane_url, mint_test_token, "ontology-moved")
+    other = mint_test_token(
+        org=space.org, namespaces=[space.ns], roles=["admin"], subject="ann-moved"
+    )
+    space.ok("namespace.register_ontology", kind="entity_type", name="customer")
+
+    def read() -> dict[str, Any]:
+        [entry] = space.ok("namespace.list_ontology", kind="entity_type", names=["customer"])[
+            "entries"
+        ]
+        return entry
+
+    seen = read()["sha256"]
+    r = space.ask(
+        "namespace.register_ontology",
+        other,
+        kind="entity_type",
+        name="customer",
+        description="Pays monthly.",
+        if_match_sha256=seen,
+    )
+    assert r.status_code == 200, r.text[:300]
+    now = read()
+    assert r.json()["sha256"] == now["sha256"] != seen
+    r = space.ask(
+        "namespace.register_ontology",
+        kind="entity_type",
+        name="customer",
+        description="Pays yearly.",
+        if_match_sha256=seen,
+    )
+    assert r.status_code == 409, r.text[:300]
+    detail = r.json()["detail"]
+    assert {k: detail[k] for k in ("reason", "current_sha256", "changed_by")} == {
+        "reason": "ontology_entry_moved",
+        "current_sha256": now["sha256"],
+        "changed_by": "ann-moved",
+    }
+    assert detail["message"].startswith("customer changed since it was read: ann-moved changed")
+    assert read()["description"] == "Pays monthly."
+    # A term added since a read that found none is refused the same way.
+    r = space.ask(
+        "namespace.register_ontology", kind="entity_type", name="customer", if_match_sha256="absent"
+    )
+    assert (r.status_code, r.json()["detail"]["reason"]) == (409, "ontology_entry_moved")
+    # Sent with the digest it holds now, the save lands; sent again, it writes nothing.
+    again = {"kind": "entity_type", "name": "customer", "description": "Pays yearly."}
+    out = space.ok("namespace.register_ontology", **again, if_match_sha256=now["sha256"])
+    assert (out["written"], read()["description"]) == (True, "Pays yearly.")
+    assert space.ok("namespace.register_ontology", **again)["written"] is False
+
+
+def test_a_save_checks_an_alias_another_replica_stored_after_this_one_read(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """Fails when the register checks names against this server's cached snapshot, which
+    does not hold a row another replica stored after the cache was read."""
+    space = _Namespace(control_plane_url, mint_test_token, "ontology-replica")
+    space.ok("namespace.register_ontology", kind="entity_type", name="customer")
+    # A closure read caches the namespace's snapshot on this server; its answer is not
+    # what the test reads.
+    space.ask("facts.traverse", seed_entity="checkout", relations=["blocks"], closure="out")
+    at = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    row = {
+        "org": space.org,
+        "namespace": space.ns,
+        "kind": "entity_type",
+        "name": "account",
+        "status": "accepted",
+        "description": "",
+        "cardinality": "",
+        "created_by": "another-replica",
+        "created_at": at,
+        "updated_at": at,
+        "aliases": ["patron"],
+        "ever_accepted": 1,
+    }
+    ch_client.insert("loom.namespace_ontology", [list(row.values())], column_names=list(row))
+    r = space.ask(
+        "namespace.register_ontology", kind="entity_type", name="customer", aliases=["patron"]
+    )
+    assert r.status_code == 422, r.text[:300]
+    detail = r.json()["detail"]
+    assert (detail["reason"], detail["other"]) == ("alias_taken", "account")

@@ -8,6 +8,7 @@ import { cleanup, render, screen, waitFor } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { EntitySpec, OntologyEntry } from "../api/structure";
+import { toast } from "../components/Toast";
 import { ApiError } from "../lib/errors";
 import { ROLLOUT_LINE } from "../lib/errorWords";
 import { axeViolations } from "../test/axe";
@@ -184,6 +185,34 @@ describe("EntityKindEditor", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(ROLLOUT_LINE);
     expect(pattern).toHaveValue("[a-z]+");
     expect(post).toHaveBeenCalledTimes(1);
+  });
+
+  // Fails if the save sends the type's old description back over a change made since the
+  // list was read.
+  it("saves only over the type as listed, and closes for the list to be read again when it changed", async () => {
+    post.mockRejectedValue(
+      new ApiError({
+        status: 409,
+        code: "PRECONDITION_FAILED",
+        message: "service changed since it was read",
+        detail: {
+          reason: "ontology_entry_moved",
+          current_sha256: "b".repeat(64),
+          changed_by: "ann@acme.com",
+          changed_at: new Date(Date.now() - 2 * 3600_000).toISOString(),
+        },
+      }),
+    );
+    const onClose = vi.fn();
+    render(<EntityKindEditor scope={scope} term={{ ...term(), sha256: "a".repeat(64) }} onClose={onClose} />);
+    await userEvent.type(screen.getByLabelText("Key pattern (RE2, matched in full)"), "svc");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalledWith(true));
+    expect(post.mock.calls[0][1]).toMatchObject({ if_match_sha256: "a".repeat(64) });
+    expect(toast).toHaveBeenCalledWith(
+      "ann@acme.com changed service 2h ago, after this list was read; try again on the updated row.",
+      "info",
+    );
   });
 
   it("summarises a spec by key pattern, match keys and context", () => {
