@@ -2579,6 +2579,15 @@ registered bench namespaces only; it does not read other namespaces' memory.
 `loom namespaces-gc --org <org>` lists candidates, and `--erase` purges them by hand;
 `loom namespaces-adopt` gives namespaces that hold memory but no registry row an owner row.
 
+A namespace is `bench` from its first registration.
+[`namespace.register`](../reference/operations/namespace.md#namespaceregister) gives a new
+name that kind for `kind: bench`, for a `traffic_class` of `bench` sent with no kind, or for
+a name under a `LOOM_NAMESPACE_BENCH_PREFIXES` prefix sent with no kind. For a registered
+namespace of another kind, active or soft-deleted, `kind: bench` answers 422 (`reason`
+`bench_on_registered`) and writes nothing, and a `traffic_class` of `bench` sent with no
+kind sets the class and leaves the kind. `kind: memory` sent to a bench namespace makes it
+a memory namespace, which the worker leaves.
+
 ## Settings
 
 | Setting                                                        | Effect                                                                                  |

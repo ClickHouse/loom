@@ -494,17 +494,20 @@ class ReferenceClient:
         own token wrote as owner, or nobody for a service account's token;
         this call names the owner and the class explicitly).
 
-        `kind` defaults to `bench` for the bench class and `memory` otherwise.
+        `kind` is sent when given, else `memory` for a class other than
+        `bench`. The bench class sends none: the server registers a new name
+        as `bench` and keeps a registered namespace's kind.
         Never sets `retention_days`: a per-namespace retention is a TTL
         clause on eight tables."""
         if traffic_class not in TRAFFIC_CLASSES:
             raise ValueError(
                 f"traffic_class must be one of {TRAFFIC_CLASSES}, got {traffic_class!r}"
             )
+        sent_kind = kind or (None if traffic_class == "bench" else "memory")
         body: dict[str, Any] = {
             "owner_email": owner_email,
             "description": description or f"{self.consumer} ({traffic_class})",
-            "kind": kind or ("bench" if traffic_class == "bench" else "memory"),
+            **({"kind": sent_kind} if sent_kind else {}),
             "tags": list(dict.fromkeys(list(tags) + [f"consumer:{self.consumer}"])),
             "traffic_class": traffic_class,
         }

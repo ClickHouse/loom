@@ -55,8 +55,9 @@
 // with the scripts' contexts cut to keep the whole within what the host shows.
 // While the session is off the record, and at an `off-record` prompt that
 // runs, the hook starts only the scripts the host waits for that send nothing
-// (`local`), before a compaction none, and a copy only at a prompt and at the
-// end, which runs OFF_RECORDERS: the run's mark.
+// (`local`), before a compaction loom-file-context, which forgets the records
+// the session was shown, and a copy only at a prompt and at the end, which runs
+// OFF_RECORDERS: the run's mark.
 //
 // A hand-off outlives the hook and the host process: the job file is on disk
 // before the hook returns, and the copy runs in its own session with no
@@ -152,7 +153,8 @@ export const RECORDERS = {
  *  nothing else out): loom-capture reports after a tool call only the wait it
  *  clears or the turn it reopens. At the end capture and session memory send
  *  nothing and remove the session's local state, as they do for a session on
- *  the record. */
+ *  the record. Before a compaction loom-file-context only empties the list of
+ *  shown records. */
 export const OFF_RECORDERS = {
   UserPromptSubmit: ["loom-run"],
   PreToolUse: ["loom-run"],
@@ -161,6 +163,7 @@ export const OFF_RECORDERS = {
   Interrupt: ["loom-run"],
   PostToolUse: ["loom-capture"],
   PostToolUseFailure: ["loom-capture"],
+  PreCompact: ["loom-file-context"],
   Stop: ["loom-run"],
   SessionEnd: ["loom-capture", "loom-run", "loom-session-memory"],
 };
@@ -168,7 +171,7 @@ export const OFF_RECORDERS = {
 // record a Stop is one too.
 const SIGNAL_ONLY = new Set(["PreToolUse", "PermissionRequest", "Notification", "Interrupt"]);
 const signalOnly = (event, off) => SIGNAL_ONLY.has(event) || (off && event === "Stop");
-const recordersFor = (event, off) => (off ? (OFF_RECORDERS[event] ?? []) : RECORDERS[event]);
+const recordersFor = (event, off) => (off ? OFF_RECORDERS : RECORDERS)[event];
 
 /** Whether `event`'s recording scripts run in the hook, which exits when they
  *  have returned: before a compaction, and at SessionEnd where
@@ -453,11 +456,10 @@ async function hook(script, event, client) {
   // anyway: renewing one is a request. An off session's copy runs only for the
   // run's mark and its turn and wait (OFF_RECORDERS). Whether a tool call is
   // due a run report is asked once: it decides both the copy and the stamp.
-  const copies = !off || Object.hasOwn(OFF_RECORDERS, event);
   const ledger = planeEnabled("ledger") && runLedgerEnabled() && Boolean(payload.session_id);
   const afterTool = event === "PostToolUse" || event === "PostToolUseFailure";
   const due = ledger && afterTool && progressDue(event, sent, { off, turns: true, statusByEvent: true });
-  const copied = copies && records(event, sent, recordersFor(event, off), off, due) && (agentMode() || resolveToken());
+  const copied = records(event, sent, recordersFor(event, off), off, due) && (agentMode() || resolveToken());
   // The session's turn and wait are written here, in the process the host
   // started, never in the copy: a copy that ran late would undo a newer
   // event. The copy sends the stamped snapshot its job carries.

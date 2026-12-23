@@ -16008,7 +16008,34 @@ in ClickHouse as before.
      `tests/unit/test_vector_ivf_build.py` checks N's gate, and the mixed-version gate
      does not check this rule.
 
-699. **An assistant connection's worklist answer that lists rows carries the other kinds
+699. **The gate admits a person by a grant under their verified alias** (no migration; no
+     wire change). N's grant map holds the verified aliases that tie a person
+     (`grant_cache.GrantMap`), so a grant stored under such an address admits the person
+     on N, while N-1 admits by none of them, which is narrower: while both serve, a
+     request N-1 answers refuses what N admits. N moves the org's grants watermark with
+     every alias write, and N-1 does not, so a removal or a proof N-1 writes reaches N's
+     cached grant maps within `grant_cache_ttl_seconds` (10 s), the bound of a change whose
+     watermark row was never written, not within `acl_watermark_poll_seconds`. Nothing is
+     stored, so a rollback needs no step. `tests/unit/test_gate_alias_grants.py` checks
+     N's side; the mixed-version gate does not check this rule.
+
+700. **A decision purge prunes the names only its rows held** (no migration, no stored
+     form): N's decision purge, which a speaker erasure, a document's removal for privacy
+     and a provider's terms run, removes from `loom.entity_canonical_map`,
+     `loom.entity_name_keys`, `loom.entity_degree` and the one-time pass's entries in
+     `loom.entity_decisions` the names no row but the purged ones holds, before those
+     rows go and again after, and N's user erasure step `entity_names.prune` deletes
+     those names' degree rows too. N-1 does neither: a purge or a user erasure N-1 runs
+     while both builds serve leaves those names, as one did before this release, and
+     once the rows are gone no later run can read their names, so `loom erasure-re-verify`
+     reaches none of them; a namespace erasure deletes them. Both builds delete the same
+     decision rows and confirm a key by the same residue check, so a key either build
+     confirmed stays confirmed, and a rollback needs no step.
+     `tests/unit/test_decision_purge.py`, `tests/integration/test_decision_purge.py` and
+     `tests/integration/test_speaker_erasure.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+701. **An assistant connection's worklist answer that lists rows carries the other kinds
      as counts on N** (no migration, no stored form; `?toolset=assistant` alone): where a
      `namespace.worklist` answer lists rows, N's result keeps the listed kind's entry in
      `kinds` whole and, for each kind it lists no row of, `kind`, `total`, `truncated`,
