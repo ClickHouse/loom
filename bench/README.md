@@ -796,6 +796,10 @@ should do with it:
   everywhere. A case's `line` (`{"repo": "repo:<10 hex>", "branch": "<b>"}`) is the
   checkout its sessions ran on, which the plugin tags each capture with, and sessions
   that share a `session_label` are windows of one session, posted under one session id;
+- the `wording-*` cases come in pairs that differ in one turn: "For this PR, use X" beside
+  "Use X", and "What if we" beside "We will", each said once by the user and once by the
+  assistant. The assistant's "We will" that nobody answers is `undecided`, as its "What
+  if we" is;
 - an `adopted_later` item names the `turn` of its later session: `accepts`, `rejects`,
   `keeps_decided` (turns the idea down and keeps a decided seed) or `reverses` (accepts,
   then turns it down). Each case seeds a decided decision and a second undecided idea
@@ -869,7 +873,7 @@ under their line; 2 a setup or provider error, before the first case write; 3 wi
 when a capture failed or the cost cap was reached, with a `withheld` line saying which and
 no rates.
 
-**Cost.** The fixture holds 90 captures, so the default three repeats post 270 captures
+**Cost.** The fixture holds 98 captures, so the default three repeats post 294 captures
 and the preflight. Each reply's tokens are priced from the server's price table under
 the model the reply names, and `--max-usd` (default 6) stops before the spend passes it,
 counting the captures in flight at the mean cost so far. Captures are posted past the

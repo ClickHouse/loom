@@ -52,6 +52,7 @@ from server.transport.mcp_descriptions import (
     TOOL_DESCRIPTIONS,
 )
 from server.transport.mcp_schemas import plugin_profile
+from tests.unit.code_fixtures import configure_repositories, repo_config
 from tests.unit.loom_op_marks import (
     assert_marked_once_outside_parentheses,
     synthetic_descriptors,
@@ -648,6 +649,7 @@ def test_a_tool_the_listing_of_code_tools_alone_leaves_out_stays_callable(monkey
     monkeypatch.setattr(mcp_call, "_caller_defaults", defaults)
     monkeypatch.setattr(mcp_call, "_session_content_refusal", admitted)
     monkeypatch.setattr(mcp_call, "session_repo_tag", no_repo_tag)
+    configure_repositories(monkeypatch, repo_config(org="acme", namespace="code-repo"))
     stub("loom_code_grep")
     stub("loom_memory_set")
     app = FastAPI()

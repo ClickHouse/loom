@@ -8697,6 +8697,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "audience": "audience",
     },
     "memory.link": {"reaffirm": "", "successor_key": ""},
+    "memory.pin": {"only_for": "", "stage": "", "audience": "audience"},
+    "memory.set": {"only_for": "", "stage": "", "audience": "audience"},
     "memory.set_from_messages": {"source_class": "", "audience": "audience"},
     "namespace.worklist": {"upstream_key": "", "reply_offset": "", "audience": "audience"},
     "ops.capabilities": {"cursor": ""},
@@ -8741,6 +8743,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     "skill.decide": {"dry_run": "dry_run", "audience": "audience"},
     "task.counts": {"question_namespaces": "", "reply_offset": ""},
+    "task.history": {"since_seq": "", "reply_offset": "", "audience": "audience"},
     "task.list": {"for_me": "", "reply_offset": "", "audience": "audience"},
     "agents.connected": {"reply_offset": ""},
     "assistant.ask": {"audience": "audience"},
@@ -8921,7 +8924,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.move": {"audience": "audience"},
     "memory.outline": {"reply_offset": "", "audience": "audience"},
     "memory.owner_report": {"reply_offset": ""},
-    "memory.pin": {"audience": "audience"},
     "memory.proposals": {"reply_offset": "", "audience": "audience"},
     "memory.provenance": {"reply_offset": "", "audience": "audience"},
     "memory.recall": {"reply_offset": "", "audience": "audience"},
@@ -8931,7 +8933,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.record.write": {"audience": "audience"},
     "memory.related": {"reply_offset": "", "audience": "audience"},
     "memory.search_trace_log": {"reply_offset": "", "audience": "audience"},
-    "memory.set": {"audience": "audience"},
     "memory.set_aside": {"audience": "audience"},
     "memory.stack": {"audience": "audience"},
     "memory.statuses": {"reply_offset": ""},
@@ -9009,7 +9010,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "task.fail": {"audience": "audience"},
     "task.get": {"reply_offset": "", "audience": "audience"},
     "task.heartbeat": {"audience": "audience"},
-    "task.history": {"reply_offset": "", "audience": "audience"},
     "task.progress": {"audience": "audience"},
     "task.pull": {"audience": "audience"},
     "task.reassign": {"audience": "audience"},
@@ -25903,6 +25903,7 @@ class CodeLink(TypedDict, total=False):
     suggestion: NotRequired[str]
     was_path: NotRequired[str]
     was_symbol: NotRequired[str]
+    confirmed: NotRequired[bool]
 
 
 class DecisionChangeOut(TypedDict, total=False):
@@ -31218,6 +31219,8 @@ class BulkSetEntry(TypedDict, total=False):
     evidence_class: NotRequired[Literal["", "firsthand", "reported", "inferred"]]
     ttl_seconds: NotRequired[Optional[int]]
     tags: NotRequired[list[str]]
+    stage: NotRequired[Literal["", "decided", "undecided"]]
+    only_for: NotRequired[Literal["", "session", "branch"]]
     entities: NotRequired[list[str]]
     relations: NotRequired[list[tuple[str, str, str]]]
     derived: NotRequired[list[dict[str, Any]]]
@@ -34397,6 +34400,8 @@ class MemorySetInput(TypedDict, total=False):
     memory_type: NotRequired[str]
     value: Required[Union[dict[str, Any], list[Any], str, int, float, bool]]
     tags: NotRequired[list[str]]
+    stage: NotRequired[Literal["", "decided", "undecided"]]
+    only_for: NotRequired[Literal["", "session", "branch"]]
     entities: NotRequired[list[str]]
     relations: NotRequired[list[tuple[str, str, str]]]
     files: NotRequired[Optional[list[str]]]
@@ -34434,6 +34439,8 @@ class MemorySetBody(TypedDict, total=False):
     memory_type: NotRequired[str]
     value: Required[Union[dict[str, Any], list[Any], str, int, float, bool]]
     tags: NotRequired[list[str]]
+    stage: NotRequired[Literal["", "decided", "undecided"]]
+    only_for: NotRequired[Literal["", "session", "branch"]]
     entities: NotRequired[list[str]]
     relations: NotRequired[list[tuple[str, str, str]]]
     files: NotRequired[Optional[list[str]]]
@@ -36814,6 +36821,8 @@ class MemoryVerifyOutput(TypedDict, total=False):
     verification: NotRequired[str]
     version: NotRequired[int]
     content_sha256: NotRequired[str]
+    marks_cleared: NotRequired[bool]
+    attestation_kept: NotRequired[bool]
 
 
 class MemorySchemaApproveInput(TypedDict, total=False):
@@ -43902,6 +43911,7 @@ class TaskHistoryInput(TypedDict, total=False):
     namespace: Required[str]
     agent: NotRequired[str]
     task_id: Required[str]
+    since_seq: NotRequired[int]
     limit: NotRequired[int]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
@@ -43916,6 +43926,7 @@ class TaskHistoryBody(TypedDict, total=False):
     namespace: NotRequired[str]
     agent: NotRequired[str]
     task_id: Required[str]
+    since_seq: NotRequired[int]
     limit: NotRequired[int]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
@@ -43924,6 +43935,7 @@ class TaskHistoryOutput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     found: Required[bool]
     events: Required[list["TaskEventPayload"]]
+    truncated: NotRequired[bool]
 
 
 class TaskEventPayload(TypedDict, total=False):

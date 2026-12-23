@@ -1748,6 +1748,62 @@ and `loom.governance.journal_lag_seconds` shows how long the last records waited
 outbox day is dropped before the journal holds each of its rows, however long the
 outage.
 
+## LoomBackupOld
+
+A table group's newest restorable native backup is older than its recovery point: one hour
+for `governance` and `memory`, a day for `content`
+([native backups](backup-and-recovery.md#native-backups)). A restore now would lose more
+than that. The workers-lease holder reads `loom.backup_points`: a group's age runs from its
+newest completed backup at the newest migration head every group has one at, so after a
+migration the governance and memory ages keep rising until the content backup at the new
+head completes. A deployment that never ran `loom backup run` has no series.
+
+First step: run `loom doctor` and read its `backups` line, which names the restorable head,
+each group's age and any group whose backup at a newer head is missing.
+
+- `head <n> waits for a backup of content` after a deploy: run
+  `loom backup run --group content`.
+- A group with a failed run: read the error of its newest failed row,
+  `SELECT point, detail FROM loom.backup_points WHERE table_group = '<group>' ORDER BY point DESC LIMIT 5`,
+  fix it (the destination, a grant, a probe that kept differing), then run
+  `loom backup run --group <group>`.
+- Governance and memory runs that fail while the content backup runs, with the error
+  `another backup or restore is running, and this server takes one backup or restore at a time (allow_concurrent_backups off)`:
+  turn `allow_concurrent_backups` on in the server configuration.
+- No run at all since a restore: run a backup of every group.
+- Every run of a group refuses with `a backup of <group> started at <t> is running` while
+  none runs: a run killed mid-backup, such as an evicted CronJob pod, left its `running`
+  row with no end. Such a row holds back each run of the group for 12 hours and pauses the
+  retention restamp of the group's tables. Check that no `loom backup run` of the group is
+  alive and that no replica still runs its backup,
+  `SELECT id, status FROM system.backups WHERE id LIKE 'loom-<group>-%' AND status = 'CREATING_BACKUP'`
+  on each server, then end the row with the detail it carries, whose migration head the
+  restorable set files it under:
+  `INSERT INTO loom.backup_points (table_group, point, started_at, finished_at, status, detail) SELECT table_group, point, point, now64(3), 'failed', jsonMergePatch(argMax(detail, finished_at), '{"error":"ended by hand"}') FROM loom.backup_points WHERE table_group = '<group>' GROUP BY table_group, point HAVING argMax(status, finished_at) = 'running'`,
+  and run `loom backup run --group <group>`.
+
+The alert clears once a backup of the group completes at the restorable head.
+
+## LoomPatchFoldBehind
+
+A table's oldest lightweight-update patch part that no fold covers was written more than 30
+minutes ago, one backup interval. `BACKUP` copies no patch part, so a backup taken now
+restores the rows that patch changed with their values from before it
+([patch parts](backup-and-recovery.md#patch-parts)). The `patch_fold` worker reports
+`loom.patch.oldest_unfolded_age_seconds` per table from the workers-lease holder.
+
+First step: look for the fold's mutation of that table. The alert's `table` label reads
+`loom.<name>`, while `system.mutations` names the table `<name>` in the database
+`LOOM_CH_DATABASE` names (`loom` by default):
+`SELECT mutation_id, command, latest_fail_reason FROM system.mutations WHERE database = '<database>' AND table = '<name>' AND NOT is_done`.
+A fold that keeps failing names its error there, and the worker kills it and submits
+another at its next pass; check the `patch_fold` row on Health → Workers. A fold runs on a
+part only after every older mutation of it, so one behind a long mutation of the same
+partition, such as an erasure's, runs once that ends; until then a `loom backup run` of the
+table's group fails at once and names the mutation, and the restamp writes no patch part
+into that partition. Otherwise `loom backup run` folds the group's tables itself before it
+backs them up, so the backups stay whole while the worker is behind.
+
 ## LoomUpstreamThrottled
 
 For 30 minutes, one upstream's method class kept stopping callers: a draw on its

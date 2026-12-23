@@ -588,40 +588,49 @@ def _list(args: argparse.Namespace, base_url: str | None) -> int:
     return _print(args, answer, render_list(answer, unfinished=unfinished))
 
 
+def _events(answer: Mapping[str, Any]) -> list[Any]:
+    listed = answer.get("events")
+    return listed if isinstance(listed, list) else []
+
+
 async def _read(
     args: argparse.Namespace, base_url: str | None
-) -> tuple[dict[str, Any], dict[str, Any] | None]:
-    """The `task.get` answer and, with `--history`, the `task.history` answer of a task
-    that was found, in one session."""
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """The `task.get` answer and, with `--history`, the `task.history` answers of a task
+    that was found, in one session: each reads on from the last seq of the one before
+    while that one says the task has more. A later page whose last seq is not past the
+    one sent is a page already read, and is dropped; a server that ignored `since_seq`
+    raises `NotAppliedError`."""
     async with _session(args, base_url) as agent:
         got: dict[str, Any] = await agent.call(GET_OP, {"task_id": args.task_id})
         if not args.history or _found(got) is None:
-            return got, None
-        asked = {"task_id": args.task_id, "limit": HISTORY_LIMIT}
-        history: dict[str, Any] = await agent.call(HISTORY_OP, asked)
-        return got, history
+            return got, []
+        asked: dict[str, Any] = {"task_id": args.task_id, "limit": HISTORY_LIMIT}
+        pages: list[dict[str, Any]] = []
+        while True:
+            page: dict[str, Any] = await agent.call(HISTORY_OP, asked)
+            listed = _events(page)
+            last = listed[-1].get("seq") if listed and isinstance(listed[-1], Mapping) else None
+            past = isinstance(last, int) and last > asked.get("since_seq", 0)
+            if pages and not past:
+                return got, pages
+            pages.append(page)
+            if page.get("truncated") is not True or not past:
+                return got, pages
+            asked = {**asked, "since_seq": last}
 
 
 def _show(args: argparse.Namespace, base_url: str | None) -> int:
-    got, history = asyncio.run(_read(args, base_url))
+    got, pages = asyncio.run(_read(args, base_url))
     task = _found(got)
     if task is None:
         return _missing(args)
     lines = render_task(task)
-    if history is None:
+    if not pages:
         return _print(args, got, "\n".join(lines))
-    listed = history.get("events")
-    events = listed if isinstance(listed, list) else []
-    code = _print(
-        args, {**got, "events": events}, "\n".join(lines + _history_lines(events)), history
-    )
-    if len(events) >= HISTORY_LIMIT:
-        # The answer has no field that says it was cut.
-        print(
-            f"loom tasks show: the first {HISTORY_LIMIT} events are listed; the task may have more",
-            file=sys.stderr,
-        )
-    return code
+    events = [event for page in pages for event in _events(page)]
+    text = "\n".join(lines + _history_lines(events))
+    return _print(args, {**got, "events": events}, text, *pages)
 
 
 def _accept(args: argparse.Namespace, base_url: str | None) -> int:

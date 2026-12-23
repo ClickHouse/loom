@@ -270,8 +270,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         + "\n\n**Other writes:** memory.lock guards a fact from change or deletion; "
         "memory.apply changes many.\n\n"
         "**Auto-tag** scope words: billing → tags=['billing']. " + REPOSITORY_MEMORY_TAGS + "\n\n"
-        "Do NOT save questions, code help, world knowledge, acknowledgements, "
-        "hypotheticals or your own echoes.\n\n"
+        "Do NOT save questions, code help, world knowledge, acknowledgements "
+        "or your own echoes.\n\n"
         "Writes land in ONE namespace (your home); pass "
         "`namespace=<name>` only to write elsewhere. Don't override "
         "`memory_type` (defaults `semantic`); use "
@@ -283,7 +283,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "deadline, a temporary state ('on call this week'), a rotating value: "
         "pass `ttl_seconds` AND `on_expire` (tombstone | demote | anonymize) "
         "in the SAME call — the expiry sweep applies it. Without "
-        "`on_expire` the row stops being current. " + REVIEW_RULE_WRITES
+        "`on_expire` the row stops being current. A one-off takes `only_for`, "
+        "an open idea `stage`. " + REVIEW_RULE_WRITES
     ),
     "memory.aggregate": (
         "Run a SQL aggregation over typed memory records (count, sum, "
@@ -378,10 +379,11 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "list.\n\n"
         "REINFORCEMENT: `reinforcement` on the response says whether this "
         "read's recall credit was written — `credited`, or `not_credited "
-        "(measurement_label | no_consumer | no_closer)`. A read counts "
-        "toward ranking only from a named `consumer` that reads inside a "
+        "(measurement_label | no_consumer | no_closer)`. A read adds to "
+        "`recall_count` only from a named `consumer` that reads inside a "
         "run or has posted run.complete / memory.outcome in the last 14 "
-        "days; the `*` / `-` / `eval-*` labels never credit.\n\n"
+        "days; it moves no ranking. The `*` / `-` / `eval-*` labels never "
+        "credit.\n\n"
         "EXPLAIN: hits carry `explanation` / `score_components` only under "
         "`explain: true`.\n\n"
         "HISTORY: a replaced value is `status: superseded`, not served by "
@@ -819,8 +821,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "memory.verify": (
         "Attest that a memory is TRUE, as the signed-in person (or revoke "
         "that attestation). Use only when the user explicitly confirms a "
-        "fact ('yes, that's right', 'mark that as verified') — never on your "
-        "own judgement. Send if_match_sha256, the content_sha256 memory.get "
+        "fact ('yes, that's right', 'mark that as verified'). When the person "
+        "says to keep a memory, send this. Do not send it on your own "
+        "judgement. Send if_match_sha256, the content_sha256 memory.get "
         "returned with the text the user confirmed (a search hit carries none); "
         "a 409 means the memory changed: show the current "
         "text and ask again, never resend the returned hash unseen. "

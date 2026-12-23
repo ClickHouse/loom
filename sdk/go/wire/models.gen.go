@@ -1037,6 +1037,8 @@ type BulkSetEntry struct {
 	EvidenceClass      *string                       `json:"evidence_class,omitempty"`
 	TTLSeconds         Optional[int64]               `json:"ttl_seconds,omitempty"`
 	Tags               *[]string                     `json:"tags,omitempty"`
+	Stage              *string                       `json:"stage,omitempty"`
+	OnlyFor            *string                       `json:"only_for,omitempty"`
 	Entities           *[]string                     `json:"entities,omitempty"`
 	Relations          *[][3]string                  `json:"relations,omitempty"`
 	Derived            *[]map[string]json.RawMessage `json:"derived,omitempty"`
@@ -3322,6 +3324,7 @@ type CodeLink struct {
 	Suggestion    *string `json:"suggestion,omitempty"`
 	WasPath       *string `json:"was_path,omitempty"`
 	WasSymbol     *string `json:"was_symbol,omitempty"`
+	Confirmed     *bool   `json:"confirmed,omitempty"`
 }
 
 // CodeMapInput is the request to code.map.
@@ -18629,6 +18632,8 @@ type MemorySetInput struct {
 	MemoryType       *string            `json:"memory_type,omitempty"`
 	Value            json.RawMessage    `json:"value"`
 	Tags             *[]string          `json:"tags,omitempty"`
+	Stage            *string            `json:"stage,omitempty"`
+	OnlyFor          *string            `json:"only_for,omitempty"`
 	Entities         *[]string          `json:"entities,omitempty"`
 	Relations        *[][3]string       `json:"relations,omitempty"`
 	Files            Optional[[]string] `json:"files,omitempty"`
@@ -19090,20 +19095,22 @@ type MemoryVerifyInput struct {
 
 // MemoryVerifyOutput is the response from memory.verify.
 type MemoryVerifyOutput struct {
-	IgnoredArgs   *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean    *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored      *bool              `json:"mirrored,omitempty"`
-	Degraded      *[]string          `json:"degraded,omitempty"`
-	Found         bool               `json:"found"`
-	Changed       *bool              `json:"changed,omitempty"`
-	MemoryID      *string            `json:"memory_id,omitempty"`
-	MemoryKey     *string            `json:"memory_key,omitempty"`
-	Namespace     *string            `json:"namespace,omitempty"`
-	VerifiedBy    *string            `json:"verified_by,omitempty"`
-	VerifiedAt    Optional[string]   `json:"verified_at,omitempty"`
-	Verification  *string            `json:"verification,omitempty"`
-	Version       *int64             `json:"version,omitempty"`
-	ContentSHA256 *string            `json:"content_sha256,omitempty"`
+	IgnoredArgs     *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean      *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored        *bool              `json:"mirrored,omitempty"`
+	Degraded        *[]string          `json:"degraded,omitempty"`
+	Found           bool               `json:"found"`
+	Changed         *bool              `json:"changed,omitempty"`
+	MemoryID        *string            `json:"memory_id,omitempty"`
+	MemoryKey       *string            `json:"memory_key,omitempty"`
+	Namespace       *string            `json:"namespace,omitempty"`
+	VerifiedBy      *string            `json:"verified_by,omitempty"`
+	VerifiedAt      Optional[string]   `json:"verified_at,omitempty"`
+	Verification    *string            `json:"verification,omitempty"`
+	Version         *int64             `json:"version,omitempty"`
+	ContentSHA256   *string            `json:"content_sha256,omitempty"`
+	MarksCleared    *bool              `json:"marks_cleared,omitempty"`
+	AttestationKept *bool              `json:"attestation_kept,omitempty"`
 }
 
 // MentorAdoption is a model used by Loom operations.
@@ -26499,6 +26506,7 @@ type TaskHistoryInput struct {
 	Namespace       string           `json:"namespace"`
 	Agent           *string          `json:"agent,omitempty"`
 	TaskID          string           `json:"task_id"`
+	SinceSeq        *int64           `json:"since_seq,omitempty"`
 	Limit           *int64           `json:"limit,omitempty"`
 	IncludePerItem  json.RawMessage  `json:"include_per_item,omitempty"`
 }
@@ -26512,6 +26520,7 @@ type TaskHistoryOutput struct {
 	Audience    Optional[string]   `json:"audience,omitempty"`
 	Found       bool               `json:"found"`
 	Events      []TaskEventPayload `json:"events"`
+	Truncated   *bool              `json:"truncated,omitempty"`
 }
 
 // TaskListInput is the request to task.list.

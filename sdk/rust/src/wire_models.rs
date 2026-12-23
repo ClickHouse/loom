@@ -3358,6 +3358,14 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ),
     ("memory.link", &[("reaffirm", ""), ("successor_key", "")]),
     (
+        "memory.pin",
+        &[("only_for", ""), ("stage", ""), ("audience", "audience")],
+    ),
+    (
+        "memory.set",
+        &[("only_for", ""), ("stage", ""), ("audience", "audience")],
+    ),
+    (
         "memory.set_from_messages",
         &[("source_class", ""), ("audience", "audience")],
     ),
@@ -3430,6 +3438,14 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     (
         "task.counts",
         &[("question_namespaces", ""), ("reply_offset", "")],
+    ),
+    (
+        "task.history",
+        &[
+            ("since_seq", ""),
+            ("reply_offset", ""),
+            ("audience", "audience"),
+        ],
     ),
     (
         "task.list",
@@ -3876,7 +3892,6 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         &[("reply_offset", ""), ("audience", "audience")],
     ),
     ("memory.owner_report", &[("reply_offset", "")]),
-    ("memory.pin", &[("audience", "audience")]),
     (
         "memory.proposals",
         &[("reply_offset", ""), ("audience", "audience")],
@@ -3910,7 +3925,6 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         "memory.search_trace_log",
         &[("reply_offset", ""), ("audience", "audience")],
     ),
-    ("memory.set", &[("audience", "audience")]),
     ("memory.set_aside", &[("audience", "audience")]),
     ("memory.stack", &[("audience", "audience")]),
     ("memory.statuses", &[("reply_offset", "")]),
@@ -4069,10 +4083,6 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         &[("reply_offset", ""), ("audience", "audience")],
     ),
     ("task.heartbeat", &[("audience", "audience")]),
-    (
-        "task.history",
-        &[("reply_offset", ""), ("audience", "audience")],
-    ),
     ("task.progress", &[("audience", "audience")]),
     ("task.pull", &[("audience", "audience")]),
     ("task.reassign", &[("audience", "audience")]),
@@ -8964,6 +8974,8 @@ pub struct CodeLink {
     pub was_path: String,
     #[serde(default = "default_code_link_was_symbol")]
     pub was_symbol: String,
+    #[serde(default = "default_code_link_confirmed")]
+    pub confirmed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -13487,6 +13499,28 @@ pub struct MemorySetOutput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum MemorySetInputStage {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "decided")]
+    Decided,
+    #[serde(rename = "undecided")]
+    Undecided,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemorySetInputOnlyFor {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "session")]
+    Session,
+    #[serde(rename = "branch")]
+    Branch,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum MemorySetInputEvidenceClass {
     #[serde(rename = "")]
     Empty,
@@ -13681,6 +13715,18 @@ pub struct MemorySetInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub stage: Option<MemorySetInputStage>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub only_for: Option<MemorySetInputOnlyFor>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub entities: Option<Vec<String>>,
     #[serde(
         default,
@@ -13829,6 +13875,8 @@ impl MemorySetInput {
             memory_type: None,
             value: value.into(),
             tags: None,
+            stage: None,
+            only_for: None,
             entities: None,
             relations: None,
             files: None,
@@ -13892,6 +13940,14 @@ impl MemorySetInput {
     }
     pub fn tags(mut self, tags: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.tags = Some(tags.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn stage(mut self, stage: MemorySetInputStage) -> Self {
+        self.stage = Some(stage);
+        self
+    }
+    pub fn only_for(mut self, only_for: MemorySetInputOnlyFor) -> Self {
+        self.only_for = Some(only_for);
         self
     }
     pub fn entities(mut self, entities: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -86407,6 +86463,28 @@ pub enum BulkSetEntryEvidenceClass {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum BulkSetEntryStage {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "decided")]
+    Decided,
+    #[serde(rename = "undecided")]
+    Undecided,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum BulkSetEntryOnlyFor {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "session")]
+    Session,
+    #[serde(rename = "branch")]
+    Branch,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum BulkSetEntrySensitivity {
     #[serde(rename = "")]
     Empty,
@@ -86465,6 +86543,18 @@ pub struct BulkSetEntry {
         deserialize_with = "present_value"
     )]
     pub tags: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub stage: Option<BulkSetEntryStage>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub only_for: Option<BulkSetEntryOnlyFor>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -86574,6 +86664,8 @@ impl BulkSetEntry {
             evidence_class: None,
             ttl_seconds: None,
             tags: None,
+            stage: None,
+            only_for: None,
             entities: None,
             relations: None,
             derived: None,
@@ -86626,6 +86718,14 @@ impl BulkSetEntry {
     }
     pub fn tags(mut self, tags: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.tags = Some(tags.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn stage(mut self, stage: BulkSetEntryStage) -> Self {
+        self.stage = Some(stage);
+        self
+    }
+    pub fn only_for(mut self, only_for: BulkSetEntryOnlyFor) -> Self {
+        self.only_for = Some(only_for);
         self
     }
     pub fn entities(mut self, entities: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -97528,6 +97628,28 @@ impl MemoryOwnerReportInput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum MemoryPinInputStage {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "decided")]
+    Decided,
+    #[serde(rename = "undecided")]
+    Undecided,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryPinInputOnlyFor {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "session")]
+    Session,
+    #[serde(rename = "branch")]
+    Branch,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum MemoryPinInputEvidenceClass {
     #[serde(rename = "")]
     Empty,
@@ -97624,6 +97746,18 @@ pub struct MemoryPinInput {
         deserialize_with = "present_value"
     )]
     pub tags: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub stage: Option<MemoryPinInputStage>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub only_for: Option<MemoryPinInputOnlyFor>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -97777,6 +97911,8 @@ impl MemoryPinInput {
             memory_type: None,
             value: value.into(),
             tags: None,
+            stage: None,
+            only_for: None,
             entities: None,
             relations: None,
             files: None,
@@ -97840,6 +97976,14 @@ impl MemoryPinInput {
     }
     pub fn tags(mut self, tags: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.tags = Some(tags.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn stage(mut self, stage: MemoryPinInputStage) -> Self {
+        self.stage = Some(stage);
+        self
+    }
+    pub fn only_for(mut self, only_for: MemoryPinInputOnlyFor) -> Self {
+        self.only_for = Some(only_for);
         self
     }
     pub fn entities(mut self, entities: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -106366,6 +106510,10 @@ pub struct MemoryVerifyOutput {
     pub version: Integer,
     #[serde(default = "default_memory_verify_output_content_sha256")]
     pub content_sha256: String,
+    #[serde(default = "default_memory_verify_output_marks_cleared")]
+    pub marks_cleared: bool,
+    #[serde(default = "default_memory_verify_output_attestation_kept")]
+    pub attestation_kept: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -134999,6 +135147,8 @@ pub struct TaskHistoryOutput {
     pub audience: Option<String>,
     pub found: bool,
     pub events: Vec<TaskEventPayload>,
+    #[serde(default = "default_task_history_output_truncated")]
+    pub truncated: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -135058,6 +135208,12 @@ pub struct TaskHistoryInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub since_seq: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub limit: Option<Integer>,
     #[serde(
         default,
@@ -135078,6 +135234,7 @@ impl TaskHistoryInput {
             namespace: None,
             agent: None,
             task_id: task_id.into(),
+            since_seq: None,
             limit: None,
             include_per_item: None,
         }
@@ -135132,6 +135289,10 @@ impl TaskHistoryInput {
     }
     pub fn agent(mut self, agent: impl Into<String>) -> Self {
         self.agent = Some(agent.into());
+        self
+    }
+    pub fn since_seq(mut self, since_seq: impl Into<Integer>) -> Self {
+        self.since_seq = Some(since_seq.into());
         self
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
@@ -142904,6 +143065,9 @@ fn default_code_link_was_path() -> String {
 }
 fn default_code_link_was_symbol() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_link_confirmed() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_knowledge_search_hit_code_moved() -> Vec<CodeLink> {
     serde_json::from_str("[]").expect("schema default")
@@ -158002,6 +158166,12 @@ fn default_memory_verify_output_version() -> Integer {
 fn default_memory_verify_output_content_sha256() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_memory_verify_output_marks_cleared() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_memory_verify_output_attestation_kept() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_memory_schema_list_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -161556,6 +161726,9 @@ fn default_task_event_payload_patch() -> std::collections::HashMap<String, Value
 }
 fn default_task_event_payload_note() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_task_history_output_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_task_list_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")

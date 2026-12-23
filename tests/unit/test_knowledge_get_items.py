@@ -454,9 +454,9 @@ async def test_an_answer_echoes_the_audience_it_was_served_for(
     without it as one kept to no audience."""
     op = OPERATIONS_BY_NAME["knowledge.get"]
     with auth_reach.bound(_reach("group:g")):
-        several = gates._echoed(op, await _get(_items("docs/1.md", "docs/2.md", fields=fields)))
+        several = gates.echoed(op, await _get(_items("docs/1.md", "docs/2.md", fields=fields)))
         one = KnowledgeGetInput(org=ORG, namespace=NS, source_uri="docs/1.md", fields=fields)
-        single = gates._echoed(op, await _get(one))
+        single = gates.echoed(op, await _get(one))
     sent = _dumped(several)
     assert sent["audience"] == "group:g"
     assert set(sent) == {"found", "source_uri", "truncated", "cut", "items", "audience"}

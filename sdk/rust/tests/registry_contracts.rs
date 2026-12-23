@@ -2941,6 +2941,16 @@ fn memory_verify() {
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "memory.verify:content_sha256"
     );
+    assert_eq!(
+        encoded["marks_cleared"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "memory.verify:marks_cleared"
+    );
+    assert_eq!(
+        encoded["attestation_kept"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "memory.verify:attestation_kept"
+    );
 }
 #[test]
 fn memory_redact() {
@@ -22269,6 +22279,11 @@ fn task_history() {
         encoded["audience"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "task.history:audience"
+    );
+    assert_eq!(
+        encoded["truncated"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "task.history:truncated"
     );
 }
 #[test]
