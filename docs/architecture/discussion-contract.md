@@ -352,11 +352,13 @@ at once.
   source date.
 - A Drive Meet export is mapped from its stored text, at most 200 a source a pass:
   `marker` when Loom recognizes the export, `section` otherwise.
-- A meeting map is relabelled by the namespace's attribution opt-out list after the
-  speaker suppression, as a sync write relabels it, and kept only while the stored text
-  stays the same: an attendee on the list who never spoke loses only their participant
-  entry, and a map that would change the text reads `section`. The maps are then stamped
-  with their participants' person identities before the insert.
+- After the speaker suppression, the namespace's attribution opt-out list applies to a
+  meeting map, and the stored text stays as it is: an attendee on the list who never
+  spoke loses only their participant entry, and a map whose text the list would change
+  is kept as it stands, for the stored-map opt-out rewrite to relabel the text and the
+  map ([speaker erasure](speaker-erasure.md#attribution-opt-out)). The maps are then
+  stamped with their participants' person identities before the insert, but for the
+  listed participants of a map kept as it stands, who get no keys.
 - The pending transcripts are read with sequential consistency, so a map the sync just
   wrote does not read as missing and get a second map at its key; a source's maps go in
   one insert. Its state (a cursor, the tries of each revision, and the documents'

@@ -8,10 +8,11 @@ transcript file was read, when its first file's render does: the map then descri
 stored text. One the store no longer has, or that renders other text now, reads
 `section`; so does one whose read failed on MAX_ATTEMPTS passes. A Meet export is
 mapped from its stored text: its time markers, or `section` when the text is not one
-Loom recognizes. A map never names a person a speaker erasure kept out of the namespace
-or a meeting attendee on its attribution opt-out list (`_suppressed_maps`), and its
-participants are stamped with their person identities before the insert
-(`discussion_writes.stamp`).
+Loom recognizes. A map never names a person a speaker erasure kept out of the namespace,
+nor an attendee on its attribution opt-out list who never spoke (`_suppressed_maps`); one
+whose text the list would change is kept for the stored-map opt-out rewrite to relabel.
+Its participants are stamped with their person identities before the insert
+(`discussion_writes.stamp`), but for the listed people in such a map, who get no keys.
 
 Each source is handled under its sync turn's lease, so the sync and the backfill never
 write one source at once, and its maps go in one insert. Its state (a cursor, the failed
@@ -42,6 +43,7 @@ from server.code.app.index.pass_budget import rotate_to
 from server.core import leases, org_registry, upstream_budget
 from server.core.ch import sequential_reads
 from server.core.error_summary import error_summary
+from server.erasure.domain.speaker_match import match_turn_map
 from server.knowledge.app import (
     discussion_writes,
     legal_holds,
@@ -313,8 +315,7 @@ async def _backfill_source(src: KnowledgeSource, result: BackfillResult, *, figu
     pass_context.check_stop()
     if walk.maps:
         kept = await _suppressed_maps(src, namespace, walk.maps)
-        stamped = await discussion_writes.stamp(src, [tm for _, tm in kept.maps])
-        walk.maps = list(zip([row for row, _ in kept.maps], stamped, strict=True))
+        walk.maps = await _stamped(src, kept)
         # Under the turn lease, which the sync and the saga's wait for running turns take
         # too: an erasure registered since the read writes nothing this pass.
         if await suppression.entry_ids(src.org, src.namespace) != kept.applied:
@@ -342,11 +343,14 @@ async def _backfill_source(src: KnowledgeSource, result: BackfillResult, *, figu
 @dataclass
 class _Suppressed:
     """A walk's maps after the speaker suppression of the source's namespace, the ids of
-    the entries applied, and the documents a hold keeps the person's turns in."""
+    the entries applied, the documents a hold keeps the person's turns in, and by address
+    the participants the attribution opt-out list names in a map kept for the stored-map
+    rewrite, which get no person keys."""
 
     maps: list[tuple[PendingDoc, TurnMap]]
     applied: frozenset[str]
     held: list[tuple[str, suppression.SuppressionResult, tuple[int, ...]]]
+    listed: dict[str, tuple[int, ...]] = field(default_factory=dict)
 
 
 async def _suppressed_maps(
@@ -355,15 +359,17 @@ async def _suppressed_maps(
     """`maps` after the speaker suppression of `src.namespace`
     (docs/architecture/speaker-erasure.md), then its attribution opt-out list
     (`discussion_writes.turn_optout`), as a sync write applies them. The backfill never
-    changes a stored text, so a map either changes is kept only when the text stays the
-    same (a person who never spoke loses only their participant entry); else it reads
-    `section` and names no one. A held document keeps its map as built for the
-    suppression, and a wait row has the release erase the turns; one whose text the
-    opt-out would change keeps it too, as the stored-map opt-out rewrite leaves a held map
-    until its release. The holds are those of `namespace`, for a mirrored source its
-    mirror, which reads its namespace's source targets. A document gone or written again
-    since its map was built stays pending. SuppressionUnreadable, HoldsUnreadable,
-    OptOutUnreadable: the source fails the pass and its maps stay pending."""
+    changes a stored text. A map the suppression changes is kept only when the text is the
+    same without the person's turns (their participant entry dropped); else it reads
+    `section` and names no one. A held document keeps its map as built, and a wait row has
+    the release erase the turns. The list then drops an attendee on it who never spoke;
+    a map whose text it would change is kept as it stands, its listed participants in
+    `listed`, for the stored-map rewrite (`attribution_optout.rewrite_namespace`, a held
+    map at its release) to relabel the text and the map. The holds are those of
+    `namespace`, for a mirrored source its mirror, which reads its namespace's source
+    targets. A document gone or written again since its map was built stays pending.
+    SuppressionUnreadable, HoldsUnreadable, OptOutUnreadable: the source fails the pass
+    and its maps stay pending."""
     # not served: the stored text is compared without the person's turns; the pass serves none
     suppress = await suppression.suppressor(src.org, src.namespace)
     optout = await discussion_writes.turn_optout(src)
@@ -402,12 +408,35 @@ async def _suppressed_maps(
             if hold_ids:
                 out.held.append((row.source_uri, result, hold_ids))
             elif result.entries:
+                if result.item.text != doc.content:
+                    out.maps.append((row, _section(row)))
+                    continue
                 item = result.item
-            item, _ = relabel(item, optout)
-            if item.text == doc.content:
-                out.maps.append((row, item.turn_map))
-            else:  # a held map keeps the turns its release erases
-                out.maps.append((row, tm if hold_ids else _section(row)))
+            relabelled, _ = relabel(item, optout)
+            if relabelled.text == doc.content:
+                out.maps.append((row, relabelled.turn_map))
+                continue
+            # The stored-map rewrite relabels the text and the map; until then the listed
+            # people get no keys.
+            out.maps.append((row, item.turn_map))
+            m = match_turn_map(optout.person(), item.turn_map, item.text, selected=None)
+            out.listed[row.source_uri] = m.participants
+    return out
+
+
+async def _stamped(src: KnowledgeSource, kept: _Suppressed) -> list[tuple[PendingDoc, TurnMap]]:
+    """`kept.maps` with their participants' person identities (`discussion_writes.stamp`),
+    but none for a participant of `kept.listed`."""
+    stamped = await discussion_writes.stamp(src, [tm for _, tm in kept.maps])
+    out: list[tuple[PendingDoc, TurnMap]] = []
+    for (row, _), tm in zip(kept.maps, stamped, strict=True):
+        if listed := kept.listed.get(row.source_uri):
+            people = (
+                replace(p, person_keys=()) if i in listed else p
+                for i, p in enumerate(tm.participants)
+            )
+            tm = replace(tm, participants=tuple(people))
+        out.append((row, tm))
     return out
 
 

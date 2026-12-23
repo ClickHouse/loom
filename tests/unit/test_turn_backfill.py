@@ -14,7 +14,7 @@ import itertools
 import json
 import logging
 from collections.abc import AsyncIterator, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -1249,23 +1249,50 @@ def _stored(monkeypatch: pytest.MonkeyPatch, *docs: Any) -> list[tuple[PendingDo
     return [(_pending(d), d.turn_map) for d in docs]
 
 
-async def test_the_opt_out_list_drops_a_silent_attendee_and_a_listed_speakers_map_reads_section(
+def _identified(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Identification keys a participant by its verified email alone."""
+    from server.memory.app import person_identity
+    from server.memory.domain.person_identity import PersonIdentity
+
+    async def identify(org: str, refs: Any, *, scope: Any, linked: Any = None) -> Any:
+        return [
+            PersonIdentity((f"key-{r.email}",)) if r.email_verified else PersonIdentity()
+            for r in refs
+        ]
+
+    monkeypatch.setattr(person_identity, "identify", identify)
+
+
+def _attendees() -> tuple[Any, Any]:
+    """Ana and Ben, each with an email the store attests."""
+    from tests.unit import speaker_world as sw
+
+    return replace(sw.ANA, email_verified=True), replace(sw.BEN, email_verified=True)
+
+
+async def test_the_opt_out_list_drops_a_silent_attendee_and_leaves_a_listed_speaker_unkeyed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The namespace's attribution opt-out list applies as at a sync write, so no listed
-    person is stamped: an attendee who never spoke loses their participant entry, and a
-    map whose turns the list would relabel names no one, since the stored text stays."""
+    """The namespace's attribution opt-out list applies as at a sync write: Ana, on it,
+    loses her participant entry where she never spoke. A map whose text the list would
+    change is kept as built, for the stored-map rewrite to find and relabel, text and
+    map; until then she gets no person keys there."""
     from tests.unit import speaker_world as sw
     from tests.unit.test_discussion_writes import OptOuts
 
     lists = OptOuts(monkeypatch)
-    silent = sw.meeting("zoom://m/2", [("Ben Ode", sw.DEMO)])
-    spoke = sw.meeting("zoom://m/1", [("Ana Ruiz", sw.SHIP), ("Ben Ode", sw.DEMO)])
+    _identified(monkeypatch)
+    ana, ben = _attendees()
+    silent = sw.meeting("zoom://m/2", [("Ben Ode", sw.DEMO)], (ana, ben))
+    spoke = sw.meeting("zoom://m/1", [("Ana Ruiz", sw.SHIP), ("Ben Ode", sw.DEMO)], (ana, ben))
     out = await bf._suppressed_maps(_speaker_src(), sw.NS, _stored(monkeypatch, silent, spoke))
-    [(_, kept), (_, section)] = out.maps
-    assert kept.time_precision == "turn" and kept.participants == (sw.BEN,)
-    assert section.time_precision == "section" and section.participants == ()
+    [(_, dropped), (_, kept)] = out.maps
+    assert dropped.time_precision == "turn" and dropped.participants == (ben,)
+    assert kept == spoke.turn_map and out.listed == {"zoom://m/1": (0,)}
     assert lists.reads == 1 and out.held == []
+    [(_, dropped), (_, kept)] = await bf._stamped(_speaker_src(), out)
+    assert [p.person_keys for p in dropped.participants] == [("key-ben@acme.com",)]
+    assert [p.person_keys for p in kept.participants] == [(), ("key-ben@acme.com",)]
 
 
 async def test_a_held_documents_map_the_opt_out_would_change_keeps_the_held_turns(
@@ -1285,6 +1312,38 @@ async def test_a_held_documents_map_the_opt_out_would_change_keeps_the_held_turn
     assert tm == spoke[1] and [t.speaker for t in tm.turns] == ["Ana Ruiz", "Ben Ode"]
     [(uri, result, hold_ids)] = out.held
     assert (uri, hold_ids, result.kept_for_holds) == ("zoom://m/1", (6,), 1)
+    assert out.listed == {"zoom://m/1": (0,)}
+
+
+async def test_a_listed_speaker_in_a_held_map_gets_no_keys(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A hold keeps erased Ana's turns, so the map stays as built, as a held sync write
+    keeps it. Ben, on the opt-out list and not erased, speaks in it with a verified email
+    and gets no person keys, as he gets none from a sync write that relabels him."""
+    from server.knowledge.app import attribution_optout
+    from server.knowledge.domain.attribution_optout import OptOut, entry_of
+    from tests.unit import speaker_world as sw
+
+    listed = OptOut(sw.ORG, (entry_of(sw.ORG, "Ben Ode <ben@acme.com>", actor="", at=sw.WHEN),))
+
+    async def read(org: str, ns: str) -> OptOut:
+        return listed
+
+    monkeypatch.setattr(attribution_optout, "read", read)
+    s = _Suppression(monkeypatch)
+    _identified(monkeypatch)
+    turns = [("Ana Ruiz", sw.SHIP), ("Ben Ode", sw.DEMO)]
+    held = s.add(sw.meeting("zoom://m/1", turns, _attendees()))
+    s.holds = {"zoom://m/1": (6,)}
+    out = await bf._suppressed_maps(_speaker_src(), sw.NS, [held])
+    assert [uri for uri, _, _ in out.held] == ["zoom://m/1"]
+    [(_, tm)] = await bf._stamped(_speaker_src(), out)
+    assert replace(tm, participants=()) == replace(held[1], participants=())
+    assert [(p.name, p.person_keys) for p in tm.participants] == [
+        ("Ana Ruiz", ("key-ana@acme.com",)),
+        ("Ben Ode", ()),
+    ]
 
 
 async def test_an_unreadable_opt_out_list_fails_the_sources_pass(

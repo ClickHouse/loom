@@ -37,13 +37,11 @@ BEN = replace(sw.BEN, email_verified=True)
 
 
 class Identified:
-    """Each `identify` call (its refs and scope) and the records map it was handed,
-    answering a verified email's key, and the maps `write_item` handed to the document
-    write."""
+    """Each `identify` call (its refs and scope), answering a verified email's key, and
+    the maps `write_item` handed to the document write."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.calls: list[tuple[list[ParticipantRef], IdentityScope | None]] = []
-        self.linked: list[dict[str, tuple[str, ...]] | None] = []
         self.written: list[TurnMap] = []
 
         async def identify(
@@ -54,7 +52,6 @@ class Identified:
             linked: dict[str, tuple[str, ...]] | None = None,
         ) -> list[PersonIdentity]:
             self.calls.append((list(refs), scope))
-            self.linked.append(linked)
             return [
                 PersonIdentity((f"key-{r.email}",), frozenset({"email"}))
                 if r.email_verified
@@ -186,20 +183,33 @@ async def test_only_an_upstream_author_id_may_link(monkeypatch: pytest.MonkeyPat
     ]
 
 
-async def test_a_turns_writes_share_the_records_they_read(
+async def test_a_turns_stamps_read_a_store_ids_record_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Every stamp of one sync turn hands identification the turn's records map, so a
-    member of many items is read once; a stamp outside a turn gets a map of its own."""
-    ident = Identified(monkeypatch)
-    tm = sw.meeting("zoom://m/1", [], (ANA,)).turn_map
+    """The stamps of one sync turn keep what they read, so a member of many of its items
+    is read once; a stamp outside the turn reads the record again."""
+    from server.core import keyed_hash
+    from tests.unit.test_person_identify import World
+
+    async def opened() -> bool:
+        return True
+
+    monkeypatch.setattr(person_identity, "identities_open", opened)
+    monkeypatch.setattr(keyed_hash, "_label_keys", {})
+    keyed_hash.set_entity_key(b"k" * keyed_hash.ENTITY_KEY_BYTES)
+    world = World(monkeypatch)
+    world.records["U01ADA"] = ("key-ada",)
+    member = Participant("Ada", "", "U01ADA", store_kind="slack")
+    tm = replace(sw.meeting("zoom://m/1", []).turn_map, participants=(member,))
     with discussion_writes.turn_reads():
-        await discussion_writes.stamp(SPEAKER_SRC, [tm])
-        await discussion_writes.stamp(SPEAKER_SRC, [tm])
-    await discussion_writes.stamp(SPEAKER_SRC, [tm])
-    first, second, outside = ident.linked
-    assert first is second and outside is not first
-    assert first is not None and outside is not None
+        first = await discussion_writes.stamp(SPEAKER_SRC, [tm])
+        second = await discussion_writes.stamp(SPEAKER_SRC, [tm])
+    assert [r["store_ids"] for r in world.reads] == [["U01ADA"]]
+    outside = await discussion_writes.stamp(SPEAKER_SRC, [tm])
+    assert [r["store_ids"] for r in world.reads] == [["U01ADA"], ["U01ADA"]]
+    assert [m.participants[0].person_keys for m in (*first, *second, *outside)] == [
+        ("key-ada",)
+    ] * 3
 
 
 async def test_a_recorded_map_keeps_its_keys_and_identifies_no_one(

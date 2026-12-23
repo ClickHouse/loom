@@ -274,9 +274,11 @@ with no verified email and no linked record keeps its quoted name and no key.
 
 Only the writes that hold their source stamp identities, after the speaker suppression
 and the attribution opt-out: `discussion_writes.write_item`, before the document write,
-and the turn backfill, before its insert. A move's copy, a carried rewrite of the same
-text and an upload store the keys their map holds, so a moved copy never links through
-its new namespace's identity streams. Nothing is stamped until
+and the turn backfill, before its insert. The backfill never changes a stored text, so a
+map whose text the opt-out list would change keeps its listed participants for the
+stored-map rewrite to relabel, and stamps none of them. A move's copy, a carried rewrite
+of the same text and an upload store the keys their map holds, so a moved copy never
+links through its new namespace's identity streams. Nothing is stamped until
 every live replica runs migration 395 (`person_identity.identities_open`), so every
 replica that may answer a speaker preview finds the keys. A map written before then holds
 no keys until its item is written again: nothing stamps stored maps afresh. A map is never
