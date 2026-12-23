@@ -953,6 +953,54 @@ async def delete_chunk_ivf_by_user(
     )
 
 
+# Every namespace that holds a vector copy row of the user's chunks or a document of the
+# user: where a training may have sampled a vector of the user's, from the copy or from
+# the chunk rows, which `chunks.supersede` deletes before the step that reads this.
+_DOCUMENT_NAMESPACES = (
+    f"SELECT DISTINCT namespace FROM loom.chunk_ivf WHERE {ORG_UID} "
+    f"UNION DISTINCT SELECT DISTINCT namespace FROM loom.documents WHERE {ORG_UID}"
+)
+
+
+async def namespaces_of_user_documents(
+    org: str, user_id: str, *, ch: _CHClient | None = None
+) -> list[str]:
+    """The namespaces of the org that hold a vector copy row of the user's chunks or a
+    document of the user (`_DOCUMENT_NAMESPACES`)."""
+    with own_write_reads():
+        rows = await (ch or _default_client()).query_all(
+            _DOCUMENT_NAMESPACES, params={"org": org, "uid": user_id}
+        )
+    return sorted(str(r["namespace"]) for r in rows)
+
+
+async def delete_vector_centroids_by_namespace(
+    org: str,
+    namespace: str | Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+) -> int:
+    """Every centroid of the scope's clustered vector copies, of every class, scope and
+    generation."""
+    return await delete_scoped(
+        "loom.vector_centroids", org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
+    )
+
+
+async def delete_document_centroids(
+    org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Every generation of the document centroids of `namespaces`, of every scope: a
+    user erasure's, since a centroid can be one erased chunk's vector."""
+    return await delete_scoped(
+        "loom.vector_centroids",
+        org=org,
+        scope_where=f"{NS_EQ} AND vector_class = {{cls:String}}",
+        params={"ns": list(namespaces), "cls": "documents"},
+        ch=ch,
+    )
+
+
 # What is left of the fence since the newest fill start the `terms` rows of an org
 # hold, or of some of its namespaces: the postings worker records the start of each
 # fill statement there before it sends it.

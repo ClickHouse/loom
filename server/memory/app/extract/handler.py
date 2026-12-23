@@ -448,26 +448,18 @@ def _pipeline_steps(input: MemorySetFromMessagesInput) -> list[Any]:
 async def _ontology_warnings(input: MemorySetFromMessagesInput, state: Any) -> list[str]:
     """Ontology warnings: each entity type the model gave and relation verb outside the
     namespace's accepted ontology yields one soft warning (an unaccepted type is not
-    stored). A verb is compared and named in the form triples store it. Cold (no
-    ontology) namespaces return empty."""
+    stored). A verb is compared and named in the form triples store it, against the
+    stored form of each accepted verb's name and alias, as declared cardinality and a
+    closure read the registry. Cold (no ontology) namespaces return empty."""
     ontology_warnings: list[str] = []
     try:
         from server.identity.app.namespace_ontology import load_namespace_ontology
-        from server.memory.domain.graph_quality import canonical_relation, lemma_relation
+        from server.memory.domain.graph_quality import lemma_relation
 
         ont = await load_namespace_ontology(input.org, input.namespace)
         if ont.get("entity_type") or ont.get("relation_verb"):
             accepted_types = {n.lower() for n in ont.get("entity_type", [])}
-            # Each name in both stored-form readings: a tune draft is the stored form
-            # already (`found_by`), which stemming again would change (`find_by`), and a
-            # registered name may be the verb as said (`founded_by`, `owns`). A draft whose
-            # stored form stems again also accepts that second stem: an accepted `found_by`
-            # accepts `found by` (located), stored as `find_by`.
-            accepted_verbs = {
-                form
-                for n in ont.get("relation_verb", [])
-                for form in (canonical_relation(n).verb, lemma_relation(n))
-            }
+            accepted_verbs = set(ont.get("relation_verb", []))
             seen_type_warnings: set[str] = set()
             seen_verb_warnings: set[str] = set()
             for fact in state.extracted_facts or []:

@@ -239,7 +239,9 @@ drained writers:
   snapshot (`AS`), so both stay empty; the cache's snapshot is created empty the same
   way. The table publication swaps in is prepared from the live table's definition with
   the codec declared for the new width (`provider_prepared_ddl`), filled from the empty
-  target. The copy then holds only the rows of chunks written after publication.
+  target. The copy then holds only the rows of chunks written after publication, until
+  the `ivf` build of a namespace fills that namespace's copy from the new vectors
+  ([clusters of the coded copy](clickhouse.md#clusters-of-the-coded-copy)).
 - Tracker pages hydrate title/body text through the namespace's existing source
   gate and normal indexing recipe. Matching includes tenant, kind, item number,
   repository source ID and stored text digest. Tombstones need no source read.
