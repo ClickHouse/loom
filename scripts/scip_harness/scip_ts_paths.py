@@ -404,6 +404,7 @@ def resolution_candidates(
     keys: Container[str] | None = None,
     *,
     roots: bool = True,
+    own_path: bool = True,
 ) -> tuple[list[Path], list[Path]]:
     """The files the compiler can resolve an import of an entry of the package whose
     `package.json`, in `pkg_dir`, holds `data`, to with no `paths` alias, whatever the
@@ -427,7 +428,13 @@ def resolution_candidates(
     it through a link in node_modules; for a config the rewrite patches, a source of
     another form moves the alias it writes instead (`_source_for`). Without `keys`, the
     forms the rewrite maps a target to count as well: more than the compiler takes
-    through a link, so a window rebuilds more, never less."""
+    through a link, so a window rebuilds more, never less. Where `own_path`, for `.`, the
+    package's own path as a file counts too, which the compiler tries through a link
+    before its directory, a module suffix after it, under Node10, and under `bundler`,
+    `node16` and `nodenext` where the package has no `exports` (tsc 5.9.3): a name that
+    is all extension in the package's directory, which takes `native.ts` there under
+    `/native` (`_suffixed` in `scip_ts_projects.py`), the configs' resolution unknown
+    here, so under each, `exports` or not."""
     named = [
         leaf
         for key, target in export_entries(data)
@@ -440,6 +447,8 @@ def resolution_candidates(
             v for k in ("types", "typings", "module", "main") if isinstance(v := data.get(k), str)
         ]
     files: list[Path] = []
+    if own_path and (keys is None or "." in keys):
+        files += [pkg_dir / ext for ext in RESOLVED_EXTS]
     heads: dict[str, None] = {}  # a pattern target's part before its `*`, once each
     for rel in (r for target in named for r in _redirected(target, data)):
         head, star, _ = rel.partition("*")

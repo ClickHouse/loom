@@ -5496,6 +5496,75 @@ def test_an_import_of_a_package_under_suffixes_unknown_reads_its_path_as_a_file_
     assert out.returncode == (0 if importer else 1), out.stderr
 
 
+@pytest.mark.parametrize(
+    ("resolution", "exports", "tried"),
+    [
+        ("Node10", False, True),
+        ("Node10", True, True),
+        ("Bundler", False, True),
+        ("NodeNext", False, True),
+        ("Bundler", True, False),
+        ("NodeNext", True, False),
+    ],
+    ids=[
+        "node10",
+        "node10-exports",
+        "bundler",
+        "nodenext",
+        "bundler-exports",
+        "nodenext-exports",
+    ],
+)
+@pytest.mark.parametrize(
+    "importer", ["packages/lib", ".", "packages/app"], ids=["own", "root", "other"]
+)
+def test_an_import_through_a_link_reads_the_package_s_path_as_a_file_under_a_suffix(
+    tmp_path: Path, importer: str, resolution: str, exports: bool, tried: bool
+) -> None:
+    """`@x/lib`, in `packages/lib` or at the checkout's root, holds `index.ts`, and a
+    `node_modules/@x/lib` leads to it. `src/use.ts` of `lib`, or of the root, or of `app`,
+    imports `@x/lib` through the link under a config that sets `["/native", ""]`, which
+    the check reads. The compiler tries the package's own path as a file before its
+    directory, a suffix after it, under Node10, and under `bundler` and `nodenext` (from
+    a file of CommonJS format) where the package has no `exports`: the import takes
+    `index.ts` at the base and the `native.ts` the window adds beside it at the head,
+    which moves it (tsc 5.9.3). Where the compiler reads the `exports` instead, the import
+    takes `index.ts` at both ends, and the check, which does not know the resolution of
+    the configs that take the package, need not count it."""
+    module = {"Node10": "CommonJS", "Bundler": "Preserve", "NodeNext": "NodeNext"}[resolution]
+    options = {"module": module, "moduleResolution": resolution}
+    config = {"compilerOptions": {**options, "moduleSuffixes": ["/native", ""]}}
+    where = "." if importer == "." else "packages/lib"
+    top = "" if where == "." else f"{where}/"
+    (tmp_path / "node_modules/@x").mkdir(parents=True)
+    to = os.path.relpath(tmp_path / where, tmp_path / "node_modules/@x")
+    (tmp_path / "node_modules/@x/lib").symlink_to(to)
+    _write(tmp_path, ".gitignore", "node_modules/\n")
+    manifest = {"name": "@x/lib", **({"exports": {".": "./index.js"}} if exports else {})}
+    _write(tmp_path, f"{top}package.json", json.dumps(manifest))
+    _write(tmp_path, f"{top}index.ts", "export const f = 1;\n")
+    user = "" if importer == "." else f"{importer}/"
+    if importer == "packages/app":
+        _write(tmp_path, "packages/app/package.json", json.dumps({"name": "@x/app"}))
+    _write(tmp_path, f"{user}tsconfig.json", json.dumps({**config, "include": ["src"]}))
+    _write(tmp_path, f"{user}src/use.ts", 'import { f } from "@x/lib";\nexport { f };\n')
+    base = _commit(tmp_path, "base")
+    added = f"{top}native.ts"
+    _write(tmp_path, added, "export const f = 2;\n")
+    _commit(tmp_path, "head")
+    projects = [] if importer == "." else [importer]
+    moved = _MOD.sources_moved_for(tmp_path, base, [added], [], projects, paths=False)
+    out = _run("has-config", tmp_path, added, "--base", base, *(projects or ["--discovered"]))
+    if not tried:
+        assert out.returncode in (0, 1), out.stderr
+        return
+    if importer == "packages/app":
+        assert moved == (True, frozenset())
+    else:
+        assert moved == (False, frozenset({"" if importer == "." else importer}))
+    assert out.returncode == 0, out.stderr
+
+
 @pytest.mark.parametrize("rewrite", [False, True], ids=["linked", "rewrite"])
 @pytest.mark.parametrize(
     "link",

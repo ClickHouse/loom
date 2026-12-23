@@ -2591,7 +2591,12 @@ def _named_moved(
             return True
         stems |= {_prefix(n) for n in _reported_names(package[1], root, root)}
     for (_name, pkg_dir, data), keys in entries:
-        for path in rewrite.resolution_candidates(pkg_dir, data, at_base, keys, roots=False)[0]:
+        # not the package's own path as a file, which the compiler tries through a link
+        # alone, where any module below the package counts (`linked`)
+        named = rewrite.resolution_candidates(
+            pkg_dir, data, at_base, keys, roots=False, own_path=False
+        )
+        for path in named[0]:
             ext = found.group(0) if (found := _SUFFIXED_EXT.search(path.name)) else ""
             if (stem := path.name[: len(path.name) - len(ext)]) not in ("", "."):
                 stems |= _reported_names(path.with_name(stem), root, root)
