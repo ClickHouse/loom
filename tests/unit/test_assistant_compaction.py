@@ -1,11 +1,16 @@
 """`assistant_provider_compaction` lets the anthropic provider clear old tool results from
 its context; every other route sends its requests as they are. Citations still verify
-against Loom's own receipts, and a repeat carries the result it repeats, which the model
-may no longer see (docs/architecture/assistant.md#provider-side-clearing)."""
+against Loom's own receipts, a provider citation counted over the search results the
+clearing left names the result with its address, and a repeat carries the result it
+repeats, which the model may no longer see
+(docs/architecture/assistant.md#provider-side-clearing)."""
 
 from __future__ import annotations
 
 import asyncio
+import copy
+import json
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -20,6 +25,10 @@ MESSAGES = [{"role": "system", "content": "rules"}, {"role": "user", "content": 
 BETA = "context-management-2025-06-27"
 SEARCH = "loom_memory_search"
 FREEZE = {"memory_key": "policy/deploy/freeze", "version": 12, "value": "Fridays"}
+CITATIONS = json.loads(
+    (Path(__file__).parent / "fixtures" / "assistant_citation_streams.json").read_text("utf-8")
+)
+REFUNDS_HIT, SHIPPING_HIT = CITATIONS["hits"]
 
 
 @pytest.fixture(autouse=True)
@@ -169,3 +178,84 @@ def test_without_clearing_a_repeat_names_the_call_alone(
         assistant_provider_compaction=clearing,
     )
     assert answer.state.calls[-1].result == {"repeat_of": "call-1-0"}
+
+
+def _citing(index: int, source: str, cited: str) -> list[dict[str, Any]]:
+    """A text turn whose one citation names search result `index` at `source`, quoting
+    `cited` from its first block."""
+    frames: list[dict[str, Any]] = copy.deepcopy(CITATIONS["streams"]["valid_span"])
+    (span,) = (
+        f["delta"]["citation"]
+        for f in frames
+        if f.get("delta", {}).get("type") == "citations_delta"
+    )
+    span.update(
+        search_result_index=index,
+        source=source,
+        cited_text=cited,
+        start_block_index=0,
+        end_block_index=1,
+    )
+    return frames
+
+
+def _result(name: str) -> model.SearchResult:
+    return model.SearchResult(f"kb://{name}.md", name, (f"{name} text",), f"[doc:kb://{name}.md]")
+
+
+def _parsed(results: list[model.SearchResult], index: int, source: str) -> model.Turn:
+    turn = model.Turn()
+    parser = agent_http.AnthropicStream(turn, results)
+    for frame in _citing(index, source, "shipping text"):
+        turn.text += parser.feed(frame)
+    parser.finish()
+    return turn
+
+
+@pytest.mark.parametrize("index", [2, 0], ids=["over-the-request", "over-what-clearing-left"])
+def test_a_span_names_the_result_with_its_address_however_the_provider_counted(
+    index: int,
+) -> None:
+    """Whether the provider counts the request's search results or those its clearing of
+    the two oldest left, the span names the result with its address."""
+    results = [_result("refunds"), _result("returns"), _result("shipping")]
+    turn = _parsed(results, index, "kb://shipping.md")
+    (span,) = turn.citations
+    assert span.result is results[2]
+    assert turn.text.endswith(" [doc:kb://shipping.md]")
+
+
+def test_a_span_never_names_a_result_before_its_index() -> None:
+    """Clearing only lowers an index: an earlier result with the span's address is not the
+    one it cites, and the result at its index then fails the check."""
+    results = [_result("shipping"), _result("refunds")]
+    (span,) = _parsed(results, 1, "kb://shipping.md").citations
+    assert span.result is results[1]
+
+
+def test_a_citation_the_provider_numbered_after_a_clear_still_verifies(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The host's search read the refund policy and the model's the delivery times; once
+    the provider cleared the host's result, it numbers the delivery times 0."""
+
+    def found(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        if name != "loom_knowledge_search":
+            return {"results": []}
+        shipping = arguments.get("query") == "delivery times"
+        return {"results": [SHIPPING_HIT if shipping else REFUNDS_HIT]}
+
+    answer, _ = run_answer(
+        monkeypatch,
+        "What is the refund policy?",
+        turns=[
+            Turn(calls=[("loom_knowledge_search", {"query": "delivery times"})]),
+            Turn(frames=_citing(0, SHIPPING_HIT["source_uri"], SHIPPING_HIT["content"])),
+        ],
+        tools_answer=found,
+        search_results=True,
+        assistant_provider_compaction=True,
+    )
+    (cited,) = answer.citations
+    assert (cited.text, cited.verified) == ("[doc:kb://shipping.md § Delivery times]", True)
+    assert answer.support == "supported"

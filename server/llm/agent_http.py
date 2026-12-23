@@ -59,7 +59,8 @@ def anthropic_messages(
     tool message that carries `search_results` goes as search-result blocks with citations
     enabled, followed by a text block holding its `details`, and `results` gains its
     results in request order: the provider's `search_result_index` counts the search-result
-    blocks of the whole request in that order. Every other tool result goes as text. An
+    blocks of the whole request in that order, or those its clearing of old tool results
+    left (`AnthropicStream._result`). Every other tool result goes as text. An
     assistant turn that reasoned goes back as its `provider_blocks`, unchanged and in
     order, as the provider requires of its reasoning blocks."""
     out: list[dict[str, Any]] = []
@@ -201,7 +202,6 @@ class HTTPAgentModel:
             # A local server takes no key; an empty bearer is not a legal header value.
             headers["Authorization"] = f"Bearer {bearer}"
         results: list[SearchResult] = []
-        refused = traits.traits(self.model).refused
         if anthropic:
             headers.update({"x-api-key": bearer, "anthropic-version": "2023-06-01"})
             converted = anthropic_messages(messages, results)
@@ -233,7 +233,9 @@ class HTTPAgentModel:
             # The one-shot client's field and the fields it learned the model refuses. No
             # `thinking` is sent: a model that reasons by default goes on doing so, and the
             # effort bounds what it spends.
-            if turn.effort and not {"output_config", "output_config.effort"} & refused:
+            if turn.effort and traits.traits(self.model).refused.isdisjoint(
+                ("output_config", "output_config.effort")
+            ):
                 body["output_config"] = {"effort": turn.effort}
                 turn.effort_sent = turn.effort
             if turn.clear_tool_results:
@@ -263,7 +265,7 @@ class HTTPAgentModel:
             }
             if turn.tools_off:
                 body["tool_choice"] = "none"
-            if turn.effort and "reasoning" not in refused:
+            if turn.effort and "reasoning" not in traits.traits(self.model).refused:
                 # Never below the model's learned floor.
                 turn.effort_sent = effort_for(self.model, turn.effort)
                 body["reasoning"] = {"effort": turn.effort_sent}
@@ -612,8 +614,8 @@ def _bounded(call: ToolCall) -> None:
 MAX_SPANS: Final = 64  # not a setting: a bound on parser state, as the block bound
 _SPAN_INDEXES = ("search_result_index", "start_block_index", "end_block_index")
 # Most characters of reasoning one turn may carry, signatures included; past it the stream
-# is refused. Not a setting: a bound on parser state, far above any output cap.
-MAX_REASONING_CHARS: Final = 1_000_000
+# is refused.
+MAX_REASONING_CHARS: Final = 1_000_000  # not a setting: a parser bound, far above any output cap
 # The field of a thinking block each reasoning delta appends to.
 _REASONING_DELTAS: Final = {"thinking_delta": "thinking", "signature_delta": "signature"}
 
@@ -760,10 +762,19 @@ class AnthropicStream:
                 "the model returned an invalid citation", reason="model_failed"
             )
         index, start, end = (raw[k] for k in _SPAN_INDEXES)
-        result = self.results[index] if index < len(self.results) else None
+        result = self._result(index, source)
         self.turn.citations.append(CitationSpan(result, source, cited, start, end))
         if result is not None:
             self.cited.setdefault(block, []).append(result.marker)
+
+    def _result(self, index: int, source: str) -> SearchResult | None:
+        """The result a span names by `index` and `source`: the first from `index` on with
+        that address, else the one at `index`, which then fails the caller's check, else
+        None. Once the provider cleared old tool results it may count `index` over the
+        search results it left, which drops the oldest: the result cited is then the one
+        at its index or a later one, never an earlier one."""
+        later = self.results[index:]
+        return next((r for r in later if r.source == source), later[0] if later else None)
 
     def _usage(self, raw: dict[str, Any], *, initial: bool) -> None:
         if initial:

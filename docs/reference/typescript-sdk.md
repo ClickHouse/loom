@@ -304,7 +304,7 @@ const status = await loom.knowledge.ingestFile({
 ### The assistant
 
 `loom.assistant.stream({ namespace, question, history, answerChars, turnKey,
-historyBudgetChars, signal, readTimeoutMs })` asks the Loom assistant through
+historyBudgetChars, effort, signal, readTimeoutMs })` asks the Loom assistant through
 `POST /v1/assistant/chat/completions` as the client's token and yields
 `{ type: "text", text }` for each piece of the answer, then
 one `{ type: "answer", answer }` with its `runId`, usage and the citations the server
@@ -328,17 +328,22 @@ reported one
 ([what an answer searched](../architecture/assistant.md#what-an-answer-searched); `[]` and
 `null` from an older server), and `completion`, how it ran (`AssistantCompletion`:
 `costUsd`, null when unknown and never 0 for unknown, `costStatus`, `durationMs`,
-`queueMs`, `usage`, `steps`, `toolCalls`, `runId`, `model`, `requestId`, `outcome` and
-`turnKeyChecked`; [how an answer ran](../architecture/assistant.md#how-an-answer-ran);
-`null` from an older server), and `historyUsed`, what the server did with `history` to
+`queueMs`, `usage`, `steps`, `toolCalls`, `runId`, `model`, `requestId`, `outcome`,
+`turnKeyChecked` and `effortApplied`, whether a model turn was sent with a reasoning
+effort, false from an older server;
+[how an answer ran](../architecture/assistant.md#how-an-answer-ran); `null` from an older
+server), and `historyUsed`, what the server did with `history` to
 fit its budget (`AssistantHistoryUsed`: `read`, `leftOut` and `cut`, counted over the
 turns that hold text; [caller history](../architecture/assistant.md#caller-history); `null` from an older
 server). Each `history` turn (`AssistantTurn`) may carry a display `name` (at most 64
 characters) and a `speaker` (`asker`, `person`, `bot` or `assistant`), labels the model
 reads as data, never identity. The server fits `history` into a budget counted in UTF-8
 bytes; `historyBudgetChars` lowers it, in bytes. `answerChars` asks for about that many
-characters, a hint the model is told; both are sent in the body's `loom` object, and
-`ignoredArgs` names the options the server did not read. `turnKey` names the question (1
+characters, a hint the model is told, and `effort` for how hard the model reasons
+(`"low"`, `"medium"` or `"high"`, where the provider takes an effort; absent takes the
+deployment's [reasoning effort](../architecture/assistant.md#reasoning-effort)). All three
+are sent in the body's `loom` object, and `ignoredArgs` names the options the server did
+not read. `turnKey` names the question (1
 to 128 letters, digits, `.`, `_`, `:` or `-`): a repeat with the same key while that
 answer runs, or after it completed, throws `AnswerAlreadyStarted` with `reason`
 (`running` or `completed`) and the first answer's `runId`
