@@ -590,7 +590,9 @@ def write_config(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(conflicts, "namespace_conflict_policy", policy)
 
 
-async def _check(value: str, write_scope: tuple[str, ...], **kw: Any) -> Any:
+async def _check(
+    value: str, write_scope: tuple[str, ...], *, new_user_id: str = "-", **kw: Any
+) -> Any:
     return await conflicts.check_on_commit(
         org="o",
         namespace="n",
@@ -599,7 +601,7 @@ async def _check(value: str, write_scope: tuple[str, ...], **kw: Any) -> Any:
         memory_key="new_key",
         new_value=value,
         new_embedding=[0.1, 0.2],
-        new_user_id="-",
+        new_user_id=new_user_id,
         write_scope=write_scope,
         **kw,
     )
@@ -646,6 +648,30 @@ async def test_another_repositorys_copy_stands_for_no_write(
     # Another text is refused for the pin, whatever repository either names.
     changed = {**row, "value": "The dev server uses port 9090"}
     assert (await verdict(changed))[0] == ("rejected" if pinned else "conflict")
+
+
+@pytest.mark.parametrize("theirs", [PORT, "The dev server uses the port 8080"])
+async def test_a_foreign_pin_of_another_repository_refuses_no_write(
+    write_config: None, monkeypatch: pytest.MonkeyPatch, theirs: str
+) -> None:
+    """Fails when a write that names its user is refused for a shared pin, outside that
+    user's rows, that says the same fact in another repository."""
+    row = _peer("theirs", theirs, 0.01, [ELSEWHERE], pinned=1)
+
+    async def verdict(value: str, *tags: str) -> str:
+        got = await _check(
+            value, EVERYWHERE_KEY, new_user_id="u1", candidate_rows=[row], write_tags=tags
+        )
+        return got.verdict
+
+    assert await verdict(PORT, HERE) == "clear"
+    assert await verdict(PORT) == "clear"
+    # In the pin's own repository only its exact words pass.
+    assert await verdict(PORT, ELSEWHERE) == ("clear" if theirs == PORT else "rejected")
+    assert await verdict("The dev server uses port 9090", HERE) == "rejected"
+    # A token bounded to one user learns nothing about the value another user pinned.
+    monkeypatch.setattr(conflicts, "request_narrowed", lambda: True)
+    assert await verdict(PORT, HERE) == "rejected"
 
 
 async def test_another_repositorys_decision_of_the_same_words_is_no_conflict(

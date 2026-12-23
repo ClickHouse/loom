@@ -60,8 +60,10 @@ A write merges into, or is a duplicate of, only a row that
 serves wherever it would serve the write: one with no `repo:` tag, or with every `repo:`
 tag the write has. A write tagged `repo:<b>` whose words a row
 tagged only `repo:<a>` holds is stored as its own `active` row, and the pair is no conflict,
-nor is the write refused when that row is pinned. A write with no `repo:` tag is stored the
-same way: it applies in every repository. The same rule holds for the byte-identical rows
+nor is the write refused when that row is pinned (under a token bounded to one user, another
+user's or a shared pin still refuses it: [pinned facts](#pinned-facts)). A write with no
+`repo:` tag is stored the same way: it applies in every repository. The same rule holds for
+the byte-identical rows
 `memory.bulk_set` folds, for the stored memories a capture leaves out as already known, and
 under `newest_wins` for the same text under one key.
 
@@ -196,7 +198,8 @@ pinned. A pin is a write-time rule, not a ranking hint:
   `memory.apply_everywhere` on it is then checked against the rows that apply everywhere
   and answers 409 `PINNED_CONFLICT`.
   Under a namespace-wide token, a write that names its user and restates another user's
-  or a shared pinned value contradicts nothing and is written as that user's row; under a
+  or a shared pinned value, or says the same fact as such a pin of another repository in
+  nearly the same words, contradicts nothing and is written as that user's row; under a
   token bounded to one user it is refused like any close write, so the answer does not
   tell which value another user pinned.
 - A pinned row guards its key in its scope, whatever agent or session writes: a

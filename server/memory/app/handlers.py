@@ -177,6 +177,10 @@ async def _fetch_relevant_existing_memories(
     if top_k <= 0:
         return []
     repos = [t for t in write_tags or () if t.startswith(fact_scope.REPO_PREFIX)]
+    if write_tags is not None and not repos:
+        # The bare prefix names no repository: the search keeps only rows with no `repo:`
+        # tag, all that a capture with none is shown.
+        repos = [fact_scope.REPO_PREFIX]
     nearest = await nearest_existing_rows(identity, query_text, top_k, repo_tags=repos)
     return [
         {

@@ -655,8 +655,8 @@ async def check_on_commit(
     `new_user_id`: a write that names its user is judged against that user's
     rows only, so a restatement never folds into a row the writer's
     `user_id`-scoped reads cannot see. Another user's close pinned row still
-    blocks it, and so does a shared one (`user_id` '-'), unless the write restates
-    its value under a namespace-wide token.
+    blocks it, and so does a shared one (`user_id` '-'), unless, under a namespace-wide
+    token, the write restates its value or says the same fact as one in another repository.
 
     `new_valid_at`: the new row's date (`conflict_date`: its `valid_at`, else a second
     before the `valid_to` of a fact with a `valid_to` and no start); it decides which
@@ -770,21 +770,8 @@ async def _verdict_on(
     ]
     if memory_type in KEY_IDENTIFIED_TYPES:
         return _disputed_verdict(disputed, threshold)
-    # A pinned row outside the writer's scope still blocks it. A restatement of it
-    # contradicts nothing and is written, except under a token bounded to one user,
-    # whose answer must not tell which value another user pinned.
-    restates_ok = not request_narrowed()
-    foreign_blocker = next(
-        (
-            p
-            for p in foreign
-            if p.pinned
-            and p.similarity >= threshold
-            and not (restates_ok and p.canonical == new_canonical)
-        ),
-        None,
-    )
-    if not peers and foreign_blocker is None:
+    foreign_pins = [p for p in foreign if p.pinned and p.similarity >= threshold]
+    if not peers and not foreign_pins:
         # Peers below the threshold only ask the conflict resolver to look.
         return ConflictResult(verdict="clear", peers=[], review=bool(disputed))
 
@@ -806,23 +793,26 @@ async def _verdict_on(
         if resolved_duplicate_threshold is not None
         else await _resolve_duplicate_threshold(org, namespace)
     )
-    same_fact = [
-        p for p in peers if p.similarity >= dup_threshold and same_content_words(new_value, p.value)
-    ]
 
-    # Step 4 (checked before 3 — pinned short-circuit takes priority). A pinned peer that
-    # says the same fact in another repository is not contradicted: past the merge, one of
-    # the same canonical form is always another repository's.
-    pinned_blocker = (
-        next(
-            (
-                p
-                for p in peers
-                if p.pinned and p.canonical != new_canonical and (covers(p) or p not in same_fact)
-            ),
-            None,
-        )
-        or foreign_blocker
+    def same_fact(p: ConflictPeer) -> bool:
+        return p.similarity >= dup_threshold and same_content_words(new_value, p.value)
+
+    def said_elsewhere(p: ConflictPeer) -> bool:
+        """The same fact in another repository, which the write does not contradict."""
+        return not covers(p) and (p.canonical == new_canonical or same_fact(p))
+
+    # Step 4 (checked before 3 — pinned short-circuit takes priority). A pinned row outside
+    # the writer's scope blocks it too. A restatement of that one contradicts nothing and is
+    # written, except under a token bounded to one user, whose answer must not tell which
+    # value another user pinned.
+    restates_ok = not request_narrowed()
+    pinned_blocker = next((p for p in peers if p.pinned and not said_elsewhere(p)), None) or next(
+        (
+            p
+            for p in foreign_pins
+            if not (restates_ok and (p.canonical == new_canonical or said_elsewhere(p)))
+        ),
+        None,
     )
     if pinned_blocker is not None:
         return ConflictResult(
@@ -848,7 +838,9 @@ async def _verdict_on(
 
     # Step 3a — similarity ≥ duplicate_threshold, canonical differs: same
     # fact, different words. No contradiction, so 'duplicate' not 'conflict'.
-    dup_peer = next((p for p in same_fact if covers(p) and (undecided or not p.undecided)), None)
+    dup_peer = next(
+        (p for p in peers if covers(p) and (undecided or not p.undecided) and same_fact(p)), None
+    )
     if dup_peer is not None:
         return ConflictResult(
             verdict="duplicate",
@@ -859,7 +851,7 @@ async def _verdict_on(
     # Step 3b — close-but-different (below duplicate_threshold but
     # above conflict threshold) → conflict, for the conflict resolver to judge. The same
     # fact in another repository contradicts nothing.
-    return _disputed_verdict([p for p in disputed if p not in same_fact], threshold)
+    return _disputed_verdict([p for p in disputed if not said_elsewhere(p)], threshold)
 
 
 def _disputed_verdict(disputed: list[ConflictPeer], threshold: float) -> ConflictResult:
