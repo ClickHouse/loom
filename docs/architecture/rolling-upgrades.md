@@ -15745,6 +15745,22 @@ in ClickHouse as before.
      `tests/unit/test_task_briefing_pages.py` and `tests/unit/test_reply_shapes.py`
      check N's side; the mixed-version gate does not check this rule.
 
+689. **The SQL views leave derived shadows out** (`360_sql_views_leave_out_shadows.sql`):
+     the migration replaces each `sql_v1_` view with the same columns and sources, its
+     reserved-name filter widened to the term of `naming.not_reserved_sql`, so a view
+     leaves out a namespace whose name ends in `~derived` after at least one character as
+     it leaves out mirrors and code stores. Under the Postgres authority N's runner then
+     puts N's variant of `sql_v1_conversations` in place (`mode_views`), which carries the
+     same filter. An N-1 runner finds a file it does not know in the ledger and leaves the
+     view as N made it, so N-1 never puts its narrower variant back. Migration 350 refuses
+     to run while a namespace of the form is registered or holds live rows (rule 671), so
+     the views lose only rows of a name N's gate refuses: the rule 671 gap, a row an N-1
+     process writes under such a name after that migration ran. The views store nothing,
+     and only SQL users and the surface's own checks read them; a rollback keeps N's views,
+     whose wider filter N-1's SQL users read through. `tests/unit/test_sql_surface.py`
+     checks that every view and the variant carry the term; the mixed-version gate does
+     not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
