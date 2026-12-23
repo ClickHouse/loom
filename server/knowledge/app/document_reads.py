@@ -1138,10 +1138,7 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     if input.include_hidden:  # before any read
         document_rules.require_person("include_hidden")
     past = input.known_as_of is not None or input.revision is not None
-    _check_turns(input, past=past)
-    _check_lines(input)
-    _check_chars(input)
-    _check_machine(input, past=past)
+    _check_document(input, past=past)
     if past:  # marks describe the document now: a read of the past carries none
         return await _past_answer(input, keep)
     if (alone := await _graph_alone(input, keep)) is not None:
@@ -1591,6 +1588,15 @@ def _single_document_fields(input: KnowledgeGetInput) -> tuple[tuple[str, bool],
         ("reply_set", input.reply_set is not None),
         ("reply_unit", input.reply_unit is not None),
     )
+
+
+def _check_document(input: KnowledgeGetInput, *, past: bool) -> None:
+    """Refuse, before any read, what a read of one document cannot serve of the turns,
+    `lines`, `chars` and `machine_authored` it names."""
+    _check_turns(input, past=past)
+    _check_lines(input)
+    _check_chars(input)
+    _check_machine(input, past=past)
 
 
 def _check_lines(input: KnowledgeGetInput) -> None:

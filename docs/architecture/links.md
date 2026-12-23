@@ -963,11 +963,11 @@ over each item's title and body in the derive, as the `extractors` contributor, 
   `read_in_part` once, plain and under its label, and its asserter is held, so the write
   keeps the live links it did not state again as stored.
 - **Keys.** A write whose stored row names the sync as its author, as the derive's
-  `_sourced` reads it (the sync's own, or a rechunk or reindex of a synced item's
-  unchanged text, which `writes._author_for` leaves to the sync), keys its chunks before
-  it takes the source's claim (`key_outputs.keyed`): the item's profile as the derive
-  reads it (`key_outputs.key_profile`, through `source_profile.for_item`) and, for a
-  range check of a key output, the highest numbers stored in its container
+  `written_by_source` reads it (the sync's own, or a rechunk or reindex of a synced
+  item's unchanged text, which `writes._author_for` leaves to the sync), keys its chunks
+  before it takes the source's claim (`key_outputs.keyed`): the item's profile as the
+  derive reads it (`key_outputs.key_profile`, through `source_profile.for_item`) and, for
+  a range check of a key output, the highest numbers stored in its container
   (`source_profile.known_numbers`), then `extraction.key_matches`, the derive's scan of
   the body under the same filters and order for the extractors with a key output, which
   share a match limit, a scan budget and, for the rules a deployment wrote, 8,192
