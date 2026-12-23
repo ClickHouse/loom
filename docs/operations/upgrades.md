@@ -382,7 +382,7 @@ manager has not unwrapped it, or the root it answered is refused). The Helm char
 default embedder is `text-embedding-3-large`. An older build served such a process with
 the fake n-gram embedder and wrote its vectors under `fake-ngram-<LOOM_EMBEDDING_DIM>`,
 while its code-index reads asked for the configured model's label and found none of them
-([rolling upgrades](../architecture/rolling-upgrades.md), rule 683).
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 685).
 
 Before the upgrade, check the running deployment: `/v1/health` lists
 `embedder_key_missing`, and `fake_embedding` is true. Or run `loom doctor` from the new
