@@ -222,9 +222,9 @@ def test_a_replace_writes_only_over_the_version_read_and_drops_the_earlier_ones(
 
 
 def test_object_lock_reads_the_configuration(s3: ConditionalS3) -> None:
-    assert object_store.object_lock(BUCKET) == {}
+    assert asyncio.run(object_store.object_lock_async(BUCKET)) == {}
     s3.lock = {"ObjectLockEnabled": "Enabled"}
-    assert object_store.object_lock(BUCKET) == {"ObjectLockEnabled": "Enabled"}
+    assert asyncio.run(object_store.object_lock_async(BUCKET)) == {"ObjectLockEnabled": "Enabled"}
 
 
 def test_versions_under_lists_versions_and_delete_markers_page_by_page(

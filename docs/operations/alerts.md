@@ -1636,17 +1636,22 @@ store, the failure and its repair:
   object lock is on with no default retention
   ([store setup](backup-and-recovery.md#governance-journal-store));
 - `no drainer pass in the last 60 s`: check that a workers process runs
-  (`LOOM_BACKGROUND_WORKERS`) and holds the workers lease, and the
+  (`LOOM_BACKGROUND_WORKERS`) and holds the workers lease, under which it runs the drainer,
+  that the drainer's pass takes the `governance_journal_drain` lease, and the
   `governance_journal_drainer` row on Health → Workers;
-- `an outbox row has waited <n> s` with a reachable store: the drainer's last error is on
-  its row in `/v1/admin/workers.status`. On a bucket, the `loom doctor` line
-  `object lock is not enabled on the bucket` means the store refuses every locked write:
-  give the document bucket object lock
-  ([upgrade step](upgrades.md#the-governance-journal-on-the-document-bucket)); the alert
-  keeps firing until it has;
-- `the drainer's last pass did not read the outbox`: the pass failed, and so did its read
-  of the outbox. Check ClickHouse, or Postgres under the Postgres memory authority, from a
-  workers pod; the drainer's last error is on its row in `/v1/admin/workers.status`;
+- `the drainer's last pass could not append to the journal store`: the store answers the
+  check's reads and failed the drainer's append, or the audit key does not open on the
+  workers process. The drainer's last error is on its row in `/v1/admin/workers.status`.
+  On a bucket, the `loom doctor` line `object lock is not enabled on the bucket` means the
+  store refuses every locked write: give the document bucket object lock
+  ([upgrade step](upgrades.md#the-governance-journal-on-the-document-bucket)); the check
+  fails, and the alert fires once a row has waited 60 seconds, until it has;
+- `an outbox row has waited <n> s`: the drainer's passes fail before they append that
+  row, or fall behind; its last error is on its row in `/v1/admin/workers.status`;
+- `the drainer's last pass could not read the outbox`: the pass's read of the outbox
+  failed, whether the pass did or not. Check ClickHouse, or Postgres under the Postgres
+  memory authority, from a workers pod; the drainer's last error is on its row in
+  `/v1/admin/workers.status`;
 - `the audit key the journal signs under has no private part`: the key was blanked after
   its retirement before the journal appended the record of its rotation, which that key
   co-signs. Restore the key's private part from a backup of `loom.audit_keys` taken before

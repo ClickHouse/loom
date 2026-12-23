@@ -83,6 +83,9 @@ class _State:
     current_kid: str | None = None
     known_kids: set[str] = field(default_factory=set)
     genesis_migration: int | None = None
+    # The genesis's last check found a replica behind the outbox migration: while the
+    # journal has no head, nothing drains and no pass, a failed one included, measures.
+    genesis_waiting: bool = False
     covered: set[int] = field(default_factory=set)
     replicated: bool = True  # whether the outbox may have a replica behind
     drop_after: str = outbox.FIRST_ID  # the oldest droppable day's id cursor
@@ -187,23 +190,32 @@ async def run_pass() -> None:
 
 async def _failed(e: BaseException, ch: Any, why: str) -> None:
     """A pass the store or the audit key failed: named, and the outbox still measured. A
-    missing private part and a fault the store shows are counted apart, so the health
-    check names their own repair."""
+    missing private part, a fault the store shows and any other failure (an outage, a
+    refused write, an audit key that does not open) are counted apart, so the health check
+    names each one's repair."""
     _STATE.held = False
     _STATE.store_error = why
     log.warning("governance journal store failed: %s", why)
     pass_context.note_failure(e, "governance journal store")
+    key_gone, fault = isinstance(e, audit_keys.AuditKeyGone), isinstance(e, JournalFault)
     await _declare_failed(
         ch,
-        audit_key_gone=int(isinstance(e, audit_keys.AuditKeyGone)),
-        store_fault=int(isinstance(e, JournalFault)),
+        audit_key_gone=int(key_gone),
+        store_fault=int(fault),
+        store_failed=int(not (key_gone or fault)),
     )
 
 
 async def _declare_failed(ch: Any, **flags: int) -> None:
     """The counts of a pass that failed under the lease: `flags` and the outbox measured
-    again, so the health check reads the wait of a drainer that runs and cannot drain."""
-    await _gauges_from_outbox(ch)
+    again, so the health check reads the wait of a drainer that runs and cannot drain.
+    While the genesis waits for the fleet, the wait and no reading, as a pass that waits
+    declares."""
+    if _STATE.genesis_waiting and _STATE.head is None:
+        _STATE.measured = False
+        flags["genesis_waiting"] = 1
+    else:
+        await _gauges_from_outbox(ch)
     pass_context.public_counts(configured=1, **flags, **_reading())
 
 
@@ -315,7 +327,8 @@ async def _genesis(st: journal_store.JournalStore, ch: Any, out: _Out) -> bool:
     the journal has one now, JournalFault when it holds one that does not read. It
     names the active key and every key before it, never one a rotation made that signs only
     later: that key's rotation record introduces it."""
-    if not await machines.fleet_at(ch, OUTBOX_MIGRATION):
+    _STATE.genesis_waiting = not await machines.fleet_at(ch, OUTBOX_MIGRATION)
+    if _STATE.genesis_waiting:
         out.genesis_waiting = 1
         return False
     coverage_start = await outbox.store_now(in_pg=_in_pg(), ch=ch)
@@ -559,7 +572,8 @@ async def _gauges_from_outbox(ch: Any, *, straggler_s: int = 0) -> None:
     try:
         n, oldest = await outbox.undrained(since, in_pg=_in_pg(), ch=ch)
     except Exception as e:  # noqa: BLE001 — a gauge read never fails the pass
-        log.debug("governance outbox not read: %s", type(e).__name__)
+        # Noted on the pass, so its row names why the health check reads no wait.
+        pass_context.note_failure(e, "governance outbox")
         _STATE.measured = False
         return
     age = int((datetime.now(UTC) - oldest).total_seconds()) if oldest else 0

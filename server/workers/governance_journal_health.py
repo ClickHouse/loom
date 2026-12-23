@@ -1,12 +1,11 @@
 """Whether the governance journal keeps the recovery target: a store, outside ClickHouse's
 failure domain, reachable and showing no fault, with a drainer that passed in the last
-minute and no outbox row waiting past a minute. Read by readiness (not required: an
-outage keeps serving), by `ops.health` for a platform admin, by `loom doctor` and by the
-Health dashboard's row."""
+minute, read the outbox and could append, and no outbox row waiting past a minute. Read by
+readiness (not required: an outage keeps serving), by `ops.health` for a platform admin,
+by `loom doctor` and by the Health dashboard's row."""
 
 from __future__ import annotations
 
-import asyncio
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, Literal, NamedTuple
@@ -43,7 +42,11 @@ STORE_FAULT: Final = (
     f"{UNAVAILABLE}: the journal store shows a record written over, removed or out of its "
     "chain (the drainer's last error names it)"
 )
-UNMEASURED: Final = f"{UNAVAILABLE}: the drainer's last pass did not read the outbox"
+STORE_FAILED: Final = (
+    f"{UNAVAILABLE}: the drainer's last pass could not append to the journal store (the "
+    "drainer's last error names why)"
+)
+UNMEASURED: Final = f"{UNAVAILABLE}: the drainer's last pass could not read the outbox"
 POSTGRES_LIMITATION: Final = (
     "covers restores of ClickHouse only; a restore of this Postgres to an earlier point "
     "replays no journal"
@@ -57,10 +60,14 @@ REPAIRS: Final = {
     f"governance_journal_failure_domain to where it runs; see {STORE_DOCS}",
     "unreachable": "check the journal store's credentials and network from this server; "
     f"see {STORE_DOCS}",
-    "no_pass": "check that the workers process runs (LOOM_BACKGROUND_WORKERS) and holds the "
-    f"journal lease; see {ALERT_DOCS}",
-    "waiting": "the drainer cannot append: check the store's reachability and object lock; "
-    f"see {ALERT_DOCS}",
+    "no_pass": "check that a workers process runs (LOOM_BACKGROUND_WORKERS) and holds the "
+    "workers lease, under which it runs the drainer, and that the drainer's pass takes the "
+    f"governance_journal_drain lease; see {ALERT_DOCS}",
+    STORE_FAILED: "check the journal store's credentials, network and, on a bucket, object "
+    "lock from a workers process, and that the audit key opens there; the drainer's last "
+    f"error is on its row in /v1/admin/workers.status; see {ALERT_DOCS}",
+    "waiting": "the drainer's passes fail before they append the row, or fall behind: its "
+    f"last error is on its row in /v1/admin/workers.status; see {ALERT_DOCS}",
     UNMEASURED: "check ClickHouse, or Postgres under the Postgres memory authority, from the "
     "workers process; the drainer's last error is on its row in /v1/admin/workers.status; "
     f"see {ALERT_DOCS}",
@@ -246,6 +253,10 @@ async def health(*, ch: Any = None) -> JournalHealth:
         return answer(False, KEY_GONE, REPAIRS[KEY_GONE])
     if counts.get("store_fault"):
         return answer(False, STORE_FAULT, REPAIRS["fault"])
+    if counts.get("store_failed"):
+        # A store that answers reads and refuses writes (a bucket without object lock)
+        # fails here, before any row has waited a minute.
+        return answer(False, STORE_FAILED, REPAIRS[STORE_FAILED])
     waited = counts.get("oldest_undrained_seconds")
     if waited is None and not counts.get("genesis_waiting"):
         # A pass declares the wait only once it read the outbox: one that failed to has none.
@@ -344,7 +355,7 @@ async def _bucket_setup() -> list[tuple[str, str]]:
     bucket = settings.document_s3_bucket
     lines: list[tuple[str, str]] = []
     try:
-        lines.append(_lock_line(await asyncio.to_thread(object_store.object_lock, bucket)))
+        lines.append(_lock_line(await object_store.object_lock_async(bucket)))
     except Exception as e:  # noqa: BLE001 — an unread configuration is its own line
         lines.append(("FAIL", f"the bucket's object lock was not read ({type(e).__name__})"))
     rules = await object_store.bucket_rules_async(bucket, object_store.root_prefix())

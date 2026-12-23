@@ -182,6 +182,11 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   skip without it; the journal's cases need it to support object lock and create-if-absent
   writes. `tests/integration/test_governance_journal_outage.py` needs that store and
   `LOOM_PG_DSN`, and runs in the `integration-postgres` job.
+- `tests/integration/test_governance_journal_load.py` (`slow`) loads each journal store for
+  `LOOM_GOVERNANCE_JOURNAL_LOAD_S` seconds and skips without it. It needs the two-replica
+  stack (`dev/docker-compose.ch-replicas-2.yml`), `LOOM_PG_DSN`, that S3-compatible store
+  and `faketime` on the path; the nightly workflow (`.github/workflows/cell-nightly.yml`)
+  runs it for 600 seconds a store.
 - `tests/integration/test_read_op_parity.py` registers a live source on the test's
   ClickHouse for its `live.*` vectors, at the host `LOOM_CH_HOST` names (`127.0.0.1` when
   it is `localhost`): start the server with that host in `LOOM_LIVE_PRIVATE_HOSTS`, as CI's

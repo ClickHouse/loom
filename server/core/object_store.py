@@ -1034,6 +1034,13 @@ async def bucket_rules_async(bucket: str, prefix: str) -> BucketRules:
         return await _thread(lambda: bucket_rules(bucket, prefix, replicas=False), lease)
 
 
+async def object_lock_async(bucket: str) -> dict[str, Any]:
+    """`object_lock` on a bucket thread under one of the loop's listing slots, as
+    `bucket_rules_async` reads the bucket's other rules."""
+    async with _listing_slot() as lease:
+        return await _thread(lambda: object_lock(bucket), lease)
+
+
 async def noncurrent_left(bucket: str, prefix: str, owned: Callable[[str], bool]) -> int:
     """The noncurrent versions (IsLatest false) of `owned` keys on the first version
     listing page (1,000 entries) under `prefix` that holds any: "at least" that many, as

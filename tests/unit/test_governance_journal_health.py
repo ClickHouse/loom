@@ -273,8 +273,8 @@ def test_a_fault_the_drainer_met_is_named_before_the_wait_it_causes(
     store: MemoryJournalStore, status: StatusRows
 ) -> None:
     """Fails when a bucket object that does not follow the one before, which only the
-    drainer's take-over and append read, surfaces as a waiting row whose repair names
-    reachability and object lock."""
+    drainer's take-over and append read, surfaces as a waiting row whose repair sends an
+    operator to the drainer's last error instead of the export that names the fault."""
     status.add("deploy:workers", 2, {"store_fault": 1, "oldest_undrained_seconds": 75})
     h = _health()
     assert (h.ok, h.reachable, h.reason, h.status()) == (
@@ -290,7 +290,7 @@ def test_a_row_waiting_past_a_minute_fails(store: MemoryJournalStore, status: St
     status.add("deploy:workers", 2, {"oldest_undrained_seconds": 75})
     h = _health()
     assert h.reason == "governance_journal_unavailable: an outbox row has waited 75 s"
-    assert "object lock" in h.repair and ANCHOR.search(h.repair)
+    assert "/v1/admin/workers.status" in h.repair and ANCHOR.search(h.repair)
 
 
 def test_a_drainer_whose_passes_all_raise_is_named_by_the_wait(
@@ -307,7 +307,24 @@ def test_a_drainer_whose_passes_all_raise_is_named_by_the_wait(
     assert h.repair == health_mod.REPAIRS["waiting"]
 
 
-def test_a_pass_that_did_not_read_the_outbox_never_meets_the_check(
+def test_a_store_that_answers_reads_and_refuses_every_append_fails_at_once(
+    store: MemoryJournalStore, status: StatusRows
+) -> None:
+    """Fails when a drainer pass the store refused passes the check while no outbox row has
+    waited a minute: on a bucket without object lock the check's own read answers, and
+    every append is refused."""
+    status.add("deploy:workers", 2, {"store_failed": 1, "oldest_undrained_seconds": 0})
+    h = _health()
+    assert (h.ok, h.reachable, h.reason, h.status()) == (
+        False,
+        True,
+        health_mod.STORE_FAILED,
+        "fail",
+    )
+    assert "object lock" in h.repair and ANCHOR.search(h.repair)
+
+
+def test_a_pass_that_could_not_read_the_outbox_never_meets_the_check(
     store: MemoryJournalStore, status: StatusRows
 ) -> None:
     """Fails when a pass whose outbox read failed reads as no row waiting: with the outbox's

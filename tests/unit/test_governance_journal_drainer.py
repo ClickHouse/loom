@@ -124,10 +124,11 @@ class Env:
     def __init__(self, ring: AuditKeyRing, st: MemoryJournalStore, box: FakeOutbox) -> None:
         self.ring, self.st, self.box = ring, st, box
         self.counts: dict[str, int] = {}
+        self.failures: list[str] = []  # the legs a pass noted as failed
         self.held: set[str] = set()
 
     def run(self) -> dict[str, int]:
-        self.counts = {}
+        self.counts, self.failures = {}, []
         asyncio.run(drainer.run_pass())
         return self.counts
 
@@ -185,6 +186,7 @@ def env(monkeypatch: pytest.MonkeyPatch, patched_fleet_at: Callable[..., Any]) -
     monkeypatch.setattr(drainer, "get_client", lambda: object())
     monkeypatch.setattr(pg, "write_margin", lambda: HOLD)
     monkeypatch.setattr(pass_context, "public_counts", lambda **c: e.counts.update(c))
+    monkeypatch.setattr(pass_context, "note_failure", lambda _e, what="": e.failures.append(what))
     drainer._reset_for_tests()
     yield e
     drainer._reset_for_tests()
@@ -258,7 +260,7 @@ def test_an_outage_keeps_every_row_and_each_lands_once_on_return(env: Env) -> No
     env.st.down = True
     rows = [env.box.add(now - timedelta(seconds=90 - i)) for i in range(3)]
     counts = env.run()
-    assert (counts["undrained"], counts["store_fault"]) == (3, 0)
+    assert (counts["undrained"], counts["store_fault"], counts["store_failed"]) == (3, 0, 1)
     assert counts["oldest_undrained_seconds"] >= 87
     assert drainer.state().store_error.startswith("bucket unreachable")
     env.run()
@@ -454,6 +456,73 @@ def test_no_reading_while_the_genesis_waits_or_another_process_holds_the_lease(
     env.held.add(drainer.LEASE)
     env.run()
     assert not drainer.state().measured
+
+
+@pytest.mark.parametrize("failure", ["store-down", "fleet-unread"])
+def test_a_pass_that_fails_while_the_genesis_waits_reports_no_reading(
+    env: Env,
+    patched_fleet_at: Callable[..., Any],
+    monkeypatch: pytest.MonkeyPatch,
+    failure: str,
+) -> None:
+    """Fails when a pass that fails while the genesis waits for the fleet measures the
+    outbox from the empty journal's start: it would declare the age of every row kept
+    since the outbox migration, for the age alert and the health check to fire on. A
+    genesis the fleet allows and the store refuses still measures, as a failed store."""
+    from server.auth import machines
+
+    env.box.add(datetime.now(UTC) - timedelta(days=3))
+    patched_fleet_at({OUTBOX_MIGRATION: False})
+    assert env.run()["genesis_waiting"] == 1
+    fleet_at = machines.fleet_at
+    if failure == "store-down":
+        env.st.down = True
+    else:
+
+        async def unread(_ch: object, _migration: int) -> bool:
+            raise ConnectionError("the heartbeats did not read")
+
+        monkeypatch.setattr(machines, "fleet_at", unread)
+    with contextlib.suppress(ConnectionError):
+        env.run()
+    assert env.counts["genesis_waiting"] == 1 and not drainer.state().measured
+    assert "oldest_undrained_seconds" not in env.counts
+
+    env.st.down = False
+    monkeypatch.setattr(machines, "fleet_at", fleet_at)
+    patched_fleet_at({OUTBOX_MIGRATION: True})
+    put = MemoryJournalStore._put
+
+    async def no_object_lock(
+        self: MemoryJournalStore, key: str, data: bytes, *, locked: bool
+    ) -> bool:
+        if locked:
+            raise journal_store.JournalUnavailable("bucket refused the write (InvalidRequest)")
+        return await put(self, key, data, locked=locked)
+
+    monkeypatch.setattr(MemoryJournalStore, "_put", no_object_lock)
+    counts = env.run()
+    assert (counts["store_failed"], counts["store_fault"]) == (1, 0)
+    assert "genesis_waiting" not in counts
+    assert counts["oldest_undrained_seconds"] >= 3 * 86_400
+
+
+def test_a_pass_whose_outbox_read_fails_notes_it_on_its_row(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a pass that drained and could not read the outbox for its gauges records
+    no failed leg: its row would show a pass with no error while the health check names
+    the drainer's last error as the cause of a missing reading."""
+    env.run()  # the genesis
+    env.box.add(datetime.now(UTC) - timedelta(seconds=1))
+
+    async def unreachable(*_: Any, **__: Any) -> Any:
+        raise ConnectionError("the outbox store is unreachable")
+
+    monkeypatch.setattr(outbox, "undrained", unreachable)
+    counts = env.run()
+    assert counts["appended"] == 1 and "oldest_undrained_seconds" not in counts
+    assert env.failures == ["governance outbox"]
 
 
 def test_a_first_pass_on_a_store_that_is_down_measures_from_when_it_held_the_lease(
@@ -666,7 +735,7 @@ def test_a_store_outage_with_an_unread_outbox_reports_no_stale_age(
     monkeypatch.setattr(outbox, "undrained", unreachable)
     counts = env.run()
     assert not drainer.state().measured
-    assert counts == {"configured": 1, "audit_key_gone": 0, "store_fault": 0}
+    assert counts == {"configured": 1, "audit_key_gone": 0, "store_fault": 0, "store_failed": 1}
 
 
 def test_a_failure_every_pass_repeats_still_measures_the_outbox(

@@ -537,8 +537,9 @@ reports the undrained rows and the oldest one's age: rows past the watermark onc
 process has read it from the journal, else rows committed since it first held the lease
 without it. A pass that fails under the lease measures the outbox too, so a failure that
 repeats every pass still reports the wait. A process reports no reading while another
-holds the lease, while the genesis waits for the fleet, after a pass that could not take
-the lease or lost it, or after a pass whose outbox read failed.
+holds the lease, while the genesis waits for the fleet (a failed pass included), after a
+pass that could not take the lease or lost it, or after a pass whose outbox read failed,
+which that pass's `worker_status` row names as a failed leg.
 `LoomGovernanceJournalFailing` fires when that age passes 60 seconds
 ([alerts](../operations/alerts.md#loomgovernancejournalfailing)).
 
@@ -577,8 +578,10 @@ notes and the audit keys for an offline check with a standard signed-note verifi
 Readiness lists `governance_journal` as not required: it fails when the store is
 unreachable, when the store shows a record written over, removed or out of its chain (its
 own read, or a drainer pass that reports `store_fault`), when no drainer pass finished in
-the last 60 seconds, when an outbox row has waited longer, when the drainer's last pass
-failed without reading the outbox, and when the deployment has no journal store (Loom Lite,
+the last 60 seconds, when the drainer's last pass could not append to the store
+(`store_failed`: a store that answers reads and refuses writes, such as a bucket without
+object lock), when an outbox row has waited longer, when the drainer's last pass could not
+read the outbox, and when the deployment has no journal store (Loom Lite,
 or ClickHouse alone with originals outside S3), which `ops.incidents` then shows as a
 standing `warn` incident. The store's failure domain undeclared or shared with ClickHouse
 passes readiness and warns. `ops.health` and `loom doctor` show the same, with the repair:

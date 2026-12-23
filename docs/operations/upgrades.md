@@ -963,9 +963,9 @@ bucket the first append, the journal's genesis, is refused as soon as a workers 
 this release takes the journal's lease, and until the bucket has object lock:
 
 - readiness lists `governance_journal` as failing, not required, so every replica stays in
-  rotation, and `ops.health` and `loom doctor` fail the check;
-- `LoomGovernanceJournalFailing` fires at once, since the oldest row the outbox has kept is
-  older than 60 seconds, and keeps firing;
+  rotation, and `ops.health` and `loom doctor` fail the check, from the first refused pass;
+- `LoomGovernanceJournalFailing` fires once an outbox row has waited 60 seconds, at once
+  when the outbox keeps an older row, and keeps firing;
 - the outbox keeps every row, as it did before this release, and the drainer journals each
   one once the bucket takes its writes.
 
