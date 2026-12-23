@@ -26,11 +26,11 @@ def _load_dotenv_like_the_container(env_file: str | None) -> None:
 
 
 def _load_settings_without_a_dotenv() -> None:
-    """Import `server.settings`, whose process-wide `settings` would otherwise read the
-    dotenv file `env_file_path` names, with none, for a command that reads no such file:
-    one that does not decode would end it in a traceback. LOOM_ENV_FILE is put back
-    before the command runs: Lite chooses its own file by it (`lite._env_file`) and
-    hands it to the server it starts."""
+    """Import `server.settings` with LOOM_ENV_FILE empty, so its process-wide `settings`
+    reads no dotenv file: Lite and the SDK's commands never use that object, and a file
+    that does not decode would end them in a traceback. LOOM_ENV_FILE is put back before
+    the command runs: Lite chooses its own file by it (`lite._env_file`) and hands it to
+    the server it starts."""
     held = os.environ.get("LOOM_ENV_FILE")
     os.environ["LOOM_ENV_FILE"] = ""
     try:

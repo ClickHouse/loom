@@ -459,6 +459,7 @@ def _settings(args: argparse.Namespace) -> Any:
     from pydantic import ValidationError
 
     from server.settings import Settings
+    from server.settings._file import SettingsFileError
 
     data = _data(args)
     env_file = _env_file(data)
@@ -466,6 +467,9 @@ def _settings(args: argparse.Namespace) -> Any:
         return Settings(_env_file=env_file, storage="chdb", chdb_path=str(data))
     except ValidationError as e:
         print(f"✗ {e.errors()[0]['msg']}", file=sys.stderr)
+        return None
+    except SettingsFileError as e:  # the YAML file LOOM_SETTINGS_FILE names, named in `e`
+        print(f"✗ {e}", file=sys.stderr)
         return None
     except (OSError, UnicodeDecodeError) as e:
         print(f"✗ cannot load {env_file}: {e}", file=sys.stderr)
