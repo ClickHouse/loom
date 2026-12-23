@@ -16194,7 +16194,7 @@ in ClickHouse as before.
      `tests/unit/test_agent_turn_usage.py` check N's side; the mixed-version gate checks
      the carry of an unknown column (rule 2) and no more of this rule.
 
-705. **A stale link names the commit that changed its code**
+706. **A stale link names the commit that changed its code**
      (`server/code/app/anchor_since.py`; no migration, no stored form): over a range of
      several commits, N writes the commit that changed or removed the code in the
      `changed_since` of a memory's link, a document's anchor and a vocabulary ref and in
