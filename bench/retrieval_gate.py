@@ -277,7 +277,7 @@ def unfused_weights(
     changes may be fused, or when the two serve the same weights. A run names only the
     conditions `report` does not already meet, and any one of the runs named is
     enough, so a run whose conditions hold another's is left out; `mode`, when set, is
-    the search_mode every run named needs besides. SystemExit naming a value the server
+    the search_mode every run named is asked for in. SystemExit naming a value the server
     would not serve (`recorded_fusion_weights`)."""
     a = recorded_fusion_weights(one)
     b = recorded_fusion_weights(other)
@@ -296,7 +296,7 @@ def unfused_weights(
 
 
 def unmeasurable(
-    setting: str, report: Mapping[str, Any], values: tuple[Any, Any] | None = None
+    setting: str, report: Mapping[str, Any], values: tuple[Any, Any] | None
 ) -> str | None:
     """Why two of the harness's reports with `report`'s params, recorded settings and
     `literal_ran` cannot measure the runtime setting `setting`, and what would measure

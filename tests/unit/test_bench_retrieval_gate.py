@@ -713,9 +713,9 @@ def test_a_one_leg_weight_refusal_names_what_a_hybrid_rerun_still_needs(
     values: tuple[str, str], params: dict[str, Any], instrument: dict[str, Any], why: str | None
 ) -> None:
     """Fails when two runs of one leg whose weights change only legs a hybrid run would
-    not fuse either are sent to rerun in hybrid mode alone, a pair the gate refuses in
-    turn; a change a hybrid run fuses names hybrid mode alone, even when no literal pass
-    ran, as none does in a run of one leg."""
+    not fuse either are sent to rerun in hybrid mode alone, or to a run that leaves out
+    hybrid mode, a pair the gate refuses in turn; a change a hybrid run fuses names hybrid
+    mode alone, even when no literal pass ran, as none does in a run of one leg."""
     reports = [
         {
             **_report(
