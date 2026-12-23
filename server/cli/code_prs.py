@@ -225,6 +225,7 @@ async def _backfill_items(args: argparse.Namespace) -> int:
     from server.clients.github import GitHubError, RateLimited, github_items_since, items_cursor
     from server.code.app.pr_keep_out import KeepOut
     from server.code.store.index import CodeRepo, build_row
+    from server.code.workers.pr_history import read_cursor, write_cursor
     from server.core.ch import get_client
     from server.settings import settings
 
@@ -242,7 +243,7 @@ async def _backfill_items(args: argparse.Namespace) -> int:
     if args.since:
         since = datetime.fromisoformat(args.since)
     else:
-        cur = await repo.get_state(org, ns, "gh_items_cursor")
+        cur = await read_cursor(repo, cfg, "gh_items_cursor")
         since = (
             datetime.fromisoformat(cur)
             if cur
@@ -286,7 +287,7 @@ async def _backfill_items(args: argparse.Namespace) -> int:
         await repo.insert_rows("code_gh_items", rows[i : i + 1000])
     await keep.audit()
     newest = items_cursor(items) or since
-    await repo.set_state(org, ns, "gh_items_cursor", newest.isoformat())
+    await write_cursor(repo, cfg, "gh_items_cursor", newest.isoformat())
     prs = sum(1 for it in items if it.is_pr)
     print(
         f"backfill-items: {len(items)} items ({prs} PRs, {len(items) - prs} issues) since "

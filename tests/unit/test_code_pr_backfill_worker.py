@@ -161,7 +161,7 @@ async def test_the_walk_reads_its_hourly_share_and_the_next_hour_resumes(
     # The hour's 5 are spent on the third day's first PR, and the next entry waits.
     assert asked == [("Org/code-a", d) for d in ("2026-12-02", "2026-12-01", "2026-11-30")]
     assert first.prs_backfilled == len(written) == 5
-    assert state[("code-a", "pr_backfill_date")] == "2026-11-30"
+    assert state[("code-a", "pr_backfill_date")] == "2026-11-30|Org/code-a"
 
     # A pass in the same hour reads nothing, whatever the interval.
     assert (await _pass(entries, repo, window)).prs_backfilled == 0
@@ -520,12 +520,13 @@ async def test_one_tokens_searches_are_paced_across_walks_and_a_walk_stops_when_
             repo,
             months=12,
             max_prs=100,
-            stop=lambda: state.get(("code-a", "pr_backfill_date")) == "2026-11-30",
+            stop=lambda: state.get(("code-a", "pr_backfill_date")) == "2026-11-30|Org/code-a",
         )
         await w.walk_window(_entry("code-b"), repo, months=12, max_prs=1)
         await w.walk_window(_entry("code-c", github_token="other"), repo, months=12, max_prs=1)
     assert [n for n, _ in asked] == ["Org/code-a", "Org/code-a", "Org/code-b", "Org/code-c"]
-    assert step.resume_day == state[("code-a", "pr_backfill_date")] == "2026-11-30"
+    assert step.resume_day == "2026-11-30"
+    assert state[("code-a", "pr_backfill_date")] == "2026-11-30|Org/code-a"
     assert len(written) == 6  # code-b's step stops at its one PR
     # The token's second and third searches wait; the other token's first does not.
     assert clock.sleeps == [w._SEARCH_GAP_S, w._SEARCH_GAP_S]
@@ -561,7 +562,7 @@ async def test_backfill_prs_runs_the_walk_to_its_end_or_to_a_rate_limit(
         # One month back is 30 days: the walk resumes at its cursor, ends past 2026-11-02.
         assert await _backfill_prs(args, repo, _two_a_day(asked)) == 0
     assert [d for _, d in asked] == ["2026-11-04", "2026-11-03", "2026-11-02"]
-    assert len(written) == 6 and state[("code-a", "pr_backfill_date")] == "2026-11-01"
+    assert len(written) == 6 and state[("code-a", "pr_backfill_date")] == "2026-11-01|Org/code-a"
     assert "backfill-prs: 6 PRs; next resume day 2026-11-01" in capsys.readouterr().out
 
 
@@ -614,3 +615,23 @@ async def test_the_ledger_names_the_prs_it_holds_for_a_utc_day_tombstoned_ones_t
         )
     )
     assert await repo.pr_numbers_merged_on("o", "n", date(2026, 12, 1)) == {1, 2, 4}
+
+
+@pytest.mark.asyncio
+async def test_a_walk_finished_on_another_repository_walks_the_remotes_from_today() -> None:
+    """The upgrade of an entry named `Org/code-a` and fetched from `fork/app`: the walk the
+    previous build finished reading `Org/code-a` is not `fork/app`'s, so `fork/app`'s
+    walk starts today and its cursor names `fork/app`."""
+    done = date.fromordinal(date.fromisoformat(LAST).toordinal() - 1).isoformat()
+    state = {("code-a", "pr_backfill_date"): done}
+    repo, written = _repo(state)
+    asked: list[tuple[str, str]] = []
+    cfg = _entry("code-a", git_remote="https://github.com/fork/app.git")
+    with (
+        patch("server.clients.github.merged_prs_window", _two_a_day(asked)),
+        patch.object(w, "naive_utc_now", return_value=NOW),
+    ):
+        await w.walk_window(cfg, repo, months=12, max_prs=3)
+    assert asked == [("fork/app", "2026-12-02"), ("fork/app", "2026-12-01")]
+    assert len(written) == 3
+    assert state[("code-a", "pr_backfill_date")] == "2026-12-01|fork/app"

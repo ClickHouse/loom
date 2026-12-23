@@ -2729,7 +2729,7 @@ export function HealthTab({ id, repo }: { id: CodeId; repo: CodeRepoSummary }) {
                   ? `PRs ${cov.pr_history_from.slice(0, 10)} → ${cov.pr_history_to.slice(0, 10)} · last fetch ${cov.pr_history_last_fetch_at ? listTime(cov.pr_history_last_fetch_at) : "pending"}${cov.pr_history_auth === "anonymous" ? " · anonymous GitHub API (60 req/h; an operator can set LOOM_CODE_GITHUB_TOKEN for headroom)" : ""}`
                   : `PRs ${cov.pr_history_from.slice(0, 10)} → ${cov.pr_history_to.slice(0, 10)}, then stopped: PR history is off on this deployment — an operator sets LOOM_CODE_PR_HISTORY_ENABLED=true (a token is optional for public repos). New packs show no PR titles until then.`
                 : st.state.pr_backfill_date
-                  ? `backfilled to ${st.state.pr_backfill_date.value}`
+                  ? `backfilled to ${st.state.pr_backfill_date.value.split("|")[0]}`
                   : undefined
             }
             tone={cov && !cov.pr_history_enabled ? "warn" : undefined}
