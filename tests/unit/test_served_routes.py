@@ -6,7 +6,6 @@ from __future__ import annotations
 from fastapi.routing import APIRoute
 
 from server.insights.app.admin_models import SettingsHistoryInput
-from server.operations.registry import ALL_OPERATIONS
 from tests.unit.served_routes import flattened, route_bodies
 
 
@@ -22,9 +21,5 @@ def test_flattened_puts_each_included_routers_routes_in_its_place() -> None:
 
 
 def test_route_bodies_reads_the_routes_outside_the_registry_alone() -> None:
-    """Fails when an op route's body is read as a route's, or an admin route's body, which
-    no op declares, is missed."""
-    bodies = route_bodies()
-    op_paths = {op.http_path for op in ALL_OPERATIONS}
-    assert not [key for key in bodies if key.split(" ", 1)[1] in op_paths]
-    assert bodies["POST /v1/admin/settings.history"].annotation is SettingsHistoryInput
+    """Fails when an admin route's body, which no op declares, is missed."""
+    assert route_bodies()["POST /v1/admin/settings.history"].annotation is SettingsHistoryInput

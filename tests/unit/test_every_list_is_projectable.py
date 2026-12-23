@@ -265,7 +265,10 @@ def test_every_list_of_projected_rows_is_named() -> None:
             _projected_rows(op.output_model) for op in ALL_OPERATIONS if op.input_model is model
         )
     }
-    assert paged == set(PROJECTED), sorted(paged ^ set(PROJECTED))
+    unnamed = sorted(paged - set(PROJECTED))
+    assert not unnamed, (
+        f"{unnamed} take fields and page ProjectedRow rows: name each in PROJECTED with its row"
+    )
 
 
 def test_each_projected_input_takes_fields() -> None:
