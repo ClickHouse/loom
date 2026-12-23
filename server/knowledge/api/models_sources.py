@@ -2396,7 +2396,8 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
         ),
     )
     # The crawl proof and the audit row keep its people only as keyed hashes, and the
-    # ledger row nothing of it.
+    # ledger row nothing of it: a namespace admin reads that row through erasure.export
+    # but not the selectors.
     crawl_options: Annotated[KnowledgeSourceCrawlOptions | None, LEDGER_HIDDEN] = Field(
         None,
         description="Crawl only: delegation identity and explicit people or groups; default none.",
@@ -2645,7 +2646,8 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
         ),
     )
     # The crawl proof and the audit row keep its people only as keyed hashes, and the
-    # ledger row nothing of it.
+    # ledger row nothing of it: a namespace admin reads that row through erasure.export
+    # but not the selectors.
     crawl_options: Annotated[KnowledgeSourceCrawlOptions | None, LEDGER_HIDDEN] = Field(
         None,
         description="Crawl only: replace the explicit delegation selectors; default unchanged.",

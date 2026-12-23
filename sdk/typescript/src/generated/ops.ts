@@ -17491,7 +17491,7 @@ export interface MemoryCopyToInput {
   target_key?: string | null;
   /** Attribution in the target; '-' reads as namespace-owned. */
   target_agent?: string;
-  /** Human-readable reason; the audit row keeps only its SHA-256 and length. */
+  /** Human-readable reason; the audit and ledger rows keep only its length. */
   rationale?: string;
 }
 
@@ -17513,7 +17513,7 @@ export interface MemoryCrossPromoteInput {
   target_key?: string | null;
   /** Agent identity to attribute the target row to. Defaults to '-' so the row reads as namespace-owned, not bound to any single agent in the target. */
   target_agent?: string;
-  /** Human-readable reason; the audit row keeps only its SHA-256 and length. */
+  /** Human-readable reason; the audit and ledger rows keep only its length. */
   rationale?: string;
 }
 

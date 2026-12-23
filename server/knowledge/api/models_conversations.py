@@ -18,6 +18,7 @@ from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
 from server.erasure.api.erasure import ErasureStatus
 from server.knowledge.domain.conversations import ConversationRole
 from server.knowledge.domain.session_refs import NO_SESSION, NoSession, parse_ref
+from server.memory.api.models_common import HIGH_TEXT
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow
@@ -40,8 +41,9 @@ class ConversationCreateInput(BaseModel):
     # The caller's id for the thread; re-creating the same id replaces its title,
     # metadata and `run_id`.
     thread_id: str
-    # Display title shown in thread lists; empty = untitled.
-    title: str = ""
+    # Display title shown in thread lists; empty = untitled. One that reads as high is
+    # listed empty, and the ledger row keeps only its length.
+    title: Annotated[str, HIGH_TEXT] = ""
     # Free-form JSON stored on the thread row and returned by `conversation.get`; NaN, an
     # infinity, a lone surrogate or a value deeper than 1024 levels is refused (422).
     metadata: dict[str, Any] = Field(default_factory=dict)
@@ -66,8 +68,9 @@ class ConversationAppendInput(BaseModel):
     # Who spoke: `user`, `assistant`, `system` or `tool`.
     role: ConversationRole
     # The message text, stored verbatim; a user or assistant turn is also embedded for
-    # `conversation.search`, unless its text reads as high.
-    content: str
+    # `conversation.search`, unless its text reads as high. Such a text is listed empty,
+    # and the ledger row keeps only its length.
+    content: Annotated[str, HIGH_TEXT]
     # The model's reasoning for this turn, stored beside `content`; empty = none.
     reasoning: str = ""
     user_id: str = "-"
@@ -144,8 +147,9 @@ class ConversationSaveMessageInput(BaseModel):
     message_id: str = Field(min_length=1, max_length=256)
     # Only selectable user and assistant messages are embedded.
     role: Literal["user", "assistant"]
-    # The message text; ignored when the transcript already holds the message.
-    content: str = Field(min_length=1, max_length=120_000)
+    # The message text; ignored when the transcript already holds the message. One that
+    # reads as high is refused, and the ledger row keeps only its length.
+    content: Annotated[str, HIGH_TEXT] = Field(min_length=1, max_length=120_000)
     # The owner is a hard filter on the paired search operation.
     user_id: str = Field(min_length=1, max_length=256)
 
@@ -252,8 +256,9 @@ class ConversationUpdateInput(BaseModel):
     agent: str
     # The thread to update; an unknown thread returns `updated=False`.
     thread_id: str
-    # Handler raises 400 if all three are absent (no-op signals a caller bug).
-    title: str | None = None
+    # Handler raises 400 if all three are absent (no-op signals a caller bug). One that
+    # reads as high is listed empty, and the ledger row keeps only its length.
+    title: Annotated[str | None, HIGH_TEXT] = None
     # New metadata JSON, replacing the old object whole and refused (422) as in
     # `conversation.create`; None leaves it unchanged.
     metadata: dict[str, Any] | None = None

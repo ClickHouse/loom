@@ -158,7 +158,7 @@ from server.memory.domain.read_receipts import Item, ReceiptedDocument
 from server.memory.domain.rerank_names import RerankName
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.arguments import PerItemInput
-from server.operations.base import MCP_HIDDEN
+from server.operations.base import LEDGER_WITHHELD, MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow, project
 from server.operations.reply_shape import ReplyChars, ReplyResume
 from server.settings.catalog import DERIVED_FROM_CEILING, FETCH_ITEMS_CEILING, REPLACES_CEILING
@@ -203,13 +203,15 @@ class KnowledgeAddInput(PerItemInput, AudienceInput):
     # it. A new document is not stored at a `catalog://` address, a catalogue card's.
     source_uri: str
     # The document's extracted text; it is split into chunks, and each chunk is embedded.
-    content: str
+    # The secret screen reads it, the title and the description, and the original bytes
+    # hold it too: the ledger row keeps only their lengths.
+    content: Annotated[str, LEDGER_WITHHELD]
     # Document title, stored on the document and in each chunk's context, which heads
     # the chunk's embedded text and is scored by the lexical leg.
-    title: str = ""
+    title: Annotated[str, LEDGER_WITHHELD] = ""
     # Stored (with the title) in each chunk's context, so both search legs carry
     # doc-level context.
-    description: str = ""
+    description: Annotated[str, LEDGER_WITHHELD] = ""
     # Labels stored on the document and on every chunk; search and list filter on them.
     tags: list[str] = Field(default_factory=list, fail_fast=True)
     # Free-form JSON stored with the document and on every chunk; `knowledge.get` returns it.
@@ -224,7 +226,7 @@ class KnowledgeAddInput(PerItemInput, AudienceInput):
     source_modified_at: str | None = Field(default=None, max_length=MAX_DATE_CHARS)
     # Original file bytes (base64), preserved alongside extracted text so
     # users can download exactly what they uploaded.
-    original_bytes_b64: str | None = None
+    original_bytes_b64: Annotated[str | None, LEDGER_WITHHELD] = None
     # Name of the uploaded file; empty keeps the prior document's name when its blob carries over.
     original_filename: str = ""
     # Media type of `original_bytes_b64`; empty keeps the prior blob's type when it carries over.
@@ -1219,7 +1221,9 @@ class KnowledgeBulkAddInput(PerItemInput, AudienceInput):
     namespace: str
     # The documents to add (1-500), each chunked and embedded like a `knowledge.add`;
     # each `source_uri` at most once, or the call is refused (422) with nothing written.
-    entries: list[_KnowledgeBulkEntry] = Field(..., min_length=1, max_length=500, fail_fast=True)
+    entries: Annotated[list[_KnowledgeBulkEntry], LEDGER_WITHHELD] = Field(
+        ..., min_length=1, max_length=500, fail_fast=True
+    )
     # The agent writing the documents, stored on each and on every chunk for
     # provenance; an end-user token's signed `agent` takes its place. Empty = '-'.
     agent: str = Field(default="", max_length=128)
@@ -2496,10 +2500,10 @@ class KnowledgeUpdateMetadataInput(PerItemInput, AudienceInput):
     # The live document to edit; an unknown or deleted one is a 404.
     source_uri: str
     # None means "leave unchanged" (sparse update); empty string is an
-    # explicit clear.
-    title: str | None = None
+    # explicit clear. The secret screen masks it and the description.
+    title: Annotated[str | None, LEDGER_WITHHELD] = None
     # New description; None leaves it unchanged, empty string clears it.
-    description: str | None = None
+    description: Annotated[str | None, LEDGER_WITHHELD] = None
     # New tag list, replacing the old one; None leaves it unchanged, `[]` clears it.
     tags: list[str] | None = Field(default=None, fail_fast=True)
     # Whether names this document writes as code become anchors where its repository and
@@ -2767,10 +2771,11 @@ class KnowledgeIngestInput(BaseModel):
     # `catalog://` address, a catalogue card's.
     source_uri: str
     # Document title; empty takes the upload's file name, or for a `.transcript.json`
-    # upload the file's own `title` when it has one.
-    title: str = ""
+    # upload the file's own `title` when it has one. The secret screen masks it and the
+    # description.
+    title: Annotated[str, LEDGER_WITHHELD] = ""
     # Prepended with the title to each chunk before embedding.
-    description: str = ""
+    description: Annotated[str, LEDGER_WITHHELD] = ""
     # Labels stored on the document and every chunk.
     tags: list[str] = Field(default_factory=list, fail_fast=True)
     # Free-form JSON stored with the document and every chunk.

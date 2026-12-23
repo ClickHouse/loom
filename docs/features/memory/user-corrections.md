@@ -218,7 +218,7 @@ succeeded answers `already_accepted` with the key. A refused write answers the r
 code and records no accept, so the offer stays open.
 
 An id the caller has no open offer for answers `not_found`. Accept, decline, undecline and
-dismiss are audited with ids, and a subject only as its SHA-256.
+dismiss are audited with ids, and a subject only as its length.
 
 ## Marked memories
 
