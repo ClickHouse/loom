@@ -2289,9 +2289,9 @@ def sources_moved_for(
         reached: dict[Path, tuple[tuple[str, Path, dict[str, Any]], bool]] = {}
         if options is None or options.package_scoped:
             for top in (config, *elsewhere):
-                hidden = dots.scopes(top)  # in dot-directories in, below or above it
-                fields = [*fielded, *filter(_fielded, hidden)]
-                for pkg in _self_named(top, rewrite.owner(top, [*scoped, *hidden]), fields):
+                dot_scopes = dots.scopes(top)  # in dot-directories in, below or above it
+                fields = [*fielded, *filter(_fielded, dot_scopes)]
+                for pkg in _self_named(top, rewrite.owner(top, [*scoped, *dot_scopes]), fields):
                     reached[pkg[1]] = (pkg, False)
         # a file of the holder, or of a package the config reaches by its own name, whose
         # nearest `package.json` is another, or under a resolution that reads no own name,
@@ -2781,15 +2781,16 @@ def _included_elsewhere(
 ) -> list[Path]:
     """The directories outside `config`, the directory of the config file `config_file`,
     that the `include` and `files` the compiler reads for the config name
-    (`_file_specs`, `_spec_path`): each `include` entry up to the directory before its
-    first wildcard, the directory of each `files` entry. A file of the project can lie
-    there, or in a dot-directory below there, as below `config` (`_DotWalks`), import the
-    package that holds it by its own name (`_self_named`), and import a package through
-    a link in or above its directory (`_Links.reaching`). Where those are unknown, as
-    where a config of the `extends` chain cannot be read, or one is no list, the checkout
-    `root`, which holds every package scope. Nothing for a config file that does not
-    exist, such as the one the harness generates, which includes its own directory
-    alone."""
+    (`_file_specs`, `_spec_path`), and those inside it below a dot-directory: each
+    `include` entry up to the directory before its first wildcard, the directory of each
+    `files` entry. A file of the project can lie there, or in a dot-directory below
+    there, as below `config` (`_DotWalks`), import the package that holds it by its own
+    name (`_self_named`), and import a package through a link in or above its directory
+    (`_Links.reaching`); a dot-directory inside `config` can be reached through a link,
+    which the walk of the checkout does not follow. Where those are unknown, as where a
+    config of the `extends` chain cannot be read, or one is no list, the checkout `root`,
+    which holds every package scope. Nothing for a config file that does not exist, such
+    as the one the harness generates, which includes its own directory alone."""
     if not config_file.is_file():
         return []
     specs = _file_specs(config_file, frozenset({config_file}), memo)
@@ -2805,7 +2806,14 @@ def _included_elsewhere(
                 path = os.path.dirname(head)
             named.add(Path(os.path.normpath(directory / path)))
     top = f"{config}{os.sep}"
-    return sorted(d for d in named if d != config and not str(d).startswith(top))
+    return sorted(
+        d for d in named if d != config and (not str(d).startswith(top) or _hidden(config, d))
+    )
+
+
+def _hidden(top: Path, directory: Path) -> bool:
+    """Whether `directory`, below `top`, lies below a dot-directory under it."""
+    return any(part.startswith(".") for part in directory.relative_to(top).parts)
 
 
 # the characters that begin a wildcard in an `include` entry
@@ -3133,11 +3141,14 @@ class _Links:
         return frozenset(out)
 
     def _below(self, directory: Path) -> list[str]:
-        """The directories in or below `directory` that hold a `node_modules`, those below
-        a dot-directory by its real path, as `_DotWalks` reads them."""
+        """The directories in or below `directory` that hold a `node_modules`, by its
+        real path where it names a dot-directory, as `_DotWalks` reads it: a link on the
+        way to it can lead elsewhere in the checkout, whose walk holds what lies there."""
+        text = str(directory)
+        if f"{os.sep}." in text:
+            text = os.path.realpath(directory)
         dotted = sorted(str(d) for tree in self.dots.trees(directory) for d in tree.linking)
-        below = _in_or_below(dotted, os.path.realpath(directory)) if dotted else []
-        return [*_in_or_below(self.linking, str(directory)), *below]
+        return [*_in_or_below(self.linking, text), *_in_or_below(dotted, text)]
 
     def reaching(self, config: Path, elsewhere: Iterable[Path]) -> frozenset[Path]:
         """The packages a file of the config in `config`, whose files can also lie in

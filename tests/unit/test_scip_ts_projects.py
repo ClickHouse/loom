@@ -3365,6 +3365,49 @@ def test_a_link_in_a_dot_directory_a_config_includes_counts_for_its_files(
     assert out.returncode == 0, out.stderr
 
 
+@pytest.mark.parametrize(
+    ("include", "link", "real", "modules"),
+    [
+        (".storybook/**/*", ".storybook", "shared/sb", "shared/sb"),
+        ("vendor/.storybook/**/*", "vendor", "shared/vendor", "shared/vendor/.storybook"),
+        (".storybook/**/*", ".storybook", "shared/sb", "shared/sb/src"),
+    ],
+    ids=["dot-directory-link", "plain-link-above-it", "node-modules-below-it"],
+)
+def test_a_link_in_a_dot_directory_a_config_includes_through_a_link_counts_for_its_files(
+    tmp_path: Path, include: str, link: str, real: str, modules: str
+) -> None:
+    """`app`'s config includes `include`, which names a dot-directory inside `app`
+    through `link`, a link to `real` in the checkout, under NodeNext and
+    `[".native", ""]`. `src/use.ts` there imports `@x/lib` through a
+    `node_modules/@x/lib` in `modules`, the dot-directory or a directory below it, that
+    leads to `lib` (tsc 5.9.3), so adding `lib`'s `src/index.native.ts` moves the import,
+    which the config check counts without the rewrite, reading that `node_modules`
+    through the link."""
+    _write(tmp_path, ".gitignore", "node_modules/\n")
+    lib = {"name": "@x/lib", "type": "module", "exports": {".": "./src/index.js"}}
+    _write(tmp_path, "packages/lib/package.json", json.dumps(lib))
+    _write(tmp_path, "packages/lib/src/index.ts", "export const f = 1;\n")
+    _write(tmp_path, "packages/app/package.json", json.dumps({"name": "@x/app"}))
+    options = {"module": "NodeNext", "moduleResolution": "NodeNext"}
+    config = {"compilerOptions": {**options, "moduleSuffixes": [".native", ""]}}
+    config["include"] = ["src", include]
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps(config))
+    _write(tmp_path, "packages/app/src/a.ts", "export const a = 1;\n")
+    dot = real if link == ".storybook" else f"{real}/.storybook"
+    _write(tmp_path, f"{dot}/src/use.ts", 'import { f } from "@x/lib";\nexport { f };\n')
+    (tmp_path / modules / "node_modules/@x").mkdir(parents=True)
+    to = os.path.relpath(tmp_path / "packages/lib", tmp_path / modules / "node_modules/@x")
+    (tmp_path / modules / "node_modules/@x/lib").symlink_to(to)
+    (tmp_path / "packages/app" / link).symlink_to(f"../../{real}")
+    base = _commit(tmp_path, "base")
+    _write(tmp_path, "packages/lib/src/index.native.ts", "export const f = 2;\n")
+    _commit(tmp_path, "native")
+    added = "packages/lib/src/index.native.ts"
+    out = _run("has-config", tmp_path, added, "--base", base, "--", "packages/app")
+    assert out.returncode == 0, out.stderr
+
+
 @pytest.mark.parametrize("rewrite", [False, True], ids=["linked", "rewrite"])
 @pytest.mark.parametrize(
     "specs",
