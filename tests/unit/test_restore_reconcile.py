@@ -749,6 +749,39 @@ def test_an_applied_clickhouse_only_reconcile_leaves_its_restore_record(
     assert (body["listed"], body["failed"], body["completed"]) == (None, 2, False)
 
 
+@pytest.mark.parametrize(
+    ("postgres", "timed"),
+    [
+        (False, ["journal_replay", "journal_census"]),
+        # One store was restored: no census runs, and none is timed.
+        (True, ["journal_replay"]),
+    ],
+)
+def test_the_journal_census_is_timed_only_when_it_runs(
+    monkeypatch: pytest.MonkeyPatch, postgres: bool, timed: list[str]
+) -> None:
+    from server.cli import journal_replay
+    from tests.fixtures.governance import MemoryJournalStore
+
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    points = journal_replay.parse_points([_now().isoformat()])
+    report = journal_replay.new_report("clickhouse", points, apply=True, store="bucket")
+    journal = journal_replay.JournalRun(points, report, MemoryJournalStore(), replays=True)
+
+    async def replay(*a: Any, **k: Any) -> int:
+        journal.erased.append({"id": "e-1"})
+        return 0
+
+    census = AsyncMock(return_value=0)
+    monkeypatch.setattr(journal, "replay", replay)
+    monkeypatch.setattr(journal, "census", census)
+    steps: list[cli_restore.StepTime] = []
+    run = cli_restore._journal_replay(journal, "clickhouse", apply=True, ch=None, steps=steps)
+    assert asyncio.run(run) == 0
+    assert [s.step for s in steps] == timed
+    assert census.await_count == (not postgres)
+
+
 @pytest.mark.parametrize("postgres", [False, True])
 def test_a_journal_read_only_reconcile_leaves_no_outbox_row(
     monkeypatch: pytest.MonkeyPatch, postgres: bool

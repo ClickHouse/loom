@@ -31,8 +31,9 @@ is removed. A selected record is made again in the store that was restored:
 - any other is listed `re-issue`: a removal with no replay step here (a delete of a memory
   or a document retires what was derived from it, which only its own path does), a row
   created with its key alone, a Postgres head keyed apart from its record or holding no
-  version. The operator makes it again before serving, and the recovery target is not met
-  (exit 3).
+  version, and with no Postgres authority a redaction of a version that is the restored
+  live head again, which a redaction refuses. The operator makes it again before serving,
+  and the recovery target is not met (exit 3).
 
 A legal hold this run does not make again is not in the restored store, and an erasure's
 steps keep only the documents the holds they read name: every erasure of the hold's org
@@ -101,6 +102,10 @@ NO_STEP: Final = "this build has no replay of this removal: make it again"
 # A record whose body lacks what its replay reads, which only a writer's fault leaves: it
 # is listed, never taken as held.
 UNREADABLE: Final = "the record holds nothing the replay can read: make the change again"
+REDACTED_HEAD: Final = (
+    "the redacted version is the restored live head, which a redaction refuses: rewrite or "
+    "delete the key, then redact the version again"
+)
 REPUBLISHED_HEADS: Final = (
     "the republication writes its rows again from their Postgres heads, which hold it"
 )
@@ -465,12 +470,17 @@ class JournalRun:
                 kept.append(entry)
         return kept
 
+    @property
+    def census_due(self) -> bool:
+        """Whether a residue census follows the replay: it ran an erasure, on a deployment
+        with no Postgres authority. Under it one store was restored, and a census over the
+        other would count what the person wrote after the erasure."""
+        return bool(self.erased) and not pg.enabled()
+
     async def census(self) -> int:
-        """The residue census of each erasure the replay ran, on a deployment with no
-        Postgres authority: under it one store was restored, and a census over the other
-        would count what the person wrote after the erasure. 1 when one finds rows in scope
-        or cannot count."""
-        if not self.erased or pg.enabled():
+        """The residue census of each erasure the replay ran, when one is due
+        (`census_due`): 1 when one finds rows in scope or cannot count."""
+        if not self.census_due:
             return 0
         from server.erasure.app import replay as erasure_replay
 
@@ -929,6 +939,11 @@ class _Run:
             return "skipped", "run from the redaction records"
         if self.memory_store != self.restored:
             return "skipped", f"memory is in {self.memory_store}, which was not restored"
+        # With no Postgres authority the restored store holds the key's only head, and no
+        # other store scrubs a version that is the head again (the write that replaced it
+        # was lost): a redaction refuses it.
+        if self.memory_store == "clickhouse" and await _live_head(record.org, memory_id, version):
+            return "re-issue", REDACTED_HEAD
         if not self.apply:
             return "would apply", f"memory {memory_id} v{version}"
         await self._read_registry()
@@ -987,6 +1002,27 @@ _REPLAYS: Final[Mapping[str, Callable[[_Run, Opened], Awaitable[RecordOutcome]]]
     REDACTION: _Run.redaction,
     CLEAR: _Run.clear,
 }
+
+
+async def _live_head(org: str, memory_id: str, version: int) -> bool:
+    """Whether `version` of `memory_id` is its key's live head, read as `memory.redact`
+    reads the head it refuses."""
+    import server.memory.store as memory_repo
+
+    target = await memory_repo.find_history_target(org, memory_id, version)
+    if target is None:
+        return False
+    identity = memory_repo.Identity(
+        org=org,
+        namespace=target.namespace,
+        agent=target.agent,
+        user_id=target.user_id,
+        session_id=target.session_id,
+    )
+    head = await memory_repo.get_by_key_for_write(
+        identity, target.memory_key, fresh=True, strong=True
+    )
+    return head is not None and head.version == version
 
 
 def _erasure_entry(record: Opened) -> dict[str, Any]:

@@ -4,9 +4,10 @@
 On ClickHouse, a grant restored from before its revocation is revoked again at the record's
 version, read whole under FINAL, typed from `system.columns` and inserted as a new version,
 while another org's row of the same key is left as it is; a bounded `memory.clear`
-tombstones only the rows written before it; a user's erasure runs again in-process and its
-residue census counts nothing left; and a dry run of all three leaves every table of the
-org as it was. Under the Postgres authority, on a database of the test's own, the outbox
+tombstones only the rows written before it; a redaction of a version the restore made the
+live head again is listed, not applied; a user's erasure runs again in-process and its
+residue census counts nothing left; and a dry run of a revocation, a clear and an erasure
+leaves every table of the org as it was. Under the Postgres authority, on a database of the test's own, the outbox
 rows the journal lacks are appended under the drainer's lease, and the grant's Postgres head
 takes the revocation as an update guarded by its version.
 
@@ -69,7 +70,13 @@ def _grant(org: str) -> dict[str, Any]:
 
 
 def _write_memory(
-    ch_client: Any, org: str, key: str, written: datetime, *, user_id: str = "reader"
+    ch_client: Any,
+    org: str,
+    key: str,
+    written: datetime,
+    *,
+    user_id: str = "reader",
+    memory_id: str | None = None,
 ) -> None:
     """A memory row of `user_id` that the backup holds, written at `written`."""
     row = {
@@ -79,6 +86,7 @@ def _write_memory(
         "user_id": user_id,
         "session_id": "session",
         "memory_key": key,
+        "memory_id": memory_id or str(uuid.uuid4()),
         "value": json.dumps(key),
         "version": _ns(written),
         "updated_at": written.replace(microsecond=0, tzinfo=None),
@@ -237,6 +245,29 @@ async def test_a_bounded_clear_tombstones_only_the_rows_written_before_it(
     # Rows store whole seconds: the version stamp tells the rows of the clear's own
     # second apart.
     assert _live_memory(ch_client, org) == [("reader", "new")]
+
+
+async def test_a_redaction_of_the_restored_live_head_is_listed_not_applied(
+    clickhouse_only: None, ch: CHClient, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A redaction scrubbed a version once a later write had replaced it, and the restore
+    lost that write, so the version is the live head again. A redaction refuses a live
+    head and no other store holds it redacted: a dry run and an apply list it for the
+    operator, the recovery target is not met, and nothing is written."""
+    await get_client().connect()
+    org = unique_org("reconcile-redact")
+    memory_id, written = str(uuid.uuid4()), POINT - timedelta(hours=1)
+    _write_memory(ch_client, org, "leaked", written, memory_id=memory_id)
+    body = {"ids": [memory_id], "version": _ns(written)}
+    redact = {**outbox_row(REVOKED_AT, body=body, kind="memory.redact"), "org": org}
+    st = await _journal([redact], monkeypatch)
+    before = _counts(ch_client, org)
+    for apply in (False, True):
+        run = await _replayed(st, "clickhouse", apply=apply, ch=ch)
+        assert _statuses(run) == ["re-issue"]
+        assert run.report.restrictive[0].detail == journal_replay.REDACTED_HEAD
+        assert not run.report.recovery_target_met
+    assert _counts(ch_client, org) == before
 
 
 def _clear(org: str, cleared_at: datetime) -> dict[str, Any]:

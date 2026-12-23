@@ -1566,6 +1566,9 @@ The run lists for the operator (`re-issue`):
   update by, each written by its own path alone: a token revocation, a SCIM user, a
   machine identity, a principal group; a service account, an SSO link, an org admin, an
   invitation;
+- without the Postgres authority, a redaction of a version that is the restored live head
+  again, since the write that replaced it was lost: a redaction refuses a live head, and no
+  other store holds it redacted. Rewrite or delete the key, then redact the version again;
 - a value the record holds by its digest, a row it deleted whole, and a lowered runtime
   override the restored store lacks or holds cleared: no override is the default, wider
   than the limit.

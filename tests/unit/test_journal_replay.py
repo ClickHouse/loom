@@ -14,6 +14,7 @@ from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Literal
 from unittest.mock import AsyncMock
 
@@ -1122,6 +1123,7 @@ def test_a_redaction_and_a_clear_are_made_again_in_the_restored_store(
         cleared.append(kw)
         return {"loom.memory": 4}
 
+    _live_head_at(monkeypatch, 9)
     monkeypatch.setattr(restore_reconcile, "replay_redaction", replay_redaction)
     monkeypatch.setattr(repo_registry, "read_registry", read_registry)
     monkeypatch.setattr(memory_repo, "bulk_tombstone_scope", bulk_tombstone_scope)
@@ -1162,6 +1164,78 @@ def test_a_redaction_and_a_clear_are_made_again_in_the_restored_store(
     (kw,) = cleared
     assert (kw["org"], kw["namespace"], kw["user_id"], kw["agent"]) == ("acme", "team", "u-1", None)
     assert kw["written_before"] == datetime(2026, 3, 1, 10, 1, 0, 250000)
+
+
+def _live_head_at(monkeypatch: pytest.MonkeyPatch, version: int) -> list[tuple[str, str, int]]:
+    """Every redacted version found on user `u-1`'s key `k`, whose live head is at
+    `version`: answers the versions looked up."""
+    import server.memory.store as memory_repo
+
+    looked_up: list[tuple[str, str, int]] = []
+
+    async def find_history_target(org: str, memory_id: str, v: int) -> SimpleNamespace:
+        looked_up.append((org, memory_id, v))
+        return SimpleNamespace(
+            namespace="team", agent="writer", user_id="u-1", session_id="-", memory_key="k"
+        )
+
+    async def get_by_key_for_write(identity: Any, key: str, **kw: Any) -> SimpleNamespace:
+        assert (identity.org, identity.namespace, identity.user_id, key) == (
+            "acme",
+            "team",
+            "u-1",
+            "k",
+        )
+        assert kw == {"fresh": True, "strong": True}  # read as `memory.redact` reads it
+        return SimpleNamespace(version=version)
+
+    monkeypatch.setattr(memory_repo, "find_history_target", find_history_target)
+    monkeypatch.setattr(memory_repo, "get_by_key_for_write", get_by_key_for_write)
+    return looked_up
+
+
+@pytest.mark.parametrize("apply", [False, True])
+def test_a_redaction_of_the_restored_live_head_is_listed_with_no_postgres_authority(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch, apply: bool
+) -> None:
+    """With no Postgres authority the restored store holds the key's only head: a version
+    the restore made the head again (the write that replaced it was lost) is one a
+    redaction refuses and no other store holds redacted. A dry run and an apply list it,
+    run no redaction, and leave the recovery target not met."""
+    from server.memory.app import restore_reconcile
+
+    looked_up = _live_head_at(monkeypatch, 3)
+    replay_redaction = AsyncMock(return_value="covered")
+    monkeypatch.setattr(restore_reconcile, "replay_redaction", replay_redaction)
+    redact = outbox_row(AT, body={"ids": ["m-1"], "version": 3}, kind="memory.redact")
+    run = _run(_journal(ring, [redact]), apply=apply)
+    assert _replayed(run, apply=apply) == [("memory.redact", "re-issue")]
+    assert run.report.restrictive[0].detail == journal_replay.REDACTED_HEAD
+    assert looked_up == [("acme", "m-1", 3)]
+    replay_redaction.assert_not_called()
+    assert run.exit_code(0) == 3
+
+
+def test_under_the_postgres_authority_a_restored_head_is_left_to_the_redaction_replay(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """After a Postgres restore the redaction replay scrubs a version that is the restored
+    head again in place, so no head is read here."""
+    from server.code.app.index import repo_registry
+    from server.memory.app import restore_reconcile
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    looked_up = _live_head_at(monkeypatch, 3)
+    replay_redaction = AsyncMock(return_value="redacted")
+    monkeypatch.setattr(restore_reconcile, "replay_redaction", replay_redaction)
+    monkeypatch.setattr(repo_registry, "read_registry", AsyncMock(return_value=True))
+    run = journal_replay._Run("postgres", parse_points([T0.isoformat()]), apply=True, ch=None)
+    doc = {"body": {"ids": ["m-1"], "version": 3}, "actor": "alice@example.com"}
+    record = journal_replay.Opened(1, "r-1", "memory.redact", "acme", "team", AT, doc)
+    assert asyncio.run(run.redaction(record)) == ("applied", "memory m-1 v3: redacted")
+    assert looked_up == []
+    assert replay_redaction.await_args is not None
+    assert replay_redaction.await_args.args[1] == "postgres"
 
 
 @pytest.mark.parametrize(

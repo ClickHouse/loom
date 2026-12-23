@@ -644,29 +644,31 @@ several entries lands as one row. A Postgres head with the ClickHouse table's ke
 version column takes the changed columns as an update guarded by the version, one
 transaction a record; a Postgres head keyed apart (a token revocation, a SCIM user, a
 machine identity, a principal group) or holding no version column (a service account, an
-SSO link, an org admin, an invitation) is written by its own path alone and listed. A value the record holds by its digest, a row
-it names by its key alone (a hold placed, a revocation, an exclusion rule added: only a
-keep-out entry's record carries its row), a row it deleted whole and a lowered runtime
-override the restored store lacks or holds cleared (no override is the default, wider than
-the limit) are not carried back either: the run lists them for the operator and the
-recovery target is not met.
+SSO link, an org admin, an invitation) is written by its own path alone and listed. A value
+the record holds by its digest, a row it names by its key alone (a hold placed, a
+revocation, an exclusion rule added: only a keep-out entry's record carries its row), a row
+it deleted whole and a lowered runtime override the restored store lacks or holds cleared
+(no override is the default, wider than the limit) are not carried back either: the run
+lists them for the operator and the recovery target is not met.
 
 A removal is made again through the path that made it, for three kinds: `erasure.request`
 through the erasure replay, then, without the Postgres authority, the residue census as the
 erasure's own census counts it, bounded at the second the erasure was recorded in (under
 the authority one store was restored, and a census would count the person's later writes in
-the other); `memory.redact` through the redaction replay; `memory.clear` through the bulk
-tombstone, bounded to rows whose version stamp falls at or before the clear's recorded
-time, to the microsecond, and weighing each lock at that time's second, so a row a lock
-kept from the clear stays once the lock has lapsed. Under the Postgres authority after a
-ClickHouse restore, a removal whose ClickHouse rows are all projections the reconcile
-writes again from their Postgres heads (memory rows with their search documents and
-vectors: a blacklist sweep) is carried by that republication. A document's chunks live in
-ClickHouse alone, so no document removal is. Every other removal (a memory or version
-delete, which retires a procedure's run ledger too, a document deletion or move, which
-takes its datasets, a held value's or an opted-out person's purge, a source removal or
-retirement) retires what was derived from its rows through its own path, has no replay
-here, and is listed.
+the other); `memory.redact` through the redaction replay, except that without the Postgres
+authority a version that is the restored live head again (the write that replaced it was
+lost) is listed, since a redaction refuses a live head and no other store scrubs it;
+`memory.clear` through the bulk tombstone, bounded to rows whose version stamp falls at or
+before the clear's recorded time, to the microsecond, and weighing each lock at that time's
+second, so a row a lock kept from the clear stays once the lock has lapsed. Under the
+Postgres authority after a ClickHouse restore, a removal whose ClickHouse rows are all
+projections the reconcile writes again from their Postgres heads (memory rows with their
+search documents and vectors: a blacklist sweep) is carried by that republication. A
+document's chunks live in ClickHouse alone, so no document removal is. Every other removal
+(a memory or version delete, which retires a procedure's run ledger too, a document deletion
+or move, which takes its datasets, a held value's or an opted-out person's purge, a source
+removal or retirement) retires what was derived from its rows through its own path, has no
+replay here, and is listed.
 
 An erasure keeps the documents a legal hold names only through the holds it reads, so a
 hold placed after the point that the run cannot make again (its record names the hold by

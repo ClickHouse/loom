@@ -620,7 +620,7 @@ async def _journal_replay(
             ahead=ahead,
         )
         step.rows = len(journal.report.restrictive)
-    if apply and journal.erased:
+    if apply and journal.census_due:
         with timed(steps, "journal_census") as step:
             failed += await journal.census()
             step.rows = len(journal.report.census)
