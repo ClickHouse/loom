@@ -381,6 +381,26 @@ async def test_a_static_function_is_not_its_namesake_in_another_file(world, comp
 
 
 @pytest.mark.parametrize("computed", [True, False])
+async def test_a_static_function_whose_row_names_its_namesake_has_its_callees_followed(
+    world, computed
+):
+    """Fails when a link computed whole reads the ids of its own definition from the index
+    alone: `parse` of `a.c` and of `b.c` share an id, whose row names `b.c`, so the pair
+    `(a.c, parse)` has none there and the change of `check` is never marked."""
+    a, b = "src/a.c", "src/b.c"
+    mine = "static int check(char *s) { return 1; }\n"
+    mine += "static int parse(char *s) { return check(s); }\n"
+    base = world.repo.commit({a: mine, b: "static int parse(char *s) { return 0; }\n"})
+    await world.calls(base, (a, "parse"), (a, "check"))
+    world.index.holds(await _defined(base, b, "parse"))
+    await world.follow(base)
+    await world.link(base, a, "parse", computed=computed)
+    head = world.repo.commit({a: mine.replace("return 1", "return 2")})
+    await world.follow(head)
+    assert (world.marks(), world.links[0]["deps_checked_commit"]) == ([("check", head)], head)
+
+
+@pytest.mark.parametrize("computed", [True, False])
 async def test_a_change_beside_a_version_that_does_not_parse_is_recorded(
     world, monkeypatch, computed
 ):

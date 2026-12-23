@@ -321,7 +321,7 @@ class _Dependencies:
             and a["anchored_commit"]
             and await self.files.has(a["anchored_commit"])
         ]
-        called = await self._called(known)
+        called = await self._called(known, head)
         spare = self.files.versions_left // 2
         read: list[tuple[LinkRow, dict[Place, ChangedCallee], list[Change]]] = []
         for a in known:
@@ -353,12 +353,18 @@ class _Dependencies:
         await store.write_deps(rows, head)
         return left
 
-    async def _called(self, links: Sequence[LinkRow]) -> Called:
-        """What the code of `links` calls or reads, utilities left out."""
+    async def _called(self, links: Sequence[LinkRow], head: str) -> Called:
+        """What the code of `links` calls or reads at `head`, utilities left out."""
         linked = sorted({(a["path"], a["qualified_name"]) for a in links})
         ids = await code.symbol_ids_at(self.org, self.cns, linked, members=True)
-        callers = sorted({symbol_id for some in ids.values() for symbol_id in some})
-        edges, full = await code.one_hop(self.org, self.cns, callers, direction="callees")
+        callers = {symbol_id for some in ids.values() for symbol_id in some}
+        for path, name in linked:
+            # a C or C++ definition that shares its id with another file's may have its row
+            # name that file (`_definition_called`): the link's own file gives its ids
+            if pathless(path):
+                prints = await self._prints(head, path) or {}
+                callers |= {i for p in prints.values() if _inside(p.name, name) for i in p.ids}
+        edges, full = await code.one_hop(self.org, self.cns, sorted(callers), direction="callees")
         self.result.deps_cut += full
         callees = sorted({str(e["to_qualified_name"]) for e in edges})
         defs = sorted(

@@ -2094,8 +2094,10 @@ were last written at, `''` on a link they are not computed for.
   use, under all the signatures it had, is not recorded on the memories of its callers; a
   definition that uses several overloads of it counts once for each.
 - **Which definition.** An edge names its callee by symbol id, which holds the name and the
-  signature. Two C or C++ files may each define a static function of one name and
-  signature, under one id: code calls the one in its own file.
+  signature. Two C or C++ files may each define a function of one name and signature (a
+  static function, one in an anonymous namespace, `main`) under one id, whose row in the
+  index names one of the files. Code calls the one in its own file, and a link to either
+  takes the ids of its definition from the text of its own file.
 - **A range.** The pass compares the two ends of each file changed since the head in
   `memory_deps_checked`, finds the callers of what differs through the edges, and compares
   each callee with its text at the commit the link was written against
