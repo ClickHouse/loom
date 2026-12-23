@@ -3342,19 +3342,11 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ),
     (
         "knowledge.vector_search_set",
-        &[
-            ("scope", ""),
-            ("vector_class", ""),
-            ("audience", "audience"),
-        ],
+        &[("scope", ""), ("vector_class", "")],
     ),
     (
         "knowledge.vector_search_status",
-        &[
-            ("vector_class", ""),
-            ("reply_offset", ""),
-            ("audience", "audience"),
-        ],
+        &[("vector_class", ""), ("reply_offset", "")],
     ),
     (
         "memory.export_evidence",
@@ -11266,6 +11258,12 @@ pub struct MemoryGetOutput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub searched: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub namespace: Option<String>,
     #[serde(
         default,
@@ -12371,6 +12369,8 @@ pub struct MemorySearchOutput {
     pub taken_up_results: Vec<MemorySearchHit>,
     #[serde(default = "default_memory_search_output_private_results")]
     pub private_results: Vec<MemorySearchHit>,
+    #[serde(default = "default_memory_search_output_searched")]
+    pub searched: String,
     #[serde(default = "default_memory_search_output_coverage")]
     pub coverage: Option<Coverage>,
     #[serde(default = "default_memory_search_output_code_note")]
@@ -19356,6 +19356,18 @@ pub struct CodeCandidateSitesWire {
     pub note: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct RegistrationWire {
+    pub text: String,
+    pub role: String,
+    pub key: String,
+    #[serde(default = "default_registration_wire_container")]
+    pub container: String,
+    pub path: String,
+    pub line: Integer,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum CrossRepoRowMatch {
@@ -19455,6 +19467,10 @@ pub struct CodeCallersOutput {
     pub by_hop_counts: std::collections::HashMap<String, Integer>,
     #[serde(default = "default_code_callers_output_candidate_sites")]
     pub candidate_sites: Option<CodeCandidateSitesWire>,
+    #[serde(default = "default_code_callers_output_registrations")]
+    pub registrations: Vec<RegistrationWire>,
+    #[serde(default = "default_code_callers_output_registrations_more")]
+    pub registrations_more: Integer,
     #[serde(default = "default_code_callers_output_cross_repo")]
     pub cross_repo: Option<CrossRepoBlock>,
     #[serde(default = "default_code_callers_output_trace_run_id")]
@@ -23495,6 +23511,10 @@ pub struct CodeSymbolOutput {
     pub ambiguous: bool,
     #[serde(default = "default_code_symbol_output_hierarchy")]
     pub hierarchy: std::collections::HashMap<String, Vec<std::collections::HashMap<String, Value>>>,
+    #[serde(default = "default_code_symbol_output_registrations")]
+    pub registrations: Vec<RegistrationWire>,
+    #[serde(default = "default_code_symbol_output_registrations_more")]
+    pub registrations_more: Integer,
     #[serde(default = "default_code_symbol_output_candidates")]
     pub candidates: Vec<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_code_symbol_output_tokens_returned")]
@@ -88183,6 +88203,12 @@ pub struct MemoryBulkGetOutputMemoryGetOutput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub searched: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub namespace: Option<String>,
     #[serde(
         default,
@@ -89790,6 +89816,8 @@ pub struct ChangeRequestCard {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ChangeRequestsOutput {
+    #[serde(default = "default_change_requests_output_audience")]
+    pub audience: Option<String>,
     #[serde(default = "default_change_requests_output_cards")]
     pub cards: Vec<ChangeRequestCard>,
     #[serde(default = "default_change_requests_output_total")]
@@ -89801,6 +89829,12 @@ pub struct ChangeRequestsOutput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ChangeRequestsInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub audience: Option<Option<String>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -89831,6 +89865,12 @@ pub struct ChangeRequestsInput {
         deserialize_with = "present_value"
     )]
     pub cursor: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for ChangeRequestsInput {
     fn default() -> Self {
@@ -89840,12 +89880,22 @@ impl Default for ChangeRequestsInput {
 impl ChangeRequestsInput {
     pub fn new() -> Self {
         Self {
+            audience: None,
             org: None,
             namespace: None,
             fresh: None,
             limit: None,
             cursor: None,
+            include_per_item: None,
         }
+    }
+    pub fn audience(mut self, audience: impl Into<String>) -> Self {
+        self.audience = Some(Some(audience.into()));
+        self
+    }
+    pub fn audience_null(mut self) -> Self {
+        self.audience = Some(None);
+        self
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
         self.org = Some(org.into());
@@ -89865,6 +89915,14 @@ impl ChangeRequestsInput {
     }
     pub fn cursor(mut self, cursor: impl Into<String>) -> Self {
         self.cursor = Some(cursor.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -131496,6 +131554,8 @@ pub struct SearchOutput {
     pub tracker: Option<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_search_output_live")]
     pub live: Option<LiveSearchResults>,
+    #[serde(default = "default_search_output_searched")]
+    pub searched: String,
     #[serde(default = "default_search_output_applied")]
     pub applied: Vec<Applied>,
     #[serde(default = "default_search_output_abstain_code")]
@@ -146923,6 +146983,9 @@ fn default_memory_search_output_taken_up_results() -> Vec<MemorySearchHit> {
 fn default_memory_search_output_private_results() -> Vec<MemorySearchHit> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_memory_search_output_searched() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_memory_search_output_coverage() -> Option<Coverage> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -148236,6 +148299,15 @@ fn default_code_candidate_sites_wire_note() -> String {
 fn default_code_callers_output_candidate_sites() -> Option<CodeCandidateSitesWire> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_registration_wire_container() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_callers_output_registrations() -> Vec<RegistrationWire> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_callers_output_registrations_more() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_cross_repo_block_epistemic() -> CrossRepoBlockEpistemic {
     serde_json::from_str("\"lower_bound\"").expect("schema default")
 }
@@ -149061,6 +149133,12 @@ fn default_code_symbol_output_ambiguous() -> bool {
 fn default_code_symbol_output_hierarchy(
 ) -> std::collections::HashMap<String, Vec<std::collections::HashMap<String, Value>>> {
     serde_json::from_str("{}").expect("schema default")
+}
+fn default_code_symbol_output_registrations() -> Vec<RegistrationWire> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_symbol_output_registrations_more() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_code_symbol_output_candidates() -> Vec<std::collections::HashMap<String, Value>> {
     serde_json::from_str("[]").expect("schema default")
@@ -159307,6 +159385,9 @@ fn default_memory_chain_output_cut() -> bool {
 fn default_change_request_decide_output_state() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_change_requests_output_audience() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_current_memory_value() -> Value {
     serde_json::from_str("null").expect("schema default")
 }
@@ -164880,6 +164961,9 @@ fn default_live_search_results_constants() -> Option<std::collections::HashMap<S
 }
 fn default_search_output_live() -> Option<LiveSearchResults> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_search_output_searched() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_search_output_applied() -> Vec<Applied> {
     serde_json::from_str("[]").expect("schema default")

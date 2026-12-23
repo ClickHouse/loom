@@ -8,7 +8,8 @@ does and keeps no later export from being complete; a link removed at the source
 the target with the import's own row of it,
 while another author's row of that link, a link made by hand and a link between rows of
 another agent stay); every namespace into one folder and back under each row's writer; a bundle
-coming home to the namespace it was exported from; a pinned row with files and an older
+coming home to the namespace it was exported from; a row that names a source resource, which a
+second import leaves at its version and reinforcement count; a pinned row with files and an older
 row of its key, copied to another namespace, one beside its duplicates, one beside another
 user's row with its text, and one retired by a decision at the source; a copy deleted at
 the target, which stays deleted and fails no run, beside one marked wrong there, which
@@ -524,6 +525,79 @@ def test_pins_and_files_reach_the_other_namespace(
         ("claude", True, [path])
     ]
     assert "0 written, 2 unchanged, 0 failed" in _loom(url, token, "import", bundle, *to)
+
+
+def test_a_second_import_leaves_a_copy_that_names_a_source_as_it_is(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, tmp_path: Path
+) -> None:
+    """A row that names a source resource (`source_resource_id`, `sources:` in its file) is
+    copied to another tenant beside a row that names none. The copy holds the source, and
+    the second and third imports write nothing: each copy keeps its version, its one stored
+    version and its `reinforcement_count`. Once the source row names another resource, the
+    next import writes that copy alone, and the import after it writes nothing. Once the
+    source row names none, the next import writes that copy alone, which then holds no
+    source, and the import after it writes nothing."""
+    url = control_plane_url
+    ns = f"okf-source-{uuid.uuid4().hex[:6]}"
+    seed = mint_test_token(org=SRC_ORG, namespaces=[ns], subject="seeder")
+    writer = mint_test_token(org=DST_ORG, namespaces=[ns], subject="okf-sync-writer")
+    values = {
+        "plain": "The billing export runs once a day, after the ledger closes.",
+        "sourced": "The cache for the search service is flushed after each deploy.",
+    }
+
+    def at_source(key: str, **named: str) -> None:
+        row = {"namespace": ns, "agent": "writer-a", "memory_key": key, "value": values[key]}
+        _op(url, seed, SRC_ORG, "memory.set", {**row, "memory_type": "semantic", **named})
+
+    def sync(run: int) -> str:
+        bundle = tmp_path / str(run)
+        exp = ["export", "--org", SRC_ORG, "--namespace", ns, "--no-evidence"]
+        _loom(url, seed, *exp, "--out", str(bundle))
+        imp = ["import", str(bundle), "--org", DST_ORG, "--namespace", ns]
+        return _loom(url, writer, *imp, "--agent", "okf-sync")
+
+    def copies() -> dict[str, tuple[int, int, str, int]]:
+        """Each copy as ClickHouse holds it (its version, `reinforcement_count` and
+        source) and how many versions the target holds of it."""
+        rows = ch_client.query(
+            "SELECT memory_key, version, reinforcement_count, source_resource_id"
+            " FROM loom.memory FINAL WHERE org = {org:String} AND namespace = {ns:String}"
+            " AND agent = 'okf-sync' ORDER BY memory_key",
+            parameters={"org": DST_ORG, "ns": ns},
+        ).result_rows
+        return {
+            str(key): (int(version), int(count), str(source), _versions(url, writer, ns, str(key)))
+            for key, version, count, source in rows
+        }
+
+    at_source("plain")
+    at_source("sourced", source_resource_id="runbook/cache-flush.md")
+    assert "2 written, 0 unchanged, 0 failed (" in sync(1)
+    first = copies()
+    assert {key: held[1:] for key, held in first.items()} == {
+        "plain": (1, "", 1),
+        "sourced": (1, "runbook/cache-flush.md", 1),
+    }
+    for run in (2, 3):
+        assert "0 written, 2 unchanged, 0 failed (" in sync(run)
+        assert copies() == first
+
+    at_source("sourced", source_resource_id="runbook/deploy.md")
+    assert "1 written, 1 unchanged, 0 failed (" in sync(4)
+    moved = copies()
+    assert moved["plain"] == first["plain"]
+    assert moved["sourced"][2:] == ("runbook/deploy.md", 2)
+    assert "0 written, 2 unchanged, 0 failed (" in sync(5)
+    assert copies() == moved
+
+    at_source("sourced")
+    assert "1 written, 1 unchanged, 0 failed (" in sync(6)
+    cleared = copies()
+    assert cleared["plain"] == first["plain"]
+    assert cleared["sourced"][2:] == ("", 3)
+    assert "0 written, 2 unchanged, 0 failed (" in sync(7)
+    assert copies() == cleared
 
 
 def test_a_pin_reaches_the_copy_beside_its_duplicates(

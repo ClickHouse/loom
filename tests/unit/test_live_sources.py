@@ -565,6 +565,9 @@ async def test_plain_http_only_to_loopback(store: Store) -> None:
     store.addresses["db.example.com"] = "127.0.0.1"
     out = await handlers.handle_add(_first(secure=False))
     assert out.secure is False and store.connects[-1]["address"] == "127.0.0.1"
+    # Fails when the passing sentence claims TLS for the plain connection it passed.
+    tls = (out.checks or [])[1]
+    assert (tls.code, tls.ok) == ("tls", True) and "loopback" in tls.sentence
 
 
 async def test_a_refused_host_names_no_address(

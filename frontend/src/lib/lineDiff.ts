@@ -1,6 +1,6 @@
-// A line diff by Myers' algorithm: O((N+M)·D) time for D edits, so two long texts that
-// differ in a few lines diff at once. Past MAX_EDITS it gives up: the caller says the two
-// sides differ too much to show a diff.
+// A diff of lines, or of any pieces, by Myers' algorithm: O((N+M)·D) time for D edits, so
+// two long texts that differ in a few lines diff at once. Past MAX_EDITS it gives up: the
+// caller says the two sides differ too much to show a diff.
 
 export interface DiffLine {
   kind: "same" | "add" | "del";
@@ -13,8 +13,11 @@ export const MAX_EDITS = 2000;
 /** The lines of `a` and `b` in order, each kept, removed (only in `a`) or added (only in
  *  `b`), the fewest changes; null when they differ by more than `maxEdits` lines. */
 export function lineDiff(a: string, b: string, maxEdits = MAX_EDITS): DiffLine[] | null {
-  const x = (a || "").split("\n");
-  const y = (b || "").split("\n");
+  return pieceDiff((a || "").split("\n"), (b || "").split("\n"), maxEdits);
+}
+
+/** `lineDiff` over pieces a caller cut itself, which may hold line breaks (`wordDiff`). */
+export function pieceDiff(x: string[], y: string[], maxEdits = MAX_EDITS): DiffLine[] | null {
   const n = x.length;
   const m = y.length;
   const offset = maxEdits + 1;

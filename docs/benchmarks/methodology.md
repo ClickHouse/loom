@@ -166,9 +166,10 @@ fact is among the first three for at least 90 percent of the prompts it was with
 and at most 2 percent of the prompts show another repository's rule in the plugin's hook.
 One prompt of the small set is 8 percent, so there one prompt may be lost and no such rule
 shown. A run is not valid and prints no score when its rows do not read back with the labels
-they were written with, when the hook's pack lacks a section that its deadline cut or that
-failed, or when a read finds less than 80 percent of the facts at tier 0. Answers for which
-the server fell back on something are scored, and the table counts them as `degraded`.
+they were written with, when the hook's pack lacks its memories because its deadline cut
+them or their search failed, or when a read finds less than 80 percent of the facts at
+tier 0. Answers for which the server fell back on something are scored, and the table
+counts them as `degraded`.
 
 ### Trace decomposition
 

@@ -43,7 +43,7 @@ from typing import Any
 from fastapi import APIRouter, FastAPI, Request, Response
 
 from server.auth import bot_flags
-from server.auth.context import caller_org
+from server.auth.context import caller_org, set_current_auth
 from server.core import admission, per_item_scope, ratelimit, request_tail, request_work
 from server.core.admission import ServerBusyError
 from server.core.errors import (
@@ -66,6 +66,7 @@ from server.operations.base import Operation
 from server.operations.toolsets import resolve_toolset, toolset_parts
 from server.transport import gates, mcp_skills
 from server.transport import mcp_runs as _mcp_runs
+from server.transport._common import begin_call
 from server.transport.arg_check import unservable_name
 from server.transport.mcp_auth import (
     _audience_header_refused,
@@ -346,6 +347,7 @@ async def _dispatch_request(
         )
 
     if method == "server/discover":
+        set_current_auth(auth)  # the render reads as the caller, and draws its quota
         return _ok(
             req_id,
             await _discover_result(
@@ -354,6 +356,10 @@ async def _dispatch_request(
         )
 
     if method == "initialize":
+        # A batch's earlier entry leaves nothing on the handshake's row, which names the
+        # caller's token, sent alone or in a batch; the handshake's reads draw its quota.
+        begin_call()
+        set_current_auth(auth)
         result: dict[str, Any] = {
             # The client's version when this transport serves it, else the
             # latest it serves — the lifecycle spec's negotiation rule.

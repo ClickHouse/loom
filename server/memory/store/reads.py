@@ -1922,14 +1922,14 @@ _BULK_FETCH_SQL = """
         SELECT
             memory_id,
             org, namespace, agent, user_id, session_id,
-            memory_key, memory_type, value, confidence, version, pinned,
+            memory_key, memory_type, value, confidence, version, pinned, pinned_by,
             created_at, updated_at, expires_at, on_expire, expire_reason,
             valid_at, valid_to, temporal_anchor, temporal_confidence,
             status, requires_review, run_id, source_trace, source_resource_id, char_limit,
             tags, entities, files,
             content_sha256, duplicate_of, superseded_by, recall_count, last_recalled_at,
-            verified_by, verified_at, verified_sha256, confirmed_at, sensitivity, actor,
-            source_class, lock_mode, lock_reason, lock_until, locked_by, locked_at
+            verified_by, verified_at, verified_sha256, verified_via, confirmed_at, sensitivity,
+            actor, source_class, lock_mode, lock_reason, lock_until, locked_by, locked_at
         FROM loom.memory
         WHERE org = {org:String}
           AND /*key*/
@@ -2437,12 +2437,12 @@ async def list_by_namespace(
             memory_id,
             org, namespace, agent, user_id, session_id,
             memory_key, memory_type, value, 0 AS value_truncated, confidence, version, pinned,
-            char_limit,
+            pinned_by, char_limit,
             created_at, updated_at, expires_at, valid_at, tombstoned_at, redacted_at,
             status, requires_review, run_id, source_trace, tags, entities, files,
             evidence_count, recall_count, last_recalled_at, sensitivity,
-            content_sha256, verified_by, verified_at, verified_sha256, confirmed_at, actor,
-            source_class
+            content_sha256, verified_by, verified_at, verified_sha256, verified_via, confirmed_at,
+            actor, source_class
         FROM loom.memory FINAL
         WHERE {" AND ".join(where)}
         {order_clause}
@@ -2480,12 +2480,12 @@ async def _locate_then_preview(
             memory_id,
             org, namespace, agent, user_id, session_id,
             memory_key, memory_type, value_len > 2048 AS value_truncated,
-            confidence, version, pinned, char_limit,
+            confidence, version, pinned, pinned_by, char_limit,
             created_at, updated_at, expires_at, valid_at, tombstoned_at, redacted_at,
             status, requires_review, run_id, source_trace, tags, entities, files,
             evidence_count, recall_count, last_recalled_at, sensitivity,
-            content_sha256, verified_by, verified_at, verified_sha256, confirmed_at, actor,
-            source_class
+            content_sha256, verified_by, verified_at, verified_sha256, verified_via, confirmed_at,
+            actor, source_class
         FROM loom.memory FINAL
         WHERE {" AND ".join(where)}
         {order_clause}
