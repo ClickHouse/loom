@@ -98,18 +98,21 @@ async def vector_models(
 ) -> list[str]:
     """The embedding models of which the key at `ident` (agent, user_id, session_id,
     memory_key) holds a live vector of the text whose hash is `content_sha256`, sorted:
-    memory.get's `embedding_models`. A stub (`embedding_dim = 0`), a tombstone and a
-    vector of another text are not listed. Only the key's own rows (`private`), with the
-    sort-key columns in PREWHERE; no vector column is read."""
+    memory.get's `embedding_models`. A vector stored with no content hash (written before
+    hashes, or copied from such a row) counts, as search serves it; a stub
+    (`embedding_dim = 0`), a tombstone and a vector of another text's hash do not. Only the
+    key's own rows (`private`), one per model under FINAL, with the sort-key columns in
+    PREWHERE; no vector column is read."""
     if not content_sha256:
         return []
     agent, user_id, session_id, memory_key = ident
     rows = await (ch or _default_client()).query_all(
         f"""
-        SELECT DISTINCT embedding_model
+        SELECT embedding_model
         FROM loom.memory_embeddings FINAL
         PREWHERE {EMB_KEY_PREWHERE} AND scope = 'private'
-        WHERE tombstoned_at IS NULL AND embedding_dim > 0 AND content_sha256 = {{sha:String}}
+        WHERE tombstoned_at IS NULL AND embedding_dim > 0
+          AND (content_sha256 = {{sha:String}} OR NOT match(content_sha256, '^[0-9a-f]{{64}}$'))
         ORDER BY embedding_model
         LIMIT {VECTOR_MODELS_MAX}
         """,

@@ -921,9 +921,9 @@ async def _read_flagged_fields(
 ) -> None:
     """The fields memory.get answers only when a flag asks, each from one more keyed read
     about the row it serves."""
-    if input.include_embedding_models:
+    if input.include_embedding_models and (not input.fields or "embedding_models" in input.fields):
         # The vectors of the served row's own key, under the identity the read resolved,
-        # that are of its text.
+        # that are of its text; none read for a field list that leaves the field out.
         out.embedding_models = await vector_models(
             input.org, row.namespace, key_in_namespace(row), sha
         )

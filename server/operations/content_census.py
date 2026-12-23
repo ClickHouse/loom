@@ -1317,6 +1317,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.memory.api.models_crud:MemoryGetByIdOutput.verified_by": "id",
     "server.memory.api.models_crud:MemoryGetOutput.conflict_verdict": "enum",
     "server.memory.api.models_crud:MemoryGetOutput.duplicate_of": "id",
+    "server.memory.api.models_crud:MemoryGetOutput.embedding_models": "config",
     "server.memory.api.models_crud:MemoryGetOutput.evidence_class": "enum",
     "server.memory.api.models_crud:MemoryGetOutput.fact_branch": "own_name",
     "server.memory.api.models_crud:MemoryGetOutput.fact_scope_label": "server_text",

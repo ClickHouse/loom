@@ -1409,7 +1409,7 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `recall_by_agent` | `list[_RecallByAgent]` | Agent reads of the key per named agent (last 30 days, credited or not); populated only when include_recall_breakdown=True. |
 | `sensitivity` | `str` | '' \| low \| medium \| high. |
 | `shared` | `bool \| None` | With include_shared: whether the namespace holds a live shared copy under the key (memory.promote's, from whichever agent's row), which memory.demote removes. |
-| `embedding_models` | `list[str] \| None` | With include_embedding_models: the embedding models holding a vector of this row's text (`content_sha256`), sorted; a search embedded with one of them can find the row. |
+| `embedding_models` | `list[str] \| None` | With include_embedding_models: the embedding models holding a vector of this row's text, sorted; a search that serves the row ranks it by its query model's vector. |
 
 ## `memory.get_by_id`
 

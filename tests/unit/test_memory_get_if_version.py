@@ -324,3 +324,33 @@ async def test_include_embedding_models_names_the_models_holding_a_vector_of_the
         await mem.handle_memory_get(
             _input(include_embedding_models=True, known_as_of=datetime.now(UTC))
         )
+
+
+@pytest.mark.asyncio
+async def test_include_embedding_models_reads_no_vector_for_an_answer_without_the_field(
+    env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the flag reads the row's vectors for an answer that carries no
+    `embedding_models`: a miss, an unchanged poll and a field list that leaves the field
+    out pay no read and answer no field."""
+    from server.memory import store as memory_repo
+
+    asked: list[str] = []
+
+    async def vector_models(*args: Any) -> list[str]:
+        asked.append("read")
+        return ["m1"]
+
+    monkeypatch.setattr(mem, "vector_models", vector_models)
+    polled = await mem.handle_memory_get(_input(include_embedding_models=True, if_version=7))
+    assert polled.unchanged and "embedding_models" not in polled.model_dump()
+    projected = await mem.handle_memory_get(_input(include_embedding_models=True, fields=["value"]))
+    assert projected.value is not None and "embedding_models" not in projected.model_dump()
+
+    async def none(identity: Any, key: str, **kw: Any) -> Any:
+        return None
+
+    monkeypatch.setattr(memory_repo, "get_by_key", none)
+    missed = await mem.handle_memory_get(_input(include_embedding_models=True))
+    assert not missed.found and "embedding_models" not in missed.model_dump()
+    assert asked == []

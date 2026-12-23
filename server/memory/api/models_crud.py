@@ -438,9 +438,10 @@ class MemoryGetOutput(
     # otherwise.
     shared: bool | None = None
     # With include_embedding_models: the embedding models holding a vector of this row's
-    # text (`content_sha256`), sorted; a search embedded with one of them can find the row.
-    # Empty for a row waiting for its vector, one never embedded (`high`, or a type that is
-    # not embedded), and one whose vectors are of another text. Left out otherwise.
+    # text, sorted; a search that serves the row ranks it by its query model's vector. A
+    # vector stored with this `content_sha256`, or with no hash, counts. Empty for a row
+    # waiting for its vector, one never embedded (`high`, or a type that is not embedded),
+    # and one whose vectors are of another text. Left out otherwise.
     embedding_models: list[str] | None = None
 
 
