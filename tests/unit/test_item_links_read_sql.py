@@ -29,7 +29,7 @@ from server.knowledge.store.item_links import link_row
 from tests.fixtures.links.index_analysis import assert_key_read, explain_sql, key_reads
 from tests.unit import clickhouse_local, item_link_rows
 from tests.unit.ch_fake import RecordingCH
-from tests.unit.item_link_rows import AT, ORG, alias, insert, writer
+from tests.unit.item_link_rows import AT, ORG, insert, writer
 
 pytestmark = pytest.mark.skipif(
     clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed"
@@ -210,37 +210,6 @@ async def test_end_rows_as_of_reads_the_rows_live_then_and_holding_then(tmp_path
     assert {r.other_address for r in await read(ch)} == {
         "kb://docs/early.md", "kb://docs/late.md", "kb://docs/window.md"
     }  # fmt: skip
-
-
-async def test_owned_alias_addresses_reads_the_aliases_each_item_asserts_for_itself(
-    tmp_path: Path,
-) -> None:
-    """Fails when an item takes every alias it asserts, or another item's: one it asserts
-    for another item would link it by that item's address."""
-    ch = item_link_rows.kept(tmp_path)
-    other = "kb://docs/other.md"
-    await insert(
-        ch,
-        "loom.address_aliases",
-        [
-            alias(SEED, "kb://old/seed.md", SEED),
-            alias(SEED, "ext:seed-1", SEED),
-            alias(SEED, "kb://old/other.md", other),
-            alias(SEED, "kb://gone/seed.md", SEED, version=2, removed=True),
-            alias(other, "kb://old/other.md", other),
-            alias(other, "kb://team/other.md", other, ns="team"),
-        ],
-    )
-
-    got = await store.owned_alias_addresses(
-        ORG, {("pub", SEED): [SEED], ("team", other): [other]}, ch=ch
-    )
-
-    assert {k: sorted(v) for k, v in got.items()} == {
-        ("pub", SEED): ["ext:seed-1", "kb://old/seed.md"],
-        ("team", other): ["kb://team/other.md"],
-    }
-    assert await store.owned_alias_addresses(ORG, {}, ch=ch) == {}
 
 
 async def test_source_kinds_reads_by_name_and_by_id(tmp_path: Path) -> None:

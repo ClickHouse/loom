@@ -268,8 +268,8 @@ async def with_keys(org: str, refs: Sequence[SeedRef]) -> list[SeedRef]:
     """`refs`, each with the keys it is linked by: those of its address and of the stored
     forms of it, then those of the addresses its aliases name it by: the aliases it
     asserts whose canonical address is its stored one or, for a mirrored copy, its
-    `address` without the suffix. One alias read for them all; an item at an address no
-    link can name keeps no key."""
+    `address` without the suffix. One alias read serves every item a form field holds; an
+    item at an address no link can name keeps no key."""
     own = [_keys(org, (r.address, *document_addresses(r.address))) for r in refs]
     names: dict[Address, set[str]] = {}
     for r, keys in zip(refs, own, strict=True):
