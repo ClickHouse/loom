@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import itertools
 import math
 import time
@@ -153,6 +154,16 @@ class Probe:
     withheld: int = 0
     # GitHub: the checklist of the steps the probe ran, in order; [] for another kind.
     checks: list[CheckLine] = field(default_factory=list)
+    # What the dry run's transcription projection reads instead of asking again, never
+    # answered: for a recording source read by scope the meetings of the newest window it
+    # listed, as the store listed them, and for an id list its listing items; and for one
+    # read by scope up to `media_projection.PROJECTION_USERS` of the people it reads, in
+    # the order the probe read them, the first the one `listed` is of.
+    listed: list[dict[str, Any]] = field(default_factory=list)
+    scope_users: list[str] = field(default_factory=list)
+    # The event-loop time the probe's bound ends (`probe`): what is left of it bounds the
+    # projection. 0, already past, for a probe made another way.
+    deadline: float = 0.0
 
 
 class SourceUnreachable(Exception):
@@ -531,6 +542,7 @@ async def _probe_recording(
 ) -> Probe:
     from server.clients import recording
     from server.knowledge.app import source_sync_recording
+    from server.knowledge.app.media_projection import PROJECTION_USERS
 
     if not isinstance(credential, str):
         raise CredentialRefused("a recording source requires its shared credential")
@@ -542,11 +554,13 @@ async def _probe_recording(
         rs = recording_scope.parse(config)[0]
         read = recording_scope.first_named(config, rs)
         unknown, account = None, None
+        lost: list[str] = []
         if rs.scope == "ids":
             found, lost = await source_sync_recording.list_recordings(session, list(rs.ids))
+            listed = found
         elif rs.scope == "users":
             unknown = await _look_up(session.token, read[:PROBE_USERS])
-            found, lost = await _probe_users(session.token, read, rs.backfill_days), []
+            found, listed = await _probe_users(session.token, read, rs.backfill_days)
         else:
             if lacking := recording.lacking(session.scopes, recording.USER_LIST_SCOPES):
                 # Named before the users listing, whose 403 reads as a refused credential.
@@ -564,8 +578,8 @@ async def _probe_recording(
                     missing_scope=people.missing_scope,
                     over_bound=account.over_bound,
                 )
-            read = account.first
-            found, lost = await _probe_users(session.token, read, rs.backfill_days), []
+            read = [(0, u) for u in account.kept]
+            found, listed = await _probe_users(session.token, read, rs.backfill_days)
     except recording.CredentialRefused as e:
         raise CredentialRefused(str(e)) from None
     except recording.VendorError as e:
@@ -575,6 +589,7 @@ async def _probe_recording(
     found.sort(key=lambda r: r["modifiedTime"], reverse=True)
     titles = [r["name"] for r in found[:SAMPLE_TITLES]]
     users = len(read) if account is None else account.users
+    scoped = rs.scope != "ids"
     return Probe(
         documents=min(len(found), PROBE_DOCUMENTS),
         sample=titles,
@@ -582,9 +597,11 @@ async def _probe_recording(
         participants=people.state,
         missing_scope=people.missing_scope,
         missing_scopes=source_sync_recording.missing_scopes(session.scopes, rs),
-        users=users if rs.scope != "ids" else None,
+        users=users if scoped else None,
         users_estimated=account is not None and account.estimated,
         unknown_user=unknown,
+        listed=listed,
+        scope_users=[u for _, u in read[:PROJECTION_USERS]] if scoped else [],
     )
 
 
@@ -596,8 +613,9 @@ class _Account:
     # account the probe did not read whole (`estimated`).
     users: int
     estimated: bool
-    # The first user read who is not excluded, as `_probe_users` takes one: [] for none.
-    first: list[tuple[int, str]]
+    # The users of the first page who are not excluded, in the store's order: the first is
+    # the one `_probe_users` lists.
+    kept: list[str] = field(default_factory=list)
     over_bound: int | None = None
 
 
@@ -615,11 +633,11 @@ async def _probe_account(token: str, rs: recording_scope.RecordingScope) -> _Acc
         raise SourceUnreachable("the store refused a page token; retry") from None
     count = found.total if found.total is not None else len(found.users)
     if count > bound:
-        return _Account(count, False, [], over_bound=bound)
+        return _Account(count, False, over_bound=bound)
     ex = rs.exclude_users
     kept = [u.id for u in found.users if u.id and not {u.id, u.email} & ex]
     excluded = sum(1 for u in found.users if {u.id, u.email} & ex)
-    return _Account(count - excluded, not found.complete and bool(ex), [(0, u) for u in kept[:1]])
+    return _Account(count - excluded, not found.complete and bool(ex), kept)
 
 
 async def _look_up(token: str, looked: list[tuple[int, str]]) -> int | None:
@@ -644,14 +662,14 @@ async def _look_up(token: str, looked: list[tuple[int, str]]) -> int | None:
 
 async def _probe_users(
     token: str, read: list[tuple[int, str]], backfill_days: int
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """The listing items of the newest window of the first of the users a scope reads
-    (`recording_scope.first_named`)."""
+    (`recording_scope.first_named`), and its meetings as the store listed them."""
     from server.clients import recording
     from server.knowledge.app.recording_discovery import listing_entry
 
     if not read:
-        return []
+        return [], []
     window = recording_scope.plan_windows(datetime.now(UTC), backfill_days)[0]
     pages = -(-PROBE_DOCUMENTS // recording.RECORDINGS_PAGE) + 1
     try:
@@ -659,10 +677,11 @@ async def _probe_users(
             token, read[0][1], start=window[0], end=window[1], max_pages=pages
         )
     except recording.UserGone:
-        return []  # unknown to the store: each sync pass counts the user
+        return [], []  # unknown to the store: each sync pass counts the user
     except recording.PageTokenExpired:
         raise SourceUnreachable("the store refused a page token; retry") from None
-    return [f for e in listing.meetings if (f := listing_entry(e, user_key="")) is not None]
+    meetings = listing.meetings
+    return [f for e in meetings if (f := listing_entry(e, user_key="")) is not None], meetings
 
 
 def unknown_user_refusal(found: Probe) -> BadConfigError | None:
@@ -1094,26 +1113,29 @@ async def probe(
     """The kind's probe of `items`, with the options `config` holds (`include`, a
     recording's provider and ids, a github source's `GITHUB_ATTESTED`), bounded as a whole,
     its waits for the upstream budget included, by `limit_s`, else
-    LOOM_KNOWLEDGE_SOURCE_PROBE_TIMEOUT_S. SourceTimedOut past it. `private`: a slack source
-    of private channels (`_probe_slack`); no other kind takes it. `excluded`: the data
-    sources a page store source's add or update keeps out, checked after the probe within
-    its bound (`_check_exclusions`)."""
+    LOOM_KNOWLEDGE_SOURCE_PROBE_TIMEOUT_S, whose end it answers in `Probe.deadline`.
+    SourceTimedOut past it. `private`: a slack source of private channels
+    (`_probe_slack`); no other kind takes it. `excluded`: the data sources a page store
+    source's add or update keeps out, checked after the probe within its bound
+    (`_check_exclusions`)."""
     if private and kind != "slack":
         raise ValueError(f"a {kind} source has no private channels to probe")
     limit = float(settings.knowledge_source_probe_timeout_s if limit_s is None else limit_s)
+    deadline = asyncio.get_running_loop().time() + limit
     try:
-        async with asyncio.timeout(limit):
+        async with asyncio.timeout_at(deadline):
             with upstream_draw.step(deadline=time.monotonic() + limit):
                 if private:
-                    return await _probe_slack(items, config, credential, private=True)
-                found = await PROBES[kind](items, config, credential)
-                if excluded:
-                    await _check_exclusions(excluded, credential)
-                return found
+                    found = await _probe_slack(items, config, credential, private=True)
+                else:
+                    found = await PROBES[kind](items, config, credential)
+                    if excluded:
+                        await _check_exclusions(excluded, credential)
     except TimeoutError:
         raise SourceTimedOut(
             f"the source did not answer within {limit:g} s", unanswered=True
         ) from None
+    return dataclasses.replace(found, deadline=deadline)
 
 
 async def resolve(

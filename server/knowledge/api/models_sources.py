@@ -1200,6 +1200,80 @@ class KnowledgeSourceCheck(BaseModel):
     detail: str = Field("", max_length=CHECK_DETAIL_MAX)
 
 
+class KnowledgeSourceTranscription(BaseModel):
+    """What transcribing a source's audio and video would take, projected from a listing
+    bounded by the probe's time: hours of audio, the namespace's daily quota, and the
+    first sync's or backfill's hours, days and cost. A floor when `cut` or `estimated`
+    is set; it never blocks an add."""
+
+    audio_hours_per_window: float = Field(
+        description="Hours of audio the source transcribes in one window: every media file "
+        "once per rolling window, or a recording window's meetings without a transcript."
+    )
+    window_days: int = Field(
+        description="The window in days: the source's rolling window, or the recording "
+        "listing's 30 days."
+    )
+    daily_quota_hours: float = Field(
+        description="Hours the namespace may transcribe a day (knowledge_stt_daily_audio_seconds)."
+    )
+    fits: bool = Field(
+        description="Whether the window's hours fit the quota over the window; false means "
+        "copies expire before they are transcribed again, or meetings wait longer for a "
+        "transcript."
+    )
+    files_counted: int = Field(
+        default=0, description="The media files or meetings the projection counted."
+    )
+    estimated: bool = Field(
+        default=False,
+        description="Some lengths were estimated from file size, or were not given.",
+    )
+    cut: bool = Field(
+        default=False,
+        description="The listing stopped at its bound or at the probe's time limit, or a "
+        "recording scope's count was scaled from the people listed; the hours are a floor.",
+    )
+    backfill_hours: float = Field(
+        description="Hours of audio the first sync (a Drive source) or the first backfill (a "
+        "recording source, over backfill_days) transcribes."
+    )
+    backfill_days: int | None = Field(
+        default=None,
+        description="A recording source's backfill in days; null for a Drive source.",
+    )
+    backfill_days_at_quota: int | None = Field(
+        default=None,
+        description="Days the first sync or backfill takes at the namespace's daily quota; "
+        "null when the quota is 0.",
+    )
+    cost_usd_per_window: float | None = Field(
+        default=None,
+        description="USD the window's hours cost on a priced remote transcriber "
+        "(knowledge_stt_price_per_minute_usd); null for a local one or no price.",
+    )
+    backfill_cost_usd: float | None = Field(
+        default=None,
+        description="USD the first sync or backfill costs on a priced remote transcriber; "
+        "null as for cost_usd_per_window.",
+    )
+    route: Literal["local", "remote", "none", "unpriced", "unread"] = Field(
+        description="The transcriber the source's audio and video would go to: local or "
+        "remote; none when this deployment has no transcriber for them, so each item is "
+        "counted no_extractor and nothing is transcribed; unpriced for a remote one without "
+        "knowledge_stt_price_per_minute_usd, so each job ends stt_unpriced; unread when its "
+        "capabilities could not be read."
+    )
+
+
+_TRANSCRIPTION = (
+    "A source that transcribes audio or video (a Drive source including audio or video, a "
+    "recording source with transcribe): the hours a window transcribes, the daily quota and "
+    "what the first sync or backfill takes; null for any other source and when its listing "
+    "failed."
+)
+
+
 class KnowledgeSourceProbe(BaseModel):
     """What a probe that succeeded found; a probe that fails refuses the call."""
 
@@ -1704,7 +1778,15 @@ class KnowledgeSourceSync(BaseModel):
         default=0,
         description="Drive only: the copies fetched and derived again before their rolling "
         "window ended, since the source began rolling; each is embedded again and "
-        "charged as any sync write.",
+        "charged as any sync write. A media copy handed to transcription again is counted "
+        "in rederive_queued instead.",
+    )
+    rederive_queued: int = Field(
+        default=0,
+        description="Drive only: the audio and video copies handed to transcription again "
+        "before their rolling window ended, since the source began rolling; each job writes "
+        "a new copy once the namespace's daily transcription quota lets it run, and a copy "
+        "still waiting at the window's end is removed.",
     )
     max_derived_age_s: int = Field(
         default=0,
@@ -3079,6 +3161,9 @@ class KnowledgeSourceAddOutput(AudienceEcho):
         "when the call only probed, and when the source was stored but its profile could "
         "not be (`degraded` names profile_not_stored; knowledge.source.update applies it).",
     )
+    transcription: KnowledgeSourceTranscription | None = Field(
+        default=None, description=f"Dry run only. {_TRANSCRIPTION}"
+    )
 
 
 class KnowledgeSourceGroupEvidence(BaseModel):
@@ -4087,6 +4172,9 @@ class KnowledgeSourceCheckOutput(AudienceEcho):
     # The check's lines, in order, those it reached when it failed included; [] for a kind
     # that states none (every kind but github).
     checks: list[KnowledgeSourceCheck] = Field(default_factory=list, max_length=CHECKS_MAX)
+    transcription: KnowledgeSourceTranscription | None = Field(
+        default=None, description=_TRANSCRIPTION
+    )
 
 
 class KnowledgeSourceRotateInput(PerItemInput, AudienceInput):

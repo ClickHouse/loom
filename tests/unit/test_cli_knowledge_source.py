@@ -3765,3 +3765,157 @@ def test_a_preview_prints_its_backfill_and_an_apply_the_lap_it_starts(
         "profile: version 2, digest links=0123456789abcdef, changed true",
         "backfill: started for profile version 2",
     ]
+
+
+# ---- the transcription projection ----------------------------------------------------------
+
+
+def _projection(**kw: Any) -> dict[str, Any]:
+    """A Drive source's projection: 2.0 h a 28-day window, an hour a day, a local route."""
+    return {
+        "audio_hours_per_window": 2.0,
+        "window_days": 28,
+        "daily_quota_hours": 1.0,
+        "fits": True,
+        "files_counted": 3,
+        "estimated": False,
+        "cut": False,
+        "backfill_hours": 2.0,
+        "backfill_days": None,
+        "backfill_days_at_quota": 2,
+        "cost_usd_per_window": None,
+        "backfill_cost_usd": None,
+        "route": "local",
+    } | kw
+
+
+# A recording source's, on a priced remote route, past the quota.
+RECORDING_PROJECTION = _projection(
+    audio_hours_per_window=1234.5,
+    window_days=30,
+    daily_quota_hours=24.0,
+    fits=False,
+    backfill_hours=3703.5,
+    backfill_days=90,
+    backfill_days_at_quota=155,
+    cost_usd_per_window=444.42,
+    backfill_cost_usd=1333.26,
+    route="remote",
+)
+DRIVE_LINES = [
+    "About 2.0 h of audio to transcribe every 28 days; this namespace transcribes up to "
+    "1.0 h a day.",
+    "First sync: about 2.0 h of audio, about 2 days at the daily quota.",
+]
+RECORDING_LINES = [
+    "About 1,234.5 h of audio to transcribe every 30 days, about $444.42; this namespace "
+    "transcribes up to 24.0 h a day.",
+    "First backfill: about 3,703.5 h of audio over the last 90 days, about 155 days at the "
+    "daily quota, about $1,333.26.",
+    "That is more than the daily quota transcribes in 30 days "
+    "(knowledge_stt_daily_audio_seconds): meetings wait longer and longer for a transcript.",
+]
+NO_ROUTE = (
+    "No transcriber serves audio or video on this deployment, so nothing is transcribed: "
+    "each {item} is counted no_extractor. An operator enables one (the chart's "
+    "transcriber.enabled, or audio and video routes in document_extractors_json)."
+)
+
+
+@pytest.mark.parametrize(
+    ("projection", "lines"),
+    [
+        (_projection(), DRIVE_LINES),
+        (RECORDING_PROJECTION, RECORDING_LINES),
+        (
+            _projection(cut=True, backfill_days_at_quota=1, backfill_hours=0.5),
+            [
+                "At least 2.0 h of audio to transcribe every 28 days; this namespace "
+                "transcribes up to 1.0 h a day.",
+                "First sync: at least 0.5 h of audio, about 1 day at the daily quota.",
+            ],
+        ),
+        (
+            _projection(daily_quota_hours=0.0, fits=False, backfill_days_at_quota=None),
+            [
+                "About 2.0 h of audio to transcribe every 28 days; this namespace transcribes "
+                "up to 0.0 h a day.",
+                "First sync: about 2.0 h of audio, and this namespace transcribes nothing "
+                "until knowledge_stt_daily_audio_seconds is raised.",
+                "That is more than the daily quota transcribes in 28 days "
+                "(knowledge_stt_daily_audio_seconds): copies expire before they are "
+                "transcribed again.",
+            ],
+        ),
+        (_projection(route="none"), [NO_ROUTE.format(item="audio or video file")]),
+        (
+            _projection(route="none", backfill_days=30),
+            [NO_ROUTE.format(item="meeting without a transcript")],
+        ),
+        (
+            _projection(route="unpriced"),
+            [
+                "The remote transcriber has no price (knowledge_stt_price_per_minute_usd), so "
+                "nothing is transcribed: each job ends stt_unpriced. A platform admin sets "
+                "the price."
+            ],
+        ),
+        (
+            _projection(route="unread", estimated=True),
+            [
+                "At least 2.0 h of audio to transcribe every 28 days; this namespace "
+                "transcribes up to 1.0 h a day.",
+                "First sync: at least 2.0 h of audio, about 2 days at the daily quota.",
+                "The transcriber could not be read just now, so its cost is not known.",
+            ],
+        ),
+        (None, []),
+    ],
+    ids=[
+        "drive",
+        "recording",
+        "cut",
+        "no-quota",
+        "none",
+        "none-recording",
+        "unpriced",
+        "unread",
+        "absent",
+    ],
+)
+def test_the_transcription_projection_reads_as_sentences(
+    projection: dict[str, Any] | None, lines: list[str]
+) -> None:
+    assert cli._transcription_lines(projection) == lines
+
+
+def _drive_argv(tmp_path: Path) -> list[str]:
+    argv = ["knowledge", "source", "add", "--namespace", "eng", "--org", "acme"]
+    argv += ["--name", "calls", "--kind", "gdrive", "--link", LINK, "--include", "audio"]
+    return [*argv, "--credential-file", _written(tmp_path, "key.json", '{"k": 1}')]
+
+
+def test_a_drive_dry_run_prints_the_answer_then_its_projection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    answer = {"name": "calls", "dry_run": True, "transcription": _projection()}
+    sent = _slack_server(monkeypatch, 200, answer)
+    assert cli._cmd_add(_command([*_drive_argv(tmp_path), "--dry-run"])) == 0
+    assert sent[0]["dry_run"] is True
+    printed = capsys.readouterr()
+    assert json.loads(printed.out)["transcription"] == _projection()
+    assert printed.err.splitlines() == DRIVE_LINES
+
+
+def test_a_recording_dry_run_prints_the_notice_then_its_projection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    answer = {"notice": PEOPLE_NOTICE, "dry_run": True, "transcription": RECORDING_PROJECTION}
+    _slack_server(monkeypatch, 200, answer)
+    assert cli._cmd_add(_command([*_recording_argv(tmp_path), "--dry-run"])) == 0
+    lines = capsys.readouterr().err.strip().split("\n")
+    assert lines[0] == "Give this notice to the people whose meetings this source reads:"
+    assert lines[-len(RECORDING_LINES) :] == RECORDING_LINES
+    command = lines[-len(RECORDING_LINES) - 1]
+    assert lines[-len(RECORDING_LINES) - 2] == "Then add the source:"
+    assert shlex.split(command)[-1] == "--participants-notified"

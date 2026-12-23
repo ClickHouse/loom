@@ -141,6 +141,9 @@ export interface KnowledgeSourceSync {
   /** Drive only: the copies derived again before their window ended, since the source
    *  began rolling. Absent from an older server. */
   rederived_total?: number;
+  /** Drive only: the audio and video copies handed to transcription again before their
+   *  window ended, since the source began rolling. Absent from an older server. */
+  rederive_queued?: number;
   /** A shared Drive source in its namespace only: the age in seconds of the oldest copy
    *  within its window, as the governance pass last read it; 0 with none and for every
    *  other source. Absent from an older server. */
@@ -1690,6 +1693,27 @@ export interface KnowledgeSourceMissingScope {
   scope: string;
 }
 
+/** What transcribing a source's audio and video would take, as an add dry run and a check
+ *  project it (`transcriptionLines` words it). */
+export interface KnowledgeSourceTranscription {
+  audio_hours_per_window: number;
+  window_days: number;
+  daily_quota_hours: number;
+  fits: boolean;
+  files_counted: number;
+  /** Some lengths were estimated, or the listing stopped short: the hours are a floor. */
+  estimated: boolean;
+  cut: boolean;
+  backfill_hours: number;
+  /** A recording source's backfill in days; null for a Drive source. */
+  backfill_days: number | null;
+  /** Null when the namespace's daily quota is 0. */
+  backfill_days_at_quota: number | null;
+  cost_usd_per_window: number | null;
+  backfill_cost_usd: number | null;
+  route: "local" | "remote" | "none" | "unpriced" | "unread";
+}
+
 export interface KnowledgeSourceAddResult {
   name: string;
   kind: string;
@@ -1697,6 +1721,8 @@ export interface KnowledgeSourceAddResult {
   config: Record<string, unknown>;
   probe: KnowledgeSourceProbe;
   dry_run: boolean;
+  /** A dry run of a source with media; absent from an older server. */
+  transcription?: KnowledgeSourceTranscription | null;
   /** Who would read the source's copies; absent from an older server. */
   access_rule?: AccessRule | null;
   /** The request fields the server did not know: a build a release behind names `repo`. */
@@ -1714,6 +1740,8 @@ export interface KnowledgeSourceCheckResult extends KnowledgeSourceProbe {
   reachable: boolean;
   summary: string;
   checked_at: string;
+  /** A source with media; absent from an older server. */
+  transcription?: KnowledgeSourceTranscription | null;
 }
 
 export interface KnowledgeSourceRotateResult {
@@ -5172,6 +5200,88 @@ export function missingScopesLines(
       ? `Without ${m.scope}, meetings with no cloud recording are not copied${unless} (counted as no transcript yet).`
       : `Without ${m.scope}, meeting summaries are not read.`,
   );
+}
+
+/** A line of a transcription projection, and whether the dashboard shows it as a warning. */
+export interface TranscriptionLine {
+  text: string;
+  warning: boolean;
+}
+
+// The projection's figures as the CLI prints them, whatever the browser's locale, so both
+// say the same sentences.
+const _hoursFmt = new Intl.NumberFormat("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+const _costFmt = new Intl.NumberFormat("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const _countFmt = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
+const projectedHours = (h: number) => `${_hoursFmt.format(h)} h`;
+const projectedDays = (n: number) => `${_countFmt.format(n)} ${n === 1 ? "day" : "days"}`;
+const projectedCost = (usd: number | null) => (usd == null ? "" : `, about $${_costFmt.format(usd)}`);
+
+/** What a transcription projection says, the CLI's sentences (`_transcription_lines`): the
+ *  hours a window transcribes against the namespace's daily quota, the first sync's (Drive)
+ *  or backfill's (recording) hours, days and cost, and a warning when the quota does not
+ *  cover a window; in place of them one warning when no transcriber, or no price, would take
+ *  the media. "At least" in place of "about" for a floor. [] for none. */
+export function transcriptionLines(t: KnowledgeSourceTranscription | null | undefined): TranscriptionLine[] {
+  if (!t) return [];
+  const recording = t.backfill_days != null;
+  if (t.route === "none") {
+    const item = recording ? "meeting without a transcript" : "audio or video file";
+    return [
+      {
+        text:
+          `No transcriber serves audio or video on this deployment, so nothing is transcribed: each ${item} is ` +
+          "counted no_extractor. An operator enables one (the chart's transcriber.enabled, or audio and video " +
+          "routes in document_extractors_json).",
+        warning: true,
+      },
+    ];
+  }
+  if (t.route === "unpriced")
+    return [
+      {
+        text:
+          "The remote transcriber has no price (knowledge_stt_price_per_minute_usd), so nothing is transcribed: " +
+          "each job ends stt_unpriced. A platform admin sets the price.",
+        warning: true,
+      },
+    ];
+  const about = t.cut || t.estimated ? "at least" : "about";
+  const window = projectedDays(t.window_days);
+  const lines: TranscriptionLine[] = [
+    {
+      text:
+        `${sentenceCase(about)} ${projectedHours(t.audio_hours_per_window)} of audio to transcribe every ${window}` +
+        `${projectedCost(t.cost_usd_per_window)}; this namespace transcribes up to ` +
+        `${projectedHours(t.daily_quota_hours)} a day.`,
+      warning: false,
+    },
+  ];
+  const hours = `${about} ${projectedHours(t.backfill_hours)} of audio`;
+  const first =
+    t.backfill_days != null
+      ? `First backfill: ${hours} over the last ${projectedDays(t.backfill_days)}`
+      : `First sync: ${hours}`;
+  const cost = projectedCost(t.backfill_cost_usd);
+  lines.push({
+    text:
+      t.backfill_days_at_quota == null
+        ? `${first}${cost}, and this namespace transcribes nothing until knowledge_stt_daily_audio_seconds is raised.`
+        : `${first}, about ${projectedDays(t.backfill_days_at_quota)} at the daily quota${cost}.`,
+    warning: false,
+  });
+  if (!t.fits)
+    lines.push({
+      text:
+        `That is more than the daily quota transcribes in ${window} (knowledge_stt_daily_audio_seconds): ` +
+        (recording
+          ? "meetings wait longer and longer for a transcript."
+          : "copies expire before they are transcribed again."),
+      warning: true,
+    });
+  if (t.route === "unread")
+    lines.push({ text: "The transcriber could not be read just now, so its cost is not known.", warning: false });
+  return lines;
 }
 
 /** A slack source's channel items as the list answered them; from its items, with no

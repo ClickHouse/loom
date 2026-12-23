@@ -135,13 +135,22 @@ def _queue(
     turn: source_sync.TurnResult,
     ref: MediaSourceRef | None = None,
     src: KnowledgeSource | None = None,
+    *,
+    rederive: bool = False,
 ) -> str:
     """The turn's outcome for the item `ref` names, listed at its revision."""
     ref = ref or _ref()
     f = {"id": ref.item_id, "modifiedTime": ref.revision}
     return asyncio.run(
         media_sources.queue_item(
-            src or _src(), ref, fmt="audio", media_type="audio/mpeg", route=ROUTE, f=f, turn=turn
+            src or _src(),
+            ref,
+            fmt="audio",
+            media_type="audio/mpeg",
+            route=ROUTE,
+            f=f,
+            turn=turn,
+            rederive=rederive,
         )
     )
 
@@ -334,6 +343,35 @@ def test_a_copy_a_required_suite_held_is_recorded_held_until_the_suite_releases_
     world["jobs"] = {uri: _job("failed", "r0", "checks_required", held=held)}
     assert _queue(source_sync.TurnResult()) == "queued"
     assert len(world["submitted"]) == 2
+
+
+def test_a_copy_due_before_its_window_ends_is_transcribed_again_and_counted(
+    world: dict[str, Any],
+) -> None:
+    """A rolling source's transcript due before its window ends: its job ended ready at
+    the same revision, so a new one is submitted and counted queued, never re-derived
+    (the job writes the copy later); listed again in the turn it is neither submitted
+    nor counted twice."""
+    world["jobs"] = {media.job_uri(SOURCE_ID, ADDRESS): _job("ready")}
+    turn = source_sync.TurnResult()
+    assert _queue(turn, rederive=True) == "queued"
+    assert _queue(turn, rederive=True) == "queued"
+    assert len(world["submitted"]) == 1
+    assert (turn.rederive_queued, turn.rederived) == (1, 0)
+
+
+def test_a_due_copy_whose_job_is_open_or_refused_is_not_counted_queued(
+    world: dict[str, Any],
+) -> None:
+    world["jobs"] = {media.job_uri(SOURCE_ID, ADDRESS): _job("pending")}
+    turn = source_sync.TurnResult()
+    assert _queue(turn, rederive=True) == "queued"
+    assert world["submitted"] == [] and turn.rederive_queued == 0
+    world["jobs"] = {media.job_uri(SOURCE_ID, ADDRESS): _job("ready")}
+    world["gate"] = False
+    turn = source_sync.TurnResult()
+    assert _queue(turn, rederive=True) == "skipped"
+    assert world["submitted"] == [] and turn.rederive_queued == 0
 
 
 def test_a_job_failed_at_another_revision_is_submitted_again(world: dict[str, Any]) -> None:

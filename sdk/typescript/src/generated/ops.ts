@@ -13140,6 +13140,35 @@ export interface ProfileAnswer {
   changed: boolean;
 }
 
+export interface KnowledgeSourceTranscription {
+  /** Hours of audio the source transcribes in one window: every media file once per rolling window, or a recording window's meetings without a transcript. */
+  audio_hours_per_window: number;
+  /** The window in days: the source's rolling window, or the recording listing's 30 days. */
+  window_days: number;
+  /** Hours the namespace may transcribe a day (knowledge_stt_daily_audio_seconds). */
+  daily_quota_hours: number;
+  /** Whether the window's hours fit the quota over the window; false means copies expire before they are transcribed again, or meetings wait longer for a transcript. */
+  fits: boolean;
+  /** The media files or meetings the projection counted. */
+  files_counted?: number;
+  /** Some lengths were estimated from file size, or were not given. */
+  estimated?: boolean;
+  /** The listing stopped at its bound or at the probe's time limit, or a recording scope's count was scaled from the people listed; the hours are a floor. */
+  cut?: boolean;
+  /** Hours of audio the first sync (a Drive source) or the first backfill (a recording source, over backfill_days) transcribes. */
+  backfill_hours: number;
+  /** A recording source's backfill in days; null for a Drive source. */
+  backfill_days?: number | null;
+  /** Days the first sync or backfill takes at the namespace's daily quota; null when the quota is 0. */
+  backfill_days_at_quota?: number | null;
+  /** USD the window's hours cost on a priced remote transcriber (knowledge_stt_price_per_minute_usd); null for a local one or no price. */
+  cost_usd_per_window?: number | null;
+  /** USD the first sync or backfill costs on a priced remote transcriber; null as for cost_usd_per_window. */
+  backfill_cost_usd?: number | null;
+  /** The transcriber the source's audio and video would go to: local or remote; none when this deployment has no transcriber for them, so each item is counted no_ext */
+  route: "local" | "remote" | "none" | "unpriced" | "unread";
+}
+
 export interface KnowledgeSourceAddOutput {
   audience?: string | null;
   crawl_proof?: KnowledgeSourceCrawlProof | null;
@@ -13167,6 +13196,8 @@ export interface KnowledgeSourceAddOutput {
   card?: SourceCardSummary | null;
   /** The link profile stored with the source; left out when none was sent, when the call only probed, and when the source was stored but its profile could not be (`d */
   profile?: ProfileAnswer | null;
+  /** Dry run only. A source that transcribes audio or video (a Drive source including audio or video, a recording source with transcribe): the hours a window transcr */
+  transcription?: KnowledgeSourceTranscription | null;
 }
 
 export interface KnowledgeSourceCheckInput {
@@ -13201,6 +13232,8 @@ export interface KnowledgeSourceCheckOutput {
   users_estimated?: boolean;
   repositories?: KnowledgeSourceRepository[];
   checks?: KnowledgeSourceCheck[];
+  /** A source that transcribes audio or video (a Drive source including audio or video, a recording source with transcribe): the hours a window transcribes, the dail */
+  transcription?: KnowledgeSourceTranscription | null;
 }
 
 export interface KnowledgeSourceExcludeInput {
@@ -13493,6 +13526,8 @@ export interface KnowledgeSourceSync {
   rolling_since?: string;
   /** Drive only: the copies fetched and derived again before their rolling window ended, since the source began rolling; each is embedded again and charged as any sy */
   rederived_total?: number;
+  /** Drive only: the audio and video copies handed to transcription again before their rolling window ended, since the source began rolling; each job writes a new co */
+  rederive_queued?: number;
   /** Only for a shared Drive source whose copies are in its namespace: the age in seconds of the oldest copy within its window, as the governance pass last read it;  */
   max_derived_age_s?: number;
   /** Only for a shared Drive source whose copies are in its namespace, 0 for every other: the live copies removed at their window's end, a day before it, because non */

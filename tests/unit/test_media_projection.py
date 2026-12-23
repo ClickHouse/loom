@@ -1,0 +1,527 @@
+"""The transcription a dry run of an add and a check project
+(server/knowledge/app/media_projection.py): the hours of audio and video one window
+transcribes, whether the namespace's daily quota covers them, the first sync or backfill
+at that quota, what a priced remote transcriber charges, the route it goes to, and the
+floor it answers when the probe's bound or a rate limit cuts its count. A Drive source's
+store answers through stubbed client functions; a recording source's through the meeting
+store of tests/fixtures/recording_store.py."""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from typing import Any
+
+import httpx
+import pytest
+
+from server.auth import machines
+from server.clients import gdrive, recording
+from server.clients._vendor import RateLimited, Unreachable
+from server.knowledge.app import (
+    extractors,
+    media_projection,
+    source_probes,
+    source_sync_recording,
+)
+from server.knowledge.domain import media, rolling
+from server.knowledge.domain.sources import KnowledgeSource
+from server.settings import settings
+from tests.fixtures.recording_store import RecordingStore
+
+ORG, NS = "acme", "eng"
+HOUR_MS = 3_600_000
+# A file the store gives no length for, of half an hour at the assumed bitrate.
+HALF_HOUR_BYTES = media_projection.ASSUMED_BYTES_PER_S * 1800
+ZOOM_KEY = '{"account_id": "acc", "client_id": "zc", "client_secret": "zs"}'
+
+
+@pytest.fixture(autouse=True)
+def routed(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """Every replica transcribes a source's media, and a route takes each format: the
+    backend it answers (`backend`; None: no route), or ExtractorUnavailable (`down`)."""
+    state: dict[str, Any] = {"gate": True, "backend": "local", "down": False, "asked": []}
+
+    async def fleet_at(migration: int) -> bool:
+        assert migration == media.SOURCE_MEDIA_MIGRATION
+        return bool(state["gate"])
+
+    async def media_route(fmt: str, media_type: str = "") -> Any:
+        state["asked"].append((fmt, media_type))
+        if state["down"]:
+            raise extractors.ExtractorUnavailable("capabilities unread")
+        return None if state["backend"] is None else SimpleNamespace(backend=state["backend"])
+
+    monkeypatch.setattr(machines, "fleet_at_cached", fleet_at)
+    monkeypatch.setattr(extractors, "media_route", media_route)
+    monkeypatch.setattr(settings, "knowledge_stt_daily_audio_seconds", 3600)
+    monkeypatch.setattr(settings, "knowledge_stt_price_per_minute_usd", None)
+    return state
+
+
+def _project(
+    src: KnowledgeSource, *, left_s: float = 30.0, credential: str = "key", **probe: Any
+) -> media_projection.Transcription | None:
+    """The projection after a probe that found `probe` and left `left_s` of its bound."""
+
+    async def run() -> media_projection.Transcription | None:
+        deadline = asyncio.get_running_loop().time() + left_s
+        found = source_probes.Probe(documents=0, deadline=deadline, **probe)
+        return await media_projection.project(src, credential, found)
+
+    return asyncio.run(run())
+
+
+# ---- a Drive source --------------------------------------------------------------------
+
+
+def _drive(include: list[str] | None = None, **kw: Any) -> KnowledgeSource:
+    return KnowledgeSource(
+        org=ORG,
+        namespace=NS,
+        name="calls",
+        kind="gdrive",
+        source_id="src-calls",
+        config={"folder_ids": ["f1"], "include": include or ["audio", "video"]},
+        items=kw.pop("items", [{"type": "folder", "id": "f1"}]),
+        credential_enc="",
+        **kw,
+    )
+
+
+def _video(file_id: str, millis: int) -> dict[str, Any]:
+    return {
+        "id": file_id,
+        "mimeType": "video/mp4",
+        "videoMediaMetadata": {"durationMillis": str(millis)},
+    }
+
+
+def _audio(file_id: str, size: int | None = HALF_HOUR_BYTES) -> dict[str, Any]:
+    f: dict[str, Any] = {"id": file_id, "mimeType": "audio/mpeg"}
+    if size is not None:
+        f["size"] = str(size)
+    return f
+
+
+class Drive:
+    """What the stubbed Drive client answers: each listing query's files and whether the
+    store searched them whole, each file item's metadata, and an error any read raises."""
+
+    def __init__(self) -> None:
+        self.files: list[dict[str, Any]] = []
+        self.whole = True
+        self.items: dict[str, dict[str, Any]] = {}
+        self.error: Exception | None = None
+        self.queries: list[tuple[str, str, int | None]] = []
+        self.looked_up: list[str] = []
+
+
+@pytest.fixture
+def drive(monkeypatch: pytest.MonkeyPatch) -> Drive:
+    d = Drive()
+
+    async def access_token(account: Any) -> str:
+        return "tok"
+
+    async def list_query(
+        token: Any, query: str, *, drive_id: str = "", limit: int | None = None, **kw: Any
+    ) -> tuple[list[dict[str, Any]], bool]:
+        await asyncio.sleep(0)  # a request: the bound may end here
+        if d.error is not None:
+            raise d.error
+        d.queries.append((query, drive_id, limit))
+        assert "videoMediaMetadata(durationMillis)" in kw["fields"]
+        return list(d.files), d.whole
+
+    async def file_meta(token: Any, file_id: str, *, fields: str) -> dict[str, Any]:
+        d.looked_up.append(file_id)
+        if file_id not in d.items:
+            raise gdrive.NotFound(f"file {file_id}: http_404")
+        return d.items[file_id]
+
+    monkeypatch.setattr(gdrive, "parse_service_account", lambda credential: credential)
+    monkeypatch.setattr(gdrive, "access_token", access_token)
+    monkeypatch.setattr(gdrive, "list_query", list_query)
+    monkeypatch.setattr(gdrive, "file_meta", file_meta)
+    return d
+
+
+def test_three_drive_files_project_two_hours_a_window_estimated_by_size(drive: Drive) -> None:
+    """A video of its own length and two audio files of their size: 2.0 h a 28-day
+    window, estimated, which a quota of an hour a day covers and the first sync takes
+    two days of."""
+    drive.files = [_video("v1", HOUR_MS), _audio("a1"), _audio("a2")]
+    got = _project(_drive())
+    assert got is not None
+    assert (got.audio_hours_per_window, got.window_days) == (2.0, rolling.DEFAULT_DAYS)
+    assert (got.files_counted, got.estimated, got.cut) == (3, True, False)
+    assert (got.daily_quota_hours, got.fits) == (1.0, True)
+    assert (got.backfill_hours, got.backfill_days, got.backfill_days_at_quota) == (2.0, None, 2)
+    assert (got.route, got.cost_usd_per_window, got.backfill_cost_usd) == ("local", None, None)
+    [(query, drive_id, limit)] = drive.queries
+    assert "'f1' in parents" in query and "audio/" in query and "video/" in query
+    assert (drive_id, limit) == ("", media_projection.PROJECTION_FILES)
+
+
+def test_a_window_the_quota_cannot_transcribe_does_not_fit(
+    drive: Drive, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """30 hours of video against an hour a day over a 28-day window does not fit; at a
+    quota of 0 nothing fits and the first sync never ends."""
+    drive.files = [_video(f"v{n}", HOUR_MS) for n in range(30)]
+    got = _project(_drive())
+    assert got is not None and (got.audio_hours_per_window, got.fits) == (30.0, False)
+    assert (got.estimated, got.backfill_days_at_quota) == (False, 30)
+    monkeypatch.setattr(settings, "knowledge_stt_daily_audio_seconds", 0)
+    got = _project(_drive())
+    assert got is not None and (got.daily_quota_hours, got.fits) == (0.0, False)
+    assert got.backfill_days_at_quota is None
+
+
+def test_the_window_is_the_sources_rolling_days(drive: Drive) -> None:
+    drive.files = [_video("v1", HOUR_MS)]
+    got = _project(_drive(kind_options={rolling.DAYS_KEY: 14}))
+    assert got is not None and got.window_days == 14
+
+
+@pytest.mark.parametrize("cut_by", ["incomplete", "recursive", "bound"])
+def test_a_count_it_could_not_finish_is_a_floor(
+    drive: Drive, monkeypatch: pytest.MonkeyPatch, cut_by: str
+) -> None:
+    """A search the store did not finish, a recursive folder's subfolders it does not
+    walk, or more files than one projection counts: the hours counted, marked cut."""
+    drive.files = [_video(f"v{n}", HOUR_MS) for n in range(3)]
+    items = [{"type": "folder", "id": "f1", "recursive": cut_by == "recursive"}]
+    drive.whole = cut_by != "incomplete"
+    if cut_by == "bound":
+        monkeypatch.setattr(media_projection, "PROJECTION_FILES", 2)
+    got = _project(_drive(items=items))
+    assert got is not None and got.cut
+    counted = 2 if cut_by == "bound" else 3
+    assert (got.files_counted, got.audio_hours_per_window) == (counted, float(counted))
+
+
+def test_file_items_are_read_one_by_one_and_only_media_counts(drive: Drive) -> None:
+    """A listed file is counted once; a file item out of a listing is read on its own, a
+    trashed one, one of another kind and one the account no longer sees count nothing,
+    and a file the store gives no length for counts as none, estimated."""
+    drive.files = [_video("v1", HOUR_MS)]
+    drive.items = {
+        "v1": _video("v1", HOUR_MS),
+        "a1": _audio("a1"),
+        "a2": _audio("a2", size=None),
+        "t1": {**_audio("t1"), "trashed": True},
+        "d1": {"id": "d1", "mimeType": "application/pdf", "size": "9000"},
+    }
+    items = [{"type": "folder", "id": "f1"}] + [
+        {"type": "file", "id": i} for i in ("v1", "a1", "a2", "t1", "d1", "gone")
+    ]
+    got = _project(_drive(items=items))
+    assert got is not None
+    assert drive.looked_up == ["a1", "a2", "t1", "d1", "gone"]
+    assert (got.files_counted, got.audio_hours_per_window, got.estimated) == (3, 1.5, True)
+
+
+def test_a_source_that_transcribes_nothing_projects_nothing(
+    drive: Drive, routed: dict[str, Any]
+) -> None:
+    assert _project(_drive(include=["docs", "pdf"])) is None
+    crawl = _drive(credential_mode="crawl")
+    assert _project(crawl) is None
+    assert drive.queries == [] and routed["asked"] == []
+
+
+@pytest.mark.parametrize(
+    ("backend", "price", "gate", "down", "route"),
+    [
+        ("local", 0.006, True, False, "local"),
+        ("openai_compatible", 0.006, True, False, "remote"),
+        ("openai_compatible", None, True, False, "unpriced"),
+        (None, 0.006, True, False, "none"),
+        ("local", 0.006, False, False, "none"),
+        ("local", 0.006, True, True, "unread"),
+    ],
+)
+def test_the_route_decides_the_cost(
+    drive: Drive,
+    routed: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    backend: str | None,
+    price: float | None,
+    gate: bool,
+    down: bool,
+    route: str,
+) -> None:
+    """Ten hours at 0.006 USD a minute cost 3.60 on a priced remote route and nothing is
+    said of cost on any other; the hours are counted whatever the route."""
+    routed.update(backend=backend, gate=gate, down=down)
+    monkeypatch.setattr(settings, "knowledge_stt_price_per_minute_usd", price)
+    drive.files = [_video(f"v{n}", HOUR_MS) for n in range(10)]
+    got = _project(_drive())
+    assert got is not None and (got.route, got.audio_hours_per_window) == (route, 10.0)
+    cost = 3.6 if route == "remote" else None
+    assert (got.cost_usd_per_window, got.backfill_cost_usd) == (cost, cost)
+    if gate and not down:
+        assert routed["asked"] == [("audio", ""), ("video", "")]
+
+
+def test_a_failed_listing_answers_none_and_a_rate_limit_or_the_bound_a_floor(
+    drive: Drive,
+) -> None:
+    drive.files = [_video("v1", HOUR_MS)]
+    drive.error = Unreachable("listing: no answer")
+    assert _project(_drive()) is None
+    drive.error = RateLimited("listing: http_429", status=429)
+    got = _project(_drive())
+    assert got is not None and got.cut and got.files_counted == 0
+    drive.error = None
+    got = _project(_drive(), left_s=-1.0)
+    assert got is not None and got.cut
+
+
+# ---- a recording source ------------------------------------------------------------------
+
+USERS = [f"person{n}@example.com" for n in range(50)]
+
+
+def _recording(**config: Any) -> KnowledgeSource:
+    base = {"provider": "zoom", "scope": "users", "users": USERS, "transcribe": True}
+    return KnowledgeSource(
+        org=ORG,
+        namespace=NS,
+        name="team-calls",
+        kind="recording",
+        source_id="src-team-calls",
+        config=base | config,
+        credential_enc="",
+    )
+
+
+def _days_ago(days: float) -> str:
+    return (datetime.now(UTC) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _meeting(store: RecordingStore, uuid: str, minutes: int, **kw: Any) -> dict[str, Any]:
+    return store.meeting(uuid, _days_ago(3), **kw) | {"duration": minutes}
+
+
+class Recordings:
+    """The meeting store, answered with `latency_s` a request, and each meeting
+    instance's recording by uuid, which the store fake leaves out."""
+
+    def __init__(self, store: RecordingStore) -> None:
+        self.store = store
+        self.instances: dict[str, dict[str, Any]] = {}
+
+    async def answer(self, request: httpx.Request) -> httpx.Response:
+        parts = request.url.path.removeprefix("/v2/").split("/")
+        if (
+            request.url.host == "api.zoom.us"
+            and parts[0] == "meetings"
+            and parts[-1] == ("recordings")
+        ):
+            await asyncio.sleep(self.store.latency_s)
+            self.store.requests.append(request)
+            uuid = parts[1]
+            found = self.instances.get(uuid)
+            return httpx.Response(200, json=found) if found else httpx.Response(404, json={})
+        return await self.store.answer_slowly(request)
+
+    def instance_reads(self) -> list[str]:
+        return [
+            r.url.path.split("/")[3]
+            for r in self.store.requests
+            if r.url.path.startswith("/v2/meetings/") and r.url.path.endswith("/recordings")
+        ]
+
+
+@pytest.fixture
+def store(monkeypatch: pytest.MonkeyPatch, draw_scope: Any) -> Iterator[Recordings]:
+    s = RecordingStore()
+    for n, email in enumerate(USERS):
+        s.add_user(f"u-{n}", email)
+    held = Recordings(s)
+    client = httpx.AsyncClient(transport=httpx.MockTransport(held.answer))
+    monkeypatch.setattr(recording, "get_client", lambda: client)
+    yield held
+
+
+def test_a_scope_of_fifty_people_read_twenty_scales_their_hours(store: Recordings) -> None:
+    """The probe listed the first person's newest month; the projection lists the next
+    19, never the first again and never the store's users, and scales the 20 people's
+    hours to the 50 the scope reads: cut, since 30 were not read."""
+    s = store.store
+    for n, email in enumerate(USERS[:20]):
+        s.add_meeting(email, _meeting(s, f"m-{n}", 60, transcript=False))
+    first = [_meeting(s, "m-0", 60, transcript=False)]
+    source = _recording()
+    got = _project(source, credential=ZOOM_KEY, listed=first, users=50, scope_users=USERS[:20])
+    assert got is not None
+    assert [user for user, *_ in s.listings()] == USERS[1:20]
+    assert s.user_listings() == []
+    assert (got.files_counted, got.audio_hours_per_window) == (20, 50.0)
+    assert (got.cut, got.estimated, got.window_days, got.backfill_days) == (True, False, 30, 30)
+
+
+def test_a_meeting_with_a_transcript_or_no_media_is_not_counted(store: Recordings) -> None:
+    """A meeting whose store transcript is done needs no transcriber; one with no audio
+    or video has nothing to send; one with no listed length counts its file's size."""
+    s = store.store
+    sized = s.meeting("m-3", _days_ago(2), transcript=False)
+    sized["recording_files"][0]["file_size"] = HALF_HOUR_BYTES
+    transcribed = _meeting(s, "m-1", 60)
+    transcribed["recording_files"].append({"id": "v-m-1", "file_type": "MP4"})
+    listed = [
+        transcribed,
+        {**_meeting(s, "m-2", 60, transcript=False), "recording_files": []},
+        sized,
+    ]
+    source = _recording(users=USERS[:1])
+    got = _project(source, credential=ZOOM_KEY, listed=listed, users=1, scope_users=USERS[:1])
+    assert got is not None and s.requests == []
+    assert (got.files_counted, got.audio_hours_per_window, got.estimated) == (1, 0.5, True)
+    assert not got.cut
+
+
+def test_the_bound_stops_the_listings_and_scales_from_the_people_read(
+    store: Recordings,
+) -> None:
+    """Each request takes 0.2 s and 0.7 s of the probe's bound is left: the token
+    exchange and two more people's listings fit, the third is cut, and the hours of the
+    three people read stand for the five the scope reads."""
+    s = store.store
+    s.latency_s = 0.2
+    for n, email in enumerate(USERS[:5]):
+        s.add_meeting(email, _meeting(s, f"m-{n}", 60, transcript=False))
+    first = [_meeting(s, "m-0", 60, transcript=False)]
+    got = _project(
+        _recording(users=USERS[:5]),
+        credential=ZOOM_KEY,
+        left_s=0.7,
+        listed=first,
+        users=5,
+        scope_users=USERS[:5],
+    )
+    assert got is not None and got.cut
+    assert [user for user, *_ in s.listings()] == USERS[1:3]
+    assert (got.files_counted, got.audio_hours_per_window) == (3, 5.0)
+
+
+def test_a_bound_already_passed_answers_from_what_the_probe_listed(store: Recordings) -> None:
+    s = store.store
+    first = [_meeting(s, "m-0", 90, transcript=False), _meeting(s, "m-1", 30)]
+    got = _project(
+        _recording(users=USERS[:4]),
+        credential=ZOOM_KEY,
+        left_s=-1.0,
+        listed=first,
+        users=4,
+        scope_users=USERS[:4],
+    )
+    assert got is not None and got.cut and s.requests == []
+    assert (got.files_counted, got.audio_hours_per_window) == (1, 6.0)
+
+
+def test_a_backfill_is_the_window_s_hours_over_its_days(
+    store: Recordings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Four hours in the newest month of a 90-day backfill: 12 hours to backfill, six days
+    at two hours a day; at a quota of 0 the backfill never ends."""
+    s = store.store
+    listed = [_meeting(s, f"m-{n}", 60, transcript=False) for n in range(4)]
+    source = _recording(users=USERS[:1], backfill_days=90)
+    monkeypatch.setattr(settings, "knowledge_stt_daily_audio_seconds", 7200)
+    got = _project(source, credential=ZOOM_KEY, listed=listed, users=1, scope_users=USERS[:1])
+    assert got is not None and not got.cut
+    assert (got.audio_hours_per_window, got.window_days, got.fits) == (4.0, 30, True)
+    assert (got.backfill_hours, got.backfill_days, got.backfill_days_at_quota) == (12.0, 90, 6)
+    monkeypatch.setattr(settings, "knowledge_stt_daily_audio_seconds", 0)
+    got = _project(source, credential=ZOOM_KEY, listed=listed, users=1, scope_users=USERS[:1])
+    assert got is not None and got.backfill_days_at_quota is None and not got.fits
+
+
+def test_a_newest_window_shorter_than_a_month_stands_for_a_month(store: Recordings) -> None:
+    s = store.store
+    listed = [_meeting(s, "m-0", 60, transcript=False)]
+    source = _recording(users=USERS[:1], backfill_days=10)
+    got = _project(source, credential=ZOOM_KEY, listed=listed, users=1, scope_users=USERS[:1])
+    assert got is not None
+    assert (got.audio_hours_per_window, got.backfill_hours, got.backfill_days) == (3.0, 1.0, 10)
+
+
+def test_a_priced_remote_route_costs_each_hour(
+    store: Recordings, routed: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    s = store.store
+    routed["backend"] = "openai_compatible"
+    monkeypatch.setattr(settings, "knowledge_stt_price_per_minute_usd", 0.006)
+    listed = [_meeting(s, f"m-{n}", 60, transcript=False) for n in range(10)]
+    source = _recording(users=USERS[:1])
+    got = _project(source, credential=ZOOM_KEY, listed=listed, users=1, scope_users=USERS[:1])
+    assert got is not None and got.route == "remote"
+    assert (got.audio_hours_per_window, got.cost_usd_per_window, got.backfill_cost_usd) == (
+        10.0,
+        3.6,
+        3.6,
+    )
+    assert routed["asked"] == list(source_sync_recording.MEDIA_FILE_TYPES.values())
+
+
+def test_an_id_list_reads_each_listed_meeting_once(store: Recordings) -> None:
+    """An id list's probe lists its instances without their recordings: each is read on
+    its own, a meeting not recorded counting nothing."""
+    s = store.store
+    store.instances = {
+        "i-1": _meeting(s, "i-1", 48, transcript=False),
+        "i-2": _meeting(s, "i-2", 48),
+    }
+    listed = [{"id": uuid} for uuid in ("i-1", "i-2", "i-3")]
+    ids = {"provider": "zoom", "ids": ["84512345678"], "transcribe": True}
+    source = dataclasses.replace(_recording(), config=ids)
+    got = _project(source, credential=ZOOM_KEY, listed=listed)
+    assert got is not None and store.instance_reads() == ["i-1", "i-2", "i-3"]
+    assert (got.files_counted, got.audio_hours_per_window, got.cut) == (1, 0.8, False)
+    assert (got.window_days, got.backfill_days, got.backfill_hours) == (30, 30, 0.8)
+
+
+def test_a_person_the_store_does_not_know_counts_as_read(store: Recordings) -> None:
+    s = store.store
+    s.gone.add(USERS[1])
+    s.add_meeting(USERS[2], _meeting(s, "m-2", 60, transcript=False))
+    listed = [_meeting(s, "m-0", 60, transcript=False)]
+    source = _recording(users=USERS[:3])
+    got = _project(source, credential=ZOOM_KEY, listed=listed, users=3, scope_users=USERS[:3])
+    assert got is not None and not got.cut
+    assert (got.files_counted, got.audio_hours_per_window) == (2, 2.0)
+
+
+def test_a_recording_source_without_transcribe_projects_nothing(store: Recordings) -> None:
+    source = _recording()
+    source.config.pop("transcribe")
+    assert _project(source, credential=ZOOM_KEY, users=50, scope_users=USERS[:20]) is None
+    assert store.store.requests == []
+
+
+# ---- the probe hands over what it read ------------------------------------------------------
+
+
+def test_a_scoped_probe_hands_over_its_listing_and_the_people_it_reads(
+    store: Recordings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    s = store.store
+    s.add_meeting(USERS[0], _meeting(s, "m-0", 60, transcript=False))
+    monkeypatch.setattr(settings, "knowledge_source_probe_timeout_s", 5.0)
+    config = _recording(users=USERS[:25]).config
+
+    async def run() -> tuple[source_probes.Probe, float]:
+        found = await source_probes.probe("recording", config, ZOOM_KEY, items=[])
+        return found, asyncio.get_running_loop().time()
+
+    found, after = asyncio.run(run())
+    assert [m["uuid"] for m in found.listed] == ["m-0"]
+    assert found.scope_users == USERS[: media_projection.PROJECTION_USERS]
+    assert 0 < found.deadline - after <= 5.0

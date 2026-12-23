@@ -153,6 +153,19 @@ next full listing retires its copy. Each re-derivation counts in
 charged to the org like any sync write. With `kind_options.rolling_rederive: false`
 (strict mode) nothing is derived again.
 
+**Machine transcripts.** The copy of an audio or video file is a transcriber's: a due
+one is not fetched by the turn but handed to transcription again as a new
+[source media job](document-sources.md#source-media-jobs) at the file's same revision,
+counted in `sync.rederive_queued` and never in `sync.rederived_total`. The job writes
+the new version when it runs, stamped and embedded as any rolling write. It writes
+outside a turn, so no turn purges below it: the version below is purged by this pass's
+rolling leg at its expire age, below. A job that the namespace's daily audio quota
+(`LOOM_KNOWLEDGE_STT_DAILY_AUDIO_SECONDS`) or its cost share holds past the copy's expire
+age leaves the copy to be removed with cause `rolling_expired`, as any copy not derived
+again; the job writes it again when it runs. A dry run of the add, and a check, project
+whether the quota covers a window
+([transcribed audio and video](../features/knowledge.md#transcribed-audio-and-video)).
+
 **Removal at the window's end.** The governance pass's rolling leg
 (`server/knowledge/app/rolling_sweep.py`) removes what was not derived again in time: in
 strict mode, or because a fetch failed, was held or the turns fell behind. It runs after

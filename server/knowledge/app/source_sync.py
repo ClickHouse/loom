@@ -625,10 +625,13 @@ class TurnResult:
     links_behind: list[str] = field(default_factory=list)
     # A rolling source's clock, once every replica keeps the window (`rolling_turn`);
     # None for any other source. The addresses the turn wrote, whose older versions
-    # `purge_replaced` purges, and the copies it derived again before their window ended.
+    # `purge_replaced` purges, and the copies it derived again before their window ended;
+    # and the media copies it handed to transcription again, whose jobs write them later,
+    # so `rederived` never counts them.
     rolling: rolling.Clock | None = None
     rolling_written: list[str] = field(default_factory=list)
     rederived: int = 0
+    rederive_queued: int = 0
     # {reason, action, at}, as the sync state records it: set by `end_disabled`, with
     # the status `upstream_disabled`, and only then.
     disabled: dict[str, str] | None = None
@@ -3332,8 +3335,9 @@ async def sync_file(
 
     async def fetch_and_write() -> str:
         if fmt := media_kind_of(str(f.get("mimeType") or "")):
-            # Transcribed, never fetched here: the job reads the file and its access again.
-            return await _queue_media(src, f, uri, fmt, run, turn)
+            # Transcribed, never fetched here: the job reads the file and its access again,
+            # and a due copy is transcribed again the same way.
+            return await _queue_media(src, f, uri, fmt, run, turn, rederive=rederive)
         # Read last, once the pass bound let the fetch go ahead.
         permissions = await read_access() if read_access else access_list.UNREAD
         outcome = await _fetch_and_write(
@@ -3365,12 +3369,20 @@ async def sync_file(
 
 
 async def _queue_media(
-    src: KnowledgeSource, f: dict[str, Any], uri: str, fmt: str, run: Pass, turn: TurnResult
+    src: KnowledgeSource,
+    f: dict[str, Any],
+    uri: str,
+    fmt: str,
+    run: Pass,
+    turn: TurnResult,
+    *,
+    rederive: bool = False,
 ) -> str:
     """A listed audio or video file handed to transcription (`media_sources.queue_item`)
     under the route `_servable` found for it: its job streams the file at its listed
-    revision and writes the transcript at `uri`, the copy keeping the file's revision. A
-    source whose credential a job does not open (a crawl's) gives the file up."""
+    revision and writes the transcript at `uri`, the copy keeping the file's revision.
+    `rederive`: the file's copy is due before its rolling window ends, so the job derives
+    it again. A source whose credential a job does not open (a crawl's) gives the file up."""
     if src.credential_mode not in media_sources.DRIVE_MODES:
         return give_up(f, turn, media.transcription_failed("unsupported_source"))
     ref = MediaSourceRef(
@@ -3386,7 +3398,7 @@ async def _queue_media(
     # `sync_item` runs `_servable` before the fetch, which stored the route it found.
     route = run.routes[(fmt, extractors.endpoint_for(fmt, media_type))]
     return await media_sources.queue_item(
-        src, ref, fmt=fmt, media_type=media_type, route=route, f=f, turn=turn
+        src, ref, fmt=fmt, media_type=media_type, route=route, f=f, turn=turn, rederive=rederive
     )
 
 
@@ -4446,9 +4458,8 @@ def _record_turn(detail: dict[str, Any], turn: TurnResult, now: str, *, transcri
         detail.pop("dependency_hold", None)
     _count_extractors(detail, turn)
     detail.update(turn.kind_state)
-    if turn.rederived:
-        prior = detail.get(rolling.REDERIVED_KEY)
-        detail[rolling.REDERIVED_KEY] = (prior if type(prior) is int else 0) + turn.rederived
+    _add_count(detail, rolling.REDERIVED_KEY, turn.rederived)
+    _add_count(detail, rolling.REDERIVE_QUEUED_KEY, turn.rederive_queued)
     blocked = merge_blocked(detail.get("blocked"), checked=turn.block_checked, found=turn.blocked)
     if blocked:
         detail["blocked"] = blocked
@@ -4487,6 +4498,14 @@ def _record_pending(detail: dict[str, Any], turn: TurnResult, *, transcribing: b
         detail["pending_transcription"] = turn.pending_transcription
     elif not transcribing:
         detail.pop("pending_transcription", None)
+
+
+def _add_count(detail: dict[str, Any], key: str, n: int) -> None:
+    """Add `n` to the running count `key` of the sync state `detail` (0 when it holds none
+    or not a whole number); nothing for none."""
+    if n:
+        prior = detail.get(key)
+        detail[key] = (prior if type(prior) is int else 0) + n
 
 
 def _date_first_full(detail: dict[str, Any], turn: TurnResult, now: str) -> None:

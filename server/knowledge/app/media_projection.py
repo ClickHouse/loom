@@ -1,0 +1,380 @@
+"""What transcribing a source's audio and video would take, projected by the dry run of an
+add and by a check: the hours of media one window transcribes, whether the namespace's
+daily quota covers them, how long the first sync (a Drive source) or the first backfill (a
+recording source) takes at that quota, and what a priced remote transcriber charges.
+
+The projection runs right after the probe, within what is left of its bound
+(`Probe.deadline`), and starts from what the probe read: a recording source's count of
+people and the newest window of the first of them are never read again. Every further read
+draws in the caller's upstream budget scope. Past the deadline, or once the budget or the
+store refuses a read for its rate, it answers what it read, marked `cut`: the hours are
+then a floor. Any other failed read answers None, and the probe's own answer stands: the
+projection never fails the dry run or the check.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import math
+import time
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any, Literal
+
+from server.auth import machines
+from server.clients import gdrive, recording, upstream_draw
+from server.clients._checked_access import CheckedAccess, Credential
+from server.clients._vendor import RateLimited, VendorError
+from server.core import upstream_budget
+from server.knowledge.app import extractors, media_sources, source_probes, source_sync_recording
+from server.knowledge.domain import media, recording_scope, rolling
+from server.knowledge.domain.sources import (
+    GDRIVE_MEDIA_KINDS,
+    KnowledgeSource,
+    include_in,
+    include_media_prefixes,
+)
+from server.settings import settings
+
+log = logging.getLogger(__name__)
+
+PROJECTION_FILES = 2000  # not a setting: the files or meetings one projection counts
+PROJECTION_USERS = 20  # not a setting: the people of a recording scope it lists
+ASSUMED_BYTES_PER_S = 16_000  # not a setting: 128 kbit/s, for media the store gives no length
+# What a Drive file's length is read from: a video's own, else its size.
+_FILE_FIELDS = "id,mimeType,size,trashed,videoMediaMetadata(durationMillis)"
+# The pages of one person's dated listing it reads.
+_PAGES = -(-PROJECTION_FILES // recording.RECORDINGS_PAGE) + 1
+
+Route = Literal["local", "remote", "none", "unpriced", "unread"]
+
+
+@dataclass(frozen=True, slots=True)
+class Transcription:
+    """A projection, as `KnowledgeSourceTranscription` answers it."""
+
+    audio_hours_per_window: float
+    window_days: int
+    daily_quota_hours: float
+    fits: bool
+    files_counted: int
+    estimated: bool
+    cut: bool
+    backfill_hours: float  # the first sync (Drive) or backfill (recording)
+    backfill_days: int | None  # recording: the scope's backfill_days; Drive: None
+    backfill_days_at_quota: int | None  # None at quota 0
+    cost_usd_per_window: float | None  # None but for a priced remote route
+    backfill_cost_usd: float | None
+    route: Route
+
+
+@dataclass(slots=True)
+class _Read:
+    """What the projection counted so far, kept as it reads, so a cut keeps it."""
+
+    seconds: float = 0.0
+    files: int = 0
+    estimated: bool = False
+    cut: bool = False
+    users_read: int = 0
+
+    def full(self) -> bool:
+        """Whether `PROJECTION_FILES` are counted; asked before counting more, so a full
+        count is cut."""
+        self.cut = self.cut or self.files >= PROJECTION_FILES
+        return self.files >= PROJECTION_FILES
+
+    def add(self, seconds: float, *, estimated: bool = False) -> None:
+        """One file or meeting of `seconds`, `estimated` when the store gave no length."""
+        self.files += 1
+        self.seconds += seconds
+        self.estimated = self.estimated or estimated
+
+
+async def project(
+    src: KnowledgeSource, credential: Credential, probe: source_probes.Probe
+) -> Transcription | None:
+    """The projection of `src`, read with `credential` from what `probe` read and within
+    its deadline; None for a source that transcribes nothing (a Drive source whose include
+    names neither audio nor video, a recording source without transcribe, any other kind)
+    and when a read failed but for the deadline or a rate limit."""
+    if not media_sources.transcribes(src):
+        return None
+    rs = recording_scope.stored_or_none(src.config) if src.kind == "recording" else None
+    read = _Read()
+    route: Route = "unread"
+    backend = ""
+    if rs is not None and rs.scope != "ids":
+        # The probe's listing of the first person: never listed again.
+        _count_meetings(probe.listed, read)
+        read.users_read = int(bool(probe.scope_users))
+    left_s = probe.deadline - asyncio.get_running_loop().time()
+    try:
+        with upstream_draw.step(deadline=time.monotonic() + left_s):
+            async with asyncio.timeout_at(probe.deadline):
+                route, backend = await _route(src)
+                if rs is None:
+                    await _drive(src, credential, read)
+                else:
+                    await _recording(rs, credential, probe, read)
+    except (TimeoutError, RateLimited):
+        read.cut = True
+    except (VendorError, upstream_budget.Unavailable) as e:
+        log.info("transcription projection of a %s source not read: %s", src.kind, type(e).__name__)
+        return None
+    if rs is None:
+        window = rolling.rolling_of(src)
+        days = window.days if window is not None else rolling.DEFAULT_DAYS
+        return _answer(read.seconds, read.seconds, days, None, read, route, backend)
+    # A window shorter than the store's span is the whole backfill: it stands for a span.
+    listed_days = (
+        source_sync_recording.ZOOM_LISTING_DAYS
+        if rs.scope == "ids"
+        else recording_scope.window_days(
+            recording_scope.plan_windows(datetime.now(UTC), rs.backfill_days)[0]
+        )
+    )
+    seconds = read.seconds * recording_scope.WINDOW_DAYS / listed_days
+    if rs.scope != "ids":
+        seconds = _scaled(seconds, probe.users or 0, read)
+    backfill = seconds * rs.backfill_days / recording_scope.WINDOW_DAYS
+    return _answer(
+        seconds, backfill, recording_scope.WINDOW_DAYS, rs.backfill_days, read, route, backend
+    )
+
+
+def _scaled(seconds: float, users_in_scope: int, read: _Read) -> float:
+    """A scope's `seconds` from the people read, for every person it reads: more people
+    than were read (past `PROJECTION_USERS`, or a cut) scale it, and cut the answer."""
+    if users_in_scope <= read.users_read:
+        return seconds
+    read.cut = True
+    return seconds * users_in_scope / read.users_read if read.users_read else seconds
+
+
+async def _route(src: KnowledgeSource) -> tuple[Route, str]:
+    """The route the source's media goes to, read once before any listing, and the backend
+    its cost is read for: `none` when no route takes any format it transcribes, or before
+    every live replica transcribes a source's media; `unread` when a route's capabilities
+    could not be read; `unpriced` for a remote route with no price set, else `remote` or
+    `local`. A remote route among the formats' routes decides the cost."""
+    if not await machines.fleet_at_cached(media.SOURCE_MEDIA_MIGRATION):
+        return "none", ""
+    try:
+        routes = [r for fmt, mt in _formats(src) if (r := await extractors.media_route(fmt, mt))]
+    except extractors.ExtractorUnavailable:
+        return "unread", ""
+    if not routes:
+        return "none", ""
+    remote = next((r.backend for r in routes if r.backend != "local"), None)
+    if remote is None:
+        return "local", "local"
+    if settings.knowledge_stt_price_per_minute_usd is None:
+        return "unpriced", remote
+    return "remote", remote
+
+
+def _formats(src: KnowledgeSource) -> list[tuple[str, str]]:
+    """The formats the source transcribes, each with the media type it is routed by: a
+    recording's audio and video files, a Drive source's media kinds in its include."""
+    if src.kind == "recording":
+        return list(source_sync_recording.MEDIA_FILE_TYPES.values())
+    return [(kind, "") for kind in include_in(src.config) if kind in GDRIVE_MEDIA_KINDS]
+
+
+async def _drive(src: KnowledgeSource, credential: Credential, read: _Read) -> None:
+    """Count the audio and video files of the source's items: one query of every folder
+    item (`gdrive.MAX_PARENTS` a query), one of each shared drive and filter, then each
+    file item's metadata, until `PROJECTION_FILES`. Every file is counted once each window,
+    since each copy is derived again before its window ends. A recursive folder's
+    subfolders are not walked: the count is cut."""
+    token = (
+        credential
+        if isinstance(credential, CheckedAccess)
+        else await gdrive.access_token(gdrive.parse_service_account(credential))
+    )
+    include = include_in(src.config)
+    read.cut = any(i["type"] == "folder" and i.get("recursive") for i in src.items)
+    seen: set[str] = set()
+    for query, drive_id in _drive_queries(src.items, include):
+        if read.full():
+            return
+        left = PROJECTION_FILES - read.files
+        found, whole = await gdrive.list_query(
+            token, query, drive_id=drive_id, fields=_FILE_FIELDS, limit=left
+        )
+        read.cut = read.cut or not whole
+        _count_files(found, seen, read)
+    prefixes = tuple(include_media_prefixes(include))
+    for item in src.items:
+        if item["type"] != "file" or item["id"] in seen or read.full():
+            continue
+        try:
+            meta = await gdrive.file_meta(token, item["id"], fields=_FILE_FIELDS)
+        except gdrive.NotFound:
+            continue  # the add refused it; a turn notes it
+        if not meta.get("trashed") and str(meta.get("mimeType") or "").startswith(prefixes):
+            _count_files([meta], seen, read)
+
+
+def _drive_queries(items: list[dict[str, Any]], include: list[str]) -> list[tuple[str, str]]:
+    """The (query, shared drive id) of each listing of media files the items make: every
+    folder's own files, each shared drive's and each filter's whose kinds name media."""
+    prefixes = include_media_prefixes(include)
+    folders = [i["id"] for i in items if i["type"] == "folder"]
+    queries = [
+        (gdrive.folder_query(folders[n : n + gdrive.MAX_PARENTS], [], prefixes), "")
+        for n in range(0, len(folders), gdrive.MAX_PARENTS)
+    ]
+    for item in items:
+        if item["type"] == "shared_drive":
+            queries.append((gdrive.drive_query([], prefixes), item["id"]))
+        elif item["type"] == "filter" and (
+            kinds := include_media_prefixes(include, item.get("kinds"))
+        ):
+            queries.append((gdrive.filter_query(item, [], kinds), ""))
+    return queries
+
+
+def _count_files(found: Iterable[Mapping[str, Any]], seen: set[str], read: _Read) -> None:
+    """Count each file of `found` not yet `seen`, until `PROJECTION_FILES`: a video of its
+    own length, any other of its size at `ASSUMED_BYTES_PER_S`, estimated, and one the
+    store gives neither for as none, estimated."""
+    for f in found:
+        file_id = str(f.get("id") or "")
+        if file_id in seen:
+            continue
+        if read.full():
+            return
+        seen.add(file_id)
+        meta = f.get("videoMediaMetadata")
+        millis = _whole(meta.get("durationMillis")) if isinstance(meta, Mapping) else None
+        if millis is not None:
+            read.add(millis / 1000)
+        else:
+            read.add(_by_size(_whole(f.get("size"))), estimated=True)
+
+
+async def _recording(
+    rs: recording_scope.RecordingScope,
+    credential: Credential,
+    probe: source_probes.Probe,
+    read: _Read,
+) -> None:
+    """Count a recording source's meetings with no transcript: for an id list, each
+    meeting its probe listed, read one at a time; for a scope, the dated listing of each
+    person after the first, in the probe's order, up to `PROJECTION_USERS` read in all. A
+    person the store does not know counts as read, with no meeting, as a turn counts them."""
+    if not isinstance(credential, str):
+        raise recording.CredentialRefused("a recording source requires its shared credential")
+    ids = [str(f["id"]) for f in probe.listed] if rs.scope == "ids" else []
+    others = probe.scope_users[1:PROJECTION_USERS] if rs.scope != "ids" else []
+    if not (ids or others):
+        return
+    token = (await source_sync_recording.open_session(rs.provider, credential)).token
+    for uuid in ids:
+        if read.full():
+            return
+        found = await recording.zoom_recording(token, uuid)
+        if found is not None:
+            _count_meetings([found], read)
+    start, end = recording_scope.plan_windows(datetime.now(UTC), rs.backfill_days)[0]
+    for user in others:
+        if read.full():
+            return
+        try:
+            listing = await recording.user_recordings(
+                token, user, start=start, end=end, max_pages=_PAGES
+            )
+        except recording.UserGone:
+            read.users_read += 1
+            continue
+        except recording.PageTokenExpired:
+            read.cut = True  # walked again by a turn; the projection stops
+            return
+        read.users_read += 1
+        read.cut = read.cut or listing.cut
+        _count_meetings(listing.meetings, read)
+
+
+def _count_meetings(meetings: Iterable[Mapping[str, Any]], read: _Read) -> None:
+    """Count each meeting a transcriber would take: one with a media file and no completed
+    transcript file, of its listed length in minutes, else its media file's size at
+    `ASSUMED_BYTES_PER_S`, estimated."""
+    for m in meetings:
+        files = source_sync_recording.media_files(m)
+        if not files or source_sync_recording.has_transcript(m):
+            continue
+        if read.full():
+            return
+        minutes = _whole(m.get("duration"))
+        if minutes:
+            read.add(minutes * 60.0)
+        else:
+            read.add(_by_size(files[0].size), estimated=True)
+
+
+def _by_size(size: int | None) -> float:
+    """Seconds of media of `size` bytes at `ASSUMED_BYTES_PER_S`; 0 for an unknown size."""
+    return (size or 0) / ASSUMED_BYTES_PER_S
+
+
+def _whole(raw: object) -> int | None:
+    """A whole number at or above 0 the store sent as a number or a string; else None."""
+    if isinstance(raw, bool):
+        return None
+    try:
+        value = int(raw) if isinstance(raw, int | str) else None
+    except ValueError:
+        return None
+    return value if value is not None and value >= 0 else None
+
+
+def _answer(
+    seconds: float,
+    backfill_s: float,
+    window_days: int,
+    backfill_days: int | None,
+    read: _Read,
+    route: Route,
+    backend: str,
+) -> Transcription:
+    """The projection of `seconds` a window and `backfill_s` for the first sync or
+    backfill: hours rounded to 0.1 h, costs to 0.01 USD, both from the rounded hours, so
+    the figures agree as printed."""
+    quota_s = int(settings.knowledge_stt_daily_audio_seconds)
+    hours, backfill = round(seconds / 3600, 1), round(backfill_s / 3600, 1)
+    price = settings.knowledge_stt_price_per_minute_usd
+
+    def cost(h: float) -> float | None:
+        if route != "remote":
+            return None
+        return round(media.stt_cost_usd(h * 3600, backend, price), 2)
+
+    return Transcription(
+        audio_hours_per_window=hours,
+        window_days=window_days,
+        daily_quota_hours=round(quota_s / 3600, 1),
+        fits=hours * 3600 <= quota_s * window_days,
+        files_counted=read.files,
+        estimated=read.estimated,
+        cut=read.cut,
+        backfill_hours=backfill,
+        backfill_days=backfill_days,
+        backfill_days_at_quota=math.ceil(backfill * 3600 / quota_s) if quota_s else None,
+        cost_usd_per_window=cost(hours),
+        backfill_cost_usd=cost(backfill),
+        route=route,
+    )
+
+
+__all__ = [
+    "ASSUMED_BYTES_PER_S",
+    "PROJECTION_FILES",
+    "PROJECTION_USERS",
+    "Route",
+    "Transcription",
+    "project",
+]

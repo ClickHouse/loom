@@ -105,6 +105,7 @@ import {
   sourceLinks,
   sourceNameProblem,
   syncRequestWords,
+  transcriptionLines,
   WORKER_CONTROL_UNSERVED,
   type AccessRule,
   type AssignmentDraft,
@@ -113,6 +114,7 @@ import {
   type KnowledgeSourceCheckLine,
   type KnowledgeSourceCheckResult,
   type KnowledgeSourceProbe,
+  type KnowledgeSourceTranscription,
   type PendingChange,
   type PlaceNoun,
   type RemovalAsk,
@@ -200,6 +202,18 @@ function ProbeResult({
         ))}
       {children}
     </div>
+  );
+}
+
+/** What transcribing the source's audio and video would take, as the probe's answer
+ *  projects it: its lines, a warning as an alert. */
+function TranscriptionProjection({ transcription }: { transcription?: KnowledgeSourceTranscription | null }) {
+  return (
+    <>
+      {transcriptionLines(transcription).map((line) =>
+        line.warning ? <Alert key={line.text} state="warning" text={line.text} /> : <p key={line.text}>{line.text}</p>,
+      )}
+    </>
   );
 }
 
@@ -396,6 +410,8 @@ function SourceRegistration({
     /** A slack source: the notice to post and its channels as probed. */
     notice: string;
     channels: KnowledgeSourceChannel[];
+    /** A source with media: what transcribing it would take. */
+    transcription: KnowledgeSourceTranscription | null;
   } | null>(null);
   // A refused slack check or add, one line per channel or reason.
   const [refusal, setRefusal] = useState<string[] | null>(null);
@@ -650,6 +666,7 @@ function SourceRegistration({
           rule: out.access_rule ?? null,
           notice: out.notice ?? "",
           channels: out.channels ?? out.probe.channels ?? [],
+          transcription: out.transcription ?? null,
         });
       else {
         const shared = out.access_rule?.reader_policy === "collection_wide";
@@ -882,6 +899,7 @@ function SourceRegistration({
           {rule.stated && destination && <p>Of the people who can see {destination.title}:</p>}
           {rule.stated &&
             [rule.policy, ...rule.limits, rule.later].filter(Boolean).map((line) => <p key={line}>{line}</p>)}
+          <TranscriptionProjection transcription={checked.transcription} />
         </ProbeResult>
       )}
       {!worker && lines && <SourceChecklist lines={lines} />}
@@ -1006,7 +1024,9 @@ export function CheckSourceDialog({
         (kind === "slack" ? (
           <SlackCheck result={result} />
         ) : (
-          <ProbeResult connected={connected} probe={result} subject="Reachable: it" />
+          <ProbeResult connected={connected} probe={result} subject="Reachable: it">
+            <TranscriptionProjection transcription={result.transcription} />
+          </ProbeResult>
         ))}
       {result && !result.reachable && <Alert state="warning" text={result.summary || "The source is unreachable."} />}
       {/* A github source's checklist, reached or refused. */}

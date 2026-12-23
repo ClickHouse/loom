@@ -1878,6 +1878,7 @@ Register a document source on a namespace, read with a shared credential, the ca
 | `recording_links` | `bool` | Recording source only: whether citations of its transcripts carry the meeting's Zoom share link with no passcode; false for other kinds. |
 | `card` | `SourceCardSummary \| None` | The card the add stores, with this call's lint advice; a dry run answers the card it would store. |
 | `profile` | `ProfileAnswer \| None` | The link profile stored with the source; left out when none was sent, when the call only probed, and when the source was stored but its profile could not be (`degraded` names profile_not_stored; knowledge.source.update applies it). |
+| `transcription` | `KnowledgeSourceTranscription \| None` | Dry run only. |
 
 ## `knowledge.source.check`
 
@@ -1913,6 +1914,7 @@ Probe a registered document source with its stored credential or its owner's con
 | `users_estimated` | `bool` | True when `users` may count excluded people past the account's first users page; the dashboard and the check summary say "about". |
 | `repositories` | `list[KnowledgeSourceRepository]` | github only: every repository item, with whether it is private and whether it is the installation's (named by the pages of the installation's list the probe read, or private); [] for other kinds. |
 | `checks` | `list[KnowledgeSourceCheck]` | The check's lines, in order, those it reached when it failed included; [] for a kind that states none (every kind but github). |
+| `transcription` | `KnowledgeSourceTranscription \| None` | A source that transcribes audio or video (a Drive source including audio or video, a recording source with transcribe): the hours a window transcribes, the daily quota and what the first sync or backfill takes; null for any other source… |
 
 ## `knowledge.source.exclude`
 
