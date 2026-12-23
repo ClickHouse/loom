@@ -257,10 +257,11 @@ The reads it binds:
    and the keys of every target: each address's own key and each alias row's canonical address.
    An alias row's target counts only in the alias row's namespace. A record retired more than
    `LOOM_KNOWLEDGE_ENTITY_CATALOG_HISTORY_DAYS` days ago (default 180) reads as absent.
-4. One read per kind of the decisions in force between the records one address reached in one
-   namespace, from `loom.entity_pairs`; none before every live replica runs migration 364.
-5. At most one read of the mentioning items' facets for the links that tie (below), and one read
-   of the open suggestions for the name-only addresses.
+4. A read per kind of the decisions in force between the records one address reached in one
+   namespace, from `loom.entity_pairs`, binding the records of as many addresses as one form
+   field holds; none before every live replica runs migration 364.
+5. A read of the mentioning items' facets for the links that tie (below), and a read of the
+   open suggestions for the name-only addresses, each in chunks that fit one form field.
 
 When a namespace's identity key landed within the read-your-writes window, as a decision lands it,
 the alias and decision reads run with sequential consistency. A call with more than 500 distinct
@@ -314,7 +315,10 @@ entity addresses for a namespace admin to decide on. It writes nothing until eve
 runs migration 364. Each pass walks the namespaces that hold an entity kind, from where the last
 stopped, leaving out the orgs the registry refuses; past the last namespace it starts again. A
 pass starts no namespace with less than a minute left of its 240-second deadline, so a long walk
-ends behind, its outcome recorded, and the next pass goes on from there.
+ends behind, its outcome recorded, and the next pass goes on from there. A pass that ends behind,
+or leaves a namespace a full window, is followed by the next after
+`LOOM_KNOWLEDGE_ENTITY_RESOLUTION_BEHIND_INTERVAL_S` (default 15) rather than the interval, so a
+large catalogue write is planned a window at a time without waiting an interval per window.
 
 A namespace's pass reads from its watermark, a `code_index_state` row
 (`entity_resolution:cursor`) holding where it stopped: the `(version, address)` of the last
@@ -337,10 +341,11 @@ windows read with sequential consistency:
    it, and with the other holders of each match key it shares without one identity (a reused
    key, or more than 8 holders): those of its own origin first, then by name score. Per 200
    records one statement reads their name pools and one the holders of their match keys.
-3. **Filter.** A pair a decision holds, or whose suggestion was decided or dropped, is left. An
-   open suggestion with the same evidence is left as it is; new evidence writes a new version
-   that keeps when it opened. The planned pairs' rows are read by both ends, the sort key, so
-   no bound cuts a decided pair out of the read.
+3. **Filter.** A pair planned from both its records is one pair naming the keys each side
+   shares. A pair a decision holds, or whose suggestion was decided or dropped, is left, and
+   takes no place in its mention's open set. An open suggestion with the same evidence is left
+   as it is; new evidence writes a new version that keeps when it opened. The planned pairs'
+   rows are read by both ends, the sort key, so no bound cuts a decided pair out of the read.
 4. **Evidence.** Each pair carries its name score, the match key names it shares, and the items
    that mention both ends, counted up to 1,000: a record end is named by its address and the
    live aliases it owns, one count per 500 pairs.
@@ -352,14 +357,15 @@ that share a name key or a match key, never from two other pairs, so suggestions
 Each pool is scored off the event loop, a batch of 200 at a time, each record's compared names
 worked out once a batch, and all of it let go before the next batch is read.
 
-A mention keeps its best open suggestions; one a better candidate outranks is dropped. The open
-suggestions of a namespace are capped at `LOOM_KNOWLEDGE_ENTITY_SUGGESTIONS_MAX` (default 10,000):
-past it the oldest are dropped and counted, at most 2,000 a pass, so a lowered cap drains over
-passes. A dropped suggestion keeps its pair from opening again for 90 days; then the pass deletes
-every version of it, and new evidence may open it again. Decisions are never aged. The watermark
-is written last and only when it moved, so a pass cut before it plans the same window again and
-writes the same rows. A namespace that fails is noted and passed, after three tries on a
-transient store error, so one cannot stop the walk; it waits for the next walk.
+A mention keeps its best open suggestions among those no decision or drop holds; one a better
+candidate outranks is dropped. The open suggestions of a namespace are capped at
+`LOOM_KNOWLEDGE_ENTITY_SUGGESTIONS_MAX` (default 10,000): past it the oldest are dropped and
+counted, at most 2,000 a pass, so a lowered cap drains over passes. A dropped suggestion keeps its
+pair from opening again for 90 days; then the pass deletes every version of it, and new evidence
+may open it again. Decisions are never aged. The watermark is written last and only when it
+moved, so a pass cut before it plans the same window again and writes the same rows. A namespace
+that fails is noted and passed, after three tries on a transient store error, so one cannot stop
+the walk; it waits for the next walk.
 
 `loom.entity_pairs` is a `ReplacingMergeTree(version)` keyed `(org, namespace, kind,
 left_address, right_address, decision_id)`. Its two ends are canonical addresses, the lesser on the

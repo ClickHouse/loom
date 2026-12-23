@@ -264,24 +264,19 @@ async def _decide(
 ) -> dict[tuple[str, str], set[tuple[str, str]]]:
     """Apply the decisions in force between the records an address reached in one
     namespace: a `same` keeps its `keep` record alone of the two, naming the decision as
-    the rule. Answers the `different` pairs by (namespace, kind). One read per kind, none
-    before every replica can hold a decision."""
-    wanted: dict[str, tuple[set[str], set[str]]] = {}
+    the rule. Answers the `different` pairs by (namespace, kind). Per kind, one read per
+    form field's worth of the records each address reached in a namespace, none before
+    every replica can hold a decision."""
+    wanted: dict[str, list[tuple[str, list[str]]]] = defaultdict(list)
     for f in found.values():
         for ns, targets in f.by_ns.items():
             if len(targets) > 1:
-                nss, ends = wanted.setdefault(f.ref.kind, (set(), set()))
-                nss.add(ns)
-                ends.update(targets)
+                wanted[f.ref.kind].append((ns, sorted(targets)))
     if not wanted or not await fleet_at_cached(ENTITY_PAIRS_MIGRATION):
         return {}
-    kinds = sorted(wanted)
     with sequential_reads() if sequential else nullcontext():
         read = await asyncio.gather(
-            *(
-                entity_pairs.decisions_among(org, sorted(wanted[k][0]), k, sorted(wanted[k][1]))
-                for k in kinds
-            )
+            *(entity_pairs.decisions_among(org, k, groups) for k, groups in wanted.items())
         )
     same: dict[tuple[str, str], list[PairRow]] = defaultdict(list)
     differents: dict[tuple[str, str], set[tuple[str, str]]] = defaultdict(set)

@@ -5,15 +5,15 @@ For a namespace, the pass reads the entity addresses its live `mentions` links w
 since its watermark and the records written since, and plans pairs
 (`server.memory.domain.entity_suggest`): a name-only mention with the records its value
 names best, and a changed record with its name twins and the holders of a key it shares
-without being one identity. A pair already decided, dropped or under a decision is left;
-an open pair with the same evidence is left as it is, and one with new evidence gets a
-new version that keeps when it opened. The open suggestions of a namespace are capped,
-the oldest dropped past it, and a suggestion dropped more than DROPPED_KEEP_DAYS ago is
-deleted, so its pair may open again. The watermark, the position of the last mention and
-record read, is written last: a pass cut before it plans the same window again, and writes
-the same rows. A window reads no row newer than SETTLE_S, which may still land behind
-one it read, and plans its records and mentions a pool read at a time, off the event
-loop.
+without being one identity. A pair already decided, dropped or under a decision is left
+and takes no place in its mention's open set; an open pair with the same evidence is left
+as it is, and one with new evidence gets a new version that keeps when it opened. The open
+suggestions of a namespace are capped, the oldest dropped past it, and a suggestion
+dropped more than DROPPED_KEEP_DAYS ago is deleted, so its pair may open again. The
+watermark, the position of the last mention and record read, is written last: a pass cut
+before it plans the same window again, and writes the same rows. A window reads no row
+newer than SETTLE_S, which may still land behind one it read, and plans its records and
+mentions a pool read at a time, off the event loop.
 """
 
 from __future__ import annotations
@@ -50,6 +50,7 @@ from server.memory.domain.entity_suggest import (
     PairEvidence,
     PairRow,
     keep_open,
+    merged,
     name_query_keys,
     over_cap,
     plan_mention,
@@ -180,11 +181,10 @@ def _skipped(org: str, namespace: str, e: Exception) -> None:
 
 @dataclass
 class _Plan:
-    """One kind's pairs planned in a namespace, and the open rows they outrank."""
+    """One kind's pairs planned in a namespace."""
 
     kind: str
     planned: list[PairEvidence] = field(default_factory=list)
-    outranked: list[PairRow] = field(default_factory=list)
     # the window's changed records of the kind: address -> person keys
     window: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
@@ -213,13 +213,11 @@ async def namespace_pass(ch: _CHClient, org: str, namespace: str) -> NamespaceOu
         live = [r for r in changed if r.kind in kinds and r.state == "live"]
         out.records = len(live)
         for kind, plan in (await _record_plans(ch, org, namespace, kinds, live)).items():
-            held = plans.setdefault(kind, _Plan(kind))
-            held.planned += plan.planned
-            held.window |= plan.window
-        rows, opened, refreshed = await _rows(ch, org, namespace, list(plans.values()), actor)
+            kind_plan = plans.setdefault(kind, _Plan(kind))
+            kind_plan.planned += plan.planned
+            kind_plan.window |= plan.window
+        rows = await _rows(ch, org, namespace, list(plans.values()), actor, out)
         await entity_pairs.insert(rows, ch=ch)
-        out.opened, out.refreshed = opened, refreshed
-        out.outranked = sum(len(p.outranked) for p in plans.values())
         out.dropped_over_cap, over = await _cap(ch, org, namespace, actor)
         out.full = out.full or over
         out.aged_out = await _age_out(ch, org, namespace)
@@ -230,7 +228,7 @@ async def namespace_pass(ch: _CHClient, org: str, namespace: str) -> NamespaceOu
         )
         if moved != w:
             await entity_pairs.write_watermark(org, namespace, moved, ch=ch)
-    metrics.record_entity_suggestions("open", opened)
+    metrics.record_entity_suggestions("open", out.opened)
     metrics.record_entity_suggestions("dropped", out.outranked + out.dropped_over_cap)
     return out
 
@@ -261,8 +259,8 @@ async def _mention_plans(
 ) -> dict[str, _Plan]:
     """kind -> the pairs of the name-only mentions among `addresses`: those of a kind of
     the namespace that no alias row and no record key there answers. One alias read,
-    then per kind one key read, one pool read per NAME_QUERIES_MAX mentions, each
-    scored off the event loop and let go, and a paged read of their open rows."""
+    then per kind one key read and one pool read per NAME_QUERIES_MAX mentions, each
+    scored off the event loop and let go."""
     refs = {}
     for a in addresses:
         ref = parse_address(a)
@@ -284,13 +282,13 @@ async def _mention_plans(
     days = settings.knowledge_entity_catalog_history_days
     out: dict[str, _Plan] = {}
     for kind, mentions in sorted(by_kind.items()):
-        held = {
+        keyed = {
             r.key
             for r in await records.by_keys(
                 org, [namespace], kind, [refs[a].key for a in mentions], history_days=days, ch=ch
             )
         }
-        names = [a for a in mentions if refs[a].key not in held]
+        names = [a for a in mentions if refs[a].key not in keyed]
         if not names:
             continue
         planned: list[PairEvidence] = []
@@ -308,11 +306,7 @@ async def _mention_plans(
                 _plan_mentions, batch, kind, kinds[kind], pools, limit
             )
             pass_context.check_stop()  # the scoring ran on past a lost lease
-        existing = await entity_pairs.open_naming(
-            org, namespace, kind, names, per_end=OPEN_PER_END_MAX, ch=ch
-        )
-        write, drop = keep_open(existing, planned, limit=limit)
-        out[kind] = _Plan(kind, write, drop)
+        out[kind] = _Plan(kind, planned)
     return out
 
 
@@ -391,28 +385,41 @@ def _same_evidence(row: PairRow, e: PairEvidence, co_mentions: int) -> bool:
 
 
 async def _rows(
-    ch: _CHClient, org: str, namespace: str, plans: Sequence[_Plan], actor: str
-) -> tuple[list[dict[str, Any]], int, int]:
-    """The rows to insert for `plans`, the suggestions they open and those they refresh:
-    a planned pair no decision or kept drop holds, with its co-mentions, unless an open
-    row has the same evidence; the outranked open rows, dropped; and the open rows of
-    the window's records whose person keys moved, restated."""
+    ch: _CHClient,
+    org: str,
+    namespace: str,
+    plans: Sequence[_Plan],
+    actor: str,
+    out: NamespaceOutcome,
+) -> list[dict[str, Any]]:
+    """The rows to insert for `plans`, counting in `out` the suggestions they open,
+    refresh and outrank. A pair planned twice is one pair with all its evidence. A pair
+    no decision or kept drop holds is ranked in its mention's open set (`keep_open`), and
+    one in it is written with its co-mentions unless an open row has the same evidence;
+    the open rows it outranks are dropped. The open rows of the window's records whose
+    person keys moved are restated."""
     now, now_ns = naive_utc_now_ms(), time.time_ns()
+    limit = settings.knowledge_entity_name_candidates_max
     rows: list[dict[str, Any]] = []
-    opened = refreshed = 0
     for plan in plans:
-        planned = list(dict.fromkeys(plan.planned))
+        planned = merged(plan.planned)
         stored = await entity_pairs.rows_of_pairs(
             org, namespace, plan.kind, [e.ends for e in planned], ch=ch
         )
         suggestions = {r.ends: r for r in stored if not r.decision_id}
-        decided = {r.ends for r in stored if r.decision_id}
-        wanted = []
-        for e in planned:
-            row = suggestions.get(e.ends)
-            # a decision, or a decided or kept dropped suggestion, holds the pair
-            if e.ends not in decided and (row is None or row.state == "open"):
-                wanted.append(e)
+        # A decision, or a decided or kept dropped suggestion, holds the pair shut: it
+        # takes no place in its mention's open set, so it outranks no open row.
+        shut = {r.ends for r in stored if r.decision_id or r.state != "open"}
+        free = [e for e in planned if e.ends not in shut]
+        existing = await entity_pairs.open_naming(
+            org,
+            namespace,
+            plan.kind,
+            sorted({e.mention for e in free if e.mention}),
+            per_end=OPEN_PER_END_MAX,
+            ch=ch,
+        )
+        wanted, outranked = keep_open(existing, free, limit=limit)
         counts = await _co_mentions(ch, org, namespace, wanted)
         for e, n in zip(wanted, counts, strict=True):
             row = suggestions.get(e.ends)
@@ -431,15 +438,15 @@ async def _rows(
                 )
             )
             if row is None:
-                opened += 1
+                out.opened += 1
             else:
-                refreshed += 1
-        for r in plan.outranked:
-            rows.append(_restated(org, r, "dropped", "outranked", now_ns, actor))
+                out.refreshed += 1
+        rows += [_restated(org, r, "dropped", "outranked", now_ns, actor) for r in outranked]
+        out.outranked += len(outranked)
         # a row written above already says what it should, an outranked one included
-        written = {e.ends for e in wanted} | {r.ends for r in plan.outranked}
+        written = {e.ends for e in wanted} | {r.ends for r in outranked}
         rows += await _person_keys_moved(ch, org, namespace, plan, written, now_ns, actor)
-    return rows, opened, refreshed
+    return rows
 
 
 def _restated(
@@ -476,7 +483,7 @@ async def _person_keys_moved(
     stale = [r for r in naming if r.ends not in written]
     known = dict(plan.window)
     others = {e for r in stale if r.pair_kind == "record_record" for e in r.ends} - known.keys()
-    held = await records.by_keys(
+    other_records = await records.by_keys(
         org,
         [namespace],
         plan.kind,
@@ -484,7 +491,7 @@ async def _person_keys_moved(
         history_days=settings.knowledge_entity_catalog_history_days,
         ch=ch,
     )
-    known |= {r.address: r.person_keys for r in held}
+    known |= {r.address: r.person_keys for r in other_records}
     out = []
     for r in stale:
         ends = [known[end] for end in r.ends if end in known]

@@ -306,28 +306,39 @@ async def open_naming(
     return out
 
 
+def _group_widths(group: tuple[str, Sequence[str]]) -> tuple[int, int]:
+    """What one group adds to the decisions read's `nss` and `ends`, counted whole though
+    another group may name the same namespace or address."""
+    namespace, ends = group
+    return ch_params.rendered_width(namespace), sum(map(ch_params.rendered_width, ends))
+
+
 async def decisions_among(
     org: str,
-    namespaces: Sequence[str],
     kind: str,
-    ends: Sequence[str],
+    groups: Sequence[tuple[str, Sequence[str]]],
     *,
     ch: _CHClient | None = None,
 ) -> list[PairRow]:
-    """The unrevoked decisions of the kind in `namespaces` whose two ends are both among
-    `ends`: one read."""
-    if not namespaces or len(ends) < 2:
-        return []
-    rows = await (ch or _default_client()).query_all(
-        DECISIONS_AMONG,
-        params={
-            "org": org,
-            "nss": sorted(set(namespaces)),
-            "kind": kind,
-            "ends": sorted(set(ends)),
-        },
-    )
-    return [_row(r) for r in rows]
+    """The unrevoked decisions of the kind between two ends of one of `groups`, each a
+    namespace and the addresses whose decisions there are asked, each decision once: one
+    read per form field's worth of groups. A read may also serve a decision between the
+    ends of two groups it binds."""
+    client = ch or _default_client()
+    out: dict[tuple[str, str, str, str], PairRow] = {}
+    for part in ch_params.chunks_multi(groups, widths=_group_widths):
+        rows = await client.query_all(
+            DECISIONS_AMONG,
+            params={
+                "org": org,
+                "nss": sorted({namespace for namespace, _ in part}),
+                "kind": kind,
+                "ends": sorted({e for _, ends in part for e in ends}),
+            },
+        )
+        for d in map(_row, rows):
+            out[(d.namespace, d.left, d.right, d.decision_id)] = d
+    return list(out.values())
 
 
 async def open_suggestion_forms(
@@ -339,19 +350,18 @@ async def open_suggestion_forms(
     ch: _CHClient | None = None,
 ) -> dict[str, list[str]]:
     """Each of the addresses `forms` that an open suggestion names in one of `namespaces`
-    -> those namespaces: one read."""
-    if not namespaces or not kinds or not forms:
+    -> those namespaces: one read per FORMS_READ_MAX forms, or fewer where they outgrow a
+    form field, so no form is cut."""
+    if not namespaces or not kinds:
         return {}
-    rows = await (ch or _default_client()).query_all(
-        OPEN_SUGGESTION_FORMS,
-        params={
-            "org": org,
-            "nss": sorted(set(namespaces)),
-            "kinds": sorted(set(kinds)),
-            "forms": sorted(set(forms)),
-        },
-    )
-    return {str(r["a"]): sorted(map(str, r["nss"])) for r in rows}
+    client = ch or _default_client()
+    scope = {"org": org, "nss": sorted(set(namespaces)), "kinds": sorted(set(kinds))}
+    out: dict[str, list[str]] = {}
+    for batch in batched(sorted(set(forms)), FORMS_READ_MAX):
+        for part in ch_params.chunks(batch):
+            rows = await client.query_all(OPEN_SUGGESTION_FORMS, params={**scope, "forms": part})
+            out |= {str(r["a"]): sorted(map(str, r["nss"])) for r in rows}
+    return out
 
 
 async def open_total(org: str, namespace: str, *, ch: _CHClient | None = None) -> int:

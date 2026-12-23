@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Final, Literal
 
@@ -249,6 +249,26 @@ def plan_record(
             (*record.person_keys, *h.person_keys),
         )
     return sorted(found.values(), key=lambda e: e.ends)
+
+
+def merged(planned: Iterable[PairEvidence]) -> list[PairEvidence]:
+    """`planned` with each pair once, in the order first planned. Two records of one
+    window each plan their pair with the holders their own side keeps of a key, so a pair
+    planned twice names the shared and person keys of both, and the better name score."""
+    out: dict[tuple[str, str], PairEvidence] = {}
+    for e in planned:
+        had = out.get(e.ends)
+        out[e.ends] = (
+            e
+            if had is None
+            else replace(
+                had,
+                name_score=max(had.name_score, e.name_score),
+                shared_keys=tuple(sorted({*had.shared_keys, *e.shared_keys})),
+                person_keys=tuple(sorted({*had.person_keys, *e.person_keys})),
+            )
+        )
+    return list(out.values())
 
 
 def keep_open(

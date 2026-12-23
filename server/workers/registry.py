@@ -647,12 +647,15 @@ _WORKERS: tuple[_Worker, ...] = (
     ),
     # Always on: pairs name-only entity mentions and records that share a name or a reused
     # key with candidate records, as suggestions for a namespace admin; it writes once
-    # every live replica holds the suggestion table.
+    # every live replica holds the suggestion table. A pass that left a namespace a full
+    # window, or stopped at its deadline, is followed by the next one after the behind
+    # interval.
     _Worker(
         "entity_resolution",
         "server.memory.workers.entity_resolution",
         None,
         "knowledge_entity_resolution_interval_s",
+        behind_interval="knowledge_entity_resolution_behind_interval_s",
         max_pass_attr="MAX_PASS_SECONDS",
     ),
     _Worker(

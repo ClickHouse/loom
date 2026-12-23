@@ -247,16 +247,18 @@ async def context_facets(
     ch: _CHClient | None = None,
 ) -> dict[tuple[str, str], dict[str, str]]:
     """`(namespace, source_uri)` of each of `owners` -> its one live value of each of
-    `fields` that has exactly one: one keyed read; none for no owner or field."""
-    if not owners or not fields:
+    `fields` that has exactly one: one keyed read per form field's worth of owners; none
+    for no owner or field."""
+    if not fields:
         return {}
-    rows = await (ch or _default_client()).query_all(
-        CONTEXT_FACETS,
-        params={"org": org, "owners": sorted(set(owners)), "fields": sorted(set(fields))},
-    )
+    client = ch or _default_client()
+    named = sorted(set(fields))
     out: dict[tuple[str, str], dict[str, str]] = {}
-    for r in rows:
-        out.setdefault((str(r["namespace"]), str(r["source_uri"])), {})[str(r["field"])] = str(
-            r["only"]
+    for part in ch_params.chunks(sorted(set(owners))):
+        rows = await client.query_all(
+            CONTEXT_FACETS, params={"org": org, "owners": part, "fields": named}
         )
+        for r in rows:
+            owner = (str(r["namespace"]), str(r["source_uri"]))
+            out.setdefault(owner, {})[str(r["field"])] = str(r["only"])
     return out

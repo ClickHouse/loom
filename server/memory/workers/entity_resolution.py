@@ -4,9 +4,11 @@ reused key with candidate records, as suggestions for a namespace admin.
 The pass is `server.memory.app.entity_suggest_pass`
 (docs/architecture/entity-identity.md#the-suggestion-pass). One pass walks the namespaces
 that hold an entity kind from where the last stopped (its cursor on `loom.worker_status`)
-until the last one, or until less than NAMESPACE_BUDGET_S is left of the pass deadline: a
-long walk ends behind with its outcome recorded, before the supervisor would cut it. It
-writes nothing until every live replica runs the build that holds the suggestion table."""
+until the last one, or until less than NAMESPACE_BUDGET_SECONDS is left of the pass
+deadline: a long walk ends behind with its outcome recorded, before the supervisor would
+cut it. A walk that ends behind, or leaves a namespace a full window, is followed by the
+next after `knowledge_entity_resolution_behind_interval_s`. It writes nothing until every
+live replica runs the build that holds the suggestion table."""
 
 from __future__ import annotations
 
@@ -25,7 +27,7 @@ WORKER: Final = "entity_resolution"
 MAX_PASS_SECONDS: Final = 240.0
 # not a setting: what a walk keeps of the pass deadline to finish the namespace in hand; it
 # starts no namespace with less left
-NAMESPACE_BUDGET_S: Final = 60.0
+NAMESPACE_BUDGET_SECONDS: Final = 60.0
 
 
 async def run_pass(ch: _CHClient | None = None) -> dict[str, Any]:
@@ -43,7 +45,7 @@ async def run_pass(ch: _CHClient | None = None) -> dict[str, Any]:
         # The supervisor's deadline clock started before this pass; outside it, the pass
         # takes its own.
         left = min(pass_context.time_left(), MAX_PASS_SECONDS)
-        progress = await run(ch, deadline=time.monotonic() + left - NAMESPACE_BUDGET_S)
+        progress = await run(ch, deadline=time.monotonic() + left - NAMESPACE_BUDGET_SECONDS)
         outcome = {
             "waiting": progress.waiting,
             "namespaces": progress.namespaces,

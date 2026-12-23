@@ -4285,6 +4285,13 @@
           "type": "integer",
           "description": "Suggestions a name-only entity mention gets at most, 1 to 10, best name score first."
         },
+        "knowledge_entity_resolution_behind_interval_s": {
+          "default": 15,
+          "maximum": 300,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Seconds the entity suggestion pass waits, instead of its interval, after a pass that left a namespace a full window or stopped at its deadline (1 to 300)."
+        },
         "knowledge_entity_resolution_interval_s": {
           "default": 300,
           "maximum": 86400,

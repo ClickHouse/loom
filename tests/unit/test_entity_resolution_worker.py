@@ -1,7 +1,8 @@
 """The entity suggestion pass and its worker: a pass writes each planned pair once with
-its evidence, under the pass's own actor; a rerun of the same window writes nothing; a
-decided or dropped pair stays shut until its drop ages out, every version of it then
-deleted; the open suggestions are capped; the watermark is written last and only when it
+its evidence, under the pass's own actor, a pair both its records plan naming the keys of
+both; a rerun of the same window writes nothing; a decided or dropped pair stays shut until
+its drop ages out, every version of it then deleted, and takes no place in its mention's
+open set; the open suggestions are capped; the watermark is written last and only when it
 moved, at the last row a window read, so rows that share one version are all read; the
 walk leaves out refused orgs, resumes past the last namespace it finished, stops behind
 at its deadline, passes a namespace that fails and starts again once done; nothing is
@@ -413,6 +414,72 @@ async def test_a_pair_under_a_decision_is_left(world: World) -> None:
     assert world.suggestions() == {}
 
 
+async def test_a_shut_pair_planned_again_takes_no_place_in_its_mentions_open_set(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pair its drop keeps shut, planned again beside a new candidate, ranks in none of
+    its mention's places: the candidate opens and no open row is outranked."""
+    scores = {"r1": 0.9, "r2": 0.8, "r3": 0.7, "r5": 0.65, "r4": 0.6}
+
+    def plan_mention(
+        a: str, kind: str, spec: EntitySpec, pool: Sequence[EntityRecord], *, limit: int, **_: Any
+    ) -> list[PairEvidence]:
+        best = sorted((r for r in pool if r.key in scores), key=lambda r: -scores[r.key])
+        return [
+            PairEvidence(kind, *pair_ends(a, r.address), "mention_record", scores[r.key], mention=a)
+            for r in best[:limit]
+        ]
+
+    monkeypatch.setattr(sp, "plan_mention", plan_mention)
+    monkeypatch.setattr(sp, "plan_record", lambda *_, **__: [])
+    mention = "entity:service/billing api"
+    world.records += [_record(k, version=i) for i, k in enumerate(("r1", "r2", "r3", "r4"), 1)]
+    world.mentions.append(("eng", mention, 5))
+    assert (await _pass(world)).opened == 4
+    best = world.suggestions()[pair_ends(mention, "entity:service/r1")]
+    world.versions.append(
+        pairs_store.restated_row(
+            ORG,
+            best,
+            state="dropped",
+            reason="over_cap",
+            version=time.time_ns(),
+            actor=ACTOR,
+            source_class="derived",
+        )
+    )
+    world.records.append(_record("r5", version=6))
+    world.mentions.append(("eng", mention, 7))
+    done = await _pass(world)
+    assert (done.opened, done.outranked) == (1, 0)
+    assert {r.right: r.state for r in world.suggestions().values()} == {
+        "entity:service/r1": "dropped",
+        "entity:service/r2": "open",
+        "entity:service/r3": "open",
+        "entity:service/r4": "open",
+        "entity:service/r5": "open",
+    }
+
+
+async def test_a_pair_both_its_records_plan_is_written_once_with_the_keys_of_both(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two records of one window that share two reused keys each plan their pair, each
+    keeping the holders its own side ranks first: the pair is opened once, in one row
+    that names both keys."""
+    monkeypatch.setattr(settings, "knowledge_entity_name_candidates_max", 1)
+    phone = "phone:9a1b"
+    a = _record("a1", match=[EMAIL, phone], version=1)
+    c = _record("b2", match=[phone], version=2)
+    b = _record("c3", match=[EMAIL, phone], version=3)
+    world.records += [a, c, b]
+    done = await _pass(world)
+    got = world.suggestions()
+    assert got[pair_ends(a.address, b.address)].shared_keys == ("email", "phone")
+    assert got[pair_ends(a.address, c.address)].shared_keys == ("phone",)
+    assert done.opened == len(got) == len(world.versions) == 2
+
+
 async def test_a_dropped_pair_ages_out_whole_then_may_open_again(world: World) -> None:
     _twins(world)
     await _pass(world)
@@ -637,8 +704,8 @@ async def test_a_supervised_walk_ends_behind_with_a_namespace_budget_left(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The supervisor's deadline clock starts before the pass: a walk longer than what is
-    left of it starts no namespace with less than NAMESPACE_BUDGET_S left and ends
-    behind, its outcome recorded, before the supervisor would cut it."""
+    left of it starts no namespace with less than NAMESPACE_BUDGET_SECONDS left and
+    ends behind, its outcome recorded, before the supervisor would cut it."""
     from server.auth import machines
 
     async def ready(ch: Any, migration: int) -> bool:
@@ -663,7 +730,7 @@ async def test_a_supervised_walk_ends_behind_with_a_namespace_budget_left(
     passes = Passes(entity_resolution.WORKER)
     got = await passes.run(lambda: entity_resolution.run_pass(RecordingCH()))  # type: ignore[arg-type]
     assert got["behind"] and got["namespaces"] == len(starts) == 4
-    assert max(starts) < left - entity_resolution.NAMESPACE_BUDGET_S
+    assert max(starts) < left - entity_resolution.NAMESPACE_BUDGET_SECONDS
     assert clock[0] <= left and passes.cursor == json.dumps([ORG, "n03"])
 
 

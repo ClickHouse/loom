@@ -840,16 +840,18 @@ identity, as suggestions for a namespace admin; the mention's outcome is then `s
 deterministic, and a pair is never derived from two other pairs
 ([the suggestion pass](../architecture/entity-identity.md#the-suggestion-pass)).
 
-| Setting                                       | Default | What it bounds                                                       |
-| --------------------------------------------- | ------- | -------------------------------------------------------------------- |
-| `LOOM_KNOWLEDGE_ENTITY_NAME_CANDIDATES_MAX`   | 4       | Suggestions one name-only mention keeps open, best name score first. |
-| `LOOM_KNOWLEDGE_ENTITY_SUGGESTIONS_MAX`       | 10,000  | Open suggestions a namespace keeps; past it the oldest are dropped.  |
-| `LOOM_KNOWLEDGE_ENTITY_RESOLUTION_INTERVAL_S` | 300     | Seconds between suggestion passes.                                   |
+| Setting                                              | Default | What it bounds                                                                            |
+| ---------------------------------------------------- | ------- | ----------------------------------------------------------------------------------------- |
+| `LOOM_KNOWLEDGE_ENTITY_NAME_CANDIDATES_MAX`          | 4       | Suggestions one name-only mention keeps open, best name score first.                      |
+| `LOOM_KNOWLEDGE_ENTITY_SUGGESTIONS_MAX`              | 10,000  | Open suggestions a namespace keeps; past it the oldest are dropped.                       |
+| `LOOM_KNOWLEDGE_ENTITY_RESOLUTION_INTERVAL_S`        | 300     | Seconds between suggestion passes.                                                        |
+| `LOOM_KNOWLEDGE_ENTITY_RESOLUTION_BEHIND_INTERVAL_S` | 15      | Seconds before the next pass when one left a namespace a full window, or ran out of time. |
 
 Limits:
 
-- A pass reads at most 2,000 new mention links and 2,000 changed records a namespace; the rest wait for the next pass.
-  A link or record written in the last 2 minutes waits for a later pass too.
+- A pass reads at most 2,000 entity addresses that new mention links name and 2,000 changed records a namespace; the
+  rest wait for the next pass, which follows after the behind interval. A link or record written in the last 2 minutes
+  waits for a later pass too.
 - A verified key joins at most 8 records, each from a different origin. A key held by more is a shared address, and
   its holders stay leads.
 - A dropped suggestion keeps its pair shut for 90 days, then may open again from new evidence.

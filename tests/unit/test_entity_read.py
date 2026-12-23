@@ -13,8 +13,9 @@ distinct origins join strongly and others stay leads, a `same` decision keeps on
 a tie within one namespace is broken by the kind's tie rule (the mentioning item's facet,
 then recency) and never across namespaces, a name-only mention is `suggested` only where
 the caller reads an open suggestion, no decision or suggestion is read before the fleet
-runs their migration, each link counts once, and a recent identity write makes the alias
-and decision reads sequential."""
+runs their migration, each link counts once, a recent identity write makes the alias
+and decision reads sequential, and the decision, suggestion and facet reads cut their lists
+to a form field."""
 
 from __future__ import annotations
 
@@ -34,7 +35,7 @@ from server.knowledge.domain.item_links import AliasReason
 from server.knowledge.store import item_links as link_store
 from server.memory.app import entity_read
 from server.memory.domain.entity_kinds import EntityRecord, EntitySpec, TieRule, pair_ends
-from server.memory.domain.entity_suggest import PairRow
+from server.memory.domain.entity_suggest import PairEvidence, PairRow
 from server.memory.store import entity_pairs as pairs_store
 from server.memory.store import entity_records as store
 from server.observability import degradations
@@ -101,7 +102,8 @@ class World:
         self.facets: dict[tuple[str, str], dict[str, str]] = {}
         self.fleet = True
         self.marked: frozenset[str] = frozenset()
-        self.decision_reads: list[tuple[list[str], str, list[str]]] = []
+        # (kind, groups) of each decisions read
+        self.decision_reads: list[tuple[str, list[tuple[str, list[str]]]]] = []
         self.form_reads: list[tuple[list[str], list[str], list[str]]] = []
         self.facet_reads: list[tuple[list[tuple[str, str]], list[str]]] = []
         self.sequential: list[str] = []
@@ -151,15 +153,18 @@ class World:
             return self.specs.get(ns, {"service": SERVICE})
 
         async def decisions_among(
-            org: str, nss: Sequence[str], kind: str, ends: Sequence[str], **kw: Any
+            org: str, kind: str, groups: Sequence[tuple[str, Sequence[str]]], **kw: Any
         ) -> list[PairRow]:
-            self.decision_reads.append((list(nss), kind, list(ends)))
+            self.decision_reads.append((kind, [(ns, list(ends)) for ns, ends in groups]))
             if ch_mod.sequential_reads_active():
                 self.sequential.append("decisions")
             return [
                 d
                 for d in self.decisions
-                if d.namespace in nss and d.kind == kind and d.left in ends and d.right in ends
+                if d.kind == kind
+                and any(
+                    d.namespace == ns and d.left in ends and d.right in ends for ns, ends in groups
+                )
             ]
 
         async def open_suggestion_forms(
@@ -642,7 +647,7 @@ async def test_a_same_decision_keeps_one_record_of_two(world: World) -> None:
         ("entity:service/billing-v2",), "strong", "exact", "decision:d3"
     )
     assert world.decision_reads == [
-        (["eng"], "service", ["entity:service/billing", "entity:service/billing-v2"])
+        ("service", [("eng", ["entity:service/billing", "entity:service/billing-v2"])])
     ]
 
 
@@ -749,6 +754,80 @@ async def test_before_the_fleet_holds_pairs_no_decision_or_suggestion_is_read(
     assert got["entity:service/x"].outcome == "tied"
     assert got["entity:service/y"] == entity_read.UNRESOLVED
     assert world.decision_reads == [] and world.form_reads == []
+
+
+def _fits_a_field(calls: Sequence[Any]) -> bool:
+    from server.core.ch_params import FIELD_BYTES, rendered_width
+
+    return all(
+        sum(map(rendered_width, value)) <= FIELD_BYTES
+        for stmt in calls
+        for value in stmt.params.values()
+        if isinstance(value, list)
+    )
+
+
+async def test_the_decision_read_binds_whole_groups_a_form_field_at_a_time() -> None:
+    """Records with long keys outgrow one form field: the decisions read binds the records
+    one address reached whole, a field's worth of addresses a read, so no decision between
+    two of them is lost, and serves a decision two reads find once."""
+    long = "entity:service/" + "x" * 500
+    groups = [("eng", [f"{long}-{i:03}a", f"{long}-{i:03}b"]) for i in range(150)]
+    groups.append(groups[0])  # an address read again with another read's records
+    stored = [
+        pairs_store.pair_row(
+            "acme",
+            ns,
+            PairEvidence("service", left, right, "record_record", 0.0),
+            co_mentions=0,
+            opened_at=T0,
+            version=1,
+            actor="human:dana@example.com",
+            source_class="direct",
+            state="different",
+        )
+        | {"decision_id": f"d{i:03}"}
+        for i, (ns, (left, right)) in enumerate(groups[:-1])
+    ]
+
+    def among(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [
+            d
+            for d in stored
+            if d["namespace"] in params["nss"]
+            and {d["left_address"], d["right_address"]} <= set(params["ends"])
+        ]
+
+    ch = RecordingCH().on("decision_id != ''", among)
+    got = await pairs_store.decisions_among("acme", "service", groups, ch=ch)  # type: ignore[arg-type]
+    assert len(ch.calls) > 2 and _fits_a_field(ch.calls)
+    assert sorted(d.decision_id for d in got) == [d["decision_id"] for d in stored]
+
+
+async def test_the_suggestion_and_facet_reads_cut_their_lists_to_a_form_field() -> None:
+    """Long addresses and item URIs outgrow one form field: the open suggestion read and
+    the mentioning items' facet read cut them, and each one is answered."""
+    from server.knowledge.store import document_facets
+
+    forms = [f"entity:service/{'y' * 500}-{i:04}" for i in range(1_200)]
+    ch = RecordingCH().on(
+        "groupUniqArray", lambda sql, p: [{"a": f, "nss": ["eng"]} for f in p["forms"]]
+    )
+    got = await pairs_store.open_suggestion_forms("acme", ["eng"], ["service"], forms, ch=ch)  # type: ignore[arg-type]
+    assert sorted(got) == forms and len(ch.calls) > 2 and _fits_a_field(ch.calls)
+    assert max(len(c.params["forms"]) for c in ch.calls) <= pairs_store.FORMS_READ_MAX
+
+    owners = [("docs", f"https://example.com/{'p' * 500}/{i:03}.md") for i in range(300)]
+    ch = RecordingCH().on(
+        "uniqExact(value) = 1",
+        lambda sql, p: [
+            {"namespace": ns, "source_uri": uri, "field": "partition", "only": "eu"}
+            for ns, uri in p["owners"]
+        ],
+    )
+    facets = await document_facets.context_facets("acme", owners, ["partition"], ch=ch)  # type: ignore[arg-type]
+    assert facets == {o: {"partition": "eu"} for o in owners}
+    assert len(ch.calls) > 1 and _fits_a_field(ch.calls)
 
 
 async def test_an_unreadable_alias_resolves_as_if_it_did_not_exist(world: World) -> None:

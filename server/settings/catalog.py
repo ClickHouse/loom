@@ -4067,6 +4067,9 @@ class KnowledgeSettings(BaseModel):
     knowledge_entity_name_candidates_max: Annotated[int, LIVE] = Field(default=4, ge=1, le=10)
     # Seconds between entity suggestion passes, 60 to 86,400.
     knowledge_entity_resolution_interval_s: int = Field(default=300, ge=60, le=86_400)
+    # Seconds the entity suggestion pass waits, instead of its interval, after a pass that
+    # left a namespace a full window or stopped at its deadline (1 to 300).
+    knowledge_entity_resolution_behind_interval_s: int = Field(default=15, ge=1, le=300)
     # The most hops one links read walks, 1 to 4; a deeper `depth` is read at this one
     # and named in `applied`.
     knowledge_links_traverse_max_hops: Annotated[int, LIVE] = Field(default=3, ge=1, le=4)

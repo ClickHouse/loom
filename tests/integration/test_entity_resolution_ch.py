@@ -368,7 +368,7 @@ async def test_a_user_erasure_leaves_no_pair_row_in_the_users_census(ch_client: 
         after = await census.table_residue(org, "user_id", spellings[0], ch=ch, spellings=spellings)
         [kept] = [
             r
-            for r in await entity_pairs.decisions_among(org, [ns], "service", list(e.ends), ch=ch)
+            for r in await entity_pairs.decisions_among(org, "service", [(ns, list(e.ends))], ch=ch)
             if r.decision_id == "d1"
         ]
     assert (before["loom.entity_pairs"], after["loom.entity_pairs"]) == (1, 0)
