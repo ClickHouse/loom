@@ -262,6 +262,8 @@ def _reconcile_reported(
                 steps=steps,
                 journal=journal,
             )
+            if not args.dry_run:
+                await _record_restore(ch, report, code)
             return code
 
         with _bulk_deadline(args):
@@ -295,13 +297,43 @@ _UNMET: dict[int, str] = {
 }
 
 
+def _settle(report: RestoreReport, code: int) -> None:
+    """The run's exit `code` leaves the recovery target not met but for 0 and 3."""
+    if code not in (0, 3):
+        report.not_met(_UNMET.get(code, f"the run ended with exit {code}"))
+
+
+async def _record_restore(ch: Any, report: RestoreReport, code: int) -> None:
+    """The applied run's outcome as the deployment's last restore, which readiness and
+    `loom doctor` report while it missed its recovery target. A failed write warns: the
+    restore itself is done."""
+    from server.core import restore_state
+    from server.core.error_summary import error_with_code
+
+    _settle(report, code)
+    try:
+        await restore_state.record(
+            ch,
+            at=report.started_at,
+            restored=report.restored,
+            points={p.group: p.point for p in report.points},
+            met=report.recovery_target_met,
+            reasons=report.recovery_target_reasons,
+        )
+    except Exception as e:  # noqa: BLE001 — the restore is done; only its readiness note is lost
+        why = error_with_code(e)
+        print(
+            f"loom reconcile: the last restore was not recorded for readiness: {why}",
+            file=sys.stderr,
+        )
+
+
 def _end_report(report: RestoreReport, path: Path | None, steps: list[StepTime], code: int) -> None:
     """The report with the steps' times and the run's exit `code`, which leaves the
     recovery target not met but for 0 and 3: written to `path`, else printed."""
     from server.cli.restore_report import StepOut, render_text, write
 
-    if code not in (0, 3):
-        report.not_met(_UNMET.get(code, f"the run ended with exit {code}"))
+    _settle(report, code)
     report.steps = [StepOut(**asdict(step)) for step in steps]
     if path is None:
         print(render_text(report), end="")

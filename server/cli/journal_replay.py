@@ -42,6 +42,8 @@ that completed after the hold, is listed for the operator instead of run. A hold
 documents alone, so a redaction or a clear runs.
 
 Each replay runs inside `governance_journal.replaying`, so it journals nothing of its own.
+Then every widening change the restored store lacks is listed as an audit event
+(`journal_widening`), from the restored rows read before the first replay wrote one.
 docs/operations/backup-and-recovery.md describes the run, its report and its exit codes.
 """
 
@@ -63,6 +65,7 @@ from server.cli.restore_report import (
     RestoreReport,
     Source,
     Status,
+    Uncovered,
 )
 from server.core import governance_journal, governance_replay, pg
 from server.core import governance_journal_store as journal_store
@@ -271,6 +274,7 @@ class JournalRun:
     store: journal_store.JournalStore | None
     read_only: bool = False
     records: list[Opened] = field(default_factory=list)  # restrictive, opened
+    widening: list[Opened] = field(default_factory=list)  # widening, opened
     replays: bool = False  # whether the journal is replayed into the restored store
     erased: list[dict[str, Any]] = field(default_factory=list)  # the erasures run again
     unplaced: list[Unplaced] = field(default_factory=list)  # the holds not made again
@@ -286,12 +290,26 @@ class JournalRun:
         target is not met."""
         return 3 if code == 0 and not self.report.recovery_target_met else code
 
-    def not_covered(self, reason: str) -> None:
-        """A change after the earliest replay start may be in no record: the recovery
-        target is not met, and the checklist names every removal made since."""
+    def not_covered(self, reason: str, *, until: datetime | None = None) -> None:
+        """A change after the earliest replay start, and before `until` (the run's start
+        when None), may be in no record: the recovery target is not met, the report names
+        the window, and the checklist names every removal made since."""
         self.report.not_met(reason)
         self.uncovered = True
         self._checklist()
+        start = earliest(self.points) - pg.write_margin()
+        end = until or self.report.started_at
+        self.report.uncovered.append(
+            Uncovered(
+                start=start,
+                end=end,
+                what=reason,
+                checklist=[
+                    f"Re-issue every removal made from {start.isoformat()} to "
+                    f"{end.isoformat()} (the re-issue checklist, step 2)."
+                ],
+            )
+        )
 
     def reissue(self, *lines: str) -> None:
         """`lines` for the operator to make again before serving: the recovery target is
@@ -327,11 +345,14 @@ class JournalRun:
                 file=sys.stderr,
             )
             return 0
+        from server.cli import journal_widening
         from server.core.errors import BackendUnavailableError
 
         try:
             with query_tag("reconcile.journal.verify"):
                 code = await _verified(self, self.store)
+                if code == 0:
+                    await journal_widening.coverage(self, self.store)
         except BackendUnavailableError as e:
             return self._unreachable(self.store, e, "was not read")
         self.replays = code == 0
@@ -377,7 +398,7 @@ class JournalRun:
                 pending = [journal_store.Pending.from_row(r) for r in missing]
                 for p in pending:
                     kind = str(p.record["kind"])
-                    if _restrictive(p) and family(kind) in (None, "control"):
+                    if family(kind) is None or (_restrictive(p) and family(kind) == "control"):
                         print(_unknown(p.record_id, kind), file=sys.stderr)
                         return 2
                 self.report.drained = dict(Counter(str(p.record["kind"]) for p in pending))
@@ -407,6 +428,7 @@ class JournalRun:
             for p in pending
             if _restrictive(p) and family(str(p.record["kind"])) in CHANGES
         ]
+        self.widening += [_pending(p) for p in pending if not _restrictive(p)]
         return 0
 
     async def replay(
@@ -419,13 +441,19 @@ class JournalRun:
         ledger_redactions: Iterable[tuple[str, int]] = (),
         ahead: Mapping[str, Iterable[Mapping[str, Any]]] | None = None,
     ) -> int:
-        """Every selected record made again, or in a dry run listed: how many failed.
-        `from_ledger` and `ledger_redactions` are the erasures and redactions the
-        reconcile's own steps run, which run once, from their richer entries. `ahead`
-        holds, by table, the rows an apply writes before its replay (the legal holds
-        written back): a dry run reads them as restored, so it lists what the apply does."""
+        """Every selected record made again, or in a dry run listed, then every widening
+        change the restored store lacks listed: how many failed. `from_ledger` and
+        `ledger_redactions` are the erasures and redactions the reconcile's own steps run,
+        which run once, from their richer entries. `ahead` holds, by table, the rows an
+        apply writes before its replay (the legal holds written back): a dry run reads them
+        as restored, so it lists what the apply does."""
+        from server.cli import journal_widening
+
         if not self.replays:
             return 0
+        # Before any replay writes a version over a row the widening changes name.
+        with query_tag("reconcile.journal.widening"):
+            heads = await journal_widening.read_heads(self.widening, restored, ch=ch)
         run = _Run(
             restored,
             self.points,
@@ -450,7 +478,9 @@ class JournalRun:
         failed += await run.rebuild_mirrors()
         if reissue := [r for r in self.report.restrictive if r.status == "re-issue"]:
             self.reissue(*(f"  {r.kind} {r.record_id}: {r.detail}" for r in reissue))
-        return failed
+        return failed + await journal_widening.report_widening(
+            self, restored, heads, apply=apply, ch=ch
+        )
 
     def hold_back[E: Mapping[str, Any]](self, erasures: Iterable[E]) -> list[E]:
         """The erasure ledger's `erasures` this run may run again: one of an org whose
@@ -618,15 +648,21 @@ def _pending(p: journal_store.Pending) -> Opened:
 
 async def _verified(run: JournalRun, st: journal_store.JournalStore) -> int:
     """The key history whole, then the records from the anchor to the head (keeping the
-    restrictive ones after the anchor), the genesis's coverage, then those records opened.
-    0, else the exit code."""
+    restrictive ones after the anchor and the widening ones from the governance replay
+    start), the genesis's coverage, then those records opened. 0, else the exit code."""
     report = run.report
     replay_from = earliest(run.points) - pg.write_margin()
     anchor = await journal_store.anchor_seq(st, replay_from)
     kept: list[journal_store.StoredRecord] = []
+    # A widening record before it is in every restored governance table, so none is opened.
+    widening_from = replay_start(run.points, "governance")
 
     def keep(page: Sequence[journal_store.StoredRecord]) -> None:
-        kept.extend(r for r in page if r.seq > anchor and r.effect == "restrictive")
+        kept.extend(
+            r
+            for r in page
+            if r.seq > anchor and (r.effect == "restrictive" or r.committed_at >= widening_from)
+        )
 
     # Through the head object whatever its header says, and an empty journal checked for
     # a first object written over or a genesis whose object is gone.
@@ -653,11 +689,12 @@ async def _verified(run: JournalRun, st: journal_store.JournalStore) -> int:
     report.journal.coverage_start = start if isinstance(start, str) else ""
     if not report.journal.coverage_start:
         run.not_covered(NO_GENESIS)
-    elif journal_store.parse_time(report.journal.coverage_start) > replay_from:
+    elif (covered := journal_store.parse_time(report.journal.coverage_start)) > replay_from:
         run.not_covered(
             f"the governance journal covers changes from {report.journal.coverage_start}, "
             f"after the earliest replay start {replay_from.isoformat()}: a change between "
-            "them is in no record"
+            "them is in no record",
+            until=covered,
         )
     return await _opened(run, st, kept)
 
@@ -665,8 +702,8 @@ async def _verified(run: JournalRun, st: journal_store.JournalStore) -> int:
 async def _opened(
     run: JournalRun, st: journal_store.JournalStore, records: list[journal_store.StoredRecord]
 ) -> int:
-    """Each restrictive record opened, before anything is applied: a kind this build does
-    not know refuses (exit 2), a destroyed month data key stops the run (exit 4)."""
+    """Each record opened, before anything is applied: a kind this build does not know
+    refuses (exit 2), a destroyed month data key stops the run (exit 4)."""
     keys = _Keys(st)
     for record in records:
         kind = family(record.kind)
@@ -695,17 +732,16 @@ async def _opened(
                 file=sys.stderr,
             )
             return 4
-        run.records.append(
-            Opened(
-                record.seq,
-                record.record_id,
-                record.kind,
-                record.org,
-                record.namespace,
-                record.committed_at,
-                doc,
-            )
+        opened = Opened(
+            record.seq,
+            record.record_id,
+            record.kind,
+            record.org,
+            record.namespace,
+            record.committed_at,
+            doc,
         )
+        (run.records if record.effect == "restrictive" else run.widening).append(opened)
     return 0
 
 

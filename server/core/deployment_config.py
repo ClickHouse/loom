@@ -193,18 +193,33 @@ def readiness_check() -> readiness.CheckResult:
     return readiness.result(not found, "; ".join(found)[:300])
 
 
+# One named row; `loom doctor` sends it over HTTP too.
+READ_SQL = (
+    "SELECT value, published_by, toString(published_at) AS published_at "
+    "FROM loom.deployment_config FINAL WHERE name = {name:String}"
+)
+
+
+def stored_object(row: dict[str, Any]) -> dict[str, Any] | None:
+    """A row's value: the JSON object it holds, else None."""
+    value = json.loads(str(row.get("value") or "{}"))
+    return value if isinstance(value, dict) else None
+
+
+async def read_named(ch: Any, name: str) -> dict[str, Any] | None:
+    """The JSON object stored under `name`, None when there is none. A build reads only the
+    names it knows: the `settings` snapshot is one, and a row it does not name is not."""
+    row = await ch.query_one(READ_SQL, params={"name": name})
+    return None if row is None else stored_object(row)
+
+
 async def read_published(ch: Any) -> dict[str, Any] | None:
-    row = await ch.query_one(
-        "SELECT value, published_by, toString(published_at) AS published_at "
-        "FROM loom.deployment_config FINAL WHERE name = {name:String}",
-        params={"name": ROW_NAME},
-    )
+    row = await ch.query_one(READ_SQL, params={"name": ROW_NAME})
     if row is None:
         return None
     STATE["published_by"] = str(row.get("published_by") or "")
     STATE["published_at"] = str(row.get("published_at") or "")
-    value = json.loads(str(row.get("value") or "{}"))
-    return value if isinstance(value, dict) else None
+    return stored_object(row)
 
 
 async def check(ch: Any) -> None:
@@ -249,12 +264,17 @@ async def publish(ch: Any, *, live: list[dict[str, Any]], published_by: str = ""
 
 async def write(ch: Any, snap: dict[str, Any], *, published_by: str) -> None:
     """Store `snap` as the deployment's snapshot. Raises when the write fails."""
+    await write_named(ch, ROW_NAME, snap, published_by=published_by)
+
+
+async def write_named(ch: Any, name: str, value: dict[str, Any], *, published_by: str) -> None:
+    """Store `value` under `name`, replacing the row before it. Raises when the write fails."""
     await ch.insert(
         "loom.deployment_config",
         [
             {
-                "name": ROW_NAME,
-                "value": json.dumps(snap, sort_keys=True),
+                "name": name,
+                "value": json.dumps(value, sort_keys=True),
                 "published_by": published_by,
                 "build_commit": settings.build_commit,
             }

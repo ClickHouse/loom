@@ -1035,6 +1035,155 @@ TOMBSTONES: Final[Mapping[str, Callable[[Mapping[str, Any]], bool]]] = {
 }
 
 
+@dataclass(frozen=True)
+class Redo:
+    """How a widening change a restore did not re-apply is made again, as the restore's
+    audit event names it to the people who read it."""
+
+    label: str  # the change in plain words, which the dashboard prints for it
+    control: str  # the dashboard page, then its tab, that makes it; NO_CONTROL where none does
+    how: str  # who makes it again, and how
+    self_service: bool = False  # the person the change served makes it again
+
+
+NO_CONTROL: Final = "—"
+_REPROVISION = "the org admin runs a full re-provisioning from the identity provider"
+_RATE = Redo(
+    "rate limit raised", NO_CONTROL, "a platform admin raises it again (`/v1/admin/ratelimit.set`)"
+)
+_BUDGET = Redo(
+    "latency budget raised", NO_CONTROL, "a platform admin raises it again (`/v1/admin/budget.set`)"
+)
+
+# Each widening change by its record's kind, and a runtime override's by the override's kind
+# (`redo_key`): tests/unit/test_journal_widening.py holds every kind that can widen to a
+# row, and each control to a page and tab the dashboard shows.
+REDO: Final[Mapping[str, Redo]] = {
+    "namespace_grants": Redo(
+        "access granted",
+        NO_CONTROL,
+        "a namespace admin grants it again from the namespace's members (`grants.create`)",
+    ),
+    "namespace_invites": Redo(
+        "invitation opened", NO_CONTROL, "a namespace admin invites again (`grants.invite`)"
+    ),
+    "namespaces": Redo(
+        "namespace opened, or a limit of it raised",
+        NO_CONTROL,
+        "a namespace admin sets it again in the namespace's settings (`namespace.register`)",
+    ),
+    "collections": Redo(
+        "collection restored, or moved under a wider parent",
+        "Documents",
+        "a collection admin moves it again (`collection.move`) or restores it "
+        "(`collection.create`)",
+    ),
+    "legal_holds": Redo(
+        "legal hold released or narrowed",
+        "Holds and erasures → Legal holds",
+        "a namespace admin releases the hold again, or takes its targets out again",
+    ),
+    "revoked_tokens": Redo(
+        "token revocation lifted",
+        NO_CONTROL,
+        "a platform admin lifts it again (`/v1/admin/revoke_subject`); a revocation past its "
+        "token's expiry needs nothing",
+    ),
+    "knowledge_source_rules": Redo(
+        "exclusion rule removed",
+        "Document sources",
+        "a namespace admin removes the rule again (`knowledge.source.set_rules`)",
+    ),
+    "knowledge_sources": Redo(
+        "source opened or resumed",
+        "Document sources",
+        "a namespace admin sets the source's access again, or resumes it "
+        "(`knowledge.source.update`)",
+    ),
+    "knowledge_group_members": Redo(
+        "source group member added",
+        "Document sources",
+        "the source's next sync lists the members again; a namespace admin can sync now "
+        "(`knowledge.source.sync_now`)",
+    ),
+    "principal_groups": Redo("directory group member added", NO_CONTROL, _REPROVISION, True),
+    "scim_users": Redo("directory user added or reactivated", NO_CONTROL, _REPROVISION, True),
+    "service_accounts": Redo(
+        "token or service account access widened",
+        "Settings → Tokens",
+        "its owner creates it again (`/v1/me/service_accounts.create`)",
+        True,
+    ),
+    "sso_links": Redo(
+        "sign-in linked", NO_CONTROL, "an org admin links it again (`/v1/admin/sso.link`)"
+    ),
+    "code_repos": Redo(
+        "repository opened",
+        "Repositories → Access",
+        "a repository admin sets its access again (`code.repo.set_access`), or adds it again "
+        "(`code.repo.add`)",
+    ),
+    "code_repo_groups": Redo(
+        "repository group widened",
+        NO_CONTROL,
+        "an org admin sets the group again (`code.repo_group.set`)",
+    ),
+    "org_admins": Redo(
+        "org admin added", NO_CONTROL, "an org admin adds the admin again (`org.admin.add`)"
+    ),
+    "org_retention": Redo(
+        "org retention lengthened",
+        NO_CONTROL,
+        "an org admin sets it again (`org.set_retention`)",
+    ),
+    "machine_identities": Redo(
+        "bot widened",
+        NO_CONTROL,
+        "a platform admin runs `loom bot create --replace` with the bot's settings",
+    ),
+    "delegation_consents": Redo(
+        "consent to a bot given or widened",
+        NO_CONTROL,
+        "the person accepts the bot's next consent link",
+        True,
+    ),
+    "blacklist": Redo(
+        "blacklist pattern lifted", "Settings → Memory", "a namespace admin lifts it again"
+    ),
+    "speaker_suppressions": Redo(
+        "words-kept-out entry removed, or a document let back in",
+        "Holds and erasures → Erasures",
+        "an admin of the namespace removes the entry again, or lets the document back in "
+        "with its link (`erasure.suppressions_remove`, with `address` for one document)",
+    ),
+    "ratelimit.namespace": _RATE,
+    "ratelimit.org": _RATE,
+    "ratelimit.subject": _RATE,
+    "budget.op": _BUDGET,
+    "budget.consumer": _BUDGET,
+    "tenant.quota": Redo(
+        "org quota raised",
+        "Orgs",
+        "a platform admin raises the org's limit again from its row (`/v1/admin/tenant_quota.set`)",
+    ),
+    "tenant.inflight": Redo(
+        "org in-flight limit raised",
+        NO_CONTROL,
+        "a platform admin raises it again (`/v1/admin/tenant_inflight.set`)",
+    ),
+    "setting": Redo(
+        "deployment setting widened",
+        "Deployment settings",
+        "a platform admin sets it again (`/v1/admin/settings.set`)",
+    ),
+}
+
+
+def redo_key(kind: str, key: Mapping[str, Any]) -> str:
+    """The `REDO` entry of a widening record's row: its kind, or a runtime override's own."""
+    return str(key.get("kind") or "") if kind == "runtime_overrides" else kind
+
+
 # -- comparing ---------------------------------------------------------------------------
 
 
@@ -1550,3 +1699,58 @@ def rows_by_key(
     newest row does."""
     names = TABLE_KEYS[table].names
     return {tuple(canon(r.get(n)) for n in names): r for r in rows}
+
+
+# -- holding a widening change -------------------------------------------------------------
+
+
+def widened(rule: FieldRule) -> Literal["added", "removed"]:
+    """The side of a set difference whose members widen."""
+    return "removed" if rule.added_restricts else "added"
+
+
+def holds(table: str, entry: Mapping[str, Any], row: Mapping[str, Any] | None) -> bool:
+    """Whether `row`, the stored row of a widening record's entry (`{key, fields}`, each
+    field's fragment as `classify` wrote it), holds every field of the change: the row
+    there or gone as its row field says, a set difference's widening members in or out of
+    the set, and any other field at its committed value (by its digest when the record
+    holds it by that). A field the inventory does not name is not held."""
+    fields: Mapping[str, Any] = entry.get("fields") or {}
+    rules = dict(_rules(table, row if row is not None else entry.get("key") or {}))
+    for name, fragment in fields.items():
+        rule = rules.get("" if name == "row" else name)
+        if rule is None or not isinstance(fragment, Mapping):
+            return False
+        if name == "row":
+            if (row is not None and _live(rule, row)) != bool(fragment.get("set")):
+                return False
+        elif row is None or not _holds_field(table, name, rule, fragment, row):
+            return False
+    return True
+
+
+def _holds_field(
+    table: str, name: str, rule: FieldRule, fragment: Mapping[str, Any], row: Mapping[str, Any]
+) -> bool:
+    if table == "loom.runtime_overrides":
+        value = override_value(row, str(row.get("kind") or ""), rule)
+        value = None if value is UNREAD else value
+    else:
+        value = _read(rule, name, row)
+    if rule.kind == "set_diff":
+        side = widened(rule)
+        named = set(fragment.get(side) or ())
+        held = members(rule, value)
+        return named <= held if side == "added" else not named & held
+    if rule.kind == "presence":
+        return (value not in (None, "", 0)) == bool(fragment.get("set"))
+    if rule.kind in ("flag_on_restrictive", "flag_off_restrictive"):
+        return _truthy(value) == bool(fragment.get("new"))
+    if rule.kind == "parent_reach":
+        return bool(canon(row.get(name) or "") == canon(fragment.get("new_parent") or ""))
+    if "new" in fragment:
+        return bool(canon(value) == canon(fragment["new"]))
+    if "new_sha256" in fragment:  # recorded by its digest (`governance_journal._fitted`)
+        digest = hashlib.sha256(_text(canon(value)).encode()).hexdigest()
+        return bool(digest == fragment["new_sha256"])
+    return False

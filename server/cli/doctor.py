@@ -1177,6 +1177,7 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
                     "governance_journal",
                     "backups",
                     "vector_copy",
+                    "last_restore",
                 )
             ),
         ]
@@ -1198,7 +1199,41 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
         _doctor_governance_journal_check(),
         _doctor_backups_check(settings),
         _doctor_vector_copy_check(settings),
+        _doctor_last_restore_check(settings),
     ]
+
+
+def _doctor_last_restore_check(settings: Any) -> tuple[str, str, str]:
+    """The `last_restore` doctor line, as the `restore_recovery_target` readiness check
+    reads it: WARN while the last restore missed its recovery target and no governance
+    backup completed after it, else PASS (also with no restore recorded)."""
+    from server.core import backup_points, deployment_config, restore_state
+
+    json_rows = " FORMAT JSONEachRow"
+    try:
+        rows = _doctor_ch_query(
+            settings, deployment_config.READ_SQL + json_rows, {"name": restore_state.ROW}
+        )
+        row = deployment_config.stored_object(rows[0]) if rows else None
+        if row is None:
+            return ("last_restore", PASS, "no restore recorded")
+        if (at := restore_state.missed_at(row)) is None:
+            return ("last_restore", PASS, f"the restore at {row.get('at')} met its recovery target")
+        after = at.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+        later = _doctor_ch_query(
+            settings,
+            backup_points.FIRST_COMPLETED_SQL + json_rows,
+            {"g": "governance", "after": after},
+        )
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return ("last_restore", WARN, f"could not read the last restore: {e}")
+    if later and int(later[0]["n"]):
+        return (
+            "last_restore",
+            PASS,
+            f"a governance backup completed after the restore at {at.isoformat()}",
+        )
+    return ("last_restore", WARN, restore_state.warning(row, at))
 
 
 def _doctor_backups_check(settings: Any) -> tuple[str, str, str]:

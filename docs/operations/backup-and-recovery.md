@@ -1500,10 +1500,11 @@ first made them again in.
 Before anything is applied the reconcile:
 
 1. verifies the key history whole, then each note from the last one appended an hour before
-   the earliest replay start through the head, and opens every restrictive record after it.
-   On the bucket an object of that range with a second version or a delete marker fails it
-   too (`overwritten`), whatever its current version says. A note that does not verify, or
-   a record whose month data key was destroyed, stops the run (exit 4) and names the record
+   the earliest replay start through the head, and opens every restrictive record after it
+   and every widening record from the governance tables' replay start. On the bucket an
+   object of that range with a second version or a delete marker fails it too
+   (`overwritten`), whatever its current version says. A note that does not verify, or a
+   record whose month data key was destroyed, stops the run (exit 4) and names the record
    and the fault, with the bucket object or the head row that shows a fault of the store. A
    store that cannot be read stops it (exit 2). A journal whose genesis records a coverage
    start after the earliest replay start, or that holds no genesis, leaves the recovery
@@ -1599,8 +1600,12 @@ the range verified, the outbox rows the journal lacked and whether they were app
 may have left some of them in the journal; `to append` in a dry run; or `not appended` with
 `--journal-read-only` or a journal with no genesis yet), every restrictive record selected
 with its status (`would apply`, `applied`, `held`, `skipped`, `re-issue` or `failed`) and
-why, each census, the document vector indexes asked to be built again, the step times, and
-whether the recovery target is met. It names ids, kinds, orgs and namespaces, never a value.
+why, every widening change the restored store lacks with its audit event ([below](#widening-changes-after-a-restore)),
+each window in which a change may be in no record, each census, the document vector indexes
+asked to be built again, the step times, and whether the recovery target is met. It names
+ids, kinds, orgs and namespaces, never a value. Below the journal's last record it says
+that a change committed after that record is not in the journal: if the journal store was
+unreachable before the failure, make those changes again from the checklist.
 
 ### The re-issue checklist
 
@@ -1615,6 +1620,59 @@ With no journal store, or for what the run could not make again:
 3. If an audit-key rotation is recorded after the replay start (the last exported evidence
    pack or the operator's record), run `loom secrets rotate --audit-key` before serving.
 4. Run `loom erasure-re-verify` for each erasure made again, then serve.
+
+A window in which a change may be in no record is in the report's `uncovered` list, each
+with its start, end and step: before the journal's coverage start, while no journal store
+was configured or the journal was the restored Postgres one, and for a governed field that
+joined the journal after its group's replay start, until every replica ran the build that
+journals it. Each leaves the recovery target not met.
+
+After an applied run, `/v1/health/ready` lists the `restore_recovery_target` check, and
+`loom doctor` prints a `last_restore` line. Both warn while the last restore missed its
+recovery target and no governance backup completed after it, naming the restore's time and
+its first reason. The check is reported and never makes a replica unready.
+
+### Widening changes after a restore
+
+A restore never makes a widening change again: a grant, a released hold, a raised quota, a
+consent, a lifted revocation. Whether it should still hold is a decision for the people who
+own it. After the restrictive records, `loom reconcile` lists each widening change the
+journal holds from the governance tables' replay start that the restored store lacks, and
+writes one `governance.restore_not_reapplied` audit event for each row of it (with
+`--apply`; a dry run says `would write`).
+
+- The check reads the restored rows before any restrictive record is made again, so a
+  version the replay writes never reads as holding a widening of another field of the same
+  row. A row written after the change was recorded holds it, or a later change of the row;
+  an older one holds it when it holds the change's values. The outbox is never asked: a
+  backup copies its tables one after another, so a restored outbox row says nothing about
+  the table the change was made in.
+- The event is filed where the change's own record was: its namespace, its org (namespace
+  `-`) or the deployment (`-`, `-`). `audit.list` shows it to the people who read that
+  scope: a namespace's readers, an org admin for the org's events, a platform admin for the
+  deployment's. A change filed on a namespace the restore lacks is filed on its org, and
+  names the namespace in `namespace_missing`.
+- Its subject names ids: the row's key, the set members the change added or removed to
+  widen access (counted where they are digests), the record and its change, never a
+  value. It names the change in plain words
+  (`label`), the dashboard control that makes it again (`control`, `—` where none does) and
+  how (`redo`). Audit log → Events prints it as "Not re-applied after a restore", with how to
+  redo it.
+- The widening part of a change that also restricted is `widening part`: a bot whose
+  ceiling lost one namespace and gained another has its loss made again and its gain
+  listed. A change that releases an earlier restriction of the same row and field names it
+  in `reverses`. A change a later restriction of the same row and field overrides names it
+  in `superseded_by`, and the report marks it `do not redo`.
+- Directory group members added and directory users added or reactivated are counted per
+  org in the report's `scim`: a full re-provisioning from the identity provider makes them
+  again.
+- A second run of the same restore (the same store and points) finds the events the first
+  one wrote and writes none again (`already written`). A restore that also restored the
+  audit log lost them, and writes them again.
+
+Redo each change through the control named, which shows its own preview before anything is
+applied. [The governance journal reference](../reference/governance-journal.md#widening-changes-and-their-redo)
+lists every kind of widening change with its control and redo.
 
 ## The Postgres journal and a ClickHouse restore
 

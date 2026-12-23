@@ -1,8 +1,9 @@
 """The restore report `loom reconcile --report <file>` writes: the points and replay starts
 it ran from, the governance journal's verification, the outbox rows it found the journal
 lacking and whether it appended them, every restrictive record it selected with what became
-of it, the erasure residue census, the document vector indexes it reset, and what the
-operator does before serving when the recovery target is not met.
+of it, every widening change the restored store lacks with the audit event that lists it,
+the windows no record covers, the erasure residue census, the document vector indexes it
+reset, and what the operator does before serving when the recovery target is not met.
 
 It names ids, kinds, scopes' orgs and namespaces and counts, never a value: a record's
 fields, a scope value or a pattern stay in the journal. The JSON and its text rendering are
@@ -19,6 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from server.cli._paths import create_private
 from server.core.backup_groups import Group
+from server.core.governance_fields import NO_CONTROL
 
 Status = Literal["would apply", "applied", "held", "skipped", "re-issue", "failed"]
 Source = Literal["journal", "outbox"]
@@ -71,6 +73,59 @@ class RecordOut(_Out):
     detail: str = Field("", max_length=500)  # the step's line: ids and reasons, never a value
 
 
+# What became of a widening change's audit event: written by this run, written by an earlier
+# run of the same restore, to write (a dry run), or failed.
+EventStatus = Literal["would write", "written", "already written", "failed"]
+
+
+class NotReapplied(_Out):
+    """A widening change the restored store lacks, one row of its record: the report's line
+    and, but for `filed` and `event`, its audit event's subject. Ids only: the key's columns
+    and the members a set gained, never a value, a label's text or a hash."""
+
+    restore_id: str
+    record_id: str
+    entry: int  # the row's place in its record
+    seq: int  # 0 for an outbox row the journal lacked
+    kind: str
+    change_id: str
+    committed_at: datetime
+    fields: list[str]  # the fields the change widened
+    ids: dict[str, str] = Field(max_length=20)
+    label: str = Field(max_length=120)
+    control: str = Field(max_length=120)
+    redo: str = Field(max_length=300)
+    self_service: bool = False
+    part: Literal["whole", "widening part"]  # the widening part of a change that also restricts
+    reverses: str = ""  # an earlier restrictive record of the same row and field
+    superseded_by: str = ""  # a later restrictive record of the same row and field
+    namespace_missing: str = ""  # the namespace it was filed on, which the restore lacks
+    filed: tuple[str, str]  # the (org, namespace) its audit event is filed on
+    event: EventStatus
+
+
+class ScimSummary(_Out):
+    """The directory changes of one org the restore lacks, which a full re-provisioning
+    from the identity provider makes again."""
+
+    org: str
+    groups: dict[str, int]  # group id -> member additions
+    users: int  # users added or reactivated
+    instruction: str = (
+        "run a full re-provisioning from the identity provider: restart provisioning, or "
+        "push the groups and users now"
+    )
+
+
+class Uncovered(_Out):
+    """A window in which a change may be in no record."""
+
+    start: datetime
+    end: datetime
+    what: str
+    checklist: list[str]
+
+
 class CensusOut(_Out):
     erasure_id: str
     rows: int
@@ -99,6 +154,12 @@ class RestoreReport(_Out):
     drained: dict[str, int] = {}  # kind -> outbox rows the journal lacked
     drain: Drain = "not appended"
     restrictive: list[RecordOut] = []
+    widening: list[NotReapplied] = []
+    widening_by_kind: dict[str, int] = {}
+    superseded: list[str] = []  # widening record ids a later restriction overrides
+    reversals: list[tuple[str, str]] = []  # (widening record id, the restrictive one it reverses)
+    scim: list[ScimSummary] = []
+    uncovered: list[Uncovered] = []
     census: list[CensusOut] = []
     # vector index table -> the scopes whose index was asked to be built again (an apply
     # under the Postgres authority)
@@ -136,6 +197,11 @@ def render_text(report: RestoreReport) -> str:
             f"  last record: seq {journal.last_record_seq}"
             + (f", committed {at.isoformat()}" if at else "")
         )
+    if at := journal.last_record_committed_at:
+        lines.append(
+            f"  changes committed after {at.isoformat()} are not in the journal: if the "
+            "journal store was unreachable before the failure, re-issue them from the checklist"
+        )
     if (chain := report.chain) is not None:
         shown = f" ({chain.shown_by})" if chain.shown_by else ""
         verdict = (
@@ -155,6 +221,10 @@ def render_text(report: RestoreReport) -> str:
                 f"  {r.kind} {r.record_id} seq {r.seq} [{r.source}, "
                 f"{'+'.join(r.groups) or 'every group'}]: {r.status}{detail}"
             )
+    lines += _widening_lines(report)
+    for u in report.uncovered:
+        lines.append(f"not covered from {u.start.isoformat()} to {u.end.isoformat()}: {u.what}")
+        lines += [f"  {step}" for step in u.checklist]
     for c in report.census:
         lines.append(f"census: erasure {c.erasure_id}: {c.rows} rows in scope")
     for table, n in sorted(report.index_resets.items()):
@@ -164,6 +234,36 @@ def render_text(report: RestoreReport) -> str:
     lines += [f"  {reason}" for reason in report.recovery_target_reasons]
     lines += report.checklist
     return "\n".join(lines) + "\n"
+
+
+def _widening_lines(report: RestoreReport) -> list[str]:
+    """The widening changes the restore did not re-apply: their counts by kind, then each
+    with the address of its audit event."""
+    if not report.widening:
+        return []
+    lines = ["widening changes not re-applied:"]
+    lines += [f"  {kind}: {n}" for kind, n in sorted(report.widening_by_kind.items())]
+    for w in report.widening:
+        org, namespace = w.filed
+        notes: list[str] = [w.part] if w.part != "whole" else []
+        if w.reverses:
+            notes.append(f"reverses {w.reverses}")
+        if w.superseded_by:
+            notes.append(f"superseded by {w.superseded_by}, do not redo")
+        if w.namespace_missing:
+            notes.append(f"namespace {w.namespace_missing} not restored")
+        shown = ", ".join(f"{k} {v}" for k, v in w.ids.items())
+        lines.append(
+            f"  {w.kind} {w.record_id}#{w.entry} ({shown}): {w.label}; event {w.event} on "
+            f"{org}/{namespace}" + (f" [{'; '.join(notes)}]" if notes else "")
+        )
+        lines.append(f"    redo: {w.redo}" + ("" if w.control == NO_CONTROL else f" ({w.control})"))
+    for s in report.scim:
+        groups = ", ".join(f"{g} +{n}" for g, n in sorted(s.groups.items()))
+        lines.append(
+            f"  directory of {s.org}: groups {groups or 'none'}, users {s.users}: {s.instruction}"
+        )
+    return lines
 
 
 def refusal(path: Path) -> str:

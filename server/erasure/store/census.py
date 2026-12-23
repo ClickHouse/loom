@@ -1368,8 +1368,8 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     # -- configuration, not content ------------------------------------------
     "loom.deployment_config": (
         "The deployment's published settings every replica checks itself against (one "
-        "JSON row, no secrets) — configuration, keyed by name, holding no memory, "
-        "conversation, document or code content."
+        "JSON row, no secrets) and the last restore's times and outcome — configuration, "
+        "keyed by name, holding no memory, conversation, document or code content."
     ),
     "loom.provider_configuration": (
         "Deployment-wide model settings and encrypted API credentials with rebuild "

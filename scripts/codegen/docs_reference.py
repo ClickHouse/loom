@@ -992,6 +992,25 @@ def render_journalled_fields() -> str:
     )
 
 
+def render_widening_redo() -> str:
+    """How each kind of widening change is made again after a restore that did not
+    re-apply it, from `governance_fields.REDO`."""
+    from server.core.governance_fields import REDO
+
+    rows = [
+        f"| `{kind}` | {_cell(redo.label)} | {_cell(redo.control)} | {_cell(redo.how)} "
+        f"| {'yes' if redo.self_service else 'no'} |"
+        for kind, redo in sorted(REDO.items())
+    ]
+    return "\n".join(
+        [
+            "| Kind | Change | Control | Redo | Self-service |",
+            "| --- | --- | --- | --- | --- |",
+            *rows,
+        ]
+    )
+
+
 RENDERERS: dict[str, Callable[[], str]] = {
     "operations": render_operations,
     "workers": render_workers,
@@ -1003,6 +1022,7 @@ RENDERERS: dict[str, Callable[[], str]] = {
     "admin_routes": render_admin_routes_table,
     "journalled_removals": render_journalled_removals,
     "journalled_fields": render_journalled_fields,
+    "widening_redo": render_widening_redo,
 }
 
 
