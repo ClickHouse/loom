@@ -44,18 +44,20 @@ function packOf({ notes, own, confident }, { query, namespace, top_k: topK, excl
   };
 }
 
-/** The answer of the server at `upstream` to the hook's own request, [status, text]. */
-async function relayed(upstream, { url, headers }, body) {
+/** The answer of the server at `upstream` to the hook's own request, [status, body]; `signal`
+ *  ends the wait for it. */
+async function relayed(upstream, { url, headers }, body, signal) {
   const kept = Object.entries(headers).filter(([name]) => /^(?:authorization|content-type|x-loom-.+)$/.test(name));
   try {
-    const res = await fetch(new URL(url, upstream), { method: "POST", headers: Object.fromEntries(kept), body });
-    return [res.status, await res.text()];
+    const res = await fetch(`${upstream}${url}`, { method: "POST", headers: Object.fromEntries(kept), body, signal });
+    return [res.status, await res.json()];
   } catch (e) {
-    return [502, JSON.stringify({ error: String(e.cause ?? e) })];
+    return [502, { error: String(e.cause ?? e) }];
   }
 }
 
-/** Start the server: `{url, requests, close}`, each request as {op, headers, body, status}. */
+/** Start the server: `{url, requests, close}`, each request as {op, headers, body, status,
+ *  answer}. */
 export async function startStub({ notes = [], own = null, confident = false, upstream = "" }) {
   const requests = [];
   const server = http.createServer(async (req, res) => {
@@ -64,11 +66,15 @@ export async function startStub({ notes = [], own = null, confident = false, ups
     const op = req.url.replace(/^\/v1\//, "");
     const request = { op, headers: req.headers, body: raw ? JSON.parse(raw) : {}, status: 200 };
     requests.push(request);
-    let text = JSON.stringify(op === "code.repos" ? { repos: [] } : {});
-    if (op === "context.pack" && upstream) [request.status, text] = await relayed(upstream, req, raw);
-    else if (op === "context.pack") text = JSON.stringify(packOf({ notes, own, confident }, request.body));
+    let answer = op === "code.repos" ? { repos: [] } : {};
+    if (op === "context.pack" && upstream) {
+      const gone = new AbortController();
+      res.on("close", () => gone.abort());
+      [request.status, answer] = await relayed(upstream, req, raw, gone.signal);
+    } else if (op === "context.pack") answer = packOf({ notes, own, confident }, request.body);
+    request.answer = answer;
     res.writeHead(request.status, { "content-type": "application/json" });
-    res.end(text);
+    res.end(JSON.stringify(answer));
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   return {

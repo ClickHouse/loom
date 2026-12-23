@@ -10,15 +10,18 @@
 // numbers show the hooks' own gates alone. `--seed` first saves the notes in two new
 // namespaces, whose names it prints; without it LOOM_NAMESPACE names the first of an earlier
 // run. Prints one JSON object on stdout and a table on stderr. Exits 0 when every gate holds,
-// 1 when one does not, and 2, with no numbers, when the run is not valid.
+// 1 when one does not, and 2, with no numbers, when the run is not valid: a hook failed, or
+// the server refused a recall, answered it in part or answered too late.
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 import { errorAsk } from "../../lib/error-signature.mjs";
 import { decodeTokenClaims, okBody, postBoundedResult } from "../../lib/loom-client.mjs";
 import { recallCounts } from "../../lib/recall-gate.mjs";
+import { readLog } from "../../lib/session-log.mjs";
 import { openSession } from "../hook-session.mjs";
 import { withTmpdir } from "../host-env.mjs";
 import { recalledKeys } from "../recalled-block.mjs";
@@ -41,8 +44,8 @@ const MODES = {
   pointers: { LOOM_PROMPT_RECALL: "topic", LOOM_PROMPT_RECALL_FORMAT: "pointers" },
 };
 const ERROR_ON = { LOOM_ERROR_RECALL: "on" };
-/** The sessions that run at once. */
-const AT_ONCE = 8;
+/** The sessions that run at once: a hook that waits for a processor misses its deadline. */
+const AT_ONCE = Math.min(8, os.cpus().length);
 
 /** The triggers a prompt's request names; an error's is `error`, a subagent's start's `subagent`. */
 const PROMPT_TRIGGERS = ["first_prompt", "prompt", "topic", "compaction"];
@@ -66,69 +69,99 @@ function recallsIn(context) {
 const agentCall = (input) =>
   `${JSON.stringify({ message: { content: [{ type: "tool_use", id: "toolu_1", name: "Agent", input }] } })}\n`;
 
-/** Play `script`, steps of {event, fields, tool, input}, as one session. `own`, `confident`
- *  and `server` are startStub's `own`, `confident` and {upstream, env}. Resolves to the
- *  requests for memory by what started them (`packs`, `errorRecalls`, `subagentRecalls`), the
- *  characters added by kind, what each recall `shown` added, at which turn and after how many
- *  compactions, and the prompts that got nothing (`silent`), by reason. */
-async function replay({ script, own, confident, env, server = {} }) {
+/** Play `script`, steps of {event, fields, tool, input}, in `session`, whose hooks ask
+ *  `stub`: what replay resolves to. Throws when a hook failed or a recall was cut short. */
+async function play(script, { session, sessionId, stub }) {
+  const shown = [];
+  let turn = 0;
+  let compactions = 0;
+  for (const { event, fields, tool, input } of script) {
+    if (event === "UserPromptSubmit") turn += 1;
+    if (event === "SubagentStart") fs.appendFileSync(session.transcript, agentCall(input));
+    const { context, outputs } = await session.fire(event, fields, { tool, input });
+    const failed = outputs.find(({ stderr }) => stderr);
+    if (failed) throw new Error(`${event}: ${failed.stderr.trim()}`);
+    if (event === "PreCompact") {
+      await session.settled();
+      compactions += 1;
+    }
+    const agent = fields.agent_id ?? "";
+    const kind = event === "SubagentStart" && { kind: "subagent" };
+    shown.push(...recallsIn(context).map((recall) => ({ turn, compactions, agent, ...recall, ...kind })));
+  }
+  const packs = stub.requests.filter(({ op }) => op === "context.pack");
+  const [silent, calls] = withTmpdir(session.tmp, () => [
+    recallCounts(sessionId).silent,
+    readLog("recall-gate", sessionId).filter(({ e }) => e === "call"),
+  ]);
+  // A recall that was cut short adds nothing, which says nothing about the hook's own rule.
+  if (calls.some(({ a }) => !a)) throw new Error("the server answered a recall too late");
+  for (const { status, answer } of packs) {
+    if (status !== 200) throw new Error(`the server answered a recall with ${status}: ${JSON.stringify(answer)}`);
+    // Past its own deadline, or with a search that failed, the server answers with what it has.
+    if (answer.coverage?.complete === false)
+      throw new Error(`the server answered a recall in part: ${answer.coverage.summary}`);
+  }
+  const startedBy = (...triggers) =>
+    packs.filter(({ headers }) => triggers.includes(headers["x-loom-recall-trigger"])).length;
+  const chars = { prompt: 0, error: 0, subagent: 0 };
+  for (const recall of shown) chars[recall.kind] += recall.chars;
+  return {
+    packs: startedBy(...PROMPT_TRIGGERS),
+    errorRecalls: startedBy("error"),
+    subagentRecalls: startedBy("subagent"),
+    chars,
+    shown,
+    silent,
+  };
+}
+
+/** Play `script` as one session of its own. `own`, `confident` and `server` are startStub's
+ *  `own`, `confident` and {upstream, env}. Resolves to the requests for memory by what
+ *  started them (`packs`, `errorRecalls`, `subagentRecalls`), the characters added by kind,
+ *  what each recall `shown` added, at which turn and after how many compactions, and the
+ *  prompts that got nothing (`silent`), by reason. */
+export async function replay({ script, own, confident, env, server = {} }) {
   const stub = await startStub({ notes: NOTES, own, confident, upstream: server.upstream });
   const sessionId = randomUUID();
   const session = await openSession({
     plugin: PLUGIN,
-    env: { LOOM_API_KEY: "test-token", LOOM_NAMESPACE: "acme", ...server.env, ...env, LOOM_BASE_URL: stub.url },
+    env: {
+      LOOM_API_KEY: "test-token",
+      LOOM_NAMESPACE: "acme",
+      // A script that threw, or that its launcher no longer waited for, says so on stderr.
+      LOOM_HOOK_DEBUG: "on",
+      ...server.env,
+      ...env,
+      LOOM_BASE_URL: stub.url,
+    },
     sessionId,
     requests: () => stub.requests.length,
   });
-  const shown = [];
-  let turn = 0;
-  let compactions = 0;
-  try {
-    for (const { event, fields, tool, input } of script) {
-      if (event === "UserPromptSubmit") turn += 1;
-      if (event === "SubagentStart") fs.appendFileSync(session.transcript, agentCall(input));
-      const { context } = await session.fire(event, fields, { tool, input });
-      if (event === "PreCompact") {
-        await session.settled();
-        compactions += 1;
-      }
-      const agent = fields.agent_id ?? "";
-      const kind = event === "SubagentStart" && { kind: "subagent" };
-      shown.push(...recallsIn(context).map((recall) => ({ turn, compactions, agent, ...recall, ...kind })));
-    }
-    const { silent } = withTmpdir(session.tmp, () => recallCounts(sessionId));
-    const packs = stub.requests.filter(({ op }) => op === "context.pack");
-    const refused = packs.find(({ status }) => status !== 200);
-    if (refused) throw new Error(`the server answered a recall with ${refused.status}`);
-    const startedBy = (...triggers) =>
-      packs.filter(({ headers }) => triggers.includes(headers["x-loom-recall-trigger"])).length;
-    const chars = { prompt: 0, error: 0, subagent: 0 };
-    for (const recall of shown) chars[recall.kind] += recall.chars;
-    return {
-      packs: startedBy(...PROMPT_TRIGGERS),
-      errorRecalls: startedBy("error"),
-      subagentRecalls: startedBy("subagent"),
-      chars,
-      shown,
-      silent,
-    };
-  } finally {
-    await session.close();
-    await stub.close();
-  }
+  // The first fault is the one thrown, and the stub closes after any: open, it holds the process.
+  const [played] = await Promise.allSettled([play(script, { session, sessionId, stub })]);
+  const [closed] = await Promise.allSettled([session.close()]);
+  await stub.close();
+  for (const { status, reason } of [played, closed]) if (status === "rejected") throw reason;
+  return played.value;
 }
 
-/** `run` over `items`, AT_ONCE of them at a time, in their order. */
-async function inTurns(items, run) {
+/** `run` over `items`, `atOnce` of them at a time, in their order. After a fault no other starts. */
+async function inTurns(items, run, { atOnce = AT_ONCE }) {
   const out = [];
   let next = 0;
   const worker = async () => {
     while (next < items.length) {
       const i = next++;
-      out[i] = await run(items[i], i);
+      try {
+        out[i] = await run(items[i], i);
+      } catch (e) {
+        next = items.length;
+        throw e;
+      }
     }
   };
-  await Promise.all(Array.from({ length: AT_ONCE }, worker));
+  await Promise.all(Array.from({ length: atOnce }, worker));
   return out;
 }
 
@@ -140,34 +173,41 @@ const failureStep = ({ command, output, is_interrupt }, fields = {}) => ({
 });
 /** The stored note of the failure `row`, the `i`th: its fix, or a wrong one. */
 const noteOf = ({ note, fix }, i) => note && { key: fix ?? `wrong/${i}`, text: note, by: "dana", date: "2026-11-20" };
+/** The stored notes by key. */
+const TEXTS = new Map([...NOTES, ...FAILURES.map(noteOf)].filter(Boolean).map(({ key, text }) => [key, text]));
 /** Whether the note of a failure is close to it: it names the command that failed, or the
- *  port, package or variable of the error. */
-export function hasCloseNote({ command, output, note = "" }) {
-  const { cause, tokens } = errorAsk({ tool_name: "Bash", tool_input: { command }, error: output }) ?? { tokens: [] };
+ *  port, package or variable of the error. Never for an interrupted command, which asks nothing. */
+export function hasCloseNote({ command, output, is_interrupt, note = "" }) {
+  const payload = { tool_name: "Bash", tool_input: { command }, error: output, is_interrupt };
+  const { cause, tokens } = errorAsk(payload) ?? { tokens: [] };
   const named = [cause, ...tokens.map(({ text }) => text)].filter(Boolean);
   return named.some((word) => note.toLowerCase().includes(word.toLowerCase()));
 }
 
 /** Every labelled failure with how often it `asked` memory and the `key` it was shown. */
 const replayFailures = (server) =>
-  inTurns(FAILURES, async (row, i) => {
-    const { errorRecalls, shown } = await replay({
-      script: [failureStep(row)],
-      own: noteOf(row, i),
-      confident: !row.fix,
-      env: ERROR_ON,
-      server: row.fix ? server.fixes : server.notes,
-    });
-    return { ...row, asked: errorRecalls, key: shown[0]?.keys[0] ?? "" };
-  });
+  inTurns(
+    FAILURES,
+    async (row, i) => {
+      const { errorRecalls, shown } = await replay({
+        script: [failureStep(row)],
+        own: noteOf(row, i),
+        confident: !row.fix,
+        env: ERROR_ON,
+        server: row.fix ? server.fixes : server.notes,
+      });
+      return { ...row, asked: errorRecalls, key: shown[0]?.keys[0] ?? "" };
+    },
+    server,
+  );
 
-/** One failure with a fix, twice in a session: in the main thread (`twice`), in a subagent and
- *  then in the main thread (`subagent`), and on both sides of a compaction (`compacted`); and
- *  six failures of one session (`six`), the first with a note longer than a record may be. */
-async function replayRepeats(server) {
-  const rows = FAILURES.filter(({ fix }) => fix).slice(0, 6);
+/** The first of `rows`, failures that brought their fix, twice in a session: in the main
+ *  thread (`twice`), in a subagent and then in the main thread (`subagent`), and on both sides
+ *  of a compaction (`compacted`); and six of them in one session (`six`), the first with a
+ *  note longer than a record may be. */
+async function replayRepeats(rows, server) {
   const own = noteOf(rows[0]);
-  const steps = rows.map((row) => failureStep(row));
+  const steps = rows.slice(0, 6).map((row) => failureStep(row));
   const [main] = steps;
   const compaction = { event: "PreCompact", fields: { trigger: "auto" } };
   const cases = {
@@ -176,14 +216,17 @@ async function replayRepeats(server) {
     compacted: { script: [main, compaction, main], own },
     six: { script: steps, own: { ...own, text: `${own.text} ${"Its log says when it is ready. ".repeat(40)}` } },
   };
-  const results = await inTurns(Object.values(cases), (session) =>
-    replay({ ...session, confident: true, env: ERROR_ON, server: server.fixes }),
+  const results = await inTurns(
+    Object.values(cases),
+    (session) => replay({ ...session, confident: true, env: ERROR_ON, server: server.fixes }),
+    server,
   );
   return Object.fromEntries(Object.keys(cases).map((name, i) => [name, results[i]]));
 }
 
 /** Every replay, for the GATES. `server`: what answers the failures without a fix and the
- *  sessions (`notes`), and those with one (`fixes`); the stub by default. */
+ *  sessions (`notes`), and those with one (`fixes`), and how many sessions it takes `atOnce`;
+ *  the stub by default. */
 export async function measure(server = {}) {
   const cases = Object.keys(MODES).flatMap((mode) => ["off", "on"].map((error) => ({ mode, error, script: SESSION })));
   cases.push({ mode: "topic", error: "off", script: NINE_TOPICS });
@@ -192,16 +235,18 @@ export async function measure(server = {}) {
   // The client starts a subagent again when it goes on with it.
   const task = { ...first, fields: { prompt: start.input.prompt } };
   cases.push({ mode: "first", error: "off", script: [task, start, start] });
-  const results = await inTurns(cases, async ({ mode, error, script }) => {
+  const played = async ({ mode, error, script }) => {
     const env = { ...MODES[mode], LOOM_ERROR_RECALL: error };
     return { mode, error, ...(await replay({ script, env, server: server.notes })) };
-  });
+  };
+  const results = await inTurns(cases, played, server);
   const [nineTopics, resumed] = results.slice(-2);
   const sessions = results.slice(0, -2);
   if (!sessions.some(({ packs }) => packs)) throw new Error("no prompt asked for a recall");
   const failures = await replayFailures(server);
-  if (!failures.some(({ asked }) => asked)) throw new Error("no failure asked for a recall");
-  return { sessions, nineTopics, resumed, failures, repeats: await replayRepeats(server) };
+  const fixed = failures.filter(({ fix, key }) => fix && key === fix);
+  if (!fixed.length) throw new Error("no failure brought its fix");
+  return { sessions, nineTopics, resumed, failures, repeats: await replayRepeats(fixed, server) };
 }
 
 /** What the failures brought: those without a fix, those of them with a close and wrong note
@@ -238,6 +283,8 @@ function givenAgain({ shown }) {
 /** Whether a recall of a session in `mode` adds more than its kind may. */
 const tooLong = (mode, { kind, chars, recordChars }) =>
   kind === "error" ? recordChars > 800 : chars > 1600 || (mode === "pointers" && recordChars > 700);
+
+const lookups = ({ errorRecalls, shown }) => `${errorRecalls} lookups, ${shown.length} records`;
 
 /** What the replays hold, by name: each gate gives the faults it finds in measure's result. */
 export const GATES = {
@@ -276,9 +323,13 @@ export const GATES = {
       : [];
   },
   "a subagent has its own list: it gets what the main thread has, and nothing twice": ({ resumed }) => {
-    const [main, ...starts] = resumed.shown;
-    const own = starts.length === 1 && starts[0].keys.some((key) => main.keys.includes(key));
-    return own && resumed.subagentRecalls === 2 ? [] : resumed.shown.map(({ kind, keys }) => `${kind}: ${keys}`);
+    const { subagentRecalls, shown } = resumed;
+    const [main, start] = shown;
+    const kinds = shown.map(({ kind }) => kind).join();
+    const own = kinds === "prompt,subagent" && start.keys.some((key) => main.keys.includes(key));
+    return own && subagentRecalls === 2
+      ? []
+      : [`${subagentRecalls} starts asked`, ...shown.map(({ kind, keys }) => `${kind}: ${keys}`)];
   },
   "the plain assertion failures send nothing, nor does an interrupted command": ({ failures }) =>
     failures
@@ -287,7 +338,7 @@ export const GATES = {
   "a failure without a fix stays silent": ({ failures }) => {
     const { noFix } = rates(failures);
     const shown = failures.filter(({ fix, key }) => !fix && key);
-    return noFix.n <= noFix.of * 0.02 ? [] : shown.map(({ command, key, note }) => `${command}: ${key} ${note}`);
+    return noFix.n <= noFix.of * 0.02 ? [] : shown.map(({ command, key }) => `${command}: ${key} ${TEXTS.get(key)}`);
   },
   "a failure with a fix brings it": ({ failures }) => {
     const { fix } = rates(failures);
@@ -295,11 +346,11 @@ export const GATES = {
     return fix.n >= fix.of * 0.7 ? [] : missed.map(({ command, key }) => `${command}: ${key || "nothing"}`);
   },
   "a failure is looked up once": ({ repeats: { twice } }) =>
-    twice.errorRecalls === 1 && twice.shown.length === 1 ? [] : [`${twice.errorRecalls} lookups`],
+    twice.errorRecalls === 1 && twice.shown.length === 1 ? [] : [lookups(twice)],
   "a subagent's lookup leaves the main thread its own": ({ repeats: { subagent } }) =>
-    subagent.errorRecalls === 2 && subagent.shown.length === 2 ? [] : [`${subagent.errorRecalls} lookups`],
+    subagent.errorRecalls === 2 && subagent.shown.length === 2 ? [] : [lookups(subagent)],
   "after a compaction a signature is asked again": ({ repeats: { compacted } }) =>
-    compacted.errorRecalls === 2 && compacted.shown.length === 2 ? [] : [`${compacted.errorRecalls} lookups`],
+    compacted.errorRecalls === 2 && compacted.shown.length === 2 ? [] : [lookups(compacted)],
 };
 
 /** The gates measure's result does not hold, each with its faults. */
@@ -387,11 +438,13 @@ async function save(notes, { upstream, env }) {
 /** measure's `server` for the one at `url`: a namespace with the notes and every wrong note
  *  of the failures, and one with the notes and every fix. */
 async function realServer(url, seed) {
+  if (!url) throw new Error("--server names no URL");
   const { LOOM_API_KEY, LOOM_NAMESPACE } = process.env;
   const name = seed ? `recall-replay-${randomUUID().slice(0, 8)}` : LOOM_NAMESPACE;
   if (!LOOM_API_KEY || !name) throw new Error("LOOM_API_KEY, and LOOM_NAMESPACE or --seed, are not set");
   const at = (namespace) => ({ upstream: url, env: { LOOM_API_KEY, LOOM_NAMESPACE: namespace } });
-  const server = { notes: at(name), fixes: at(`${name}-fixes`) };
+  // Its answers have a deadline too: one session asks it at a time.
+  const server = { notes: at(name), fixes: at(`${name}-fixes`), atOnce: 1 };
   if (seed) {
     console.error(`the notes are in the namespaces ${name} and ${name}-fixes`);
     // The note of an interrupted command would fix it, and so another row's failure too.
@@ -406,7 +459,9 @@ async function realServer(url, seed) {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
     const { values } = parseArgs({ options: { server: { type: "string" }, seed: { type: "boolean" } } });
-    const printed = report(await measure(values.server && (await realServer(values.server, values.seed))));
+    if (values.seed && !values.server) throw new Error("--seed needs --server <url>");
+    const url = values.server?.replace(/\/+$/, "");
+    const printed = report(await measure(url === undefined ? {} : await realServer(url, values.seed)));
     console.log(JSON.stringify(printed));
     console.error(table(printed));
     process.exitCode = printed.broken.length ? 1 : 0;

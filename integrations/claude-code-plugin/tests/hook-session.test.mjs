@@ -13,6 +13,7 @@ import { openSession } from "./hook-session.mjs";
 import { withEnv } from "./host-env.mjs";
 import { startStub } from "./replay/stub.mjs";
 
+const PLUGIN = fileURLToPath(new URL("..", import.meta.url));
 const json = (text) => JSON.stringify({ hookSpecificOutput: { additionalContext: text } });
 
 /** A session of a plugin whose hooks at each event of `hooks` run the given scripts. */
@@ -105,10 +106,19 @@ test("a session has settled once its detached jobs are done", async (t) => {
   await waited;
 });
 
+test("a session that does not settle says what is left, and leaves no directory", async (t) => {
+  const { tmp, close } = await openSession({ plugin: PLUGIN, sessionId: "s1" });
+  fs.writeFileSync(path.join(tmp, "loom-record-Stop-1-2.json"), "{}");
+  let now = Date.now();
+  t.mock.method(Date, "now", () => (now += 60_000));
+  await assert.rejects(close(), /did not settle: \["loom-record-Stop-1-2\.json"\]/);
+  assert.equal(fs.existsSync(path.dirname(tmp)), false);
+});
+
 test("the plugin's own start prints no one-time notice in a checkout whose remote is given", async (t) => {
   const stub = await startStub({});
   const opened = await openSession({
-    plugin: fileURLToPath(new URL("..", import.meta.url)),
+    plugin: PLUGIN,
     sessionId: "s2",
     env: { LOOM_BASE_URL: stub.url, LOOM_API_KEY: "test-token" },
     origin: "https://github.com/example/app.git",
