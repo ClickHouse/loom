@@ -23,7 +23,10 @@ checkout, `loom` first loads the `.env` in the working directory (or the file
 matters for provider keys: an embedding command run from a checkout without the
 key its embedder needs stops with an error that names the key, and writes nothing.
 A file it cannot read or decode, or with a value the environment refuses (a NUL
-byte), stops the command with exit code 2 and `✗ cannot load <file>: <error>`.
+byte), stops the command with exit code 2 and `✗ cannot load <file>: <error>`. `loom lite`
+and the Python SDK's commands skip that load: an SDK command reads its session, and Lite
+reads `loom.env` in its data directory (or the file `LOOM_ENV_FILE` names), which stops
+it the same way when it cannot be read or decoded.
 
 Commands fall into three kinds:
 

@@ -706,8 +706,7 @@ async def _emit_initialize_event(auth: Any, client_name: str | None) -> None:
         log.warning("initialize ledger row failed (non-fatal): %s", e)
 
 
-# What reading the caller's repositories may add to the handshake.
-# not a setting: a read that outlasts it leaves the instructions without a repository
+# not a setting: what reading the caller's repositories may add to the handshake
 _CONNECTION_WAIT_S = 1.0
 
 

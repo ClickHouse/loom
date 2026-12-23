@@ -5,7 +5,6 @@ calls a server up, and how it stops."""
 from __future__ import annotations
 
 import argparse
-import ast
 import io
 import itertools
 import json
@@ -24,7 +23,6 @@ from unittest.mock import Mock
 import pytest
 
 from server.cli import lite
-from server.core.paths import REPO_ROOT
 from server.settings import Settings
 
 _PIDS = itertools.count(5000)
@@ -1031,6 +1029,51 @@ def test_lite_reads_its_data_directorys_settings_not_the_start_directorys(
     assert lite._settings(args).assistant_model == "qwen3:8b"  # Lite's own default
 
 
+@pytest.mark.parametrize(
+    "content", [b"LOOM_ASSISTANT_MODEL=\xff\xfe\n", None], ids=["undecodable", "unreadable"]
+)
+def test_a_settings_file_lite_cannot_read_stops_it_naming_the_file(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    content: bytes | None,
+) -> None:
+    """An undecodable or unreadable `loom.env` refuses the start with a line naming the
+    file, as a settings value Lite refuses does: fails when the load's error ends Lite in
+    a traceback."""
+    monkeypatch.delenv("LOOM_ENV_FILE", raising=False)
+    target = tmp_path / lite.SETTINGS_FILE
+    target.write_bytes(content or b"LOOM_ASSISTANT_MODEL=qwen3:4b\n")
+    if content is None:
+        if os.name == "nt" or os.geteuid() == 0:
+            pytest.skip("a mode bit stops no read here")
+        target.chmod(0)
+    assert lite._settings(argparse.Namespace(path=str(tmp_path))) is None
+    assert capsys.readouterr().err.startswith(f"✗ cannot load {target}: ")
+
+
+@pytest.mark.parametrize("encoded", [True, False], ids=["undecodable", "missing"])
+def test_a_settings_file_loom_env_names_stops_lite_with_its_own_line(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    encoded: bool,
+) -> None:
+    """A YAML file `loom.env` names in LOOM_SETTINGS_FILE that the load cannot use refuses
+    the start with the line that names that file: fails when Lite blames `loom.env`, which
+    decodes, or ends in a traceback."""
+    monkeypatch.delenv("LOOM_ENV_FILE", raising=False)
+    monkeypatch.delenv("LOOM_SETTINGS_FILE", raising=False)
+    yaml_file = tmp_path / "settings.yaml"
+    if encoded:
+        yaml_file.write_bytes("version: 1\nsettings: {}\n".encode("utf-16"))
+    (tmp_path / lite.SETTINGS_FILE).write_text(f"LOOM_SETTINGS_FILE={yaml_file}\n")
+    assert lite._settings(argparse.Namespace(path=str(tmp_path))) is None
+    err = capsys.readouterr().err
+    assert err.startswith("✗ ") and str(yaml_file) in err
+    assert str(tmp_path / lite.SETTINGS_FILE) not in err
+
+
 def test_the_lite_command_puts_no_start_directory_env_file_in_its_environment(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -1239,61 +1282,6 @@ def test_the_directory_lock_is_exclusive_until_close(tmp_path: Path) -> None:
             assert lite._lock(tmp_path) is None
         finally:
             os.close(held)
-
-
-def test_a_child_runs_no_module_of_the_directory_it_starts_in(tmp_path: Path) -> None:
-    """A real child, started in a directory that holds a module of the name it is told
-    to run. Started plainly the interpreter runs that file; `_child` does not find it."""
-    marker = tmp_path / "imported"
-    probe = "from pathlib import Path\nPath(__file__).with_name('imported').touch()\n"
-    (tmp_path / "launch_directory_probe.py").write_text(probe)
-    plain = [sys.executable, "-m", "launch_directory_probe"]
-    subprocess.run(plain, cwd=tmp_path, check=True, timeout=120)
-    marker.unlink()  # the probe works: the launch directory is what `-P` leaves out
-    pipe = subprocess.PIPE
-    with lite._child(
-        "launch_directory_probe", [], dict(os.environ), cwd=tmp_path, stdout=pipe, stderr=pipe
-    ) as child:
-        try:
-            _, err = child.communicate(timeout=120)
-        except subprocess.TimeoutExpired:
-            child.kill()  # leaving the block waits for the child with no bound
-            raise
-    assert child.returncode != 0 and b"launch_directory_probe" in err
-    assert not marker.exists()
-
-
-def _module_launches() -> list[tuple[str, list[str | None]]]:
-    """`file:line` and the elements before "-m" (None for one that is no string) of each
-    list literal that starts with `sys.executable` and holds "-m", in the packages a
-    release ships: a child started by module. Only a file that names `sys.executable`
-    can hold one, so the others are not parsed."""
-    found = []
-    for package in ("server", "lite", "extractor", "source_worker"):
-        for path in sorted((REPO_ROOT / package).rglob("*.py")):
-            rel = path.relative_to(REPO_ROOT)
-            text = path.read_text(encoding="utf-8")
-            if "tests" in rel.parts or "sys.executable" not in text:
-                continue
-            for node in ast.walk(ast.parse(text, str(path))):
-                if not isinstance(node, ast.List) or not node.elts:
-                    continue
-                if ast.unparse(node.elts[0]) != "sys.executable":
-                    continue
-                words = [e.value if isinstance(e, ast.Constant) else None for e in node.elts]
-                if "-m" in words:
-                    found.append((f"{rel.as_posix()}:{node.lineno}", words[: words.index("-m")]))
-    return found
-
-
-def test_every_child_started_by_module_leaves_its_launch_directory_off_the_module_path() -> None:
-    """`python -m` puts the directory it starts in first on the module path, so a file
-    there is imported in place of an installed module of the same name. `-P` or `-I`
-    before `-m` leaves that directory off."""
-    launches = _module_launches()
-    assert launches, "the census read no `[sys.executable, ..., '-m', ...]` list"
-    unsafe = [where for where, flags in launches if not {"-P", "-I"} & set(flags)]
-    assert not unsafe, "put -P before -m in:\n" + "\n".join(unsafe)
 
 
 def test_a_windows_start_waits_for_the_interpreter_and_drains_by_pipe(

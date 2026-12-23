@@ -426,3 +426,179 @@ tests:
       - eval_time: 20m
         alertname: LoomRateLimiterAdmittedOnError
         exp_alerts: []
+
+  - name: only the latest check counts across a lease change
+    interval: 1m
+    input_series:
+      - series: loom_sli_namespace_check_time_seconds{job="loom/loom.loom",instance="old"}
+        values: 0+60x12 720x18
+      - series: loom_sli_degraded_namespaces{job="loom/loom.loom",instance="old",reason="server"}
+        values: 2x30
+      - series: loom_sli_namespace_check_time_seconds{job="loom/loom.loom",instance="worker"}
+        values: _x12 780+60x17
+      - series: loom_sli_degraded_namespaces{job="loom/loom.loom",instance="worker",reason="server"}
+        values: _x12 0x17
+      - series: loom_sli_degraded_namespaces{job="loom/loom.loom",instance="worker",reason="latency"}
+        values: _x12 2x17
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: LoomNamespacesDegraded
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: LoomNamespacesDegraded
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+              reason: server
+            exp_annotations:
+              summary: Namespace degradation (server) affects 2 namespaces
+              description: The last 15 minutes show over 10% server faults or over 10% slow successes. Find the affected namespaces in the request ledger.
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomnamespacesdegraded
+      - eval_time: 15m
+        alertname: LoomNamespacesDegraded
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: LoomNamespacesDegraded
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+              reason: latency
+            exp_annotations:
+              summary: Namespace degradation (latency) affects 2 namespaces
+              description: The last 15 minutes show over 10% server faults or over 10% slow successes. Find the affected namespaces in the request ledger.
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomnamespacesdegraded
+
+  - name: a frozen check expires even if the bridge still exports it
+    interval: 1m
+    input_series:
+      - series: loom_process_open_fds_ratio{job="loom/loom.loom",instance="worker"}
+        values: 40x45
+      - series: loom_sli_namespace_check_time_seconds{job="loom/loom.loom",instance="worker"}
+        values: "0x40"
+      - series: loom_sli_degraded_namespaces{job="loom/loom.loom",instance="worker",reason="server"}
+        values: 2x40
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoomNamespacesDegraded
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: LoomNamespaceCheckStale
+        exp_alerts: []
+      - eval_time: 26m
+        alertname: LoomNamespaceCheckStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+            exp_annotations:
+              summary: Loom has no recent namespace health check
+              description: Check the workers lease and the namespace health query before relying on namespace counts.
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomnamespacecheckstale
+
+  - name: a missing check warns while the process exports
+    interval: 1m
+    input_series:
+      - series: loom_process_open_fds_ratio{job="loom/loom.loom",instance="worker"}
+        values: 40x45
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: LoomNamespaceCheckStale
+        exp_alerts: []
+      - eval_time: 26m
+        alertname: LoomNamespaceCheckStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+            exp_annotations:
+              summary: Loom has no recent namespace health check
+              description: Check the workers lease and the namespace health query before relying on namespace counts.
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomnamespacecheckstale
+
+  - name: a counter reset is quiet and lost rows count by reason
+    interval: 1m
+    input_series:
+      - series: loom_ledger_dropped_total{job="loom/loom.loom",instance="worker",reason="flush_failed"}
+        values: 8x6 0x10 2x24
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: LoomLedgerDropped
+        exp_alerts: []
+      - eval_time: 22m
+        alertname: LoomLedgerDropped
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+              reason: flush_failed
+            exp_annotations:
+              summary: Loom lost ledger rows (flush_failed)
+              description: The ledger lost rows in the last 15 minutes. Namespace counts and SLO history can undercount requests.
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomledgerdropped
+      - eval_time: 38m
+        alertname: LoomLedgerDropped
+        exp_alerts: []
+
+  - name: a sustained rollup delay with a live storage probe
+    interval: 1m
+    input_series:
+      - series: loom_process_open_fds_ratio{job="loom/loom.loom",instance="worker"}
+        values: 40x40
+      - series: loom_sli_namespace_check_time_seconds{job="loom/loom.loom",instance="old"}
+        values: "0x40"
+      - series: loom_sli_rollup_lag_s_seconds{job="loom/loom.loom",instance="old"}
+        values: 90x40
+      - series: loom_sli_namespace_check_time_seconds{job="loom/loom.loom",instance="worker"}
+        values: 0+60x40
+      - series: loom_sli_rollup_lag_s_seconds{job="loom/loom.loom",instance="worker"}
+        values: 90x8 700x20 95x11
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: LoomSliRollupStalled
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: LoomSliRollupStalled
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+            exp_annotations:
+              summary: Loom request rollup is behind or missing
+              description: The storage probe runs but has no SLI mark within ten minutes. Check the refresh before reading recent SLO history.
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomslirollupstalled
+      - eval_time: 35m
+        alertname: LoomSliRollupStalled
+        exp_alerts: []
+
+  - name: a missing rollup on the new leader warns even when the previous series remains
+    interval: 1m
+    input_series:
+      - series: loom_process_open_fds_ratio{job="loom/loom.loom",instance="worker"}
+        values: 40x40
+      - series: loom_sli_namespace_check_time_seconds{job="loom/loom.loom",instance="old"}
+        values: "0x40"
+      - series: loom_sli_rollup_lag_s_seconds{job="loom/loom.loom",instance="old"}
+        values: 90x40
+      - series: loom_sli_namespace_check_time_seconds{job="loom/loom.loom",instance="worker"}
+        values: 0+60x40
+      - series: loom_sli_rollup_lag_s_seconds{job="loom/loom.loom",instance="worker"}
+        values: 90x8 stale _x19 95x11
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: LoomSliRollupStalled
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: LoomSliRollupStalled
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+            exp_annotations:
+              summary: Loom request rollup is behind or missing
+              description: The storage probe runs but has no SLI mark within ten minutes. Check the refresh before reading recent SLO history.
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomslirollupstalled
+      - eval_time: 35m
+        alertname: LoomSliRollupStalled
+        exp_alerts: []

@@ -73,8 +73,8 @@ class ReadableCode:
     repositories: tuple[ReadableRepo, ...]  # by name
 
 
-# How long a caller granted a second repository keeps the first as its default.
-# not a setting: each answer names the repository, and the gate decides each call
+# not a setting: how long a caller granted a second repository keeps the first as its
+# default; each answer names the repository, and the gate decides each call.
 READABLE_TTL_S: Final = 60.0
 # By org, token id and subject: a trusted caller's one token acts for many.
 _readable: TtlCache[tuple[str, str, str], ReadableCode] = TtlCache(

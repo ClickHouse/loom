@@ -165,6 +165,8 @@ async def test_a_batch_that_brings_the_text_back_does_not_confirm_it() -> None:
 NOT_A_HEAD_READ = {
     # the attested decisions with no review record yet
     "server/memory/store/decision_reviews.py": {"attested_without_records"},
+    # what a person's own edit writes over a text a person verified
+    "server/memory/domain/protection.py": {"vouched"},
     # what a run wrote, to keep or expire: an attested row stays
     "server/memory/app/run_retention.py": {"load_run_rows"},
 }

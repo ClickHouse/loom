@@ -58,6 +58,7 @@ from server.memory.app import conflicts as _conflicts
 from server.memory.app import handlers as _mem
 from server.memory.app import kind_status, upstream, webhooks
 from server.memory.app import ops as _ops
+from server.memory.app import provenance as app_provenance
 from server.memory.app import set_chunks as _set_chunks
 from server.memory.app import write as write_mod
 from server.memory.app.kind_records import require_kinds_open
@@ -464,6 +465,9 @@ async def handle_memory_move(input: MemoryMoveInput) -> MemoryMoveOutput:
         set_input._trace = trace
     # The row goes on applying where it did, whatever scope the same text has at the new key.
     set_input._states_scope = True
+    if served_content_sha256(set_input.value) == served_content_sha256(source.value):
+        # The text keeps the pin it had, whoever renames it.
+        set_input._carried_pin = await app_provenance.carried_pin(source)
     try:
         # Without a redirect the source is deleted next: the move adds no head, so it
         # is admitted whatever the org holds.
