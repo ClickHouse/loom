@@ -466,6 +466,7 @@ server/memory/app/chunk_projection.py::_embed_chunks::2                         
 server/memory/app/chunk_projection.py::write_memory_chunks::1                          write
 server/memory/app/code_grounding.py::_authorized_code_target::2                        write
 server/memory/app/code_link_cursors.py::_drop_queue_view::1                            logged_only_nonanswer
+server/memory/app/code_link_deps.py::follow_dependencies::1                            logged_only_nonanswer  # the code-link worker's pass: a repository's callees not followed are noted on the pass, and the next pass resumes them
 server/memory/app/code_link_lag.py::refresh::1                                         logged_only_nonanswer
 server/memory/app/code_link_policy.py::_revise::1                                      logged_only_nonanswer
 server/memory/app/code_link_policy.py::apply_policies::2                               logged_only_nonanswer

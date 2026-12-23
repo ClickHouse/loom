@@ -190,6 +190,9 @@ BASELINE = {
     "server/live/domain/promql.py": 2,
     "server/memory/app/apply.py": 1,
     "server/memory/app/blacklist.py": 1,
+    # A leg's failure in the pass's error list (`PassResult.failed`), which the worker logs
+    # and whose length alone the pass's outcome holds.
+    "server/memory/app/code_link_deps.py": 1,
     "server/memory/app/code_link_policy.py": 2,
     "server/memory/app/code_link_recheck.py": 1,
     "server/memory/app/code_links.py": 2,

@@ -42,8 +42,10 @@ from server.knowledge.domain.source_links import document_addresses
 from server.knowledge.store import item_links as store
 from server.settings import settings
 
-# not settings: candidates read per page, and pages one filter reads
+# The candidates one page reads.
 WITNESS_CANDIDATES: Final = 1_000
+# not a setting: the pages one filter reads; with the page's size it is the 20,000
+# candidates `not_linked` is documented to read before it refuses
 WITNESS_PAGES_MAX: Final = 20
 # What a search past a bound narrows by.
 NARROW: Final = "kinds, sources, tags, uri_prefix or dates"
