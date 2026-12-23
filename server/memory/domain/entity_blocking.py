@@ -53,13 +53,17 @@ WINDOW_MIN_LEN: Final = 10
 WINDOW_SPAN: Final = 2
 # Hyphen first: the same text is a character class in Python and in ClickHouse's RE2.
 TOKEN_SPLIT: Final = re.compile(r"[-/._ ]+")
+# A longer form is filed and read at this length: writes bound a name (MAX_ENTITY_CHARS),
+# but a map row can predate the bound.
+# not a setting: the largest value of the UInt16 `clen` column
+MAX_CLEN: Final = 65535
 # The lengths a key that is no window matches.
-ANY_LENGTH: Final = (0, 65535)
+ANY_LENGTH: Final = (0, MAX_CLEN)
 
 
 class NameKey(NamedTuple):
     """One key a stored name is filed under. `clen` is the length of the form a window
-    key was cut from, else the length of the name."""
+    key was cut from, else the length of the name, at most `MAX_CLEN`."""
 
     kind: KeyKind
     key: str
@@ -81,7 +85,7 @@ class QueryKey(NamedTuple):
 
 def name_keys(name: str) -> list[NameKey]:
     """The keys the stored name `name` (a canonical entity name) is filed under."""
-    n = len(name)
+    n = _clen(len(name))
     compact = compact_canonical(name)
     keys = [NameKey("c", compact, n)] if compact else []
     kind = identifier_kind(name)
@@ -93,7 +97,9 @@ def name_keys(name: str) -> list[NameKey]:
         elif kind == "error":
             keys.append(NameKey("e", error_key(key), n))
     else:
-        keys += (NameKey(kind_, key_, len(form)) for kind_, key_, form in _ends(name, compact))
+        keys += (
+            NameKey(kind_, key_, _clen(len(form))) for kind_, key_, form in _ends(name, compact)
+        )
     whole, *parts = token_keys(name)
     keys.append(NameKey("w", whole, n))
     keys += (NameKey("t", part, n) for part in parts)
@@ -104,7 +110,7 @@ def query_keys(mention: str) -> list[QueryKey]:
     """The keys the new name `mention` reads: its own `c`, `i` and `e` keys; the `x` key
     that finds it under a longer root; a file's shorter roots and its cuts inside its
     last segment, as `i` and `w` keys; and the window keys of a name that is no
-    identifier, at its own length and `WINDOW_SPAN` either side."""
+    identifier, at its own length and `WINDOW_SPAN` either side, at most `MAX_CLEN`."""
     compact = compact_canonical(mention)
     keys = [QueryKey("c", compact, *ANY_LENGTH)] if compact else []
     kind = identifier_kind(mention)
@@ -123,7 +129,7 @@ def query_keys(mention: str) -> list[QueryKey]:
                 )
     else:
         keys += (
-            QueryKey(kind_, key_, len(form) - WINDOW_SPAN, len(form) + WINDOW_SPAN)
+            QueryKey(kind_, key_, _clen(len(form) - WINDOW_SPAN), _clen(len(form) + WINDOW_SPAN))
             for kind_, key_, form in _ends(mention, compact)
         )
     if "/" in key:
@@ -159,6 +165,11 @@ def matched(keys: list[QueryKey], filed: list[tuple[str, str, int, str]]) -> set
         if bounds is not None and bounds[0] <= clen <= bounds[1]:
             out.add(name)
     return out
+
+
+def _clen(length: int) -> int:
+    """`length` as the `clen` column holds it."""
+    return min(length, MAX_CLEN)
 
 
 def _ends(name: str, compact: str) -> list[tuple[KeyKind, str, str]]:
