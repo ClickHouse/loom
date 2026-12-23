@@ -17,6 +17,7 @@ from contextlib import nullcontext, suppress
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from server.auth import fanout, reach, sharing
+from server.auth.context import current_auth
 from server.auth.fanout import AudienceCut, Split
 from server.core import cut_deadline, ifc, request_work, scan_slots
 from server.core.background import gather_or_cancel
@@ -71,6 +72,7 @@ from server.knowledge.app import (
     lifecycle,
     links_read,
     live_search,
+    permission_recheck,
     rewrite_leg,
     source_filter,
     source_publication,
@@ -256,21 +258,33 @@ class _SearchRenderer:
             all_hits = _collapse_by_section(all_hits)
         ordered = literal_first(noise_last(all_hits))
         seen = hit_copies.seen_copies(self.input, ordered)
-        top, position, no_created_at = self._served_page(
+        page, cut, position, no_created_at = self._served_page(
             ordered, edge, head.replaced, head.lifecycles, seen
         )
-        if self.input.narrow_spans and top:
-            await _narrow_spans(self.embedder, self.query_vec, top, proofs=proofs)
-        top = await dressed_hits(
-            self.input,
-            top,
-            documents=self.document_fields,
-            lmap=head.lifecycles,
-            read_lifecycles=option == "include" and head.lifecycles is lmap,
-            proofs=proofs,
-            keep_order=self.input.order != "relevance",
-            filled=head.found,
-        )
+
+        async def dress(hits: list[_SearchHit], recheck: int = 0) -> list[_SearchHit]:
+            # The copies a page ordered by date serves again are narrowed and dressed as
+            # the page is.
+            if self.input.narrow_spans and hits:
+                await _narrow_spans(self.embedder, self.query_vec, hits, proofs=proofs)
+            return await dressed_hits(
+                self.input,
+                hits,
+                documents=self.document_fields,
+                lmap=head.lifecycles,
+                read_lifecycles=option == "include" and head.lifecycles is lmap,
+                proofs=proofs,
+                keep_order=self.input.order != "relevance",
+                filled=head.found,
+                recheck=recheck,
+            )
+
+        rechecked = top = await dress(page, recheck=self.input.recheck_permissions)
+        denied: set[Key] = set()
+        if self.input.order == "recent" and self.input.recheck_permissions:
+            # Read once, for the copies served again and the cursor alike.
+            gone, denied = permission_recheck.left_out(page, rechecked, current_auth())
+            top = await _with_readable_copies(self.input, cut, gone, denied, rechecked, dress)
         missed = _missed(
             self.input, top, skipped=bool(self.skipped), dropped=bool(dropped or archived)
         )
@@ -312,13 +326,13 @@ class _SearchRenderer:
         if self.input.order == "recent":
             # Set, null included, only by a search ordered by date: the answer of a
             # ranked search, which is not paged, carries no such key.
-            output.next_cursor = (
-                None
-                if position is None
-                else search_cursor.encode(position, _cursor_digest(self.input))
-            )
+            output.next_cursor = _next_cursor(self.input, cut, denied, position)
         output._query_vec, output._missed = self.query_vec, missed
         output._seen_copies = seen
+        if self.input.recheck_permissions:
+            output._coverage_notes.add(
+                permission_recheck.page_notes(self.input.recheck_permissions, top, current_auth())
+            )
         return output
 
     def _served_page(
@@ -328,10 +342,11 @@ class _SearchRenderer:
         replaced: Mapping[Document, Document],
         lifecycles: lifecycle_domain.LifecycleMap | None,
         seen: frozenset[CopyKey],
-    ) -> tuple[list[_SearchHit], Position | None, int]:
-        """The page of `ordered` served, the position a search ordered by date continues
-        from (`_page`) and the documents with no creation time it left out for good
-        (`_uncreated_skipped`). In relevance order the copies fold, the seen hits drop and
+    ) -> tuple[list[_SearchHit], list[_SearchHit], Position | None, int]:
+        """The page of `ordered` served, the hits it was cut to before their copies fold
+        (in relevance order, the page itself), the position a search ordered by date
+        continues from (`_page`) and the documents with no creation time it left out for
+        good (`_uncreated_skipped`). In relevance order the copies fold, the seen hits drop and
         the documents collapse over the whole head before the cut, so the page still
         fills (`hit_copies.serve`), and the passages bots or agents wrote are ordered
         (`machine_order`) before the documents with no creation time are taken off, so
@@ -357,11 +372,10 @@ class _SearchRenderer:
         uncreated: list[tuple[int, _SearchHit]] = []
         if creation_filter:
             ordered, uncreated = _created_only(ordered)
-        top, position = _page(input, ordered, edge)
-        no_created_at = _uncreated_skipped(input, uncreated, top, len(ordered), position)
-        if recent:
-            top = hit_copies.serve_page(input, top)
-        return top, position, no_created_at
+        cut, position = _page(input, ordered, edge)
+        no_created_at = _uncreated_skipped(input, uncreated, cut, len(ordered), position)
+        top = hit_copies.serve_page(input, cut) if recent else cut
+        return top, cut, position, no_created_at
 
     async def _head(
         self, hits: list[_SearchHit], lmap: lifecycle_domain.LifecycleMap | None
@@ -484,6 +498,7 @@ async def dressed_hits(
     proofs: SearchProofs | None,
     keep_order: bool,
     filled: dict[Key, PageDocument] | None = None,
+    recheck: int = 0,
 ) -> list[_SearchHit]:
     """The hits of a page as a search serves them. With `documents`, each gets its
     document's fields, its code marks and their note, its lifecycle and its evidence,
@@ -493,7 +508,10 @@ async def dressed_hits(
     read them here), then the snippet `snippet_chars` asks; without `documents`, its use
     guidance alone. With `keep_order` every hit keeps its place; without, a hit an open
     mark ranks lower moves below its fresh peers, as in a relevance order. `proofs`, the
-    publication check of a page of mirrored copies, is rechecked once the reads end."""
+    publication check of a page of mirrored copies, is rechecked once the reads end.
+    `recheck` (`recheck_permissions`) then rechecks the caller's access to the first that
+    many per-item hits of the page in served order live (`permission_recheck.recheck_page`),
+    so a render a stale proof discards asks no source."""
     found: dict[Key, PageDocument] = {}
     marked: hit_marks.ServedPage | None = None
     rules: dict[str, ReviewRules] | None = None
@@ -519,6 +537,10 @@ async def dressed_hits(
             )
         else:
             found, marked, rules = await page
+    elif recheck:
+        found = await permission_recheck.rows_to_recheck(
+            input.org, top, n=recheck, auth=current_auth()
+        )
     if proofs is not None:
         await proofs.check()
     if marked is not None:
@@ -527,12 +549,23 @@ async def dressed_hits(
         # Over MCP a copied repository path is named by its field, which the reply fences.
         fenced = current_budget().fences_copied_text
         top = hit_marks.apply(top, found, marked, order=order, rules=rules, fenced=fenced)
-        hit_marks.note_lowered(top)
     else:
         for hit in top:
             # Publication checks establish access to this revision, independent of
             # factual review.
             hit.use_guidance = document_guidance(hit.source_class, hit._source_state)
+    if recheck:
+        # On the page in its served order: the hits rechecked are the first it serves.
+        top = await permission_recheck.recheck_page(
+            input.org,
+            top,
+            found,
+            n=recheck,
+            auth=current_auth(),
+            deadline=permission_recheck.deadline(),
+        )
+    if marked is not None:
+        hit_marks.note_lowered(top)
     if documents:
         if lmap is not None:
             lifecycle.label(top, lmap)
@@ -617,11 +650,11 @@ def _covered(input: KnowledgeSearchInput, output: KnowledgeSearchOutput) -> Cove
     """The coverage (`input.coverage`) of a knowledge.search answer, read once its every
     read ended: its documents leg (`knowledge_leg`), the sources of the namespaces it
     read, the copies its reads left out for their state and the chunks they left out for
-    the audience (`coverage_tally`), and the notes its producers added to the output. The
-    leg reads partly searched for the audience only when part of what the audience cost it
-    went uncounted: its reads count every namespace the audience cut from its scope, and
-    the mirrored copies it cost them, which no count covers, mark the tally
-    (`note_audience_mirrors`)."""
+    the audience (`coverage_tally`), and the notes its producers added to the output,
+    naming only the hits it serves. The leg reads partly searched for the audience only
+    when part of what the audience cost it went uncounted: its reads count every namespace
+    the audience cut from its scope, and the mirrored copies it cost them, which no count
+    covers, mark the tally (`note_audience_mirrors`)."""
     leg = knowledge_leg(
         output._lexical,
         output.namespaces_skipped,
@@ -645,7 +678,9 @@ def _covered(input: KnowledgeSearchInput, output: KnowledgeSearchOutput) -> Cove
         trimmed=trimmed or None,
         empty=not output.results and not live,
         view=input.coverage,
-        notes=output._coverage_notes,
+        notes=permission_recheck.served_notes(
+            output._coverage_notes, [hit.ref for hit in output.results]
+        ),
         narrowed=reach.narrowed(),
     )
 
@@ -887,9 +922,13 @@ async def _knowledge_search(input: KnowledgeSearchInput) -> KnowledgeSearchOutpu
                 Applied(field="rewrite", requested="on", served="off", reason="known_as_of")
             )
         return past
+    # The renderer reads the served value from the input it is built from.
+    rechecks, recheck_applied = permission_recheck.clamp(input.recheck_permissions)
+    if recheck_applied is not None:
+        input = input.model_copy(update={"recheck_permissions": rechecks})
     # Every read below counts the copies it leaves out for their state into the answer's
-    # coverage.
-    with coverage_tally.collect():
+    # coverage, and the rechecks of every render of the page count their asks together.
+    with coverage_tally.collect(), permission_recheck.one_page():
         if input.glossary:
             from server.knowledge.app import glossary_search
 
@@ -898,6 +937,8 @@ async def _knowledge_search(input: KnowledgeSearchInput) -> KnowledgeSearchOutpu
             )
         else:
             output = await _ordinary_search(input)
+        if recheck_applied is not None:
+            output = output.model_copy(update={"applied": [*output.applied, recheck_applied]})
         coverage = _covered(input, output)
     metrics.record_coverage("knowledge.search", coverage)
     # on the reply, not the render: a checked search can render again, and the glossary
@@ -920,7 +961,6 @@ def _check_live_request(input: KnowledgeSearchInput) -> None:
     """Refuse what the live search cannot honour beside `live_sources`: a query over
     1,000 characters, a filter on stored chunks, or one source named twice, as `@me`
     and by its personal collection's name."""
-    from server.auth.context import current_auth
     from server.auth.gateway import personal_namespace
 
     if len(input.query) > 1000:
@@ -1162,7 +1202,6 @@ def _scoped_for_caller(input: KnowledgeSearchInput) -> KnowledgeSearchInput:
     """`input` as the caller's search reads it: an end user's search reads what it names
     (`namespaces`), not every collection the user reaches, so another agent's files stay
     out of it."""
-    from server.auth.context import current_auth
     from server.auth.gateway import is_end_user
 
     if is_end_user(current_auth()) and "namespace_scope" not in input.model_fields_set:
@@ -1769,6 +1808,49 @@ def _page(
     if input.machine_authored == "exclude":
         top = machine_order(top, "exclude")
     return top, position
+
+
+async def _with_readable_copies(
+    input: KnowledgeSearchInput,
+    cut: list[_SearchHit],
+    gone: list[_SearchHit],
+    denied: set[Key],
+    rechecked: list[_SearchHit],
+    dress: Callable[[list[_SearchHit]], Awaitable[list[_SearchHit]]],
+) -> list[_SearchHit]:
+    """`rechecked`, what the recheck of a search ordered by date left of its page, the
+    hits of `cut` with their copies folded, with the rows of `cut` folded into `gone`, the
+    hits it left out, that are of no item at an address in `denied`
+    (`permission_recheck.left_out`, `permission_recheck.readable_copies`) served again:
+    folded among themselves, narrowed and dressed by `dress` as the page was, rechecked by
+    none, each in its own place. The page's cursor continues from the last row of `cut`
+    it serves, so a row it left unserved before that would never be listed. Under
+    `collapse_documents` the rows of one document fold into the newest of them, whether
+    that is a copy served again or the page's own hit."""
+    copies = permission_recheck.readable_copies(cut, gone, denied)
+    if not copies:
+        return rechecked
+    again = await dress(hit_copies.serve_page(input, copies))
+    place = {id(hit): i for i, hit in enumerate(cut)}
+    hits = sorted([*rechecked, *again], key=lambda hit: place[id(hit)])
+    return hit_copies.one_per_document(hits) if input.collapse_documents else hits
+
+
+def _next_cursor(
+    input: KnowledgeSearchInput, cut: list[_SearchHit], denied: set[Key], after: Position | None
+) -> str | None:
+    """The cursor of the page a search ordered by date serves of `cut`, its hits before
+    their copies fold, once its recheck left out the items at the addresses in `denied`
+    (`permission_recheck.left_out`) and the readable copies of the hits it left out were
+    served again (`_with_readable_copies`); `after` the position `cut` ends at, None when
+    no document follows. Once the recheck left hits of `cut` out
+    (`permission_recheck.kept_of`), it names none of them (`search_cursor.served_through`).
+    The hits left out are read from the recheck alone: a copy served again can fold a kept
+    hit of its document, which is still served."""
+    kept = permission_recheck.kept_of(cut, denied)
+    if kept is not None:
+        after = search_cursor.served_through(cut, kept, after, _position)
+    return None if after is None else search_cursor.encode(after, _cursor_digest(input))
 
 
 def by_creation(input: KnowledgeSearchInput) -> bool:

@@ -789,6 +789,7 @@
  "knowledge_revalidate_items_per_pass": 1000,
  "knowledge_search_fanout_kinds": "memory,collection,personal",
  "knowledge_search_max_namespaces": 10000,
+ "knowledge_search_recheck_max_items": 10,
  "knowledge_search_rerank_default": "",
  "knowledge_search_rerank_excerpt_chars": 800,
  "knowledge_search_rerank_skip_incident_share": 0.2,

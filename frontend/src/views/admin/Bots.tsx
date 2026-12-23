@@ -27,6 +27,7 @@ import { ListState } from "../../components/ui/ListState";
 import { TipTarget } from "../../components/ui/TipTarget";
 import { docsUrl } from "../../lib/docsLinks";
 import { BotDelegations } from "./BotDelegations";
+import { BotGroupConsents } from "./BotGroupConsents";
 import { BotQuotaCell } from "./BotQuota";
 
 const DASH = "–";
@@ -311,6 +312,14 @@ function BotDetail({
       <dd>
         <BotDelegations org={bot.org} bot={bot.name} />
       </dd>
+      {bot.flags?.delegation === "consented" && (
+        <>
+          <dt className="text-text-muted">Group consent</dt>
+          <dd>
+            <BotGroupConsents org={bot.org} bot={bot.name} />
+          </dd>
+        </>
+      )}
     </dl>
   );
 }

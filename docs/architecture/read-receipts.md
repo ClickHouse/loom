@@ -2011,7 +2011,7 @@ receipts name the run bound to the request. No gate holds the rollout for this e
 and the rows an older build wrote stay as they are.
 
 The ordinary table refuses a derived shadow's name as it refuses a mirror's and a code
-store's (rule 674). The build before this one already sends an answer that carries such
+store's (rule 676). The build before this one already sends an answer that carries such
 an item to the private store, and its gate refuses a request that names one, so none of
 its inserts meets the check and no gate holds the rollout. ClickHouse checks the
 constraint on an insert only, so the rows already stored stay, and a rollback keeps it.
