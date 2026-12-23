@@ -900,9 +900,14 @@ def test_token_create_personal_refused_for_its_sign_in_names_loom_login(wire, ca
     err = capsys.readouterr().err.splitlines()
     assert err[0].startswith("loom token: ") and "sign in with your password" in err[0]
     assert err[-1] == (
-        "loom token create: --personal needs the session `loom login` stores, not a token "
-        "from LOOM_API_KEY or a file"
+        "loom token create: --personal needs a signed-in session, not a token from "
+        "LOOM_API_KEY or a file; run `loom login`"
     )
+    # The sign-in it names is at the run's server and profile, where the mint reads.
+    session = ["--server", "https://loom.example", "--profile", "work"]
+    assert cli.main(["token", "create", "--personal", *session]) == 1
+    last = capsys.readouterr().err.splitlines()[-1]
+    assert last.endswith("; run `loom login --server https://loom.example --profile work`")
     # Any other refusal is the command's one line, with no word of `loom login`.
     wire.body = {"detail": {"code": "AUTH_INSUFFICIENT", "message": "no grant on docs"}}
     assert cli.main(["token", "create", "--personal", "--namespace", "docs"]) == 1

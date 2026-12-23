@@ -518,6 +518,67 @@ address that is no copy address in a namespace whose card read failed with no la
 or whose registry, clocks or tags read failed. Copy stamps that cannot be read leave out
 copy addresses alone, as they always do.
 
+### A paused source
+
+A namespace admin pauses a native source with `knowledge.source.update` (`paused: true`)
+for a rollback or an incident: while the flag holds, Loom starts no sync turn, probe or
+live read of the source, except for the calls named after the list below, and the copies
+already written are served as their clocks allow. The flag is one key of the row's
+`options_json` (`sources.PAUSED`), written only as true, beside a crawl source's
+selectors as the discovery switch is, so every process reads it from the registry read
+it already makes: the sync pass's work list, a prompt turn's fresh read and a read's
+coverage projection. No statement is added per turn.
+
+- **Turns.** The sync pass leaves a paused source out of the sources it turns
+  (`source_sync._usable`), and a turn whose fresh read under the sources lease finds the
+  source paused since the pass read it does not start (`NotDue`). A turn already running
+  runs to its end within the pass's budget. A prompt turn's start clears the marker of a
+  paused source with no turn.
+- **Requests.** `sync_now` refuses a paused source (`SOURCE_PAUSED`, 409). A verified
+  change notification, a fresh read that found an item changed, an item update or an
+  archive import records its request in the sync state as it does for any source, and
+  `start_soon` writes no marker, so the request waits. The resume marks it for the
+  request worker under the sources lease, and the first pass after the resume turns
+  requested sources first too.
+- **Other upstream calls.** The probes, the store check and the turn backfill leave the
+  source out of their candidates, and the change-notification renewal skips its
+  channels, which lapse and are watched again by the first renewal after the resume. A
+  pass that read its candidates before the pause landed may still ask the source once.
+- **Live legs.** A live search leaves a paused connected source out and answers it
+  `unavailable` when the request names it; a fresh read answers `unavailable`
+  (`fresh._refusal`, after the connected-owner check, so another person still reads
+  `not_permitted`). So a permission recheck serves the hit as last synced and names it
+  in `recheck_unavailable`, and a copy past the source's recheck age is withheld as
+  `recheck_unavailable`, as for a source that gives no answer. A live leg is an upstream
+  call like a turn's, and a pause is used when the upstream must not be called.
+- **Copies.** A pause stops no clock, and a paused source takes no listing. A mirrored
+  source's copies are served only while its last listing started within
+  `knowledge_source_acl_stale_seconds` (`ReadPlan.listing_current`), so a pause longer
+  than that withholds them until the first listing after the resume; the pause's answer
+  says so with `copies` `withheld_after_acl_bound`. A namespace source's copies follow
+  its card's `deletion_lag_action` once its last complete listing passes the deletion
+  bound, and the catalogue's clocks still raise its `deletion_lag` contract incident.
+- **State.** A pause and a resume change the registry row alone: the sync state, its
+  cursors, the waits of its files and any request stay as they are, so the first turn
+  after the resume goes on from the stored cursor. The health rule reads the source
+  `paused` with no bound (`coverage_state`), list and inspect answer `paused: true`, and
+  the freshness gauges leave it out.
+- **Governance.** A pause and a resume are a namespace admin's, sent alone
+  (`paused_alone`, or the other change's own reason when it is one set alone), and a
+  crawl source's need its current operator too, judged again on the row read under the
+  sources lease. The row's governed write records the field `sync_paused`, a pause as
+  restrictive and a resume as widening, and the update's audit row names `paused`. A
+  connected item update writes over the row it reads under its publication guard, so a
+  pause stored during its probe is kept.
+
+An act that names the source (an item update's probe, `check`, `push_configure`, a
+credential rotation's probe) calls the upstream as it does for any source. So does a
+speaker erasure's preview (`erasure.speaker_preview`), which looks up a person's chat
+member ids with a paused Slack source's token, since an erasure must not miss a person's
+messages for a pause; its calls draw on the budget of a source not paused when one holds
+the same token. A worker source keeps its own pause in its registration or assignment
+([a worker subject's turn](#a-worker-subjects-turn)).
+
 ## A source a worker syncs for an agent
 
 An agent that runs beside an account host has no person to own a source and no
@@ -4218,9 +4279,12 @@ installation of a GitHub App that the deployment's operator creates and installs
   read is refused, naming each one, and so is one without `issues: read` and
   `metadata: read`: a source never holds a credential that could write. A permission
   whose name has another shape is refused whatever its level, named
-  `unrecognised_permission`, since what it grants is unknown. An add or a rotate is
-  refused `CREDENTIAL_REFUSED` with reason `permission_refused` and `permissions`, a
-  check answers `reachable: false` with the refusal as its summary, and a turn fails
+  `unrecognised_permission`, since what it grants is unknown. A level is named only as
+  1 to 16 lower-case letters and underscores, as `write` and `admin` are; one of
+  another shape is named `unrecognised_level` after its permission, so a refusal holds
+  none of the answer's other text. An add or a rotate is refused `CREDENTIAL_REFUSED`
+  with reason `permission_refused` and `permissions`, a check answers
+  `reachable: false` with the refusal as its summary, and a turn fails
   `credential_invalid`.
 - **Items.** A `repository` item names `owner` and `name`; its `id` is the two
   lower-cased as `<owner>/<name>`, and a sent `id` must name the same repository in any
@@ -5065,6 +5129,11 @@ statements and census keys against these, and its tests pin each one:
   so the rotation pauses on that build's turns
   ([revalidation](#revalidation)). Both builds take the source's turn lease, so a pass
   never overlaps a turn of the other build.
+- **A paused source waits for N everywhere.** `knowledge.source.update` stores a native
+  source's pause only once every live process runs `365_source_pause_gate.sql`
+  (`SOURCE_PAUSE_MIGRATION`, rule 708 of [rolling upgrades](rolling-upgrades.md)): an
+  older build syncs a paused source and its rewrite of the row's options drops the flag.
+  A resume waits for nothing.
 - **The sync on every workers pod.** N runs the sync worker on every workers pod under
   the Postgres authority while an N-1 leader runs its own pass; both take the same
   per-source turn lease without waiting, so the fleet never runs two turns of one

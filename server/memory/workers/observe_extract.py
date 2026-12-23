@@ -15,7 +15,8 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any, NamedTuple
@@ -35,7 +36,9 @@ from server.memory.domain.sensitivity import value_reads_high
 from server.memory.domain.trust import subject_of
 from server.memory.store.pg_memory import AdmissionContendedError
 from server.memory.store.rows import MemoryRow, identity_key, next_version, version_over
+from server.observability import cost_accumulator
 from server.settings import settings
+from server.workers.cost_event import emit_worker_cost_event_for, one_value
 from server.workers.holds import hold_seconds
 from server.workers.status import record_pass
 
@@ -514,6 +517,27 @@ async def _distill_extras(
     return res
 
 
+@contextmanager
+def _billed_to(session: dict[str, Any], observations: list[Any]) -> Iterator[None]:
+    """Write what one session's distillation spent as a ledger row under its identity, and
+    its run when its observations name one, however the distillation ends."""
+    started = time.monotonic()
+    with cost_accumulator.isolated_op():
+        try:
+            yield
+        finally:
+            emit_worker_cost_event_for(
+                org=str(session["org"]),
+                namespace=str(session["namespace"]),
+                agent=str(session.get("agent") or "-"),
+                user_id=str(session.get("user_id") or "-"),
+                session_id=str(session["session_id"]),
+                run_id=one_value(str(o.run_id) for o in observations),
+                operation="worker.observe_extract",
+                started=started,
+            )
+
+
 async def run_pass(
     cfg: ObserveExtractConfig | None = None,
 ) -> ObserveExtractResult:
@@ -546,11 +570,14 @@ async def run_pass(
                 if not observations:
                     _note_failure(session)  # listed, but every head is done (a mark not delivered)
                     continue
-                with customer.for_org(
-                    str(session["org"]),
-                    namespace=str(session["namespace"]),
-                    subject=_writer(observations),
-                    user_id=str(session.get("user_id") or ""),
+                with (
+                    _billed_to(session, observations),
+                    customer.for_org(
+                        str(session["org"]),
+                        namespace=str(session["namespace"]),
+                        subject=_writer(observations),
+                        user_id=str(session.get("user_id") or ""),
+                    ),
                 ):
                     distilled = await _distill_session(session, observations)
                 _backoff.pop(_session_key(session), None)

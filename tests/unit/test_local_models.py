@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import dataclasses
 import email.message
+import enum
 import errno
 import hashlib
 import http.client
@@ -17,11 +18,13 @@ import ssl
 import subprocess
 import sys
 import tempfile
+import threading
 import types
 import urllib.error
 import urllib.request
 from collections.abc import Iterable, Iterator
-from pathlib import Path
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 import pytest
@@ -34,6 +37,7 @@ from server.embedding.local_models import (
     PINNED,
     PINNED_RERANKERS,
     RERANKERS,
+    Listing,
     ModelFileMismatch,
     PinnedModel,
 )
@@ -70,7 +74,7 @@ def toy(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[str]:
 
     def urlopen(url: str, timeout: float) -> io.BytesIO:
         fetched.append(url)
-        return io.BytesIO(_BODY[url.rsplit("/", 1)[1]])
+        return io.BytesIO(_BODY[url.split("/r1/", 1)[1]])
 
     monkeypatch.setitem(PINNED, "toy", _TOY)
     monkeypatch.setattr(local_models, "_source", lambda alias, family=None: "org/toy")
@@ -84,6 +88,34 @@ def test_every_local_alias_is_pinned_to_a_commit_and_file_hashes() -> None:
     assert set(PINNED_RERANKERS) == set(LOCAL_RERANK_MODELS)
     for model in [*PINNED.values(), *PINNED_RERANKERS.values()]:
         assert len(model.revision) == 40 and all(len(sha) == 64 for sha in model.files.values())
+
+
+def test_every_pinned_name_is_a_relative_path_inside_its_directory() -> None:
+    for model in [*PINNED.values(), *PINNED_RERANKERS.values()]:
+        for name in model.files:
+            path = PurePosixPath(name)
+            assert not path.is_absolute() and ".." not in path.parts and "\\" not in name
+
+
+def test_a_token_budget_holds_a_text_at_the_input_limit() -> None:
+    """A query cut to the limit, or a document at it, is always one inference."""
+    for model in PINNED.values():
+        assert model.max_batch_tokens is None or model.max_batch_tokens >= model.max_input_tokens
+
+
+def test_a_query_lane_sits_beside_a_token_budget_and_holds_an_eighth_of_it_at_most() -> None:
+    """A query on the lane runs beside one budget's inference, so the memory the guides
+    give a process holds both: activations grow with the input and its square, so a query
+    of an eighth of the budget holds at most an eighth of one budget's. A query is cut to
+    the lane, so the lane is within the input limit. Qwen3's lane is the longest query
+    the deployment guide times inside a search's bound beside a document at the input
+    limit; a longer lane needs that timing again."""
+    for model in PINNED.values():
+        if model.query_lane_tokens is not None:
+            assert model.max_batch_tokens is not None
+            assert 8 * model.query_lane_tokens <= model.max_batch_tokens
+            assert model.query_lane_tokens <= model.max_input_tokens
+    assert PINNED["qwen3-0.6b"].query_lane_tokens == 96
 
 
 def test_fastembed_knows_each_alias_source_and_files() -> None:
@@ -216,6 +248,78 @@ def test_any_other_status_is_raised_at_once(toy: list[str], answers: _Answers) -
     with pytest.raises(urllib.error.HTTPError, match="404"):
         local_models.model_dir("toy")
     assert sum(u.endswith("/model.onnx") for u in toy) == 1 and clock.sleeps == []
+
+
+_NESTED = {"onnx/model.onnx": b"graph", "onnx/model.onnx_data": b"weights", "tokenizer.json": b"{}"}
+
+
+@pytest.fixture
+def nested(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[str]:
+    """A pinned toy model whose files sit in a subdirectory of its repository."""
+    fetched: list[str] = []
+
+    def urlopen(url: str, timeout: float) -> io.BytesIO:
+        fetched.append(url)
+        return io.BytesIO(_NESTED[url.split("/r1/", 1)[1]])
+
+    pin = PinnedModel(
+        revision="r1",
+        files={name: hashlib.sha256(body).hexdigest() for name, body in _NESTED.items()},
+        max_input_tokens=512,
+    )
+    monkeypatch.setitem(PINNED, "toy", pin)
+    monkeypatch.setattr(local_models, "_source", lambda alias, family=None: "org/toy")
+    monkeypatch.setattr(settings, "local_embedding_model_dir", str(tmp_path))
+    monkeypatch.setattr(local_models._OPENER, "open", urlopen)
+    return fetched
+
+
+def test_a_file_in_a_subdirectory_is_fetched_into_it(nested: list[str], tmp_path: Path) -> None:
+    where = local_models.model_dir("toy")
+    assert "https://huggingface.co/org/toy/resolve/r1/onnx/model.onnx" in nested
+    assert (where / "onnx" / "model.onnx").read_bytes() == b"graph"
+    assert (where / "onnx" / "model.onnx_data").read_bytes() == b"weights"
+    assert sorted(p.name for p in (where / "onnx").iterdir()) == ["model.onnx", "model.onnx_data"]
+
+
+def test_a_file_in_a_subdirectory_is_staged_flat_and_lands_in_it(
+    nested: list[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A service download stages each file's bytes in the staging directory itself, named
+    by the file's own name, so `onnx/model.onnx` needs no `onnx` directory there."""
+    staging = tmp_path / "download"
+    staging.mkdir()
+    staged: list[str] = []
+
+    def observe(url: str, timeout: float) -> io.BytesIO:
+        staged.extend(p.name for p in staging.iterdir())
+        return io.BytesIO(_NESTED[url.split("/r1/", 1)[1]])
+
+    monkeypatch.setattr(local_models._OPENER, "open", observe)
+    where = local_models.model_dir("toy", staging=staging)
+    assert (where / "onnx" / "model.onnx").read_bytes() == b"graph"
+    assert (where / "onnx" / "model.onnx_data").read_bytes() == b"weights"
+    # One partial at each download: `.<name>.<random>.partial`.
+    assert sorted(n.rsplit(".", 2)[0] for n in staged) == [
+        ".model.onnx",
+        ".model.onnx_data",
+        ".tokenizer.json",
+    ]
+    assert all(n.endswith(".partial") for n in staged)
+    assert not list(staging.iterdir())
+
+
+def test_a_cut_off_download_leaves_nothing_in_the_subdirectory(
+    nested: list[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    class CutOff(io.BytesIO):
+        def read(self, size: int | None = -1) -> bytes:
+            raise ConnectionResetError("cut off")
+
+    monkeypatch.setattr(local_models._OPENER, "open", lambda url, timeout: CutOff())
+    with pytest.raises(ConnectionResetError):
+        local_models.model_dir("toy")
+    assert list((tmp_path / "toy" / "r1" / "onnx").iterdir()) == []
 
 
 def test_a_changed_file_on_disk_is_refused(toy: list[str], tmp_path: Path) -> None:
@@ -353,6 +457,29 @@ def test_a_failed_download_is_logged_once_per_model_and_error_type(
         with pytest.raises(TimeoutError):
             local_models.model_dir("toy")
     assert _logged(caplog) == [first, _line("local:toy", where, "TimeoutError: timed out")]
+
+
+async def test_an_embedder_whose_files_cannot_be_downloaded_names_the_directory_once(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The session loads on a thread of its own (`local._LOADS`), and every embed tries the
+    load again: each raises the download's error, and the line is logged once."""
+    from server.embedding.local import LocalEmbedder
+
+    fastembed = types.ModuleType("fastembed")
+    fastembed.TextEmbedding = object  # type: ignore[attr-defined]  # never built: no files
+    monkeypatch.setitem(sys.modules, "fastembed", fastembed)
+    monkeypatch.setattr(local_models, "_source", lambda alias, family=None: "org/bge")
+    monkeypatch.setattr(settings, "local_embedding_model_dir", str(tmp_path))
+    _fails_with(monkeypatch, urllib.error.URLError("no route to host"))
+    embedder = LocalEmbedder("local")
+    with caplog.at_level(logging.ERROR, logger=local_models.log.name):
+        for _ in range(2):
+            with pytest.raises(urllib.error.URLError):
+                await embedder._ensure_loaded()
+    where = tmp_path / "bge-small" / PINNED["bge-small"].revision
+    cause = "URLError: <urlopen error no route to host>"
+    assert _logged(caplog) == [_line("local:bge-small", where, cause)]
 
 
 @pytest.mark.parametrize(
@@ -644,6 +771,156 @@ def test_the_fetch_command_writes_the_line_to_stderr_and_exits_1(tmp_path: Path)
     assert "Traceback" not in done.stderr
 
 
+def test_a_checked_file_is_hashed_again_only_once_it_changed(
+    toy: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A rebuild builds its target embedder for each page it embeds: a model file of over
+    a gigabyte is hashed once per process, once more after this process downloaded it,
+    not once per page. One replaced since, even by a file of the same size, is hashed
+    again and refused."""
+    hashed: list[str] = []
+    sha256 = local_models._sha256
+
+    def counted(path: Path) -> str:
+        hashed.append(path.name)
+        return sha256(path)
+
+    monkeypatch.setattr(local_models, "_sha256", counted)
+    monkeypatch.setattr(local_models, "_VERIFIED", {})
+    where = local_models.model_dir("toy")  # fetched, its hash checked as it downloads
+    # Every later check an hour after the download; the first hashes each file once more.
+    later = local_models.time.time_ns() + 3600 * 1_000_000_000
+    monkeypatch.setattr(local_models.time, "time_ns", lambda: later)
+    local_models.model_dir("toy")
+    local_models.model_dir("toy")
+    assert sorted(hashed) == ["model.onnx", "tokenizer.json"]
+    hashed.clear()
+    local_models._VERIFIED.clear()  # as in another process
+    local_models.model_dir("toy")
+    local_models.model_dir("toy")
+    assert sorted(hashed) == ["model.onnx", "tokenizer.json"]
+    swap = where / "swap"
+    swap.write_bytes(b"WEIGHTS")  # the size of b"weights"
+    swap.replace(where / "model.onnx")
+    with pytest.raises(ModelFileMismatch, match="model.onnx"):
+        local_models.model_dir("toy")
+    assert sorted(hashed) == ["model.onnx", "model.onnx", "tokenizer.json"]
+
+
+def test_on_windows_every_check_hashes_the_files(
+    toy: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows reports the creation time as `st_ctime_ns`: a same-size rewrite with its
+    mtime set back leaves the stat unchanged, so the stat is not trusted there."""
+    hashed: list[str] = []
+    sha256 = local_models._sha256
+
+    def counted(path: Path) -> str:
+        hashed.append(path.name)
+        return sha256(path)
+
+    monkeypatch.setattr(local_models, "_sha256", counted)
+    monkeypatch.setattr(local_models, "_VERIFIED", {})
+    local_models.model_dir("toy")  # fetched, its hash checked as it downloads
+    monkeypatch.setattr(sys, "platform", "win32")
+    local_models.model_dir("toy")
+    local_models.model_dir("toy")
+    assert sorted(hashed) == ["model.onnx", "model.onnx", "tokenizer.json", "tokenizer.json"]
+
+
+def test_a_file_changed_just_before_a_check_is_hashed_at_every_check(
+    toy: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The kernel stamps change times from a clock that ticks every few milliseconds, so a
+    same-size rewrite within the tick of the last change keeps the stat: fails when the
+    stat of a file changed less than two seconds before a check is trusted. Once the
+    change is older, one more hash records it."""
+    hashed: list[str] = []
+    sha256 = local_models._sha256
+
+    def counted(path: Path) -> str:
+        hashed.append(path.name)
+        return sha256(path)
+
+    monkeypatch.setattr(local_models, "_sha256", counted)
+    monkeypatch.setattr(local_models, "_VERIFIED", {})
+    where = local_models.model_dir("toy")  # fetched, its hash checked as it downloads
+    changed = [(where / name).stat().st_ctime_ns for name in ("model.onnx", "tokenizer.json")]
+    now = [min(changed) + 1_900_000_000]
+    monkeypatch.setattr(local_models.time, "time_ns", lambda: now[0])
+    local_models.model_dir("toy")
+    local_models.model_dir("toy")
+    assert sorted(hashed) == ["model.onnx", "model.onnx", "tokenizer.json", "tokenizer.json"]
+    hashed.clear()
+    now[0] = max(changed) + 2_000_000_000
+    local_models.model_dir("toy")
+    local_models.model_dir("toy")
+    assert sorted(hashed) == ["model.onnx", "tokenizer.json"]
+
+
+def test_a_file_whose_change_time_is_whole_seconds_is_hashed_at_every_check(
+    toy: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A filesystem that keeps change times in whole seconds keeps them through a same-size
+    rewrite within that second: fails when such a stat is trusted."""
+    hashed: list[str] = []
+    sha256 = local_models._sha256
+
+    def counted(path: Path) -> str:
+        hashed.append(path.name)
+        return sha256(path)
+
+    monkeypatch.setattr(local_models, "_sha256", counted)
+    monkeypatch.setattr(local_models, "_VERIFIED", {})
+    local_models.model_dir("toy")  # fetched, its hash checked as it downloads
+    # An hour after the download: the whole second alone makes each check hash.
+    later = local_models.time.time_ns() + 3600 * 1_000_000_000
+    monkeypatch.setattr(local_models.time, "time_ns", lambda: later)
+
+    class Coarse:
+        """`os` as `local_models` reads it, on a filesystem that keeps whole seconds."""
+
+        def fstat(self, fd: int) -> Any:
+            st = os.fstat(fd)
+            fields = ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_mode")
+            whole = st.st_ctime_ns - st.st_ctime_ns % 1_000_000_000
+            return types.SimpleNamespace(**{f: getattr(st, f) for f in fields}, st_ctime_ns=whole)
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(os, name)
+
+    monkeypatch.setattr(local_models, "os", Coarse())
+    local_models.model_dir("toy")
+    local_models.model_dir("toy")
+    assert sorted(hashed) == ["model.onnx", "model.onnx", "tokenizer.json", "tokenizer.json"]
+
+
+def test_a_replacement_a_cached_stat_hides_is_hashed_and_refused(
+    toy: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A network filesystem's client can answer a plain stat from attributes it cached for
+    up to a minute, so a file another client replaced keeps its old stat there: fails when
+    the check reads that stat (`os.stat`, which `Path.stat` calls) rather than an open
+    descriptor's, whose open revalidates."""
+    monkeypatch.setattr(local_models, "_VERIFIED", {})
+    where = local_models.model_dir("toy")  # fetched, its hash checked as it downloads
+    later = local_models.time.time_ns() + 3600 * 1_000_000_000
+    monkeypatch.setattr(local_models.time, "time_ns", lambda: later)
+    local_models.model_dir("toy")  # hashed once more, its stat recorded
+    model = where / "model.onnx"
+    cached, real = model.stat(), os.stat
+    swap = where / "swap"
+    swap.write_bytes(b"WEIGHTS")  # the size of b"weights"
+    swap.replace(model)
+
+    def stat(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+        return cached if os.fspath(path) == str(model) else real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", stat)
+    with pytest.raises(ModelFileMismatch, match="model.onnx"):
+        local_models.model_dir("toy")
+
+
 _TOKENIZER_BODY = {
     "model.onnx": b"weights",
     "config.json": json.dumps({"max_position_embeddings": 512}).encode(),
@@ -700,9 +977,10 @@ def test_the_stated_limit_is_the_least_the_files_state(tmp_path: Path) -> None:
     assert local_models.stated_input_limit(tmp_path) == 384
 
 
-def test_fetch_refuses_a_pin_its_files_do_not_state(
+def test_fetch_refuses_a_pin_above_what_its_files_state_and_takes_one_below(
     toy_tokenizer: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Above it, the runtime would cut an input silently; below it, Loom cuts first."""
     stated_256 = {
         **_TOKENIZER_BODY,
         "tokenizer_config.json": json.dumps({"model_max_length": 256}).encode(),
@@ -710,13 +988,18 @@ def test_fetch_refuses_a_pin_its_files_do_not_state(
     monkeypatch.setitem(
         _TOKENIZER_BODY, "tokenizer_config.json", stated_256["tokenizer_config.json"]
     )
-    monkeypatch.setitem(PINNED, "toy", _pinned(stated_256, limit=512))
     monkeypatch.setattr(local_models, "check_listing", lambda: None)
     monkeypatch.setitem(
         local_models._CHECKS, "fetch", (local_models.EMBEDDERS, lambda alias, where: None)
     )
-    with pytest.raises(ModelFileMismatch, match="pins max_input_tokens 512; its files state 256"):
+    monkeypatch.setitem(PINNED, "toy", _pinned(stated_256, limit=512))
+    with pytest.raises(
+        ModelFileMismatch, match="local:toy pins max_input_tokens 512 above the 256"
+    ):
         local_models.main(["fetch", "toy"])
+    for limit in (256, 128):
+        monkeypatch.setitem(PINNED, "toy", _pinned(stated_256, limit=limit))
+        assert local_models.main(["fetch", "toy"]) == 0
 
 
 _RERANKER_BODY = {**_TOKENIZER_BODY, "onnx/model.onnx": b"cross-encoder weights"}
@@ -869,6 +1152,25 @@ def test_the_library_runs_a_batch_as_its_first_score_is_read(
     assert runs == [["a", "b"], ["c", "d"]]
 
 
+def test_fetch_reranker_refuses_a_pin_other_than_what_its_files_state(
+    toy_reranker: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """fastembed cuts a reranker's pair at the stated limit, with no cut of Loom's first,
+    so a pin below it would name a limit the model never runs at."""
+    monkeypatch.setattr(local_models, "check_listing", lambda: None)
+    monkeypatch.setitem(local_models._CHECKS, "fetch-reranker", (RERANKERS, lambda a, w: None))
+    monkeypatch.setitem(PINNED_RERANKERS, "toy", _pinned(_RERANKER_BODY, limit=1024))
+    with pytest.raises(
+        ModelFileMismatch, match="builtin:local:toy pins max_input_tokens 1024 above"
+    ):
+        local_models.main(["fetch-reranker", "toy"])
+    monkeypatch.setitem(PINNED_RERANKERS, "toy", _pinned(_RERANKER_BODY, limit=256))
+    with pytest.raises(ModelFileMismatch, match="pins max_input_tokens 256; its files state 512"):
+        local_models.main(["fetch-reranker", "toy"])
+    monkeypatch.setitem(PINNED_RERANKERS, "toy", _pinned(_RERANKER_BODY, limit=512))
+    assert local_models.main(["fetch-reranker", "toy"]) == 0
+
+
 class _CrossEncoder:
     """Stands in for fastembed's TextCrossEncoder: records how it is built and the batch
     size of each call, and scores a passage 1 when it names the model file."""
@@ -963,3 +1265,104 @@ def test_fetch_reranker_scores_as_a_server_on_the_hosts_threads(
         }
     ]
     assert _CrossEncoder.batch_sizes == [batch]
+
+
+class _Pooling(enum.StrEnum):
+    CLS = "CLS"
+    MEAN = "MEAN"
+    LAST_TOKEN = "LAST_TOKEN"
+
+
+@dataclass(frozen=True)
+class _Source:
+    hf: str
+
+
+@pytest.fixture
+def listing_stub(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """A stub fastembed whose registry is the returned list, as `add_custom_model` and
+    `list_supported_models` keep it: a name it holds already is refused."""
+    registry: list[dict[str, Any]] = []
+
+    class TextEmbedding:
+        @staticmethod
+        def list_supported_models() -> list[dict[str, Any]]:
+            return [dict(m) for m in registry]
+
+        @staticmethod
+        def add_custom_model(**kwargs: Any) -> None:
+            if any(m["model"].lower() == kwargs["model"].lower() for m in registry):
+                raise ValueError(f"Model {kwargs['model']} is already registered")
+            registry.append(
+                {
+                    **kwargs,
+                    "sources": {"hf": kwargs["sources"].hf},
+                    "additional_files": [],
+                }
+            )
+
+    fastembed = types.ModuleType("fastembed")
+    fastembed.TextEmbedding = TextEmbedding  # type: ignore[attr-defined]
+    described = types.ModuleType("fastembed.common.model_description")
+    described.ModelSource = _Source  # type: ignore[attr-defined]
+    described.PoolingType = _Pooling  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "fastembed", fastembed)
+    monkeypatch.setitem(sys.modules, "fastembed.common", types.ModuleType("fastembed.common"))
+    monkeypatch.setitem(sys.modules, "fastembed.common.model_description", described)
+    monkeypatch.setattr(local_models, "_REGISTERED", set())
+    return registry
+
+
+def test_a_model_fastembed_does_not_list_is_registered_once_from_its_pin(
+    listing_stub: list[dict[str, Any]],
+) -> None:
+    threads = [
+        threading.Thread(target=local_models.register, args=("arctic-m-v2",)) for _ in range(4)
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    local_models.register("arctic-m-v2")
+    (registered,) = listing_stub
+    assert registered["model"] == LOCAL_EMBEDDING_MODELS["arctic-m-v2"][0] == "loom/arctic-m-v2"
+    assert registered["dim"] == 768 and registered["normalization"] is True
+    assert registered["pooling"] is _Pooling.CLS
+    assert registered["model_file"] == "onnx/model.onnx" in PINNED["arctic-m-v2"].files
+    assert local_models._source("arctic-m-v2") == "Snowflake/snowflake-arctic-embed-m-v2.0"
+
+
+def test_a_listed_model_registers_nothing(listing_stub: list[dict[str, Any]]) -> None:
+    for alias in ("bge-small", "qwen3-0.6b"):
+        local_models.register(alias)
+    assert listing_stub == []
+
+
+def test_a_registered_model_is_loaded_by_loom_s_name_even_once_fastembed_lists_its_repository(
+    listing_stub: list[dict[str, Any]],
+) -> None:
+    """fastembed's own description of the repository could load other files or pool
+    another way than the pin was measured with; the name loaded is never that one."""
+    source = PINNED["arctic-m-v2"].listing.source  # type: ignore[union-attr]
+    listing_stub.append(
+        {"model": source, "model_file": "onnx/model_int8.onnx", "pooling": _Pooling.MEAN}
+    )
+    local_models.register("arctic-m-v2")
+    described = local_models._described("arctic-m-v2")
+    assert described["model"] == "loom/arctic-m-v2"
+    assert (described["model_file"], described["pooling"]) == ("onnx/model.onnx", _Pooling.CLS)
+
+
+def test_a_model_loom_registers_has_a_name_no_repository_has() -> None:
+    for alias, model in PINNED.items():
+        if model.listing is not None:
+            assert LOCAL_EMBEDDING_MODELS[alias][0] == f"loom/{alias}" != model.listing.source
+
+
+def test_only_a_model_fastembed_does_not_list_carries_a_listing() -> None:
+    assert {alias for alias, m in PINNED.items() if m.listing} == {"arctic-m-v2"}
+    assert PINNED["arctic-m-v2"].listing == Listing(
+        source="Snowflake/snowflake-arctic-embed-m-v2.0",
+        model_file="onnx/model.onnx",
+        pooling="CLS",
+    )

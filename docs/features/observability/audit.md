@@ -118,10 +118,9 @@ what is gone. A revoke sent again names its token, which the org holds as revoke
 name of a live source is an identifier the input bounds to a name's shape, and the ledger
 row of the call holds it as written, so `live.source.remove` names it whatever the call
 found. `grants.resolve` is the exception: its row keeps a hash of every spelling the call
-sent, matched or not, as the trail of what an admin asked about. Each is keyed by the root
-secret and bound to the row's namespace, so without the secret it cannot be reversed, and
-a guess of it can be confirmed only by an admin of that namespace, who can ask the question
-anyway.
+sent, matched or not, as the trail of what an admin asked about, keyed by the root secret
+and bound to the row's namespace. What a reader of the row can still tell from it is
+below.
 
 | Op                    | Its row names                                                                                                                                                                                                                                                                                                                                                                    |
 | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -174,19 +173,30 @@ erasure.
 address it sends is the verified email or verified alias of, so each answer writes a row,
 filed under that namespace: the org and the namespace, `asked`, how many spellings the call
 sent, and `spelling_hmac`, the sorted hex HMAC-SHA-256 of each distinct spelling. The
-hashed value is the compact JSON array `["<org>","<namespace>","<spelling>"]`, the spelling
-lower-cased, with no spaces and characters beyond ASCII written as themselves, encoded as
-UTF-8; the key is the HMAC-SHA-256 of the label `grants-resolve-audit` under the root
-secret (`LOOM_JWT_SECRET`; `server.identity.app.grants.resolve_spelling_hmac`,
-`server.observability.audit.keyed`). Without the secret a reader confirms a guessed
-address only by making the server hash it in that org and namespace, which takes a
-`grants.resolve` call there, so the admin role on the namespace: that admin can reproduce
-a value of its rows, and can already ask the question. An admin of another namespace, who
-reads these rows as a viewer, gets other values from their own calls, and the same address
-asked on two namespaces gives two values. Rows written before and after a rotation of the
-root secret no longer match. The row holds nothing of the answer: any viewer of the
-namespace reads it, and a count of the spellings answered would tell, for a call of one
-spelling, whether that address is a member's.
+hashed value is
+`json.dumps([org, namespace, spelling.lower()], separators=(",", ":"), ensure_ascii=False)`
+encoded as UTF-8, with the org and the namespace the row names, their case kept; the key
+is the HMAC-SHA-256 of the label `grants-resolve-audit` under the root secret
+(`LOOM_JWT_SECRET`; `server.identity.app.grants.resolve_spelling_hmac`,
+`server.observability.audit.keyed`). Without the secret a reader of the row confirms a
+guessed address only by making the server hash it in that org and namespace, which takes a
+`grants.resolve` call there, so the admin role on the namespace. That admin can reproduce a
+value of its rows: by calling `grants.resolve` with guesses and matching the values in
+their own row, they tell which of the addresses they guess were asked about there, by whom
+and when, and each call that tests guesses writes a row of its own, which names that admin
+as its actor and counts the guesses in `asked`. An admin of another namespace, who reads
+these rows as a viewer, gets other values from their own calls, and the same address asked
+on two namespaces gives two values. Rows written before and after a rotation of the root
+secret no longer match. The row holds nothing of the answer: any viewer of the namespace
+reads it, and a count of the spellings answered would tell, for a call of one spelling,
+whether that address is a member's. The ledger row of the same call (`loom.agent_events`)
+is not keyed: it keeps an unkeyed digest of the call's arguments (`args._sha256`), which
+leaves out the org and the namespace, so one call gives one digest on every namespace and
+in every org. `erasure.export` returns those ledger rows with their `args`, the digest
+included, to an admin of the namespace (scope `namespace`) and to an org admin (scopes
+`user_id` and `namespace_list`), as a ClickHouse grant on the table does. Such a reader can
+test a guessed call against it offline, such as a call of one guessed address, with no
+`grants.resolve` call and no audit row but the export's own.
 
 ## The row
 

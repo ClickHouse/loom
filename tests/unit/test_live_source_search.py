@@ -75,6 +75,7 @@ def native(monkeypatch, request):
         items=[{"type": "project", "id": "22345678-1234-1234-1234-123456789abc"}],
         version=1,
         rate_budget={},
+        paused=False,
     )
     state = SimpleNamespace(
         auth=auth,
@@ -889,6 +890,23 @@ async def test_each_skip_predicate_has_its_reason(named, monkeypatch):
     ]
     # Every one is the caller's registration: none costs a registry read.
     assert named.registry_reads == [] and [asked[0] for asked in named.asked] == ["searchable"]
+
+
+async def test_a_paused_source_is_asked_nothing_and_answers_unavailable_when_named(named):
+    """Fails when a live search calls the upstream of a source its admin paused, answers
+    it as one the caller cannot search, or names it in a search that named no source."""
+    named.add("paused", paused=True)
+    named.add("running")
+    async with _request(named.auth):
+        result = await _named_search(["paused", "running"])
+        assert _outcomes(result) == [
+            ("paused", "unavailable", 0, ""),
+            ("running", "searched", 1, ""),
+        ]
+        unnamed = await live_search.search("org", ["allowed"], "question", top_k=2)
+    assert unnamed is not None and [hit.id for hit in unnamed.hits] == ["running-0"]
+    assert [r.source_name for r in unnamed.legs] == ["running"]
+    assert [asked[0] for asked in named.asked] == ["running", "running"]
 
 
 async def test_one_failing_provider_is_unavailable_and_the_next_source_is_searched(named):

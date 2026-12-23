@@ -994,13 +994,16 @@ def _init_cost_instruments(meter: Any) -> None:
 
 
 def _init_embed_input_instruments(meter: Any) -> None:
-    """The embedding input-limit instruments: every input past its embedder's limit is
-    either cut with the truncation mark (by who sent it) or refused (by model), never cut
-    silently."""
+    """The embedding input-limit instruments: every input past its embedder's limit, or a
+    search's query past a local model's query lane, is either cut with the truncation mark
+    (by who sent it) or refused (by model), never cut silently."""
     global _embed_inputs_cut, _embed_inputs_refused
     _embed_inputs_cut = meter.create_counter(
         name="loom.embed.inputs_cut",
-        description="Embedding inputs cut to the embedder's limit with a mark, by path",
+        description=(
+            "Embedding inputs cut with a mark to the embedder's limit or a local query lane,"
+            " by path"
+        ),
         unit="1",
     )
     _embed_inputs_refused = meter.create_counter(
@@ -3640,8 +3643,9 @@ def record_org_delete(*, waiting: int, stuck: int) -> None:
 
 @public_only
 def record_embed_input_cut(path: str) -> None:
-    """One embedding input cut to its embedder's limit with the truncation mark. `path`
-    is one of `_provider.CutPath`'s names."""
+    """One embedding input cut with the truncation mark to its embedder's limit, or a
+    search's query cut to a local model's query lane. `path` is one of
+    `_provider.CutPath`'s names."""
     if _embed_inputs_cut is None:
         return
     try:

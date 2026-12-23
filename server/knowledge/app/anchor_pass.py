@@ -88,6 +88,8 @@ class AnchorPassResult:
     repositories: int = 0  # repositories visited
     rechecked: int = 0
     wide_ranges: int = 0
+    since_walks: int = 0  # changes whose versions were read for the commit that made them
+    since_capped: int = 0  # changes given their newest commit: too many versions to read
     raised: int = 0  # part entries opened
     advanced: int = 0  # open parts that took a new state or commit
     returned: int = 0
@@ -389,6 +391,8 @@ async def _under_lease(
     if due is not None and await body_marks_refresh(org, repo_id, due):
         body_marks = due  # kept while a document stays busy: the next pass retries
     result.wide_ranges += files.wide_ranges
+    result.since_walks += files.since_walks
+    result.since_capped += files.since_capped
     anchored = await document_anchors.holds_live(org, cns)
     return _detail(
         p,

@@ -331,6 +331,39 @@ def test_clickhouse_only_lists_a_grant_under_an_alias_the_map_holds(world: World
     assert read[2]["subs"] == ["alice", "a@old.example"]
 
 
+def test_the_gates_uncached_read_and_the_list_take_one_set_of_spellings(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`authz.grant_role_for` and the ClickHouse-only list's grant read
+    (`context._person_spellings`) both take `authz.gate_spellings`: the accounts' ties, then
+    the others the map holds, each once, so the list names what the gate's read admits."""
+    from server.auth import authz
+    from server.auth.context import _person_spellings
+
+    world.held["alice"] = ("alice@corp.example", "a@old.example")
+
+    async def _aliases(org: str, subject: str, **_: Any) -> list[str]:
+        return [subject, "Alice@Corp.example", "alice@corp.example"]
+
+    read: list[list[str]] = []
+
+    async def _read_role(org: str, namespace: str, spellings: list[str]) -> Role | None:
+        read.append(spellings)
+        return None
+
+    monkeypatch.setattr("server.auth.aliases.subject_aliases", _aliases)
+    monkeypatch.setattr(authz, "read_grant_role", _read_role)
+
+    async def _both() -> list[str]:
+        listed = await _person_spellings(ORG, "alice", None)
+        assert await authz.grant_role_for(ORG, "b", "alice") is None
+        return listed
+
+    listed = asyncio.run(_both())
+    assert read == [listed]
+    assert listed == ["alice", "Alice@Corp.example", "alice@corp.example", "a@old.example"]
+
+
 def test_clickhouse_only_sends_a_delegated_tokens_grant_read_over_its_creators_map(
     world: World,
 ) -> None:
