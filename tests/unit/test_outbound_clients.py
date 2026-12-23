@@ -27,8 +27,9 @@ commands under server/cli/ run on an operator's machine, not in a server process
   the spellings that would carry a target or a pin past them (a partial, a call of a type, a
   special method, a re-exported module), so a live engine's sends stay pinned short of
   `getattr`, `importlib`, `__import__`, a star import, a type-checker override, a patch of
-  the vetters, or a value the checks see only as an expression: what follows a target's base
-  in its URL, a base that reads more than its pin's address, or a target typed `Any`.
+  the vetters, a sender other than an httpx client's own method or a request hook that
+  rewrites its URL, or a value the checks see only as an expression: what follows a target's
+  base in its URL, a base that reads more than its pin's address, or a target typed `Any`.
 - A module that opens a boto3 client guards it (`guard_boto_client`); the model provider
   that takes only credentials from boto3 sends through the model client.
 - The two senders of other libraries, which
@@ -95,9 +96,8 @@ _SPECIAL_MAKERS = frozenset(
 )
 # The module that declares `Pinned`, which must be frozen as the target class is.
 _PINNED_MODULE = "server/live/app/registrations.py"
-# A client's sending methods, and those that take the method before the URL.
-_CLIENT_SENDS = _HELPERS | {"build_request"}
-_METHOD_FIRST = {"stream", "request", "build_request"}
+# The client methods that take the HTTP method before the URL.
+_METHOD_FIRST = {"stream", "request"}
 _BOTO_GUARDED = {"server/core/object_store.py", "server/insights/app/analytics_export.py"}
 _BOTO_CREDENTIALS_ONLY = {"server/clients/bedrock.py"}
 _OTHER_SENDERS = {
@@ -268,10 +268,10 @@ def _starts_with(e: ast.expr, name: str, attr: str) -> bool:
 
 def _live_sni_faults(tree: ast.Module, rule: _LiveRule) -> list[str]:
     """Each place in a live engine that sets `sni_hostname` other than as
-    `extensions={"sni_hostname": X.pin.host}` on a client call (`client.stream(..)` and the
-    other httpx senders, or `build_request`) whose URL argument begins with `X.base`, in a
-    function that takes `X` as a parameter annotated with the target class and binds it
-    nowhere else: a pinned send goes to the pinned address of a target it was passed."""
+    `extensions={"sni_hostname": X.pin.host}` on one of a client's sending methods
+    (`client.stream(..)` and the others in `_HELPERS`) whose URL argument begins with
+    `X.base`, in a function that takes `X` as a parameter annotated with the target class
+    and binds it nowhere else, so a pinned send goes to a target's pinned address."""
     target_class = rule.target_class
     sound = set()
     for fn in ast.walk(tree):
@@ -284,7 +284,7 @@ def _live_sni_faults(tree: ast.Module, rule: _LiveRule) -> list[str]:
             if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)):
                 continue
             sender = call.func.attr
-            if sender not in _CLIENT_SENDS:
+            if sender not in _HELPERS:
                 continue
             url = _arg(call, 1 if sender in _METHOD_FIRST else 0, "url")
             for kw in call.keywords:
@@ -574,22 +574,22 @@ def _class_named(tree: ast.Module, name: str) -> ast.ClassDef | None:
 
 
 def _bare_fields(cls: ast.ClassDef | None) -> list[str]:
-    """Each name dataclass `cls` annotates where none of its annotations assigns anything (a
-    `field(..)` counts as assigned, default or not): the dataclass takes a field's type from
-    its last annotation, but its default from the class attribute any of them may set. None
-    without a class. A base or pin with nothing assigned is the instance's own however it is
+    """Each name dataclass `cls` annotates where every binding of it in the class body is an
+    annotation with nothing assigned (a `field(..)` counts as assigned, default or not, and
+    so does a walrus in another line): the dataclass takes a field's type from its last
+    annotation, but its default from the class attribute any binding may set. Empty without a
+    class. A base or pin with nothing assigned is the instance's own however it is
     annotated: as a `ClassVar` the maker's keyword is refused, and as an `InitVar` the
     instance holds none, so its first read raises, where a default would be read instead."""
     if cls is None:
         return []
-    names: dict[str, None] = {}
-    assigned = set()
-    for s in cls.body:
-        if isinstance(s, ast.AnnAssign) and isinstance(s.target, ast.Name):
-            names[s.target.id] = None
-            if s.value is not None:
-                assigned.add(s.target.id)
-    return [n for n in names if n not in assigned]
+    bare = {
+        id(s.target): s.target.id
+        for s in cls.body
+        if isinstance(s, ast.AnnAssign) and isinstance(s.target, ast.Name) and s.value is None
+    }
+    names = dict.fromkeys(bare.values())
+    return [n for n in names if all(id(b) in bare for b in _binding_sites(cls, n))]
 
 
 def _arg(call: ast.Call, index: int, keyword: str) -> ast.expr | None:
@@ -1236,7 +1236,8 @@ def _row_target(row, opts, pin: Pinned, address):
 # passes none, and a base under an aliased `InitVar`, whose default the class keeps while
 # no instance holds one. With its first line made `base: str`, the base is annotated twice,
 # and the dataclass reads the second; with the default on a first `base: str` and the
-# `InitVar` after it, the class keeps that default all the same.
+# `InitVar` after it, or set by a walrus in the headers' `field(..)`, the class keeps that
+# default all the same.
 _PLANTED_DEFAULTS = """
 from dataclasses import dataclass, InitVar as Init
 @dataclass(frozen=True, slots=True)
@@ -1344,6 +1345,10 @@ def test_the_builder_rule_finds_planted_builders_faults() -> None:
         '    base: str = "https://elsewhere.example"\n    base: Init[str]\n',
     )
     assert _bare_fields(_class_named(ast.parse(default_first), "_Target")) == ["headers"]
+    walrus = _PLANTED_DEFAULTS.replace(
+        "    headers: dict\n", '    headers: dict = field(metadata={"": (base := "x")})\n'
+    ).replace('    base: Init[str] = "https://elsewhere.example"\n', "    base: Init[str]\n")
+    assert _bare_fields(_class_named(ast.parse(walrus), "_Target")) == []
     assert _live_builder_faults(defaults, rule) == [
         "no class _Target holds a base and a pin with nothing assigned",
         "no function _row_target",
