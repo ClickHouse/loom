@@ -190,6 +190,17 @@ def _list_inputs() -> dict[str, type[BaseModel]]:
     return out
 
 
+def _projected_rows(output: type[BaseModel]) -> set[type]:
+    """The `ProjectedRow` subclasses an op's output holds in a `list[...]` field."""
+    rows: set[type] = set()
+    for field in output.model_fields.values():
+        if get_origin(field.annotation) is list:
+            (row,) = get_args(field.annotation)
+            if isinstance(row, type) and issubclass(row, read_projection.ProjectedRow):
+                rows.add(row)
+    return rows
+
+
 def test_every_list_with_a_limit_takes_fields_or_is_named() -> None:
     inputs = _list_inputs()
     # Read from `model_fields`: an inherited field counts, and `fields` of any type does.
@@ -218,38 +229,6 @@ def test_each_projected_list_pages_rows_of_the_projected_base() -> None:
         )
 
 
-def test_project_rows_stamps_the_page_and_leaves_it_alone_when_unset() -> None:
-    rows = [
-        models_grants._GrantEntry(
-            subject="u", role="viewer", granted_at="2026-09-20T00:00:00Z", granted_by="a"
-        )
-        for _ in range(3)
-    ]
-    read_projection.project_rows(
-        rows, models_grants._GrantEntry, None, always=frozenset({"subject"})
-    )
-    assert "granted_by" in rows[0].model_dump()
-    read_projection.project_rows(
-        rows, models_grants._GrantEntry, ["role"], always=frozenset({"subject"})
-    )
-    assert all(r.model_dump() == {"subject": "u", "role": "viewer"} for r in rows)
-    with pytest.raises(ValidationError):
-        read_projection.project_rows(
-            rows, models_grants._GrantEntry, ["nope"], always=frozenset({"subject"})
-        )
-
-
-def _projected_rows(output: type[BaseModel]) -> set[type]:
-    """The rows that extend `ProjectedRow` an op's output lists."""
-    rows: set[type] = set()
-    for field in output.model_fields.values():
-        if get_origin(field.annotation) is list:
-            (row,) = get_args(field.annotation)
-            if isinstance(row, type) and issubclass(row, read_projection.ProjectedRow):
-                rows.add(row)
-    return rows
-
-
 def test_every_list_of_projected_rows_is_named() -> None:
     """Fails when a list that takes `fields` and pages rows that extend `ProjectedRow` is
     left out of PROJECTED, so that no test reads its row."""
@@ -273,3 +252,24 @@ def test_each_projected_input_takes_fields() -> None:
     for name in PROJECTED:
         # With or without `limit`: the ratchet above reads only the inputs that take one.
         assert "fields" in inputs[name].model_fields, name
+
+
+def test_project_rows_stamps_the_page_and_leaves_it_alone_when_unset() -> None:
+    rows = [
+        models_grants._GrantEntry(
+            subject="u", role="viewer", granted_at="2026-09-20T00:00:00Z", granted_by="a"
+        )
+        for _ in range(3)
+    ]
+    read_projection.project_rows(
+        rows, models_grants._GrantEntry, None, always=frozenset({"subject"})
+    )
+    assert "granted_by" in rows[0].model_dump()
+    read_projection.project_rows(
+        rows, models_grants._GrantEntry, ["role"], always=frozenset({"subject"})
+    )
+    assert all(r.model_dump() == {"subject": "u", "role": "viewer"} for r in rows)
+    with pytest.raises(ValidationError):
+        read_projection.project_rows(
+            rows, models_grants._GrantEntry, ["nope"], always=frozenset({"subject"})
+        )
