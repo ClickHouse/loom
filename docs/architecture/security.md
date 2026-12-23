@@ -1532,14 +1532,14 @@ than its flags. This build enforces all four flags:
   request, is still served.
 - `grants_only`: before anything is read or provisioned for the call, the bot's content
   read is refused in the words of a namespace that does not exist, with no reason, join
-  hint or next step that would tell the two apart; `grants.list`, `grants.create` and
-  `grants.revoke` are served, and every other op, the person erasure's preview, request
-  and export included, and any route outside the op endpoint, 403 `grants_only`. Two
-  routes stay open to it: `/v1/whoami`, which describes the token alone, and
-  `/v1/health`, which gives it the view a caller without a token gets. The bot grants and
-  revokes for persons only (an account under any spelling, or `user:<id>`), never above
-  `grants_only_max_role`, and never takes or writes over a grant wider than that: the
-  live row is checked again under the grant's claim.
+  hint or next step that would tell the two apart; `grants.list`, `grants.resolve`,
+  `grants.create` and `grants.revoke` are served, and every other op, the person erasure's
+  preview, request and export included, and any route outside the op endpoint, 403
+  `grants_only`. Two routes stay open to it: `/v1/whoami`, which describes the token
+  alone, and `/v1/health`, which gives it the view a caller without a token gets. The bot
+  grants and revokes for persons only (an account under any spelling, or `user:<id>`),
+  never above `grants_only_max_role`, and never takes or writes over a grant wider than
+  that: the live row is checked again under the grant's claim.
 - `acting_for: strict`: a trusted caller acting for a person (`X-Loom-On-Behalf-Of`) reads
   and writes as a token that person delegated, bounded by the bot's own roles: each call
   needs the bot's role and the person's live grant there, so a revoked grant ends it at
@@ -2100,6 +2100,16 @@ at a mailbox the identity provider reassigned, is never read as the person. Writ
 proofs wait for every live process to run the build that reads aliases
 (`rollout_incomplete`), so an older replica never takes an `alias_confirm` callback for a
 sign-in.
+
+**What the grant reads tell.** `grants.resolve`, which needs the admin role on the
+namespace, answers for up to 500 spellings a call which listed member each email or
+verified alias folds onto, so a namespace admin learns that an address is a member's
+verified email or verified alias, and a `null` for a member's own verified email tells them
+that a second active account in the org verifies it. Each answer writes an audit row with
+the number of spellings asked, the number answered with a grant and a digest of each
+distinct spelling, never a spelling (`server.identity.app.grants.resolve_audit_subject`).
+`grants.list`, open to a viewer, shows a member's alias address in `also` when a grant row
+is stored under it.
 
 With `LOOM_SCIM_TOKEN` set, the provider deactivates people over SCIM 2.0 (`/scim/v2`,
 `server/auth/scim.py`); that bearer token, compared in constant time, is the only credential

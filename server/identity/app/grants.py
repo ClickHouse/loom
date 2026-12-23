@@ -42,6 +42,7 @@ from server.identity.api.models_grants import (
 from server.identity.app.namespace_autoregister import refuse_new_name
 from server.identity.domain.grants import GrantCover, GrantState, PendingGrant
 from server.identity.store import grants as grants_repo
+from server.observability import audit
 from server.operations.base import Role, grant_rank
 from server.operations.read_projection import project_rows
 
@@ -444,6 +445,20 @@ def _resolved(asked: str, cover: GrantCover | None) -> _ResolvedGrant:
         granted_at=cover.granted_at,
         granted_by=cover.granted_by,
     )
+
+
+def resolve_audit_subject(input: GrantsResolveInput, response: dict[str, Any]) -> dict[str, Any]:
+    """What a grants.resolve audit row records: how many spellings the call sent, how many
+    of the answer's entries name a grant, and each distinct spelling in lower case as the
+    digest `person.alias_add`'s row keeps an address as. `loom.audit_log` outlives an
+    erasure, so no spelling is kept in clear, nor which of them were answered."""
+    return {
+        "org": input.org,
+        "namespace": input.namespace,
+        "asked": len(input.subjects),
+        "answered": sum(1 for r in response["rows"] if r.get("subject") is not None),
+        "spelling_sha256": sorted({audit.digest(s.lower())["sha256"] for s in input.subjects}),
+    }
 
 
 # At most _MAX_WINDOWS windows of at least _WINDOW rows a poll: past them, a request on a

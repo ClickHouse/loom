@@ -166,6 +166,14 @@ and `org.domain.list` answer to an org admin only. A domain that one person hold
 that person: like the principals above, it stays in `loom.audit_log` in clear after an
 erasure.
 
+`grants.resolve` changes nothing, but its answer tells a namespace admin which member each
+address it sends is the verified email or verified alias of, so each answer writes a row,
+filed under that namespace: the org and the namespace, `asked`, how many spellings the call
+sent, `answered`, how many entries of the answer name a grant, and `spelling_sha256`, the
+SHA-256 of each distinct spelling in lower case, sorted, which is the `sha256` a
+`person.alias_add` row holds for an address. The row names no spelling and not which of
+them were answered.
+
 ## The row
 
 `loom.audit_log` is a `MergeTree` partitioned by month and ordered by

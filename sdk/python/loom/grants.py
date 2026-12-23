@@ -96,10 +96,10 @@ class GrantsClient:
             {
                 "org": self._agent.org,
                 "namespace": self._agent.namespace,
-                "subjects": builtins.list(subjects),
+                "subjects": list(subjects),
             },
         )
-        return builtins.list(page["rows"])
+        return list(page["rows"])
 
     async def revoke(self, subject: str) -> dict[str, Any]:
         """Revoke `subject`'s grant on this namespace. Idempotent: returns

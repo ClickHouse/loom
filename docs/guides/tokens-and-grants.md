@@ -497,8 +497,10 @@ walks every page, up to `max_pages`.
   `grants.list`; a client walking the pages stops there with an error, as the SDK does.
 - **Every page reads the whole namespace.** A page groups all of the namespace's live grants,
   scans the org's account directory for their ties and reads the verified aliases at every
-  address ever granted there, so a late page costs what the first does: two statements, and
-  a third when an alias is found.
+  address ever granted there, so a late page costs what the first does: under ClickHouse two
+  statements, and a third when an alias is found (its admission); under the Postgres
+  authority up to five (the verified aliases, the admission of an alias found, the subjects
+  ever granted there, their accounts and the page).
 
 `grants.list_invites`, `admin.users`, `namespace.list` and `erasure.list` page the same
 way: send `next_cursor` back as `cursor` with the same filters until it is null. A cursor
@@ -585,9 +587,16 @@ in the Python SDK sends the same call.
   `grants.list`, and `granted_by` names it by its `sa:` subject on the grants it gave. The
   answer names only the spellings sent and the subjects `grants.list` already lists on
   that namespace; a spelling with no live row there is `null` whatever account holds it,
-  so the call is no directory of the org's accounts. It does show which listed subject an
-  email folds onto, which an admin also learns by granting the email and listing the
-  namespace.
+  so the call is no directory of the org's accounts.
+- **It tells an admin which member holds an address.** A namespace admin learns which
+  listed member an email or a verified alias folds onto, for up to 500 spellings a call,
+  so the call confirms that an address is a member's verified email or verified alias. A
+  `null` for a member's own verified email tells them that a second active account in the
+  org verifies it. Each answer writes an audit row, `grants.resolve`, holding the number of
+  spellings asked, the number answered with a grant and a digest of each distinct
+  spelling, never a spelling ([audit](../features/observability/audit.md)).
+  `grants.list`, which a viewer may call, shows a member's alias address in `also` when a
+  row is stored under it.
 - **A failed read fails the call.** When the grants or the account directory cannot be
   read, the answer is 503 `BACKEND_UNAVAILABLE` with `reason: "grant_directory_unread"`
   and `retryable: true`. A ClickHouse that is unreachable answers 503

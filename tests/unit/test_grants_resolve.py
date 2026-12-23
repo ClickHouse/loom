@@ -8,12 +8,14 @@ holds it as a verified alias that ties them (`aliases.alias_holders`), the perso
 gate's grant map reads answer for the person: it ties accounts alone, so a row stored under
 an address only a verified alias ties admits nobody. The statements run on clickhouse-local
 against the production table definitions (those tests skip without the binary); the
-answer's order, the statements sent, the bounds, the gate and the refusal of a failed read
-are checked without it.
+answer's order, the statements sent, the bounds, the gate, the refusal of a failed read and
+the audit row an answer writes, of counts and digests and no spelling, are checked without
+it.
 """
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from types import SimpleNamespace
@@ -34,16 +36,20 @@ from server.core.errors import (
     LoomServerError,
     OverloadedError,
 )
+from server.identity.api.models_aliases import AliasAddInput
 from server.identity.api.models_grants import (
     RESOLVE_MAX_SUBJECTS,
     GrantsListInput,
     GrantsResolveInput,
 )
-from server.identity.app import namespace_inventory
+from server.identity.app import namespace_inventory, person_aliases
 from server.identity.app.grants import handle_grants_list, handle_grants_resolve
+from server.identity.domain.grants import GrantCover
 from server.identity.store import grants as grants_repo
+from server.observability import audit
 from server.operations.base import Role, grant_rank
 from server.operations.registry import OPERATIONS_BY_NAME
+from server.transport import post_rows
 from tests.unit.ch_fake import RecordingCH, server_error
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 from tests.unit.principals import principal
@@ -72,10 +78,10 @@ def _answer(subject: str, role: str, status: str = "active", seconds: int = 0) -
 # --------------------------------------------------------------------------- no binary
 
 
-def test_the_op_is_a_namespace_admins_read_that_keeps_no_answer() -> None:
+def test_the_op_is_a_namespace_admins_audited_read_that_keeps_no_answer() -> None:
     assert RESOLVE.required_role is Role.ADMIN
     assert RESOLVE.required_role is OPERATIONS_BY_NAME["grants.create"].required_role
-    assert RESOLVE.idempotent and not RESOLVE.audit and not RESOLVE.read_only
+    assert RESOLVE.idempotent and RESOLVE.audit and not RESOLVE.read_only
     assert not RESOLVE.replays
     assert not RESOLVE.skip_namespace_authz and not RESOLVE.row_scoped
     assert not RESOLVE.deployment_scoped
@@ -343,6 +349,79 @@ async def test_a_list_and_its_count_read_without_waiting_for_other_replicas(
     await namespace_inventory._member_count(ORG, [NS])
 
     assert sequential == [False] * 4
+
+
+class _AuditStore:
+    """The audit store: keeps each insert's table and rows."""
+
+    def __init__(self) -> None:
+        self.inserts: list[tuple[str, list[dict[str, Any]]]] = []
+
+    async def insert(self, table: str, rows: list[dict[str, Any]], **_: Any) -> None:
+        self.inserts.append((table, rows))
+
+
+async def test_an_answer_writes_one_audit_row_of_counts_and_digests_naming_no_spelling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an answer leaves no audit row, or a row that names a spelling sent or
+    which of them a grant covers: the call tells an admin which member holds each address,
+    and `loom.audit_log` outlives an erasure. A spelling's digest is the one an alias row
+    holds for the address, so an auditor finds the calls that asked about it."""
+    cover = GrantCover("bob", "writer", "active", _T0, "admin")
+
+    async def holders(org: str, addresses: Any, **_: Any) -> dict[str, str]:
+        return {}
+
+    async def covering(org: str, namespace: str, spellings: Any, **_: Any) -> dict[str, Any]:
+        return {"Bob@Example.com": cover, "bob@example.com": cover}
+
+    monkeypatch.setattr(aliases, "alias_holders", holders)
+    monkeypatch.setattr(grants_repo, "covering", covering)
+    store = _AuditStore()
+    monkeypatch.setattr(audit, "get_client", lambda: store)
+    asked = ["Bob@Example.com", "nobody@example.com", "bob@example.com", "Bob@Example.com"]
+    sent = _resolve(*asked)
+
+    out = await handle_grants_resolve(sent)
+    await post_rows.post_handler_rows(
+        RESOLVE,
+        transport="http",
+        request_id="req-1",
+        org=ORG,
+        namespace=NS,
+        agent="-",
+        actor="ops",
+        input_obj=sent,
+        elapsed_ms=3,
+        response_body=out.model_dump(mode="json"),
+        idem=(None, None),
+        replay_headers={},
+    )
+    await audit.drain(timeout_s=5)
+
+    ((table, (row,)),) = store.inserts
+    assert table == "loom.audit_log"
+    assert (row["event_type"], row["org"], row["namespace"], row["actor"]) == (
+        "grants.resolve",
+        ORG,
+        NS,
+        "ops",
+    )
+    digests = sorted(audit.digest(a)["sha256"] for a in ("bob@example.com", "nobody@example.com"))
+    assert json.loads(row["subject"]) == {
+        "org": ORG,
+        "namespace": NS,
+        "asked": 4,
+        "answered": 3,
+        "spelling_sha256": digests,
+    }
+    written = json.dumps(row, default=str).lower()
+    assert not [a for a in asked if a.lower() in written]
+    alias_row = person_aliases.add_audit_subject(
+        AliasAddInput(org=ORG, person="bob", address="Bob@Example.com"), {"changed": True}
+    )
+    assert alias_row["address"]["sha256"] in digests
 
 
 def test_one_to_five_hundred_spellings_of_at_most_320_characters() -> None:
