@@ -38,7 +38,6 @@ from server.knowledge.api.models_citations import (
 )
 from server.knowledge.api.models_query import MAX_LIST_BYTES, sent_bytes
 from server.knowledge.app import copy_freshness, discussion_hits, hidden_reads
-from server.knowledge.app.document_reads import document_heads
 from server.knowledge.domain import citation_pointer, discussion, media
 from server.knowledge.domain.citations import (
     compared_text,
@@ -213,7 +212,10 @@ async def first_unshared(org: str, namespace: str, citations: Sequence[Citation]
     reader of the namespace reads may cite."""
     named = cited_namespaces(org, namespace, citations)
     keys = list(dict.fromkeys(c.ref.key for c in citations))
-    heads = await document_heads(org, namespace, keys)
+    # Every head, one the label condition hides from the writer included: the row's
+    # readers may hold what the writer does not.
+    served = await copy_freshness.served(org, namespace, keys)
+    heads = await documents_repo.document_heads(org, namespace, served, own_write=True)
     for n, (citation, cited) in enumerate(zip(citations, named, strict=True)):
         head = heads.get(citation.ref.key)
         if cited != namespace or (head is not None and head.user_id != "-"):

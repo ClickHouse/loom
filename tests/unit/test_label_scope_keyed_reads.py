@@ -8,9 +8,12 @@ check, a section of a document under the Postgres authority, a read at a past ti
 heads without text that held values and discussions read, a discussion's texts, a dataset
 read, the versions a dataset query reads, the addresses a report may name, the
 identifiers a citation check, a report's references, a search at a past time and the
-passages a run was served read, and the drafts knowledge.get and knowledge.list serve)
-that serves the head without the condition, or that leaves out a head the condition
-keeps; and a read that sends the same label read twice.
+passages a run was served read, the drafts knowledge.get and knowledge.list serve, the
+heads with their stored hash that stewardship and a proposal's sources read, and a page
+of a search, which reads its parked chunks again at their keys) that serves the head
+without the condition, or that leaves out a head the condition keeps; a write's check of
+whether a shared row may cite an address that leaves a hidden head out; and a read that
+sends the same label read twice.
 """
 
 from __future__ import annotations
@@ -32,6 +35,7 @@ from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import past_time as past_store
 from server.knowledge.store.documents import DocumentRow
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 ORG, NS, URI = "acme", "team", "notes/plan.md"
 ENTRY = "r#0:default_label"
@@ -499,3 +503,140 @@ async def test_knowledge_list_leaves_out_the_drafts_of_a_hidden_head(
     out = await drafts.listed(ORG, actor="", mine=[NS], writer_namespaces=[NS])
     assert [(d.draft_id, d.state) for d in out] == ([] if unheld else [(DRAFT_ID, "open")])
     assert len(ch.statements("reach_removed")) == int(unheld)
+
+
+def _hashed_heads(monkeypatch: pytest.MonkeyPatch, *, user_id: str = "-") -> RecordingCH:
+    """ClickHouse holds a live head at URI written for `user_id`, carrying the entry, and
+    no source withholds it: what a read of heads with their stored hash finds."""
+    head = {
+        "source_uri": URI,
+        "version": 3,
+        "content_sha256": "b" * 64,
+        "user_id": user_id,
+        "revision": 1,
+        "deleted": 0,
+    }
+    labels = {"source_uri": URI, "version": 3, "label_set_id": 0, "reach_removed": [ENTRY]}
+    ch = RecordingCH().on("content_sha256, user_id", [head]).on("reach_removed", [labels])
+    ch.install(monkeypatch)
+
+    async def served(org: str, ns: str, uris: Any, **_k: Any) -> list[str]:
+        return list(uris)
+
+    monkeypatch.setattr(copy_freshness, "served", served)
+    return ch
+
+
+async def test_a_hidden_head_is_missing_from_stewardship_and_proposal_sources(
+    unheld: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The heads with their stored hash that stewardship, schema checks, suite pins and a
+    proposal's sources read (`document_reads.document_heads`): a hidden head reads as no
+    live document. The label columns are read only while the condition leaves rows of the
+    namespace out."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.app import proposal_sources, stewardship
+    from server.memory.domain import stewardship as rules
+
+    ch = _hashed_heads(monkeypatch)
+    heads = await stewardship._document_heads(ORG, NS, [URI])
+    found = await proposal_sources._documents(ORG, NS, [URI], WHOLE_NAMESPACE)
+    if unheld:
+        assert heads == {URI: rules.ABSENT} and found == set()
+    else:
+        assert heads[URI].revision == 1 and found == {URI}
+    assert bool(ch.statements("reach_removed")) is unheld
+
+
+async def test_a_shared_write_citing_one_users_hidden_head_is_refused(
+    unheld: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Whether a row every reader of the namespace reads may cite an address is decided
+    on every head: one user's document is refused whether or not the writer may read it,
+    and no label read is sent."""
+    from server.knowledge.api.models_citations import Citation
+    from server.knowledge.app import citations
+
+    ch = _hashed_heads(monkeypatch, user_id="alice")
+    cited = Citation.model_validate({"ref": {"key": URI, "version": 1}, "quote": "plan"})
+    assert await citations.first_unshared(ORG, NS, [cited]) == 0
+    assert not ch.statements("reach_removed")
+
+
+_MODEL = "acme-embed"
+_SHOWN = "notes/open.md"
+
+
+def _chunk(uri: str, *entries: str) -> str:
+    """One embedded chunk of `uri` at version 3 under `_MODEL`, carrying `entries`."""
+    return (
+        "INSERT INTO loom.chunks (org, namespace, embedding_model, source_uri, chunk_idx, "
+        "doc_version, content, embedding_dim, embedding, reach_removed) VALUES "
+        f"('{ORG}', '{NS}', '{_MODEL}', '{uri}', 0, 3, 'The quarterly plan.', 3072, "
+        f"arrayWithConstant(3072, toBFloat16(0.1)), {list(entries)})"
+    )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_parked_chunk_of_a_hidden_document_counts_as_changed_since_the_page(
+    unheld: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A page reads each parked chunk again at its key under the fresh search's scope
+    (`search._where`), here on the real chunk tables: a chunk carrying an entry the
+    reader does not hold is not served and counts as `changed_since_page`, and the page
+    serves the others in parked order."""
+    from server.auth.context import principal_of, set_current_auth
+    from server.auth.jwt import AuthInfo
+    from server.knowledge.app import parked_reads
+    from server.memory.app.loom_search import parked
+    from server.operations.base import Role
+
+    async def readable(org: str, namespace: str, names: list[str]) -> list[str]:
+        return names
+
+    async def dressed(input: Any, hits: list[Any], **_k: Any) -> list[Any]:
+        return hits
+
+    async def withheld(*_a: Any, **_k: Any) -> copy_freshness.Withheld:
+        return copy_freshness.Withheld()
+
+    async def no_narrowing(org: str, namespaces: Any) -> None:
+        return None
+
+    tables = LocalCH(
+        "SET enable_quantized_codec = 1",
+        ddl("chunks"),
+        ddl("chunk_supersessions"),
+        _chunk(URI, ENTRY),
+        _chunk(_SHOWN),
+    )
+    monkeypatch.setattr(parked_reads, "get_client", lambda: tables)
+    monkeypatch.setattr(parked_reads, "get_embedder", lambda: SimpleNamespace(model_name=_MODEL))
+    monkeypatch.setattr(parked_reads, "readable_subset", readable)
+    monkeypatch.setattr(parked_reads, "dressed_hits", dressed)
+    monkeypatch.setattr(copy_freshness, "withheld", withheld)
+    monkeypatch.setattr(parked, "narrow_to", no_narrowing)
+    reader = AuthInfo(
+        subject="alice", org=ORG, namespaces=(NS,), roles=(Role.VIEWER,), is_service_account=False
+    )
+    refs = [
+        {"section": "knowledge", "ns": NS, "uri": uri, "chunk": 0, "doc_version": 3}
+        for uri in (URI, _SHOWN)
+    ]
+    set_current_auth(reader)
+    try:
+        blob = {
+            "v": parked.PAGE_VERSION_REFS,
+            "op": "knowledge.search",
+            "principal": principal_of(reader),
+            "args": {"org": ORG, "namespace": NS, "query": "plan", "lifecycle": "include"},
+            "refs": refs,
+        }
+        answer = await parked.serve_page(op="knowledge.search", found=("page/k", 0, blob))
+    finally:
+        set_current_auth(None)
+    assert answer is not None
+    served = [hit.source_uri for hit in answer.hits("knowledge")]
+    assert served == ([_SHOWN] if unheld else [URI, _SHOWN])
+    cov = parked.page_coverage(answer, view="full")
+    assert cov.withheld == ({"changed_since_page": 1} if unheld else {})

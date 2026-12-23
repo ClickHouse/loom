@@ -82,8 +82,10 @@ _HOLDS = f"""((o.base_revision > 0 AND h.live = 1 AND h.revision = o.base_revisi
        AND h.live = 1 AND h.revision = 0))"""
 
 # The effective-open drafts of the namespaces `{dns}`: stored `open` and still on their
-# base (`_HOLDS`), read against the documents `names` keeps (the label scope's condition),
-# or against every head of `{dns}` for None.
+# base (`_HOLDS`), judged against every head, so a head hidden from the reader is never
+# taken for no head. With `condition`, the reader's label condition, a draft at an address
+# whose newest row, a deleted one included, the condition leaves out is not served either,
+# as `documents.label_hidden` answers that document as missing.
 # `org` names the org's parameter, so a list statement can bind its own;
 # `detail` adds what a lister serves (the author's agent, the stored dry run and both
 # sizes); `docs` keeps the drafts of `{docs}` only; `excluded`
@@ -102,12 +104,29 @@ _LIVE_BYTES = ", content.size AS live_bytes"
 
 
 def _effective_open(
-    org: str, names: str | None, *, detail: bool = False, docs: bool = False, excluded: str = ""
+    org: str,
+    condition: str | None,
+    *,
+    detail: bool = False,
+    docs: bool = False,
+    excluded: str = "",
 ) -> str:
-    # What both reads of the drafts table keep.
+    # What every read of the drafts table keeps, and the addresses of those drafts.
     kept = " AND (namespace, source_uri) IN {docs:Array(Tuple(String, String))}" if docs else ""
     kept += excluded
-    names = names or "namespace IN {dns:Array(String)}"
+    scope = f"org = {{{org}:String}} AND namespace IN {{dns:Array(String)}}"
+    addresses = (
+        "(namespace, source_uri) IN (SELECT namespace, source_uri FROM loom.document_drafts"
+        f" WHERE {scope} AND state = 'open'{kept})"
+    )
+    not_hidden = (
+        ""
+        if condition is None
+        else f"""
+  AND (o.namespace, o.source_uri) NOT IN (
+      SELECT namespace, source_uri FROM loom.documents FINAL
+      WHERE {scope} AND {addresses} AND NOT {condition})"""
+    )
     return f"""
 SELECT o.namespace AS namespace, o.source_uri AS source_uri, o.actor AS actor,
        o.created_at AS created_at{_DETAIL_OUTER if detail else ""}
@@ -115,20 +134,22 @@ FROM (
     SELECT namespace, source_uri, agent, actor, base_revision, replaces,
            created_at{_DETAIL_INNER if detail else ""}
     FROM loom.document_drafts FINAL
-    WHERE org = {{{org}:String}} AND namespace IN {{dns:Array(String)}} AND state = 'open'{kept}
+    WHERE {scope} AND state = 'open'{kept}
 ) AS o
 LEFT JOIN (
     SELECT namespace, source_uri, revision, 1 AS live{_LIVE_BYTES if detail else ""}
     FROM loom.documents FINAL
-    WHERE org = {{{org}:String}} AND {names}
-      AND (namespace, source_uri) IN (
-          SELECT namespace, source_uri FROM loom.document_drafts
-          WHERE org = {{{org}:String}} AND namespace IN {{dns:Array(String)}}
-            AND state = 'open'{kept})
-      AND superseded_at IS NULL
+    WHERE {scope} AND {addresses} AND superseded_at IS NULL
 ) AS h ON o.namespace = h.namespace AND o.source_uri = h.source_uri
-WHERE {_HOLDS}
+WHERE {_HOLDS}{not_hidden}
 """
+
+
+async def _condition(params: dict[str, Any], org: str, namespaces: Sequence[str]) -> str | None:
+    """The reader's label condition over `namespaces` for `_effective_open`, its values set
+    in `params`; None while it leaves no row of them out, so no draft is held back."""
+    scope = await label_scope.scope(org, namespaces)
+    return label_scope.namespaces_sql(scope, params) if scope.narrows else None
 
 
 def _pairs(value: Any, a: str, b: str) -> tuple[tuple[str, str], ...]:
@@ -294,10 +315,10 @@ async def open_counts(
 ) -> dict[str, OpenCounts]:
     """namespace -> its effective-open drafts, those `actor` wrote and the oldest one's
     `created_at`, for those of `namespaces` that hold one (S-D3), but those at the
-    addresses `exclude` leaves out (`documents.excluded_sql`). A draft is judged against
-    the heads the label scope's condition keeps; `scoped=False` judges it against every
-    head, as a write's draft limits do, so a writer is charged for every open draft
-    whatever heads it may read."""
+    addresses `exclude` leaves out (`documents.excluded_sql`), and those at an address the
+    label condition hides from the reader; `scoped=False` counts these too, as a write's
+    draft limits do, so a writer is charged for every open draft whatever heads it may
+    read."""
     if not namespaces:
         return {}
     params: dict[str, Any] = {
@@ -306,8 +327,8 @@ async def open_counts(
         "actor": actor,
         "n": len(namespaces),
     }
-    names = await label_scope.where(params, org=org, targets=namespaces) if scoped else None
-    effective = _effective_open("org", names, excluded=excluded_sql(params, exclude))
+    condition = await _condition(params, org, namespaces) if scoped else None
+    effective = _effective_open("org", condition, excluded=excluded_sql(params, exclude))
     rows = await (ch or _default_client()).query_all(
         "SELECT namespace, count() AS total, countIf(actor = {actor:String}) AS mine,"
         f" min(created_at) AS oldest FROM ({effective}) GROUP BY namespace"
@@ -336,9 +357,12 @@ async def open_rows(
     params: dict[str, Any] = {"org": org, "dns": sorted(set(namespaces)), "n": limit}
     if docs is not None:
         params["docs"] = [tuple(d) for d in docs]
-    names = await label_scope.where(params, org=org, targets=namespaces)
     effective = _effective_open(
-        "org", names, detail=True, docs=docs is not None, excluded=excluded_sql(params, exclude)
+        "org",
+        await _condition(params, org, namespaces),
+        detail=True,
+        docs=docs is not None,
+        excluded=excluded_sql(params, exclude),
     )
     rows = await (ch or _default_client()).query_all(
         f"SELECT * FROM ({effective}) ORDER BY created_at, namespace, source_uri, draft_id"

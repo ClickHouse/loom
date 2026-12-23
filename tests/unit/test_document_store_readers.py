@@ -265,6 +265,7 @@ APPLIES = frozenset(
         "knowledge.app.access_explain._withheld",
         "knowledge.app.citations._compared",
         "knowledge.app.citations._identified",
+        "knowledge.app.citations.first_unshared",
         "knowledge.app.covering._read_page",
         "knowledge.app.covering._rows",
         "knowledge.app.covering.covering_rows",

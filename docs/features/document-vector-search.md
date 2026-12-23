@@ -104,6 +104,11 @@ part. A build's time grows with the merges ClickHouse runs before the parts sett
 | `held`                | the build filled its index, and its graphs would pass the memory budget or the org's share of it, or fit and its recall check waits for a build slot (`budget_limit` names which); each pass checks again                                                                                                                                                                                                                                                        |
 | `disabled`            | every index is turned off for the deployment: `vector_index_memory_budget_bytes` is `0`                                                                                                                                                                                                                                                                                                                                                                          |
 
+The caller's reads can be the only cause of `filtered`: a namespace whose rows the
+caller's label scope leaves out ([reading labelled rows](../architecture/labels.md#reading-labelled-rows))
+is scanned and reported `filtered` in an org with no withheld source, for a search that
+sets no filter.
+
 ## Set the method
 
 ```bash

@@ -351,10 +351,15 @@ async def _scope(
     for r in removals:
         if wanted is None or r.target in wanted:
             of_target.setdefault(r.target, []).append(r)
+    if not of_target:
+        return LabelScope(targets=targets)
+    facts_of = await _grant_facts(
+        org, {target: {r.namespace for r in entries} for target, entries in of_target.items()}
+    )
     reach: dict[str, bool] = {}
     unheld: dict[str, tuple[str, ...]] = {}
     for target, entries in of_target.items():
-        facts = await grant_facts(org, target, {r.namespace for r in entries})
+        facts = facts_of[target]
         gone = label_scope.lapsed(entries, facts)
         left_out = set()
         for r in entries:
@@ -382,16 +387,25 @@ async def grant_facts(org: str, target: str, names: Iterable[str]) -> GrantFacts
     to the public: Loom serves no public reader of a labelled table. Raises
     `LabelStateUnavailable` when the label state cannot be read, and the grant cache's
     error when a grant cannot."""
-    wanted = sorted(set(names))
-    known = await facts(org, [target, *wanted])
-    everyone, org_readable = await _everyone_granted(org, wanted)
-    return GrantFacts(
-        target=target,
-        default_label=frozenset(known[target].default_label),
-        incarnations=MappingProxyType({n: known[n].incarnation for n in wanted}),
-        granted_everyone=everyone,
-        org_readable=org_readable,
-    )
+    return (await _grant_facts(org, {target: set(names)}))[target]
+
+
+async def _grant_facts(org: str, names_of: Mapping[str, set[str]]) -> dict[str, GrantFacts]:
+    """`grant_facts` of each target of `names_of` over its names, from one read of the
+    label state (`facts`) and one of the grants to everyone for every target together."""
+    every = sorted({n for names in names_of.values() for n in names})
+    known = await facts(org, [*names_of, *every])
+    everyone, org_readable = await _everyone_granted(org, every)
+    return {
+        target: GrantFacts(
+            target=target,
+            default_label=frozenset(known[target].default_label),
+            incarnations=MappingProxyType({n: known[n].incarnation for n in sorted(names)}),
+            granted_everyone=everyone & names,
+            org_readable=org_readable & names,
+        )
+        for target, names in names_of.items()
+    }
 
 
 async def _everyone_granted(

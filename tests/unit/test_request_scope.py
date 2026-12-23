@@ -13,9 +13,8 @@ import pytest
 from server.auth import authz, namespace_labels, sharing
 from server.auth.context import current_auth_var, set_current_auth
 from server.auth.jwt import AuthInfo
-from server.auth.namespace_labels import grant_facts  # `_fresh` replaces the module's
 from server.core import grant_cache, label_scope
-from server.core.label_scope import GrantFacts, LabelScope, Removal
+from server.core.label_scope import LabelScope, Removal
 from server.operations.base import Role
 from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
@@ -38,15 +37,22 @@ def _caller() -> AuthInfo:
 
 @pytest.fixture(autouse=True)
 def _fresh(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Every target's default label holds `q`, `r` was erased into incarnation 5, and no
+    removed namespace is granted to everyone."""
     set_current_auth(_caller())
     grant_cache.clear()
 
-    async def facts(org: str, target: str, names: Any) -> GrantFacts:
-        return GrantFacts(
-            target=target, default_label=frozenset({"q"}), incarnations={"r": 5, "s": 0, "q": 0}
-        )
+    async def label_facts(org: str, names: Any) -> dict[str, Any]:
+        return {
+            n: SimpleNamespace(default_label=("q",), incarnation=5 if n == "r" else 0)
+            for n in names
+        }
 
-    monkeypatch.setattr(namespace_labels, "grant_facts", facts)
+    async def not_code(org: str, namespace: str) -> bool:
+        return False
+
+    monkeypatch.setattr(namespace_labels, "facts", label_facts)
+    monkeypatch.setattr(authz, "is_org_readable_code_namespace", not_code)
     yield
     set_current_auth(None)
     grant_cache.clear()
@@ -215,9 +221,45 @@ async def test_grant_facts_name_org_readable_code_apart_from_a_grant_to_everyone
     monkeypatch.setattr(namespace_labels, "facts", label_facts)
     monkeypatch.setattr(sharing, "audience_collections", everyone)
     monkeypatch.setattr(authz, "is_org_readable_code_namespace", code)
-    got = await grant_facts(ORG, "t", ["col-handbook", "code-open", "col-team", "notes"])
+    got = await namespace_labels.grant_facts(
+        ORG, "t", ["col-handbook", "code-open", "col-team", "notes"]
+    )
     assert got.granted_everyone == {"col-handbook", "code-open"}
     assert got.org_readable == {"code-open"}
+
+
+async def test_a_scope_over_several_targets_reads_their_grant_facts_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the label state or the grants to everyone are read once per target: an
+    org-wide scope would send one keyed incarnation read after another, one per target
+    with a removal."""
+    erased_from_u = Removal("u", "r", 3, "default_label")
+    lapsed_from_v = Removal("v", "s", 0, "default_label")
+    _removals(monkeypatch, LAPSED, erased_from_u, lapsed_from_v)
+    _reach(monkeypatch, {})
+    label_facts = namespace_labels.facts
+    asked: list[list[str]] = []
+    granted: list[list[str]] = []
+
+    async def facts(org: str, names: Any) -> Any:
+        asked.append(list(names))
+        return await label_facts(org, names)
+
+    async def everyone(org: str, names: Any) -> tuple[frozenset[str], frozenset[str]]:
+        granted.append(list(names))
+        return frozenset(), frozenset()
+
+    monkeypatch.setattr(namespace_labels, "facts", facts)
+    monkeypatch.setattr(namespace_labels, "_everyone_granted", everyone)
+    scope = await namespace_labels.request_scope(ORG, ("t", "u", "v"))
+    assert scope.unheld == {
+        "t": (LAPSED.entry,),
+        "u": (erased_from_u.entry,),
+        "v": (lapsed_from_v.entry,),
+    }
+    assert asked == [["t", "u", "v", "r", "s"]]
+    assert granted == [["r", "s"]]
 
 
 async def test_a_scope_a_spawned_task_computed_serves_the_whole_request(

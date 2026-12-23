@@ -233,12 +233,15 @@ async def document_heads(
     """Each live document's row version, stored `content_sha256`, user and revision,
     read where its last write is and without its title or text; a source with no live
     document is absent, and so is a document a read leaves out: a copy of an assigned
-    source nobody verified within the bound, or a document of a native source withheld
-    past its deletion bound."""
+    source nobody verified within the bound, a document of a native source withheld
+    past its deletion bound, or one whose newest row the label condition leaves out
+    (`documents.label_hidden`), which answers as missing, as `knowledge.get` answers it."""
     from server.knowledge.store import documents as documents_repo
 
     served = await copy_freshness.served(org, namespace, source_uris)
-    return await documents_repo.document_heads(org, namespace, served, own_write=True)
+    heads = await documents_repo.document_heads(org, namespace, served, own_write=True)
+    hidden = await documents_repo.label_hidden(org, namespace, list(heads), own_write=True)
+    return {uri: head for uri, head in heads.items() if uri not in hidden}
 
 
 async def document_counts(org: str, namespaces: list[str]) -> dict[str, int]:
