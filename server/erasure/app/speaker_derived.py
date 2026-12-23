@@ -508,15 +508,17 @@ async def step(run: saga.SpeakerRun) -> int:
     recorded (not under replay: a recompute cannot see purged rows), then every recorded
     decision applied, held documents left to their holds, and the cached answers of each
     namespace it changed dropped; the counts read from the record. Answers the rows
-    erased. SpeakerPurgeIncomplete, once every other row is applied, while a row is still
-    being rewritten after REJUDGE_TRIES judgements."""
+    erased. SpeakerPurgeIncomplete, once every other row is applied and the cached
+    answers dropped, while a row waits for a later run: one still being rewritten after
+    REJUDGE_TRIES judgements, or a document its purge left."""
     if not run.replay:
         await _judge(run)
-    namespaces, stuck = await _apply(run)
-    await saga._drop_answer_caches(run.org, namespaces)
-    if stuck:
+    namespaces, waiting = await _apply(run)
+    await saga.drop_answer_caches(run.org, namespaces)
+    if waiting:
         raise saga.SpeakerPurgeIncomplete(
-            f"{stuck} derived rows were written again each time they were judged"
+            f"{waiting} derived rows wait for a later run: a purge left them, or a write"
+            " superseded them at each judgement"
         )
     counts = await _counts(run)
     if not run.replay:
@@ -725,10 +727,10 @@ def _by_uri(pairs: Iterable[tuple[str, int]]) -> dict[str, list[int]]:
 async def _apply(run: saga.SpeakerRun) -> tuple[set[str], int]:
     """Every recorded decision applied, a page of items at a time, held documents waited
     for: idempotent, so a resume or a replay applies them again. Answers the namespaces
-    whose documents or memories it erased or scrubbed, and the number of rows still being
-    rewritten after REJUDGE_TRIES judgements, which wait for a later run."""
+    whose documents or memories it erased or scrubbed, and the number of rows that wait
+    for a later run (`_apply_judged`), the rest of the record applied first."""
     touched: set[str] = set()
-    stuck = 0
+    waiting = 0
     async for rows in run.recorded(ITEM, None, limit=BATCH):
         by_ns: dict[str, list[tuple[str, dict[str, Any]]]] = defaultdict(list)
         for _k, ns, key, value in rows:
@@ -737,8 +739,8 @@ async def _apply(run: saga.SpeakerRun) -> tuple[set[str], int]:
             changed, left = await _apply_judged(run, ns, items)
             if changed:
                 touched.add(target_of(ns))
-            stuck += left
-    return touched, stuck
+            waiting += left
+    return touched, waiting
 
 
 async def _apply_judged(
@@ -747,16 +749,17 @@ async def _apply_judged(
     """`items` applied; each erased row a write superseded since its judgement judged
     again against the same sources and its new decision applied, REJUDGE_TRIES times at
     most in a run. Answers whether it erased or scrubbed a row, and the number of rows
-    still being rewritten: those wait for a later run, and the rest of the record is
-    applied first."""
-    changed = False
+    that wait for a later run: documents a purge left, and rows whose last judgement
+    still asks for a write."""
+    changed, left = False, 0
     for _ in range(REJUDGE_TRIES):
-        applied, moved = await _apply_namespace(run, ns, items)
+        applied, moved, purge_left = await _apply_namespace(run, ns, items)
         changed |= applied
+        left += purge_left
         if not moved:
-            return changed, 0
+            return changed, left
         items = await _rejudge(run, ns, moved)
-    return changed, len(items)
+    return changed, left + sum(1 for _k, v in items if v.get("action") in ("erase", "scrub"))
 
 
 async def _rejudge(
@@ -782,9 +785,10 @@ async def _rejudge(
 
 async def _apply_namespace(
     run: saga.SpeakerRun, ns: str, items: Sequence[tuple[str, dict[str, Any]]]
-) -> tuple[bool, list[tuple[str, dict[str, Any]]]]:
+) -> tuple[bool, list[tuple[str, dict[str, Any]]], int]:
     """`items` of one stored namespace applied. Answers whether it erased or scrubbed a
-    row, and the erased rows whose judged head a write superseded, left untouched."""
+    row, the erased rows whose judged head a write superseded, left untouched, and the
+    number of documents a purge left."""
     reason = f"person erasure {run.erasure_id}"
     erase_docs = [
         (k, v) for k, v in items if v.get("kind") == "document" and v.get("action") == "erase"
@@ -792,7 +796,7 @@ async def _apply_namespace(
     scrub_docs = [
         (k, v) for k, v in items if v.get("kind") == "document" and v.get("action") == "scrub"
     ]
-    changed, moved = await _apply_documents(run, ns, erase_docs, scrub_docs)
+    changed, moved, left = await _apply_documents(run, ns, erase_docs, scrub_docs)
     for key, v in items:
         if v.get("kind") == "document" or v.get("action") not in ("erase", "scrub"):
             continue
@@ -808,7 +812,7 @@ async def _apply_namespace(
                 redacted_by=SPEAKER_ERASURE_ACTOR,
             )
         changed = True
-    return changed, moved
+    return changed, moved, left
 
 
 async def _erase_memory(
@@ -855,15 +859,15 @@ async def _apply_documents(
     ns: str,
     erase: Sequence[tuple[str, dict[str, Any]]],
     scrub: Sequence[tuple[str, dict[str, Any]]],
-) -> tuple[bool, list[tuple[str, dict[str, Any]]]]:
+) -> tuple[bool, list[tuple[str, dict[str, Any]]], int]:
     """The namespace's erased and scrubbed documents. One a hold covers now gets a wait
     row, then its item is rewritten `held`, so a later run leaves it to the release leg;
     one already `held` is left. The rest are erased whole while their head is the one
     judged, or lose their named revisions. Answers whether any was erased or scrubbed
-    (again, on a resume), and the erased ones whose head a write moved past the judged
-    revision, left untouched."""
+    (again, on a resume), the erased ones whose head a write moved past the judged
+    revision, left untouched, and the number of erased ones a purge left."""
     if not (erase or scrub):
-        return False, []
+        return False, [], 0
     held = await legal_holds.held_set(run.org, ns)
     todo = [(k, v) for k, v in (*erase, *scrub) if not v.get("held")]
     uris = sorted({str(v.get("uri") or "") for _k, v in todo} - {""})
@@ -872,14 +876,14 @@ async def _apply_documents(
         found = await legal_holds.held_documents(run.org, ns, uris, held=held)
         on_hold = {u: ids for u, ids in found.items() if ids}
     moved: list[tuple[str, dict[str, Any]]] = []
-    changed = False
+    changed, left = False, 0
     for scope_type, group in ((WAIT_ERASE, erase), (WAIT_SCRUB, scrub)):
         now_held = [(k, v) for k, v in group if not v.get("held") and str(v["uri"]) in on_hold]
         await _wait(run, ns, scope_type, now_held, on_hold)
         await run.record([(ITEM, ns, k, dumps({**v, "held": True})) for k, v in now_held])
         free = [(k, v) for k, v in group if not v.get("held") and str(v["uri"]) not in on_hold]
         if scope_type == WAIT_ERASE:
-            revised = await _erase_documents(
+            revised, left = await _erase_documents(
                 run, ns, {str(v["uri"]): int(v["revision"]) for _k, v in free}, held
             )
             moved += [(k, v) for k, v in free if str(v["uri"]) in revised]
@@ -892,7 +896,7 @@ async def _apply_documents(
                 erasure_id=run.erasure_id,
             )
             changed |= bool(free)
-    return changed, moved
+    return changed, moved, left
 
 
 def _wait_revisions(v: Mapping[str, Any]) -> list[int]:
@@ -931,39 +935,34 @@ async def _wait(
 
 async def _erase_documents(
     run: saga.SpeakerRun, ns: str, revisions: Mapping[str, int], held: HeldSet
-) -> set[str]:
+) -> tuple[set[str], int]:
     """The documents of `revisions` (address -> the revision judged) erased whole while
-    that is their head; answers those a write revised since, left untouched."""
+    that is their head. Answers those a write revised since, left untouched, and the
+    number the purge left (its back-pressure), which a later run erases again."""
     revised: set[str] = set()
+    left = 0
     for page in saga._pages(sorted(revisions)):
         res, moved = await docs.erase_derived(
             run.org, ns, {u: revisions[u] for u in page}, erasure_id=run.erasure_id, held=held
         )
-        if res.left:
-            raise saga.SpeakerPurgeIncomplete(
-                f"{len(res.left)} derived documents wait for a purge to finish"
-            )
+        left += len(res.left)
         revised.update(moved)
-    return revised
+    return revised, left
 
 
 async def _purge_revisions(
     org: str, ns: str, revisions: Mapping[str, Sequence[int]], *, erasure_id: str
-) -> list[str]:
+) -> None:
     """The named revisions of each document (address -> revisions) purged, `saga.PAGE`
-    documents a call; answers the addresses that lost one."""
-    uris = sorted(u for u, rs in revisions.items() if rs)
-    purged: set[str] = set()
-    for i in range(0, len(uris), saga.PAGE):
-        plan = await docs.purge_revisions(
+    documents a call."""
+    for page in saga._pages(sorted(u for u, rs in revisions.items() if rs)):
+        await docs.purge_revisions(
             org,
             ns,
-            {u: revisions[u] for u in uris[i : i + saga.PAGE]},
+            {u: revisions[u] for u in page},
             pass_id=erasure_id,
             actor=SPEAKER_ERASURE_ACTOR,
         )
-        purged.update(u for u, _r in plan.pairs)
-    return sorted(purged)
 
 
 async def _counts(run: saga.SpeakerRun) -> dict[str, int]:
@@ -1178,7 +1177,7 @@ async def release_erase(
                     through[uri].append(v.revision)
             await _purge_revisions(org, namespace, through, erasure_id=erasure_id)
         if free:
-            await saga._drop_answer_caches(org, {namespace})
+            await saga.drop_answer_caches(org, {namespace})
             hold_waits.note_index_due(namespace)
     if left:
         raise hold_waits.ReleaseLeft(sorted(left))
@@ -1194,19 +1193,17 @@ async def release_scrub(
 ) -> None:
     """A released hold's derived documents the erasure keeps: the revisions its wait row
     names deleted from each one no hold covers now, and the namespace's cached answers
-    with them. ReleaseLeft for those still held. Decision statements, as
-    `release_erase`."""
+    with them, again on a retry. ReleaseLeft for those still held. Decision statements,
+    as `release_erase`."""
     revisions = _named_revisions(rows)
     with decision_reads():
         _held, left = await _held_now(org, namespace, docs_)
-        purged = await _purge_revisions(
-            org,
-            namespace,
-            {u: revisions.get(u, []) for u in docs_ if u not in left},
-            erasure_id=erasure_id,
+        free = [u for u in docs_ if u not in left]
+        await _purge_revisions(
+            org, namespace, {u: revisions.get(u, []) for u in free}, erasure_id=erasure_id
         )
-        if purged:
-            await saga._drop_answer_caches(org, {namespace})
+        if free:
+            await saga.drop_answer_caches(org, {namespace})
             hold_waits.note_index_due(namespace)
     if left:
         raise hold_waits.ReleaseLeft(sorted(left))

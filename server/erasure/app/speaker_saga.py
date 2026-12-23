@@ -866,7 +866,7 @@ def in_reach(scope: SpeakerScope, key: MemoryKey) -> bool:
     return scope.decisions_reach == "org" or key[0] in scope.namespaces
 
 
-async def _drop_answer_caches(org: str, namespaces: Collection[str]) -> None:
+async def drop_answer_caches(org: str, namespaces: Collection[str]) -> None:
     """The cached answers that may quote the purged decisions, of every namespace named."""
     names = sorted(set(namespaces))
     if not names:
@@ -975,7 +975,7 @@ async def step_decisions(run: SpeakerRun) -> int:
         left += len(await speaker_decisions.purge(run.org, keys, erasure_id=run.erasure_id))
         purged += len(keys)
         namespaces.update(k[0] for k in keys)
-    await _drop_answer_caches(run.org, namespaces)
+    await drop_answer_caches(run.org, namespaces)
     if left:
         # Still unconfirmed after the purge's own wait (a busy fence, a content send in
         # flight, a mutation backlog): the step is not done while a recorded key holds
@@ -1148,7 +1148,7 @@ async def _late_quoting(run: SpeakerRun, ns: str, plans: Sequence[tuple[LoadedDo
     # A key left unconfirmed is recorded: the census counts its rows and reopens
     # `speaker.decisions`, which purges it again.
     await speaker_decisions.purge(run.org, late, erasure_id=run.erasure_id)
-    await _drop_answer_caches(run.org, {ns, *(k[0] for k in late)})
+    await drop_answer_caches(run.org, {ns, *(k[0] for k in late)})
 
 
 async def _remove_deleted(
@@ -1375,7 +1375,7 @@ async def step_purge_versions(run: SpeakerRun) -> int:
     namespaces = set(run.scope.namespaces)
     async for rows in run.recorded("decision", None):
         namespaces.update(ns for _kind, ns, _key, _value in rows)
-    await _drop_answer_caches(run.org, namespaces)
+    await drop_answer_caches(run.org, namespaces)
     run.counts.update(counts)
     await run.save()
     await _mark_pg_step(run, "speaker.purge_versions")
@@ -1703,7 +1703,7 @@ async def after_mined(org: str, namespace: str, source_uri: str) -> int:
             )
             keys |= wanted
     if keys:
-        await _drop_answer_caches(org, {namespace, *(k[0] for k in keys)})
+        await drop_answer_caches(org, {namespace, *(k[0] for k in keys)})
     if left:
         raise SpeakerPurgeIncomplete(f"{len(left)} decisions wait for a purge to finish")
     return len(keys)
@@ -1948,7 +1948,7 @@ async def _purge_keys(
     if not keys:
         return set()
     left = await speaker_decisions.purge(org, sorted(keys), erasure_id=erasure_id)
-    await _drop_answer_caches(org, {namespace, *(k[0] for k in keys)})
+    await drop_answer_caches(org, {namespace, *(k[0] for k in keys)})
     return set(left)
 
 

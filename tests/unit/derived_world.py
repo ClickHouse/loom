@@ -408,7 +408,7 @@ class DerivedWorld:
         monkeypatch.setattr(hold_waits, "record_waits", record_waits)
         monkeypatch.setattr(hold_waits, "admin_namespaces", admin_namespaces)
         monkeypatch.setattr(waits_store, "derived_waits", derived_waits)
-        monkeypatch.setattr(speaker_saga, "_drop_answer_caches", drop_caches)
+        monkeypatch.setattr(speaker_saga, "drop_answer_caches", drop_caches)
         return d
 
 

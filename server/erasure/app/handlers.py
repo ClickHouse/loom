@@ -903,11 +903,12 @@ async def _erasure_status(input: ErasureStatusInput) -> ErasureStatusOutput:
         purge=not may_have_tombstoned(row, completed=row["status"] == "completed"),
         reference=str(row.get("reference") or ""),
     )
-    speaker = str(row["scope_type"]) == "speaker"
-    counts = _detail_counts(str(row.get("detail") or "")) if speaker else {}
-    if speaker:
+    scope_type = str(row["scope_type"])
+    counts: dict[str, int] = {}
+    if scope_type == "speaker":
+        counts = _detail_counts(str(row.get("detail") or ""))
         _set_speaker_counts(out, counts)
-    if str(row["scope_type"]) == "user_id":
+    if scope_type == "user_id":
         out.sources_without_reader, out.sources_without_reader_truncated = await _sources_left(
             str(row["org"])
         )
@@ -920,13 +921,13 @@ async def _erasure_status(input: ErasureStatusInput) -> ErasureStatusOutput:
         return ErasureStatusOutput.model_validate(codes_only(out.model_dump()))
     # After the withheld answer, as `erasure.list` withholds them: a mirror receipt names
     # no derived row and no held document.
-    if speaker and speaker_derived.ran(row.get("steps_completed") or ()):
+    if scope_type == "speaker" and speaker_derived.ran(row.get("steps_completed") or ()):
         await _set_derived_fields(out, str(row["org"]), counts)
     fields = (
         await _hold_fields(
             "erasure.status",
             str(row["org"]),
-            [(out.erasure_id, str(row["scope_type"]), str(row["scope_value"]))],
+            [(out.erasure_id, scope_type, str(row["scope_value"]))],
         )
     ).get(out.erasure_id)
     if fields is not None:
@@ -1338,7 +1339,8 @@ async def _erasure_list(input: ErasureListInput) -> ErasureListOutput:
         for row_out, r in zip(out.rows, rows, strict=True)
         if row_out.scope_type == "speaker"
     }
-    # Derived counts only for a saga that ran its derived step.
+    # Derived counts only for a saga that ran its derived step; `codes_only` emptied a
+    # withheld mirror receipt's steps above, so it answers none.
     derived = await _derived_fields(
         "erasure.list",
         input.org,

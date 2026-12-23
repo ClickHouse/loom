@@ -1,8 +1,10 @@
 """`speaker.derived` over a world in memory (`derived_world`): each judged row is recorded
 before any write, an erase ends only the head it was judged on (a write since is judged
 again, and one after the erase is no residue), a row still rewritten at every judgement
-waits for a later run without holding back the rest of the record, the cached answers of
-each namespace where a row was erased or scrubbed are dropped, a held document is left
+or a document its purge left waits for a later run without holding back the rest of the
+record, and a row whose last judgement asks for no write waits for none, the cached
+answers of each namespace where a row was erased or scrubbed are dropped, a held
+document is left
 to its hold with a wait row (erased whole at the release, losing its quoting revisions
 when kept, or only those up to the judged one when revised during the hold, its
 namespace's cached answers dropped then), a row whose sources were all left out is kept,
@@ -14,7 +16,8 @@ rollout, its record read only then.
 
 A defect these fail on: a purge before its record (a resume loses the count), a write
 the erasure never judged tombstoned, redacted or counted as residue, one rewritten row
-that stops every later one, cached answers left in a namespace whose rows went, a held
+or one document a purge left that stops every later one, a later run asked for a row
+with nothing left to write, cached answers left in a namespace whose rows went, a held
 document erased or counted, a wait row with no revisions for a kept one, a decision
 counted as a derived memory too, a row outside the reach erased, a census that counts a
 held document's rows or looks for the document as judged rather than as removed (a
@@ -172,16 +175,63 @@ async def test_a_row_rewritten_at_every_judgement_waits_without_holding_back_the
     assert d.dropped == [{LATER}]
 
 
+async def test_a_row_whose_last_judgement_asks_for_no_write_waits_for_no_later_run(
+    d: DerivedWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Rewritten at every judgement but the last, before which its key went: nothing is
+    left to write, so the step ends rather than asking for another run."""
+    run = _run(d)
+    m = d.memo("notes/ship", f"Decided: {SHIP}")
+    d.preview_row(dw.memo_key(m), "memory", WIKI, [PLANNING])
+    writes = iter([f"Decided once more: {SHIP}", f"Decided again: {SHIP}"])
+
+    async def write_first(org: str, key: Any, *, at: int, trace: str) -> int | None:
+        if (value := next(writes, None)) is None:
+            del d.memos[m.key]  # the key is purged: nothing stored
+        else:
+            m.write(value)
+        return None
+
+    monkeypatch.setattr(derived_erasure, "tombstone", write_first)
+    assert await speaker_derived.step(run) == 0
+    assert d.items()[dw.memo_key(m)]["action"] == "gone"
+
+
+async def test_a_document_its_purge_left_waits_without_holding_back_the_rest(
+    d: DerivedWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The purge's back-pressure leaves the document for a later run: the run first
+    applies every later row of the record and drops the cached answers of both
+    namespaces."""
+    run = _run(d)
+    d.page(NOTES, f"Summary: {SHIP}")
+    later = d.memo("notes/later", f"Decided: {SHIP}", ns=LATER)
+    d.preview_row(dw.doc_key(NOTES), "document", WIKI, [PLANNING])
+    d.preview_row(dw.memo_key(later), "memory", LATER, [PLANNING])
+    erase = speaker_documents.erase_derived
+
+    async def purge_left(org: str, ns: str, revisions: Any, **kw: Any) -> Any:
+        res, revised = await erase(org, ns, revisions, **kw)
+        res.left = list(res.done)
+        return res, revised
+
+    monkeypatch.setattr(speaker_documents, "erase_derived", purge_left)
+    with pytest.raises(speaker_saga.SpeakerPurgeIncomplete):
+        await speaker_derived.step(run)
+    assert later.tombstoned and later.redacted == {0, 1}
+    assert d.dropped == [{WIKI, LATER}]
+
+
 @pytest.mark.parametrize(
-    ("texts", "held", "dropped"),
+    ("texts", "held"),
     [
-        ((f"Summary: {SHIP}",), (), {WIKI}),  # erased
-        ((f"Summary: {SHIP}", "Summary: soon"), (), {WIKI}),  # kept, a revision scrubbed
-        ((f"Summary: {SHIP}",), (7,), set()),  # held: its release drops them
+        ((f"Summary: {SHIP}",), ()),  # erased
+        ((f"Summary: {SHIP}", "Summary: soon"), ()),  # kept, a revision scrubbed
+        ((f"Summary: {SHIP}",), (7,)),  # held: its release drops them
     ],
 )
 async def test_a_document_changed_outside_the_scope_drops_its_namespaces_cached_answers(
-    d: DerivedWorld, texts: tuple[str, ...], held: tuple[int, ...], dropped: set[str]
+    d: DerivedWorld, texts: tuple[str, ...], held: tuple[int, ...]
 ) -> None:
     """The scope names only the meeting's namespace: a summary erased or scrubbed in
     another one takes that namespace's cached answers, which may quote the person."""
@@ -190,7 +240,10 @@ async def test_a_document_changed_outside_the_scope_drops_its_namespaces_cached_
     d.preview_row(dw.doc_key(NOTES), "document", WIKI, [PLANNING])
     await speaker_derived.step(run)
     assert WIKI not in run.scope.namespaces
-    assert d.dropped == [dropped]
+    if held:
+        assert not any(WIKI in dropped for dropped in d.dropped)
+    else:
+        assert d.dropped == [{WIKI}]
 
 
 async def test_a_document_revised_after_its_judgement_is_judged_again(
@@ -602,7 +655,13 @@ async def test_a_list_answers_derived_counts_only_for_sagas_that_ran_the_step(
         }
 
     earlier = "00000000-0000-0000-0000-0000000000e3"
-    rows = [saga_row(sw.ERASURE_ID, [speaker_derived.STEP]), saga_row(earlier, [])]
+    mirror = "00000000-0000-0000-0000-0000000000e4"
+    rows = [
+        saga_row(sw.ERASURE_ID, [speaker_derived.STEP]),
+        saga_row(earlier, []),
+        # Withheld from a reader who is not a platform admin, as `erasure.status` does.
+        {**saga_row(mirror, [speaker_derived.STEP]), "mirror_marked": 1},
+    ]
 
     async def list_scope(org: str) -> tuple[str, dict[str, Any]]:
         return "", {}
@@ -616,6 +675,11 @@ async def test_a_list_answers_derived_counts_only_for_sagas_that_ran_the_step(
     monkeypatch.setattr(handlers, "_list_scope", list_scope)
     monkeypatch.setattr(handlers.erasure_ledger, "list_requests", list_requests)
     monkeypatch.setattr(handlers, "_hold_fields", hold_fields)
-    out = await handlers.handle_erasure_list(ErasureListInput(org=sw.ORG))
+    with acting_as(principal("admin", org=sw.ORG, namespaces=(NS,))):
+        out = await handlers.handle_erasure_list(ErasureListInput(org=sw.ORG))
     derived = {r.erasure_id: r.derived_erased for r in out.rows}
-    assert derived == {sw.ERASURE_ID: {"document": 0, "memory": 2, "shadow": 0}, earlier: None}
+    assert derived == {
+        sw.ERASURE_ID: {"document": 0, "memory": 2, "shadow": 0},
+        earlier: None,
+        mirror: None,
+    }

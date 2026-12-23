@@ -591,11 +591,12 @@ with a tombstone right above it (an earlier run's, or its writer's delete, which
 the judged text), is not tombstoned again. The version that ended the head is recorded,
 and every version up to it is redacted. A document is removed only while its head is
 still that revision. A row a write superseded since is judged again as stored now,
-against the same sources, and the new decision is recorded before any write; one still
-being rewritten after three judgements in a run waits for the next run, which the run
-asks for once it has applied the rest of the record. The cached answers of each
-namespace where the step erased or scrubbed a row are dropped, as `speaker.decisions`
-drops those of the decisions it purges.
+against the same sources, and the new decision is recorded before any write; one whose
+third judgement in a run still asks for a write waits for the next run, as does a
+document its purge left (the purge's back-pressure). The run asks for the next one only
+after it has applied the rest of the record and dropped the cached answers of each
+namespace where the step erased or scrubbed a row, as `speaker.decisions` drops those of
+the decisions it purges.
 
 A memory's `derived_from` edges stay: they hold the two addresses, not the person's words.
 An erased memory costs one history lookup per version and one redaction per distinct text
