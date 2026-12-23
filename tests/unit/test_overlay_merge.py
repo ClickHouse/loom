@@ -180,6 +180,25 @@ def test_the_base_of_a_go_type_is_told_from_a_namesake_by_its_package(
     assert [e[1:] for e in _edges(m)] == [(b, 11) for b in names(kept, compiled=compiled)]
 
 
+@pytest.mark.parametrize(
+    ("satisfied", "bases"),
+    [
+        ("example.com/m::B", ["example.com/m::B"]),
+        # another package `m`: the embedded `B` is a new base
+        ("example.com/b/m::B", ["example.com/b/m::B", "m.m::B"]),
+    ],
+)
+def test_a_go_type_that_embeds_a_type_it_satisfied_has_one_row_of_it(
+    satisfied: str, bases: list[str]
+) -> None:
+    """The parser row of the old base, `x.B`, is on the line of the compiler row."""
+    parser = [("m.m::A", "a.x.x::B", 10, "inherits")]
+    compiler = [("example.com/m::A", satisfied, 10, "inherits")]
+    was, now = GO_EMBEDS.format("", "x.B"), GO_EMBEDS.format("", "B")
+    m = _merge("m/a.go", was, now, parser, compiler)
+    assert [e[1:] for e in _edges(m)] == [(b, 10) for b in bases]
+
+
 def test_a_go_interface_keeps_the_types_of_other_files_that_satisfy_it() -> None:
     """The index writes such a row in the file of the interface, on its line."""
     was = "package jobs\n\ntype Store interface{ Get() }\n"

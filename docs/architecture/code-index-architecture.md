@@ -647,9 +647,10 @@ function that moved or was renamed keeps its calls. An `overrides` row moves wit
 whose text does not name the base. A Go type does not name an interface that it satisfies, so
 that `inherits` row stays too; the row of a type that it embeds is removed with the embedding.
 The two are told apart by the package: its name in the file or the last part of its import path.
-So the row also stays when the type embeds a namesake from a package with the same last part
-instead (`foo/v1` and `bar/v1`). A parsed edge that answers to no row is new, unless it is below
-0.8 and the index declined that call: it stays a candidate site.
+So the row also stays when the type embeds instead a namesake from a package with the same last
+part (`foo/v1` and `bar/v1`), or from one that the file imports under the same name
+(`pb "api/v1"` changed to `pb "api/v2"`). A parsed edge that answers to no row is new, unless it
+is below 0.8 and the index declined that call: it stays a candidate site.
 
 The declined calls of a replaced file are those of its new text, in the counts as in the
 candidate sites. The compiler tier never read that text, so a starting point of the walk in

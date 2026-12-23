@@ -752,6 +752,9 @@ class _Merge:
             for c in group.calls
             for r in c.rows
         ]
+        # the parser binds a base of the type's own package, which each tier spells its own way
+        own = [c for c in group.calls if _in_one_package(c.rows[0])]
+        self._answer(group, own, group.parsed)
         embedded = was.embeds if isinstance(was, Definition) else frozenset()
         left = [e for e in embedded - caller.embeds if bare(e) == group.name]
         # an alias whose import left with the embedding names no row
@@ -837,6 +840,12 @@ def _edge_of(r: Mapping[str, Any], path: str, line: int) -> OverlayEdge:
         line=line,
         confidence=float(r["confidence"]),
     )
+
+
+def _in_one_package(r: Mapping[str, Any]) -> bool:
+    """Whether a Go row's two ends are in one package."""
+    ends = str(r["from_qualified_name"]), str(r["to_qualified_name"])
+    return len({name.partition("::")[0] for name in ends}) == 1
 
 
 def _reference(r: Mapping[str, Any]) -> tuple[str, str, int]:
