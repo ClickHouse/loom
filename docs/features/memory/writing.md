@@ -1128,7 +1128,9 @@ definition row, which the keep flags and only an edit replaces; `replaces_total`
 them all. `flagged_total` counts the other peers a keep flags as conflicting beside it.
 Every other row's `flagged_total` counts the rows of its `conflict_with` still live or
 waiting, which an accept flags, and its `replaces` is empty. A row outside the caller's
-read scope is left out of both.
+read scope is left out of both. A row the caller may not read for a lapsed label removal
+([labels](../../architecture/labels.md)) is counted and never named, since a keep replaces
+or flags it all the same.
 
 ```console
 $ loom call memory.proposals memory_keys:='["deploy_window"]'

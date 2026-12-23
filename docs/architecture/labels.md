@@ -247,7 +247,10 @@ keeper of its bytes only when the caller may read the keeper's newest version
 into a row of the batch's own namespace, where the entry is reinforced. A write by key that
 first lists the key's live rows (`memory.update`, `memory.amend`,
 `memory.apply_everywhere`) lists them under the condition, as its read by id does, so a
-hidden row makes no key ambiguous.
+hidden row makes no key ambiguous. `memory.conflicts` and `memory.proposals` name no
+conflicting peer the caller may not read, not even by its id, under any read scope
+(`conflicts.ids_in_scope`), and `memory.conflicts` says that one was left out
+(`conflict_with_hidden`); `memory.dedup_list` names no canonical the caller may not read.
 
 A write that goes above a key's head, or whose refusals guard live data, reads the head
 with `get_by_key_for_write`, which leaves no row out. `memory.set` and its pin land above
@@ -266,7 +269,13 @@ The chunks of a long value carry the new version's label columns, and the set's 
 that the key's head still serves them reads every row. A redaction refuses the live
 version and honours a lock whatever its caller may read, and its 423 over a hidden head
 names no lock details; a consolidation never writes its summary over a live row it did not
-merge. A write reads the ids it holds and rewrites with `heads_by_ids_for_write`.
+merge. A write reads the ids it holds and rewrites with `heads_by_ids_for_write`: so do
+a proposal's accept, which reads the peers its `conflict_with` names
+(`capture_review.peer_heads`), the restatement probe of the rows a write retired, and a
+decision review's status, edge and projection writes. An accept therefore lands
+`conflicted` beside a live peer, and supersedes or flags it, whoever decides; the
+proposals listing counts such a peer in `replaces_total` and `flagged_total` and names
+only those its caller may read.
 
 A hypothesis's status is the namespace's, so its recompute reads every row at its keys and
 at its experiments' keys (`kind_heads_for_write`), and the status a write sets does not

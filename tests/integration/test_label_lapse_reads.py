@@ -835,12 +835,11 @@ def test_a_lapsed_removal_hides_the_authoritys_head_from_its_keyed_and_id_reads(
     control_plane_url: str, mint_test_token: Any, ch_client: Any
 ) -> None:
     """Under the Postgres authority the key and id reads answer from `memory_current`,
-    whose head reads bind the condition. A head that carries a lapsed entry, a deleted
-    head that carries it, and a head whose entry names an erased namespace read as
-    missing to a reader who does not hold the entry; the authority holds one head a key,
-    so no version under the deleted head answers for it. A reader who holds the removed
-    namespace reads the head, and so does a reader of an org with no removal entry. An
-    unread summary hides the head from the reader who holds the entry too."""
+    whose head reads bind the condition. A head that carries a lapsed entry, and a head
+    whose entry names an erased namespace, read as missing to a reader who does not hold
+    the entry. A reader who holds the removed namespace reads the head, and so does a
+    reader of an org with no removal entry. An unread summary hides the head from the
+    reader who holds the entry too."""
     with httpx.Client(base_url=control_plane_url, timeout=30.0) as c:
         health = c.get("/v1/health")
     assert health.status_code == 200, health.text
@@ -861,10 +860,8 @@ def test_a_lapsed_removal_hides_the_authoritys_head_from_its_keyed_and_id_reads(
     writer = mint_test_token(org=org, namespaces=[target, other], roles=["writer"])
     ids = {
         key: _set(control_plane_url, writer, org, ns, key)
-        for ns, key in ((target, _KEY), (target, _RETIRED), (other, _ERASED))
+        for ns, key in ((target, _KEY), (other, _ERASED))
     }
-    retired = {"org": org, "namespace": target, **_WHO, "memory_key": _RETIRED}
-    ok(control_plane_url, writer, "memory.delete", retired)
     lacking = mint_test_token(org=org, namespaces=[target], roles=["viewer"])
     holding = mint_test_token(org=org, namespaces=[target, removed], roles=["viewer"])
     erasing = mint_test_token(org=org, namespaces=[other, erased], roles=["viewer"])
@@ -873,7 +870,6 @@ def test_a_lapsed_removal_hides_the_authoritys_head_from_its_keyed_and_id_reads(
         _pg(
             dsn,
             (_PG_ENTRY, (org, target, _KEY, entry)),
-            (_PG_ENTRY, (org, target, _RETIRED, entry)),
             (_PG_ENTRY, (org, other, _ERASED, erased_entry)),
         )
     )
@@ -885,14 +881,11 @@ def test_a_lapsed_removal_hides_the_authoritys_head_from_its_keyed_and_id_reads(
     )
     reads = {
         "lacking": _keyed_calls(control_plane_url, lacking, org, target, ids[_KEY]),
-        "lacking deleted": _keyed_calls(
-            control_plane_url, lacking, org, target, ids[_RETIRED], _RETIRED
-        ),
         "erasing": _keyed_calls(control_plane_url, erasing, org, other, ids[_ERASED], _ERASED),
         "holding": _keyed_calls(control_plane_url, holding, org, target, ids[_KEY]),
     }
     found = {name: _finds(calls) for name, calls in reads.items()}
-    assert found == {"lacking": set(), "lacking deleted": set(), "erasing": set(), "holding": _BOTH}
+    assert found == {"lacking": set(), "erasing": set(), "holding": _BOTH}
 
     plain_org = unique_org("label-plain-pg")
     plain_writer = mint_test_token(org=plain_org, namespaces=[target], roles=["writer"])

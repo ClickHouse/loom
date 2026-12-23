@@ -365,6 +365,70 @@ async def test_the_conflict_listing_fetches_values_by_names_alone(
     assert NAMES in fetch.sql and "reach_removed" not in fetch.sql
 
 
+@pytest.mark.parametrize("hides", [False, True])
+async def test_a_conflict_names_no_peer_the_scope_hides_under_the_whole_namespace(
+    hides: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a reader of the whole namespace is served the id of a peer its label
+    scope leaves out, or is not told that one was left out; with nothing to leave out, the
+    peers are named with no statement."""
+    hidden, readable = MID, "00000000-0000-0000-0000-000000000002"
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return replace(HIDING, targets=targets) if hides else LabelScope(targets=targets)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    located = {
+        "memory_id": "00000000-0000-0000-0000-000000000003",
+        "version": 1,
+        "conflict_with": [hidden, readable],
+        "sensitivity": "high",
+        "memory_key": "k",
+    }
+    ch = RecordingCH().on("FROM loom.memory FINAL", [located])
+    ch.on("GROUP BY namespace, memory_id", [{"mid": readable}])
+    (row,) = await conflicts_repo.list_conflicted(ORG, NS, scope=WHOLE_NAMESPACE, ch=ch)
+    named = [readable] if hides else [hidden, readable]
+    assert (row["conflict_with"], row["conflict_with_hidden"]) == (named, hides)
+    assert [TESTS in c.sql for c in ch.calls[1:]] == ([True] if hides else [])
+
+
+async def test_a_duplicate_names_no_canonical_the_scope_hides(
+    hiding: list[tuple[str, tuple[str, ...]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `memory.dedup_list` serves the id of a canonical the caller's label scope
+    leaves out; its duplicates, which the caller reads, are still listed."""
+    from server.core import ch as ch_module
+    from server.memory import store as memory_repo
+    from server.memory.api.models_graph import MemoryDedupListInput
+    from server.memory.app.dedup import handle_memory_dedup_list
+
+    readable = "00000000-0000-0000-0000-000000000002"
+    dup = ("00000000-0000-0000-0000-000000000003", "k", "bot", datetime(2026, 1, 1))
+    clusters = [
+        dedup.DuplicateCluster(canonical_id=canonical, dup_count=1, dups=(dup,))
+        for canonical in (MID, readable)
+    ]
+
+    async def found(*_a: Any, **_k: Any) -> list[dedup.DuplicateCluster]:
+        return clusters
+
+    async def canonical_row(org: str, ns: str, mid: str, **_: Any) -> Any:
+        return dedup.CanonicalRef(memory_key="canon", agent="bot") if mid == readable else None
+
+    ch = RecordingCH().on("GROUP BY namespace, memory_id", [{"mid": readable}])
+    monkeypatch.setattr(memory_repo, "find_duplicate_clusters", found)
+    monkeypatch.setattr(memory_repo, "get_canonical_row", canonical_row)
+    monkeypatch.setattr(ch_module, "get_client", lambda: ch)
+    out = await handle_memory_dedup_list(MemoryDedupListInput(org=ORG, namespace=NS))
+    assert [(c.canonical_id, c.canonical_key, c.dup_count) for c in out.clusters] == [
+        ("", "", 1),
+        (readable, "canon", 1),
+    ]
+    (statement,) = ch.calls
+    assert TESTS in statement.sql and statement.params["ids"] == [MID, readable]
+
+
 def test_every_peer_statement_carries_the_condition_where_versions_are_resolved() -> None:
     """Fails when a conflict check's statement keeps a namespace term of its own, or tests
     a removal in a PREWHERE."""

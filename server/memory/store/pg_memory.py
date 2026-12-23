@@ -3134,7 +3134,7 @@ async def head_by_key(
             if named(value, wildcard=True):
                 args.append(value)
                 where += f" AND {column} = ${len(args)}"
-    label = LabelScope(targets=(ns,)) if for_write else await label_scope.scope(org, [ns])
+    label = label_scope.every_row(ns) if for_write else await label_scope.scope(org, [ns])
     where += " AND " + label_scope.pg_namespaces(label, label_scope.binder(args))
     where += pg_scope_and(scope, args) + _live_sql(include_tombstoned, include_expired)
     row = await pg.fetchrow(
@@ -4159,8 +4159,9 @@ async def live_heads(org: str, ids: Sequence[str], label: LabelScope) -> list[Id
     one of `ids`, deleted, rejected and redacted heads included, inside `label`
     (`label_scope.pg_namespaces`): its targets and their readable shadows, less the heads
     it leaves out. For an org-wide `label`, every namespace's heads, each with its label
-    columns while `label` reads them, for a judge by its own namespace's scope. An id
-    that is no UUID and a name Postgres cannot store hold no row."""
+    columns while `label` reads them, so `reads._readable` can judge each head by its own
+    namespace's scope. An id that is no UUID and a name Postgres cannot store hold no
+    row."""
     if len(ids) > LIVE_HEADS_IDS_MAX:
         raise ValueError(f"live_heads reads at most {LIVE_HEADS_IDS_MAX} ids a call")
     uuids: set[UUID] = set()

@@ -283,19 +283,30 @@ async def handle_memory_dedup_list(input: MemoryDedupListInput) -> MemoryDedupLi
     """List status='duplicate' clusters under a namespace.
 
     Scans `find_duplicate_clusters`, then point-fetches each canonical row
-    to enrich the response with memory_key + agent for display.
+    to enrich the response with memory_key + agent for display. A canonical the
+    caller's label scope leaves out is not named, not even by its id, as a conflict's
+    hidden peer is not; its duplicates, which the caller reads, are listed.
     """
     import server.memory.store as memory_repo
+    from server.core.ch import get_client
+    from server.memory.store import conflicts as conflicts_repo
 
     rows = await memory_repo.find_duplicate_clusters(
         input.org,
         input.namespace,
         limit=input.limit,
     )
+    named = await conflicts_repo.ids_in_scope(
+        get_client(),
+        input.org,
+        input.namespace,
+        [r.canonical_id for r in rows if r.canonical_id],
+        WHOLE_NAMESPACE,
+    )
 
     clusters: list[_DedupCluster] = []
     for row in rows:
-        canonical_id = row.canonical_id
+        canonical_id = row.canonical_id if row.canonical_id in named else ""
         canonical_key = ""
         canonical_agent = ""
         if canonical_id:

@@ -496,6 +496,14 @@ async def scope(org: str, targets: Iterable[str] | None) -> LabelScope:
     return await _loader(org, key)
 
 
+def every_row(namespace: str) -> LabelScope:
+    """The scope a write reads `namespace` under, whatever its caller may read: the plain
+    filter, which leaves out no row. A write that rewrites the rows it reads, or refuses or
+    scrubs by them, carries each one's label columns into its versions and skips no
+    refusal; a read that serves rows takes the request's `scope`."""
+    return LabelScope(targets=(namespace,))
+
+
 async def admits_row(org: str, namespace: str, row: object) -> bool:
     """`admits` of `row`, one row a keyed read of `namespace` fetched, under the current
     request's `scope(org, [namespace])`."""

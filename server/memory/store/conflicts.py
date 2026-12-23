@@ -92,20 +92,20 @@ async def list_conflicted(
     )
     if not located:
         return []
-    if scope.narrowed:
-        # A peer outside the scope is not named, not even by its id; that one was left out
-        # is said, so a reader does not take the list for the row's whole conflict.
-        visible = await ids_in_scope(
-            ch, org, namespace, [str(p) for r in located for p in r["conflict_with"]], scope
-        )
-        located = [
-            {
-                **r,
-                "conflict_with": [p for p in r["conflict_with"] if str(p) in visible],
-                "conflict_with_hidden": any(str(p) not in visible for p in r["conflict_with"]),
-            }
-            for r in located
-        ]
+    # A peer outside the read scope or the label scope is not named, not even by its id;
+    # that one was left out is said, so a reader does not take the list for the row's whole
+    # conflict.
+    visible = await ids_in_scope(
+        ch, org, namespace, [str(p) for r in located for p in r["conflict_with"]], scope
+    )
+    located = [
+        {
+            **r,
+            "conflict_with": [p for p in r["conflict_with"] if str(p) in visible],
+            "conflict_with_hidden": any(str(p) not in visible for p in r["conflict_with"]),
+        }
+        for r in located
+    ]
     # A high row is listed for review, but its value is read by key only.
     pairs = [
         (str(r["memory_id"]), int(r["version"])) for r in located if r["sensitivity"] != "high"
@@ -138,12 +138,16 @@ async def ids_in_scope(
     ch: _CHClient, org: str, namespace: str, memory_ids: list[str], scope: ReadFilters
 ) -> set[str]:
     """The ids among `memory_ids` whose rows lie inside `scope`, and whose newest version
-    the namespace's label scope admits. A row's `conflict_with` has no cap, so the ids are
-    bound a slice at a time; no id, no statement."""
-    if not memory_ids:
+    the namespace's label scope admits: every id given, with no statement, while neither
+    scope leaves a row of the namespace out. A row's `conflict_with` has no cap, so the ids
+    are bound a slice at a time; no id, no statement."""
+    ids = set(memory_ids)
+    if not ids:
         return set()
-    params: dict[str, Any] = {"org": org, "ids": sorted(set(memory_ids))}
     label = await label_scope.scope(org, [namespace])
+    if not (scope.narrowed or label.narrows):
+        return ids
+    params: dict[str, Any] = {"org": org, "ids": sorted(ids)}
     sql = with_label(
         f"""
         SELECT toString(memory_id) AS mid/*newest_label*/

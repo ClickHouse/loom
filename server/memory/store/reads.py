@@ -246,7 +246,7 @@ async def _get_by_key(
         hydrated = _hydrate(head)
         return await _overlay_usage_totals(hydrated, ch) if include_usage_totals else hydrated
     if for_write:
-        label = LabelScope(targets=(identity.namespace,))
+        label = label_scope.every_row(identity.namespace)
     else:
         label = await label_scope.scope(identity.org, [identity.namespace])
     tomb_clause = "" if include_tombstoned else " AND tombstoned_at IS NULL"
@@ -1273,7 +1273,7 @@ async def kind_heads_for_write(
         org,
         namespace,
         keys,
-        label=LabelScope(targets=(namespace,)),
+        label=label_scope.every_row(namespace),
         scope=WHOLE_NAMESPACE,
         held=False,
         first=first,
