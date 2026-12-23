@@ -939,12 +939,13 @@ async def _audit_decisions(
     from server.observability import audit as _audit
 
     # A caller's reason is kept on a rejected row (`rejection_reason`), which erasure
-    # reaches; the audit row, which it does not, holds its hash and length. A policy
+    # reaches; the audit row, which it does not and any viewer reads, holds its length
+    # alone, since a viewer tests a guess of the reason against any hash of it. A policy
     # decision records the policy's mode and thresholds: configuration, not content.
     why: dict[str, Any] = (
         {"policy": policy.model_dump()}
         if policy is not None
-        else {"reason": _audit.digest(reason) if reason else ""}
+        else {"reason": {"chars": len(reason)} if reason else ""}
     )
     # One insert for the batch: its rows are audited together or not at all.
     await _audit.emit_many(

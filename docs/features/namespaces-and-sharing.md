@@ -223,14 +223,14 @@ loom call collection.settings_set org=acme namespace=col-research \
 ```
 
 then the same call with `preview_sha256=<hash>` in place of `dry_run:=true`. The list
-holds a keyed hash of each email and display name, never the address: `namespace.get` and
-`collection.list` read it back to an administrator as a masked hint (`a•••@example.com`)
-and when each person was added, and as null to anyone else. Only an administrator changes
-it too: the owner completing a first write's registration
-([registering a namespace](#registering-a-namespace)), who sets the namespace's other
-settings, is refused 403 `AUTH_INSUFFICIENT` on a call that sends either field, its dry
-run included, before anything is counted. Removing a person does not
-bring their name back to maps already rewritten. MCP refuses both fields (`OP_NOT_ON_MCP`),
+holds a SHA-256 of each email and display name salted by the org, with no secret in it,
+never the address: `namespace.get` and `collection.list` read it back to an administrator
+as a masked hint (`a•••@example.com`) and when each person was added, and as null to
+anyone else. Only an administrator changes it too: the owner completing a first write's
+registration ([registering a namespace](#registering-a-namespace)), who sets the
+namespace's other settings, is refused 403 `AUTH_INSUFFICIENT` on a call that sends either
+field, its dry run included, before anything is counted. Removing a person does not bring
+their name back to maps already rewritten. MCP refuses both fields (`OP_NOT_ON_MCP`),
 since the list is a person's decision about people. A change answers 503 `OVERLOADED`
 (`retry_after_s` 30) until every live replica runs the migration that adds the list.
 
@@ -412,7 +412,7 @@ async with Agent(org="acme", namespace="support", agent="triage-bot") as agent:
 
 The copy keeps the source key unless `target_key` names another, and it is namespace-owned in the target
 (`target_agent="-"`) unless you name an agent. `from_agent="*"` (the default) copies the row a read of the key under
-any agent serves: a live `active` or `conflicted` row before a retired one, the newest first. The rationale is not stored as text: the audit row keeps its SHA-256 and length.
+any agent serves: a live `active` or `conflicted` row before a retired one, the newest first. The rationale is not stored as text: the audit row keeps its length alone.
 
 Copies are not atomic across namespaces: a copy that fails
 halfway leaves the source intact and the target without the row. The learnings queue

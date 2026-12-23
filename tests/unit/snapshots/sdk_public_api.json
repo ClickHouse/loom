@@ -3986,7 +3986,8 @@
           "machine_authored",
           "fields",
           "fresh",
-          "links"
+          "links",
+          "explain"
         ],
         "get_many": [
           "items",

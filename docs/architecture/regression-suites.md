@@ -910,9 +910,10 @@ read it, and must not record how they did on it:
   is the one suite row that names an address, so that a reader of the audit log sees
   which documents stopped being held.
 - The audit row of a submit holds the suite's name, the revision, the memory key or the
-  document's address (`source_uri`), the content hash, the number of cases by outcome as
-  the answer counts them, drifted included, and the names of the `config` pairs. It holds
-  no case id and no `config` value.
+  document's address (`source_uri`), the number of cases by outcome as the answer counts
+  them, drifted included, and the names of the `config` pairs. It holds no case id, no
+  `config` value and no content hash: any viewer of the namespace reads the audit log,
+  and the hash of a short `high` value confirms a guess of it.
 - The audit row of a draft holds the memory key, the id the server issued, the case's
   kind, the length and a keyed hash prefix of the stored case and the number of origin
   entries. The audit row of a dismissal holds the suite's name, the ids named and how

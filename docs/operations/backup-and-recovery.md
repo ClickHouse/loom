@@ -1807,7 +1807,7 @@ file readable by its owner alone; the reconcile refuses, before it connects, whe
 exists or the directory is missing or not writable. Without it the text prints at the end.
 It holds each group's point and replay start, the journal's coverage start and last record,
 the range verified (and that of the store the journal followed, when the run read it), the
-outbox rows the journal lacked and whether they were appended
+outbox records the journal lacked, one per record id, and whether they were appended
 (`appended`; `append interrupted` when the journal store failed during the append, which
 may have left some of them in the journal; `to append` in a dry run; or `not appended` with
 `--journal-read-only` or a journal with no genesis yet), how many evidence records of each

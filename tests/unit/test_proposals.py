@@ -18,7 +18,6 @@ from server.core.label_scope import LabelScope
 from server.memory.app import proposals as p
 from server.memory.domain import proposal_policy as pp
 from server.memory.domain import temporal_sql as ts
-from server.observability.audit import digest
 from tests.unit.memory_store import heads_from
 from tests.unit.principals import principal
 from tests.unit.proposal_caller import decide_as_caller, own_namespace
@@ -453,9 +452,9 @@ def test_reject_records_the_reason(repo: dict[str, Any]) -> None:
     assert (row["status"], row["rejection_reason"]) == ("rejected", "3 fails")
 
 
-def test_the_reject_audit_row_holds_the_reasons_hash_not_its_text(repo: dict[str, Any]) -> None:
+def test_the_reject_audit_row_holds_the_reasons_length_alone(repo: dict[str, Any]) -> None:
     """The reason is kept on the rejected row, which erasure reaches; the audit row,
-    which it does not, keeps its hash and length."""
+    which it does not and any viewer reads, keeps its length and no hash of it."""
     reason = "Dana Reyes says the vault code 4417 is wrong"
     asyncio.run(
         decide_as_caller(
@@ -471,8 +470,7 @@ def test_the_reject_audit_row_holds_the_reasons_hash_not_its_text(repo: dict[str
     )
     (subject,) = repo["subjects"]
     assert "4417" not in str(subject)
-    assert subject["reason"] == digest(reason)
-    assert subject["reason"]["chars"] == len(reason)
+    assert subject["reason"] == {"chars": len(reason)}
 
 
 def test_a_policy_decision_audit_row_records_the_policy(

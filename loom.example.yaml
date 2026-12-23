@@ -4694,6 +4694,18 @@ settings:
   # giving no key and counted in a dry run's totals (`key_capped`). [live]
   # knowledge_extractor_matches_per_item_max: 500
 
+  # The facet values one item holds over all its profile's facet rules, 8 to 1,024; the
+  # rest are dropped and counted under their rule (`cap`). [live]
+  # knowledge_facets_per_item_max: 64
+
+  # The facet rules one source profile declares, 1 to 2,048; a profile past it is
+  # refused with 422 `facet_rules_max`. [live]
+  # knowledge_facet_rules_per_source_max: 256
+
+  # The frontmatter properties a document's `properties` hold, 1 to 256; the rest are
+  # listed in its skipped properties. [live]
+  # knowledge_frontmatter_properties_max: 32
+
   # ===== The live broker: legs read from upstreams at request time =====
 
   # Live legs one org may run at once across the deployment. Each process takes its

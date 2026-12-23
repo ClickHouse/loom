@@ -18,6 +18,8 @@ from server.core import ch, governance_journal, org_admins
 from server.core.errors import GovernanceOutboxUnavailable, PreconditionFailedError
 from server.core.governance_fields import TABLE_KEYS
 from server.core.governance_journal import Change
+from server.core.logging_config import request_id_var
+from server.core.request_ids import request_id_from
 from server.core.store import governance_outbox
 
 NOW = datetime(2026, 1, 1)
@@ -131,7 +133,7 @@ async def test_a_widening_change_is_recorded_after_its_write(
     monkeypatch.setattr(governance_journal, "stored_rows", journal.stored([]))
     await governance_journal.governed_write("loom.namespace_grants", [_grant()], journal.write())
     assert journal.effects() == ["write", "widening"] and journal.quorum == [False]
-    assert journal.log[1][1].record_id  # stable across a retry of the same request
+    assert journal.log[1][1].record_id
 
 
 @pytest.mark.parametrize("subject", ["user:ada@example.com", "everyone"])
@@ -802,3 +804,44 @@ async def test_an_autoregistration_records_only_a_name_with_no_row(
     assert journal.effects() == ["write", "widening"]
     (change,) = journal.changes("widening")
     assert [e["key"]["namespace"] for e in change.body["rows"]] == ["new"]
+
+
+async def test_a_namespace_made_public_again_under_one_caller_request_id_keeps_each_record(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a widening record's id is drawn from the request id: a caller that sends
+    one `X-Request-Id` on every call and makes a namespace public, private, then public
+    again wrote the third change under the first one's id, and the Postgres outbox, which
+    keeps one row per id, dropped it. Each change keeps its record, under an id of its own,
+    and every record names the caller's request id."""
+    kept: dict[tuple[str, str], dict[str, Any]] = {}
+
+    async def insert_pg(rows: list[dict[str, Any]], *, conn: Any) -> None:
+        for row in rows:  # ON CONFLICT (org, record_id) DO NOTHING
+            kept.setdefault((row["org"], row["record_id"]), row)
+
+    async def write() -> None:
+        return None
+
+    monkeypatch.setattr(governance_outbox, "insert_pg", insert_pg)
+    monkeypatch.setattr(governance_journal, "outbox_store", lambda: "postgres")
+    monkeypatch.setattr(governance_journal, "_actor", lambda: ACTOR)
+    token = request_id_var.set(request_id_from("client-fixed-id"))
+    try:
+        held = _ns(visibility="private")
+        for visibility in ("public", "private", "public"):
+            row = _ns(visibility=visibility)
+            await governance_journal.governed_write("loom.namespaces", [row], write, stored=[held])
+            held = row
+    finally:
+        request_id_var.reset(token)
+    recorded = [
+        (r["effect"], json.loads(r["body"])["rows"][0]["fields"]["visibility"])
+        for r in kept.values()
+    ]
+    assert recorded == [
+        ("widening", {"old": "private", "new": "public"}),
+        ("restrictive", {"old": "public", "new": "private"}),
+        ("widening", {"old": "private", "new": "public"}),
+    ]
+    assert {r["change_id"] for r in kept.values()} == {"client-fixed-id"}
