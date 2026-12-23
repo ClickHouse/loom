@@ -42,13 +42,15 @@ The head tables carry all four (`label_scope.LABELLED_TABLES`): `documents`, `me
 `memory_record_versions` carry the head columns their views copy
 (`label_scope.LABELLED_HISTORY`).
 
-Every other table the erasure census knows as holding content is listed in
-`label_scope.UNLABELLED_TABLES` with the reason it needs no label: promoted copies, the
-graph index copies `chunk_vectors` and `memory_vectors` (each candidate is read again on
-its base row, and no shadow is indexed), the code index, ledgers, caches and the parts of
-a document read through it, among others. `tests/unit/test_label_table_census.py` fails
-for a content table in none of the three, and for a labelled table whose columns
-`schemas/schema.sql` lacks.
+A table of rows built from several rows by a worker or a sync step is listed in
+`label_scope.DERIVED_TABLES` with how its rows keep their sources' labels (see
+[Derived rows](#derived-rows)). Every other table the erasure census knows as holding
+content is listed in `label_scope.UNLABELLED_TABLES` with the reason it needs no label:
+promoted copies, the graph index copies `chunk_vectors` and `memory_vectors` (each
+candidate is read again on its base row, and no shadow is indexed), the code index,
+ledgers, caches and the parts of a document read through it, among others.
+`tests/unit/test_label_table_census.py` fails for a content table in none of the four,
+and for a labelled table whose columns `schemas/schema.sql` lacks.
 
 Under the Postgres memory authority, the `row` of `memory_current` and of
 `knowledge_heads` holds the fields in its `jsonb`, and `working_memory` holds them as
@@ -63,8 +65,9 @@ documents (`STICKY_COLUMNS`), chunks from the document head they are cut from, s
 chunks, record closes and restamps, session briefs, report versions and working-memory
 blocks. A row with a new key takes the defaults. A build that knows the columns therefore
 keeps a label a later build wrote through its own appends, replacements and deletes.
-The columns are left out of the memory snapshot and of the head-state hash, so the two
-read the same on builds with and without them.
+The columns are left out of the head-state hash, so it reads the same on builds with and
+without them. A namespace snapshot carries a row's entries and removals
+([Snapshots, restores and transfers](#snapshots-restores-and-transfers)).
 
 ## Label state
 
@@ -541,12 +544,83 @@ account of its label:
   content a label names (`skips_shadow`), labels what it derives with the union of its
   inputs' (`union`), stores what an upstream carries in under the implicit declaration
   (`ingest`), or stores content with no label computed yet, as the op it replays does
-  (`unlabelled`). A `skips_shadow` worker still reads the namespace's rows that carry
-  removals (`reach_removed`), which are stored in the target, and does not carry those
-  removals into what it writes: a reader a removal hides a row from can be served what
-  such a worker derived from it.
+  (`unlabelled`). A `skips_shadow` worker also leaves out a row of the namespace that
+  carries removals (`reach_removed`), since what it writes carries none
+  ([Derived rows](#derived-rows)).
 
 A new op, worker or insert fails the census until it is classified.
+
+## Derived rows
+
+A worker or a sync step that builds rows from other rows never reads a labelled row, and
+a derived row carries the removals of the rows it was built from:
+
+- A pass leaves a derived shadow out of the namespaces it picks
+  (`labels.skips_namespace`), and its input rows go through `labels.derive_from` before
+  any model call or text read. That drops every shadow row and every row with a label set
+  and counts them in `loom.labels.derivation_skipped{worker}`. Until every live build
+  runs `label_scope.DERIVED_LABEL_MIGRATION` it drops a row that carries removals too: an
+  older build's rewrite of the derived row would drop them.
+- A row in a `carries_removals` table is written with `label_set_id = 0` and the sorted
+  union of its sources' removals (`labels.carried`). These tables are `entity_summaries`,
+  `entity_communities`, `conversation_threads` (and its Postgres twin), `item_links`,
+  `item_link_ends`, `document_facets` and `item_derivations`. The conversation titler
+  titles a thread from its plain turns and stores their removals on the thread. A link, a
+  facet and a derivation record copy the owner document's label columns, and
+  `item_link_ends` takes them through its view.
+- A `resolves_source` table (`session_summaries`, `derived_facts`, the entity graph
+  tables, `decision_sources`, the code and document link tables, `address_aliases`,
+  `link_audit_labels`) holds no label column: a read resolves the label of the source
+  rows it names. A session summary is served only while each source head is admitted
+  under the reader's scope. A worker that derives from summaries (the reflection
+  distiller, the period digest) takes only a summary whose every source is a plain row
+  with no removals.
+- A worker that writes `loom.memory` rows through a memory op (the profile fold, the
+  structured profile) leaves out a row that carries removals, since the op stores none of
+  them.
+
+Reads of a `carries_removals` table take the label condition, as reads of a labelled table
+do. A thread title or an entity summary whose removals hide it from the reader is not
+served. An entity community carries no removals of its own, since the graph it partitions
+names entities of many rows, so a namespace's communities are withheld whole from a reader
+for whom any removal of the namespace lapsed or whose removals could not be read.
+
+### Adding a derived table
+
+A table of rows a worker or a sync step builds from several rows registers in
+`label_scope.DERIVED_TABLES` with its rule. A `carries_removals` table is created with
+`label_set_id UInt64 DEFAULT 0` and `reach_removed Array(String) DEFAULT []`, its writers
+set them as above, and every read of it takes the label condition
+(`tests/unit/test_label_scope_reads.py`). A `resolves_source` table holds no label column,
+and its reads resolve their source rows' labels. `tests/unit/test_derived_tables.py`
+holds each registered table to its rule.
+
+## Snapshots, restores and transfers
+
+A namespace snapshot reads the namespace and its derived shadow under the caller's label
+condition, so it holds the labelled rows its caller may read. Each memory row carries
+its `input_namespaces` and `reach_removed`; the set id is computed again on restore, and
+the cited run is left out.
+
+`namespace.restore` stores a row with entries in the target's shadow under the set id of
+its entries, and a plain row in the target. Before any row, it stores each label set under
+the shadow and each removal entry in the target's summary (`labels.record_write`): a
+removal entry the summary lacks would hide the row from no reader. A labelled row waits
+for every live build to store labelled rows, and a removal for every build to apply them
+(503 `rollout_incomplete`). A restore writes no incarnation. A payload from a build
+before this one has no label fields, and its rows restore plain.
+
+`loom instance export` exports the memories of each namespace and of its shadow, and
+leaves behind a document that carries removals (`documents_with_removals` in the
+manifest): a document lands through `knowledge.upsert`, which stores none. On import an
+entry or a removal that names a namespace the plan lands names that landing at the
+destination's incarnation of it (`labels.remap_entries`), and the label sets and removal
+entries are stored before the rows. An entry naming a namespace the plan does not land
+keeps its name. The plan refuses it while the destination org holds a namespace of that
+name; otherwise the import gives the name a fresh incarnation first, so no namespace
+made under it later reads those rows. A merge stores a memory through `memory.bulk_set`,
+which labels only the import's own writes, so the plan refuses a merge of a row that
+carries a label or removals: land the namespace as a created one.
 
 ## Storing a labelled write
 
@@ -729,7 +803,11 @@ the same row and a replayed older erasure never takes a newer one back. A label 
 an earlier incarnation is then held by no reader, whatever later steps leave.
 `label_state.delete` deletes the namespaces' label sets and removal entries and the named
 namespaces' label settings, so a later owner of the name inherits none;
-`pg_label_state.delete` deletes the Postgres twins. A user erasure deletes the label sets
+`pg_label_state.delete` deletes the Postgres twins. A row of another namespace labelled
+with an erased namespace's earlier incarnation, or carrying a removal of it, is held by
+no reader once the incarnation moves: it is served to no one, and stays stored until an
+erasure of the namespace that holds it. `namespace.delete`, which keeps the data for a
+restore, moves no incarnation. A user erasure deletes the label sets
 that hold the user's person entry, plain or in a bot's form, in any case, in both stores; a
 run's read of a person entry names that person among its `subjects`, so the same erasure
 reaches it.
@@ -761,6 +839,11 @@ A build that does not compute write labels names the label fields in `ignored_ar
 (`labels`, `derived_from_run`, `derived_from_complete`, and `derived_from` on the memory
 writes) and stores the write unlabelled. Its answer has no `label_checked`, so the SDKs
 report the fields as not applied (`server/operations/applied_fields.py`).
+
+A build before `label_scope.DERIVED_LABEL_MIGRATION` drops the label columns of a derived
+row it rewrites: an entity summary, a community, a thread, a link, a facet or a
+derivation record. Until every live build runs it, a derivation leaves out every row that
+carries removals, so no derived row needs them.
 
 A build that does not label working-memory blocks reads and writes a block under its
 target alone and serves no shadow row: its write over a block stored in the shadow starts

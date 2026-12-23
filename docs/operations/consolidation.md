@@ -122,6 +122,16 @@ vector search once the worker's walk over every memory reaches them, one slice o
 Imported memories do not retain capture provenance. Capture credentials are issued by
 the destination deployment and apply to new writes there.
 
+A memory keeps its label: the bundle carries the rows of each namespace's derived shadow
+with their label entries, and each row's removals. An entry or removal that names a
+namespace the plan lands names that landing on the target, and one that names a namespace
+the plan does not land keeps its name, which no reader on the target holds. The plan
+refuses such a name while the target org has a namespace of it: map that namespace, or
+skip the namespaces whose rows name it. A merge refuses a row that carries a label or
+removals, which `memory.bulk_set` would store without them: land the namespace as a
+created one. A document that carries removals stays behind, named in `left_behind` as
+`documents_with_removals` ([labels](../architecture/labels.md#snapshots-restores-and-transfers)).
+
 ## From the dashboard, the API or the SDK
 
 A token that wields `platform_admin`

@@ -13012,6 +13012,31 @@ in ClickHouse as before.
      both (`hold_waits.DERIVED_SCOPES`). `tests/unit/test_speaker_derived_step.py` checks
      the gate.
 
+596. **A derived row carries its sources' removals, and a snapshot, a restore and a
+     transfer keep a row's label** (`376_derived_label_columns.sql`,
+     `157_thread_label_columns.sql`; `label_scope.DERIVED_LABEL_MIGRATION`). The
+     migrations add `label_set_id` and `reach_removed` to `entity_summaries`,
+     `entity_communities`, `conversation_threads` (both stores), `item_links`,
+     `item_link_ends` (and its view), `document_facets` and `item_derivations`, each with
+     the default N-1 reads as an unlabelled row. N-1 rewrites such a row without them, so
+     until `machines.fleet_at` says every live process runs migration 376, N's
+     derivations leave out every source row that carries removals
+     (`labels.derive_from`), and N writes no derived row that needs them; a thread title
+     N-1 writes over N's carries none, as before. N's reads of the seven tables take the
+     label condition, which an unlabelled row passes. N's `namespace.snapshot` payload
+     adds `input_namespaces` and `reach_removed` to each memory, and the rows of the
+     derived shadow the caller reads: N-1 ignores both fields and, as before, restores
+     every row into the target unlabelled. N restores a payload N-1 wrote as plain rows,
+     and answers a restore of a labelled row 503 `OVERLOADED`, reason
+     `rollout_incomplete`, until every live process stores labelled rows. The instance
+     bundle moves to version 4: N-1 refuses N's bundles, and N refuses N-1's, so no build
+     lands a labelled row without its label; export with the target's build. A rollback
+     keeps the columns, which N-1 ignores, and the rows N stored in a shadow, which N-1
+     serves only to readers of their label.
+     `tests/unit/test_derived_tables.py`, `tests/unit/test_label_derivation.py`,
+     `tests/unit/test_snapshot_labels.py` and `tests/unit/test_instance_label_map.py` check
+     N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

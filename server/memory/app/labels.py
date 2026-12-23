@@ -34,7 +34,7 @@ import asyncio
 import contextvars
 import dataclasses
 import logging
-from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -964,3 +964,32 @@ def bulk_audit_fields(entries: Sequence[tuple[str, LabelSet, Sequence[str]]]) ->
     if declared:
         out["labels"] = declared
     return out
+
+
+# --- Derived rows ------------------------------------------------------------------------
+
+
+async def derivation_gated() -> bool:
+    """Whether every live build carries a derived row's removals
+    (`label_scope.DERIVED_LABEL_MIGRATION`); an unread fleet answers False. Read once per
+    pass: before it, a row that carries removals feeds no derivation."""
+    return await machines.fleet_at_cached(label_scope.DERIVED_LABEL_MIGRATION)
+
+
+def derive_from[R: Mapping[str, Any]](worker: str, rows: Sequence[R], *, gated: bool) -> list[R]:
+    """The rows of `rows` `worker` may derive from (`rules.derivable`), the rest counted in
+    `loom.labels.derivation_skipped`."""
+    kept, skipped = rules.derivable(rows, gated=gated)
+    if skipped:
+        metrics.count_labels_derivation_skipped(worker, skipped)
+        log.debug("%s: %d labelled row(s) left out of a derivation", worker, skipped)
+    return kept  # type: ignore[return-value]
+
+
+def skips_namespace(worker: str, namespace: str) -> bool:
+    """Whether a derivation pass leaves `namespace` out: a shadow holds only labelled rows,
+    which no derivation reads."""
+    if naming.is_shadow(namespace):
+        log.debug("%s: shadow namespace %s left out", worker, namespace)
+        return True
+    return False

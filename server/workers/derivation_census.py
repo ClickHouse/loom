@@ -9,12 +9,12 @@ a labelled row's content into an unlabelled one. Each row of the worker registry
 - `no_content`: it writes no row of a labelled or dependent table (`label_scope`);
 - `carries`: it rewrites, copies, republishes or retires rows, each keeping the label
   columns of the row it replaces;
-- `skips_shadow`: it writes new rows from what it reads, and reads a namespace's own rows
-  and never its derived shadow, so nothing it writes holds content a label names. A row
-  of the namespace can carry removals (`reach_removed`, a label that only drops
-  namespaces), and what it writes from such a row does not carry them;
+- `skips_shadow`: it writes new rows from what it reads, reads a namespace's own rows
+  and never its derived shadow, and leaves out a row that carries removals
+  (`reach_removed`, a label that only drops namespaces; `labels.derive_from`), so nothing
+  it writes holds content a label names or a removal drops;
 - `union`: it writes new rows from rows it read, each labelled with the union of their
-  labels;
+  labels; a worker that reads no labelled row carries the union of their removals;
 - `ingest`: it stores content an upstream carries in, read by no run, so its label is the
   implicit `labels: []` the ingest ops declare when no run recorded a read;
 - `unlabelled`: it stores content a caller sent or another namespace holds with no label
@@ -129,9 +129,9 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
             "rewrites a memory's sensitivity in a new version that keeps its label columns",
         ),
         "conversation_titler": (
-            "skips_shadow",
+            "union",
             "titles a thread from its turns, read in the thread's namespace and never in its "
-            "derived shadow",
+            "derived shadow; the title carries the removals of the turns it read",
         ),
         "query_history": (
             "skips_shadow",
@@ -150,12 +150,13 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
         ),
         "reflection_distill": (
             "skips_shadow",
-            "distils reflections from sessions' memories, read in the namespace and never "
-            "in its derived shadow",
+            "distils reflections from session digests whose every source is a plain row of "
+            "the namespace",
         ),
         "entity_extractor": (
             "carries",
-            "stores extracted entities on a memory's new version, keeping its label columns",
+            "stores extracted entities on a memory's new version, keeping its label columns; "
+            "a labelled row is never sent to the model",
         ),
         "memory_code_links": ("no_content", _GRAPH),
         "code_doc_anchors": ("no_content", _MARKS),
@@ -224,7 +225,11 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
         "memory_vector_index": ("no_content", _INDEX),
         "knowledge_source_push": ("no_content", "renews upstream change channels"),
         "code_embed_recovery": ("no_content", _CODE),
-        "entity_communities": ("no_content", _GRAPH),
+        "entity_communities": (
+            "no_content",
+            "writes communities of the entity graph, which no labelled row feeds, with no "
+            "label or removal",
+        ),
         "code_graph_stats": ("no_content", _CODE),
         "tracker_test_daily": ("no_content", "writes tracker rollups"),
         "code_summary": ("no_content", _CODE),

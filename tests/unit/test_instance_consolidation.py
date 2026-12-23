@@ -234,8 +234,8 @@ def test_bundle_round_trip_and_tamper(tmp_path: Path) -> None:
         assert str(refused.value).startswith(f"the bundle's manifest.json names {quoted(org)}: ")
     for other, says in (
         # an older build's bundle, whose refusals name no org
-        ({"version": 2}, "^the bundle is version 2; this build reads 3$"),
-        ({"version": 2, "source": None}, "^the bundle is version 2;"),
+        ({"version": 3}, "^the bundle is version 3; this build reads 4$"),
+        ({"version": 3, "source": None}, "^the bundle is version 3;"),
         ({"format": "x"}, "^the bundle is not a loom-instance-bundle$"),
     ):
         (out / "manifest.json").write_text(json.dumps({**shaped, **other}))
@@ -2684,6 +2684,7 @@ async def test_a_resumed_run_writes_no_key_the_created_namespace_held(
         ch=None,
         held={},
         reach={},
+        holders={},
         refusals={},
         now=datetime(2026, 2, 1),
         by_source={("acme", "n"): NsDecision("acme", "n", "acme", "n", "create")},
@@ -2754,6 +2755,7 @@ async def test_a_refused_row_is_counted_on_the_text_its_writer_checks(
         ch=None,
         held={},
         reach={},
+        holders={},
         refusals={("acme", "old"): refusals},
         now=datetime(2026, 2, 1),
         by_source={("acme", "new"): new, ("acme", "old"): old},
@@ -2940,6 +2942,7 @@ async def test_a_merge_writes_the_newest_of_the_rows_that_would_retire_each_othe
             ch=None,
             held={},
             reach={},
+            holders={},
             refusals={},
             now=datetime(2026, 2, 1),
             by_source={
@@ -3860,7 +3863,9 @@ def test_a_landed_row_names_its_verifier_and_locker_as_the_plan_maps_them() -> N
     from server.cli import instance_import as imp
 
     subjects = {("acme", "alice"): "alice-legacy", ("acme", "sa:ci"): None}
-    run: Any = SimpleNamespace(user_id=lambda o, u: u, subject=lambda o, s: subjects.get((o, s)))
+    run: Any = SimpleNamespace(
+        user_id=lambda o, u: u, subject=lambda o, s: subjects.get((o, s)), holders={}
+    )
     d = NsDecision("acme", "notes", "acme", "notes-legacy", "create")
     for verified, locked, want in (
         ("human:alice", "process:sa:ci", ("human:alice-legacy", "")),

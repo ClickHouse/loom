@@ -18,17 +18,21 @@ the namespaces the removal rules dropped, or the refusal when no label can be co
 A key has one current version across a target and its shadow: `pair_of` splits a key's
 live versions under both names into the one a request is served and the rest, and a
 revision stores the `union` of the label it replaces and its own.
+
+A worker derives only from rows `derivable` keeps, and a derived row with text of its own
+carries their removals (`carried`).
 """
 
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Mapping, Sequence
+import re
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any, Final, Literal, cast
 
-from server.core import label_scope, set_ids
+from server.core import label_scope, naming, set_ids
 from server.core.label_scope import PERSON_ENTRY_PREFIX, LabelScope, RemovalRule
 from server.core.label_scope import is_person_entry as is_person_entry
 from server.core.label_scope import person_of as person_of
@@ -549,3 +553,51 @@ def stored_label(replaced: RowLabel, computed: LabelSet | None) -> LabelSet | No
         writer_kind="person",
         checked=False,
     )
+
+
+# --- Derived rows --------------------------------------------------------------------
+
+
+def derivable(
+    rows: Sequence[Mapping[str, Any]], *, gated: bool
+) -> tuple[list[Mapping[str, Any]], int]:
+    """The rows a derivation may read, and how many it left out. A shadow row, or any row
+    carrying a label set, never feeds a derivation: the derived row would serve its content
+    under no label. Before every live build carries a derived row's removals (`gated`,
+    `label_scope.DERIVED_LABEL_MIGRATION`), neither does a row carrying removals, which an
+    older build's rewrite of the derived row would drop. A row read without a namespace or
+    label column reads as one of a target with no label."""
+    kept = [
+        r
+        for r in rows
+        if not naming.is_shadow(str(r.get("namespace") or ""))
+        and not int(r.get("label_set_id") or 0)
+        and (gated or not r.get("reach_removed"))
+    ]
+    return kept, len(rows) - len(kept)
+
+
+def carried(rows: Iterable[Mapping[str, Any]]) -> tuple[str, ...]:
+    """The removals a row derived from `rows` carries: every `reach_removed` entry of any
+    of them, sorted."""
+    return tuple(sorted({str(e) for r in rows for e in r.get("reach_removed") or ()}))
+
+
+def remap_entries(entries: Iterable[str], holders: Mapping[str, str]) -> tuple[str, ...]:
+    """Label or removal entries moved to another deployment's names: an entry naming a
+    namespace of `holders` (`<ns>#<incarnation>`, with or without its `:<rule>`) names
+    the holder it maps to (`<namespace>#<incarnation>` there) with its rule kept; any other
+    entry, a person entry included, is kept as it is. Sorted, each once."""
+    out: set[str] = set()
+    for entry in entries:
+        if is_person_entry(entry):
+            out.add(entry)
+            continue
+        holder, sep, rule = entry.rpartition(":") if _RULE_RE.search(entry) else (entry, "", "")
+        moved = holders.get(ns_of(holder))
+        out.add(f"{moved}{sep}{rule}" if moved else entry)
+    return tuple(sorted(out))
+
+
+# The rule a removal entry ends with (`<ns>#<incarnation>:<rule>`).
+_RULE_RE: Final = re.compile(r"#\d+:[a-z_]+$")

@@ -1598,8 +1598,9 @@ class OverloadedError(LoomServerError):
     same reason, retry and text; nothing was stored or served); a `memory.set`,
     `memory.pin` or `knowledge.upsert` whose label names a namespace while a live replica
     runs a build that does not store labelled rows, or whose label drops a namespace for
-    every reader of its target while one does not apply removals (the same reason, retry
-    and text; nothing was written); a `knowledge.source.held` release
+    every reader of its target while one does not apply removals, and a `namespace.restore`
+    of a snapshot row that carries such a label (the same reason, retry and text; nothing
+    was written); a `knowledge.source.held` release
     or purge while a live replica runs a build whose purge of a document's older versions
     deletes the decision (the same reason, retry and text; nothing was written); a
     `knowledge.source.held` call on a mirrored source whose readers could not be checked

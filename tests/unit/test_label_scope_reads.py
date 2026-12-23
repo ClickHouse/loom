@@ -526,7 +526,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.conversations:titler_candidates",
             "server.knowledge.store.thread_turns:has_live_turn",
             "server.knowledge.store.thread_turns:opening_turns",
-            "server.memory.app.session_outcomes:distil_contrasts",
             "server.memory.store.decision_sources:extractor_namespaces",
             "server.memory.store.entities:find_unentitied_keys",
             "server.memory.store.entities:read_unentitied_rows",
@@ -540,6 +539,38 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         _BACKGROUND,
     ),
     "server.memory.store.usage:newest_key_ids": _USAGE_LEDGER,
+    # A thread's metadata row and head, which writes rewrite and the titler re-checks:
+    # every row is read, each write carries its title's removals, and the request path
+    # (`thread_heads`) applies `admits` to what it serves.
+    **dict.fromkeys(
+        (
+            "server.knowledge.store.conversations:fetch_thread",
+            "server.knowledge.store.pg_threads:fetch_head",
+        ),
+        _KEYED,
+    ),
+    **dict.fromkeys(
+        (
+            "server.knowledge.store.conversations:thread_rows",
+            "server.knowledge.store.pg_threads:fetch_heads",
+            "server.knowledge.store.pg_threads:untitle",
+        ),
+        _WRITE,
+    ),
+    **dict.fromkeys(
+        (
+            "server.knowledge.store.document_purge:_retracted_residue",
+            "server.knowledge.store.pg_threads:aged",
+            "server.knowledge.store.pg_threads:expire",
+            "server.knowledge.store.pg_threads:next_namespace",
+            "server.knowledge.store.pg_threads:projected_page",
+            "server.knowledge.store.thread_turns:copy_page",
+            "server.knowledge.store.thread_turns:thread_row_count",
+            "server.memory.app.entity_communities:has_pass",
+            "server.memory.app.entity_communities:retire_passes",
+        ),
+        _UPKEEP,
+    ),
     "server.memory.store.reads:_head_columns": _SERVED_HEADS,
     "server.memory.store.graph_support:support_sql": _GUARD,
     **dict.fromkeys(

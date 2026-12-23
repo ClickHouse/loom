@@ -94925,6 +94925,18 @@ pub struct SnapshotMemoryRow {
         deserialize_with = "present_value"
     )]
     pub concepts: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub input_namespaces: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub reach_removed: Option<Vec<String>>,
 }
 impl SnapshotMemoryRow {
     pub fn new(required: SnapshotMemoryRowRequired) -> Self {
@@ -94988,6 +95000,8 @@ impl SnapshotMemoryRow {
             expire_reason: None,
             files: None,
             concepts: None,
+            input_namespaces: None,
+            reach_removed: None,
         }
     }
     pub fn expires_at(mut self, expires_at: impl Into<String>) -> Self {
@@ -95253,6 +95267,20 @@ impl SnapshotMemoryRow {
     }
     pub fn concepts(mut self, concepts: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.concepts = Some(concepts.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn input_namespaces(
+        mut self,
+        input_namespaces: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.input_namespaces = Some(input_namespaces.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn reach_removed(
+        mut self,
+        reach_removed: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.reach_removed = Some(reach_removed.into_iter().map(Into::into).collect());
         self
     }
 }
@@ -95806,6 +95834,10 @@ pub struct NamespaceSnapshotOutputSnapshotMemoryRow {
     pub files: Vec<String>,
     #[serde(default = "default_namespace_snapshot_output_snapshot_memory_row_concepts")]
     pub concepts: Vec<String>,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_memory_row_input_namespaces")]
+    pub input_namespaces: Vec<String>,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_memory_row_reach_removed")]
+    pub reach_removed: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -134790,6 +134822,12 @@ fn default_namespace_snapshot_output_snapshot_memory_row_files() -> Vec<String> 
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_namespace_snapshot_output_snapshot_memory_row_concepts() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_memory_row_input_namespaces() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_memory_row_reach_removed() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_namespace_snapshot_output_snapshot_type_row_dedup_threshold() -> Option<f64> {

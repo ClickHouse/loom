@@ -83,7 +83,9 @@ async def opening_turns(
     org: str, namespace: str, thread_id: str, *, limit: int, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
     """The first live user/assistant turns of a thread (any agent), oldest first, each with
-    the user it belongs to: its saver, if it has one (`turn_saves`), else its writer's."""
+    the user it belongs to: its saver, if it has one (`turn_saves`), else its writer's;
+    and its namespace and label columns, which decide whether a title may be written from
+    it (`labels.derivable`)."""
     ch = ch or _default_client()
     bound = "org = {o:String} AND namespace = {ns:String} AND thread_id = {tid:String}"
     live = turn_liveness.live_sql(bound, heads=pg.enabled())
@@ -94,7 +96,8 @@ async def opening_turns(
     with sequential_reads():
         return await ch.query_all(
             f"""
-            SELECT role, content, {user} FROM loom.conversations{joined}
+            SELECT role, content, {user}, namespace, label_set_id, reach_removed
+            FROM loom.conversations{joined}
             WHERE org = {{o:String}} AND namespace = {{ns:String}} AND thread_id = {{tid:String}}
               AND {live} AND role IN ('user', 'assistant')
             ORDER BY ts ASC, msg_id ASC
