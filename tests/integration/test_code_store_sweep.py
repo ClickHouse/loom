@@ -387,6 +387,34 @@ async def test_the_store_of_a_removed_repository_is_freed_when_no_member_row_is_
     assert await _store_ids(repo) == set()
 
 
+async def test_free_org_frees_a_mapped_table_whose_name_is_no_code_table(
+    repo: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A model mapped to a table outside the `code_` names, the mapping in place: its store
+    rows nobody names are freed there too."""
+    import json
+
+    from server.core.vectors import code_tables
+    from server.settings import settings
+
+    table = f"loom.alt_chunks_review_{ORG[-8:].replace('-', '_')}"
+    await live.chunk_clone(repo._ch, table, coded=False)
+    monkeypatch.setattr(
+        settings, "code_vector_tables", json.dumps({MODEL: {"table": table, "dim": 0}})
+    )
+    code_tables.reset()
+    try:
+        await repo.insert_rows("code_chunks", [_row(STORE, 2, "a.py", 1, "two")])
+        held = await repo._ch.query_one(
+            f"SELECT count() AS n FROM {table} WHERE org = {{o:String}}", {"o": ORG}
+        )
+        assert held["n"] == 1
+        assert await store_sweep.free_org(ORG) == 1
+    finally:
+        code_tables.reset()
+        await repo._ch.execute(f"DROP TABLE IF EXISTS {table}")
+
+
 async def test_free_org_frees_a_table_the_vector_mapping_no_longer_names(
     repo: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -139,7 +139,8 @@ def _letting_go_entries() -> list[Any]:
 async def store_tables(ch: Any) -> list[str]:
     """Every table that holds, or held, chunk rows of a store: the code tables keyed by
     namespace that retiring a repository purges (`retire.code_tables_keyed_by_namespace`)
-    which have a chunk id and a model, whatever the vector mapping says today."""
+    which have a chunk id and a model, whatever the vector mapping says today, and every
+    chunk table the mapping names, whatever its name."""
     keyed = await retire.code_tables_keyed_by_namespace(ch)
     rows = await ch.query_all(
         "SELECT table FROM system.columns WHERE database = currentDatabase()"
@@ -147,7 +148,8 @@ async def store_tables(ch: Any) -> list[str]:
         " GROUP BY table HAVING count() = 2",
         {"tables": [t.removeprefix("loom.") for t in keyed]},
     )
-    return sorted(f"loom.{r['table']}" for r in rows if r["table"] != "code_chunk_members")
+    found = {f"loom.{r['table']}" for r in rows if r["table"] != "code_chunk_members"}
+    return sorted(found | set(content_store.chunk_tables()))
 
 
 async def free_store(org: str, store: str, *, ch: Any | None = None) -> int:
