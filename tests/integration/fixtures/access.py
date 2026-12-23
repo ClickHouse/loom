@@ -8,7 +8,8 @@ word in its text and title, beside a control org whose mirror holds nothing.
 that could show the copy, and checks that no answer names the word, the title, either
 address of the copy or its mirror mark outside an echo of what the call sent, and that
 every count equals the same call against an identical org that holds no copy, but the
-assistant's model input, compared within the bound beside `_MODEL_INPUT`."""
+assistant's model input, whose gap to that call's must stay under half the probe word's
+length."""
 
 from __future__ import annotations
 
@@ -334,9 +335,6 @@ def counts(value: Any, path: str = "") -> Iterator[tuple[str, int]]:
 
 
 _UNCOUNTED = ("_ms", "_s", "_at", "_seconds", "version", "seq", "epoch")
-# The offline provider counts the bytes it was sent, whose search legs' integer `ms`
-# differ in digits between two asks; a gap under half the probe's word is that noise, and
-# the word sent under the same noise exceeds it.
 _MODEL_INPUT = ".completion.usage.input"
 
 
@@ -388,6 +386,9 @@ def assert_invisible(
             ours, theirs = dict(counts(seen.json())), dict(counts(held.json()))
             model_input = ours.pop(_MODEL_INPUT, 0), theirs.pop(_MODEL_INPUT, 0)
             assert ours == theirs, (principal.name, op, _differ(ours, theirs))
+            # The offline provider's model input is a byte count of its prompt, where each
+            # search leg's integer `ms` can differ by a digit between the two asks: noise
+            # under half the word leaves a leaked word detectable.
             gap = abs(model_input[0] - model_input[1])
             assert 2 * gap < len(probe.word), (principal.name, op, model_input)
 
