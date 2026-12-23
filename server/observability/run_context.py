@@ -29,7 +29,8 @@ reads to the run.
 
 A third value is the run the `X-Loom-Run-Id` header claims (`set_claimed_run`), which an op
 that takes its run from the header resolves (`server.tasks.app.run_resolve`). Over MCP it is
-bound per POST and never from the assistant toolset, whose header is an answer id.
+bound per POST and never from the assistant toolset, whose header is an answer id. A fourth
+says that the call in flight named no run and was given that one (`set_claim_stamped`).
 """
 
 from __future__ import annotations
@@ -45,6 +46,7 @@ RUN_ID_MAX_CHARS = 128
 ledger_run_var: ContextVar[str] = ContextVar("loom_ledger_run", default="")
 session_run_var: ContextVar[str] = ContextVar("loom_session_run", default="")
 claimed_run_var: ContextVar[str] = ContextVar("loom_claimed_run", default="")
+claim_stamped_var: ContextVar[bool] = ContextVar("loom_claim_stamped", default=False)
 
 
 def clean_run_id(value: object) -> str:
@@ -94,8 +96,10 @@ def set_session_run(run_id: object) -> Token[str]:
 def claimed_run() -> str:
     """The run the request's `X-Loom-Run-Id` header claims ('' for none, and in an
     assistant call, whose header is an answer id). The run resolver and the MCP claim step
-    (`mcp_call._held_claim`) read it, and each accepts it only for an active
-    run the caller may act on."""
+    (`mcp_call._held_claim`) accept it only for an active run the caller may act on.
+    `mcp_call._stamp_claimed_run` stamps it unchecked on a report that names no run, and
+    the op's handler answers not found for a run that is absent or out of the caller's
+    reach."""
     return claimed_run_var.get()
 
 
@@ -105,9 +109,23 @@ def set_claimed_run(value: object) -> Token[str]:
     return claimed_run_var.set(clean_run_id(value))
 
 
+def claim_stamped() -> bool:
+    """Whether the MCP call in flight named no run and was given the claimed one: it
+    reports on a run that whoever set its connection's header ends."""
+    return claim_stamped_var.get()
+
+
+def set_claim_stamped(stamped: bool) -> None:
+    """Say whether the call was given the claimed run; each MCP call begins with False
+    (`_common.begin_call`)."""
+    claim_stamped_var.set(stamped)
+
+
 __all__ = [
     "RUN_ID_MAX_CHARS",
     "RUN_ID_NAMES_RUN_READ",
+    "claim_stamped",
+    "claim_stamped_var",
     "claimed_run",
     "claimed_run_var",
     "clean_run_id",
@@ -117,6 +135,7 @@ __all__ = [
     "ledger_run_var",
     "reset_ledger_run",
     "session_run_var",
+    "set_claim_stamped",
     "set_claimed_run",
     "set_ledger_run",
     "set_session_run",

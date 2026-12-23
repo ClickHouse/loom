@@ -23785,6 +23785,8 @@ export interface RunCompleteInput {
   final_response?: string;
   confidence?: number;
   memories_used?: string[];
+  memories_misled?: string[];
+  memories_likely_used?: string[];
   used_versions?: Array<number | string>;
   memories_delivered?: string[] | null;
   recalled_keys?: string[];
@@ -23809,6 +23811,8 @@ export interface RunCompleteOutput {
   undelivered?: number;
   evidence_applied?: number;
   harm_applied?: number;
+  misled_applied?: number;
+  likely_used_applied?: number;
   memories_written?: string[];
   recalled?: number;
   observations?: number;
@@ -23859,6 +23863,8 @@ export interface RunRow {
   graded_at?: string;
   memories_used?: string[];
   used_versions?: string[];
+  misled?: string[];
+  likely_used?: string[];
   memories_written?: string[];
   metadata?: Record<string, unknown>;
   budget_usd?: number;
@@ -24139,6 +24145,8 @@ export interface RunRelianceItem {
   revisions?: RunRelianceRevision[];
   last_served_at?: string;
   reported_version?: string;
+  misled?: boolean;
+  likely_used?: boolean;
   now?: RunRelianceNow | null;
 }
 
@@ -24203,6 +24211,8 @@ export interface RunRetractCreditOutput {
   used_retracted?: number;
   evidence_retracted?: number;
   harm_retracted?: number;
+  misled_retracted?: number;
+  likely_used_retracted?: number;
   events_written?: number;
   more?: boolean;
   dry_run?: boolean;

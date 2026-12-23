@@ -15459,6 +15459,16 @@ fn run_complete() {
         "run.complete:harm_applied"
     );
     assert_eq!(
+        encoded["misled_applied"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "run.complete:misled_applied"
+    );
+    assert_eq!(
+        encoded["likely_used_applied"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "run.complete:likely_used_applied"
+    );
+    assert_eq!(
         encoded["memories_written"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "run.complete:memories_written"
@@ -15889,6 +15899,16 @@ fn run_retract_credit() {
         encoded["harm_retracted"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "run.retract_credit:harm_retracted"
+    );
+    assert_eq!(
+        encoded["misled_retracted"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "run.retract_credit:misled_retracted"
+    );
+    assert_eq!(
+        encoded["likely_used_retracted"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "run.retract_credit:likely_used_retracted"
     );
     assert_eq!(
         encoded["events_written"],
