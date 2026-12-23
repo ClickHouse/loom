@@ -1,16 +1,9 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
-import {
-  ASSISTANT_ROUTE,
-  type AskInput,
-  type AssistantChat,
-  type AssistantCitation,
-  type AssistantEvent,
-  type AssistantTurn,
-} from "./assistant.js";
+import type { AskInput, AssistantChat, AssistantCitation, AssistantEvent, AssistantTurn } from "./assistant.js";
 import { LoomClient } from "./client.js";
 import { AnswerAlreadyStarted, AuthError, BackendUnavailable, LoomError, RateLimited, TimeoutError } from "./errors.js";
 import type { TokenProvider } from "./machine.js";
-import { Transport } from "./transport.js";
+import { ASSISTANT_ROUTE, Transport } from "./transport.js";
 
 const CITED = [
   { kind: "memory", text: "[memory:a/b/c@v3]", verified: true, reason: "", ref: "a/b/c", anchor: "" },

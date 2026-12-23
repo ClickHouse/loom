@@ -2932,6 +2932,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("document", ""),
             ("document_day", ""),
             ("document_source", ""),
+            ("mirror_purges", ""),
             ("term_kind", ""),
             ("term_name", ""),
             ("reply_offset", ""),
@@ -14994,6 +14995,12 @@ pub struct AuditListRow {
         deserialize_with = "present_value"
     )]
     pub row_hash: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub mirror: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -15128,6 +15135,12 @@ pub struct AuditListInput {
         deserialize_with = "present_nullable"
     )]
     pub term_name: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub mirror_purges: Option<bool>,
 }
 impl Default for AuditListInput {
     fn default() -> Self {
@@ -15155,6 +15168,7 @@ impl AuditListInput {
             document_day: None,
             term_kind: None,
             term_name: None,
+            mirror_purges: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -15291,6 +15305,10 @@ impl AuditListInput {
     }
     pub fn term_name_null(mut self) -> Self {
         self.term_name = Some(None);
+        self
+    }
+    pub fn mirror_purges(mut self, mirror_purges: bool) -> Self {
+        self.mirror_purges = Some(mirror_purges);
         self
     }
     pub async fn send(
@@ -93038,6 +93056,10 @@ pub struct MemoryImportEvidenceOutput {
     pub skipped: Integer,
     #[serde(default = "default_memory_import_evidence_output_unchecked")]
     pub unchecked: Integer,
+    #[serde(default = "default_memory_import_evidence_output_forgotten_chunks")]
+    pub forgotten_chunks: Vec<String>,
+    #[serde(default = "default_memory_import_evidence_output_forgotten_digests")]
+    pub forgotten_digests: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -156034,6 +156056,12 @@ fn default_memory_import_evidence_output_skipped() -> Integer {
 }
 fn default_memory_import_evidence_output_unchecked() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_import_evidence_output_forgotten_chunks() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_import_evidence_output_forgotten_digests() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_memory_inspect_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")

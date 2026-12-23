@@ -1,10 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ASSISTANT_ROUTE } from "./assistant.js";
 import { LoomClient } from "./client.js";
 import { LoomError, NotAppliedError, OlderReplicaError } from "./errors.js";
 import { OP_BY_NAME } from "./generated/ops.js";
 import { checkApplied, notApplied, sentFields } from "./not-applied.js";
-import { type CallResult, Transport } from "./transport.js";
+import { ASSISTANT_ROUTE, type CallResult, Transport } from "./transport.js";
 
 // What an older replica answers: the write stored, no `outcome`, the field named.
 const N1_UPSERT = { doc_id: "d", chunks_created: 1, ignored_args: ["expected_revision"] };
@@ -247,6 +246,18 @@ describe("an answer audience", () => {
     await c.transport.stream(ASSISTANT_ROUTE, {});
     await c.transport.request("POST", ASSISTANT_ROUTE, { json: {} });
     expect(sent).toEqual([undefined, "group:g", "group:g"]);
+  });
+
+  it("leaves a caller's own audience header off the evidence pack's stream, and sends it to the chat", async () => {
+    const sent: Array<string | null> = [];
+    const fetch = async (_url: string, init: RequestInit) => {
+      sent.push(new Headers(init.headers).get("X-Loom-Audience"));
+      return new Response("{}", { status: 200 });
+    };
+    const t = new Transport({ baseUrl: "http://loom.test", apiKey: "k", fetch, retry: { maxAttempts: 1 } });
+    await t.stream("/v1/compliance/pack", { org: "acme" }, { headers: { "x-loom-audience": "group:g" } });
+    await t.stream(ASSISTANT_ROUTE, {}, { headers: { "X-LOOM-AUDIENCE": "group:g" } });
+    expect(sent).toEqual([null, "group:g"]);
   });
 
   it("defaults to LOOM_AUDIENCE, which the option overrides", async () => {

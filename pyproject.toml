@@ -259,6 +259,8 @@ markers = [
   "recovery: kills, restarts or resumes a worker, saga or migration mid-flight",
   "copy_head_check: a unit test that runs the post-copy head re-check (off by default in unit)",
   "doctor_tier_read: a unit test that runs loom doctor's read of the failing code-index tiers (off by default in unit)",
+  "doctor_overrides_read: a unit test that runs loom doctor's read of the runtime setting overrides (off by default in unit)",
+  "doctor_models_read: a unit test that runs loom doctor's read of the saved model configurations (off by default in unit)",
   "claim_cap: a unit test that runs the namespace gate's claim cap (off by default in unit)",
   "sharing_loads: a unit test that runs the reads of an org's collection tree and groups (off by default in unit)",
   "label_state: a unit test that runs the reads of an org's namespace label state and removal entries (off by default in unit)",
