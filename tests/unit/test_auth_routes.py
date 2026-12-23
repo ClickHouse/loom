@@ -197,6 +197,7 @@ _WHOAMI_KEYS = {
     "bot_flags",
     "sender_constrained",
     "audience",
+    "write_labels",
 }
 
 
@@ -215,6 +216,8 @@ def test_whoami_reports_the_fleets_bot_flags_and_a_bot_tokens_own(
     person = mint_token(subject="alice", org="o", namespaces=["n"], roles=["writer"])
     body = _client().get("/v1/whoami", headers={"Authorization": f"Bearer {person}"}).json()
     assert body["bot_flags"] == "pending" and "flags" not in body
+    # No build labels a write yet.
+    assert body["write_labels"] == "pending"
     claim = {"grants_only": True, "grants_only_max_role": "writer"}
     for flags in (None, claim):
         token = mint_token(

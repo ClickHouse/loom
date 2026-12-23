@@ -867,6 +867,9 @@ class PreconditionFailedError(LoomServerError):
     `knowledge.legal_hold.place`, and `update` with `add_targets`, answer it from a
     server of an older release that cannot place holds (`reason:
     "holds_not_in_release"`): it reads and releases holds; a later release places them.
+    `namespace.snapshot` answers it for a namespace holding a memory with a label or a
+    removal, which a snapshot from this release does not carry (`reason:
+    "labels_not_in_release"`): take the snapshot on a later release.
     `knowledge.legal_hold.update` and `release` answer it with `confirm` and a
     `preview_sha256` that no longer matches what the change lets run (`reason:
     "preview_stale"`, a fresh `would_run`, no hash): show the new counts and preview again.
@@ -1923,6 +1926,10 @@ class BackendUnavailableError(LoomServerError):
     and `retry_after_s` is the claim's TTL; after a cut statement it is the statement's
     bound. The write is read before the call is sent again. An op that answers a claim's
     expiry with an error of its own carries that error's fields instead.
+
+    Any request answers it with `reason: "label_state_unavailable"` and a 5 s wait when its
+    org's namespace label settings could not be read, or hold more rows than one read takes
+    (docs/architecture/labels.md): nothing was decided, so resend the call.
 
     A removal (a delete, a clear, a redaction, a source or namespace removal, an erasure)
     answers it with `reason: "governance_outbox_unavailable"` when its governance record

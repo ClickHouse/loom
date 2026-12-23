@@ -49,7 +49,7 @@ from server.core.fresh import outcome as fresh_outcome
 from server.core.operation_privacy import PRIVATE_STATUSES
 from server.observability.audit import marks_credential
 from server.operations.arguments import IDENTITY_KEYS, TRANSPORT_KEYS, known_fields
-from server.operations.toolsets import ASSISTANT_FOUND_FIELD
+from server.operations.toolsets import ASSISTANT_FOUND_FIELD, named_toolset
 from server.settings.catalog import DOC_SETS_CEILING
 
 # Copied verbatim (bounded). Names, not values — `pattern` is an
@@ -138,6 +138,10 @@ IDENTIFIER_KEYS: frozenset[str] = frozenset(
         # may hold other text a caller sent there, clipped as every identifier is.
         "snippet_chars",
         "format",
+        # The answer fields a read keeps (`fields`), by name: words of the op's own
+        # schema, so the row shows which projection the read was asked for. Only a list
+        # is kept (`NAME_LIST_KEYS`).
+        "fields",
         "as_of",
         "as_of_basis",
         "from_org",
@@ -405,6 +409,7 @@ UNPLACED_ROW_KEYS: frozenset[str] = frozenset(
         "top_k_ceiling",
         "token_budget",
         "char_limit",
+        "snippet_chars",
         "depth",
         "ttl_seconds",
         "weight",
@@ -426,6 +431,7 @@ UNPLACED_ROW_KEYS: frozenset[str] = frozenset(
         "sections",
         "coverage",
         "search_mode",
+        "format",
         "order",
         "date",
         "contains_whole",
@@ -580,13 +586,17 @@ TEXT_KEYS: frozenset[str] = frozenset(
 
 # Stored as their count: the names a search filters by may name a customer or a team,
 # the refs it excludes name memory keys, and the namespaces a search names may be ones the
-# caller cannot read, which no row names. `fields`, the output fields a read keeps, is a
-# list whose length says how narrow the reply was asked to be, and `items`, the entries a
-# call of any op sends as one list (the documents a `knowledge.get` reads, the rows of a
-# bulk write or a push), how many it sends.
+# caller cannot read, which no row names. `items`, the entries a call of any op sends as
+# one list (the documents a `knowledge.get` reads, the rows of a bulk write or a push), is
+# how many it sends, and `live_sources`, the connected sources a `knowledge.search` asks,
+# how many it searched beside the documents.
 COUNTED_KEYS: frozenset[str] = frozenset(
-    {"sources", "kinds", "exclude", "namespaces", "fields", "items"}
+    {"sources", "kinds", "exclude", "namespaces", "items", "live_sources"}
 )
+
+# Identifier keys kept only as a list of names: `memory.record.write` takes `fields` as
+# a map of record values, which no row holds.
+NAME_LIST_KEYS: frozenset[str] = frozenset({"fields"})
 
 _MAX_IDENT_CHARS = 200
 _MAX_LIST_ITEMS = 20
@@ -650,6 +660,14 @@ def _identifier(value: Any) -> str | None:
         except Exception:  # noqa: BLE001 — a projection failure never drops the event
             return None
     return None
+
+
+def _identifier_of(key: str, value: Any) -> str | None:
+    """`value` rendered as the identifier `key` names, None for a key of
+    `NAME_LIST_KEYS` whose value is not a list."""
+    if key in NAME_LIST_KEYS and not isinstance(value, (list, tuple)):
+        return None
+    return _identifier(value)
 
 
 def _numeric_map(value: dict[Any, Any]) -> str | None:
@@ -800,7 +818,7 @@ def project_args(raw: Any, model: type[BaseModel] | None) -> dict[str, str]:
             value = stripped[key]
             rendered: str | None
             if key in IDENTIFIER_KEYS:
-                rendered = _identifier(value)
+                rendered = _identifier_of(key, value)
             elif key in TEXT_KEYS:
                 rendered = _text(value)
             elif key in COUNTED_KEYS:
@@ -1212,6 +1230,31 @@ def _fresh_column(result: dict[str, Any]) -> dict[str, str]:
     return {RESULT_PREFIX + "fresh": rendered} if rendered else {}
 
 
+def _fetch_range_columns(result: dict[str, Any]) -> dict[str, str]:
+    """The span a `knowledge.get` of one document served: `out_body_total`, the
+    characters of the whole text, `out_char_start` and `out_char_end`, the span its
+    `content` holds, and `out_complete`, whether the pages read cover the whole text.
+    Numbers and a flag only; nothing for an answer without `body_total`, such as a read of
+    several documents."""
+    total = result.get("body_total")
+    if not is_count(total):
+        return {}
+    out = {RESULT_PREFIX + "body_total": str(total)}
+    span = result.get("range")
+    if isinstance(span, dict):
+        for key in ("char_start", "char_end"):
+            if is_count(span.get(key)):
+                out[RESULT_PREFIX + key] = str(span[key])
+    if isinstance(complete := result.get("complete"), bool):
+        out[RESULT_PREFIX + "complete"] = "true" if complete else "false"
+    return out
+
+
+def is_count(value: Any) -> bool:
+    """Whether `value` is a count a row may hold: an int of 0 or more, never a bool."""
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
 def _joined_within(entries: list[str], limit: int) -> str:
     """`entries` joined by `,`, as many as fit in `limit` characters with `,+N` counting
     the rest."""
@@ -1342,6 +1385,7 @@ def project_result(result: Any, *, op_name: str = "", names: bool = True) -> dic
         if op_name == "knowledge.get":
             out.update(_deferred_column(result))
             out.update(_fresh_column(result))
+            out.update(_fetch_range_columns(result))
         if op_name == "context.pack":
             out.update(_pack_size_columns(result))
         if op_name == "insights.query":
@@ -1366,7 +1410,7 @@ def project_result(result: Any, *, op_name: str = "", names: bool = True) -> dic
                 continue
             if not names and key not in UNPLACED_ROW_KEYS:
                 continue
-            rendered = _identifier(result[key])
+            rendered = _identifier_of(key, result[key])
             if rendered is not None:
                 out[RESULT_PREFIX + str(key)] = rendered
             # The full entry budget, not half of it: memory.ask's result
@@ -1383,8 +1427,8 @@ def project_result(result: Any, *, op_name: str = "", names: bool = True) -> dic
 
 
 def marked_request_args(args: dict[str, str]) -> dict[str, str]:
-    """A marked row keeps numeric work and a closed outcome status, never result
-    identifiers or error prose."""
+    """A marked row keeps numeric work, a closed outcome status and the MCP listing the
+    request came from (a closed label), never result identifiers or error prose."""
     integer_fields = (
         "out_ch_statements",
         "out_ch_read_rows",
@@ -1415,6 +1459,8 @@ def marked_request_args(args: dict[str, str]) -> dict[str, str]:
             kept[key] = ms
     if args.get("out_status") in PRIVATE_STATUSES:
         kept["out_status"] = args["out_status"]
+    if toolset := named_toolset(args.get("toolset")):
+        kept["toolset"] = toolset
     return kept
 
 
@@ -1423,6 +1469,7 @@ __all__ = [
     "COVERAGE_OPS",
     "IDENTIFIER_KEYS",
     "IDENTITY_KEYS",
+    "NAME_LIST_KEYS",
     "RESULT_PREFIX",
     "TEXT_KEYS",
     "UNPLACED_ROW_KEYS",
@@ -1430,6 +1477,7 @@ __all__ = [
     "coverage_columns",
     "declared_args",
     "held_args",
+    "is_count",
     "marked_request_args",
     "project_args",
     "project_result",
