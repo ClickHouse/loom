@@ -16829,11 +16829,12 @@ in ClickHouse as before.
      N-1 does not apply stays stale until a delta applies it. N-1 drops an entry naming
      no module of its checkout and owes no module in its place, so the files that entry's
      module left marked `unbuilt:` read stale on both builds until a delta applies each,
-     or until a module an N pass owes in that entry's place (above), having read the
-     entry, or found it written after its read, before an N-1 pass dropped it, runs on N
-     from the entry's base or in full, in that pass or from the key it wrote, whose build
-     ends the marks, but for a file N's window hands on or deletes, which the window's
-     run applies or retires.
+     or until a module an N pass owes in that entry's place (above) builds on N from the
+     entry's base or in full, which ends the marks: the pass read the entry, or found it
+     written after its read, before an N-1 pass dropped it, and the module runs in that
+     pass or from the key the pass wrote, but for a file that pass's window hands on or
+     deletes, which a run of that pass applies or retires, or leaves its module owed for,
+     as above.
      N's harness builds a module whose own `go.mod` or `go.sum` a window changed, a module or
      workspace file it reads that the checkout tracks as a link counting as changed where
      the window changed a path the link's read passes, or where that read leaves the
