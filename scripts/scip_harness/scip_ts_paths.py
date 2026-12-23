@@ -408,9 +408,11 @@ def _own_paths(pkg_dir: Path, data: dict[str, Any], keys: Container[str] | None)
     there under `/native` (`_suffixed` in `scip_ts_projects.py`). For a subpath, which
     only an entry of `exports` names, it does so under Node10, which reads none:
     `feature.ts`, then `feature/index.ts`, for `./feature`, and `feature.ts` and
-    `feature.js.ts`, then `feature.js/index.ts`, for `./feature.js`, or the same forms of
-    the path a `typesVersions` pattern that matches the subpath sends it to, which it
-    reads instead; both count."""
+    `feature.js.ts`, then `feature.js/index.ts`, for `./feature.js`, and for a subpath of
+    an extension neither TypeScript's nor JavaScript's its declaration and the file
+    itself too (`_declaration`), `styles.d.css.ts` for `./styles.css` and `data.json` for
+    `./data.json`, or the same forms of the path a `typesVersions` pattern that matches
+    the subpath sends it to, which it reads instead; both count."""
     files = [pkg_dir / ext for ext in RESOLVED_EXTS] if keys is None or "." in keys else []
     for key, _target in export_entries(data):
         if key == "." or "*" in key or (keys is not None and key not in keys):
@@ -419,7 +421,19 @@ def _own_paths(pkg_dir: Path, data: dict[str, Any], keys: Container[str] | None)
             for name in dict.fromkeys((_MODULE_EXT.sub("", rel), rel)):
                 files += [pkg_dir / f"{name}{ext}" for ext in RESOLVED_EXTS]
             files += [pkg_dir / rel / f"index{ext}" for ext in RESOLVED_EXTS]
+            if declaration := _declaration(rel):
+                files += [pkg_dir / rel, pkg_dir / declaration]
     return files
+
+
+def _declaration(rel: str) -> str | None:
+    """The declaration the compiler tries for the path `rel` of an extension `_MODULE_EXT`
+    leaves, `.css` or `.json`, whether `allowArbitraryExtensions` is set or not:
+    `src/index.d.css.ts` for `src/index.css`. None for a path of another extension or of
+    none."""
+    if _MODULE_EXT.search(rel) or (dot := rel.rfind(".")) <= rel.rfind("/"):
+        return None
+    return f"{rel[:dot]}.d{rel[dot:]}.ts"
 
 
 def resolution_candidates(
@@ -481,10 +495,8 @@ def resolution_candidates(
         if keys is None and segs and segs[0] in _BUILD_DIRS:
             forms += ["/".join(["src", *segs[1:]]), "/".join(segs[1:])]
         files.append(pkg_dir / rel)
-        if stem == rel and (dot := rel.rfind(".")) > rel.rfind("/"):
-            # an extension `_MODULE_EXT` leaves, `.css` or `.json`: the compiler tries the
-            # declaration `src/index.d.css.ts` for `src/index.css`
-            files.append(pkg_dir / f"{rel[:dot]}.d{rel[dot:]}.ts")
+        if declaration := _declaration(rel):
+            files.append(pkg_dir / declaration)
         for form in forms:
             files += [pkg_dir / f"{form}{ext}" for ext in RESOLVED_EXTS]
             files += [pkg_dir / form / f"index{ext}" for ext in RESOLVED_EXTS]

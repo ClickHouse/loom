@@ -5657,6 +5657,53 @@ def test_a_subpath_import_through_a_link_reads_the_package_s_path_joined_with_it
     assert out.returncode == 0, out.stderr
 
 
+@pytest.mark.parametrize("arbitrary", [False, True], ids=["plain", "arbitrary-extensions"])
+@pytest.mark.parametrize(
+    ("key", "added"),
+    [
+        ("./styles.css", "styles.d.css.ts"),
+        ("./data.json", "data.d.json.ts"),
+        ("./data.json", "data.json"),
+    ],
+    ids=["css-declaration", "json-declaration", "json"],
+)
+def test_a_subpath_import_of_another_extension_through_a_link_reads_the_path_joined_with_it(
+    tmp_path: Path, key: str, added: str, arbitrary: bool
+) -> None:
+    """`@x/lib`, in `packages/lib`, exports `.` from `./index.js` and `key`, a subpath of
+    an extension neither TypeScript's nor JavaScript's, from the same name below `./dist`,
+    and a `node_modules/@x/lib` leads to it. `app`'s config sets Node10, which reads no
+    `exports`, and `resolveJsonModule`, and `allowArbitraryExtensions` or not, and its
+    `src/use.ts` imports the subpath through the link: the compiler tries the package's
+    own path joined with the subpath, its declaration `styles.d.css.ts` for
+    `./styles.css` among them and the file itself for `./data.json`, so the import takes
+    no file at the base and the `added` the window adds in the package at the head (tsc
+    5.9.3, which reports the declaration without `allowArbitraryExtensions`), which moves
+    it."""
+    (tmp_path / "node_modules/@x").mkdir(parents=True)
+    (tmp_path / "node_modules/@x/lib").symlink_to("../../packages/lib")
+    _write(tmp_path, ".gitignore", "node_modules/\n")
+    manifest = {"name": "@x/lib", "exports": {".": "./index.js", key: f"./dist{key[1:]}"}}
+    _write(tmp_path, "packages/lib/package.json", json.dumps(manifest))
+    _write(tmp_path, "packages/lib/index.ts", "export const f = 1;\n")
+    _write(tmp_path, "packages/app/package.json", json.dumps({"name": "@x/app"}))
+    options = {"module": "CommonJS", "moduleResolution": "Node10", "resolveJsonModule": True}
+    options |= {"allowArbitraryExtensions": True} if arbitrary else {}
+    config = {"compilerOptions": options, "include": ["src"]}
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps(config))
+    use = f'import x from "@x/lib{key[1:]}";\nexport {{ x }};\n'
+    _write(tmp_path, "packages/app/src/use.ts", use)
+    base = _commit(tmp_path, "base")
+    added = f"packages/lib/{added}"
+    declared = "declare const x: string;\nexport default x;\n"
+    _write(tmp_path, added, '{"a": 1}\n' if added.endswith(".json") else declared)
+    _commit(tmp_path, "head")
+    moved = _MOD.sources_moved_for(tmp_path, base, [added], [], ["packages/app"], paths=False)
+    assert moved == (True, frozenset())
+    out = _run("has-config", tmp_path, added, "--base", base, "packages/app")
+    assert out.returncode == 0, out.stderr
+
+
 @pytest.mark.parametrize("rewrite", [False, True], ids=["linked", "rewrite"])
 @pytest.mark.parametrize(
     "link",

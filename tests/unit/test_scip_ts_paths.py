@@ -693,6 +693,33 @@ def test_a_subpath_s_own_path_is_a_candidate_as_a_file_and_as_a_directory(
     assert lib / "types" / "feature.ts" in files
 
 
+@pytest.mark.parametrize(
+    "keys", [None, {"./styles.css", "./data.json"}], ids=["every-entry", "through-a-link"]
+)
+def test_a_subpath_of_another_extension_s_own_path_is_a_candidate_with_its_declaration(
+    tmp_path: Path, keys: set[str] | None
+) -> None:
+    """`./styles.css` and `./data.json` export `./dist/styles.css` and `./dist/data.json`.
+    Under Node10, which reads no `exports`, the compiler resolves `@x/lib/styles.css`
+    through a link to the declaration `styles.d.css.ts` of the package's own path joined
+    with the subpath, and `@x/lib/data.json` to `data.d.json.ts` or `data.json` itself,
+    with `allowArbitraryExtensions` or without (tsc 5.9.3): the candidates hold each, as
+    they do the forms with an extension after the whole name, and where `typesVersions`
+    sends the subpath, `types/styles.d.css.ts` for `*` sent to `./types/*`."""
+    rewrite = _load("scip_ts_paths")
+    lib = tmp_path / "lib"
+    exports = {"./styles.css": "./dist/styles.css", "./data.json": "./dist/data.json"}
+    data = {"name": "@x/lib", "exports": exports}
+    own = {lib / "styles.d.css.ts", lib / "data.d.json.ts", lib / "data.json"}
+    files, _roots = rewrite.resolution_candidates(lib, data, rewrite._ON_DISK, keys)
+    assert own | {lib / "styles.css.ts", lib / "data.json.d.ts"} <= set(files)
+    files, _roots = rewrite.resolution_candidates(lib, data, rewrite._ON_DISK, keys, own_path=False)
+    assert not own & set(files)
+    versions = {**data, "typesVersions": {"*": {"*": ["./types/*"]}}}
+    files, _roots = rewrite.resolution_candidates(lib, versions, rewrite._ON_DISK, keys)
+    assert lib / "types" / "styles.d.css.ts" in files
+
+
 def test_the_owner_of_a_config_is_the_innermost_package_pathlib_holds_it_in(
     tmp_path: Path,
 ) -> None:
