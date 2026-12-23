@@ -76,8 +76,9 @@ function writtenBy(line) {
   return said && ` (${said})`;
 }
 
-/** The words a record says: the string its value holds, or its line's text as printed. The
- *  quote that opens a value the server cut is none of them. */
+/** The words a record says: the string its value holds, or its line's text as printed. Of a
+ *  value that is no whole string, such as one the server cut, the quote that opens it is
+ *  none of them, and an escape (`\n`) is a space or the character it stands for. */
 function ownWords(line) {
   const text = line.slice(textAt(line));
   try {
@@ -86,7 +87,7 @@ function ownWords(line) {
   } catch {
     /* no JSON, or cut */
   }
-  return text.replace(/^"/, "");
+  return text.replace(/^"/, "").replace(/\\(.)/g, (_, c) => ("nrt".includes(c) ? " " : c));
 }
 
 /** The one record of the pack `res` that a failure (`ask`, errorAsk's) brings, `{ text,

@@ -2,7 +2,8 @@
 // and subcommand that failed, the lines of its output that say what the environment lacks,
 // and what those lines name (a port, a package, a variable, an error code).
 // lib/error-recall.mjs searches memory with it and shows a record only when the record
-// names one of these too. Pure: no file is read and nothing is sent.
+// names one of these too. Nothing is sent, and no file is read but the saved token, which
+// is redacted from the output.
 //
 // A failure that is no environment error (a failed assertion, an exit code alone) is
 // nothing here: a stored fix for it would be a guess. Of the command itself only the
@@ -49,7 +50,8 @@ const SCRIPT = /^[\w./~@+-]+\.(?:sh|bash|py|[cm]?js|ts|rb|pl|php)$/;
 const PART_EDGES = /^(?:[({!\s]+|(?:if|then|else|do|while|until)\s+)+|[)}\s]+$/g;
 
 /** `command` without its here-document bodies and comments, each substitution as `$`: what
- *  they hold would read as a program. "" for a command that is not read. */
+ *  they hold would read as a program. "" for a command that is not read, such as one with
+ *  an escaped quote or separator, which the parsers would take for a real one. */
 function commandsAlone(command) {
   let text = withoutBodies(joinedLines(command));
   if (text === null) return "";
@@ -58,7 +60,7 @@ function commandsAlone(command) {
     before = text;
     text = text.replace(/\$\([^()]*\)|`[^`]*`/g, "$$");
   }
-  return /\$\(|`/.test(text) ? "" : text;
+  return /\$\(|`|\\["';&|]/.test(text) ? "" : text;
 }
 
 /** `list` from the program that `sudo`, `env` or `timeout` starts, unless they have an option. */
@@ -71,8 +73,9 @@ function unwrapped(list) {
  *  "" after an option that may take the next word as its value. */
 function firstWord(list) {
   for (let i = 0; i < list.length; i += 1) {
-    if (VALUE_FLAGS.has(list[i])) i += 1;
-    else if (!/^\w+=|^--?[\w-]+=|^-j\d*$/.test(list[i])) {
+    // A job count may stand apart (`-j 4`) or be a substitution (`-j$(nproc)`).
+    if (VALUE_FLAGS.has(list[i]) || (list[i] === "-j" && /^[\d$]/.test(list[i + 1]))) i += 1;
+    else if (!/^\w+=|^--?[\w-]+=|^-j[\d$]*$/.test(list[i])) {
       return /^[a-z][\w:.-]{0,40}$/i.test(list[i]) ? [list[i], list.slice(i + 1)] : ["", []];
     }
   }
@@ -132,7 +135,7 @@ const KINDS = [
   /connection refused|ECONNREFUSED|(?:could|can) ?not connect|failed to connect/i,
   /command not found|is not recognized as|executable file not found|: not found$|no such command|unknown (?:sub)?command/i,
   /ModuleNotFoundError|No module named|Cannot find (?:module|package)|unresolved import|no required module provides/i,
-  /unbound variable|KeyError: '[A-Z][A-Z0-9_]+'|\b[A-Z][A-Z0-9]*_[A-Z0-9_]+\b.{0,40}(?:not set|unset|missing|required|undefined)|missing (?:required )?environment variable/,
+  /unbound variable|KeyError: '[A-Z][A-Z0-9_]+'|\b(?!ERR_)[A-Z][A-Z0-9]*_[A-Z0-9_]+\b.{0,40}(?:not set|unset|missing|required|undefined)|[Mm]issing (?:required )?environment variable/,
   /permission denied|EACCES|operation not permitted/i,
   /requires? (?:a (?:different )?)?(?:python|node|version)|unsupported engine|version .{0,40}(?:mismatch|not supported|too old)|incompatible (?:architecture|version|with(?! supertype))/i,
   /no such file or directory|ENOENT/i,
@@ -140,7 +143,7 @@ const KINDS = [
 ];
 // What an error line names, by kind. `app.py:1204` is a line of a source file, no port. A
 // name before `: not found` holds a letter (no `404`), and in zsh's `command not found: x`
-// it is the word after.
+// it is the word after. Node's `ERR_…` names the class of an error, no variable.
 const NAMES = [
   ["port", /\bport[ :=]+(\d{2,5})\b|(?<!\.(?:py|[cm]?[jt]sx?|go|rs|java|rb|php|c|cc|cpp|h)):(\d{4,5})\b/gi],
   [
@@ -152,7 +155,7 @@ const NAMES = [
     /(?:^|[\s:])(\d*[a-z][\w.-]*): (?:command )?not found\b(?!: )|command not found: ([\w.-]+)|"([\w.-]+)": executable file not found|'([\w.-]+)' is not recognized as/gim,
   ],
   ["error code", new RegExp(CODE, "g")],
-  ["variable", /\b[A-Z][A-Z0-9]*_[A-Z0-9_]*[A-Z0-9]\b/g],
+  ["variable", /\b(?!ERR_)[A-Z][A-Z0-9]*_[A-Z0-9_]*[A-Z0-9]\b/g],
 ];
 const ANSI = /\u001b\[[0-9;?]*[ -/]*[@-~]/g;
 
@@ -187,10 +190,10 @@ function tokensOf({ program, sub }, lines, error) {
 }
 
 /** What to ask memory about the failed shell call of `payload`: `signature`, the same for
- *  the same failure at other lines, paths and ids; `query`, the search text; `cause`, the
- *  program and its subcommand; and `tokens`, what a record has to name one of. null for a
- *  call that is not looked up: interrupted, one that only reads, no environment error, or
- *  one that names nothing. */
+ *  the same failure at other lines, paths and ids, and another one for another port or
+ *  name; `query`, the search text; `cause`, the program and its subcommand; and `tokens`,
+ *  what a record has to name one of. null for a call that is not looked up: interrupted,
+ *  one that only reads, no environment error, or one that names nothing. */
 export function errorAsk(payload) {
   const command = commandText(payload.tool_input);
   if (!command || payload.is_interrupt || readsOnly(command) || runsPluginListing(payload.tool_input)) return null;
@@ -209,7 +212,7 @@ export function errorAsk(payload) {
   const cause = [what.program, what.sub].filter(Boolean).join(" ").slice(0, 80);
   const query = [cause, ...errors].filter(Boolean).join("\n").slice(0, QUERY_CHARS);
   const signature = createHash("sha1")
-    .update(`${cause}\n${shape(errors[0])}`)
+    .update([cause, shape(errors[0]), ...tokens.map((t) => `${t.kind} ${t.text}`)].join("\n"))
     .digest("hex")
     .slice(0, 12);
   return { signature, query, cause, tokens };

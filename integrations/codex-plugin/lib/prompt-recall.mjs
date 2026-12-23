@@ -672,8 +672,9 @@ const LABEL_LEAD =
   /^\((?:undecided|out of date:|contradicted by|refuted by|set aside:|upstream changed:|unconfirmed |unproven|this session only|applies to|branch |session ended)[^()]*\) /;
 
 // What the server says of the code a record names (`code_change.note`): before the label on
-// a decision's line, after it on a memory's.
-const CODE_NOTE = /^\((?:its code |the code it is about |code moved: )[^()]*\) /;
+// a decision's line, after it on a memory's. The paths and names in it can hold parentheses
+// (`app/(auth)/page.tsx`, `operator()`).
+const CODE_NOTE = /^\((?:its code |the code it is about |code moved: )(?:[^()]|\([^()]*\))*\) /;
 
 /** Where the record's own text starts in its `line`: behind its labels (LABELS), the label
  *  that opens the text (LABEL_LEAD) and what is said of its code; 0 for a line with no labels. */

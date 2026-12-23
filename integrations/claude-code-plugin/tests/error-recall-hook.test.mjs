@@ -24,7 +24,9 @@ const LINE =
   "- [memory:acme/ch-port by=human:dana date=2026-11-20] " +
   '"Integration tests need ClickHouse on 9000: run make ch-up first."';
 const pack = (rendered = LINE, confidence = 0.8) => ({
-  section_meta: { memories: { abstain: false, retrieval_confidence: confidence } },
+  section_meta: {
+    memories: { abstain: false, retrieval_confidence: confidence, citations: ["memory:acme/ch-port"] },
+  },
   blocks: [{ section: "memories", label: "recall.memories", rendered, citations: ["memory:acme/ch-port"] }],
 });
 const HEADER =
@@ -34,6 +36,7 @@ const refused = (at = "tests/test_store.py:31") =>
   `Exit code 2\n${at}: Connection refused (host='localhost', port=9000)`;
 const SILENT = { code: 0, out: "", err: "" };
 
+/** The launcher against a server that answers the lookup with `response`, or what it returns. */
 async function fixture(t, response = pack(), switches = {}) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-error-hook-"));
   const requests = [];
@@ -42,7 +45,9 @@ async function fixture(t, response = pack(), switches = {}) {
     req.on("data", (chunk) => (body += chunk));
     req.on("end", async () => {
       requests.push({ url: req.url, body: JSON.parse(body), headers: req.headers });
-      const answer = typeof response === "function" ? await response() : response;
+      // Capture, the launcher's other hook of this event, posts from a process of its own.
+      const lookup = req.url === "/v1/context.pack";
+      const answer = !lookup ? {} : typeof response === "function" ? await response() : response;
       res.setHeader("content-type", "application/json");
       res.end(JSON.stringify(answer));
     });
@@ -61,7 +66,6 @@ async function fixture(t, response = pack(), switches = {}) {
     LOOM_API_KEY: "test-token",
     LOOM_ORG: "o",
     LOOM_NAMESPACE: "acme",
-    // The launcher's other hook of this event, capture, has nothing to send to.
     LOOM_MODE: "memory",
     LOOM_ERROR_RECALL: "on",
     ...switches,

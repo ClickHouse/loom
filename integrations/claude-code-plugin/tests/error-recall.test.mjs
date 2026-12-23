@@ -71,6 +71,11 @@ test("the record of a failure is the first in the pack that names it, not seen a
   const decided = (label) => `- [acme/db-port by=human:dana] 2026-11-20 ${state} ${label}ClickHouse stays on 9000`;
   assert.equal(record(pack([decided("(set aside: cost, 15 Dec) ")], "decisions")), null);
   assert.equal(record(pack([decided("")], "decisions")).cite, "decision:acme/db-port");
+  // The note on the code prints a path as the repository spells it, parentheses included.
+  const moved =
+    "- [acme/db-port] 2026-11-20 (code moved: `login` is now at app/(auth)/page.tsx:9-12) " +
+    "(set aside: cost, 15 Dec) ClickHouse stays on 9000";
+  assert.equal(record(pack([moved], "decisions")), null);
   // The key names it too; what the server says of the code does not.
   assert.equal(cite(['- [memory:acme/ports/9000] "Start the stack first."']), "memory:acme/ports/9000");
   assert.equal(cite(['- [memory:acme/a] (code moved: `a` is now at ops/9000.py) "Start it first."']), undefined);
@@ -121,11 +126,15 @@ test("a record longer than the bound is cut at a sentence, with its labels and k
   assert.ok(line.length <= ERROR_RECORD_MAX, String(line.length));
   assert.ok(line.startsWith('- [memory:acme/a by=human:dana] "ClickHouse is on 9000. Start'), line);
   assert.ok(line.endsWith("tests. ...[cut here: the whole record is under memory:acme/a]"), line);
-  // One that the server cut is marked, whatever its length.
+  // One that the server cut is marked, whatever its length, and its escapes are no letters of a word.
   const cut = pack([`- [memory:acme/a] "ClickHouse is on 9000. Then run\n...[truncated]`], "memories", {
     truncated: true,
   });
   assert.ok(record(cut).line.includes("...[cut here:"), record(cut).line);
+  const items = pack(['- [memory:acme/a] "Ports:\\n9000 is ClickHouse\\n\n...[truncated]'], "memories", {
+    truncated: true,
+  });
+  assert.equal(record(items)?.cite, "memory:acme/a");
 });
 
 test("the record's block names its guard, which lets a checked command run", () => {

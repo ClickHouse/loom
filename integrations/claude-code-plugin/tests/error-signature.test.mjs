@@ -19,6 +19,9 @@ test("only the program and its subcommand are a cause, never an operand", () => 
     ["docker run --rm acme-image", "docker"],
     ["docker compose -f dev.yml up -d", "docker compose up"],
     ["make -C server test", "make test"],
+    ["make -j 4 test", "make test"],
+    ["make -j$(nproc) test", "make test"],
+    ["make -j test", "make test"],
     ["kubectl exec db-0 -- psql", "kubectl"],
     ["(cd web && npm run build)", "npm run build"],
     ["sudo make install", "make install"],
@@ -35,6 +38,9 @@ test("only the program and its subcommand are a cause, never an operand", () => 
     ["python3 - <<'PY'\nimport app\ncustomers\nPY", "python3"],
     ["make test # then; customers", "make test"],
     ["git commit -m \"$(cat <<'E'\ncustomers\nE\n)\"", ""],
+    // An escaped quote or separator ends nothing; such a command is not read.
+    ['docker exec db psql -c "SELECT 1 AS \\"x; customers y\\""', ""],
+    ["python load.py a\\;customers", ""],
     // A shell block's words are none either.
     ["for f in a b; do make check; done", "make check"],
     ["if [ -f x ]; then make test; fi", "make test"],
@@ -78,7 +84,9 @@ test("what an error names: its port, package, variable or code; with none of the
     ["make gen", "make: protoc: Command not found", ["package protoc"]],
     ["docker run x", 'exec: "report": executable file not found in $PATH: unknown.', ["package report"]],
     ["node a.js", "Error: Cannot find module '@acme/config'", ["package @acme/config"]],
+    ["node a.mjs", "Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'esbuild'", ["package esbuild"]],
     ["./up.sh", "./up.sh: line 3: DEPLOY_ENV: unbound variable", ["variable DEPLOY_ENV"]],
+    ["npm start", "Error: Missing required environment variable: DATABASE_URL", ["variable DATABASE_URL"]],
     ["psql -f a.sql", "ERROR: relation exists (SQLSTATE 42P07)", ["error code 42P07"]],
     ["kubectl get pods", "E1102 10:11:02 connect: connection refused", ["command kubectl get"]],
     ["git push", "git@acme.dev: Permission denied (publickey).", ["command git push"]],
@@ -105,12 +113,13 @@ test("a chained traceback is searched by its three error lines, the port on the 
   assert.deepEqual(tokens(failed("pytest", output)), ["port 9000"]);
 });
 
-test("one failure has one signature, whatever its lines, paths and ids", () => {
-  const at = (path, line, id) =>
-    failed("npm test", `${path}:${line}: [${id}] connect ECONNREFUSED 127.0.0.1:5432`).signature;
+test("one failure has one signature, whatever its lines, paths and ids; another port is another failure", () => {
+  const at = (path, line, id, port = 5432) =>
+    failed("npm test", `${path}:${line}: [${id}] connect ECONNREFUSED 127.0.0.1:${port}`).signature;
   const first = at("/home/dev/app/a.ts", 12, "3f2a9c1b");
   assert.match(first, /^[0-9a-f]{12}$/);
   assert.equal(at("/srv/ci/build-7/src/b.ts", 340, "00c4e5f6"), first);
+  assert.notEqual(at("/home/dev/app/a.ts", 12, "3f2a9c1b", 6379), first);
   assert.notEqual(failed("npm start", "a.ts:12: [x] connect ECONNREFUSED 127.0.0.1:5432").signature, first);
 });
 

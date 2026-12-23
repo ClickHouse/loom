@@ -592,6 +592,12 @@
     "shown": false
   },
   {
+    "command": "node build.mjs",
+    "output": "Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'esbuild' imported from /home/dev/app/build.mjs",
+    "note": "ERR_MODULE_NOT_FOUND for `sharp` on Alpine: npm install --libc=musl sharp.",
+    "shown": false
+  },
+  {
     "command": "terraform plan",
     "output": "bash: terraform: command not found",
     "note": "`terraform` state is kept in one bucket per region.",

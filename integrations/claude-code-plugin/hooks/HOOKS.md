@@ -107,17 +107,18 @@ is JSON on stdin.
   options turn on, after a shell command the test line and the error recall
   only when the command may have written a file (**loom-test-gate**, below),
   the test report only when it starts a test runner or its output shows a
-  pytest refusing the report's option (**loom-test-report**, below), and none where there is none; the recording
-  scripts are loaded in every mode, and each checks its plane itself. One
-  that throws or does not load has no answer and the others keep theirs. So
-  does one still running when the wait for its answer is over: a second
-  before the launcher's own exit (twice the request bound plus ten seconds),
-  and two seconds for the file context after a read and for the error recall.
-  Before it starts the detached process at a prompt it writes the run's begin
-  to the session's run state (**loom-run**, below), with the checkout lookup the scripts
-  share. Before a tool call the host starts the one script wired for the
-  tool, the shunt or the file context, and before a shell command none,
-  unless the command runs a program the shunt judges (**loom-code-shunt**).
+  pytest refusing the report's option (**loom-test-report**, below), and
+  none where there is none; the recording scripts are loaded in every mode,
+  and each checks its plane itself. One that throws or does not load has no
+  answer and the others keep theirs. So does one still running when the wait
+  for its answer is over: a second before the launcher's own exit (twice the
+  request bound plus ten seconds), and two seconds for the file context
+  after a read and for the error recall. Before it starts the detached
+  process at a prompt it writes the run's begin to the session's run state
+  (**loom-run**, below), with the checkout lookup the scripts share. Before
+  a tool call the host starts the one script wired for the tool, the shunt
+  or the file context, and before a shell command none, unless the command
+  runs a program the shunt judges (**loom-code-shunt**).
 - **Where a hook has nothing to add, less is waited for.** Under Claude Code
   a shell command starts no process before it unless it runs a program the
   shunt judges and, after
@@ -571,12 +572,13 @@ hand-wired client) sets the variable.
 
 `loom-session-start`, `loom-prompt-recall`, `loom-prompt-rows`,
 `loom-subagent-recall`, `loom-error-recall` and `loom-file-context` ask one
-gate before they read memory (`mayRecall`, `lib/recall-gate.mjs`): the install's mode, the
-off-the-record switch, `loom: no-recall` (not for a session's start),
-`prompt_context` (not for a session's start or a file's memory),
-`no_recall_agents`, the holdout and the pause below. Each hook then reads the
-switch of its own lookup. `loom-pr-offer`, which runs in every mode, asks for
-`no_recall_agents` (`memoryFree`, the same file) and the holdout alone.
+gate before they read memory (`mayRecall`, `lib/recall-gate.mjs`): the
+install's mode, the off-the-record switch, `loom: no-recall` (not for a
+session's start), `prompt_context` (not for a session's start or a file's
+memory), `no_recall_agents`, the holdout and the pause below. Each hook then
+reads the switch of its own lookup. `loom-pr-offer`, which runs in every
+mode, asks for `no_recall_agents` (`memoryFree`, the same file) and the
+holdout alone.
 A session starts in the main thread, which no agent type makes memory-free.
 Claude Code names the subagent at its
 start and in its tool events (`agent_id`, `agent_type`); a payload with a type
@@ -610,10 +612,10 @@ and a larger share keeps the sessions of a smaller one. A held-out session
 gets no stored text from a hook: a primer without the parts a pause leaves
 out, no recall, vocabulary or prompt rows, no memory at a subagent's start,
 after a failed command or on a file read or edit, no tracker answer to a
-GitHub issue search (the search runs), and no offer of a pull request's decisions. The agent's own Loom calls,
-the `loom:` switches, the code pointers and answers, the warning about another
-run's edits and every report go on. Each start but a compaction's says so, in
-every mode:
+GitHub issue search (the search runs), and no offer of a pull request's
+decisions. The agent's own Loom calls, the `loom:` switches, the code pointers
+and answers, the warning about another run's edits and every report go on.
+Each start but a compaction's says so, in every mode:
 `Loom: this session gets no recalled memory (holdout, LOOM_RECALL_HOLDOUT=10). Loom tools still answer.`
 Under Claude Code's plugin the person reads it as the systemMessage, also with
 `LOOM_INJECT_CONTEXT=false`; elsewhere it is the primer's first line.
@@ -684,8 +686,8 @@ adds the last 80 characters of its path in the checkout
 the redaction finds a secret in the path; a file outside the checkout sends
 none. A failed command's adds its program and subcommand (`make test`), where
 they are known. The four hooks that ask for a pack name each repository the
-checkout answers to (`X-Loom-Repo-Ids`, `repo:<id>` for each remote, at most 16), and
-none outside one. A server that does not read a header ignores it.
+checkout answers to (`X-Loom-Repo-Ids`, `repo:<id>` for each remote, at most
+16), and none outside one. A server that does not read a header ignores it.
 
 A prompt that reads as a bug report also gets the lines of three memory rows
 of the checkout's repository, the test cost line, the command conventions
@@ -819,15 +821,15 @@ in.
   config names another server than the MCP entry's, the primer says so. The
   hook saves the control-plane base of the endpoint in use, the `server_url`
   option's or the default's, excluding `/mcp` and the query but keeping any
-  proxy prefix. It also saves the mode parsed from the
-  endpoint, the prompt pointers setting, the `prompt_context`,
-  `prompt_recall` and `error_recall` options as written, and whether it ran
-  for the plugin. The status script reads these from `loom-install-<hash>.json` because its shell
-  does not receive the install options. For an invalid endpoint it saves only
-  that mark (`invalid`) and the plugin flag: the status script then reports
+  proxy prefix. It also saves the mode parsed from the endpoint, the prompt
+  pointers setting, the `prompt_context`, `prompt_recall` and `error_recall`
+  options as written, and whether it ran for the plugin. The status script
+  reads these from `loom-install-<hash>.json` because its shell does not
+  receive the install options. For an invalid endpoint it saves only that
+  mark (`invalid`) and the plugin flag: the status script then reports
   `server` FAIL, setup has no block, `loom-brief` stops with the endpoint's
-  message, the session gets no test report, and a job replay stops silently and
-  keeps its job file until the endpoint is fixed.
+  message, the session gets no test report, and a job replay stops silently
+  and keeps its job file until the endpoint is fixed.
 - **loom-session-start, primer.** One `context.pack` (mode startup, the
   project's working-memory block first, the recent-runs shortlist only with
   `LOOM_CONTEXT_RUNS=true`). A new or cleared conversation whose prompts get
@@ -1964,9 +1966,11 @@ in.
   characters.
   Each failure is asked once by each agent between two compactions, and an
   agent asks five times a session: the `error-recall` log holds a hash of the
-  command and its first error line without ids, paths and numbers, so the same
-  failure at another line is the same. The hook appends its line before it
-  asks, and the order of the lines decides between two that run at once.
+  command, its first error line without ids, paths and numbers, and the port,
+  package, variable or error code the error names. So the same failure at
+  another line is the same, and one on another port is not. The hook appends
+  its line before it asks, and the order of the lines decides between two that
+  run at once.
   The request is one `context.pack` of the home namespace's memories and
   decisions with 1.5 s, inside the launcher's wait of 2 s. The rows of the
   namespaces the user took up are not asked for: they carry no confidence.
