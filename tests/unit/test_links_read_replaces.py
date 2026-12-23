@@ -59,7 +59,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, set[tuple[str, str]]]:
 
     async def page_documents(org: str, addresses: Any) -> list[dict[str, Any]]:
         return [
-            {"namespace": a[0], "source_uri": a[1], "title": f"T {a[1]}"}
+            {"namespace": a[0], "source_uri": a[1], "title": f"T {a[1]}", "revision": 1}
             for a in addresses
             if a in state["live"]
         ]

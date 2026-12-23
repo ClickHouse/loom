@@ -34,7 +34,8 @@ _REPO = re.compile(r"^repo:([0-9a-f]{10})$")
 # written under no session on the line.
 _LINEAGE = re.compile(r"^[a-z0-9][a-z0-9_.:-]{0,127}$")
 _CLIENTS = frozenset({"claude-code", "codex"})
-# not a setting: the most repositories one request names; the ids after them are not read
+# not a setting: the repository ids one request names, as many as the plugins send
+# (FOR_FILE_TAGS_MAX) and memory.for_file's tags take; later ids are dropped
 _MAX_REPOS = 16
 
 # One ContextVar each, so a reader of the repository alone never sees the client.

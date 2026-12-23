@@ -412,6 +412,8 @@ UNPLACED_ROW_KEYS: frozenset[str] = frozenset(
         "limit",
         "offset",
         "page_offset",
+        "reply_offset",
+        "reply_item_offset",
         "top_k",
         "top_k_ceiling",
         "token_budget",

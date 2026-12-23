@@ -8,7 +8,13 @@ from typing import Annotated, Any, Literal
 
 from pydantic import Field, PrivateAttr, SerializerFunctionWrapHandler, model_serializer
 
-from server.code.api.models_common import _CodeIdentity, _drop_unset_overlay, _PrPostImage
+from server.code.api.models_common import (
+    _CodeIdentity,
+    _drop_unset_overlay,
+    _PrPostImage,
+    _WorkingTree,
+    _WorkingTreeOut,
+)
 from server.core.content_tag import CONTENT
 from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.operations.arguments import PerItemInput
@@ -64,7 +70,9 @@ class CodePrCheckOutput(AudienceEcho):
 # ============================================================
 
 
-class CodeReviewBriefInput(_CodeIdentity, _PrPostImage, ReplyResume, PerItemInput, AudienceInput):
+class CodeReviewBriefInput(
+    _CodeIdentity, _PrPostImage, _WorkingTree, ReplyResume, PerItemInput, AudienceInput
+):
     """A merged PR's review brief: the point read of what the ingest built at merge —
     touched symbols with callers and fan-in, coverage verdicts, setting facts,
     regression history, blame of the deleted lines, path classes, the tracker record and
@@ -77,7 +85,9 @@ class CodeReviewBriefInput(_CodeIdentity, _PrPostImage, ReplyResume, PerItemInpu
     `token_budget` limits the returned rows; `order: reading` adds the served symbol rows
     as steps in call order. `runs` lists the runs linked to the PR that the caller reads,
     with their checks, requirement coverage and decisions, and those it sees as presence,
-    with their checks and requirement coverage alone."""
+    with their checks and requirement coverage alone. With `working_files` and
+    `working_diff` the brief is of the edits in the caller's checkout, built and never
+    stored."""
 
     # The PR to brief; 0 = find it by `merge_sha`. Required with `open`. A PR merged
     # after the commit the namespace indexes answers `missing`, as an unknown PR.
@@ -131,7 +141,7 @@ class CodeReviewBriefInput(_CodeIdentity, _PrPostImage, ReplyResume, PerItemInpu
     order: Literal["stored", "reading"] = "stored"
 
 
-class CodeReviewBriefOutput(AudienceEcho):
+class CodeReviewBriefOutput(_WorkingTreeOut, AudienceEcho):
     @model_serializer(mode="wrap")
     def _drop_unset(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data = _drop_unset_overlay(handler(self))
@@ -183,13 +193,14 @@ class CodeReviewBriefOutput(AudienceEcho):
     # tracker status, reviewers, author, has_test, is_backport_pr; {} for a ledger- or
     # ingest-built brief
     provenance: dict[str, Any] = Field(default_factory=dict)
-    # On the wire only for `open: true`. `overlay` true = the brief is of the PR's head
-    # (`overlay_head_sha`) against its merge-base (`overlay_base_sha` in the payload's
-    # `base_sha`); `overlay_note` names why it could not be or what its overlay did not
-    # fully read (see the field).
+    # On the wire only for `open: true` or a working tree. `overlay` true = the brief is of
+    # the PR's head (`overlay_head_sha`) against its merge-base (`overlay_base_sha` in the
+    # payload's `base_sha`), or of the working tree; `overlay_note` names why it could not be
+    # or what its overlay did not fully read (see the field).
     # `merge_sha` is '' on an open brief.
     overlay: bool = False
-    # The open PR's head the brief was read or built at; '' when the mirror lacks it.
+    # The open PR's head the brief was read or built at, '' when the mirror lacks it; for a
+    # working tree `working:` and a digest of what was sent.
     overlay_head_sha: str = ""
     # Functions the open PR adds (the symbols section's `via: added` rows).
     overlay_added: int = 0

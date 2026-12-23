@@ -71,14 +71,14 @@ _READ_SQL: Final = (
 
 class AuditKeyUnavailable(BackendUnavailableError):
     """503 BACKEND_UNAVAILABLE, reason audit_key_unavailable: no audit key is active, its
-    private part does not open here, or its store did not answer."""
+    private part does not open here, or its store did not answer; `message` says which
+    when a caller knows."""
 
-    def __init__(self) -> None:
-        super().__init__(
-            "the audit key is not available: none is active, or it does not open here",
-            reason="audit_key_unavailable",
-            retry_after_s=5,
-        )
+    def __init__(
+        self,
+        message: str = "the audit key is not available: none is active, or it does not open here",
+    ) -> None:
+        super().__init__(message, reason="audit_key_unavailable", retry_after_s=5)
 
 
 class AuditKeyGone(LookupError):
