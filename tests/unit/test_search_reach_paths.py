@@ -25,10 +25,22 @@ RESOLVERS: dict[str, frozenset[str]] = {
     "server.auth.authz": frozenset(),
     # who asks: no namespace is resolved
     "server.auth.context": frozenset({"current_auth", "principal_of"}),
-    # the fan-out of a search, and the set a request named
-    "server.auth.fanout": frozenset({"namespaces_to_search", "resolve_fanout", "named_scope"}),
-    # whether the bound reach narrowed the answer: no namespace is resolved
-    "server.auth.reach": frozenset({"audience_cut", "narrowed"}),
+    # the fan-out of a search, the shapes it answers in, and the set a request named
+    "server.auth.fanout": frozenset(
+        {
+            "namespaces_to_search",
+            "fanout_to_search",
+            "resolve_fanout",
+            "named_scope",
+            "Split",
+            "AudienceCut",
+        }
+    ),
+    # what the bound reach narrowed, and the audience a next call names again: no
+    # namespace is resolved
+    "server.auth.reach": frozenset(
+        {"audience_cut", "narrowed", "withheld_namespaces", "sent_argument"}
+    ),
     # the collection tree, whose members a search reads through `readable_subset`
     "server.auth.sharing": frozenset({"tree", "is_collection"}),
     # the names a request lists, each checked as a read

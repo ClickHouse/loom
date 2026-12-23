@@ -1,11 +1,12 @@
 """On `?toolset=context` no op that is not a read runs, whoever calls it.
 
 `loom_op` refuses every such op with the read-only answer, and a direct `tools/call` of
-the op's own tool gets the same answer before any other phase of the call; an op kept
-off MCP answers its own refusal on both paths. The rule binds the connection, so it is
-the same for a viewer, a writer, an admin, a bot's own token, a trusted bot acting for a
-person and a bot holding a person's delegation. Each op's handler and every phase after
-the tool resolves are spies here, so a refusal that came after dispatch fails."""
+the op's own tool gets the same answer where the transport routes the call
+(`mcp_op.route`), before any phase of the call runs; an op kept off MCP answers its own
+refusal on both paths. The rule binds the connection, so it is the same for a viewer, a
+writer, an admin, a bot's own token, a trusted bot acting for a person and a bot holding
+a person's delegation. Each op's handler and every phase after the tool resolves are
+spies here, so a refusal that came after dispatch fails."""
 
 from __future__ import annotations
 
@@ -45,6 +46,16 @@ def _expected(op: Operation, name: str) -> tuple[dict[str, Any], str]:
         assert hidden is not None
         return hidden, "OP_NOT_ON_MCP"
     return mcp_op.unreachable_body(name, op, writes=False), "UNKNOWN_OP"
+
+
+def _direct_call(params: dict[str, Any], auth: AuthInfo) -> dict[str, Any]:
+    """The result of a direct `tools/call` on `context`, as the transport serves it: the
+    answer `mcp_op.route` gives before the call runs, else `_call_tool`'s."""
+    req = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}
+    kept, early = mcp_op.route(req, toolset="context", auth=auth)
+    if early is not None:
+        return dict(early["result"])
+    return asyncio.run(mcp_call._call_tool(1, kept["params"], auth, None, "", "context"))["result"]
 
 
 @pytest.fixture
@@ -119,7 +130,7 @@ def test_a_direct_call_of_every_op_that_is_not_a_read_is_refused_before_it_runs(
     auth = PRINCIPALS[who]
     for op in NOT_READS:
         params = {"name": op.mcp_tool_name, "arguments": {"namespace": "team"}}
-        result = asyncio.run(mcp_call._call_tool(1, params, auth, None, "", "context"))["result"]
+        result = _direct_call(params, auth)
         body, code = _expected(op, op.mcp_tool_name)
         assert result["isError"] is True, op.name
         if code == "OP_NOT_ON_MCP":
