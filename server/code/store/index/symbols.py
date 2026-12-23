@@ -41,6 +41,22 @@ from server.core.ch_params import FIELD_BYTES, chunks, chunks_multi, pair_widths
 NameCandidates = dict[str, list[tuple[str, str, str]]]
 # The kinds `functions_for_paths` reads unless asked for others.
 FUNCTION_KINDS: tuple[str, ...] = ("function", "method", "fixture")
+# What can enclose a line that sits in no function; the lane languages' containers too
+ENCLOSING_KINDS: tuple[str, ...] = (
+    "class",
+    "struct",
+    "enum",
+    "interface",
+    "type",
+    "const",
+    "suite",
+    "module",
+    "trait",
+    "impl",
+    "type_extension",
+    "model",
+    "macro",
+)
 # not a setting: how long one `type_candidates` read may run, which `namespace.tune`'s
 # latency budget counts
 TYPE_READ_S = 10
@@ -1269,22 +1285,7 @@ class SymbolsMixin(CodeRepoBase):
             ns,
             paths,
             limit=limit,
-            # The lane languages' containers enclose lines too
-            kinds=(
-                "class",
-                "struct",
-                "enum",
-                "interface",
-                "type",
-                "const",
-                "suite",
-                "module",
-                "trait",
-                "impl",
-                "type_extension",
-                "model",
-                "macro",
-            ),
+            kinds=ENCLOSING_KINDS,
             with_extent_only=True,
             with_revision=with_revision,
         )

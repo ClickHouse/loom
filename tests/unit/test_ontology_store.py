@@ -41,6 +41,7 @@ def _row(kind: str, name: str, status: str = "accepted", **fields: Any) -> dict[
         "code_refs": [],
         "transitive": 0,
         "ever_accepted": 1,
+        "entity_spec": "",
         **fields,
     }
 
@@ -129,6 +130,33 @@ async def test_the_relation_verbs_of_many_namespaces_read_in_one_statement(
         ("ops", "tracks", "accepted"),
     ]
     assert rows[0]["aliases"] == ["shuts"] and rows[1]["inverse"] == ""
+
+
+async def test_the_layers_read_holds_the_snapshots_rows_and_each_key_whole(
+    tmp_path: Path,
+) -> None:
+    # A register reads its term and every row its checks compare in one statement.
+    ch = KeptCH(tmp_path, ddl("namespace_ontology"))
+    for row in (
+        _row("entity_type", "service", description="x" * 20, usage_notes="notes"),
+        _row("entity_type", "draft", status="pending", description="y" * 20),
+        _row("entity_type", "other", status="pending"),
+        _row("relation_verb", "closes", status="pending", description="long text"),
+        _row("attribute", "pet", status="tombstoned"),
+    ):
+        await store.insert_entry(row, ch=ch)  # type: ignore[arg-type]
+    keys = [("entity_type", "draft"), ("attribute", "pet")]
+    rows = await store.read_layers("acme", "eng", keys=keys, chars=5, ch=ch)  # type: ignore[arg-type]
+    assert [(r["kind"], r["name"], r["status"], r["description"]) for r in rows] == [
+        ("attribute", "pet", "tombstoned", ""),
+        ("entity_type", "draft", "pending", "y" * 20),
+        ("entity_type", "service", "accepted", "xxxxx"),
+        ("relation_verb", "closes", "pending", ""),
+    ]
+    assert set(store.ROW_COLUMNS) - {"org", "namespace"} <= set(rows[2])
+    assert rows[2]["usage_notes"] == "notes"
+    unkeyed = await store.read_layers("acme", "eng", keys=[], chars=5, ch=ch)  # type: ignore[arg-type]
+    assert [r["name"] for r in unkeyed] == ["service", "closes"]
 
 
 async def test_the_live_code_refs_leave_out_retired_entries(tmp_path: Path) -> None:

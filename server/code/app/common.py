@@ -1263,6 +1263,28 @@ def record_code_outcome(*, action: str, reason: str) -> None:
         pass
 
 
+_OVERLAY_COUNTER: Any = None
+
+
+def record_code_overlay(*, kind: str, outcome: str) -> None:
+    """Add to `loom.code.overlay` (attrs kind = pr | working, outcome = hit, answered from a
+    kept parse; built; partial, built with a changed file left on its index rows; refused, a
+    working tree of another repository). Never raises."""
+    global _OVERLAY_COUNTER
+    try:
+        from opentelemetry import metrics as _metrics
+
+        if _OVERLAY_COUNTER is None:
+            _OVERLAY_COUNTER = _metrics.get_meter("loom.code").create_counter(
+                name="loom.code.overlay",
+                description="Changed files read over the code index, by kind and outcome",
+                unit="1",
+            )
+        _OVERLAY_COUNTER.add(1, attributes={"kind": kind, "outcome": outcome})
+    except Exception:  # noqa: BLE001 — metrics never fail an op
+        pass
+
+
 _HOOK_EVENTS_COUNTER: Any = None
 
 

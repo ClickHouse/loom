@@ -33,6 +33,7 @@ import {
   registerRecordSchema,
   setProfileSchema,
   STALE_STATES,
+  termMoved,
   type Category,
   type ConfirmAnswer,
   type OntologyEntry,
@@ -80,6 +81,7 @@ import { fmtInt } from "../lib/format";
 import { openButtonRows, useRowNav } from "../lib/useRowNav";
 import { MORE_SHOWN, useShowMore } from "../lib/useShowMore";
 import { CodeRefChip, namesakeRepos, refParts } from "./structure/CodeRefChip";
+import { movedWords } from "./structure/MovedNotice";
 import { StaleTermPanel, confirmedLine, lastConfirmation } from "./structure/StaleTermPanel";
 import { TryPrompt } from "./structure/TryPrompt";
 
@@ -963,9 +965,20 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
       busy.current.add(key);
       setBusyKeys(new Set(busy.current));
       const name = e.name;
+      // A change refused because the term changed after the list was read says who changed
+      // it, and the list is read again, so a retry sends the term's new digest.
+      const failed = (err: unknown) => {
+        const moved = termMoved(err);
+        if (!moved) return toastError(docsText("ui.structure.change_failed", { name }), err);
+        toast(movedWords("ui.structure.moved_row", moved, name), "info");
+        refresh();
+      };
       try {
         const answer = await registerOntologyTerm(identity, e, { status: ACTION_STATUS[action] });
-        if (action === "accept") {
+        // Nothing was written: the term already stood so, by a change made after the list was
+        // read. There is nothing to undo, and an Undo would write over that change.
+        if (answer.written === false) toast(docsText("ui.structure.unchanged", { name }), "info");
+        else if (action === "accept") {
           const told = answer.entry?.delivered && !pastCap(e, latest.current.entries, latest.current.delivery);
           toast(docsText(told ? "ui.structure.accepted_delivered" : "ui.structure.accepted", { name }), "ok");
         } else if (action === "restore") toast(docsText("ui.structure.restored", { name }), "ok");
@@ -973,10 +986,13 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
         else {
           // The answer says which it was: a term never accepted is rejected, any other retired.
           const said = answer.entry?.rejected ? "ui.structure.rejected" : "ui.structure.retired";
+          // Over the term as the list last read it, and only as this change left it.
           const undo = () =>
-            void registerOntologyTerm(identity, latest.current.entries.find((x) => termKey(x) === key) ?? e, {
-              status: e.status,
-            })
+            void registerOntologyTerm(
+              identity,
+              { ...(latest.current.entries.find((x) => termKey(x) === key) ?? e), sha256: answer.sha256 },
+              { status: e.status },
+            )
               .then(() => {
                 toast(
                   docsText(e.status === "pending" ? "ui.structure.restored_pending" : "ui.structure.restored", {
@@ -986,12 +1002,12 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
                 );
                 refresh();
               })
-              .catch((err: unknown) => toastError(docsText("ui.structure.change_failed", { name }), err));
+              .catch(failed);
           toast(docsText(said, { name }), "ok", { action: { label: docsText("ui.structure.undo"), run: undo } });
         }
         refresh();
       } catch (err) {
-        toastError(docsText("ui.structure.change_failed", { name }), err);
+        failed(err);
       } finally {
         busy.current.delete(key);
         setBusyKeys(new Set(busy.current));
@@ -1000,13 +1016,26 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
     [identity, refresh, settle],
   );
 
-  // "Open {other}" in the dialog's name check: an accepted or pending term opens in the
-  // dialog, a retired or rejected one is shown with the focus on Restore. Either row is
-  // drawn, so it can take the focus: under the filter that lists it, with a Find that would
-  // hide it cleared, and even past Show more.
+  // "Open {other}" in the dialog's name check, or Reload after a save refused because the
+  // term changed: an accepted or pending term opens in the dialog, a retired or rejected one
+  // is shown with the focus on Restore. Either row is drawn, so it can take the focus: as
+  // the dialog read it, which can be after the list was (a retire since), under the filter
+  // that lists it, with a Find that would hide it cleared, and even past Show more. The
+  // rest of the list is read again, as it may have changed too.
   const opened = useRef<OntologyEntry | null>(null);
   const openOther = (other: OntologyEntry) => {
     opened.current = other;
+    const key = termKey(other);
+    setData(
+      (all) =>
+        all && {
+          ...all,
+          entries: all.entries.some((x) => termKey(x) === key)
+            ? all.entries.map((x) => (termKey(x) === key ? other : x))
+            : [...all.entries, other],
+        },
+    );
+    refresh();
     changeFilter(other.status === "tombstoned" ? "retired" : "live");
     if (!found(other, findable(find.trim()))) setFind("");
     setReveal(termKey(other));

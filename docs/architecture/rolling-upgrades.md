@@ -15850,12 +15850,32 @@ in ClickHouse as before.
      is configured, N hands the outbox a record of each sealed checkpoint, each evidence
      pack's manifest, each erasure it completes and each applied `loom reconcile`. N-1
      writes none of them, so an erasure N-1 completes has no receipt and a pack it
-     exports no record; nothing reads these records yet. N-1's verifier decodes N's
+     exports no record. Two commands read them, each run with no server of the other
+     build required: `loom compliance verify-chain --journal` matches checkpoints and
+     restore records, so a restore N-1 reconciled, which leaves no restore record, shows
+     the windows sealed again after it as `journal_rewrite`; `loom reconcile` joins each
+     erasure it replays with its receipt, so an erasure N-1 completed is left to the
+     recovery worker, which runs its saga again whole. N's erasure request record and its
+     receipt carry the requester, and the request record the urgency; N-1's request
+     record carries neither, so an erasure N-1 requested that N's reconcile leaves to the
+     recovery worker resumes under the reconcile's actor and normal urgency. N's drainer
+     seals `requester` at any depth of a record, a source rule's governed-write record
+     included; the drainer seals by its own build's fields. N is
+     the first release after 1.4, whose upgrade is a full stop, and the journal store
+     first ships in it, so no drainer of a build that leaves `requester` plain appends
+     beside N, and a rollback is the full stop's restore, after which no build reads a
+     sealed requester as text. With a journal store, N signs a note only with a key the
+     journal's key history lists, which N-1 does not check; a note either build signs
+     verifies under that history once the drainer records the key's rotation. N keeps an
+     erasure's scope whole in its request record up to 1 MiB, where N-1 named a scope over
+     4 KB by its digest; either build's reconcile reads both. N-1's verifier decodes N's
      progress row and writes its own without either field, so the next checkpoint leg N
      runs walks from the oldest checkpoint again, at most 1,000 records a run, each under
      the id it had. A rollback leaves the records in the outbox, which N-1 never reads.
      `tests/unit/test_governance_journal_evidence.py` checks a progress row without the
-     fields; the mixed-version gate does not check this rule.
+     fields, `tests/unit/test_journal_replay.py` an erasure with no receipt and
+     `tests/unit/test_audit_journal_match.py` a window sealed again with no restore
+     record; the mixed-version gate does not check this rule.
 
 693. **A user erasure's rewrite of the user's name on documents keeps an owed row's
      lease in its `fenced_until`** (`document_people.scrub` under the Postgres
@@ -16779,7 +16799,20 @@ in ClickHouse as before.
      `tests/integration/test_settled_recall.py` checks N's side; the mixed-version gate
      does not check this rule.
 
-726. **A Go module the tier moved past without building** (no migration): N's
+726. **Content keys stored wrapped** (Postgres migration `154_content_key_wraps.sql`, which
+     rebuilds `loom.content_keys` with a `wrap` column and drops
+     `loom.erasure_ledger.keys_deleted`; wire change: `erasure.status` answers
+     `keys_retired`, and `/v1/health` no longer answers `pg_repack_unusable`). N stores
+     every content key encrypted under its org's wrap and opens it in the statement that
+     reads it ([storage authority](storage-authority.md#content-keys)). N-1 would read a
+     wrapped key as a plain one, so no sealed row would open for it, and its key insert
+     names no `wrap`, which the column refuses. N is the first release after 1.4, whose
+     upgrade is a full stop, so no N-1 process serves on migration 154. A rollback is the
+     full stop's restore: the migration copies the keys and drops the plain table. Under the
+     ClickHouse authority nothing changes. No gate holds the rollout, and the mixed-version
+     gate does not check this rule.
+
+727. **A Go module the tier moved past without building** (no migration): N's
      `code_scip_go_delta` marks each changed file of it that holds compiler rows, and
      every such file of it when the window changed its own `go.mod` or `go.sum`, a
      `go.work` or `go.work.sum` in its directory or above it, or, below a `go.work` the
@@ -16787,7 +16820,7 @@ in ClickHouse as before.
      value `unbuilt:` and the run's base), before it moves `scip_commit_go`, and a later
      run from that base that builds the module ends the mark, also for a file whose change
      was reverted, which no apply names, unless the file's fast-tier row holds bytes the
-     run's target lacks: the mark then becomes the target's revision mark (rule 727), one
+     run's target lacks: the mark then becomes the target's revision mark (rule 728), one
      an unbuilt mark may have replaced. N-1 reads
      the mark as in force, as it reads any non-empty one, and empties it when it applies
      the file. A base build older than rule 150 neither reads nor empties any mark, and
@@ -16818,7 +16851,7 @@ in ClickHouse as before.
      lacks or the batch's read of the builds' manifests passed 100,000 names before that
      build's. It takes and
      gives up the namespace's
-     file-rows fence (rule 727) before its first read, then inside the fence reads the rows
+     file-rows fence (rule 728) before its first read, then inside the fence reads the rows
      stamped since and writes the
      watermark, stamped two seconds before the second it took the fence in again. N-1's
      apply worker writes no mark, takes no fence and stamps the watermark when it writes
@@ -16857,7 +16890,7 @@ in ClickHouse as before.
      module it would run from a commit, or does not run: unless a run of the pass builds
      the module in full, the pass marks each file of the module with compiler rows
      (`scip_stale:go:<path>`, value `unbuilt:` and an empty base) before its move, keeps
-     a mark that stands there other than a revision mark (rule 727), which the move can
+     a mark that stands there other than a revision mark (rule 728), which the move can
      end, ends none of the module's marks after the move, and leaves the module owed in
      full past it. N also keeps each other entry another pass wrote there after its read:
      a module it does not name stays owed from that entry's base past its move unless a
@@ -16960,7 +16993,7 @@ in ClickHouse as before.
      N-1 alone, until a window N runs that changes the file or that config, or N's next
      full run. The mixed-version gate does not check this rule.
 
-727. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
+728. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
      compiler delta of any tier but the JVM's marks each file it applied whose fast-tier
      row, no newer than the tier's watermark, was indexed at a commit the delta's commit
      does not contain, with a blob other than the file's there, by the entry's mirror
@@ -16975,7 +17008,7 @@ in ClickHouse as before.
      commit, where N-1 reads the rows by their age. An apply that finds the row covered ends
      the mark, and so does a later N move that finds the row holding the bytes of the mark's
      commit; a Go module that does not build replaces the mark with its unbuilt one (rule
-     726), and so does an uploaded Go batch for a file of a module whose `go.mod` or
+     727), and so does an uploaded Go batch for a file of a module whose `go.mod` or
      `go.sum` changed, or in the directory of a `go.work` or `go.work.sum` that did or below
      it, or in that of any `go.work` of the batch's commit where any `go.mod` or `go.sum`
      changed, and a batch past an unbuilt window for a file it marks. N's fast tier stamps every live file row, and inserts it, inside the namespace's

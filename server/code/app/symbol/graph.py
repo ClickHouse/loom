@@ -25,7 +25,7 @@ from server.code.app.common import (
     schedule_code_trace,
     tier_of,
 )
-from server.code.app.index.pr_overlay import NO_GIT_MIRROR, reads_post_image
+from server.code.app.index.pr_overlay import NO_GIT_MIRROR, has_working, reads_post_image
 from server.code.app.index.symbol_forms import resolved_by_of
 from server.code.app.spans import (
     code_span,
@@ -60,7 +60,7 @@ from server.code.app.symbol.not_found import SymbolNotFoundError
 from server.code.app.symbol.resolve import _resolve_symbols, _seed_ids_of
 from server.code.domain.index.epistemic import Envelope
 from server.code.domain.index.epistemic import envelope as _envelope
-from server.code.domain.index.overlay_merge import OVERLAY_TIER
+from server.code.domain.index.overlay_merge import OVERLAY_TIER, OverlayChange
 from server.code.store.index import CodeRepo
 from server.code.store.index.symbols import STALE_SHOWN, UNMOVED_APPLY
 from server.settings import settings
@@ -226,7 +226,7 @@ async def _hop(
         by_hop_counts=walk.by_hop_counts,
         resolved_by=resolved_by_of(seeds),
         **_env_fields(env),
-        **(overlay.disclosure() if overlay is not None else {}),
+        **(overlay.disclosure(walk.changes) if overlay is not None else {}),
         cross_repo=cross,
         trace_run_id=trace_run_id,
     )
@@ -247,6 +247,7 @@ class GraphWalk:
     note: str
     unresolved: int  # declined call sites named like a seed, no definition indexed
     ambiguous_calls: int  # declined call sites named like a seed, several definitions
+    changes: tuple[OverlayChange, ...] = ()  # what the overlay changed among the hops' edges
 
 
 def ambiguous_seeds(seeds: list[dict[str, Any]]) -> list[str]:
@@ -322,7 +323,7 @@ async def graph_walk(
             note=note,
         )
 
-    edges_out, truncated, hops, by_hop_counts, expanded, _ = await _walk_edges(
+    edges_out, truncated, hops, by_hop_counts, expanded, changes = await _walk_edges(
         repo,
         org,
         ns,
@@ -381,6 +382,7 @@ async def graph_walk(
         note=_joined_note(note, _declined_note(unresolved_n, ambiguous_n)),
         unresolved=unresolved_n,
         ambiguous_calls=ambiguous_n,
+        changes=changes,
     )
 
 
@@ -562,11 +564,11 @@ async def graph_seeds(
     *,
     direction: str,
 ) -> tuple[list[dict[str, Any]], Any]:
-    """(seeds, overlay). With `pr_number` an open PR's post-image is merged over the
-    index: a seed the PR adds or moves resolves here (tier `overlay`), and its call sites
-    inside the PR are edges."""
+    """(seeds, overlay). With `pr_number` an open PR's post-image, or the request's working
+    tree, is merged over the index: a seed it adds or moves resolves here (tier `overlay`),
+    and its call sites inside the changed files are edges."""
     overlay: Any = None
-    if input.pr_number:
+    if input.pr_number or has_working():
         with code_span(f"{direction}.overlay", seeds=input.pr_number) as sp:
             overlay = await _pr_overlay(repo, org, ns, input.pr_number)
             span_attrs(sp, results=len(overlay.symbols) if overlay.ok else 0)
