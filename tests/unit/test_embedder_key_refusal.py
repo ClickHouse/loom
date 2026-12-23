@@ -183,8 +183,9 @@ def test_an_embedding_call_without_fastembed_refuses_as_the_boot_does(
     """Building the local embedder without its package raises the boot's refusal, answered
     PROVIDER_REFUSED and printed by a `loom` command as one line with exit 2, as a missing
     key is. Fails with the build checking the keys alone (an ImportError from the
-    embedder's constructor), and, for a local provider's model named otherwise, with the
-    refusal naming the stored label `local` where the boot names the configured model."""
+    embedder's constructor), with the build and the boot raising refusals of their own,
+    and, for a local provider's model named otherwise, with the refusal naming the stored
+    label `local`, not the configured model."""
     from server.cli.dispatch import one_line_exit
 
     monkeypatch.setattr(settings, "embedding_provider", provider)
@@ -193,10 +194,10 @@ def test_an_embedding_call_without_fastembed_refuses_as_the_boot_does(
     embedder.reset()
     with pytest.raises(embedder.EmbedderExtraMissing) as refused:
         embedder.get_embedder()
-    boot_refusal = embedder.served_refusal(settings.embedding_model)
-    assert boot_refusal is not None
-    assert str(refused.value) == str(boot_refusal)
-    assert refused.value.extra == boot_refusal.extra
+    with pytest.raises(embedder.EmbedderExtraMissing) as booted:
+        boot.require_embedder()
+    assert str(refused.value) == str(booted.value)
+    assert refused.value.extra == booted.value.extra
     assert refused.value.extra["model"] == model
     assert "local-embedder extra" in str(refused.value)
     assert one_line_exit(refused.value) == (2, str(refused.value))

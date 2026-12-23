@@ -371,7 +371,7 @@ def get_embedder() -> Embedder:
     """
     global _cached
     if _cached is None:
-        _cached = _served(settings.embedding_model)
+        _cached = _served()
     return _cached
 
 
@@ -390,28 +390,30 @@ def served_model_label(name: str) -> str:
     return name
 
 
-def served_refusal(name: str) -> EmbedderKeyMissing | EmbedderExtraMissing | None:
-    """What building the embedder `name` names raises where it cannot embed in this process
-    (`embedder_refused`): a provider that needs a key this process lacks
-    (`EmbedderKeyMissing`; an OpenAI model behind a keyless inference gateway needs none),
-    or the local embedder without the `fastembed` package of the local-embedder extra
-    (`EmbedderExtraMissing`). Where a saved configuration is applied
-    (`applied_saved_embedder`), either names it. None when it can, and for a model name no
-    provider serves, which its build refuses on each use. The build (`_served`), the boot
-    and `loom knowledge sync` refuse with this one answer, so none admits an embedder
-    another refuses."""
+def served_refusal() -> EmbedderKeyMissing | EmbedderExtraMissing | None:
+    """What building the served embedder (`LOOM_EMBEDDING_MODEL`) raises where it cannot
+    embed in this process (`embedder_refused`): a provider that needs a key this process
+    lacks (`EmbedderKeyMissing`; an OpenAI model behind a keyless inference gateway needs
+    none), or the local embedder without the `fastembed` package of the local-embedder
+    extra (`EmbedderExtraMissing`). Where a saved configuration is applied
+    (`applied_saved_embedder`, which grades the same setting), either names it. None when
+    it can, and for a model name no provider serves, which its build refuses on each use.
+    The build (`_served`), the boot and `loom knowledge sync` refuse with this one answer,
+    so none admits an embedder another refuses."""
+    model = settings.embedding_model
     try:
-        provider = provider_for(served_model_label(name))
+        provider = provider_for(served_model_label(model))
     except ValueError:
         return None
     if (reason := cannot_embed(provider)) is None:
         return None
-    return embedder_refused(name, provider, reason, applied_saved_embedder())
+    return embedder_refused(model, provider, reason, applied_saved_embedder())
 
 
-def _served(name: str) -> Embedder:
-    if (refused := served_refusal(name)) is not None:
+def _served() -> Embedder:
+    if (refused := served_refusal()) is not None:
         raise refused
+    name = settings.embedding_model
     label = served_model_label(name)
     provider = provider_for(label)
     if provider == "fake":

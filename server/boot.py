@@ -2148,7 +2148,7 @@ async def require_embedder_before_enrolling(ch: Any) -> None:
     from server.insights.app.provider_runtime import committed_setup
     from server.insights.domain.provider_setup import committed_configuration
 
-    if (refused := served_refusal(settings.embedding_model)) is None:
+    if (refused := served_refusal()) is None:
         return
     await pg_profile.check_recorded_deployment(ch)
     try:
@@ -2241,7 +2241,7 @@ def require_embedder() -> None:
             sealed_configuration_unread(),
         )
         return
-    if (refused := served_refusal(settings.embedding_model)) is not None:
+    if (refused := served_refusal()) is not None:
         _refuse_embedder(refused)
 
 

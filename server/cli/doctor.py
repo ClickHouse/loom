@@ -1110,7 +1110,8 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
         ]
     return [
         _doctor_otel_erasure_index_check(settings),
-        # Before the keyring's: a key-manager root it unwraps opens the signing keys.
+        # Before the keyring's and the session search's: a key-manager root it unwraps opens
+        # the signing keys and a saved model configuration (`_doctor_models_served`).
         _doctor_sealing_check(),
         _doctor_keyring_check(settings),
         _doctor_trusted_proxies_check(settings),

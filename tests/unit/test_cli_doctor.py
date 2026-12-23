@@ -226,7 +226,7 @@ def test_the_doctor_fails_a_local_embedder_without_fastembed_where_it_serves(
             "which runs on the local embedder's fastembed package"
         )
     else:
-        refused = served_refusal(settings.embedding_model)
+        refused = served_refusal()
         assert isinstance(refused, EmbedderExtraMissing)
         install = str(refused).split("which this environment lacks. ", 1)[1]
         assert detail.endswith(f"Fix: {install}")
@@ -1731,3 +1731,43 @@ def test_doctor_reports_a_reachable_bind_without_safeguards(
     monkeypatch.setattr(settings, "bind_host", "0.0.0.0")
     _cmd_doctor(argparse.Namespace())
     assert "problem:public_base_url_missing" in capsys.readouterr().out
+
+
+def test_the_sealing_line_asks_the_key_manager_before_a_saved_configuration_is_opened(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A saved model configuration sealed under the key manager's root opens only once the
+    root is unwrapped: the `sealing_root` line, which asks the key manager, runs before the
+    session-search lines, the first to open the configuration (`_doctor_models_served`,
+    read once a run), and the problem list, which reads it too, runs after every live
+    line. Fails with the session-search lines moved ahead of the sealing line, or the
+    problem list ahead of the live lines."""
+    import inspect
+
+    from server.cli import doctor
+
+    order: list[str] = []
+    calls = set(re.findall(r"\b(_doctor_\w+)\(", inspect.getsource(doctor._doctor_ch_read_checks)))
+    own = {"_doctor_ch_read_checks", "_doctor_sealing_check", "_doctor_session_search_checks"}
+    for name in calls - own:
+        monkeypatch.setattr(doctor, name, lambda *_a, n=name: (n, doctor.PASS, ""))
+
+    def sealing() -> tuple[str, str, str]:
+        order.append("sealing_root")
+        return ("sealing_root", doctor.PASS, "")
+
+    def session_search() -> list[tuple[str, str, str]]:
+        order.append("session_search")
+        return []
+
+    monkeypatch.setattr(doctor, "_doctor_sealing_check", sealing)
+    monkeypatch.setattr(doctor, "_doctor_session_search_checks", session_search)
+    doctor._doctor_ch_read_checks(object())
+    assert order == ["sealing_root", "session_search"]
+
+    order.clear()
+    monkeypatch.setattr(doctor, "_run_live_checks", lambda *_a: order.append("live") or [])
+    monkeypatch.setattr(doctor, "_code_mirror_checks", lambda: [])
+    monkeypatch.setattr(doctor, "_doctor_problems", lambda: order.append("problems") or [])
+    doctor._run_doctor_checks()
+    assert order == ["live", "problems"]

@@ -95,7 +95,7 @@ def _cmd_sync(args: argparse.Namespace) -> int:
         # The saved model configuration is loaded: an embedder without its key or package
         # refuses the command (`one_line_exit`, exit 2), as it refuses the server's start,
         # where the pass would hold each write as through an embedder outage.
-        if (refused := served_refusal(settings.embedding_model)) is not None:
+        if (refused := served_refusal()) is not None:
             raise refused
         started = time.monotonic()
         # A worker source's copy reads through the provisioned source workers.
