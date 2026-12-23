@@ -242,6 +242,7 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "memory_ask_precedents": ("gap", "memory"),
     "memory_belief_sources": ("gap", "memory"),
     "memory_categories": ("gap", "memory"),
+    "memory_change_requests": ("builder", "test_change_requests.py"),
     "memory_chunk_sources": ("gap", "memory"),
     "memory_chunks": ("gap", "memory"),
     "memory_doc_stats": ("view", "memory_doc_stats_refresh"),

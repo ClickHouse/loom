@@ -564,6 +564,46 @@ The rows a memory rests on and the evidence about it, or the rows resting on it.
 | `not_shown` | `int` | Keys reached that you cannot read, or that hold no live row; counted, never named. |
 | `cut` | `bool` | True when the walk stopped at 200 nodes a direction, or a hop held more edges than one read takes. |
 
+## `memory.change_request_decide`
+
+Accept or reject what an agent asked for.
+
+`POST /v1/memory.change_request_decide` · not served over MCP · role `writer` · idempotent · audited · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `memory_id` | `str` | required |  |
+| `fingerprint` | `str` | required | The suggestion's `fingerprint`. |
+| `decision` | `Literal['accept', 'reject']` | required | `accept`, for a new text that is not `withheld`, or `reject`. |
+| `if_version` | `int \| str` | required | The memory's version on the card you read (`current.version_text`), as an integer or decimal text. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `decided` | `bool` | False when no such request waits: it was decided, or the memory settled it. |
+| `state` | `str` | The request's state now: `accepted`, `rejected` or `closed`; "" for one never asked. |
+
+## `memory.change_requests`
+
+What agents ask a person to change on the namespace's pinned and protected memories: one card a memory, the one asked about last first.
+
+`POST /v1/memory.change_requests` · MCP `loom_memory_change_requests` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `fresh` | `bool` | `False` | Read with sequential consistency, so a list asked right after a decision shows it on whichever replica answers (the dashboard sends it then); default false. |
+| `limit` | `int` | `20` | At most this many cards returned; default 20. |
+| `cursor` | `str` | `''` | The `next_cursor` of the answer before; "" (the default) reads the first page. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `cards` | `list[ChangeRequestCard]` |  |
+| `total` | `int` | The cards waiting whose memory the caller may read. |
+| `next_cursor` | `str` | Send it as `cursor` to read the next page; "" when the list ended. |
+
 ## `memory.changes`
 
 List the keys of a namespace that changed between two record times, how each changed and who wrote the change.
@@ -3216,6 +3256,33 @@ The current status of some memories, by id: which automatic retirements still st
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `rows` | `list[MemoryStatus]` | One entry per id the namespace holds inside the read scope. |
+
+## `memory.suggest_change`
+
+Ask a person to change a memory that is pinned or protected, after a write to it was refused.
+
+`POST /v1/memory.suggest_change` · MCP `loom_memory_suggest_change` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `memory_id` | `str` | `''` | The memory's id, as the refusal names it; "" (the default) to name it by key. |
+| `memory_key` | `str` | `''` | The memory's key; "" (the default) to name it by id. |
+| `action` | `Literal['text', 'delete', 'retire', 'move', 'unpin', 'unverify', 'lower', 'reject', 'expire']` | `'text'` | What to change: `text` replaces the text with `value`; the others are `delete`, `retire`, `move`, `unpin`, `unverify` (remove a person's verification), `lower` (its confidence), `reject` and `expire` (sooner than it does). |
+| `value` | `dict[str, Any] \| list[Any] \| str \| int \| float \| bool \| None` | `None` | The new text, whole, with action `text` alone. |
+| `reason` | `str` | `''` | Why, for the person who decides; "" (the default) for none. |
+| `if_version` | `int \| str \| None` | `None` | The version you read, from the refusal or a read, as an integer or decimal text; None (the default) for the current one. |
+| `agent` | `str` | `''` | The agent that asks. |
+| `session_id` | `str` | `'-'` | The session that asks: one that asks again adds no ask. |
+| `run_id` | `str` | `''` | The run that asks, where no session is named. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `recorded` | `bool` | True when the request waits for a person. |
+| `asked` | `int` | How many sessions asked for this change, this one included; 0 when not recorded. |
+| `agents` | `int` | How many agents did. |
+| `rejected_on` | `date \| None` | The day (UTC) a person rejected this change; None when nobody did. |
 
 ## `memory.suggestion_decide`
 

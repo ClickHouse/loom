@@ -897,6 +897,44 @@ class DraftOutdatedError(LoomServerError):
     status_code = 409
 
 
+class NotProtectedError(LoomServerError):
+    """409 — `memory.suggest_change` on a memory that is neither pinned nor protected: an
+    agent changes it itself. Nothing was filed."""
+
+    code = "NOT_PROTECTED"
+    status_code = 409
+
+    def __init__(self, memory_key: str) -> None:
+        super().__init__(
+            f"`{memory_key}` is neither pinned nor protected. Change it with `memory.update`.",
+            memory_key=memory_key,
+        )
+
+
+class ChangeRequestLimitError(LoomServerError):
+    """429 — the namespace holds 200 changes that agents asked for and no person decided
+    yet. Nothing was filed: tell the user what you would change."""
+
+    code = "CHANGE_REQUEST_LIMIT"
+    status_code = 429
+
+
+class MemoryMovedError(LoomServerError):
+    """409 — the memory changed after the person read the card they decide on
+    (`memory.change_request_decide`). Nothing was written: `current` is the memory as it is
+    now, with its text and the `version_text` to decide again with."""
+
+    code = "MEMORY_MOVED"
+    status_code = 409
+
+    def __init__(self, memory_key: str, current: dict[str, Any]) -> None:
+        super().__init__(
+            f"`{memory_key}` changed since you read it. Nothing was written.",
+            memory_key=memory_key,
+            current=current,
+        )
+
+
 class IdempotentConflictError(LoomServerError):
     """409 — the idempotency key was sent before with another body: the write it keyed is
     already recorded. Send a new key for a new write; the first body sent again with this
@@ -946,8 +984,10 @@ class PreconditionFailedError(LoomServerError):
     stage under another name. `namespace.join` answers it with `reason: "no_admin"` for
     a request on a restricted namespace with no admin, which nobody could approve: ask
     again once the namespace has an admin. `knowledge.vector_search_set` answers it with
-    `reason: "not_eligible"` when `hnsw` may not be set for the namespace: the message
-    is the sentence `knowledge.vector_search_status` answers as `refusal`.
+    `reason: "not_eligible"` when the namespace cannot take `hnsw` or `ivf` now (a
+    deployment state, or for `ivf` a graph still in place): the message is the sentence
+    a namespace admin's `knowledge.vector_search_status` answers for the method in the
+    scope's `refused`.
     `skill.decide` answers it for a publish of a skill revision whose evidence is gone
     (`reason: "evidence_unavailable"`, with `positions` and `contributors`): a
     contributor saves the revision again without those entries.
@@ -2588,6 +2628,8 @@ CLASS_BY_CODE: dict[str, tuple[ErrorCategory, bool]] = {
     "RUN_CHECKS_LIMIT": ("capacity", False),
     # The run holds its limit of open questions: an answer or a dismissal ends it.
     "QUESTION_LIMIT": ("capacity", False),
+    # The namespace's queue empties at a person's pace, so a resend is refused again.
+    "CHANGE_REQUEST_LIMIT": ("capacity", False),
     # The source's import job may run for hours, so a resend does not help; the job's end
     # or a cancel does.
     "IMPORT_IN_PROGRESS": ("capacity", False),

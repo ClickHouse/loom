@@ -82,6 +82,7 @@ def instruments(monkeypatch):
         "_memory_drops",
         "_assistant_turn_key_unchecked",
         "_assistant_duplicate_turns",
+        "_run_reads_incomplete",
     )
     recs = {n: _Recorder() for n in names}
     for n, r in recs.items():
@@ -121,8 +122,10 @@ def test_no_unbounded_attribute_keys(instruments) -> None:
     m.record_memory_write(outcome="conflicted")
     m.record_duplicate_turn("running")
     m.record_turn_key_unchecked()
+    m.count_run_reads_incomplete(reason="store_unavailable", marked=False)
     attrs = _all_attrs(instruments)
     assert attrs, "nothing recorded — fixture wiring is wrong"
+    assert instruments["_run_reads_incomplete"].calls, "the run record counter was not called"
     for a in attrs:
         extra = set(a) - _ALLOWED_KEYS
         assert not extra, f"unbounded attribute key(s) introduced: {extra}"

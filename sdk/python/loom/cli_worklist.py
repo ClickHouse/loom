@@ -145,6 +145,13 @@ READ_COMMANDS: Mapping[str, tuple[str, str]] = {
         " `--kind link_suggestion`, with the content_sha256 `memory.suggestion_decide`"
         " takes as approved_sha256 to accept it",
     ),
+    # A decision takes the change's fingerprint and the memory's version, which no worklist
+    # row carries: the list holds them, at most 100 memories in the worklist's order.
+    "change_request": (
+        "call memory.change_requests limit:=100 --namespace {ns}",
+        "it lists each memory with its current text, what is asked and the fingerprint"
+        " `memory.change_request_decide` takes",
+    ),
     # Among the seeder's newest candidates, which the kind lists.
     "learning": (
         "learnings show REF --source-kind SEEDER --namespace {ns}",
