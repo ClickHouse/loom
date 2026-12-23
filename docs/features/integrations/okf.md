@@ -263,8 +263,9 @@ files the text names, or keeps the row's when it names none. When the body was e
 the export, the files its text names are added to the list, so to drop a file, edit
 `loom.files`.
 
-The first `sources:` entry that names a `resource` sets the row's source resource, and a
-concept without one is sent once over a row that holds a source, which then holds none.
+A concept's first `sources:` entry sets the row's source resource when it names a
+`resource`; later entries are not read. A concept whose first entry names none, or that has
+no `sources:`, is sent once over a row that holds a source, which then holds none.
 
 The import skips edges that are
 already live, and counts and skips a self link (both ends one key), which `memory.link`
