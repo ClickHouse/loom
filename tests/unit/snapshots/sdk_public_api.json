@@ -933,6 +933,18 @@
         "delegation": {
           "class": "DelegationOps",
           "methods": {
+            "admin_consent_list": [
+              "body",
+              "options"
+            ],
+            "admin_consent_revoke": [
+              "body",
+              "options"
+            ],
+            "admin_consent_set": [
+              "body",
+              "options"
+            ],
             "consent_link": [
               "body",
               "options"
