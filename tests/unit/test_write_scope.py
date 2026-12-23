@@ -562,15 +562,17 @@ def _run_row_only(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def runs(monkeypatch):
-    """A run ledger holding V's run `r-v`."""
+    """A run ledger holding V's run `r-v`, at version 1."""
     from server.tasks.app import run as run_app
 
     v_run = {"run_id": "r-v", "user_id": "V", "session_id": "-", "agent": "bot"}
     v_run["started_at"] = run_app._now()
     inserted: list[dict[str, Any]] = []
 
-    async def fetch_run(ch, org, ns, run_id):
-        return dict(v_run) if run_id == "r-v" else None
+    async def fetch_run(ch, org, ns, run_id, *, version=None, versioned=False):
+        if run_id != "r-v" or version not in (None, 1):
+            return None
+        return {**v_run, "version": 1} if versioned else dict(v_run)
 
     async def insert_runs(ch, rows):
         inserted.extend(rows)
