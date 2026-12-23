@@ -426,7 +426,7 @@ test("status names a prompt-recall value that names no mode, from the variable o
     name: "prompt recall",
     grade: "WARN",
     detail:
-      'the prompt recall is set to "always", which is not `first`, `on` or `off`, so it is off; ' +
+      'the prompt recall is set to "always", which is not `first`, `topic`, `on` or `off`, so it is off; ' +
       "set the `prompt_recall` option or LOOM_PROMPT_RECALL to one of them",
   });
   assert.equal(

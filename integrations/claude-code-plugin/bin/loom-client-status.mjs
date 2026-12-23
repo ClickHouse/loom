@@ -289,7 +289,7 @@ export async function clientStatus({
     add(
       "prompt recall",
       "WARN",
-      `the prompt recall is set to "${unknownRecall}", which is not \`first\`, \`on\` or \`off\`, so it is off; ` +
+      `the prompt recall is set to "${unknownRecall}", which is not \`first\`, \`topic\`, \`on\` or \`off\`, so it is off; ` +
         "set the `prompt_recall` option or LOOM_PROMPT_RECALL to one of them",
     );
   }

@@ -79,7 +79,8 @@
 // `promptContextOn`, `gateMode`); the launcher reads the planes and switches
 // of the scripts the host waits for (WAITED) only to leave one unloaded. What
 // the launcher does itself is the ledger's, keeping the run's begin and
-// counting which store a tool call saved to, and memory's: reading the test
+// counting which store a tool call saved to, and memory's: noting the files a
+// tool call read or edited in the recall mode `topic`, reading the test
 // report at SessionEnd for the cost of a run that outlived its command, and
 // noting the runs of a shell command for the repository's command conventions
 // and what a slow one took for its command cost.
@@ -211,9 +212,10 @@ const TEST_REPORT = {
  *  without, read as the script reads it; `when` reads the payload for a call
  *  the script has nothing to say about; `waitMs` is how long its answer is
  *  waited for where that is less than the launcher's own wait
- *  (`runHooksTogether`). `recall` marks a lookup a `loom: no-recall` skips,
- *  and `local` a script that sends nothing, the only kind that runs while
- *  the session is off the record. */
+ *  (`runHooksTogether`). `recall` marks a lookup a `loom: no-recall` skips, a
+ *  function of the environment where that follows a mode, and `local` a script
+ *  that sends nothing, the only kind that runs while the session is off the
+ *  record. */
 export const WAITED = {
   UserPromptSubmit: [
     { script: "loom-prompt-pack", planes: ["code"], recall: true, on: (env) => promptPointersMode(env) !== "off" },
@@ -226,11 +228,12 @@ export const WAITED = {
       recall: true,
       on: (env) => promptContextOn(env) && testReportOn(env),
     },
-    // Team vocabulary rides the same script, under its own switch.
+    // Team vocabulary rides the same script, under its own switch. In mode `topic` it
+    // hears a no-recall prompt (`loom_no_recall`) and asks nothing for it.
     {
       script: "loom-prompt-recall",
       planes: ["memory"],
-      recall: true,
+      recall: (env) => promptRecallMode(env) !== "topic",
       on: (env) => promptRecallMode(env) !== "off" || vocabularyMode(env) !== "off",
     },
   ],
@@ -305,8 +308,10 @@ function waitedRows(event, payload, env = process.env, view = null) {
     .filter((row) => !row.tools || matchesTool(row.tools, payload.tool_name || ""))
     .filter((row) => !row.when || row.when(payload))
     .filter((row) => !view?.off || row.local)
-    .filter((row) => !row.recall || !view || !noRecallNow(payload, view, event));
+    .filter((row) => !view || !isRecall(row, env) || !noRecallNow(payload, view, event));
 }
+
+const isRecall = ({ recall }, env) => (typeof recall === "function" ? recall(env) : recall);
 
 /** The scripts of those rows. */
 export function waitedScripts(event, payload, env = process.env) {
@@ -403,7 +408,13 @@ async function hook(script, event, client) {
       : { view: offView(payload) };
   const { off } = switched.view;
   const base = switched.stripped ?? payload;
-  const sent = off ? { ...base, loom_off_record: true } : base;
+  // The topic gate reads a no-recall prompt, whose switch line is gone by then.
+  const unasked =
+    event === "UserPromptSubmit" && promptRecallMode() === "topic" && noRecallNow(payload, switched.view, event);
+  const sent =
+    off || unasked
+      ? { ...base, ...(off && { loom_off_record: true }), ...(unasked && { loom_no_recall: true }) }
+      : base;
   let job = sent === payload ? raw : JSON.stringify(sent);
   if (switched.block) {
     // A prompt that is only a switch, one whose `off-record` could be kept
@@ -465,6 +476,10 @@ async function hook(script, event, client) {
   // off session's calls are not counted.
   if (event === "PostToolUse" && !off && planeEnabled("ledger") && runLedgerEnabled()) {
     (await import("../lib/store-writes.mjs")).noteStoreWrite(payload);
+  }
+  // The files the call read or edited, for the topic gate at the next prompts.
+  if (event === "PostToolUse" && !off && planeEnabled("memory") && promptRecallMode() === "topic") {
+    (await import("../lib/session-paths.mjs")).notePaths(payload);
   }
   // An agent's token is left to the copy, or at a prompt to what the hook runs
   // anyway: renewing one is a request. An off session's copy runs only for the
