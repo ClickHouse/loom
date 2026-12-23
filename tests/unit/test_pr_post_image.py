@@ -1475,6 +1475,27 @@ ON_MASTER = ("c3" * 20, {"checkPartsLimit": "added", "loadDataParts": "modified"
 ON_RELEASE = ("d4" * 20, {"checkPartsLimit": "added", "loadDataParts": "unchanged"})
 
 
+def test_a_mirror_that_cannot_list_the_renames_still_hides_the_deleted_files(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The diff, already read, names them."""
+
+    async def broken(*a: Any) -> Any:
+        raise gitrepo.GitError("bad pack", returncode=128)
+
+    mirror, index = _Mirror(monkeypatch), _index()
+    mirror.diffs = dict.fromkeys(mirror.diffs, GONE_DIFF)
+    monkeypatch.setattr(gitrepo, "diff_paths_renamed", broken)
+    ov = _load(index)
+    assert ov.replaced == {UTIL} and ov.changed_paths == [UTIL]
+    rows = po.apply_overlay(index.edges, ov, ov.gone, direction="callers").rows
+    assert [(r["path"], r["resolved"]) for r in rows] == [
+        (APP, False),
+        (APP, False),
+        (OTHER, False),
+    ]
+
+
 @pytest.mark.parametrize("order", [("master", "release"), ("release", "master")])
 def test_a_pr_read_against_two_branches_of_one_mirror_gets_each_its_own_overlay(
     monkeypatch: pytest.MonkeyPatch, order: tuple[str, str]

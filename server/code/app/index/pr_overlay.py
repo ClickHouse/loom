@@ -832,11 +832,12 @@ async def _changed_in_mirror(ov: PrOverlay, git_dir: str) -> dict[str, str]:
     try:
         moves = await gitrepo.diff_paths_renamed(git_dir, ov.base_sha, ov.head_sha)
     except gitrepo.GitError as e:
-        # the hunks miss deleted, binary and cut files, and which files moved: noted, so the
-        # overlay is not cached
+        # the diff misses the files past its cut, and a moved one reads as deleted in it:
+        # noted, so the overlay is not cached
         degradations.partial("git_mirror", "overlay_paths_unread", e)
-        ov.changed_paths = list(ov.hunks)
-        return {}
+        deleted = deleted_paths(ov.diff)
+        ov.changed_paths = [*ov.hunks, *deleted]
+        return deleted
     ov.changed_paths = sorted({*moves, *filter(None, moves.values())})
     # a new path without a line in the diff is empty or binary: it has no calls
     return {
