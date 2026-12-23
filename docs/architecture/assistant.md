@@ -16,7 +16,11 @@ server's runtime. The namespace header and existing op identity tuple keep their
 The chat route takes the caller's `X-Request-Id` as the answer's request id, as an op
 does: 1 to 64 letters, digits, `.`, `_` or `-`, else a fresh UUID. The answer's ledger
 row, its log lines and the route's ClickHouse statements carry it, and every response
-echoes it: a stream, a whole answer, a refusal and a 401 alike.
+echoes it: a stream, a whole answer, a refusal and a 401 alike. From a trusted caller acting
+as itself, the row is filed under the upstream person `X-Loom-Unmapped-Person` names, as
+`user_id` `unmapped:<id>`, on every exit, a marked answer's row (below) included, as an op
+call naming no user is. Users → Bots reads it, and a user erasure of `unmapped:<id>`
+reaches it ([chat app identity](security.md#chat-app-identity)).
 
 The answer's options are one model, `AskOptions` (`server/assistant/api/models.py`):
 `assistant.ask` takes them as its own fields, and the chat route as the body's `loom`

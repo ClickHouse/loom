@@ -18,7 +18,7 @@ from typing import Any, NamedTuple
 from fastapi import HTTPException
 
 import server.memory.store as memory_repo
-from server.core import governance_journal, org_quota, pg
+from server.core import governance_journal, label_scope, org_quota, pg
 from server.core.ch_params import fits
 from server.core.datetimes import to_naive_utc_second
 from server.core.error_summary import error_summary
@@ -300,6 +300,8 @@ def _consolidation_canonical_row(
         "capture_origin": "",
         "capture_sha256": "",
         "client_op_id": "",
+        # A canonical row is a new key: it takes the unlabelled defaults.
+        **label_scope.head_defaults(),
     }
     missing = [c for c in MEMORY_PERSISTED_COLS if c not in row]
     if missing:  # pragma: no cover — schema drift guard

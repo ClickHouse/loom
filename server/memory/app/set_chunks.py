@@ -27,9 +27,11 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
 
+from server.core import label_scope
 from server.core.datetimes import naive_utc_now
 from server.embedding.documents import document_vector, document_vectors
 from server.memory.app.chunk_projection import chunk_text_with_ranges, chunk_text_with_truncation
@@ -62,6 +64,8 @@ _CHUNK_COLUMNS = (
     "caption",
     "source_url",
     "source_local_path",
+    # The memory row's label set and removals (`label_scope.DEPENDENT_COLUMNS`).
+    *label_scope.DEPENDENT_COLUMNS,
 )
 
 
@@ -209,6 +213,7 @@ def _chunk_state_row(
             "user_id": str(r.get("user_id") or "-"),
             "created_at": r.get("created_at") or stamp,
             "tombstoned_at": None if live else stamp,
+            **label_scope.carried(r, label_scope.DEPENDENT_COLUMNS),
         }
     )
     return row
@@ -396,10 +401,12 @@ async def write_set_chunks(
     limit: int | None = None,
     ch: Any = None,
     embedder: Any = None,
+    head: Mapping[str, Any] | None = None,
 ) -> int:
     """Write the verbatim chunks of a long memory.set value; the number of
     chunk rows written (0 when the value is short, the type is not
-    searchable, or the setting is off).
+    searchable, or the setting is off). Each chunk carries the label set and
+    removals of `head`, the memory row the write committed (the defaults without one).
 
     Called AFTER the fact row and its embedding are committed (on ClickHouse, inserted;
     under Postgres a write answering at its commit may not be published yet): the chunks
@@ -451,6 +458,7 @@ async def write_set_chunks(
     session_id = set_chunk_session_id(input.memory_key)
     run_id = str(getattr(input, "run_id", "") or "-")
     now = naive_utc_now()
+    label = label_scope.carried(head or {}, label_scope.DEPENDENT_COLUMNS)
     rows: list[dict[str, Any]] = []
     for i, ((chunk, line_start, line_end), e) in enumerate(zip(chunks, embedded, strict=True)):
         if not e.written:
@@ -475,6 +483,7 @@ async def write_set_chunks(
                 "source_url": session_id,
                 "created_at": now,
                 "tombstoned_at": None,
+                **label,
             }
         )
     # The previous value's chunks that this value does not re-assert go
@@ -555,13 +564,14 @@ async def write_set_chunks_fail_open(
     limit: int | None = None,
     ch: Any = None,
     embedder: Any = None,
+    head: Mapping[str, Any] | None = None,
 ) -> int:
     """`write_set_chunks` for the memory.set write path: the fact row is
     already in, so a chunk failure is logged and the write answers with
     `chunks_written=0`, never an error."""
     try:
         return await write_set_chunks(
-            input, memory_type=memory_type, limit=limit, ch=ch, embedder=embedder
+            input, memory_type=memory_type, limit=limit, ch=ch, embedder=embedder, head=head
         )
     except Exception as e:  # noqa: BLE001 — the fact row is written
         log.warning(

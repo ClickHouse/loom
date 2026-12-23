@@ -17,7 +17,7 @@ from typing import Any, Literal, NamedTuple, NotRequired, TypedDict, cast
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from server.core import ch_params, governance_journal
+from server.core import ch_params, governance_journal, label_scope
 from server.core.ch import decision_settings, own_write_reads, plain_reads, sequential_reads
 from server.core.errors import (
     BackendUnavailableError,
@@ -122,6 +122,12 @@ class DocumentRow(BaseModel):
     # from an agent's draft ('' for a direct write). Neither passes to the next revision.
     change_note: str = ""
     published_by: str = ""
+    # The row's label (docs/architecture/labels.md, `label_scope.HEAD_COLUMNS`), sticky:
+    # every write takes it from the row it replaces; this build writes no other value.
+    input_namespaces: list[str] = Field(default_factory=list)
+    label_set_id: int = 0
+    reach_removed: list[str] = Field(default_factory=list)
+    derived_from_run: str = ""
 
 
 def _hydrate(row: dict[str, Any]) -> DocumentRow:
@@ -171,6 +177,7 @@ def _hydrate(row: dict[str, Any]) -> DocumentRow:
         protected_channel=row.get("protected_channel") or "",
         change_note=row.get("change_note") or "",
         published_by=row.get("published_by") or "",
+        **label_scope.carried(row),
     )
 
 
@@ -625,7 +632,8 @@ async def _read(
                ingestion_id, access_json, auto_anchors_off, hidden_checked, hidden_json,
                hidden_visible, hidden_visible_by, hidden_visible_at, hidden_reviewed,
                check_off, protected_by, protected_at, protected_channel, change_note,
-               published_by"""
+               published_by, input_namespaces, label_set_id, reach_removed,
+               derived_from_run"""
     )
     return await ch.query_all(
         f"""
@@ -1941,6 +1949,7 @@ DOCUMENT_COLUMNS: tuple[str, ...] = (
     "published_by",
     "author_kind",
     "evidence_class",
+    *label_scope.HEAD_COLUMNS,
 )
 
 _REQUIRED_DOCUMENT_COLUMNS = ("org", "namespace", "source_uri", "content", "version")
@@ -1959,6 +1968,9 @@ STICKY_COLUMNS: tuple[str, ...] = (
     "protected_by",
     "protected_at",
     "protected_channel",
+    # The row's label: a write in a shadow is a derived row's, whose label this build
+    # cannot compute, so it keeps the one it replaces.
+    *label_scope.HEAD_COLUMNS,
 )
 # Columns of one revision's text write: a rewrite of the same text (a metadata edit, a
 # delete, a move) keeps them, a write of new text that sets none stores ''.
@@ -2018,6 +2030,10 @@ class DocumentInsertRow(TypedDict):
     published_by: str
     author_kind: str
     evidence_class: str
+    input_namespaces: list[str]
+    label_set_id: int
+    reach_removed: list[str]
+    derived_from_run: str
 
 
 def row_of(row: DocumentInsertRow) -> DocumentRow:
@@ -2124,6 +2140,7 @@ def build_document_row(
         "published_by": "",
         "author_kind": "",
         "evidence_class": "",
+        **label_scope.head_defaults(),
     }
     if existing is not None:
         row.update({c: getattr(existing, c) for c in _CARRIED})

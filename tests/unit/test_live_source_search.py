@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 import pytest_asyncio
 
+from server.auth import reach
 from server.auth.session_protection import protected_for, request_declaration
 from server.clients import _vendor
 from server.core import request_tail, request_work
@@ -31,6 +32,8 @@ from tests.unit.principals import acting_as, principal
 async def _request(auth, *, bag=True, tail=True, protected=True):
     async with AsyncExitStack() as stack:
         stack.enter_context(request_work.http_owner({}))
+        if auth is not None:  # the person's own session, as the op transport binds it
+            stack.enter_context(reach.bound(reach.Reach(org=auth.org, person=auth.subject)))
         headers = [(b"x-loom-session-protection", b"v1")] if protected else []
         stack.enter_context(request_declaration({"headers": headers}))
         stack.enter_context(acting_as(auth))
@@ -49,7 +52,14 @@ def native(monkeypatch, request):
 
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", True)
-    auth = principal("viewer", org="org", namespaces=("allowed",), service_account=False)
+    auth = principal(
+        "viewer",
+        org="org",
+        namespaces=("allowed",),
+        service_account=False,
+        session_id="s-1",
+        issued_at=int(time.time()),
+    )
     kind = getattr(request, "param", "gdrive")
     source = SimpleNamespace(
         org="org",
@@ -111,6 +121,9 @@ def native(monkeypatch, request):
         assert actual is auth
         return "org", "canonical@example.test"
 
+    async def canonical_subject(org, subject, **kw):
+        return "canonical@example.test" if subject == auth.subject else subject
+
     async def connected_sources(org, subject):
         private("sources")
         assert (org, subject) == ("org", "canonical@example.test")
@@ -170,6 +183,7 @@ def native(monkeypatch, request):
         return org == "org" and namespace in ("allowed", "foreign")
 
     monkeypatch.setattr(live_search.connected_accounts, "own_subject", own_subject)
+    monkeypatch.setattr("server.auth.aliases.canonical_subject", canonical_subject)
     monkeypatch.setattr(live_search.source_store, "connected_sources", connected_sources)
     monkeypatch.setattr(live_search.connected_accounts, "resolve", resolve)
     monkeypatch.setattr(mirror_latch, "ensure", ensure)

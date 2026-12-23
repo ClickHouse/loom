@@ -156,9 +156,11 @@ Outside [private work](live-broker.md#private-work), the leg's `live.leg` audit 
 `from_cache: true` for a cached answer; a shared answer's row is not marked.
 
 No row holds a parameter or a returned value. The digest of a short parameter set can
-be matched by guessing the parameters; no op answers a row's `op_digest`. A connected
-source's search marks its request as reading a mirror, so those rows go to the private
-store ([the private store](#the-private-store)).
+be matched by guessing the parameters, so `audit.reads` answers a row's `op_digest` and
+`content_sha256` only to a caller that administers the row's namespace, and a private
+row only to a platform admin ([the op that lists receipts](#the-op-that-lists-receipts)).
+A connected source's search marks its request as reading a mirror, so those rows go to
+the private store ([the private store](#the-private-store)).
 
 ### Which revision an item takes
 
@@ -332,7 +334,9 @@ The private table has the same columns as the ordinary one. It is sorted by
 `(org, namespace, ts, item_key)`, so a namespace's rows are one range read by time, with
 bloom filters on `run_id`, `request_id` and `item_key`, and the same reader indexes as
 the ordinary table ([the receipt row](#the-receipt-row)). It has no projection, and its
-erasure deletes are lightweight, as the ordinary table's are. No op reads it yet.
+erasure deletes are lightweight, as the ordinary table's are. `audit.reads` reads it
+for a platform admin alone, and not for one whose token's write claim (`ns_write`) names
+namespaces ([the op that lists receipts](#the-op-that-lists-receipts)).
 
 ## What gets none
 
@@ -503,10 +507,11 @@ The header is honoured only from a caller in `trusted_callers` acting as itself,
 `X-Loom-On-Behalf-Of`. From any other caller it changes nothing, and the answer names it
 first in `ignored_args` and in `X-Loom-Ignored-Args`. A malformed value from a trusted
 caller is refused with 422 `VALIDATION_FAILED`, reason `unmapped_person_invalid`. The
-header grants nothing: the call keeps the caller's own reach. MCP does not read it. No
-token subject and no `X-Loom-On-Behalf-Of` may start with `unmapped:`, in any case
-(`subject_refusal` in `server/core/principals.py`), so such a value never names a Loom
-principal.
+header grants nothing: the call keeps the caller's own reach. MCP does not read it. The
+assistant's chat route files its answer's ledger row under `unmapped:<id>` too, and leaves
+a malformed value off rather than refuse the answer. No token subject and no
+`X-Loom-On-Behalf-Of` may start with `unmapped:`, in any case (`subject_refusal` in
+`server/core/principals.py`), so such a value never names a Loom principal.
 
 Over MCP, a read that names no session carries the id of its connection, which groups
 one client's reads; the exposure row of the same request has `-`.
@@ -638,8 +643,10 @@ ops above, the named consumer also stands in for an agent the input cannot name.
 `run.reliance` serves one run's items in the namespaces its caller names
 ([the op that reads a run](#the-op-that-reads-a-run)), and `run.revision_runs` serves
 one item's revisions with the reads of each
-([the op that reads an item's revisions](#the-op-that-reads-an-items-revisions)); every
-other question is answered with SQL. Bound every statement by time: an item that is read often has many rows, and a
+([the op that reads an item's revisions](#the-op-that-reads-an-items-revisions)), and
+`audit.reads` lists the receipts of the namespaces its caller administers
+([the op that lists receipts](#the-op-that-lists-receipts)); every other question is
+answered with SQL. Bound every statement by time: an item that is read often has many rows, and a
 run's rows sit in every namespace it read.
 
 Which revision of an item a run saw:
@@ -902,6 +909,51 @@ When writing a statement over the table:
 - **The query behind a read** is not in a receipt. The exposure row of the same
   `request_id` in `loom.memory_exposures` carries the query's digest and the keys
   returned.
+
+### The op that lists receipts
+
+`audit.reads` (`server/insights/app/reads.py`, statements in
+`server/insights/store/receipts.py`) pages the receipts of a window newest first, ordered by
+`(ts, receipt_id)` descending. Who reads which namespaces and which filters it takes are on the
+[audit log page](../features/observability/audit.md#read-receipts).
+
+A page is one statement per month slice. The first slice ends at `until`, or at the
+continuation's position, and starts at the first of its month; each later slice reaches back
+twice as many months as the one before (1, 2, 4, ...), and the walk stops once the page is
+full or a slice reaches `since`. A day's window takes one statement, or two when it crosses a
+month start, and a page whose rows lie months back takes a few. Each statement is a
+`UNION ALL` of one branch per store the caller reads, `loom.read_receipts` and, for a platform
+admin, `loom.read_receipts_private`. A branch puts `org`, the slice's `ts` bounds and the scope
+in `PREWHERE` and the filters in `WHERE`, and sorts and limits itself, so ClickHouse reads the
+wide columns only for the rows it returns (`LazilyReadFromMergeTree` in its plan). A
+continuation reads below its position: `ts` before the position's second, or at it with
+`toString(receipt_id)` below the position's id.
+
+Every filter value is bound. `person` is matched lower-cased against `person`, `actor`,
+`user_id` and the `user:` entry in `audience`, under each spelling the directory ties to it;
+`actor` both lower-cased and exactly; `bot`, `source_id` and `request_id` exactly. Each is
+served by its bloom index (`person_lc_bloom_idx`, `actor_lc_bloom_idx`,
+`user_id_lc_bloom_idx`, `audience_lc_bloom_idx`, `bot_bloom_idx`, `source_id_bloom_idx`,
+`request_id_bloom_idx`), so a filtered page reads only the granules that may hold the value.
+`item` is the ordinary table's sort key `(kind, item_key)` and the private table's
+`item_key_bloom_idx`.
+
+A page without a filter reads the narrow columns of the scope's receipts in the months its
+slices touch, and the wide columns of at most `limit + 1` rows per store. A walk of a window
+reads a month's narrow columns once per page positioned in it.
+
+A file of receipts reads the same rows in each table's key order instead
+(`read_export_page`): the ordinary table by `(namespace, kind, item_key, ts)`, then, for a
+platform admin, the private table by `(namespace, ts, item_key)`. A page ends at a key, with
+every receipt that ties on it, and the next page starts past that key through a keyset of
+nested `OR`s over it (`namespace > x OR (namespace = x AND (kind > y OR ...))`), so the
+primary index starts the read at the position. A statement reads in blocks of one granule
+with no read-ahead, so it reads its rows and a few granules more in each part the window
+touches, however small the page: the rest of the granule its position falls in, and the
+block that runs past the page's end. A walk reads each receipt about once only when its
+pages hold several granules (8,192 rows each) for each part the window touches; smaller
+pages read those granules again on every page. An order past the key, such as
+`receipt_id`, would read each part to the end of the window on every page.
 
 ### The op that reads a run
 
@@ -1826,7 +1878,11 @@ replica's schema is at the migration of the private store and the reader columns
 `server/core/instances.py`). A catch-up position waits on the same gate. A person erasure
 is refused with 503 `OVERLOADED`, reason `rollout_incomplete`, until every live replica
 of every deployment runs that migration: an older build resuming the saga would skip
-`speaker.receipts`, and its census would pass with the receipts left. A receipt already
+`speaker.receipts`, and its census would pass with the receipts left. `audit.reads` is
+refused the same way, with a 30-second retry, before it reads anything: an older build
+writes its receipts without the reader columns, and a mirror leg's into the ordinary
+table. An older build answers the op as unknown. `receipt_reads_wait_for_the_fleet` in
+the mixed-version gate checks both answers. A receipt already
 in the process's receipt queue stays there until the process's sender writes it. The gate
 also closes while the process has no recent read of the list of live replicas: with none,
 it cannot tell that no older replica serves. The process's heartbeat reads the list on a

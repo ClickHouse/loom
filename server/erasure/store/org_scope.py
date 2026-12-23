@@ -186,6 +186,16 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     ),
     Batch("loom.knowledge_reports", (("namespace", "text"), ("report_id", "text"))),
     Batch("loom.corrections", (("namespace", "text"), ("correction_id", "text"))),
+    Batch("loom.label_sets", (("namespace", "text"), ("label_set_id", "bigint"))),
+    Batch(
+        "loom.label_removals",
+        (
+            ("namespace", "text"),
+            ("removed_namespace", "text"),
+            ("incarnation", "bigint"),
+            ("rule", "text"),
+        ),
+    ),
     Batch(
         "loom.knowledge_datasets",
         (

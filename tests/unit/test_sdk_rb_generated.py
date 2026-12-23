@@ -107,6 +107,8 @@ def test_ruby_method_names_follow_the_python_sdk_and_skip_object_methods() -> No
     assert sdk_rb_gen.split_op("tracker.source.add") == ("tracker", "source_add")
     assert sdk_rb_gen.split_op("memory.import") == ("memory", "import")
     assert sdk_rb_gen.split_op("memory.inspect") == ("memory", "inspect_")
+    # A group named as a method of the client: `client.identity` is the bound identity.
+    assert sdk_rb_gen.split_op("identity.members_in") == ("identity_", "members_in")
 
 
 def test_an_error_class_never_hides_a_constant_the_gem_relies_on() -> None:

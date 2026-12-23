@@ -1289,7 +1289,9 @@ async def _set_after_write(
         # none: its canonical answers for it.
         if duplicate_of_id:
             return 0
-        return await _set_chunks.write_set_chunks_fail_open(input, ch=ch, embedder=embedder)
+        return await _set_chunks.write_set_chunks_fail_open(
+            input, ch=ch, embedder=embedder, head=w.memory_row
+        )
 
     # The restate probe reads beside them: it reads rows of other keys only, and flags
     # them after the response.

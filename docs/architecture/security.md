@@ -1452,21 +1452,28 @@ these rules, so a row or an entry an earlier build stored is not served.
 
 The bot registry is not a listing of what a namespace holds. `/v1/admin/bots.list`, for a
 token that wields `platform_admin`, shows the bots of the orgs that admit the caller, and
-`loom bot list`, for an operator on the host, the bots of every org. A listed bot is whole:
-each namespace and role it is registered with, a restricted namespace's included. Where
-`admin.users` leaves a restricted namespace's memberships out, a listed registration is
-shown whole, because a registration is the operator's configuration and not membership:
-only those two callers register one, and they replace or disable a bot from what the
-listing shows. A namespace's release removes the namespace from every bot registered on
-it, a disabled one included, and changes neither a bot's state nor the `updated_by` that
-`/v1/admin/bots.list` answers for it, which a registration, a replace or a disable sets to
-the operator who made it. A registration on a restricted
-namespace admits no bot. A bot's token names the namespace with the registered role; an
-agent's token names it with the higher of that role and the agent's own grant, which
-counts as writer at most. The gate still asks for a live direct grant on the token's own
-subject, which an admin of the namespace gives: `sa:<name>` for a bot, and
-`sa:<name>:<agent>` for an agent of a trust, which a grant on the trust's `sa:<name>` does
-not reach. The listing shows no grant and nothing the namespace holds.
+`loom bot list`, for an operator on the host, the bots of every org. These two show a
+bot's registration whole: each namespace and role it is registered with, a restricted
+namespace's included. Where `admin.users` leaves a restricted namespace's memberships
+out, the registration is shown whole because it is the operator's configuration and not
+membership: only those two callers register one, and they replace or disable a bot from
+what the listing shows. For an org admin, `/v1/admin/bots.list` lists its own org's bots
+with each role cut to the org admin's org-wide view, with no mark of what is left out, so
+its page is the page of an org in which the bot holds nothing outside that view. The
+sources that map a bot's identity labels and its use are cut to the reader's view for
+every reader, a platform admin included. The dashboard reads a bot's delegations from
+`delegation.list` (scope `org`), which cuts them the same way. A namespace's release
+removes the namespace from every bot registered on it, a disabled one included, and
+changes neither a bot's state nor the `updated_by` that `/v1/admin/bots.list` answers for
+it, which a registration, a replace or a disable sets to the operator who made it. A
+registration on a restricted namespace admits no bot. A bot's token names the namespace
+with the registered role; an agent's token names it with the higher of that role and the
+agent's own grant, which counts as writer at most. The gate still asks for a live direct
+grant on the token's own subject, which an admin of the namespace gives: `sa:<name>` for a
+bot, and `sa:<name>:<agent>` for an agent of a trust, which a grant on the trust's
+`sa:<name>` does not reach. The listing shows no grant and no content: only the names of
+the sources that map the bot's labels, and its request count and cost, both cut to the
+reader's view.
 
 A bot's row also holds its flags (`server/auth/bot_flags.py`), each "no flag" by default.
 The narrowing flags (`read_only`, `grants_only` with its `grants_only_max_role`,
@@ -1956,12 +1963,13 @@ acting for it, `""` when the header is ignored, as it is from a bearer outside
 how, from the same resolution the op endpoint makes: `""` and `own` for a caller reading as
 itself, the bot and `delegated` for a delegation token, the trusted caller and `strict` or
 `attribution` for a call that acts for a subject. Whoami answers for the bearer and its own
-header only: it checks nothing of the subject the header names, so a revoked or unknown
-subject is reported as sent, and it lists none of that subject's roles, groups or grants. A
-header no trusted caller may send, such as a grant principal, is refused 403 as on a call.
-`loom whoami` sends `--on-behalf-of` and `--audience` as `X-Loom-On-Behalf-Of` and
-`X-Loom-Audience` and prints the endpoint's answer unchanged after the credential and server
-it asked, so the two always agree.
+header only: it refuses no subject the header names for its state, so a revoked or unknown
+subject is reported as sent, and it lists none of that subject's roles, groups or grants. To
+a trusted caller it adds `acted_for_active`, whether a call for that subject passes the
+acted-for check above. A header no trusted caller may send, such as a grant principal, is
+refused 403 as on a call. `loom whoami` sends `--on-behalf-of` and `--audience` as
+`X-Loom-On-Behalf-Of` and `X-Loom-Audience` and prints the endpoint's answer unchanged after
+the credential and server it asked, so the two always agree.
 
 **OIDC and OAuth.** OIDC login trusts only the configured issuer's discovery, verified
 emails, nonce-bound id_tokens (a refresh's ID token, from Loom's own token request, is
@@ -3024,6 +3032,49 @@ whatever the browser sends. The server's own origin is `LOOM_PUBLIC_BASE_URL` (s
 host and port) when it is set; otherwise an `Origin` whose host and port match the
 request's `Host` counts, whatever its scheme, so a TLS proxy whose `X-Forwarded-Proto`
 is not trusted still works. `loom doctor` and `/v1/health` report each of these.
+
+### Chat app identity
+
+A chat app in front of Loom answers people in a shared conversation with a bot token
+listed in `LOOM_TRUSTED_CALLERS`, and answers each person one of two ways.
+
+- **A person with a Loom account.** The app acts for them with `X-Loom-On-Behalf-Of`
+  (impersonation, above). A bot registered `--acting-for strict` then reads only what that
+  person may read, within its own roles
+  ([acting for a person](../guides/tokens-and-grants.md#acting-for-a-person-attribution-or-strict)).
+  Before it answers, the app can ask `/v1/whoami` with the header: `acted_for_active` false
+  means a call for that person would be refused (revoked outright, deprovisioned, or an
+  ended bot), and `holds_own_grant` says whether the person holds a grant of their own.
+- **A person with no Loom account.** The app calls as itself and names the person with
+  `X-Loom-Unmapped-Person: <upstream id>`. Loom honours the header only from a trusted
+  caller acting as itself. It grants nothing: the call reaches what the bot's own token
+  reaches. An op call's read receipts record `person` `unmapped:<id>`
+  ([read receipts](read-receipts.md#an-unmapped-person)), and both an op call naming no
+  user and the assistant's chat route file their ledger row under `user_id`
+  `unmapped:<id>`, a marked answer's row included. A user erasure of `unmapped:<id>`
+  reaches the receipts and every one of those rows.
+
+`/v1/whoami?ceiling_access=true` tells a trusted caller, for each namespace of its own
+`ns_roles`, whether the namespace is `open` (granted to `everyone` there or on a collection
+above, or to the public principal there) and whether a person or a group holds a live grant
+there or above (`granted`). An app answering someone under its own access uses it to tell
+what anyone could read anyway from what only its own roles reach. The answer covers only
+namespaces the caller's token already names, names no grantee or group, and says nothing of
+the subject the caller acts for. A restricted namespace admits a reader only on a live
+direct grant to its own subject, so the answer leaves one out unless the caller holds such a
+grant there, and never calls one `open`. Its `granted` counts persons' direct grants alone,
+since a group holds grants only on collections. Any other bearer gets no `ceiling_access`.
+
+Users → Bots labels a bot **Answers unmapped people** when the ledger row of one of its
+`assistant.ask` answers (the op or the chat route) over the last 30 days, ordinary or
+marked, is filed under an unmapped person: it answered people it could not match to a Loom
+account, with everything its own roles reach. The label keeps to the reader's view: only
+the bot's rows in the namespaces of its own roles that the reader may read across the org
+count, for every reader, a platform admin included, who reads a restricted namespace's rows
+only with a live direct grant there. A row whose person was erased no longer counts.
+`answers_unmapped` is null, and no label shows, for a bot with a role on `*` and for every
+bot while the ledger cannot be read. Keep such a bot's roles to what everyone it answers
+may read.
 
 ## Response headers
 
@@ -4624,11 +4675,12 @@ and its rows are not read for one; a delegation reaches only an admin whose view
 of its namespaces. A call that names `holders` reads only those holders' rows, by each
 entry's namespace and name columns, and no row source whose rows name no holder. A row the
 view leaves out is not counted, does not shorten a page and never names a cursor, and a
-view that cannot be told lists no namespace-owned row or delegation and shows no use. The
-store selects a value's first 12 characters, whose creation time dates it, and the value
-itself only to tell which root verifies it (`sealed_root`, which decrypts nothing, once
-the row is shown); neither leaves the handler. Each kind's removal is in the feature
-page's table, and the line on uses is the same bytes in every view.
+view that cannot be told, or that a failed read cut, lists no namespace-owned row or
+delegation and shows no use. The store selects a value's first 12 characters, whose
+creation time dates it, and the value itself only to tell which root verifies it
+(`sealed_root`, which decrypts nothing, once the row is shown); neither leaves the
+handler. Each kind's removal is in the feature page's table, and the line on uses is the
+same bytes in every view.
 
 ## Invariants
 

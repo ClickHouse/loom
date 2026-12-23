@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, cast
 
+from server.auth import namespace_labels
 from server.auth.aliases import lowered
 from server.auth.authz import CachedGate
 from server.auth.grant_claims import admins_change, grant_change
@@ -1050,6 +1051,11 @@ async def handle_namespace_list_mine(
                 )
             )
 
+        # The gate refuses a namespace whose label settings name a default label: the list
+        # names it nowhere (`namespace_labels.hidden_names`).
+        if hidden := set(await namespace_labels.hidden_names(input.org)):
+            out_rows = [r for r in out_rows if r.namespace not in hidden]
+            owned_rows = [r for r in owned_rows if r["namespace"] not in hidden]
         read = auth is not None and await _say_token_roles(auth, input.org, out_rows)
         # Inside the block: `taken_up` asks each inherited namespace's repository entry.
         await _say_in_sessions(ch, input.org, out_rows)

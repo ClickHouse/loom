@@ -24,8 +24,22 @@ from typing import Any
 
 import pytest
 
-from server.auth import alias_rows, aliases, authz, consent, revocation, scim, scim_people
+from server.auth import (
+    alias_rows,
+    aliases,
+    authz,
+    ceiling_access,
+    consent,
+    namespace_labels,
+    revocation,
+    scim,
+    scim_people,
+)
 from server.auth.alias_rows import AliasClaim
+
+# Imported before the unit suite's stand-in replaces the module's function for every gate
+# check (`_no_label_state`).
+from server.auth.namespace_labels import _load as load_label_settings
 from server.auth.reader_identity import ReaderIdentity
 from server.code.app import repo_admin
 from server.code.app.index import mirrors, repo_registry, retire
@@ -376,6 +390,31 @@ async def _held_originals(client: _SettingsRecorder) -> None:
     assert all(sent.get("select_sequential_consistency") == 1 for _, sent in client.sent)
 
 
+async def _list_ties(client: _SettingsRecorder) -> None:
+    """A list's verified ties, which decide whether a bot answers under a group's audience:
+    the persons' accounts and the verified aliases at their addresses, the admission of an
+    alias found, then the other verified emails of a handle found that was not asked."""
+    record = client.query_all
+    # ada's account, and bob's alias at the other address asked.
+    keys = ("tie_key", "owner_email", "contact_email", "alias")
+    listed = [
+        ("ada@example.com", "ada", "ada@example.com", 0),
+        ("bo@chat.example", "bob", "bo@chat.example", 1),
+    ]
+    found = iter([[dict(zip(keys, row, strict=True)) for row in listed]])
+
+    async def query_all(
+        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **kw: Any
+    ) -> list[dict[str, Any]]:
+        rows = await record(sql, params, settings, **kw)
+        return next(found, rows)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", query_all)
+        await aliases.verified_ties("acme", ["ada@example.com", "bo@chat.example"], ch=client)
+    assert len(client.sent) == 3
+
+
 async def _org_deletion_count(client: _SettingsRecorder) -> None:
     """The count that closes an org's deletion once it reads zero."""
     record = Deletion(org="acme", stop_from=datetime(2026, 1, 1), d_s=0.0, step=org_delete.COUNT)
@@ -695,9 +734,14 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "directory spellings": lambda c: aliases.spellings("acme", "ada@example.com"),
     # The grants a widening's confirm hashes.
     "namespace grants": lambda c: direct_roles.namespace_grants("acme", "team"),
+    # Whether a person or a group holds a grant on a trusted caller's ceiling (whoami).
+    "ceiling people or groups granted": lambda c: (
+        ceiling_access.namespaces_granted_to_people_or_groups("acme", ["team"])
+    ),
     # The spellings naming a person, verified aliases too, whether one admits them, and the
     # check an alias write runs.
     "verified aliases": lambda c: aliases.verified_tie("acme", "ada", ch=c),
+    "list's verified ties": _list_ties,
     "alias admission": lambda c: alias_rows.admitted("acme", {("ada", "ada2@example.com")}, c),
     "alias claim check": lambda c: alias_rows.check(
         "acme", [AliasClaim("ada", "ada2@example.com", alias_rows.ADMIN, alias_rows.PENDING)]
@@ -1089,6 +1133,9 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ["billing"],
         ch=c,  # type: ignore[arg-type]
     ),
+    # The gate's label step decides every request on the first; a label check on the second.
+    "namespace label settings": lambda c: load_label_settings("acme"),
+    "namespace incarnations": lambda c: namespace_labels._incarnations("acme", ["team"]),
     # A namespace erasure's receipt counts the transcriptions it cuts by this read.
     "open transcriptions of an erased namespace": lambda c: ingestions.open_in_lane(
         "acme",

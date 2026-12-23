@@ -10,9 +10,12 @@ import getpass
 import os
 import sys
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from server.cli._ch import reads, revokes, run_connected
+
+if TYPE_CHECKING:
+    from server.auth.machines import Machine
 
 
 def register_bot_cli(sub: Any) -> None:
@@ -153,6 +156,14 @@ def register_bot_cli(sub: Any) -> None:
         f"principals its lists name (repeatable, at most {READS_AS_MAX_LABELS})",
     )
     p_create.add_argument(
+        "--audience-groups",
+        action="append",
+        default=[],
+        metavar="GROUP",
+        help="Group audience: a group whose membership this bot may check with "
+        "identity.members_in; repeatable",
+    )
+    p_create.add_argument(
         "--replace",
         action="store_true",
         help="Replace a bot of the same name; its earlier tokens end",
@@ -179,42 +190,86 @@ def _fail(message: str, code: int = 2) -> int:
     return code
 
 
-def _cmd_create(args: argparse.Namespace) -> int:
-    from server.auth import bot_flags, machines, revocation
-    from server.auth.grant_claims import NotClaimed
-    from server.core.errors import GrantBusyError
+def _bot_from_args(args: argparse.Namespace) -> tuple[bytes, Machine]:
+    """(the new private key to write, b"" without --generate-key; the bot row the
+    arguments describe). Raises OSError for an unreadable --public-key and ValueError
+    for a bot the arguments cannot make."""
+    from server.auth import machines
     from server.identity.app import account_admin
+
+    private, public = machines.generate_key() if args.generate_key else (b"", b"")
+    if args.public_key:
+        public = Path(args.public_key).read_bytes()
+    bot = account_admin.bot_from(
+        name=args.name,
+        org=args.org,
+        namespace_roles=args.namespace_role,
+        public_key_pem=public.decode(),
+        issuer=args.issuer,
+        audience=args.audience,
+        claims=args.claim,
+        agent_claim=args.agent_claim,
+        jwks_uri=args.jwks_uri,
+        max_token_s=args.max_token_age,
+        max_agents=args.max_agents,
+        max_access_token_s=args.max_access_token_ttl,
+        platform_admin=args.platform_admin,
+        read_only=args.read_only,
+        grants_only=args.grants_only is not None,
+        grants_only_max_role=args.grants_only or "viewer",
+        acting_for=args.acting_for,
+        require_audience=args.require_audience,
+        delegation=args.delegation,
+        redirect_uris=args.redirect_uri,
+        reads_as=args.reads_as,
+        audience_groups=args.audience_groups,
+    )
+    return private, bot
+
+
+def _print_created(args: argparse.Namespace, bot: Machine, replaced: Machine | None) -> None:
+    """Prints what the saved `bot` signs in with, what it carries, and what replacing
+    `replaced` (None: nothing replaced) ended."""
+    from server.auth import bot_flags, machines
     from server.settings import settings
 
     subject = machines.subject(args.name)
+    print(f"bot {args.name}: tokens for {subject} in {args.org}")
+    if bot.get("platform_admin", False):
+        print("  ! platform_admin: its tokens act in every org")
+    if bot["public_keys"]:
+        key_file = args.generate_key or "<its private key>"
+        print(f"  key:  LOOM_CLIENT_ID={args.name} LOOM_CLIENT_KEY_FILE={key_file}")
+    if bot["issuer"]:
+        print(f"  CI:   LOOM_CLIENT_ID={args.name} LOOM_WORKLOAD_AUDIENCE={args.audience}")
+    if flags := bot_flags.label(bot_flags.from_row(bot)):
+        print(f"  flags: {flags}")
+    if bot["delegation"]:
+        print(f"  delegation: {bot['delegation']}, back to {', '.join(bot['redirect_uris'])}")
+    if bot["reads_as"]:
+        print(f"  labels: {', '.join(bot['reads_as'])}")
+    if bot["audience_groups"]:
+        print(f"  audience groups: {', '.join(bot['audience_groups'])}")
+    if replaced is not None:
+        # A key rotation says what it cut; a delegating bot opens new tokens itself.
+        again = (
+            ", its delegation tokens included; it exchanges each person's grant again"
+            if bot_flags.from_row(replaced).delegation == "consented"
+            else ""
+        )
+        print(f"  earlier tokens of {subject} ended{again}")
+    if args.acting_for == "strict" and subject not in settings.trusted_callers_set:
+        print(f"  ! acting_for strict: add {subject} to trusted_callers for it to act for people")
+
+
+def _cmd_create(args: argparse.Namespace) -> int:
+    from server.auth import revocation
+    from server.auth.grant_claims import NotClaimed
+    from server.core.errors import GrantBusyError
+    from server.identity.app import account_admin
 
     try:
-        private, public = machines.generate_key() if args.generate_key else (b"", b"")
-        if args.public_key:
-            public = Path(args.public_key).read_bytes()
-        bot = account_admin.bot_from(
-            name=args.name,
-            org=args.org,
-            namespace_roles=args.namespace_role,
-            public_key_pem=public.decode(),
-            issuer=args.issuer,
-            audience=args.audience,
-            claims=args.claim,
-            agent_claim=args.agent_claim,
-            jwks_uri=args.jwks_uri,
-            max_token_s=args.max_token_age,
-            max_agents=args.max_agents,
-            max_access_token_s=args.max_access_token_ttl,
-            platform_admin=args.platform_admin,
-            read_only=args.read_only,
-            grants_only=args.grants_only is not None,
-            grants_only_max_role=args.grants_only or "viewer",
-            acting_for=args.acting_for,
-            require_audience=args.require_audience,
-            delegation=args.delegation,
-            redirect_uris=args.redirect_uri,
-            reads_as=args.reads_as,
-        )
+        private, bot = _bot_from_args(args)
     except (OSError, ValueError) as e:
         return _fail(str(e))
 
@@ -250,32 +305,7 @@ def _cmd_create(args: argparse.Namespace) -> int:
         except Exception:
             _drop(args.generate_key)
             raise
-        print(f"bot {args.name}: tokens for {subject} in {args.org}")
-        if bot.get("platform_admin", False):
-            print("  ! platform_admin: its tokens act in every org")
-        if bot["public_keys"]:
-            key_file = args.generate_key or "<its private key>"
-            print(f"  key:  LOOM_CLIENT_ID={args.name} LOOM_CLIENT_KEY_FILE={key_file}")
-        if bot["issuer"]:
-            print(f"  CI:   LOOM_CLIENT_ID={args.name} LOOM_WORKLOAD_AUDIENCE={args.audience}")
-        if flags := bot_flags.label(bot_flags.from_row(bot)):
-            print(f"  flags: {flags}")
-        if bot["delegation"]:
-            print(f"  delegation: {bot['delegation']}, back to {', '.join(bot['redirect_uris'])}")
-        if bot["reads_as"]:
-            print(f"  labels: {', '.join(bot['reads_as'])}")
-        if replaced is not None:
-            # A key rotation says what it cut; a delegating bot opens new tokens itself.
-            again = (
-                ", its delegation tokens included; it exchanges each person's grant again"
-                if bot_flags.from_row(replaced).delegation == "consented"
-                else ""
-            )
-            print(f"  earlier tokens of {subject} ended{again}")
-        if args.acting_for == "strict" and subject not in settings.trusted_callers_set:
-            print(
-                f"  ! acting_for strict: add {subject} to trusted_callers for it to act for people"
-            )
+        _print_created(args, bot, replaced)
         return 0
 
     return run_connected(_run, orgs=(args.org,))
@@ -301,8 +331,10 @@ def _cmd_list(args: argparse.Namespace) -> int:
             row_flags = bot_flags.from_row(r)
             flags = bot_flags.label(row_flags)
             labels = ", ".join(row_flags.reads_as)
+            groups = ", ".join(row_flags.audience_groups)
             shown = " + ".join(proofs) + limit + (f"  {flags}" if flags else "")
             shown += f"  labels: {labels}" if labels else ""
+            shown += f"  audience groups: {groups}" if groups else ""
             print(f"  {r['name']:<24} {state:<8} {r['org']:<16} {roles:<40} {shown}")
         return 0
 

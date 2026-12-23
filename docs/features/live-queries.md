@@ -2,8 +2,9 @@
 
 `live.query` runs the approved operations of a namespace's live sources and answers their
 current rows. A namespace admin registers a live source and approves its spec
-([register another ClickHouse](../guides/live-clickhouse-registration.md) or
-[a Postgres database](../guides/live-postgres-registration.md)); a reader of the
+([register another ClickHouse](../guides/live-clickhouse-registration.md),
+[a Postgres database](../guides/live-postgres-registration.md) or a
+[Prometheus-compatible API](../guides/live-promql-registration.md)); a reader of the
 namespace then calls the spec's operations by name, with typed parameters. One request
 holds up to 16 calls. They run in parallel, through the [live broker](../architecture/live-broker.md),
 and answer in request order, each with its own `status`. Where an admin turned it on, a
@@ -279,6 +280,7 @@ in every answer.
 | `unavailable`  |                           |                                                                                                          | Retry: the store that counts the source's calls did not answer, so nothing was sent.                                                                                                                                                                         |
 | `rate_limited` |                           |                                                                                                          | Retry after `retry_after_s`.                                                                                                                                                                                                                                 |
 | `cut_off`      | `deadline` or `bytes`     |                                                                                                          | Ask for a longer `deadline_ms`, fewer `fields` or a narrower call. A call cut at `bytes` keeps the rows read. A reduction cut off answers no groups, with the handle it read.                                                                                |
+| `cut_off`      | `series`                  |                                                                                                          | A PromQL call returned more series than the source's `max_series`: the first ones by their labels are kept, `truncated` is true and `rows_total` counts them all. Narrow the query's selectors or aggregate it ([PromQL sources](#promql-sources)).          |
 | `skipped`      | `budget`                  |                                                                                                          | Retry, or send fewer calls at once: the call waited until its deadline for a slot among the calls in flight, or the server held as many live rows as it may ([limits](#limits)).                                                                             |
 | `unavailable`  | `budget`                  |                                                                                                          | Retry after `retry_after_s`: Loom could not store the call's rows to reduce them.                                                                                                                                                                            |
 | `refused`      | `reply_budget_too_small`  | `min_reply_chars`, `bound_by`                                                                            | The call's first row does not fit the reply. Ask for fewer `fields`, or a larger `reply_chars` when `bound_by` is `call`.                                                                                                                                    |
@@ -645,6 +647,28 @@ leaves out its second table.
 | `too_complex`         | has a plan too large to check.                                          |
 | `unknown_identifier`  | names a column, table or function the source does not know.             |
 | `access_denied`       | reads what the source's database user may not read.                     |
+
+## PromQL sources
+
+A live source of engine `promql` is a Prometheus-compatible query API
+([guide](../guides/live-promql-registration.md)). Its operations are query templates of
+kind `range` or `instant`; a call sends `start`, `end` and `step` to a range operation:
+
+```bash
+loom live query team/metrics/request_rate service=api start=now-1h end=now step=60s
+```
+
+Before any request Loom adds the source's enforced label matchers to every selector of
+the query and checks the step, the points per series (`estimate.points`) and every range
+against the source's caps: a call past one reads `refused` with the fix in `text`, and
+`estimate_only` answers the points with nothing sent. Each row is one series: a range
+query answers `metric` and `values`, an instant one `metric`, `ts` and `value`. A
+returned series an enforced matcher contradicts is withheld: it is not returned, and
+`rows_total` does not count it. A call cut at `max_series` names in `rows_total` every
+series that passed the matchers, while its handle holds only the series kept, so the
+handle's `rows_total` and a page's `cut.remaining` count those alone. Where ad hoc text
+is on, a call may send `source` and `promql` in place of an operation, with the same
+checks.
 
 ## What the source sees
 
