@@ -8433,8 +8433,8 @@ class StorageSettings(BaseModel):
     # rows from, so a page should end well inside pg_commit_lock_timeout_ms, which a
     # commit queued behind a migration's ALTER waits. A memory with more revisions is a
     # page of its own, and a user page also scans the consolidated heads of those
-    # namespaces. It also bounds a page of a user erasure's verifier rewrite
-    # (`pg_verified_by.scrub`): the heads of any writer, and as many commits, that one
+    # namespaces. It also bounds a page of a user erasure's principal rewrite
+    # (`pg_memory_principals.scrub`): the heads of any writer, and as many commits, that one
     # transaction rewrites while holding those heads' locks, so a commit of one of them
     # waits for that page, and each page is followed by a wait for the publishers that
     # may still send a row it rewrote.

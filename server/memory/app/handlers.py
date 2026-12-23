@@ -1868,8 +1868,9 @@ async def handle_memory_clear(input: MemoryClearInput) -> MemoryClearOutput:
     """Bulk-tombstone for `memory.clear`.
 
     Defenses: a concrete `user_id` or `agent` other than `'-'` is required (`"*"` opens
-    an axis; a scope-less clear is `erasure.request_namespace`'s job), and
-    `confirm_subject` must match one (guard against UI-dropdown accidents).
+    an axis; a scope-less clear is the job of `erasure.request` with
+    `scope_type: namespace`), and `confirm_subject` must match one (guard against
+    UI-dropdown accidents).
 
     Same tombstone semantics as `memory.delete`.
     """

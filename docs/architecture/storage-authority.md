@@ -436,7 +436,7 @@ behind it waits no longer, and is tried five times; a step still refused is left
 process that migrates, since every writer sets the column.
 
 The journal holds each commit's payload, which only a redaction or a user erasure's
-verifier rewrite (`pg_verified_by.scrub`) changes, partitioned by the hour of
+principal rewrite (`pg_memory_principals.scrub`) changes, partitioned by the hour of
 `committed_at` (`memory_journal_YYYYMMDDHH`, UTC) with no default partition, so a commit
 whose hour has no partition fails. A server's boot adds the missing ones
 (`pg_journal.prepare`), and refuses to start when its current hour's partition cannot be
@@ -1233,16 +1233,16 @@ sections from ClickHouse with no barrier.
 A lane claims each delivery under a new token and a lease of
 `LOOM_PG_PUBLISH_LEASE_SECONDS` (5), renewed before each send, so a send starts no insert
 past its lease, an erasure waits out those leases, the fence of a redaction or of a user
-erasure's verifier rewrite (`pg_verified_by.scrub`), which both rewrite rows in place,
-ends them, and a target is cleared only under the claim's token. A commit's delivery has
-no sender before the first claim, so that claim's completion deletes it at once; one a
-claim took over from another sender stays settled until the retention sweep has waited
-that sender out. A writer that writes ClickHouse rows of its own under its commit's lease
-(a copy's follow-ups, `lifecycle.insert_versions_over_heads`) is its deliveries' first
-holder, for `LOOM_PG_PUBLISH_LEASE_SECONDS`, and hands them over to the lanes when it is
-done. It sends none of their memory or audit rows: once every follow-up returned, none of
-its inserts can still land, so its lease ends the insert bound ago and the lane sends
-their audit rows at once. The lane's claim takes a token past the writer's
+erasure's principal rewrite (`pg_memory_principals.scrub`), which both rewrite rows in
+place, ends them, and a target is cleared only under the claim's token. A commit's
+delivery has no sender before the first claim, so that claim's completion deletes it at
+once; one a claim took over from another sender stays settled until the retention sweep
+has waited that sender out. A writer that writes ClickHouse rows of its own under its
+commit's lease (a copy's follow-ups, `lifecycle.insert_versions_over_heads`) is its
+deliveries' first holder, for `LOOM_PG_PUBLISH_LEASE_SECONDS`, and hands them over to the
+lanes when it is done. It sends none of their memory or audit rows: once every follow-up
+returned, none of its inserts can still land, so its lease ends the insert bound ago and
+the lane sends their audit rows at once. The lane's claim takes a token past the writer's
 (`pg_memory.FIRST_TOKEN`), and a completion cannot tell a hand-over from a takeover by
 that token, so the delivery stays settled for the insert bound after the send even when
 nothing of the writer's is left to wait for. A send ClickHouse refuses goes again in
@@ -2318,30 +2318,34 @@ user on
 ([backup and recovery](../operations/backup-and-recovery.md#restoring-one-store)).
 
 Two steps of a user erasure rewrite rows of any writer in place rather than remove the
-user's own: `pg_verified_by.scrub` writes `<erased>` where a memory head or journal row
-names the user as its verifier, and `document_people.scrub` (`scrub_pg_document_people`)
-where a document head or owed row names the user in a people column. Each locks, by key,
-the heads of the organization naming the user and holds the locks until it commits. A
-commit of one of those heads, such as another writer's update of a memory the user
-checked or of a document that names the user, waits for that commit; a commit of any
-other head does not.
+user's own: `pg_memory_principals.scrub` writes `<erased>` where a memory head or journal
+row names the user as its verifier, the holder of its lock, who settled a conflict over
+it, or the writer of a memory not their own (a journal row in its payload and its `actor`
+column), and `document_people.scrub` (`scrub_pg_document_people`) where a document head or
+owed row names the user in a people column. Each locks, by key, the heads of the
+organization naming the user and holds the locks until it commits. A commit of one of
+those heads, such as another writer's update of a memory the user checked or locked or of
+a document that names the user, waits for that commit; a commit of any other head does
+not, nor does a commit of a memory whose earlier versions alone name the user.
 
-The verifier step scans the journal under no lock, then runs in pages: transactions of at
-most `pg_erasure_page_rows` heads, by key from the last one the page before locked, and
-as many of the commits whose journal rows name the user, by (namespace, seq). A page
+The principal step first reads whose memory each one is, and which memories carry a
+marker naming the user, from the heads, the journal and ClickHouse's history
+(`memory_names`). It scans the journal under no lock, then runs in pages: transactions of
+at most `pg_erasure_page_rows` heads, by key from the last one the page before locked,
+and as many of the commits whose journal rows name the user, by (namespace, seq). A page
 locks and rewrites its heads, reads by seq the journal rows committed since the last read
 (among them any that a commit of one of its heads wrote before the lock), then fences the
 deliveries of its batch of commits, locks their markers and late-stamped rows and
-rewrites their journal rows, so a commit of a head the user checked waits for one page,
-not for the rewrite. Each page then waits out the leases its fence read. Only the last
-page marks the step, so a Postgres restore to a point between two pages leaves the step
-to run again. A run that stopped between a page's commit and its wait left a publisher
-that may still send a row as it was, and the next run finds that row rewritten: before
-its first page, each run reads the latest `fenced_until` of the organization's
-deliveries, which a fence keeps until the insert bound has passed after it, and waits
-that out with the first page's leases, a redaction's or another erasure's fence included.
-A head that comes to name the user after its key was passed is counted by the census,
-and the resumed saga runs the step again.
+rewrites their journal rows, so a commit of a head that names the user waits for one
+page, not for the rewrite. Each page then waits out the leases its fence read. Only the
+last page marks the step, so a Postgres restore to a point between two pages leaves the
+step to run again. A run that stopped between a page's commit and its wait left a
+publisher that may still send a row as it was, and the next run finds that row
+rewritten: before its first page, each run reads the latest `fenced_until` of the
+organization's deliveries, which a fence keeps until the insert bound has passed after
+it, and waits that out with the first page's leases, a redaction's or another erasure's
+fence included. A head that comes to name the user after its key was passed is counted
+by the census, and the resumed saga runs the step again.
 
 The document step is one transaction that holds the locks of every document head naming
 the user, so its hold grows with the number of those heads, not with the scope, and a

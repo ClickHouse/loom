@@ -698,7 +698,19 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("delegation_consents.delete", _SILENT),
     ("stewardship.scrub", ((U, "loom.stewardship_events"),)),
     ("decision_reviews.scrub", ((U, "loom.decision_reviews"),)),
-    ("verified_by.scrub", ((U, "loom.memory"), (U, "loom.memory_versions"))),
+    # The checks and locks naming the user on any memory, then the versions they wrote of
+    # the memories not their own and the markers of the conflicts they settled.
+    (
+        "memory_principals.scrub",
+        (
+            (U, "loom.memory"),
+            (U, "loom.memory_versions"),
+            (U, "loom.memory"),
+            (U, "loom.memory_versions"),
+            (U, "loom.memory"),
+            (U, "loom.memory_versions"),
+        ),
+    ),
     (
         "source_rules.blank_requester",
         ((U, "loom.knowledge_source_rules"), (U, "loom.knowledge_source_changes")),

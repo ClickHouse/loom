@@ -268,8 +268,8 @@ def adopted(records: Sequence[ReviewRecord], row: RowFacts) -> list[ReviewRecord
     reviews writes (b); this build's attestations carry a projection's time or a standing
     actor's repeat. A projected `<erased>` actor (`human:<erased>`) is the records'
     `<erased>`, as a user erasure writes it in `verified_by`. An erasure completed by a
-    build without `verified_by.scrub` scrubbed the records but left the person's name in
-    `verified_by` until `loom erasure-re-verify --completed-since` with `--resume`
+    build that did not rewrite `verified_by` scrubbed the records but left the person's
+    name there until `loom erasure-re-verify --completed-since` with `--resume`
     rewrites it, so a repeat of theirs from before the erasure is adopted beside their
     `<erased>` record: it reads as a rollback build's attestation does, which must be
     folded. Callers find the upgrade record as the one not in `records`."""
