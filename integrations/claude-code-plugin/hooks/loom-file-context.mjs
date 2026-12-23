@@ -90,7 +90,8 @@
 // terms whose code refs point at the files that this agent context was not
 // told yet, at most FILE_ENTRIES a file, from the session's paths file with
 // no request and outside the lookups' limits; git is asked only when a ref
-// may point at one of the files. PreCompact forgets the terms told.
+// may point at one of the files. PreCompact forgets the terms told, and, off
+// the record too, the records the recalls showed (lib/shown-records.mjs).
 //
 //   LOOM_FILE_CONTEXT=off             disable
 //   LOOM_VOCABULARY=off               no team vocabulary (the install option `vocabulary`)
@@ -165,11 +166,13 @@ import {
   withoutHeld,
 } from "../lib/file-context.mjs";
 import { hookClient } from "../lib/hook-client.mjs";
+import { mayRecall } from "../lib/recall-gate.mjs";
 import { readCache } from "../lib/repo-due.mjs";
 import { resolveIndexedRepo } from "../lib/repo-scope.mjs";
 import { runLedgerEnabled } from "../lib/run-hook.mjs";
 import { firstEditIntent } from "../lib/run-intent.mjs";
-import { noRecallNow, offView } from "../lib/session-switches.mjs";
+import { offView } from "../lib/session-switches.mjs";
+import { clearShown } from "../lib/shown-records.mjs";
 import { readSessionState, writeSessionState } from "../lib/tmp-state.mjs";
 import {
   addSeen,
@@ -694,18 +697,20 @@ async function beforeEdit(payload, token, { intent, recall }) {
 
 async function answer(wait) {
   const firstEdit = INTENT && EVENT === "PreToolUse";
-  // The prompt hook tells team vocabulary whatever this hook's switch: a compaction
-  // forgets the terms told under it too.
+  // The recalls tell team vocabulary and show records whatever this hook's switch: a
+  // compaction forgets both under it too.
   const compact = EVENT === "PreCompact" && planeEnabled("memory");
   if (!ENABLED && !firstEdit && !compact) return undefined;
   const token = resolveToken();
   if (!token) return undefined;
   const payload = await readStdinJson();
-  // Off the record: nothing. A tool call of a `loom: no-recall` prompt: no
-  // lookup, while the run still records what it edits.
+  // Off the record too: records shown before the switch leave the context as well.
+  if (EVENT === "PreCompact") clearShown(payload.session_id);
+  // Off the record: nothing else. A call that may read no memory (lib/recall-gate.mjs):
+  // no lookup, while the run still records what it edits.
   const view = offView(payload);
   if (view.off) return undefined;
-  const recall = ENABLED && (EVENT === "PreCompact" || !noRecallNow(payload, view, EVENT));
+  const recall = ENABLED && (EVENT === "PreCompact" || mayRecall({ payload, kind: "file", view }).ok);
   if (EVENT === "PostToolUse") return recall ? afterRead(payload, token, wait) : undefined;
   if (EVENT !== "PreCompact") return beforeEdit(payload, token, { intent: firstEdit, recall });
   // Every agent context is told the team vocabulary terms again.

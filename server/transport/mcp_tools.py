@@ -26,6 +26,7 @@ from server.core.read_envelope import SERVED_STATES, UNREAD_REASONS, CoverageVie
 from server.core.ttl_cache import RECENT_USE_S, TtlCache
 from server.knowledge.api.models_discussion import DiscussionHit
 from server.knowledge.api.models_docset import ReplyFormat
+from server.knowledge.api.models_links import RELATIONS_MAX
 from server.knowledge.app.discussion_hits import evidence_labels, low_confidence_line, said_day
 from server.knowledge.domain import hidden_text, mark_notes
 from server.knowledge.domain.session_refs import (
@@ -74,6 +75,7 @@ from server.operations.toolsets import (
     resolve_toolset,
     toolset_parts,
 )
+from server.settings.catalog import LINKS_EXPAND_CEILING
 from server.transport.lean_results import lean_search_result
 from server.transport.mcp_config import (
     _DESTRUCTIVE_NAME_TOKENS,
@@ -289,12 +291,38 @@ _SHAPING_OPTIONS: dict[str, Any] = {
 }
 
 
+# loom_search's linked items, bounded as search.query bounds them; `authority` stays
+# unlisted, as on every links field.
+_EXPAND_OPTION: dict[str, Any] = {
+    "expand": {
+        "type": "object",
+        "properties": {
+            "links": {
+                "type": "object",
+                "properties": {
+                    "relations": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "minItems": 1,
+                        "maxItems": RELATIONS_MAX,
+                    },
+                    "limit": {"type": "integer", "minimum": 1, "maximum": LINKS_EXPAND_CEILING},
+                },
+            }
+        },
+        "description": (
+            "links: add each document hit's readable links under `linked`; ranking holds."
+        ),
+    }
+}
+
+
 # The loom_search fields a tier's listing leaves out, since the listing sits at its
 # ceiling; a call that sends one is still served. The coding and tasks tiers both leave
-# out the tag, section and shaping options and the live deadline; the coding tier also
-# leaves out the date window.
+# out the tag, section and shaping options, the live deadline and the linked items; the
+# coding tier also leaves out the date window.
 _UNLISTED_BY_BOTH_TIERS = frozenset(
-    {*_TAG_OPTIONS, *_SECTION_OPTIONS, *_SHAPING_OPTIONS, "live_deadline_ms"}
+    {*_TAG_OPTIONS, *_SECTION_OPTIONS, *_SHAPING_OPTIONS, *_EXPAND_OPTION, "live_deadline_ms"}
 )
 _UNLISTED_SEARCH_FIELDS: dict[str, frozenset[str]] = {
     "coding": _UNLISTED_BY_BOTH_TIERS | {"since", "until"},
@@ -438,6 +466,7 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                         ),
                     },
                     **_SECTION_OPTIONS,
+                    **_EXPAND_OPTION,
                     "bodies": {
                         "type": "string",
                         "enum": list(BODIES),
@@ -959,6 +988,22 @@ def _base_input_schema(op: Operation, *, context: bool) -> dict[str, Any]:
     return input_schema
 
 
+def _name_ops_in_descriptors(
+    descriptors: list[dict[str, Any]], listed: Set[str], *, writes: bool, full: bool
+) -> None:
+    """Render the ops each descriptor's text and field descriptions name for the listing
+    (`name_ops_for_listing`). ``full``: the profile sends output schemas, whose fields
+    are rendered too."""
+    schemas = ("inputSchema", "outputSchema") if full else ("inputSchema",)
+    for d in descriptors:
+        if d["name"] == LOOM_OP_TOOL_NAME:  # built for this listing already
+            continue
+        d["description"] = name_ops_for_listing(d["description"], listed, writes=writes)
+        for schema in schemas:
+            if schema in d:
+                d[schema] = _name_ops_in_fields(d[schema], listed, writes=writes)
+
+
 async def _tools_descriptor(
     *, schema_profile: str | None = None, toolset: str | None = None
 ) -> list[dict[str, Any]]:
@@ -1053,15 +1098,7 @@ async def _tools_descriptor(
         descriptors, _upfront_tools(settings.mcp_always_load_tools, toolset, profile)
     )
     _with_result_size_hints(descriptors)
-    # only the full profile sends output schemas
-    schemas = ("inputSchema", "outputSchema") if profile == "full" else ("inputSchema",)
-    for d in descriptors:
-        if d["name"] == LOOM_OP_TOOL_NAME:  # built for this listing already
-            continue
-        d["description"] = name_ops_for_listing(d["description"], listed, writes=writes)
-        for schema in schemas:
-            if schema in d:
-                d[schema] = _name_ops_in_fields(d[schema], listed, writes=writes)
+    _name_ops_in_descriptors(descriptors, listed, writes=writes, full=profile == "full")
     return apply_schema_profile(descriptors, profile)
 
 

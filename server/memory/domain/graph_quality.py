@@ -109,6 +109,18 @@ _SINGLE_VALUED_RELATIONS = {
 CODE_EDGE_RELATIONS = frozenset(
     {"imports", "modifies", "fixes", "causes", "blocked_by", "references", "touches"}
 )
+# The verbs that read as a fix: fix, resolve and patch, whose other forms share their
+# stem, and each form of null-check, since stemming changes only its head `null`
+# (`null checks` is stored as `null_checks`).
+_FIX_VERBS = (
+    "fix",
+    "resolve",
+    "patch",
+    "null_check",
+    "null_checks",
+    "null_checked",
+    "null_checking",
+)
 
 # Code entity-node kinds. A facet string is tagged with one of these when
 # emitted as a graph node so traversal can scope by kind ("only file nodes
@@ -159,11 +171,11 @@ def classify_code_concept(concept: str) -> str:
 def code_facet_relation(kind: str, fact_verbs: list[str]) -> str:
     """Pick the code edge relation for a (subject -> facet-node) edge.
 
-    `fact_verbs` are the canonical relation verbs the extractor already
-    emitted for the parent fact (e.g. "fixed", "broke"). When a fact verb
-    is itself a code relation we honor it; otherwise we fall back to the
-    kind's natural verb so the edge is still typed and traversable:
-      error -> 'fixes' if the fact reads as a fix, else 'causes'
+    `fact_verbs` are the parent fact's relation verbs as written, before
+    stemming (e.g. "fixes", "broke"). When a fact verb is itself a code
+    relation we honor it; otherwise we fall back to the kind's natural verb
+    so the edge is still typed and traversable:
+      error -> 'fixes' if a verb's stem reads as a fix, else 'causes'
       file  -> 'modifies'
       commit -> 'references'
       function/library -> 'references'
@@ -187,23 +199,21 @@ def code_facet_relation(kind: str, fact_verbs: list[str]) -> str:
         return "modifies"
     if kind == "error":
         # Heuristic: a fact whose verbs read like a resolution gets 'fixes',
-        # otherwise the error is something the work 'causes'/encountered.
-        _fix_verbs = {
-            "fix",
-            "fixed",
-            "resolve",
-            "resolved",
-            "patch",
-            "patched",
-            "null_check",
-            "null_checked",
-        }
-        if verbs & _fix_verbs:
+        # otherwise the error is something the work 'causes'/encountered. A verb
+        # compares as its stem, so each of its forms counts (`fixing`, `patches`).
+        if any(lemma_relation(v) in _fix_stems() for v in verbs):
             return "fixes"
         return "causes"
     if kind == "commit":
         return "references"
     return "references"
+
+
+@cache
+def _fix_stems() -> frozenset[str]:
+    """The stems of `_FIX_VERBS`, built on first use: `lemma_relation` imports the
+    stemmer's module, which imports this one."""
+    return frozenset(lemma_relation(v) for v in _FIX_VERBS)
 
 
 @dataclass(frozen=True)
@@ -251,6 +261,9 @@ MAX_TRIPLES_PER_ROW = 8  # not a setting: a wire bound of `relations`
 # The longest entity name kept, as written and once normalised. Longer text is not a
 # name, and a read binds names as query parameters, which ClickHouse caps at 128 KiB each.
 MAX_ENTITY_CHARS = 256  # not a setting: a wire bound of a triple's subject and object
+# The most entities a model names for one row: the entity extractor's and a decision
+# miner's prompts both ask for at most this many.
+MAX_ROW_ENTITIES = 8  # not a setting: the prompts state it to the model
 
 # Singularize the head noun so distinct-thing COUNTs don't split on
 # plural/singular surface forms ("data breach" vs "data breaches", "kit" vs
@@ -765,43 +778,38 @@ def lemma_relation(raw: str) -> str:
     return canonical_relation(canonicalize_verb(raw)).verb
 
 
+def triple_kept(subject: str, verb: str, obj: str) -> bool:
+    """Whether the triple writer keeps a triple, given in its stored form: a subject and a
+    verb of two characters or more (a copula stores as no verb) and an object."""
+    return len(subject) >= 2 and len(verb) >= 2 and bool(obj)
+
+
+def stored_triple(subject: str, verb: str, obj: str) -> tuple[str, str, str] | None:
+    """A (subject, verb, object) triple as the triple writer stores it, or None where it
+    drops it (`triple_kept`): the subject and object canonical (`the x` is `x`, `I` is
+    `user`), the verb stemmed once (`lemma_relation`)."""
+    triple = canonical_entity_text(subject), lemma_relation(verb), canonical_entity_text(obj)
+    return triple if triple_kept(*triple) else None
+
+
 CARDINALITY_ONE = "one"
 CARDINALITY_MANY = "many"
 
 
-def declared_cardinality(entries: Iterable[tuple[str, str]]) -> dict[str, str]:
-    """Fold (relation_verb, cardinality) ontology rows into LEMMA space.
+def is_single_valued_relation(relation: str, declared: Mapping[str, str] | None = None) -> bool:
+    """Whether a relation, in its stored form (`lemma_relation`, as triples hold it),
+    closes older different objects. It is not stemmed again: a stem of a stem can be
+    another verb (`founded_by` is stored `found_by`, which stems to `find_by`), so a
+    caller holding a verb as written stems it first.
 
-    The writer stores lemmatized verbs, so a declaration made against the
-    surface form ("works_at") must be probed with the stored form
-    ("work_at"). Blank or unknown cardinalities are dropped: an undeclared
-    verb falls through to the seed list, never to a guess."""
-    out: dict[str, str] = {}
-    for name, card in entries:
-        c = str(card or "").strip().lower()
-        if c not in (CARDINALITY_ONE, CARDINALITY_MANY):
-            continue
-        out[lemma_relation(str(name))] = c
-    return out
-
-
-def is_single_valued_relation(raw: str, declared: Mapping[str, str] | None = None) -> bool:
-    """Whether a relation should auto-close older different objects.
-
-    Membership is checked in LEMMA space: stored triples carry lemmatized
-    verbs ("works_at" -> "work_at"), and this gate is probed with those
-    stored forms — a surface-form set would never match, so interval
-    repair would never fire for exactly the relations listed here.
-
-    `declared` — the namespace's own relation cardinalities
-    (:func:`declared_cardinality`), consulted FIRST: a verb declared
-    ``many`` is multi-valued even if the seed list says otherwise, and a verb
-    declared ``one`` is single-valued whatever its surface.
+    `declared` — the namespace's own relation cardinalities by stored form
+    (`RelationMap.cardinality`), consulted FIRST: a verb declared ``many`` is
+    multi-valued even if the seed list says otherwise, and a verb declared ``one`` is
+    single-valued. The seed list is held in the stored form too.
     """
     global _SINGLE_VALUED_LEMMAS
     if _SINGLE_VALUED_LEMMAS is None:
         _SINGLE_VALUED_LEMMAS = {lemma_relation(v) for v in _SINGLE_VALUED_RELATIONS}
-    relation = lemma_relation(raw)
     if declared:
         card = declared.get(relation)
         if card == CARDINALITY_ONE:

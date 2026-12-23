@@ -193,7 +193,10 @@ def test_the_grant_read_folds_every_spelling_of_the_subject(
     monkeypatch.setattr(ch, "query_one", _recording)
     asyncio.run(grant_cache.grant_map(ORG, "Alice@X.io"))
     ((sql, params),) = seen
-    assert "loom.namespaces" in sql and "LIMIT" not in sql, "every spelling, none cut off"
+    assert "loom.namespaces" in sql, "every spelling of the registry"
+    assert sql.count("LIMIT") == 1 and "LIMIT {aliases:UInt32}" in sql, (
+        "every account spelling, none cut off; only the verified aliases read is bounded"
+    )
     assert "released_aliases" in sql, (
         "released accounts tie too (tests/integration/test_grant_cache_spellings.py)"
     )

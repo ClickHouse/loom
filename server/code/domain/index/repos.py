@@ -23,7 +23,8 @@ either:
         "git_extra_branches": "release/*",
         "git_proxy_identity": "", "forge": "",
         "classification": "standard", "indexer": "local",
-        "trunk": false, "inherits_trunk_access": true}]
+        "trunk": false, "inherits_trunk_access": true,
+        "audience_grants": ["group:eng"]}]
 
 Missing per-repo fields fall back to the scalar settings, so a second repo only declares
 what differs; an entry that names no `org` or `repo` while the scalar setting is empty
@@ -34,7 +35,10 @@ plus a live direct grant. `indexer: "external"` marks an entry another Loom inst
 indexes: this deployment starts no git for it (`externally_indexed`). `trunk: true` counts
 the entry as its repository's trunk, as an entry on `master` or `main` is (`is_trunk`);
 `inherits_trunk_access` says whether a branch entry takes its trunk's readers, and an entry
-that leaves it out takes the rule of docs/architecture/branch-inheritance.md. Every worker
+that leaves it out takes the rule of docs/architecture/branch-inheritance.md.
+`audience_grants` names the groups (`group:<id>`), or `public`, that read the repository
+under an audience (server/code/domain/audience.py); an entry that sets it owns the value,
+and an entry that leaves it out leaves it to the repository's maintainers. Every worker
 iterates ``configured_repos()`` per pass; a failure on one repo never blocks the others
 (each is wrapped by the caller).
 """
@@ -52,10 +56,12 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Final
 
+from server.code.domain.audience import AudienceGrantsError, parse_audience_grants
 from server.code.domain.index.compiler_tiers import TIER_PRODUCERS, normalize_producer
 from server.code.domain.inheritance import Blocked
 from server.core.diagnostics import public_diagnostics
 from server.core.errors import BackendUnavailableError, ValidationError
+from server.core.principals import PUBLIC
 from server.settings import Settings, settings
 from server.settings.catalog import GIT_PROXY_IDENTITY
 
@@ -196,6 +202,9 @@ class RepoConfig:
     # When the registry row was created; None for an operator entry. A registry trunk
     # counts only for the branches registered with or after it (`entry_index`).
     created_at: datetime | None = None
+    # The audiences the entry's `audience_grants` names (server/code/domain/audience.py),
+    # sorted; None when it sets no key, and the repository's maintainers own the value.
+    audience_grants: tuple[str, ...] | None = None
 
     def __post_init__(self) -> None:
         # every source of an entry (the JSON, a registry row, a branch) names a tier one way
@@ -352,6 +361,8 @@ def _default_checkout_dir(base: RepoConfig, ns: str) -> str:
 # (server/observability/metrics_gauges.py).
 _config_errors: dict[str, str] = {}
 _config_errors_logged: set[str] = set()
+# The keys of the errors that leave an entry served with no audience grants.
+_AUDIENCE_ERRORS = ("audience_grants:", "audience_public_restricted:")
 _config_evaluated = False
 
 
@@ -386,6 +397,12 @@ def config_errors_for(namespace: str) -> list[str]:
         if ns == namespace and kind != "entry":  # `entry:<i>` is an index, not a name
             out.append(msg)
     return out
+
+
+def audience_error_count() -> int:
+    """Operator entries served with no audience grants because their `audience_grants`
+    could not be used, as of the last `configured_repos()` call."""
+    return sum(k.startswith(_AUDIENCE_ERRORS) for k in _config_errors)
 
 
 def config_error_count() -> int | None:
@@ -559,6 +576,14 @@ def config_entry(org: str, namespace: str) -> RepoConfig | None:
     return next((c for c in config_entries() if (c.org, c.namespace) == (org, namespace)), None)
 
 
+def configured_audience_grants() -> dict[tuple[str, str], tuple[str, ...] | None]:
+    """Each operator entry's `audience_grants` by (org, namespace), as its configuration
+    sets them: before a registry restriction drops `public` from the list
+    (`_with_registry`), which changes what the entry serves and not the configuration.
+    What replicas of one configuration generation compare; never what decides a read."""
+    return {(c.org, c.namespace): c.audience_grants for c in _operator_entries()}
+
+
 @dataclass(frozen=True)
 class EntryIndex:
     """`config_entries()` by (org, namespace), each with the trunk whose readers it may take
@@ -692,11 +717,17 @@ def under_access(entry: RepoConfig, access: RepoConfig) -> RepoConfig:
     """Operator entry `entry` under its maintainer's access row: the row's classification
     and join rule win, and the entry keeps every other field, its token included."""
     restricted = access.classification == "restricted"
+    grants = entry.audience_grants
+    if restricted and grants:
+        # A restricted repository is never served to the public principal; the entry's
+        # groups still read it.
+        grants = tuple(g for g in grants if g != PUBLIC)
     return replace(
         entry,
         classification=access.classification,
         public=access.public and not restricted,
         org_readable=entry.org_readable and not restricted,
+        audience_grants=grants,
         access_source="registry",
         # A maintainer's decided value wins; an undecided row leaves the entry's own.
         inherits_trunk_access=entry.inherits_trunk_access
@@ -904,6 +935,7 @@ def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoC
         if indexer is None or proxy_identity is None or trunk_access is None:
             continue
         marked_trunk, inherits = trunk_access
+        audience_grants = _entry_audience(e, ns, classification, errors)
         # An externally indexed entry holds no clone, but entries on one `git_dir` are
         # read as branches of one repository (`trunk_entry`, the blame siblings): its
         # directory is checked as any entry's.
@@ -958,6 +990,7 @@ def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoC
                 indexer=indexer,
                 trunk=marked_trunk,
                 inherits_trunk_access=inherits,
+                audience_grants=audience_grants,
             )
         )
         repos[-1] = _own_token_only(repos[-1], str(e.get("github_token") or ""))
@@ -1117,6 +1150,33 @@ def _entry_trunk_access(
             errors[f"{key}:{ns}"] = f"code repo {ns} skipped: {key} takes true or false"
             return None
     return bool(values["trunk"]), values["inherits_trunk_access"]
+
+
+def _entry_audience(
+    e: dict[str, Any], ns: str, classification: str, errors: dict[str, str]
+) -> tuple[str, ...] | None:
+    """An entry's `audience_grants`, None when it sets no key. A value that is not a list
+    of audience grants, and `public` on a restricted entry, grant nothing (`()`), with the
+    reason in `errors`: the entry still owns the value, so no maintainer widens it."""
+    if "audience_grants" not in e:
+        return None
+    raw = e["audience_grants"]
+    try:
+        if not isinstance(raw, list) or not all(isinstance(v, str) for v in raw):
+            raise AudienceGrantsError("audience_grants_spelling", "a list of strings")
+        grants = parse_audience_grants(raw)
+    except AudienceGrantsError as err:
+        errors[f"audience_grants:{ns}"] = (
+            f"code repo {ns}: audience_grants {err.reason}: served with no audience grants"
+        )
+        return ()
+    if PUBLIC in grants and classification == "restricted":
+        errors[f"audience_public_restricted:{ns}"] = (
+            f"code repo {ns}: audience_grants names public on a restricted entry: served "
+            "with no audience grants"
+        )
+        return ()
+    return grants
 
 
 def _globs(raw: Any) -> tuple[str, ...]:

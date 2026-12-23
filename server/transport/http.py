@@ -331,6 +331,27 @@ def _begin_request(op: Operation, request: Request, response: Response) -> str:
     return request_id
 
 
+def _bind_token_identity(
+    op: Operation, request: Request, auth: AuthInfo | None, request_id: str
+) -> None:
+    """Bind who the verified token names before the body is read, as MCP binds it before
+    validation: a refusal's ledger row reads the token's org and pins from it. The token's
+    org then takes over what the request holds in the process's pools
+    (`admission.identify`): 429 SERVER_BUSY when a pool's tenant reserve refuses it."""
+    from server.auth.context import set_current_auth
+    from server.auth.single_user import bind_http_peer
+
+    set_current_auth(auth)
+    # The peer as uvicorn reports it, after the X-Forwarded-For of a trusted proxy
+    # (`single_user.reachable_only_locally`): whether the single user decides here.
+    bind_http_peer(request.client.host if request.client else "")
+    otel.stamp_token_identity(auth, op.name, request_id)
+    bind_claimed_class(auth)
+    # The token's org holds the request's slot and its body's bytes from here, so a
+    # process pool's tenant reserve refuses a heavy org before its body is read.
+    admission.identify(ratelimit.caller_org(auth))
+
+
 async def _parse_body(op: Operation, request: Request, request_id: str) -> Any:
     """The parsed JSON body, or a 400 (not JSON), ledgered with an empty body: it runs
     before the early rate charge, so it reads no store."""
@@ -615,10 +636,13 @@ def _hold_tenant_slot(
         ) from e
 
 
-async def _audience(op: Operation, request: Request, call: _HttpCall, payload: Any) -> reach.Reach:
-    """The call's reach (`gates.audience`): the body's `audience`, the `X-Loom-Audience`
-    header or the token's claim. A refusal (400, 403 or 422) is recorded on the ledger
-    and answered as raised."""
+async def _audience(
+    op: Operation, request: Request, call: _HttpCall, payload: Any
+) -> tuple[reach.Reach, str | None]:
+    """The call's reach and its coverage's `delegation` (`gates.audience`): the body's
+    `audience`, the `X-Loom-Audience` header or the token's claim. A refusal (400, 403,
+    422, or 503 for a bot row that cannot be read) is recorded on the ledger and answered
+    as raised."""
     try:
         return await gates.audience(
             op,
@@ -650,6 +674,7 @@ async def _authorize(
             org=getattr(payload, "org", None),
             namespace=getattr(payload, "namespace", None),
             auth=auth,
+            payload=payload,
         )
         identity["org"] = target.org or SENTINEL
         identity["namespace"] = target.register_namespace or SENTINEL
@@ -1113,20 +1138,7 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
         # learns no field errors, and never touches a tenant's rate-limit
         # bucket by naming its namespace.
         call.auth = auth = await _extract_auth(request)
-        # Bound before the body is read, as MCP binds it before validation:
-        # a refusal's ledger row reads the token's org and pins from it.
-        from server.auth.context import set_current_auth
-        from server.auth.single_user import bind_http_peer
-
-        set_current_auth(auth)
-        # The peer as uvicorn reports it, after the X-Forwarded-For of a trusted proxy
-        # (`single_user.reachable_only_locally`): whether the single user decides here.
-        bind_http_peer(request.client.host if request.client else "")
-        otel.stamp_token_identity(auth, op.name, request_id)
-        bind_claimed_class(auth)
-        # The token's org holds the request's slot and its body's bytes from here, so a
-        # process pool's tenant reserve refuses a heavy org before its body is read.
-        admission.identify(ratelimit.caller_org(auth))
+        _bind_token_identity(op, request, auth, request_id)
         # The parse runs before the charge: the body carries the class hint, so a bench
         # sweep draws the bench bucket. Nothing before the charge reads a store.
         body = await _parse_body(op, request, request_id)
@@ -1149,7 +1161,8 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
             # The token is verified: its `consumer` claim, else the body's field, else its class.
             bind_current_consumer(raw_body, auth)
             # The audience the call reads for, bound from the gate to the response.
-            slots.enter_context(reach.bound(await _audience(op, request, call, payload)))
+            bound, delegation = await _audience(op, request, call, payload)
+            slots.enter_context(reach.bound(bound, delegation=delegation))
 
             # The shared admission sequence (server/transport/gates.py): authorization,
             # the namespace tier, what an admitted call leaves, read scope, policy.

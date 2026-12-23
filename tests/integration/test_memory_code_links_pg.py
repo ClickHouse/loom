@@ -2,8 +2,9 @@
 holds, against a git repository indexed in a live ClickHouse and a Postgres database of
 the test's own. A `repo:`-tagged head committed and published is linked on a pass, a
 rewrite relinks it and a delete drops its links; a link made from a committed head whose
-row is not yet published stays through the sweep's check, which reads Postgres; and the
-writes of three orgs are linked in one pass. Skips without LOOM_CH_HOST or LOOM_PG_DSN."""
+row is not yet published stays through the sweep's check, which reads Postgres; the writes
+of three orgs are linked in one pass; and `memory.for_file` in the code namespace itself
+serves the state of a link. Skips without LOOM_CH_HOST or LOOM_PG_DSN."""
 
 from __future__ import annotations
 
@@ -53,6 +54,8 @@ class World:
     ch: Any
     orgs: list[str]
     queue_start: Any
+    repo: Repo
+    code: dict[str, str]  # each org's code namespace
 
 
 @pytest.fixture
@@ -107,7 +110,8 @@ async def world(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator
             set_registry_repos(entries, frozenset())
             for cfg in entries:
                 await index_commit(cfg.org, cfg.namespace, repo, sha, [PATH])
-            yield World(pool, ch, orgs, await link_store.queue_tail())
+            code = {cfg.org: cfg.namespace for cfg in entries}
+            yield World(pool, ch, orgs, await link_store.queue_tail(), repo, code)
         finally:
             set_registry_repos([], frozenset())
             await ch.disconnect()
@@ -123,10 +127,11 @@ async def _commit(
     version: int,
     published: bool = True,
     deleted: bool = False,
+    **over: Any,
 ) -> None:
     """A `repo:`-tagged write of the key as a commit stores its head, sealed under the
     memory's content key, and as its publication writes its `loom.memory` row when
-    `published`."""
+    `published`; `over` sets other columns of the row."""
     from server.code.domain.index.remote import repo_tag
 
     when = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
@@ -135,9 +140,10 @@ async def _commit(
         "memory_key": "notes/reader", "memory_id": memory_id, "memory_type": "semantic",
         "value": value, "version": version, "tags": [repo_tag(REMOTE)], "files": [PATH],
         "status": "active", "tombstoned_at": when if deleted else None,
-        "content_sha256": sha256_value(value), "updated_at": when,
+        "content_sha256": sha256_value(value), "created_at": when, "updated_at": when,
+        "confidence": 1.0, **over,
     }  # fmt: skip
-    ref = (org, MEM, uuid.UUID(memory_id))
+    ref = (org, row["namespace"], uuid.UUID(memory_id))
     async with world.pool.acquire() as conn, conn.transaction():
         key = (await content_keys.keys_for(conn, [ref]))[ref]
         await conn.execute(
@@ -217,3 +223,17 @@ async def test_the_writes_of_three_orgs_are_linked_in_one_pass(world: World) -> 
     for org, mid in zip(world.orgs, mids, strict=True):
         assert await _links(org, mid) == [(PATH, READ_ROWS, "fresh")]
     assert result.linked >= 3
+
+
+async def test_for_file_in_the_code_namespace_shows_the_state(world: World) -> None:
+    from server.memory.api.models_for_file import MemoryForFileInput
+    from server.memory.app.for_file import handle_memory_for_file
+
+    org, mid = world.orgs[0], str(uuid.uuid4())
+    code = world.code[org]
+    # the text names the file by its path, so a read with no link to show marks it `unlinked`
+    text = f"`Reader.read_rows` in {PATH} returns its limit."
+    await _commit(world, org, mid, text, version=1, namespace=code)
+    await _pass(world)
+    out = await handle_memory_for_file(MemoryForFileInput(org=org, namespace=code, path=PATH))
+    assert [(h.memory_key, h.code_state) for h in out.hits] == [("notes/reader", "fresh")]

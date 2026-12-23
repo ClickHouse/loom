@@ -61,6 +61,10 @@ before ClickHouse applies it; watch `system.mutations`.
   ends early, at the last memory it embedded or left out, and its `next_cursor` goes on from
   there. One that neither embedded nor left out a memory by then, or that would start with a
   minute or less left, fails with 504: run it again, with a smaller `limit` if it fails again.
+  To check one memory after `loom reembed` or `memory.reindex`, read it with
+  `loom call memory.get --org <org> --namespace <ns> memory_key=<key> include_embedding_models:=true`:
+  `embedding_models` lists the models holding a vector of its current text, and vector
+  search finds it only when the configured model is among them.
 - **A model of another width.** On ClickHouse 26.8 or later a fresh install codes its
   vector columns (`Quantized`) where `enable_quantized_codec` can be on
   ([ClickHouse](../architecture/clickhouse.md#gated-clickhouse-settings)), and a coded
@@ -269,18 +273,25 @@ Postgres, so such a run needs `LOOM_PG_DSN`, and without it ends with that error
 first completed user saga.
 
 For a completed user saga, `--completed-since` also counts the memories of any writer that
-name the user as their verifier in an attestation made before the census, which an erasure
-run by a build without `verified_by.scrub` left, and with `--resume` rewrites them to
-`<erased>` through the saga's `pg_verified_by.scrub` and `verified_by.scrub` steps, bounded
-to that time ([the saga](../features/memory/retention-and-erasure.md#the-saga)). Every user
-erasure such a build completed left them, so after upgrading run it from the oldest
-completed user saga the ledger holds, at most 90 days back. A user erasure older than that
-is reached only by issuing its `erasure.request` again, which starts a new saga: it erases
-everything the user holds then, what they wrote after the first erasure included.
+name the user from before the census as their verifier, the holder of their lock or who
+settled a conflict over them, or as the writer of a version of a memory not their own,
+which an erasure run by a build without `memory_principals.scrub` left, and with
+`--resume` rewrites them to `<erased>` through the saga's `pg_memory_principals.scrub` and
+`memory_principals.scrub` steps, bounded to that time
+([the saga](../features/memory/retention-and-erasure.md#the-saga)). Every user erasure
+such a build completed left them, so after upgrading run it from the oldest completed user
+saga the ledger holds, at most 90 days back. A user erasure older than that is reached
+only by issuing its `erasure.request` again, which starts a new saga: it erases
+everything the user holds then, what they wrote after the first erasure included. The
+command judges whose memory it is when it runs, as the saga did: when another principal
+revised a memory after the erasure left it as the user's own, the memory is that
+principal's, and the user's versions of it are counted and rewritten too. Nothing else
+rewrites them: they keep the user's name until a run after that revision, and only while
+the ledger holds the saga.
 
 The repair reads the user's spellings from the directory when it runs, as the saga's
 census does, and once a user saga has run `personal.retire` the directory ties the user to
-their user id alone. An attestation, or a name in a document, made under another spelling
+their user id alone. A name on a memory or in a document under another spelling
 the person used, such as the address they signed in with, is then neither counted nor
 rewritten by `--completed-since`. Issue an `erasure.request` with that spelling as its
 `user_id` to reach it: that saga also erases what is filed under the spelling.

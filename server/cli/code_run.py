@@ -16,8 +16,8 @@ from typing import Any
 from server.cli._ch import ClickHouseUnreachable, connect_declared, disconnect, reads
 from server.cli._client import printed_command, session_words
 from server.cli._proc import TERMINATED_EXIT, Terminated, cancel_on_sigterm
+from server.cli.dispatch import one_line_exit
 from server.code.app.index.repo_modes import repo_umask
-from server.core.retirement import unfinished
 
 log = logging.getLogger("loom.cli.code")
 
@@ -331,9 +331,17 @@ def _run(
             rc = asyncio.run(cancel_on_sigterm(_then_disconnect(coro)))
         return rc
     except BaseException as e:
-        rc = 130 if isinstance(e, KeyboardInterrupt) else 1
+        # An exit says its own why. `loom` prints an error `one_line_exit` names as one line
+        # and exits with its code, so this logs no traceback for it and records that code.
+        one_line = None if isinstance(e, KeyboardInterrupt | SystemExit) else one_line_exit(e)
         if isinstance(e, Terminated):
             rc = TERMINATED_EXIT
+        elif isinstance(e, KeyboardInterrupt):
+            rc = 130
+        elif one_line is not None:
+            rc = one_line[0]
+        else:
+            rc = 1
         _stamp(span, "loom.cli.error", f"{type(e).__name__}: {e}"[:300])
         if isinstance(e, Terminated):
             log.warning("cli.code.%s: terminated", name)
@@ -342,8 +350,7 @@ def _run(
             print(f"loom code {name}: {str(e.code).strip()}", file=sys.stderr)
             rc = unreachable
             return rc
-        # An exit says its own why; `_dispatch` prints a failed shutdown in one line.
-        if not isinstance(e, KeyboardInterrupt | SystemExit) and not unfinished(e):
+        if one_line is None and not isinstance(e, KeyboardInterrupt | SystemExit):
             log.exception("cli.code.%s: failed", name)
         raise
     finally:

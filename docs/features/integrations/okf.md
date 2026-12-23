@@ -160,22 +160,28 @@ export listed, so it is a namespace with no rows left. That is the layout `loom 
 without `--namespace` writes, and `loom lint DIR` checks each folder of it (with
 `--json`, one document keyed by namespace).
 
-Before writing, the import reads the live rows it may write (the `--agent` identity's, or
-every writer's without it) and skips every concept whose row already holds what the write
-would send: the value (`content_sha256`), type, tags, confidence, `valid_at`, `valid_to`,
-`source_trace` and `source_class` (the declared class, else `imported`), and the entities
-when the bundle carries them. A row no import wrote (its `source_trace` is not `okf:`),
-such as the source row when a bundle comes back to the namespace it was exported from, is
-compared without the import's own marks: its trace, the `imported` class that trace
-implies and the `okf:` tags, and its value also counts as unchanged when the file's body
-is the one the export wrote, though it could not carry the value exactly (outer
-whitespace, the value's own `# <title>` line). So an unedited round trip writes nothing,
-and an edited concept rewrites its row, as `imported` with the importer as actor, with
-the value as the file reads (without the outer whitespace, the leading `# <title>` line
-or a `# Related` section the value held; the earlier version stays in `memory.history`).
-Edits that travel only as `okf:` tags or a removed class (a changed `status` or
-`stale_after`, dropping a declared `source_class`) are not compared on such a row, and a
-concept with `sources:` rewrites it on every run, as below.
+Before writing, the import reads the live rows and pending proposals it may write (the
+`--agent` identity's, or every writer's without it) and skips every concept whose row
+already holds what the write would send: the value (`content_sha256`), type, tags,
+confidence, `valid_at`, `valid_to`, `source_trace` and `source_class` (the declared class,
+else `imported`), and the entities when the bundle carries them. The
+[tags the server owns](../../concepts/memory.md#how-the-state-is-stored) are compared on
+neither side, because the target drops them from a write and keeps its own: a copy carries
+no record status or set-aside from the source, and no `decision:owner:` or
+`decision:maker:` tag. A `procedural` concept whose value is not a procedure body counts
+as unchanged on the `semantic` row tagged `retyped_from:procedural` that the target stores
+for it. A row no import wrote (its `source_trace` is not `okf:`), such as the source row
+when a bundle comes back to the namespace it was exported from, is compared without the
+import's own marks: its trace, the `imported` class that trace implies and the `okf:`
+tags, and its value also counts as unchanged when the file's body is the one the export
+wrote, though it could not carry the value exactly (outer whitespace, the value's own
+`# <title>` line). So an unedited round trip writes nothing, and an edited concept
+rewrites its row, as `imported` with the importer as actor, with the value as the file
+reads (without the outer whitespace, the leading `# <title>` line or a `# Related` section
+the value held; the earlier version stays in `memory.history`). Edits that travel only as
+`okf:` tags or a removed class (a changed `status` or `stale_after`, dropping a declared
+`source_class`) are not compared on such a row, and a concept with `sources:` rewrites it
+on every run, as below.
 
 A row no import wrote that Loom changed after the export (its `updated_at` later than the
 file's `loom.updated_at`) is not written, so the import does not undo that change: it
@@ -205,9 +211,20 @@ them:
 - a concept the target merges into another key, which is sent again on every run and
   reinforces that row (counted as merged);
 - a concept whose [text was deleted at the target](#a-text-deleted-at-the-target), which
-  is sent again on every run and refused;
-- a concept the target stores as a proposal, which is sent again on every run until an
-  administrator accepts it (counted as stored as a proposal).
+  is sent again on every run and refused.
+
+A concept the target stores as a proposal is not among them. While the proposal is pending
+and holds what the write would send, each run counts the concept as unchanged, sends
+nothing and names its key again among the writes that wait for an administrator. A pending
+proposal whose concept changed in the bundle is sent as a proposal (`proposed`): it then
+holds the new content, is counted as stored as a proposal and still waits. Both hold for
+every caller, also one the review rule does not cover (a person, or anyone once the rule
+is off): only `memory.proposal_decide` moves a fact out of its trial, and the target
+refuses a write that would serve a proposal without that decision. A concept whose
+proposal an administrator rejected reads as new to the next run. Under the review rule
+that run proposes it again (counted as stored as a proposal) and it then waits like any
+pending proposal; from a caller the rule does not cover the target refuses the write, and
+each run counts the concept as failed.
 
 The last line counts the target rows written, stored as proposals, unchanged, merged and
 failed, and the concepts refused by a previous deletion. A concept the target refuses
@@ -231,17 +248,17 @@ vector and is not searchable
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `--verify`        | re-attest concepts whose frontmatter carries a `human:` verification, through `memory.verify`, **as the importing caller**                                                                                                                                                                                                                              |
 | `--keep-sessions` | write each concept under the session in its `loom.session_id`, so a key that lived under several sessions stays several rows; `--session-id` is the fallback                                                                                                                                                                                            |
-| `--dry-run`       | plan the writes against the target's live rows (it reads them) without sending any write; with `--prune`, list the rows it would delete and the links it would retract                                                                                                                                                                                  |
+| `--dry-run`       | plan the writes against the target's live rows and pending proposals (it reads them) without sending any write; with `--prune`, list the rows it would delete and the links it would retract                                                                                                                                                            |
 | `--prune`         | delete the rows an earlier import with this `--agent` wrote (an `okf:` `source_trace`), with the token this run sends or with none when it sends none, whose key is no longer in the bundle, through `memory.delete_version`; needs `--agent`; also retracts the links it wrote that are no longer in the bundle ([below](#links-that-left-the-bundle)) |
 
 Each bundle imported into a namespace with `--prune` needs an `--agent` of its own: prune
-deletes the rows of that agent with an `okf:` trace that the bundle lacks, written with the
-token this run sends (or without one, when it sends none). `--prune` refuses a bundle with
-no concepts (unless it is a namespace's folder imported through the folder that holds it)
-and one whose concept files do not hash to the root index's `loom.corpus_digest`, so a
-hand-edited bundle never drives
-deletes. A bundle whose root index does not carry `loom.complete: true` is written but not
-pruned.
+deletes the rows of that agent with an `okf:` trace that the bundle lacks, written with
+the token this run sends (or without one, when it sends none). A pending proposal is such
+a row: one an earlier import wrote whose key has left the bundle is withdrawn and counted
+as pruned. `--prune` refuses a bundle with no concepts (unless it is a namespace's folder
+imported through the folder that holds it) and one whose concept files do not hash to the
+root index's `loom.corpus_digest`, so a hand-edited bundle never drives deletes. A bundle
+whose root index does not carry `loom.complete: true` is written but not pruned.
 Export writes the marker only when it read every row: every row `memory.keys` reads in
 one statement after the listing was listed, and every listed row came back from
 `memory.bulk_get`. Never when it stopped at `--limit`, with `--include-tombstoned` (which
@@ -276,9 +293,31 @@ deleted anything at the target:
 `--dry-run` shows neither, because it sends no write: it lists the concept among the rows
 it would write, and the old copy of a renamed key among the rows it would delete.
 
-A raw chunk that holds the deleted text is refused too, and with it the whole
-`memory.import_evidence` call that carries it: the import counts every chunk of that call
-as failed and exits 1. `--no-evidence` leaves the evidence out.
+A raw chunk or a session digest that holds the deleted text is left out the same way.
+`memory.import_evidence` writes the other chunks and digests of the call and names the
+ones it left out: a chunk in `forgotten_chunks` as `session_id:chunk_index`, a digest
+in `forgotten_digests` as its `session_id`. The import prints the file of each, as it
+does for a concept, and counts them on its evidence line, apart from the skipped and
+the failed. An item left out fails no run:
+
+```text
+  skipped evidence/sess-a/00000.md: refused by a previous deletion
+  evidence: 1/2 raw chunks (1 links), 0/0 session digests re-embedded by the server, 1 refused by a previous deletion
+```
+
+The id names a session and an index, not a file. Where two files of the bundle hold one
+id and the target left out the chunk of one, the line names both:
+`skipped one of <file>, <file>: refused by a previous deletion`.
+
+A chunk left out gets no vector, no row and no link. Each run sends it again, until
+the file the import names leaves the bundle or `--no-evidence` leaves the evidence out.
+
+The target reads a call by halves to find each refused item, so a call answers more
+slowly the more of its items are refused, and one where many are can pass the import's
+request timeout of 60 seconds: the import then counts every item of that call as failed
+and exits 1. A call that never answers names no file. Import with `--no-evidence`, or
+take the evidence files that hold the deleted text out of the bundle, which also ends
+the cost.
 
 ### Links that left the bundle
 

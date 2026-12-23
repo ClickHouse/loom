@@ -219,8 +219,12 @@ GENERIC_SQL_EXCLUSIONS = {
         ("", "DELETE FROM", "{CELL_TABLE}"): 1,
     },
     "server/core/namespace_write_marks.py": {("", "INSERT INTO", "{KEYS_TABLE}"): 1},
-    # The governance outbox: a removal's or a governance change's record, never a control.
-    "server/core/store/governance_outbox.py": {("", "INSERT INTO", "{TABLE}"): 1},
+    # The governance outbox: a removal's or a governance change's record, never a control,
+    # and the journal drainer's delete of a day the journal holds.
+    "server/core/store/governance_outbox.py": {
+        ("", "INSERT INTO", "{TABLE}"): 1,
+        ("", "DELETE FROM", "{TABLE}"): 1,
+    },
     "server/core/schema/migrate_lease.py": {("", "CREATE TABLE IF NOT EXISTS", "{LOCK_TABLE}"): 1},
     "server/core/schema/pg_migrate.py": {
         ("_ledger", "CREATE TABLE IF NOT EXISTS", "{schema}"): 1,
@@ -297,6 +301,21 @@ GENERIC_SQL_EXCLUSIONS = {
         ("backfill_step", "UPDATE", "{set_clause}"): 1
     },
     "server/erasure/workers/retention_restamp.py": {("_submit", "UPDATE", "{set_clause}"): 1},
+    # The retention ledgers' entries a native backup's restore resets, each ledger its own
+    # statement (`RESTORE_RESETS`).
+    "server/storage/retention_state.py": {("_reset_sql", "INSERT INTO", "{table}"): 1},
+    # The fold of one partition's patch parts, which the fold worker and `loom backup`
+    # share.
+    "server/core/patch_parts.py": {("fold", "ALTER TABLE", "{table}"): 1},
+    # A native backup's restore into a fresh database: each table of a group emptied of
+    # what the restore's own migrate wrote into it, and each table the retention settings
+    # manage given the TTL it carried in the backup, read from a copy of its definition
+    # there that the restore created and drops.
+    "server/core/backup_groups.py": {("truncate_statement", "TRUNCATE TABLE", "{table}"): 1},
+    "server/cli/backup.py": {
+        ("_take_backup_definitions", "ALTER TABLE", "{table}"): 1,
+        ("_take_backup_definitions", "DROP TABLE IF EXISTS", "{copy}"): 1,
+    },
     "server/knowledge/store/pg_suites.py": {
         ("_insert_sql", "INSERT INTO", "{table}"): 1,
     },
@@ -329,9 +348,9 @@ GENERIC_SQL_EXCLUSIONS = {
     # retirement, with its retirement queue and exclusion lists, push setup delete and
     # mirror forget, each on its own table; the knowledge reports' and the corrections'
     # pages, a delete by namespace, a delete and a clear by user (`_REPORTS`,
-    # loom.knowledge_reports; `_CORRECTIONS`, loom.corrections); a user erasure's verifier
-    # rewrite of the memory heads and journal rows naming the user (`_VERIFIER_HEADS`,
-    # loom.memory_current; `_VERIFIER_JOURNAL`, loom.memory_journal).
+    # loom.knowledge_reports; `_CORRECTIONS`, loom.corrections); a user erasure's principal
+    # rewrite of the memory heads and journal rows naming the user (`_MEMORY_HEADS`,
+    # loom.memory_current; `_MEMORY_JOURNAL`, loom.memory_journal).
     "server/erasure/store/steps_pg.py": {
         ("_delete_worker_metadata", "DELETE FROM", "{table}"): 1,
         ("delete_pg_suites_by_namespace", "DELETE FROM", "{table}"): 1,
@@ -379,6 +398,9 @@ GENERIC_SQL_EXCLUSIONS = {
         ("", "INSERT INTO", "{LINK_TABLE}"): 1,
         ("", "INSERT INTO", "{ALIAS_TABLE}"): 1,
     },
+    # The audit chain's markers of the read receipts a delete removes (`MARKERS`,
+    # loom.audit_removal_markers), written before each receipt delete.
+    "server/erasure/store/removal_markers.py": {("_insert_sql", "INSERT INTO", "{MARKERS}"): 1},
     # A revocation purge's deletes of read receipts, over the two receipt tables (`TABLE`,
     # loom.read_receipts; `PRIVATE_TABLE`, loom.read_receipts_private).
     "server/memory/store/read_receipts.py": {
@@ -451,14 +473,14 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/insights/domain/provider_prepared_ddl.py": {
         ("prepared_ddl", "CREATE TABLE", "loom.{prepared}"): 1
     },
-    "server/insights/store/provider_cache.py": {
-        ("invalidate_staged_cache", "TRUNCATE TABLE", "loom.{names.target}"): 1
-    },
     # A provider rebuild's private copies, by journaled UUID after a publish and by the
     # job's id in name and comment when a failed change is discarded.
     "server/insights/store/provider_cleanup.py": {
         ("cleanup_rebuild_copies", "DROP TABLE IF EXISTS", "{db}"): 1,
         ("discard_rebuild_copies", "DROP TABLE IF EXISTS", "{db}"): 1,
+    },
+    "server/insights/store/provider_empty_twins.py": {
+        ("empty_staged_twin", "TRUNCATE TABLE", "loom.{names.target}"): 1
     },
     "server/insights/store/provider_participants.py": {("", "ALTER TABLE", "{TABLE}"): 1},
     "server/insights/store/provider_prefix.py": {
@@ -543,6 +565,11 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/knowledge/store/chunks.py": {
         ("_record_supersessions", "INSERT INTO", "{SUPERSESSIONS_TABLE}"): 1
     },
+    # An `ivf` build's deletes: the coded copy rows its rewrite moved (`COPY_TABLE`,
+    # loom.chunk_ivf), and the centroid generations below the serving one (`TABLE`,
+    # loom.vector_centroids).
+    "server/knowledge/store/vector_copy.py": {("", "DELETE FROM", "{COPY_TABLE}"): 1},
+    "server/knowledge/store/vector_centroids.py": {("", "DELETE FROM", "{TABLE}"): 1},
     # Account erasure deletes only the connected registry, not cell control rows.
     "server/knowledge/store/connected_accounts.py": {("erase", "DELETE FROM", "{TABLE}"): 1},
     "server/knowledge/store/conversations.py": {

@@ -20,8 +20,10 @@ Inside a container the settings are the container's environment. From a
 checkout, `loom` first loads the `.env` in the working directory (or the file
 `LOOM_ENV_FILE` names; empty for none) into the environment the way compose's
 `env_file` does, without overriding variables your shell already exports. That
-matters for provider keys: an embedding command run from a checkout without
-them would fall back to the fake embedder and write unusable vectors.
+matters for provider keys: an embedding command run from a checkout without the
+key its embedder needs stops with an error that names the key, and writes nothing.
+A file it cannot read or decode, or with a value the environment refuses (a NUL
+byte), stops the command with exit code 2 and `✗ cannot load <file>: <error>`.
 
 Commands fall into three kinds:
 
@@ -176,8 +178,8 @@ Commands fall into three kinds:
   with only the SDK installed), so the server package's `loom` needs
   `pip install clickhouse-loom` for them. `loom` hands their arguments to the SDK before
   it loads a checkout's `.env`, so the checkout's `LOOM_BASE_URL` and `LOOM_API_KEY` do
-  not replace your own session. They are the first rows of the [table](#commands), from
-  `loom login`, as the help of `loom` lists them first.
+  not replace your own session. They follow `loom compliance` at the top of the
+  [table](#commands), from `loom login`, as the help of `loom` lists them.
   - `loom login [--server URL] [--profile NAME] [--no-browser] [--org ORG [--wait S]]`
     signs in with a one-time code, with `--org` at that org's
     [cell](../architecture/cells.md), as the router's lookup names it. `--server` takes
@@ -545,9 +547,16 @@ call in an org other than the one the route answers, a server that answers the r
 or a token the route refuses 403 (an end user's) sends no namespace, and the command says
 on standard error to pass `--namespace`; any other refusal of the route fails the command.
 A name the installed SDK's op table lacks is refused (exit 2) with a line that names
-`loom call --list` and `loom call /v1/<name>`. A target that starts with `/` is sent as
+`loom call --list` and `loom call /v1/<name>`, or, under an audience, says that route is
+refused until the SDK knows the op. A target that starts with `/` is sent as
 given, as a GET without a body and a POST with one: its `name=text` is sent as text and
-its `name:=json` as a JSON value, and nothing is typed, read from a file or checked.
+its `name:=json` as a JSON value, and nothing is typed or read from a file. A POST to
+`/v1/<op>` of an op the installed SDK knows is sent as `loom call <op>` sends it, but
+with the body as given and outside the ambient run `LOOM_AUTO_RUN=1` binds: it carries
+the audience, and its answer is checked as below. Under an
+audience, `--audience` or `LOOM_AUDIENCE`, a POST to `/v1/<name>` of an op the installed
+SDK lacks is refused before any request (exit 2), since no answer of it can be checked
+against the audience; `--audience ''` calls it without one.
 
 `--run-id ID` labels an op call with a [run](../features/runs.md#what-is-listed) through
 the `X-Loom-Run-Id` header and is refused with a `/path`. `--show-request-id` prints
@@ -600,7 +609,8 @@ serve that section, the command prints the fields the installed SDK knows (how e
 written, its type, `required`, its values) with the role the op needs and its maturity, or
 `contract <n> (<maturity>)` once the op's schema is pinned, and the reason on standard
 error. `loom call --list [PREFIX]` prints the server's operations with the role each needs
-and marks one the installed SDK lacks with the route to call it by; when the server's list
+and marks one the installed SDK lacks with the route to call it by, or, under an audience,
+as not callable by its route; when the server's list
 cannot be read it prints the installed table, with one line on standard error. Neither
 exits 1: a server that cannot be asked gives the installed table, exit 0.
 `loom call <name> --help` for a name the installed SDK lacks, where the server serves no
@@ -651,6 +661,10 @@ python scripts/codegen/docs_reference.py
 
 | Command | Summary | Arguments and flags |
 | --- | --- | --- |
+| `loom compliance` | Export an org's evidence pack and verify a pack offline (loom compliance --help); the operator's loom compliance verify-chain checks the audit chain with database access. |  |
+| `loom compliance export` | write the org's evidence pack for a window to a file | `--from`, `--to`, `--sections`, `--read-rows`, `--out`, `--check`, `--json`, `--org`, `--server`, `--profile` |
+| `loom compliance verify` | check a pack offline: its signature, manifest and every file | `<PACK>`, `--trusted-key` |
+| `loom compliance verify-chain` | Recount every audit checkpoint window of a range (the audit rows and the read receipts), check each signed note and link, and recompute every audit row's hash; one state per window, never a count or… | `--from`, `--to`, `--all`, `--json` |
 | `loom login` | Sign in to a Loom server on any browser with a one-time code. | `--profile`, `--server`, `--no-browser`, `--org`, `--wait` |
 | `loom logout` | End the stored session on the server and forget it here. | `--profile` |
 | `loom whoami` | Show who the server verifies you as, with the credential a call sends. | `--profile`, `--server`, `--on-behalf-of`, `--audience` |
@@ -740,8 +754,9 @@ python scripts/codegen/docs_reference.py
 | `loom holds release` | release a legal hold | `<H-N>`, `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--dry-run`, `--confirm`, `--preview-sha256` |
 | `loom holds show` | one hold, and its documents with --documents | `<H-N>`, `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--documents`, `--waiting`, `--if-removed-source`, `--if-removed-repository`, `--if-removed-document`, `--limit`, `--cursor` |
 | `loom holds list` | the namespace's legal holds | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--all-namespaces`, `--include-released`, `--limit`, `--cursor` |
-| `loom audit` | Check whether and why one document was deleted (`loom audit --help`). |  |
+| `loom audit` | Check whether and why one document was deleted, and print a team vocabulary term's history (`loom audit --help`). |  |
 | `loom audit document` | whether and why one document was deleted | `<ADDRESS_OR_LINK>`, `--namespace`, `--source`, `--day`, `--json`, `--org`, `--server`, `--profile` |
+| `loom audit term` | the history of one team vocabulary term | `<NAME>`, `--kind`, `--namespace`, `--scope`, `--limit`, `--json`, `--org`, `--server`, `--profile` |
 | `loom erasure` | Erase or export what is filed under a user id or namespaces; preview one person's words and items across a namespace's sources, with the accounts matched, what could not be checked, names they may… |  |
 | `loom erasure speaker` | a person's words and items across sources |  |
 | `loom erasure speaker preview` | list where the person's words are | `--namespace`, `--all-namespaces`, `--unchecked-from`, `--email`, `--slack-user-id`, `--speaker-name`, `--upstream-id`, `--leave-out-slack-user-id`, `--from-preview`, `--skip-document`, `--limit`, `--save`, `--json`, `--org`, `--server`, `--profile` |
@@ -945,7 +960,7 @@ python scripts/codegen/docs_reference.py
 | `loom knowledge source inspect` | Print one source: its settings, who reads its copies, its sync state, its assignment, its items and documents, its exclusion list, its transcripts' turn times, its mined decisions and, to an admin of… | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--json` |
 | `loom knowledge source check` | Probe a stored source now with its own credential or its owner's connection and print what the probe found; nothing is written but the release of a source whose upstream API was turned off… | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--json` |
 | `loom knowledge source add` | Register a source from links or items (a recording source: meeting ids with --meeting-id, or a --config file that names people to read), probed with the credential before anything is stored; a source… | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--kind`, `--link`, `--item`, `--item-json`, `--include`, `--meeting-id`, `--config`, `--recording-links`, `--no-recording-links`, `--credential-file`, `--app-key-file`, `--app-id`, `--installation-id`, `--retention-days`, `--retention-scope`, `--rule-json`, `--follow-store`, `--dry-run`, `--no-mining`, `--backfill-days`, `--members-notified`, `--participants-notified`, `--private-repositories-attested`, `--private-channels`, `--audience-attested`, `--kind-option`, `--declared-rps`, `--burst`, `--class-rps` |
-| `loom knowledge source update` | Add and remove a source's items, read a Slack channel again, confirm the notice of its followed channels or change its backfill window, change its file kinds or turn its decision mining on or off… | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--link`, `--item`, `--item-json`, `--include`, `--remove-link`, `--remove-item`, `--remove-item-json`, `--read-again`, `--backfill-days`, `--confirm-channel`, `--notice-sha256`, `--config`, `--mining`, `--no-mining`, `--pause`, `--resume`, `--members-notified`, `--participants-notified`, `--private-repositories-attested`, `--description`, `--tag`, `--add-tag`, `--remove-tag`, `--clear-tags`, `--item-description`, `--item-tag`, `--authority`, `--example-json`, `--clear-examples`, `--archived-on`, `--preferred`, `--kind-option`, `--rolling-days`, `--declared-rps`, `--burst`, `--class-rps`, `--no-rate-budget` |
+| `loom knowledge source update` | Add and remove a source's items, read a Slack channel again, confirm the notice of its followed channels or change its backfill window, change its file kinds or turn its decision mining on or off… | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--link`, `--item`, `--item-json`, `--include`, `--remove-link`, `--remove-item`, `--remove-item-json`, `--read-again`, `--backfill-days`, `--confirm-channel`, `--notice-sha256`, `--config`, `--mining`, `--no-mining`, `--pause`, `--resume`, `--members-notified`, `--participants-notified`, `--private-repositories-attested`, `--description`, `--tag`, `--add-tag`, `--remove-tag`, `--clear-tags`, `--item-description`, `--item-tag`, `--authority`, `--example-json`, `--clear-examples`, `--archived-on`, `--preferred`, `--kind-option`, `--rolling-days`, `--declared-rps`, `--burst`, `--class-rps`, `--no-rate-budget`, `--recheck-after-s` |
 | `loom knowledge source rotate` | Replace a source's credential, probed before it is stored; a probe that fails stores nothing (knowledge.source.rotate). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--credential-file`, `--app-key-file`, `--app-id`, `--installation-id` |
 | `loom knowledge source sync-now` | Record a request to sync a source and print when its sync pass starts; nothing is fetched on the request (knowledge.source.sync_now). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--full`, `--accept-absent` |
 | `loom knowledge source assign` | Assign a source to a worker subject, or change that assignment; who reads the copies is set by --access (knowledge.source.worker_assign, experimental). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--worker-subject`, `--reader`, `--ref`, `--generation`, `--profile-digest`, `--selection`, `--item`, `--changed-since`, `--max-documents`, `--paused`, `--access`, `--permission-lag-bound-s`, `--preview-sha256`, `--dry-run` |
@@ -1030,7 +1045,7 @@ python scripts/codegen/docs_reference.py
 | `loom audit-namespace` | How a namespace is being used (namespace.audit): exact-key reads vs searches, hash keys, double-encoded and oversized values, hand-rolled index rows, leases stored as memories, version churn. | `--org`, `--namespace`, `--window-days`, `--samples`, `--json` |
 | `loom mentor` | The store's advice to one agent (mentor.brief): what it called, the planes its namespace offers, the hints with their evidence, and how often past hints were followed. | `--org`, `--namespace`, `--agent`, `--window-days`, `--json` |
 | `loom serve` | Boot the control plane (uvicorn). | `--host`, `--port`, `--log-level`, `--reload` |
-| `loom lite` | Run Loom Lite: the server on embedded chDB, for one user on this machine. | `--port`, `--path`, `--open`, `--ephemeral`, `--ready-file`, `--stop-on-stdin-close`, `--restore-cleanup`, `--apply` |
+| `loom lite` | Run Loom Lite: the server on embedded chDB, for one user on this machine. | `--port`, `--path`, `--open`, `--ephemeral`, `--ready-file`, `--stop-on-stdin-close`, `--restore-cleanup`, `--apply`, `--local-llm` |
 | `loom lite service` | Run Lite at login for this user on Windows, macOS or Linux. |  |
 | `loom lite service install` | Install and start the user service. | `--port`, `--path` |
 | `loom lite service status` | Show the service, its data directory and server health. |  |
@@ -1057,18 +1072,24 @@ python scripts/codegen/docs_reference.py
 | `loom sso unlink` | Undo the links of one email: its grants stop admitting the accounts. | `--email`, `--apply`, `--dry-run` |
 | `loom sso password-link` | Print a one-time link (valid for LOOM_PASSWORD_LINK_TTL_SECONDS, a day by default) that sets the password of an email's SSO accounts, for after single sign-on is turned off. | `--email`, `--org` |
 | `loom bot` | Bots and CI jobs that sign in with a key or their CI's identity. |  |
-| `loom bot create` | Register a bot: its namespaces, and a key (--generate-key or --public-key) and/or a CI trust (--issuer, --audience, --claim). | `--name`, `--org`, `--namespace-role`, `--generate-key`, `--public-key`, `--issuer`, `--audience`, `--claim`, `--jwks-uri`, `--max-token-age`, `--max-access-token-ttl`, `--max-agents`, `--agent-claim`, `--platform-admin`, `--read-only`, `--grants-only`, `--acting-for`, `--require-audience`, `--delegation`, `--redirect-uri`, `--reads-as`, `--audience-groups`, `--replace`, `--clear-flags` |
+| `loom bot create` | Register a bot: its namespaces, and a key (--generate-key or --public-key) and/or a CI trust (--issuer, --audience, --claim). | `--name`, `--org`, `--namespace-role`, `--generate-key`, `--public-key`, `--issuer`, `--audience`, `--claim`, `--jwks-uri`, `--max-token-age`, `--max-access-token-ttl`, `--max-agents`, `--agent-claim`, `--platform-admin`, `--read-only`, `--grants-only`, `--acting-for`, `--require-audience`, `--delegation`, `--redirect-uri`, `--reads-as`, `--audience-groups`, `--dry-run`, `--replace`, `--clear-flags` |
 | `loom bot list` | Every bot, active or disabled. |  |
 | `loom bot disable` | Refuse its proofs, and revoke the tokens it holds and the consents people gave it. | `--name` |
 | `loom identity` | The router's email-to-org index for this cell. |  |
 | `loom identity reindex` | Write every account's and email grant's row of the router's email-to-org index for this cell's orgs, and delete the rows nothing names any more. | `--org` |
-| `loom doctor` | Diagnose pre-boot misconfig (Python version, settings, JWT, CH reachability) and print the problem list /v1/health carries, each with its fix. | `--json`, `--client`, `--server-url`, `--pg-allow-role`, `--stray-orgs`, `--stray-orgs-budget`, `--capacity`, `--capacity-org`, `--capacity-namespace`, `--token` |
+| `loom doctor` | Diagnose pre-boot misconfig (Python version, settings, JWT, CH reachability) and print the problem list /v1/health carries, each with its fix. | `--json`, `--client`, `--server-url`, `--pg-allow-role`, `--stray-orgs`, `--stray-orgs-budget`, `--capacity`, `--capacity-org`, `--capacity-namespace`, `--token`, `--security`, `--last`, `--remove`, `--yes` |
 | `loom report` | Print the bug form's Environment field: versions and the `loom doctor` checks (a report on a memory or a document is filed and read with `loom reports`). | `--open` |
 | `loom drops` | Print the memory ingest drop ledger (loom.memory_drops) for a namespace, by stage/reason — what the pipeline discarded, truncated or gave up on. | `--namespace`, `--org`, `--hours` |
 | `loom namespaces-gc` | List (default) or erase throwaway namespaces — finished bench runs under the bench prefixes that nobody registered and nobody has written to for --idle-hours — in one list-scoped erasure saga per… | `--org`, `--prefix`, `--namespace`, `--exclude-prefix`, `--idle-hours`, `--include-registered`, `--erase`, `--skip-external`, `--batch`, `--show`, `--requester`, `--worker-pass` |
 | `loom erasure-re-verify` | Re-verify failed erasure sagas: print each one's last step-named reason and a fresh residue census (default, read-only); --resume re-runs them from their checkpoint past the recovery worker's… | `--org`, `--id`, `--resume`, `--skip-external`, `--completed-since`, `--purge`, `--orphan-graph`, `--erase`, `--batch`, `--show`, `--requester` |
 | `loom reconcile` | After a restore of ClickHouse or Postgres, run again in the restored store the erasures and redactions the other records past the restore point, and (after a ClickHouse restore) republish in bulk… | `--restored`, `--point`, `--allow-live`, `--json`, `--apply`, `--dry-run` |
 | `loom restore-cleanup` | After a restore of a ClickHouse-only deployment or a Loom Lite directory, end the connected-account and crawl-source authority the restored copy brought back. | `--apply`, `--dry-run` |
+| `loom governance-journal` | Read the governance journal: the signed, append-only record of every governance change, on the document bucket or in Postgres. |  |
+| `loom governance-journal export` | Verify the journal from record 1, then write each record's signed note to `DIR/seq/<n>` and each audit key of its key history to `DIR/keys/<kid>.vkey`, for an offline check with a standard… | `--out` |
+| `loom backup` | Take native ClickHouse backups of Loom's table groups to backup_destination, record each one in loom.backup_points, and restore them into a fresh database. |  |
+| `loom backup prepare` | Check backup_destination, fold the lightweight-update patch parts of each group's tables and probe that none is left unfolded, then print the backup schedule. | `--group` |
+| `loom backup run` | Back up each named group, in the order given: fold and probe its patch parts, take a BACKUP incremental on its last full one (a full every 7 days, or with --full) and record its point. | `--group`, `--full`, `--json` |
+| `loom backup restore` | With every server and worker stopped, restore one path per group, all of one migration head, into a fresh database of the source's name: migrate it to that head, restore the groups' tables, print the… | `--from`, `--apply`, `--dry-run` |
 | `loom authority` | The deployment's memory authority. |  |
 | `loom authority migrate` | Move the memory authority from ClickHouse to Postgres. | `--precopy`, `--status`, `--threads`, `--fingerprint-timeout`, `--loom-user`, `--next-user`, `--pg-capacity-gb` |
 | `loom org-usage` | Each org's usage counters under Postgres. |  |

@@ -1,4 +1,5 @@
 """`loom audit document`: whether and why one document was deleted, from the audit log.
+`loom audit term` prints a team vocabulary term's history (`loom audit term --help`).
 
   loom audit document https://docs.google.com/document/d/1AbC/edit --namespace legal
   loom audit document 'https://acme.slack.com/archives/C0123ABCD/p1701234567123456' --namespace eng
@@ -26,12 +27,12 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any, Final
 from urllib.parse import urlsplit
 
-from loom import cli_output
+from loom import cli_audit_terms, cli_output
 from loom.cli_curator import _line, _session, _session_options
 from loom.cli_docs import EXIT_FAILED, EXIT_NEGATIVE, EXIT_OK
 from loom.cli_docs_deleted import _parsed
 from loom.cli_holds import cause_by, cause_words
-from loom.cli_output import utc_minute
+from loom.cli_output import subject_of, utc_minute
 from loom.cli_person import refused
 from loom.cli_sources import TYPE_NOUNS
 from loom.cli_text import actor_text
@@ -86,7 +87,7 @@ Known = frozenset[str]
 def add_parser(sub: Any) -> None:
     p = sub.add_parser(
         "audit",
-        help="check whether and why one document was deleted",
+        help="check why a document was deleted, or a vocabulary term's history",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -115,6 +116,7 @@ def add_parser(sub: Any) -> None:
     )
     doc.add_argument("--json", action="store_true", help="print the matching audit rows")
     _session_options(doc)
+    cli_audit_terms.add_parser(cmds)
 
 
 def _day(text: str) -> date:
@@ -127,17 +129,6 @@ def _day(text: str) -> date:
 
 
 # ---------------------------------------------------------------- the verdict
-
-
-def subject_of(row: Row) -> dict[str, Any]:
-    """A row's subject as a dict: the wire's JSON text parsed; {} for anything else."""
-    raw = row.get("subject")
-    if isinstance(raw, str):
-        try:
-            raw = json.loads(raw)
-        except ValueError:
-            return {}
-    return raw if isinstance(raw, dict) else {}
 
 
 def _text(value: object) -> str:
@@ -419,7 +410,9 @@ def _request(args: argparse.Namespace) -> dict[str, Any] | str:
 
 
 def run(args: argparse.Namespace, base_url: str | None) -> int:
-    """Run `loom audit document`; its exit code."""
+    """Run `loom audit document` or `loom audit term`; its exit code."""
+    if args.audit_cmd == "term":
+        return cli_audit_terms.run(args, base_url)
     body = _request(args)
     if isinstance(body, str):
         return _usage(body)

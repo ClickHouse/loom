@@ -913,6 +913,11 @@ def stops_when_cut() -> Iterator[None]:
         _stops_when_cut_var.reset(token)
 
 
+# `stops_when_cut()` as one statement's own settings, for a streamed read whose generator
+# no block can span: other tasks than the one that opened it take its rows and close it.
+STOPS_WHEN_CUT: Final[dict[str, Any]] = {"readonly": _READ_ONLY_WITH_SETTINGS}
+
+
 _bulk_share_var: ContextVar[bool] = ContextVar("ch_bulk_share", default=False)
 
 
@@ -1487,6 +1492,13 @@ def cut_write_undone(e: BaseException) -> None:
     a lease's take, which releases its key."""
     if getattr(e, "write_in_flight", False):
         e.write_in_flight = False  # type: ignore[attr-defined]
+
+
+def mark_write_in_flight(e: asyncio.CancelledError) -> None:
+    """Put the mark of `_cut_may_leave_a_write` on the cancel `e`, for a caller that waits
+    for its write behind a shield, where the cancel passes through no statement: the write
+    ran on after it, so it landed or may land (`timeout_cut_a_write`)."""
+    e.write_in_flight = True  # type: ignore[attr-defined]
 
 
 @contextmanager

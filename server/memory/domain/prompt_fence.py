@@ -169,12 +169,17 @@ UNTRUSTED_ANY_CLASS_FIELDS: Final = frozenset({"via_path", "entity_via"})
 # The fields fenced on a record of any class held under one key: the names an `identity`
 # entry shows for a name the caller asked (`server.memory.api.models_identity`), which
 # the namespace's identity holds as other memories' text wrote them, as `entity_via` is;
-# and the glossary term a check flag suggests (`CheckFlagOut.suggestion`), a term or alias
+# the glossary term a check flag suggests (`CheckFlagOut.suggestion`), a term or alias
 # of one of the namespace's definitions, which may be copied, and the flag keeps no class
-# of it. Not every `display_name`: a person's or a source's is Loom's.
+# of it; and a graph edge's attributes (`GraphEdge.attributes`), in a `graph` or a search
+# hit's linked item, which the items that assert the link wrote, any of which may be
+# copied, and the edge keeps no class of them.
+# Not every `display_name`: a person's or a source's is Loom's.
 UNTRUSTED_ANY_CLASS_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "identity": frozenset({"display_name", "members_used"}),
     "check_flags": frozenset({"suggestion"}),
+    "edges": frozenset({"attributes"}),
+    "edge": frozenset({"attributes"}),
 }
 # The fields of `UNTRUSTED_TEXT_FIELDS` whose mappings' keys their writer chose too, so
 # the keys are fenced as well: a document's metadata (any key on a pushed row) and

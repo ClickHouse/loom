@@ -85,14 +85,30 @@ the document holds with no new original among them, carries the writer, the
 text's time and the time of each name it does not set from the row it replaces, so a
 kept document the user wrote, or any of a namespace's, is recorded however often such
 a commit followed. A head whose text was written from the bound on gets no row, at an
-address the erasure kept too, unless another writer wrote it and it names the user
-since before the bound (the release rewrites the name alone). A revision published
-from a draft takes the time of its publish, so one published from the bound on gets
-none either, nor does a document moved into
+address the erasure kept too, unless another writer wrote it and either it names the
+user since before the bound (the release rewrites the name alone) or it does not name
+the user and a row of the user's is stored at its address, in ClickHouse or as a
+delivery not yet settled in Postgres, whatever the head's
+times (the release erases the user's rows there and leaves the head). A revision
+published from a draft takes the time of its publish, so one published from the bound
+on gets none either, nor does a document moved into
 the namespace since. A head left out stays after its hold is released, until an
 erasure requested after the release reaches it. Those are addresses the restored
 ClickHouse does not list: a document it lists is recorded whatever its head's times,
 and the release erases at its address what the release of the scope erases there.
+
+After a ClickHouse restore each of those steps and the record also read, under the same
+bound, the heads of the scope that Postgres holds and the erasure covered
+(`steps_held.covered_heads`): the rows the erasure's head delete selects, a user's own
+heads or the heads of the erased namespaces, by each head's own times and whatever
+holds are active, in an org whose record of the holds has a hold placed before the
+bound and not released before the second before the erasure was requested, and none
+in an org with no such hold. Each is a held document of the replay:
+its restored rows and the originals it names stay, the record writes its `waiting` row
+with the active holds that cover it, none when no hold does, and the release leg
+erases the document on its first pass over the namespace that finds no active hold on
+it. A head that cannot be read fails the step before any statement, as unreadable
+holds do.
 
 After a Postgres restore the two Postgres document steps leave out, by address, the
 held documents of the scope that a `waiting` row of the erasure names, and no other
@@ -355,13 +371,26 @@ async def _scrub_restored_names(
 _HELD_SCOPES = frozenset({"user_id", "namespace", "namespace_list"})
 
 
-def _beside_holds(scope_type: str, name: str, step: Any, erasure_id: str) -> Any:
+def _beside_holds(
+    scope_type: str,
+    name: str,
+    step: Any,
+    erasure_id: str,
+    *,
+    covered_before: datetime | None = None,
+    in_force_from: datetime | None = None,
+) -> Any:
     """`step` as the replay of erasure `erasure_id` runs it: a document step (only a user
     or namespace erasure has one) beside legal holds, as the erasure's own run runs it
     (`saga_steps.beside_holds`), so a document a hold covers keeps its rows, chunks,
     original and head and the names on it. The holds are the ones the stores hold when
     the step runs: after a ClickHouse restore, `loom.legal_holds` as the reconcile's legal
-    holds step left it. A step of the Postgres authority, which a replay runs after a
+    holds step left it. `covered_before`: the replay's bound after a ClickHouse restore,
+    under which the step also keeps the documents of the heads Postgres holds that the
+    erasure covered, whatever holds are active (`saga_steps.beside_holds`), with
+    `in_force_from`, the second before the erasure was requested; a replay after a
+    Postgres restore gives neither.
+    A step of the Postgres authority, which a replay runs after a
     Postgres restore alone, runs once under the filter by address
     (`saga_steps.held_by_address`), however many documents are held: it leaves out the
     held documents the erasure waits on.
@@ -394,7 +423,15 @@ def _beside_holds(scope_type: str, name: str, step: Any, erasure_id: str) -> Any
             return step(org, scope)  # type: ignore[no-any-return]
 
         user_id = str(scope) if kind == "user_id" else ""
-        return await beside_holds(org, kind, scope, call, user_id=user_id)
+        return await beside_holds(
+            org,
+            kind,
+            scope,
+            call,
+            user_id=user_id,
+            covered_before=covered_before,
+            in_force_from=in_force_from,
+        )
 
     return run
 
@@ -464,6 +501,10 @@ async def replay(entry: Mapping[str, Any], restored: Restored, point: datetime) 
         await _promote_mark(row)
     if trusted is not None and trusted["status"] == "completed":
         return "completed"
+    # A hold released before the erasure was requested kept none of its heads: the read
+    # of the heads the erasure covered counts the holds in force from the second before
+    # the request, the second allowed between the clocks.
+    in_force_from = row["requested_at"] - timedelta(seconds=1)
     always = {DOCUMENT_PEOPLE_STEP, HOLD_WAITS_STEP}
     done = (set(trusted["done"]) if trusted is not None else set()) - always
     await checkpoint(
@@ -481,6 +522,8 @@ async def replay(entry: Mapping[str, Any], restored: Restored, point: datetime) 
                 n,
                 _on_restored_clickhouse(n, step, names_before),
                 erasure_id,
+                covered_before=names_before,
+                in_force_from=in_force_from,
             ),
         )
         for n, step in _replayed(input.scope_type, restored)
@@ -496,7 +539,9 @@ async def replay(entry: Mapping[str, Any], restored: Restored, point: datetime) 
         # or by its writer and the times of its text, its names and its first commit,
         # which a commit that stores no new text leaves as they were, but a name it sets.
         # A head whose text was written, or published from a draft, from the bound on
-        # gets no row, but another writer's that names the user since before it.
+        # gets no row, but another writer's that names the user since before it, or
+        # that does not name the user where a row of the user's is stored at its
+        # address, in ClickHouse or as a delivery not yet settled in Postgres.
         steps.append(
             (
                 HOLD_WAITS_STEP,
@@ -506,6 +551,7 @@ async def replay(entry: Mapping[str, Any], restored: Restored, point: datetime) 
                     scope,
                     erasure_id=erasure_id,
                     before=names_before,
+                    in_force_from=in_force_from,
                 ),
             )
         )

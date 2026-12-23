@@ -54,6 +54,7 @@ class _Store:
         self.rows = rows
         self.decided: list[tuple[str, int]] = []
         self.fail: set[str] = set()
+        self.unread: set[str] = set()  # the namespaces whose registry row cannot be read
         self.ch: Any = None
         # (sequential, decision) of each read and write, as `server.core.ch` would send it.
         self.modes: list[tuple[bool, bool]] = []
@@ -63,6 +64,8 @@ class _Store:
 
     async def code_repo_row(self, org: str, ns: str) -> dict[str, Any] | None:
         self._note_mode()
+        if ns in self.unread:
+            raise RuntimeError("down")
         return self.rows.get(ns)
 
     async def decide_inheritance(self, row: dict[str, Any], value: int) -> bool:
@@ -86,7 +89,7 @@ class _World:
         self.busy = False
         self.events: list[tuple[str, str, Any]] = []
         self.actors: set[str] = set()  # the audit events' actors
-        self.claims: list[tuple[str, Any]] = []
+        self.claims: list[tuple[list[str], Any]] = []
         self.held: set[str] = set()  # account claims another writer holds
         # Directory rows as they read now, where they differ from the snapshot's.
         self.now: dict[str, dict[str, Any] | None] = {}
@@ -96,7 +99,7 @@ class _World:
         monkeypatch.setattr(inheritance_decide, "namespace_row", self._directory_row)
         monkeypatch.setattr(inheritance_decide, "CodeRepo", lambda _ch=None: self.store)
         monkeypatch.setattr(inheritance_decide.leases, "cluster_lease", self._lease)
-        monkeypatch.setattr(inheritance_decide, "account_change", self._claim)
+        monkeypatch.setattr(inheritance_decide, "accounts_change", self._claim)
         monkeypatch.setattr(inheritance_decide.audit, "emit", self._emit)
 
     def branches(self, *entries: RepoConfig) -> None:
@@ -140,10 +143,10 @@ class _World:
         yield
 
     @contextlib.asynccontextmanager
-    async def _claim(self, org: str, namespace: str, **kw: Any) -> AsyncIterator[None]:
-        if namespace in self.held:
+    async def _claim(self, org: str, namespaces: list[str], **kw: Any) -> AsyncIterator[None]:
+        if self.held & set(namespaces):
             raise GrantBusyError("another change to the account is running")
-        self.claims.append((namespace, kw.get("wait_s")))
+        self.claims.append((sorted(namespaces), kw.get("wait_s")))
         yield
 
     async def _emit(self, event: str, **kw: Any) -> str:
@@ -170,7 +173,8 @@ async def test_a_standard_branch_with_an_equal_join_takes_its_trunks_readers(
     assert await inheritance_decide.run() == 1
     assert world.store.decided == [(BRANCH, inheritance.YES)]
     # A writer holding the claim is not waited for (`wait_s=0`).
-    assert world.leases == [inheritance_decide.LEASE] and world.claims == [(BRANCH, 0)]
+    # The trunk's claim with the branch's, neither waited for.
+    assert world.leases == [inheritance_decide.LEASE] and world.claims == [([TRUNK, BRANCH], 0)]
     assert world.events == [
         ("code.repo.inheritance_decided", BRANCH, {"inherits_trunk_access": True})
     ]
@@ -179,11 +183,12 @@ async def test_a_standard_branch_with_an_equal_join_takes_its_trunks_readers(
 async def test_the_row_is_read_and_decided_by_decision_statements_at_sequential_consistency(
     world: _World,
 ) -> None:
-    """The row read under the claim decides whether the branch takes its trunk's readers:
-    it and the write are sent with the condition cache off, and read current."""
+    """The rows read under the claims decide whether the branch takes its trunk's readers:
+    the branch's, the trunk's and the write are sent with the condition cache off, and
+    read current."""
     world.branches(_trunk(), _registry())
     assert await inheritance_decide.run() == 1
-    assert world.store.modes == [(True, True), (True, True)]
+    assert world.store.modes == [(True, True)] * 3
 
 
 @pytest.mark.parametrize("why", ["restricted", "stricter"])
@@ -236,6 +241,92 @@ async def test_a_branch_narrowed_since_the_snapshot_was_read_decides_no(
         world.now[BRANCH] = {"org": ORG, "namespace": BRANCH, "kind": "code", **now}
     else:
         world.store.rows[BRANCH].update(now)
+    assert await inheritance_decide.run() == 1
+    assert world.store.decided == [(BRANCH, inheritance.NO)]
+
+
+# A trunk added from the page, and its branch registered after it.
+ADDED = datetime(2026, 1, 5, 9, 30)
+
+
+def _page_trunk() -> RepoConfig:
+    return _registry(namespace=TRUNK, branch="main", created_at=ADDED)
+
+
+def _later_branch() -> RepoConfig:
+    return _registry(created_at=ADDED + timedelta(minutes=5))
+
+
+@pytest.mark.parametrize("trunk", ["a-page-entry", "an-operator-entry"])
+async def test_a_trunk_its_registry_row_alone_restricts_decides_no(
+    world: _World, trunk: str
+) -> None:
+    """Fails when a branch is decided yes against a trunk that stands restricted: the pass
+    listed the trunk standard, a restriction landed, and an opening stopped between the
+    trunk's directory row and its registry row. The directory row and the pass's entry
+    say standard and the registry row restricted: read under the trunk's claim, it
+    restricts the trunk, as either row does for an access change."""
+    if trunk == "a-page-entry":
+        world.branches(_page_trunk(), _later_branch())
+    else:
+        world.branches(_trunk(), _registry())
+        world.store.rows[TRUNK] = {"org": ORG, "namespace": TRUNK, "row_kind": "access"}
+    world.store.rows[TRUNK].update(active=True, classification="restricted")
+    assert await inheritance_decide.run() == 1
+    assert world.store.decided == [(BRANCH, inheritance.NO)]
+
+
+@pytest.mark.parametrize(
+    "trunk", ["a-page-entry-removed", "a-page-entry-with-no-row", "an-operator-entry-retired"]
+)
+async def test_a_branch_whose_trunk_reads_as_no_repository_waits(world: _World, trunk: str) -> None:
+    """Fails when a branch is decided against a trunk an access change refuses as no
+    repository, by the copy of the entry the pass listed: a trunk added from the page
+    whose registry row is inactive or gone, or an operator entry whose namespace holds a
+    page row."""
+    if trunk == "an-operator-entry-retired":
+        world.branches(_trunk(), _registry())
+        world.store.rows[TRUNK] = {
+            "org": ORG,
+            "namespace": TRUNK,
+            "row_kind": "page",
+            "active": False,
+        }
+    else:
+        world.branches(_page_trunk(), _later_branch())
+        if trunk == "a-page-entry-removed":
+            world.store.rows[TRUNK]["active"] = False
+        else:
+            del world.store.rows[TRUNK]
+    assert await inheritance_decide.run() == 0
+    assert world.store.decided == [] and world.events == []
+
+
+async def test_a_trunk_whose_registry_row_cannot_be_read_leaves_the_branch_undecided(
+    world: _World,
+) -> None:
+    world.branches(_page_trunk(), _later_branch())
+    world.store.unread = {TRUNK}
+    assert await inheritance_decide.run() == 0
+    assert world.store.decided == [] and world.events == []
+
+
+async def test_an_operator_trunk_with_no_registry_row_stands_as_its_entry_classifies_it(
+    world: _World,
+) -> None:
+    """An operator entry no maintainer set the access of has no registry row: its
+    configuration stands, so its branches are decided, by the entry's classification."""
+    world.branches(
+        repo_config(
+            org=ORG,
+            namespace=TRUNK,
+            repo="acme/api",
+            git_branch="main",
+            classification="restricted",
+        ),
+        _registry(),
+    )
+    assert TRUNK not in world.store.rows
     assert await inheritance_decide.run() == 1
     assert world.store.decided == [(BRANCH, inheritance.NO)]
 
@@ -293,6 +384,19 @@ async def test_a_branch_whose_claim_another_writer_holds_is_left_for_the_next_pa
     assert world.store.decided == [(other, inheritance.YES), (BRANCH, inheritance.YES)]
 
 
+async def test_a_branch_whose_trunks_claim_another_writer_holds_is_left_for_the_next_pass(
+    world: _World,
+) -> None:
+    """An access change of the repository holds the trunk's claim: no value is decided
+    beside it."""
+    world.branches(_trunk(), _registry())
+    world.held = {TRUNK}
+    assert await inheritance_decide.run() == 0 and world.store.decided == []
+    world.held = set()
+    assert await inheritance_decide.run() == 1
+    assert world.store.decided == [(BRANCH, inheritance.YES)]
+
+
 async def test_a_trunk_a_decided_branch_and_a_branch_with_no_trunk_take_no_lease(
     world: _World,
 ) -> None:
@@ -309,10 +413,9 @@ async def test_a_trunk_a_decided_branch_and_a_branch_with_no_trunk_take_no_lease
 async def test_a_branch_registered_before_its_trunk_is_left_undecided(world: _World) -> None:
     """A trunk added from the page after the branch is none of its: deciding the branch
     against it would fix a value for a trunk a writer added later."""
-    added = datetime(2026, 1, 5, 9, 30)
     world.branches(
-        _registry(namespace=TRUNK, branch="main", created_at=added + timedelta(minutes=5)),
-        _registry(created_at=added),
+        _registry(namespace=TRUNK, branch="main", created_at=ADDED + timedelta(minutes=5)),
+        _registry(created_at=ADDED),
     )
     assert await inheritance_decide.run() == 0
     assert world.leases == [] and world.store.decided == []

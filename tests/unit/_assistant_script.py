@@ -27,6 +27,7 @@ from server.assistant.app import routes, runtime, tools
 from server.core.errors import LoomServerError
 from server.llm import agent as model
 from server.llm import agent_http
+from server.llm.billing import Usage
 from server.settings import settings
 from tests.unit.clock_fake import ManualClock, idle_time
 
@@ -48,7 +49,7 @@ class Turn:
     text: str = ""
     calls: Sequence[tuple[str, Mapping[str, Any]]] = ()
     raise_: BaseException | None = None
-    usage: model.Usage = field(default_factory=lambda: model.Usage(100, 10))
+    usage: Usage = field(default_factory=lambda: Usage(100, 10))
     stall: float = 0.0
     frames: Sequence[Mapping[str, Any]] = ()
 
@@ -232,7 +233,10 @@ _CALL_IDS = itertools.count(1)
 async def tool_call(
     native: tools.Tools, name: str, raw: dict[str, Any], *, origin: str, call_id: str = ""
 ) -> tools.CallRecord:
-    """One call through `native` (`Tools.call`), sent as it was prepared, without the
-    answer loop's spend checks."""
+    """One call through `native`: checked (`Tools.prepare`), sent as it was prepared when
+    it passes, without the answer loop's spend checks, then committed."""
     call_id = call_id or f"{origin}-{next(_CALL_IDS)}"
-    return await native.call(name, raw, origin=origin, call_id=call_id, send=native.dispatch)
+    prepared = native.prepare(call_id, name, raw, origin=origin, wrapped=False)
+    record = prepared if isinstance(prepared, tools.CallRecord) else await native.dispatch(prepared)
+    native.commit([record])
+    return record

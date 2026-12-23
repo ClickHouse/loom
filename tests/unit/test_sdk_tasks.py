@@ -131,6 +131,9 @@ async def test_reads_and_cursor(agent: Agent) -> None:
     await agent.tasks.counts()
     await agent.tasks.history("t", limit=5)
     assert [c[0] for c in t.calls[-2:]] == ["/v1/task.counts", "/v1/task.history"]
+    assert "since_seq" not in t.calls[-1][1]  # a server that cannot page is not asked to
+    await agent.tasks.history("t", since_seq=42, limit=5)
+    assert t.calls[-1][1]["since_seq"] == 42 and t.calls[-1][1]["limit"] == 5
 
 
 @pytest.mark.asyncio

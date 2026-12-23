@@ -40,11 +40,20 @@ async def _access(ch: RecordingCH, _c: dict[str, Any]) -> None:
     await source_access.group_members(ORG, [(_MIRROR, _SOURCE, "group")], ch=ch)
     # The sources of the org's collections, which a user erasure's status examines.
     await sources.collection_sources(ORG, hidden=[NS], limit=1001, ch=ch)
-    # The sources that map a bot's identity labels, as the bots listing reads them.
+    # The sources that map a bot's identity labels: by label alone, as the bots listing
+    # reads them, and with each whole mapping, as a reader takes it.
     scope, scope_params = collections_where([COLLECTION_PREFIX + "research"])
-    await sources.reads_as_rows(
-        ORG, ["support"], hidden=[NS], scope=scope, scope_params=scope_params, limit=1001, ch=ch
-    )
+    for with_principals in (False, True):
+        await sources.reads_as_rows(
+            ORG,
+            ["support"],
+            hidden=[NS],
+            scope=scope,
+            scope_params=scope_params,
+            limit=1001,
+            with_principals=with_principals,
+            ch=ch,
+        )
 
 
 async def _chunks(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -66,7 +75,7 @@ async def _candidates(ch: RecordingCH, c: dict[str, Any]) -> None:
         tags_every=c["filtered"],
         dated=DateRange(_DATED, _DATED) if c["filtered"] else None,
     )
-    where, params = _common_where(query)
+    where, params = await _common_where(query)
     where.append("hasAny(tags, {source_tags:Array(String)})")
     params.update(source_tags=["source-id:" + _SOURCE], toks=query.tokens, keys=query.keys)
     coarse = ["owner:reader"] if c["coarse"] else None

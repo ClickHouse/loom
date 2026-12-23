@@ -102,26 +102,31 @@ def _health_provider_fields(
     """The provider block of `/v1/health` plus the shared problem list and the
     `status` derived from it.
 
-    `fake_embedding` / `fake_llm` say a fake is configured (or a keyed
-    provider's key is missing); `providers_degraded` also folds in the
-    observed outcome of real calls (the `provider_health` breaker), because a
-    total embedding outage leaves both fakes false. `problems` is the same
-    list `loom doctor` prints and the dashboard banner renders, each entry with a
-    fix; `status` is `degraded` when ClickHouse is down or any entry outside
-    `NOT_DEPLOYMENT_FAULTS` is an error — a configured fake is a warn unless
-    LOOM_REQUIRE_REAL_PROVIDERS.
+    `fake_embedding` says no semantic embedder serves (a fake model, a provider whose
+    key is missing, or the local embedder without `fastembed`, so nothing embeds);
+    `fake_llm` says the LLM is the fake client (configured, or an LLM whose key is
+    missing). `providers_degraded` also folds in the observed outcome of real calls
+    (the `provider_health` breaker), because a total embedding outage leaves both
+    false. `problems` is the same list `loom doctor` prints and the dashboard banner
+    renders, each entry with a fix; `status` is `degraded` when ClickHouse is down or
+    any entry outside `NOT_DEPLOYMENT_FAULTS` is an error — a configured fake is a warn
+    unless LOOM_REQUIRE_REAL_PROVIDERS.
     """
     from server.assistant.app.service import assistant_state
     from server.auth import attempts, keyring, revocation, sealing
     from server.auth import claims as signin_claims
-    from server.code.app.index import ingest_trigger, tier_health
+    from server.code.app.index import audience_config, ingest_trigger, tier_health
     from server.code.app.index.sandbox import LAYOUT_REFUSED, layout_refusal, sandbox_state
     from server.code.domain.index.repos import known_repo_count
     from server.core import key_rewrite
     from server.core.ch import reader_user_error, reader_user_state
     from server.core.vectors import codes_state
-    from server.embedding.embedder import effective_embedding_dim, embedder_is_fake
-    from server.insights.app import provider_runtime, sql_surface_pg
+    from server.embedding.embedder import (
+        applied_saved_embedder,
+        effective_embedding_dim,
+        no_semantic_embedder,
+    )
+    from server.insights.app import provider_runtime, security_canary, sql_surface_pg
     from server.insights.app.analysis import analysis_state, doc_set_form
     from server.knowledge.app import anchor_lag, extractors
     from server.llm import endpoint_posture
@@ -133,7 +138,8 @@ def _health_provider_fields(
     from server.observability.problems import HealthState, collect_problems, derive_status
     from server.workers import leader as _leader
 
-    fake_embedding = embedder_is_fake()
+    fake_embedding = no_semantic_embedder()
+    sealed_unread = provider_runtime.sealed_configuration_unread()
     fake_llm = llm_is_fake()
     provider_status = provider_health.status()
     probed_dim = effective_embedding_dim()
@@ -187,11 +193,18 @@ def _health_provider_fields(
             stale_participants=provider_barrier.stale_participants(),
             carry_pinned=tuple(rmt_carry.pinned_overdue()),
             refused_configuration=provider_runtime.refused_configuration(),
+            # A held configuration is graded as the doctor grades its envelope.
+            models_served=provider_runtime.configuration_served(),
+            models_unread=sealed_unread,
+            # A saved configuration's embedder that cannot embed is named as the doctor
+            # names it: the environment's key does not replace one it saves empty.
+            saved_embedder=applied_saved_embedder(),
             code_tier_failures=tier_health.problem_rows(),
             code_tier_names="unrestricted" if platform_admin else "none",
             code_repos=known_repo_count(),
             code_repos_untriggered=ingest_trigger.untriggered(),
             memory_links_behind=code_link_lag.behind(),
+            code_audience_drift=len(audience_config.drift()),
             document_anchors_behind=anchor_lag.behind(),
             audit_dropped=audit.stats()["by_event_type"],
             extractor_hidden_text_missing=extractors.hidden_text_missing(),
@@ -205,6 +218,9 @@ def _health_provider_fields(
             egress_names="hosts" if platform_admin else "none",
             egress_pending=egress_pending,
             egress_mode_ignored=settings_overrides.ignored(OUTBOUND_HOSTS_MODE_SETTING),
+            security_canary=security_canary.health(),
+            # Whether a refusal holds, and whether the canary runs: a platform admin's to read.
+            canary_shown=platform_admin,
         ),
     )
     return {
@@ -216,6 +232,9 @@ def _health_provider_fields(
         "embedding_dim_mismatch": probed_dim != settings.embedding_dim,
         "llm_provider": settings.llm_provider,
         "llm_model": settings.llm_model,
+        # False under LOOM_LLM_PROVIDER=none: no extraction, entity tagging, conflict
+        # judging or answer synthesis runs; search, the code index and the embedder do.
+        "llm_jobs_enabled": not settings.llm_disabled(),
         "providers_degraded": fake_embedding or fake_llm or provider_status["degraded"],
         "fake_embedding": fake_embedding,
         "fake_llm": fake_llm,
@@ -273,7 +292,10 @@ def _calibration_block(fake_embedding: bool) -> dict[str, object]:
             "ready": calibration_ready(),
             "status": "calibration unavailable; using scalar settings",
             "likely_cause": (
-                "fake embedder" if fake_embedding else "probe error — check boot logs"
+                # `fake_embedding` is also true for a missing key or package (`problems` names it).
+                "no embedder that embeds by meaning"
+                if fake_embedding
+                else "probe error — check boot logs"
             ),
         }
     return {
@@ -346,7 +368,9 @@ def _langfuse_block() -> dict[str, object]:
         # observability never fails a request, so a silently broken processor
         # is the failure mode to watch for.
         "span_processor": langfuse_processor_status(),
-        # What was posted, what failed, and what was dropped (queue full, breaker open).
+        # What was posted, what failed, and what was dropped (queue full, breaker open,
+        # shutdown; the judge also counts the searches it drops under
+        # LOOM_LLM_PROVIDER=none).
         "scores": langfuse_scores.status(),
         "retrieval_judge": retrieval_judge.status(),
     }

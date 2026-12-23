@@ -330,7 +330,9 @@ export async function removeCodeRepoAll(
 
 /** A maintainer sets a repository's access — classification and join policy — or whether a
  *  branch takes its trunk's readers. A call on the trunk applies its access to every branch
- *  that takes them (`applied_to`) and leaves the others (`left_unchanged`). Opening a
+ *  it changed, listed in `applied_to`, and leaves the others (`left_unchanged`). It changes
+ *  each branch that takes the trunk's readers, and a restriction also restricts a branch
+ *  set to take them under a stricter join rule, which keeps that rule. Opening a
  *  restricted index needs `confirm` = namespace (the page passes it after the person types
  *  it); this op never sets a restricted index `open`. */
 export interface CodeRepoSetAccessResult {

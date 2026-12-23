@@ -40,7 +40,7 @@ from server.code.app.index.output_mask import Unmasked
 from server.code.app.index.pass_budget import cut_key, rotate_to
 from server.code.app.index.producer_inference import worker_owns
 from server.code.app.index.repo_modes import make_repo_dir, set_repo_dir_mode
-from server.code.app.index.sandbox import JobOptions, run_job, sandbox_available
+from server.code.app.index.sandbox import JobOptions, data_limited, run_job, sandbox_available
 from server.code.app.index.scip_delta import DELTA_VERSIONS
 from server.code.app.index.untrusted_files import FileRefused
 from server.code.domain.index import tier_health as tier_health_rules
@@ -926,6 +926,35 @@ def resolve_binary(configured: str) -> Path:
         if found:
             return Path(found).absolute()
     return Path(configured).absolute()
+
+
+# The (setting, heap, cap) values whose cap this process has logged: every pass of every
+# entry reads the heap.
+_heap_caps_logged: set[tuple[str, int, int]] = set()
+
+
+def capped_heap_mb(heap_mb: int, setting: str) -> int:
+    """`heap_mb` (read from `setting`), capped at three quarters of
+    LOOM_CODE_SANDBOX_MEMORY_MB when the job runs under that data limit
+    (`sandbox.data_limited()`).
+
+    A heap at the limit is never reached: the kernel refuses the runtime's other memory
+    first and it aborts without naming either setting (node with std::bad_alloc). The last
+    quarter is for what the runtime allocates beside its heap."""
+    if not data_limited():
+        return heap_mb
+    cap = settings.code_sandbox_memory_mb * 3 // 4
+    if heap_mb <= cap:
+        return heap_mb
+    if (setting, heap_mb, cap) not in _heap_caps_logged:
+        _heap_caps_logged.add((setting, heap_mb, cap))
+        logger.info(
+            "%s=%d: heap capped at %d MiB, three quarters of LOOM_CODE_SANDBOX_MEMORY_MB",
+            setting,
+            heap_mb,
+            cap,
+        )
+    return cap
 
 
 # The ref a checkout's fetched target lands on. A fetch negotiates from the

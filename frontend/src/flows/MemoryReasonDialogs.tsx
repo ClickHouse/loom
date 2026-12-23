@@ -9,6 +9,10 @@ import { toast } from "../components/Toast";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { Alert, ChoiceGroup } from "../components/ui";
 
+/** The ops' bounds on a stored reason: `memory.lock`'s and `memory.reject`'s. */
+const LOCK_REASON_MAX = 512;
+const REJECT_REASON_MAX = 512;
+
 const LOCK_MODES = [
   { value: "read_only", label: "Read only", hint: "No edit, no new expiry, no delete" },
   { value: "no_delete", label: "No delete", hint: "Edits are allowed; delete, redact, clear and merge are refused" },
@@ -31,6 +35,7 @@ export function LockMemoryDialog({
   return (
     <ReasonDialog
       title="Lock memory"
+      maxLength={LOCK_REASON_MAX}
       intro={
         <>
           Lock <span className="font-mono text-text">{memoryKey}</span> against writes. Only a namespace admin can
@@ -66,6 +71,7 @@ export function RejectMemoryDialog({
   return (
     <ReasonDialog
       title="Mark as wrong"
+      maxLength={REJECT_REASON_MAX}
       intro={
         <>
           <span className="font-mono text-text">{memoryKey}</span> leaves search, and extraction will not write it
@@ -122,6 +128,7 @@ function ReasonDialog({
   intro,
   confirm,
   danger = false,
+  maxLength,
   onSubmit,
   onClose,
   children,
@@ -130,6 +137,8 @@ function ReasonDialog({
   intro: React.ReactNode;
   confirm: string;
   danger?: boolean;
+  /** The op's bound on the reason; none where the op sets none. */
+  maxLength?: number;
   onSubmit: (reason: string) => Promise<void>;
   onClose: () => void;
   children?: React.ReactNode;
@@ -163,7 +172,13 @@ function ReasonDialog({
         <div className="space-y-4">
           <p className="text-sm text-text-muted leading-relaxed">{intro}</p>
           {children}
-          <TextField id="memory-action-reason" label="Reason" value={reason} onChange={setReason} />
+          <TextField
+            id="memory-action-reason"
+            label="Reason"
+            value={reason}
+            onChange={setReason}
+            maxLength={maxLength}
+          />
           {error && <Alert role="alert" state="danger" text={error} />}
         </div>
         <ModalFooter>

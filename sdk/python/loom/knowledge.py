@@ -55,8 +55,9 @@ class SearchHit:
     # `moved`, `changed`, `unresolved`, `missing`, or `unknown` when Loom could not check
     # its repository or read its marks; '' when the section tracks no code.
     code_state: str = ""
-    # The commit that put `code_state` at `changed`, `unresolved` or `missing`, and the
-    # commit its worst anchor was anchored at; '' otherwise.
+    # The newest commit that changed or removed the code when `code_state` is `changed`,
+    # `unresolved` or `missing` (for code that changes again while marked, the newest that
+    # changed its file), and the commit its worst anchor was anchored at; '' otherwise.
     code_changed_since: str = ""
     code_rev: str = ""
     # The section's anchors whose code is now at another path or name.
@@ -605,6 +606,7 @@ class KnowledgeClient:
         machine_authored: MachineAuthored = "demote",
         fields: list[str] | None = None,
         fresh: bool = False,
+        links: Mapping[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         """Fetch a single document by source_uri. Returns None when missing, unless a
         live document replaces the address (a rename) or you hold an open draft there (a
@@ -667,9 +669,10 @@ class KnowledgeClient:
         `as_recorded`, `since` and `history_coverage`), so a rename or a draft is still
         told from a miss, and the fields that say which span the answer holds and how it
         continues (`range`, `complete`, `evidence`, `body_total`, `truncated`, `cut`,
-        `set_changed`). An unknown name is refused (`ValidationError`, reason
-        `unknown_field`); without `content` the answer covers the whole span. A server a
-        release behind names `fields` in `ignored_args` and answers every field.
+        `set_changed`), and with `links` its `graph`. An unknown name is refused
+        (`ValidationError`, reason `unknown_field`); without `content` the answer covers
+        the whole span. A server a release behind names `fields` in `ignored_args` and
+        answers every field.
 
         `fresh=True` also reads the document from its source now, through the source's
         own credential: the answer's `fresh` holds what the source holds now (`read_at`,
@@ -679,7 +682,15 @@ class KnowledgeClient:
         nothing the source returns is stored. A page's `cut.next` does not read the
         source again. A mirrored copy you can no longer open at its source answers as a
         missing document. The server refuses `fresh` with `known_as_of` or `revision`.
-        Raises `NotAppliedError` when the server that answered does not know `fresh`."""
+        Raises `NotAppliedError` when the server that answered does not know `fresh`.
+
+        `links` also returns the document's links in the answer's `graph`: the linked
+        items as `nodes` and each link once as an `edge`, strong links unless
+        `{"authority": "all"}`. It takes `relations` (1 to 16 names), `direction`
+        (`out`, `in` or `both`), `limit` (links at most; unset serves every link up to
+        the node cap) and the `cursor` of a cut's `next`. A read with `known_as_of` or
+        `revision`, a catalogue card's, or a server that does not know `links` raises
+        `NotAppliedError`."""
         payload = self._scope()
         payload["source_uri"] = source_uri
         payload["include_superseded"] = include_superseded
@@ -688,6 +699,8 @@ class KnowledgeClient:
             payload["fields"] = list(fields)
         if fresh:
             payload["fresh"] = True
+        if links is not None:
+            payload["links"] = dict(links)
         if known_as_of is not None:
             payload["known_as_of"] = (
                 known_as_of.isoformat() if isinstance(known_as_of, datetime) else known_as_of

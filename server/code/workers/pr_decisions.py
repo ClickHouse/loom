@@ -201,7 +201,8 @@ async def _trunk(
                 continue
             gap: WaitReason | None = (
                 "no_model"
-                if no_model
+                # a `none` applied since the trunk's check waits the rest
+                if no_model or settings.llm_disabled()
                 else "daily_cap"
                 if today + reads >= settings.code_pr_decisions_max_per_day
                 else None
@@ -315,6 +316,10 @@ async def _read_one(cfg: Any, row: ReadRow, lease: Any, result: PassResult) -> N
         return  # the lease or the pass ended: the next holder reads it again
     # Any raise fails the read, whether or not the extractor returned a report.
     failed = raised or ("" if report is None else _failure(report))
+    if failed and settings.llm_disabled():
+        # refused under a `none` applied since the trunk's check: a wait, not an attempt
+        await _wait(get_client(), row, "no_model", naive_utc_now(), result)
+        return
     if report is None or failed:
         if naive_utc_now() - row.queued_at >= timedelta(days=RETRY_DAYS):
             await pr_decision_reads.mark(

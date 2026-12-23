@@ -135,6 +135,8 @@ def instants_asked(input: SearchInput, order: Order) -> Instants | None:
             "order": order == "recent",
             # A recheck asks the source whether the caller reads the item now.
             "recheck_permissions": input.recheck_permissions > 0,
+            # Links are read as they stand now.
+            "expand": input.expand is not None and input.expand.links is not None,
             # The document filters, which only the knowledge section honours.
             "session_ids": validity and bool(input.session_ids),
             "source_classes": validity and bool(input.source_classes),

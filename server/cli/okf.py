@@ -27,8 +27,8 @@ as `relates_to` frontmatter; import re-creates them with `memory.link`
 `valid_to`; `sensitivity: high` rows stay home unless `--include-high`.
 
 Import is `memory.set` per concept (under the writer each file records, or `--agent`), subject
-to conflict detection. A concept whose live row already holds everything the
-set would write is skipped, as is an edge that is already live: re-sending
+to conflict detection. A concept whose live row or pending proposal already holds
+everything the set would write is skipped, as is an edge that is already live: re-sending
 them would count as reinforcement and write version and audit rows, so a
 scheduled sync stays a no-op until the source changes. `--prune` deletes the
 rows an earlier import wrote whose key has left the bundle, and retracts the caller's own
@@ -81,7 +81,9 @@ from server.memory.domain import okf_evidence as okf_ev
 from server.memory.domain import okf_lint
 from server.memory.domain.edge_relations import canonical_edge
 from server.memory.domain.graph_quality import canonical_entities
+from server.memory.domain.procedural_contract import retype_for
 from server.memory.domain.provenance import class_from_trace
+from server.memory.domain.record_kinds import is_reserved
 from server.memory.domain.sensitivity import ATTRIBUTE_TAG_PREFIX, SENSITIVITY_TAG_PREFIX, is_high
 from server.memory.domain.trust import actor_for
 
@@ -116,6 +118,9 @@ _LIVE_FIELDS = [
     "version",
     # a row no import wrote that changed after the export is not written over
     "updated_at",
+    # a pending proposal is named among the keys that wait for a review, and a changed
+    # concept is written to it as a proposal (`_set_body`)
+    "status",
 ]
 # What memory.list does not return, or blanks for a high row (its hash and entities are
 # served by key only); read with memory.bulk_get.
@@ -1070,13 +1075,18 @@ async def _import_evidence(
     chunks: list[okf_ev.ChunkRecord],
     digests: list[okf_ev.DigestRecord],
 ) -> dict[str, int]:
-    """memory.import_evidence in batches; the server re-embeds."""
+    """memory.import_evidence in batches; the server re-embeds. Of the `skipped`,
+    `forgotten` counts the chunks and digests the target left out for a text deleted
+    there: a decision of the target, not a failure. Each is printed with its file, as a
+    concept the target refuses for a deleted text is; where the target left out fewer
+    items than the files that hold their id, the line names those files."""
     totals = {
         "chunks_written": 0,
         "links_written": 0,
         "digests_written": 0,
         "edited": 0,
         "skipped": 0,
+        "forgotten": 0,
         "failed": 0,
     }
 
@@ -1114,6 +1124,14 @@ async def _import_evidence(
         "user_id": args.user_id or SENTINEL,
         "source_trace": "okf-import",
     }
+    # The bundle files of each item, by the id the target names it with: the id names a
+    # session, and for a chunk an index, so two files can hold one.
+    chunk_files: dict[str, list[str]] = {}
+    digest_files: dict[str, list[str]] = {}
+    for c in chunks:
+        chunk_files.setdefault(f"{c.session_id}:{c.chunk_index}", []).append(c.file)
+    for d in digests:
+        digest_files.setdefault(d.session_id, []).append(d.file)
     batches: list[dict[str, Any]] = []
     for group in _session_batches(chunks):
         batches.append({**payload_base, "chunks": [_chunk(c) for c in group]})
@@ -1130,7 +1148,37 @@ async def _import_evidence(
         for k in ("chunks_written", "links_written", "digests_written", "skipped"):
             totals[k] += int(res.get(k) or 0)
         totals["edited"] += len(res.get("edited") or [])
+        for named, files in (
+            ("forgotten_chunks", chunk_files),
+            ("forgotten_digests", digest_files),
+        ):
+            for item, times in Counter(res.get(named) or []).items():
+                totals["forgotten"] += times
+                held = files.get(item) or [item]
+                # The answer names an id, not a file: one line a file when every file
+                # that holds the id is left out, else one a left-out item naming them all.
+                names = held if times >= len(held) else [f"one of {', '.join(held)}"] * times
+                for name in names:
+                    print(f"  skipped {name}: refused by a previous deletion")
     return totals
+
+
+def _evidence_line(ev: dict[str, int], chunks: int, digests: int) -> str:
+    """What an import prints for the evidence of a bundle that holds `chunks` raw chunks
+    and `digests` session digests: those written, then each count that is not zero. An
+    item the target left out for a text deleted there is named apart from the skipped."""
+    counts = (
+        (ev["edited"], "chunk(s) edited since export"),
+        (ev["skipped"] - ev["forgotten"], "skipped"),
+        (ev["forgotten"], "refused by a previous deletion"),
+        (ev["failed"], "FAILED"),
+    )
+    return (
+        f"  evidence: {ev['chunks_written']}/{chunks} raw chunks "
+        f"({ev['links_written']} links), {ev['digests_written']}/{digests} "
+        "session digests re-embedded by the server"
+        + "".join(f", {count} {what}" for count, what in counts if count)
+    )
 
 
 def _lint_before_import(root: Path, args: argparse.Namespace) -> int | None:
@@ -1191,10 +1239,10 @@ def _row_of(payload: dict[str, Any]) -> Row:
 async def _live_rows(
     client: _Client, org: str, args: argparse.Namespace, planned: set[Row]
 ) -> dict[Row, dict[str, Any]]:
-    """The live rows the import may write in the target namespace, by (agent, user_id,
-    session_id, memory_key): under `--agent`, that agent's; without it, every writer's.
-    A `planned` row also carries every field memory.set writes that a read returns; the
-    rest only what the listing returns, which is all prune reads."""
+    """The live rows and pending proposals the import may write in the target namespace, by
+    (agent, user_id, session_id, memory_key): under `--agent`, that agent's; without it,
+    every writer's. A `planned` row also carries every field memory.set writes that a read
+    returns; the rest only what the listing returns, which is all prune reads."""
     agent = args.agent or "*"
     user_id = (args.user_id or SENTINEL) if args.agent else "*"
     sessions = "*" if args.keep_sessions or not args.agent else (args.session_id or SENTINEL)
@@ -1216,6 +1264,8 @@ async def _live_rows(
                 # memory.set overwrites these rows too, so they count as live.
                 "include_duplicates": True,
                 "include_superseded": True,
+                # A pending proposal is the row a write of its key lands on.
+                "include_proposed": True,
                 "fields": _LIVE_FIELDS,
             },
         )
@@ -1323,21 +1373,25 @@ def _moved_on(row: dict[str, Any], c: okf.Concept) -> bool:
 
 
 def _unchanged(payload: dict[str, Any], row: dict[str, Any], exported_sha256: str) -> bool:
-    """True when the live row already holds everything memory.set would write.
-    `content_sha256` covers the value only, so the metadata is compared too. A row no
-    import wrote (its trace is not `okf:`) is the concept coming home: the import's own
-    marks, its trace, the class that trace implies and the `okf:` tags, are not compared,
-    so an unedited round trip leaves the row as it was."""
+    """True when the row, live or a pending proposal, holds the content and metadata
+    memory.set would write. `content_sha256` covers the value only, so the metadata is
+    compared too. The row's status is not compared: only `memory.proposal_decide` moves
+    a fact out of its trial, so the import leaves a pending proposal that holds the
+    concept as it is and sends a changed concept to it as a proposal (`_set_body`),
+    whoever runs it. A row no import wrote (its trace is not `okf:`) is the concept coming
+    home: the import's own marks, its trace, the class that trace implies and the `okf:`
+    tags, are not compared, so an unedited round trip leaves the row as it was."""
     if payload.get("source_resource_id"):
         # memory.list does not return source_resource_id, and naming it in bulk_get's
         # `fields` is a 422 from a server that predates the field.
         return False
     home = _home(row)
-    tags = [t for t in payload["tags"] if not (home and t.startswith(_TRACE_PREFIX))]
-    row_tags = [t for t in row.get("tags") or [] if not (home and t.startswith(_TRACE_PREFIX))]
+    memory_type, sent = _as_stored(payload, row)
+    tags = _without_owned_and_marks(sent, home)
+    row_tags = _without_owned_and_marks(row.get("tags") or [], home)
     return (
         row.get("content_sha256") in {sha256_value(payload["value"]), exported_sha256} - {""}
-        and row.get("memory_type") == payload["memory_type"]
+        and row.get("memory_type") == memory_type
         and (home or row.get("source_trace") == payload["source_trace"])
         and _comparable_tags(row_tags, tags) == set(tags)
         and math.isclose(float(row.get("confidence") or 0), payload["confidence"], abs_tol=1e-6)
@@ -1363,6 +1417,23 @@ def _stored_class_matches(row: dict[str, Any], payload: dict[str, Any], *, home:
     return not expected or row.get("source_class") == expected
 
 
+def _as_stored(payload: dict[str, Any], row: dict[str, Any]) -> tuple[str, list[str]]:
+    """The type and tags `row` is compared with: the payload's, or, when the row has the
+    type memory.set stores a procedural write of this value under, that type with the tag
+    the write adds. A row of any other type compares as changed."""
+    retype = retype_for(payload["memory_type"], payload["value"])
+    if retype is None or row.get("memory_type") != retype.memory_type:
+        return payload["memory_type"], payload["tags"]
+    return retype.memory_type, [*payload["tags"], *retype.tags]
+
+
+def _without_owned_and_marks(tags: list[str], home: bool) -> list[str]:
+    """`tags` without those that are no difference on either side: a tag the server owns
+    (a write drops the payload's and keeps the row's) and, on a row no import wrote
+    (`home`), the import's own `okf:` tags."""
+    return [t for t in tags if not (is_reserved(t) or (home and t.startswith(_TRACE_PREFIX)))]
+
+
 def _comparable_tags(row_tags: list[str], payload_tags: list[str]) -> set[str]:
     """The row's tags without those memory.set added that the payload does not carry."""
     return {t for t in row_tags if t in payload_tags or not t.startswith(_SERVER_TAGS)}
@@ -1379,13 +1450,17 @@ async def _import_concepts(
     """memory.set per changed or new concept (conflict detection, blacklist and audit
     apply); `--verify` re-attests human-verified concepts as the caller. A write the
     server stored as a proposal is counted apart from the written ones and its key joins
-    `waiting`."""
+    `waiting`, as does the key of a pending proposal that already holds the concept. A
+    changed concept whose row is a pending proposal is written as one (`_set_body`)."""
     n: Counter[str] = Counter()
     for c, payload in planned:
         bundle_actor = okf.human_verified_actor(c)
         row = live.get(_row_of(payload))
         if row is not None and _unchanged(payload, row, _exported_sha256(c)):
             n["unchanged"] += 1
+            if row.get("status") == "proposed":
+                # Not sent again, and still served to nobody until a review accepts it.
+                waiting.append(payload["memory_key"])
             # A skipped row is re-attested when no attestation binds its current content.
             unattested = row.get("verification") in ("none", "stale")
             if args.verify and bundle_actor and not args.dry_run and unattested:
@@ -1400,20 +1475,11 @@ async def _import_concepts(
             )
             continue
         if args.dry_run:
-            note = (
-                f" verify-as-caller (bundle: {bundle_actor})"
-                if bundle_actor and args.verify
-                else ""
-            )
-            cls = f" source_class={payload['source_class']}" if payload.get("source_class") else ""
-            print(
-                f"  {c.path} → {payload['memory_type']}:{payload['memory_key']} "
-                f"tags={payload['tags']}{cls}{note}"
-            )
+            _plan(c, _set_body(payload, row), waiting, bundle_actor if args.verify else "")
             n["written"] += 1
             continue
         try:
-            res = await client.post("memory.set", payload)
+            res = await client.post("memory.set", _set_body(payload, row))
         except RuntimeError as e:
             if (
                 isinstance(e, _OpRefused)
@@ -1453,6 +1519,28 @@ async def _import_concepts(
         if args.verify and bundle_actor:
             n[await _verify(client, org, args, payload, c)] += 1
     return n
+
+
+def _set_body(payload: dict[str, Any], row: dict[str, Any] | None) -> dict[str, Any]:
+    """The memory.set body of a new or changed concept: the payload, as a proposal when
+    the row it lands on is a pending proposal, which then holds the new content and still
+    waits. Only `memory.proposal_decide` moves a fact out of its trial: the target refuses
+    a plain write over a pending proposal from a caller the review rule does not cover."""
+    if row is not None and row.get("status") == "proposed":
+        return {**payload, "proposed": True}
+    return payload
+
+
+def _plan(c: okf.Concept, body: dict[str, Any], waiting: list[str], attested_by: str) -> None:
+    """What a dry run does with the memory.set `body` a run would send for a concept: it
+    prints the concept's line and names its key in `waiting` when the write would be stored
+    as a proposal. `attested_by` is the bundle's human actor when the run would re-attest
+    the row as the caller."""
+    note = f" verify-as-caller (bundle: {attested_by})" if attested_by else ""
+    cls = f" source_class={body['source_class']}" if body.get("source_class") else ""
+    print(f"  {c.path} → {body['memory_type']}:{body['memory_key']} tags={body['tags']}{cls}{note}")
+    if body.get("proposed"):
+        waiting.append(body["memory_key"])
 
 
 async def _verify(
@@ -1947,14 +2035,7 @@ def _import_bundle(args: argparse.Namespace, root: Path, *, in_folder: bool) -> 
                 n.update(await _import_links(client, org, args, links, unresolved, live_edges))
             if (ev_chunks or ev_digests) and not args.dry_run:
                 ev = await _import_evidence(client, org, args, ev_chunks, ev_digests)
-                print(
-                    f"  evidence: {ev['chunks_written']}/{len(ev_chunks)} raw chunks "
-                    f"({ev['links_written']} links), {ev['digests_written']}/{len(ev_digests)} "
-                    f"session digests re-embedded by the server"
-                    + (f", {ev['edited']} chunk(s) edited since export" if ev["edited"] else "")
-                    + (f", {ev['skipped']} skipped" if ev["skipped"] else "")
-                    + (f", {ev['failed']} FAILED" if ev["failed"] else "")
-                )
+                print(_evidence_line(ev, len(ev_chunks), len(ev_digests)))
                 n["evidence_failed"] = ev["failed"]
         _print_import_summary(
             n,

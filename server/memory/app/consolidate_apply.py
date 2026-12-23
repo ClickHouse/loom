@@ -28,7 +28,6 @@ from server.core import governance_journal, leases, org_quota
 from server.core.ch import sequential_reads
 from server.core.errors import OverloadedError
 from server.core.hashing import hash_text, sha256_value
-from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_admin import (
     ConsolidateApplyCluster,
     ConsolidateApplyResult,
@@ -130,7 +129,8 @@ async def _summary_there(
     """The row that holds the summary of `sent`: the live head at the previewed key, or at
     the cluster's own key, that holds the previewed text as a consolidation wrote it. None
     when neither does. An earlier apply of `sent` stored it, unless it is a member that is
-    still as previewed (`_apply`)."""
+    still as previewed (`_apply`). Read whatever the caller may read, as the members are:
+    the answer decides whether a summary is written."""
     identity = memory_repo.Identity(
         org=input.org,
         namespace=input.namespace,
@@ -143,8 +143,8 @@ async def _summary_there(
         sent.canonical_key, [{"memory_id": m.memory_id} for m in sent.members]
     )
     for key in (sent.canonical_key, own_key):
-        head = await memory_repo.get_by_key(
-            identity, memory_key=key, fresh=True, strong=True, scope=WHOLE_NAMESPACE
+        head = await memory_repo.get_by_key_for_write(
+            identity, memory_key=key, fresh=True, strong=True
         )
         if (
             head is not None
@@ -304,8 +304,11 @@ async def _finish(
     others = [m for m in sent.members if m.memory_id != holder]
     left = [previewed[m.memory_id] for m in others if m.memory_id in previewed]
     absent = [m.memory_id for m in others if m.memory_id not in previewed]
-    # One read for every member not as previewed: one still live makes the cluster `changed`.
-    if absent and await memory_repo.heads_by_ids(input.org, input.namespace, absent, strong=True):
+    # One read for every member not as previewed: one still live makes the cluster `changed`,
+    # whether or not the caller may read it.
+    if absent and await memory_repo.heads_by_ids_for_write(
+        input.org, input.namespace, absent, strong=True
+    ):
         return _answer(sent, SKIPPED, CHANGED)
     if not left:
         return _answer(sent, ALREADY_APPLIED, canonical_key=canonical_key)

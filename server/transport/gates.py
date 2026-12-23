@@ -18,7 +18,10 @@ detail, an `isError` tool result); the decisions in between are made here, once:
   `X-Loom-Audience` header or the token's `aud_principal` claim), resolved into the
   request's reach (`server.auth.reach`), which the transport binds from here to the
   response: the gate then admits only what both the caller and the audience read, and
-  the answer echoes it (`handled`). Refused before anything is read for the call.
+  the answer echoes it (`handled`). Refused before anything is read for the call. A call
+  whose handler cuts its namespaces to what the audience reads
+  (`Operation.audience_split`) is checked for the caller alone, and its handler checks
+  each namespace.
 - `authz_target`: the (org, namespace) a call is authorized against, which
   is also what its handler reads. An empty or "-" field is absent. The org is
   the request's, else the code plane's for code.*, else the verified token's own
@@ -104,7 +107,7 @@ from __future__ import annotations
 import contextvars
 import logging
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from functools import partial
 from types import SimpleNamespace
@@ -196,21 +199,28 @@ class Target:
     rate limiter's namespace tier keys on it where the gate authorized it, so a
     call that names none never draws a plane's shared bucket. `register_namespace`:
     the namespace the call acts in, named or the plane's default, authorized or not
-    (a first write registers `namespace`, never this one)."""
+    (a first write registers `namespace`, never this one). `caller_only`: the gate
+    checks the caller alone on the target, as the op's handler cuts the call's
+    namespaces to what the request's audience reads (`Operation.audience_split`)."""
 
     org: str | None
     namespace: str | None
     named_namespace: str | None
     register_namespace: str | None
+    caller_only: bool = False
 
 
-def authz_target(op: Operation, *, org: Any, namespace: Any, auth: AuthInfo | None) -> Target:
-    """The authorization target of a call whose request carries `org` /
-    `namespace`. Raises IdentityIncompleteError when a call names a namespace with no
-    resolvable org: an authenticated one, and one without a token on a server whose
-    identity provider is not `single-user` (sign-in off under another provider, or MCP in
-    open mode), where `caller_org` gives none and a `code.*` call takes only
-    `LOOM_CODE_ORG` (`plane_org_for`). Refusing it keeps rows out of an empty org."""
+def authz_target(
+    op: Operation, *, org: Any, namespace: Any, auth: AuthInfo | None, payload: Any = None
+) -> Target:
+    """The authorization target of a call whose request carries `org` / `namespace`,
+    checked for the caller alone where the op's handler splits the validated `payload` by
+    the audience itself (`Operation.audience_split`). Raises IdentityIncompleteError when
+    a call names a namespace with no resolvable org: an authenticated one, and one
+    without a token on a server whose identity provider is not `single-user` (sign-in off
+    under another provider, or MCP in open mode), where `caller_org` gives none and a
+    `code.*` call takes only `LOOM_CODE_ORG` (`plane_org_for`). Refusing it keeps rows out
+    of an empty org."""
     from server.settings import settings
 
     named_ns = present(namespace)
@@ -235,6 +245,9 @@ def authz_target(op: Operation, *, org: Any, namespace: Any, auth: AuthInfo | No
         namespace=authz_ns,
         named_namespace=named_ns,
         register_namespace=resolved_ns,
+        caller_only=payload is not None
+        and op.audience_split is not None
+        and op.audience_split(payload),
     )
 
 
@@ -484,14 +497,17 @@ def wildcard_refusal(op: Operation, target: Target) -> ValidationError | None:
 
 async def audience(
     op: Operation, auth: AuthInfo | None, payload: Any, header: str | None, *, transport: str
-) -> reach.Reach:
+) -> tuple[reach.Reach, str | None]:
     """The call's reach (`reach.resolve`): the audience its `audience` field, `header`
     (HTTP's `X-Loom-Audience`; MCP reads the field alone) or its token's claim names,
     for an op that answers content; the caller alone for any other op, which names the
-    field in `ignored_args`. A refusal is raised for the transport to answer and ledger,
-    a token's `audience_bound` and a bot's missing audience (`AudienceRequiredError`)
-    counted in `loom.auth.refusals` too. A token that may not act in the call's org, and
-    a grants-only bot calling an op the gate refuses it whatever the call names
+    field in `ignored_args`. Beside it, what a content reply's coverage says of the
+    consent behind the read (`consent.delegation_state`); the transport binds both
+    (`reach.bound`). A refusal is raised for the transport to answer and ledger, a
+    token's `audience_bound` and a bot's missing audience (`AudienceRequiredError`)
+    counted in `loom.auth.refusals` too, and a bot row that cannot be read answers 503
+    before anything is read. A token that may not act in the call's org, and a
+    grants-only bot calling an op the gate refuses it whatever the call names
     (`bot_flags.refuses_op`), read for themselves: `authorize` refuses them next, and no
     group or person is looked up for them, so the answer never tells whether one exists,
     or has a member. A token pinned to one user's rows, which `read_scope` refuses under
@@ -500,6 +516,7 @@ async def audience(
     `user:<the person it reads as>`, spelled as the request names that person
     (`reach.resolve`); as `read_scope`'s, that refusal is not counted in
     `loom.auth.refusals`."""
+    from server.auth import consent
     from server.auth.authz import may_act_in_org
     from server.identity.domain.read_scope import pinned_user
     from server.operations.content import returns_content
@@ -509,7 +526,7 @@ async def audience(
         not may_act_in_org(auth, org) or bot_flags.refuses_op(auth, op)
     )
     try:
-        return await reach.resolve(
+        r = await reach.resolve(
             auth,
             org,
             field=getattr(payload, "audience", None),
@@ -521,6 +538,7 @@ async def audience(
         if e.extra.get("reason") != "audience_user_rows":
             record_auth_refusal(e, transport=transport, surface="op")
         raise
+    return r, await consent.delegation_state(auth, r)
 
 
 async def authorize(
@@ -588,8 +606,13 @@ async def authorize(
             await ensure_personal_namespace_cached(
                 org=auth.org, subject=auth.subject, is_service_account=auth.is_service_account
             )
+    # A handler that splits the call's namespaces by the audience checks each one itself.
+    cut = reach.caller_only(reach.current()) if target.caller_only else nullcontext()
     try:
-        await authorize_op(auth, op, org=target.org, namespace=target.namespace, **scope_flags(op))
+        with cut:
+            await authorize_op(
+                auth, op, org=target.org, namespace=target.namespace, **scope_flags(op)
+            )
     except IdentityIncompleteError as e:
         # The gate had no namespace to check because the default was refused: answer
         # with that refusal (in the token's own org), not the incomplete-identity one.
@@ -755,17 +778,30 @@ def _with_per_item_entry(result: Any) -> Any:
 def _echoed(op: Operation, result: Any) -> Any:
     """`result` with `audience` set to the spelling the request sent (`Audience.echo`) for
     a content op, so a client tells an answer kept to its audience from one of a build
-    that read none; as it is when no audience was sent. A copy: a handler's answer may be
-    shared."""
+    that read none, and its coverage's `delegation` set to what the audience phase found
+    (`reach.coverage_delegation`); as it is when no audience was sent. A copy: a handler's
+    answer may be shared."""
+    from server.core.read_envelope import Coverage
     from server.operations.content import returns_content
 
     bound = reach.current()
     echo = bound.audience.echo() if bound is not None else None
     if echo is None or not returns_content(op):
         return result
-    if isinstance(result, BaseModel) and "audience" in type(result).model_fields:
-        return result.model_copy(update={"audience": echo})
-    return {**result, "audience": echo} if isinstance(result, dict) else result
+    update: dict[str, Any] = {"audience": echo}
+    coverage = (
+        result.get("coverage") if isinstance(result, dict) else getattr(result, "coverage", None)
+    )
+    if delegation := reach.coverage_delegation():
+        if isinstance(coverage, Coverage):
+            update["coverage"] = coverage.model_copy(update={"delegation": delegation})
+        elif isinstance(coverage, dict):
+            update["coverage"] = {**coverage, "delegation": delegation}
+    if isinstance(result, BaseModel):
+        fields = type(result).model_fields
+        update = {k: v for k, v in update.items() if k in fields}
+        return result.model_copy(update=update) if update else result
+    return {**result, **update} if isinstance(result, dict) else result
 
 
 async def _row_admitted(
@@ -869,7 +905,9 @@ async def policy(
 
     The call is kept with the pair asked here and those labels: a handler that finds the
     namespace of the row the call acts on asks the gate for that namespace with them
-    (`policy_gate.gate_row`). With `LOOM_POLICY_MODE=off` the agent is noted and nothing
+    (`policy_gate.gate_row`), and binds a `breadth_within` leaf to the ledger row's agent
+    and user and the session the call sent (`sent_identity`): no exposure row carries a
+    session its client only declared. With `LOOM_POLICY_MODE=off` the agent is noted and nothing
     else is computed, kept or asked."""
     from server.identity.app import policy_gate
 
@@ -880,11 +918,12 @@ async def policy(
         return
     from server.auth.context import current_auth
     from server.identity.domain.read_scope import pinned_user
-    from server.transport._common import ledger_identity
+    from server.transport._common import sent_identity, with_declared_session
 
     user, session = (str(getattr(input_obj, k, None) or "-") for k in ("user_id", "session_id"))
     asked = (target.org or "-", target.namespace or "-")
-    filed = ledger_identity(op.name, raw_args)
+    sent = sent_identity(op.name, raw_args)
+    filed = with_declared_session(sent)
     labels = {k: filed[k] for k in ("agent", "user_id", "session_id")}
     identity: dict[str, Any] = {
         "org": asked[0],
@@ -892,7 +931,14 @@ async def policy(
         **labels,
         "exposed_as": (agent, pinned_user(current_auth()) or user, session),
     }
-    policy_gate.keep_call(op, labels, raw_args, request_id=request_id, asked=asked)
+    policy_gate.keep_call(
+        op,
+        labels,
+        raw_args,
+        request_id=request_id,
+        asked=asked,
+        exposed_as=(sent["agent"], sent["user_id"], sent["session_id"]),
+    )
     with request_work.gate_wait():
         await policy_gate.gate(op, identity, raw_args, request_id=request_id)
 

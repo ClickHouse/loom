@@ -36,6 +36,10 @@ class PassResult:
     # ranges that changed too many files to read whole for a definition renamed as it
     # moved: it is looked for in the files that hold its lines
     wide_ranges: int = 0
+    # changes over several commits whose versions were read for the commit that made them,
+    # and those given their newest commit: more versions than a walk or the pass may read
+    since_walks: int = 0
+    since_capped: int = 0
     # PR and issue refs written from memories' text (`server.memory.app.event_refs`)
     event_refs: int = 0
     # memories whose refs took the head's `updated_at` as when their text was written: no
@@ -60,6 +64,8 @@ class PassResult:
             "renamed": self.renamed,
             "review_required": self.review_required,
             "wide_ranges": self.wide_ranges,
+            "since_walks": self.since_walks,
+            "since_capped": self.since_capped,
             "event_refs": self.event_refs,
             "event_written_fallback": self.event_written_fallback,
             "event_refs_dropped": self.event_refs_dropped,

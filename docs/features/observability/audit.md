@@ -90,9 +90,10 @@ text out of the trail, not every word. An op whose input carries a credential (a
 source's password, a repository's access token) declares an `audit_subject` that leaves it
 out. Grant `loom.audit_log` like the data it describes.
 
-The ops that change how an org's people and services sign in, and a live source's removal,
-declare an `audit_subject` that names the configuration the call changed in clear and the
-call's outcome. The outcome is a field of the op's answer under its name there, except
+The ops that change how an org's people and services sign in, its org admins and its
+default retention, and a live source's removal, declare an `audit_subject` that names the
+configuration the call changed in clear and the call's outcome. The outcome is a field of
+the op's answer under its name there, except
 `created` and `secret_changed`, which the row derives as the table says. The rows of
 `org.issuers.set` and `org.sso.set` hold the issuer or the connection as the call's own
 statement wrote it, not as the answer lists it: the answer is read after the commit, so a
@@ -100,6 +101,12 @@ change or a delete that lands before that read is in its own row alone. `org.sso
 refused where the org's connection would not serve, so the `serving` of its row is the
 connection's switch and its `not_serving_reason` is empty. The rows of `org.domain.verify`
 and `org.scim.issue` record no outcome. The person and the address of an alias are digests.
+The rows of `org.admin.add` and `org.admin.remove` name the account as the call sent it,
+a principal like the row's actor: an add is refused for a subject with no account in the
+org, and a removal for one that never was an org admin, and a refused call writes no row.
+An add also writes an `org_admin.granted` row and a removal an `org_admin.revoked` row,
+each with the account and `changed`; a platform admin's `org.update` with `add_org_admin`
+or `remove_org_admin` writes that row too, and its outcome is read there.
 A name that matched nothing is stored as `null`, with no hash and no length
 (`audit.named_if`): the issuer, connection id or domain of a call that deleted or removed
 nothing, a token id the org holds no token under, and the person and the address of an
@@ -110,7 +117,10 @@ the row of the call that stored the issuer, the connection, the domain or the al
 what is gone. A revoke sent again names its token, which the org holds as revoked. The
 name of a live source is an identifier the input bounds to a name's shape, and the ledger
 row of the call holds it as written, so `live.source.remove` names it whatever the call
-found.
+found. `grants.resolve` is the exception: its row keeps a hash of every spelling the call
+sent, matched or not, as the trail of what an admin asked about, keyed by the root secret
+and bound to the row's namespace. What a reader of the row can still tell from it is
+below.
 
 | Op                    | Its row names                                                                                                                                                                                                                                                                                                                                                                    |
 | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -118,6 +128,9 @@ found.
 | `org.issuers.delete`  | `deleted`, false when the org had no such issuer, and the issuer the call named: in clear when the call deleted it, else `null`                                                                                                                                                                                                                                                  |
 | `org.sso.set`         | the connection as the call wrote it, in the shape the answer lists one (its id, issuer, client id, email domains, role, admin group, switch, version, `serving` and `not_serving_reason`), `secret_changed`, true when the call sent a client secret, and `created`, true when the call named no connection id; never the secret                                                 |
 | `org.sso.delete`      | `deleted`, false when the org had no such connection, and the connection id the call named: when the call deleted the connection, the id as the set's row holds it, whatever spelling the call typed, with the issuer and the client id of the connection removed, else `null`                                                                                                   |
+| `org.admin.add`       | the org, the account and `changed`, false when the account already was an org admin of the org                                                                                                                                                                                                                                                                                   |
+| `org.admin.remove`    | the org, the account and `changed`, false when an earlier call had removed the account as org admin                                                                                                                                                                                                                                                                              |
+| `org.set_retention`   | the org, the days the call sent and `changed`, false when they are the days the org already stored                                                                                                                                                                                                                                                                               |
 | `org.domain.verify`   | the domain as stored and `verified_at`, the time of the org's claim, which a repeat by the org moves: the row does not tell a first claim from a repeat                                                                                                                                                                                                                          |
 | `org.domain.remove`   | `removed`, false when the org did not hold the domain, and the domain the call named: as stored when the call removed it, else `null`                                                                                                                                                                                                                                            |
 | `org.scim.issue`      | the token's id, never the token                                                                                                                                                                                                                                                                                                                                                  |
@@ -156,6 +169,35 @@ and `org.domain.list` answer to an org admin only. A domain that one person hold
 that person: like the principals above, it stays in `loom.audit_log` in clear after an
 erasure.
 
+`grants.resolve` changes nothing, but its answer tells a namespace admin which member each
+address it sends is the verified email or verified alias of, so each answer writes a row,
+filed under that namespace: the org and the namespace, `asked`, how many spellings the call
+sent, and `spelling_hmac`, the sorted hex HMAC-SHA-256 of each distinct spelling. The
+hashed value is
+`json.dumps([org, namespace, spelling.lower()], separators=(",", ":"), ensure_ascii=False)`
+encoded as UTF-8, with the org and the namespace the row names, their case kept; the key
+is the HMAC-SHA-256 of the label `grants-resolve-audit` under the root secret
+(`LOOM_JWT_SECRET`; `server.identity.app.grants.resolve_spelling_hmac`,
+`server.observability.audit.keyed`). Without the secret a reader of the row confirms a
+guessed address only by making the server hash it in that org and namespace, which takes a
+`grants.resolve` call there, so the admin role on the namespace. That admin can reproduce a
+value of its rows: by calling `grants.resolve` with guesses and matching the values in
+their own row, they tell which of the addresses they guess were asked about there, by whom
+and when, and each call that tests guesses writes a row of its own, which names that admin
+as its actor and counts the guesses in `asked`. An admin of another namespace, who reads
+these rows as a viewer, gets other values from their own calls, and the same address asked
+on two namespaces gives two values. Rows written before and after a rotation of the root
+secret no longer match. The row holds nothing of the answer: any viewer of the namespace
+reads it, and a count of the spellings answered would tell, for a call of one spelling,
+whether that address is a member's. The ledger row of the same call (`loom.agent_events`),
+which `erasure.export` returns with its `args` to an admin of the namespace (scope
+`namespace`) and to an org admin (scopes `user_id` and `namespace_list`), keeps nothing of
+the spellings. The input marks `subjects` `LEDGER_HIDDEN`, so the row's `args` and their
+unkeyed digest (`args._sha256`) are built without it and without every argument the op
+does not declare (`server.observability.event_args.read_args`). A call that sends no other
+argument has no `_sha256` at all, so no ledger row holds a value a guessed address can be
+tested against offline.
+
 ## The row
 
 `loom.audit_log` is a `MergeTree` partitioned by month and ordered by
@@ -181,8 +223,9 @@ column does not invalidate old rows.
 
 `audit.list`, `erasure.export` and `namespace.snapshot` return an `erasure.failed` or
 `erasure.abandoned` row's subject with its failure reason cut to the step and the error's
-kind, so a hash recomputed from those rows can differ from the stored one.
-`dev/verify_audit_chain.py` checks the stored rows.
+kind, so a hash recomputed from those rows can differ from the stored one. So does one
+from a `mirror` row of `audit.list`, whose stored namespace is the mirror's name.
+`loom compliance verify-chain` checks the stored rows.
 
 ## Per-row hashes and checkpoints
 
@@ -195,23 +238,136 @@ design is in [security architecture](../../architecture/security.md)):
    `LOOM_AUDIT_CHECKPOINT_GRACE_SECONDS` (10 min), the `audit_verifier` worker seals it in
    `loom.audit_checkpoints`: the row count, a SHA-256 over the sorted row hashes, and a
    `checkpoint_hash` that includes the previous checkpoint's hash.
-2. Every pass recounts the last `LOOM_AUDIT_CHECKPOINT_VERIFY_WINDOWS` (24) sealed windows
-   and re-checks the links.
+2. The same checkpoint seals the window's [read receipts](../../architecture/read-receipts.md#the-audit-chain),
+   both receipt tables, as a count and a digest over each receipt's record hash, and
+   carries a note signed with the deployment's audit key.
+3. Every pass recounts the last `LOOM_AUDIT_CHECKPOINT_VERIFY_WINDOWS` (24) sealed windows
+   and re-checks the links and the notes. Their receipts are recounted in runs of contiguous
+   windows holding up to 2,000,000 receipts, the newest four runs a pass, so contiguous
+   windows are all recounted while they hold at most 4,000,000 receipts. Past that the
+   older windows are recounted on their audit rows alone and counted in
+   `receipt_recounts_skipped`, and `loom compliance verify-chain` checks every window.
 
 One worker seals, so the chain has a single writer and the request path pays nothing. A
 deletion shows only after its window is sealed, and only while the window is recounted.
 
-A recount is classified by `classify` in `server/insights/domain/audit_checkpoints.py`:
+### The receipt stream
 
-| Finding        | Means                                                                               | Tampering?              |
-| -------------- | ----------------------------------------------------------------------------------- | ----------------------- |
-| `deletion`     | fewer rows than sealed                                                              | yes                     |
-| `modification` | same count, different digest                                                        | yes                     |
-| `chain`        | a checkpoint's own hash does not recompute, or it does not point at its predecessor | yes                     |
-| `late_insert`  | more rows than sealed: a backfill or a very late async insert                       | not by itself; reported |
+A receipt's record hash is a SHA-256 over every column both receipt tables hold, each
+value named and prefixed by its length, its time as Unix seconds; a value holding its
+type's zero (`''`, `0`, an empty list) is left out, so a column added with that default
+leaves every stored receipt's hash as it was (`server/insights/domain/audit_chain.py`).
+The receipt stream starts with the first window that starts at or after the time
+migration `355_audit_chain_receipts.sql` was applied, and only once every live process
+runs it: no older build is left that deletes a receipt without the marker below. A
+window sealed before then has no receipt seal (`receipts_digest` is empty) and is
+recounted on its audit rows alone. So is a window whose receipts could not be read when
+it was sealed, after a failed read in one statement was tried again a hash bucket at a
+time (the pass counts it in `receipt_seals_failed`), and a recounted window whose
+receipts could not be read (`receipt_recounts_failed`); each failure is logged as one of
+the pass: the receipt stream never holds up the audit chain.
+`loom compliance verify-chain` names a window from the receipt stream's start that holds
+no receipt seal `unsealed`: no seal protects its receipts.
 
-An empty window is sealed too, with the digest of the empty string, so a row inserted
-into it later is a mismatch.
+Receipts leave lawfully in three ways, and each leaves a marker in
+`loom.audit_removal_markers`:
+
+- **`erased`** and **`revoked`**: every statement that deletes receipts first writes one
+  marker per receipt it removes, with the receipt's time and record hash, its reason and
+  the id of what removed it (`removal_id`). An erasure's step (a namespace's, a user's, a
+  person's) writes `erased`, under the erasure's id, after the step's count found any, and
+  an org's deletion writes `erased` with an empty removal id; the purge of a rolling
+  source whose credential was revoked writes `revoked`, under the source's id and the time
+  the revocation was learned (`<source id>@<learned_at>`), as its
+  `knowledge.source.copies_purged` row names them. Each writes one insert per slice of
+  consecutive hours holding at most 2,000,000 such receipts, an hour holding more a slice
+  of its own. The seal and the recount read the live receipts and those hashes as one set,
+  so a removal leaves the window's figures as they were sealed. A failed marker insert, a
+  receipt stamped before its slice's first insert that the read after the slice's last
+  insert (of up to three, seconds apart) still finds with no marker, or a migration ledger
+  that names no start for the receipt stream, fails the step or the purge pass before
+  anything is deleted.
+- **`expired`**: each pass writes, per stream whose retention is set
+  (`LOOM_RETENTION_AUDIT_LOG_DAYS`, `LOOM_RETENTION_READ_RECEIPTS_DAYS`), a marker at the
+  last sealed window end at or before one day past its retention's cut. A window ending
+  at or before the newest one is covered: retention may drop its records, so a recount
+  that finds fewer reads as lawful.
+
+The verifier deletes the `erased` and `revoked` markers of the windows the receipt
+stream's expiry coverage has reached, as it advances the coverage: a recount there reads
+fewer records as lawful without them. Otherwise, with the verifier off, a marker stays
+until its TTL, the longest retention `LOOM_RETENTION_READ_RECEIPTS_DAYS` accepts plus two
+days. A marker is one row of some 100 bytes per removed receipt. An expired marker is
+kept.
+
+### Signed checkpoints
+
+Once every live process runs migration 355 and the
+[audit key](../../architecture/security.md#audit-key) is loaded, each checkpoint carries
+a note in the signed-note format over its window, its position in the chain, its
+`checkpoint_hash`, its receipt seal and its `receipts_chain`, and the id of the key that
+signed it. `checkpoint_hash` chains the audit fields of every earlier window, and
+`receipts_chain`, a SHA-256 over the window's receipt seal and the newest receipt chain
+before it, chains their receipt seals the same way, so a note vouches for both streams of
+every window before it: a receipt seal blanked or rewritten breaks a link that a later
+note signs. Notes verify with the key's public half, retired keys included. A window
+sealed while an older build still served, or while the key could not be loaded, has no
+note: it is `unsigned`, and `covered` once a later signed checkpoint chains over it
+through intact links of both chains. A window the older build sealed holds no receipt
+chain, and the chain goes on past it. A failed signing call leaves the window unsigned
+and never stops sealing. When the key's history cannot be read, the recount leaves every
+note unchecked, never a break, and counts them in `loom.audit.notes_unchecked`.
+
+### Checkpoints in the governance journal
+
+With a governance journal store configured (`governance_journal_store`, or the store it
+defaults to), each run of the checkpoint leg ends by handing the governance outbox one
+`audit.checkpoint` record per sealed checkpoint it has not handed yet, oldest first, at
+most 1,000 a run: the window's bounds as epoch seconds and its checkpoint row as sealed,
+the signed note and key id included
+([evidence records](../../architecture/governance-journal.md#evidence-records)). The
+progress row keeps the start of the newest window handed and that record's id
+(`journalled_through`, `journalled_record`). The first run after a store is configured
+walks from the oldest checkpoint, unsigned ones included, so the journal comes to hold
+every checkpoint and signature ClickHouse held before it.
+
+The checkpoint row is inserted first and its record follows, in the same run even when
+sealing a later window failed: a pass that stops in between hands the record at the next
+run. An outbox that refuses leaves the progress where the table check below put it, as
+it was or cleared for a walk from the oldest checkpoint, and is noted on the pass; the
+window stays sealed and signed in ClickHouse. A record's id is derived from its
+window and a digest of its whole body, so a window handed again is the same record, and
+a window sealed again with any other contents, after a restore, is another, also when
+only its note or its receipts differ, which `checkpoint_hash` leaves out.
+
+A restore can bring back a progress row newer than the checkpoint table, and the windows
+past the table's end then seal again. So each run checks its progress against the table
+first: when the run sealed a window at or before the newest one handed, or the table no
+longer holds that window's checkpoint with the record id the progress names, the walk
+starts again from the oldest checkpoint, and every record handed again keeps its id. The
+check reads the table rather than trusting the run's own seals, since a run that sealed
+again and then could write neither the records nor its progress row leaves the progress
+where it was. With no store the fields are cleared, so a store configured later walks
+from the oldest checkpoint again.
+
+### What a recount finds
+
+A recount is classified by `classify_window` in `server/insights/domain/audit_chain.py`,
+each stream on its own:
+
+| Finding        | Means                                                                                                        | Tampering?              |
+| -------------- | ------------------------------------------------------------------------------------------------------------ | ----------------------- |
+| `deletion`     | fewer records than sealed, with no marker that accounts for them; the break names its stream                 | yes                     |
+| `modification` | same count, different digest; or, from `verify-chain`, an audit row whose content no longer matches its hash | yes                     |
+| `chain`        | a checkpoint's own hash does not recompute, or its link to its predecessor breaks, in either chain           | yes                     |
+| `signature`    | a note that does not verify under the key it names, or whose text is not this window's                       | yes                     |
+| `late_insert`  | more records than sealed: a backfill or a very late async insert                                             | not by itself; reported |
+
+A window with none of these is `verified`, with the lawful removals it holds (`erased`,
+`revoked`, `expired`; when a sealed receipt is present as its marker alone, the reasons
+the window's markers give), or `unsigned`; `verify-chain` also names a window `covered` or `unsealed`
+(above). An empty window is sealed too, with the digest of the empty string, so a row
+inserted into it later is a mismatch.
 
 ## The verifier worker
 
@@ -230,9 +386,11 @@ Each pass:
    watermark (every closed window before it is verified), the windows queued for a
    re-scan, and the span in progress with the key of the last row verified in it.
 2. Recounts and seals windows as below, at most once per
-   `LOOM_AUDIT_VERIFIER_INTERVAL_SECONDS`. A recount with more rows than the verifier
-   hashed in that window queues the window again. An error here is logged as a partial
-   failure and never blocks the walk.
+   `LOOM_AUDIT_VERIFIER_INTERVAL_SECONDS`, then hands the governance outbox the records of
+   the checkpoints sealed since ([checkpoints in the governance
+   journal](#checkpoints-in-the-governance-journal)). A recount with more rows than the
+   verifier hashed in that window queues the window again. An error here is logged as a
+   partial failure and never blocks the walk.
 3. Walks the oldest closed windows to verify in spans of up to
    `LOOM_AUDIT_VERIFY_SPAN_WINDOWS` (24) contiguous windows, each span one read in
    sort-key order across every org, 10,000 rows a page. It stops at
@@ -252,7 +410,9 @@ it, the publisher queues its window (`audit.verify_requeue`), so it is verified 
 the watermark passed it.
 
 The pass outcome (`rows_checked`, `breaks`, `windows_sealed`, `windows_verified`,
-`windows_closed`, `checkpoint_breaks`, `new_breaks`, `behind`) is recorded in
+`windows_closed`, `checkpoint_breaks`, `new_breaks`, `behind`, `windows_unsigned`,
+`notes_unchecked`, `receipts_sealed`, `receipt_seals_failed`, `receipt_recounts_failed`,
+`receipt_recounts_skipped`, `checkpoints_journalled`) is recorded in
 `loom.worker_status` like every worker's, with `lag_seconds`, `pending_windows` and
 `windows_closed` kept on a private pass too; see [workers](../../reference/workers.md).
 
@@ -300,9 +460,16 @@ that `code.repos` lists to the caller and counts the others in `hidden_branches`
 | `event_type` | exact match                                                          |
 | `actor`      | 1 to 20 exact actors; a row of any of them matches                   |
 | `since`      | rows with `ts >= since`                                              |
+| `term_kind`  | only the saves and confirmations of terms of this kind               |
+| `term_name`  | with `term_kind`, only those of the term with this exact name        |
 | `limit`      | 1–500, default 50                                                    |
 | `cursor`     | `next_cursor` from the previous page; pass the filters again with it |
 | `fields`     | project the output rows to these fields                              |
+
+`term_kind` and `term_name` read
+[a team vocabulary term's history](../team-vocabulary.md#a-terms-history). The table lists
+the common filters; the [reference](../../reference/operations/audit.md#auditlist) lists
+every field, the `document` ones included.
 
 `actor` narrows the rows the caller already reads and widens nothing: with it, naming a
 namespace you cannot read still returns an empty page. A principal has two spellings
@@ -340,6 +507,21 @@ mirrors and code stores name none of them and stay, though `erasure.list` shows 
 to a platform admin alone. While Loom cannot tell what to hide, no erasure row under `-` is
 shown. The audit section of `erasure.export` follows the same rule.
 
+A namespace's mirror, where its mirrored sources' documents live, is a namespace no token
+names ([the mirror](../../architecture/document-sources.md#the-mirror)), so no other
+`audit.list` call answers its rows. A platform admin that names a namespace and sends
+`mirror_purges: true` gets, beside the namespace's own rows, the
+`knowledge.document.purged` rows of every mirror the namespace has had, each answered
+with `namespace` set to the namespace named and `mirror: true`, never with the mirror's
+name. Every row carries `mirror`, `false` on the namespace's own, unless a `fields`
+projection leaves it out; a call that sends `mirror_purges` keeps it whatever the
+projection. Those rows say which documents an erasure purged in a mirror, by the sha256
+of each address and the erasure's id as `pass_id`. Any other caller, and every caller
+with auth off, is refused the field with the same 403 whatever the namespace, and a call
+that names no namespace is refused with 422 `mirror_purges_without_namespace`. A server
+that does not know the field answers the namespace's rows alone and names
+`mirror_purges` in `ignored_args`; the SDKs raise their not-applied error on that answer.
+
 ```bash
 curl -s "$LOOM_BASE_URL/v1/audit.list" \
   -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
@@ -370,14 +552,49 @@ SELECT * FROM loom.agent_events WHERE request_id = '<id>';
 
 ### Verifying offline
 
-`dev/verify_audit_chain.py` recomputes every row hash in a window with the worker's
-`row_matches_hash`. Exit 0 = all pass, 1 = mismatch, 2 = could not verify. A mismatch is
-named by partition, `ts`, `request_id` and stored hash, never by actor, subject or
-namespace.
+`loom compliance verify-chain` checks the chain with database access, as the server's
+operator CLI (it reads the server's `LOOM_CH_*` settings). For every checkpoint of its
+range it recounts both streams as the worker does, checks each note under the audit key's
+history and each link, and recomputes every audit row's hash, which catches a row
+rewritten in place with its stored hash kept. The first checkpoint after the range must
+follow the range's last through both links and its note at the next position, so
+checkpoints deleted from the range's end are a `chain` break of its last window. A range
+that holds no checkpoint reads no window, or one `chain` line over the range when the
+checkpoint after it does not follow the one before it. It prints the range, then one
+line per window that is not `verified`, a tally of every window, and the limit below. No
+line holds a row count, digest, org, namespace or person.
 
 ```bash
-python dev/verify_audit_chain.py --org acme --ts-since <YYYY-MM-DD> --json
+loom compliance verify-chain --from 2026-12-01 --to 2026-12-07
 ```
+
+```text
+Checked 2026-12-01T00:00:00Z..2026-12-08T00:00:00Z
+2026-12-01T12:00:00Z..2026-12-01T13:00:00Z unsigned
+2026-12-01T13:00:00Z..2026-12-01T14:00:00Z deletion (receipts)
+168 windows: 166 verified, 1 unsigned, 1 deletion
+Deleting the newest checkpoints is detectable only against an earlier report of this command.
+```
+
+`--to` defaults to now and `--from` to seven days before it; a date `--from` starts at
+that day's 00:00Z and a date `--to` covers its whole day. `--all` prints every window,
+`verified` ones included (`… verified (erased)`). `--json` prints one object with the
+same windows (`start`, `end`, `state`, `stream`, `lawful`), the `tally`, the
+`first_break` (null with none) and the `newest_checkpoint_note`.
+
+Exit 0 when every window is `verified`, `unsigned`, `covered` or `unsealed`; 1 on a break
+(`deletion`, `modification`, `late_insert`, `chain`, `signature`), the first named on
+stderr; 2 when the chain cannot be read (bad arguments, no database, a failed query, an
+unreadable key history while a checkpoint it checks carries a note). The command reads
+every org's rows of its range, so its time grows with the deployment.
+
+### Exporting an evidence pack
+
+An org admin exports the audit rows, read receipts and erasure receipts their own reads
+return for a window as a signed zip, and anyone checks it offline with
+`loom compliance verify`: see [evidence pack](./evidence-pack.md). The pack proves its
+files unaltered since export; `verify-chain` above proves the stored rows were not edited
+before it.
 
 ## Read receipts
 
@@ -523,7 +740,35 @@ All settings are in the [configuration reference](../../reference/configuration.
   closed, and again only when its window is queued (a recount above the rows it hashed, a
   row Postgres published late); the checkpoint recount covers the last 24 sealed windows.
   An edit made after both is not re-examined by the worker. Run
-  `dev/verify_audit_chain.py` over the older partitions.
+  `loom compliance verify-chain` over the older windows.
+- **The newest checkpoints.** Deleting the newest checkpoints, with their windows' rows,
+  leaves a shorter chain that still verifies: it is detectable only against an earlier
+  report of `verify-chain`, which every report says. So is a rewrite that blanks the note
+  of every window from the one rewritten to the newest and recomputes each later link:
+  those windows read `unsigned`, and `covered` once the next window is signed, where an
+  earlier report named them `verified`.
+- **Markers are Loom's own record.** A removal marker is a row Loom writes in ClickHouse,
+  so `erased`, `revoked` and `expired` report what Loom recorded; a writer with ClickHouse write
+  access could add one. With a retention shorter than the recounted windows (a
+  `LOOM_RETENTION_AUDIT_LOG_DAYS` of 1 under hourly windows), expiry coverage reaches
+  recounted windows, and a deletion there reads as `expired`.
+- **A raised retention lags its parts.** Expiry coverage follows the retention in force
+  now, while a part written before `LOOM_RETENTION_READ_RECEIPTS_DAYS` or
+  `LOOM_RETENTION_AUDIT_LOG_DAYS` was raised keeps the expiry it recorded until its next
+  merge or a `MATERIALIZE TTL`. A window such a part held, dropped between the old and the
+  new cut, reads as `deletion` in `verify-chain` until the coverage reaches it, as many
+  days after the raise as the raise added. A `MATERIALIZE TTL` on the table right after a
+  raise keeps parts from dropping at the old expiry.
+- **Marking is bounded by an hour of a scope's receipts.** Each slice's marker insert and
+  the read that checks it run under the DDL deadline (`LOOM_CH_TIMEOUT_DDL_S`, 300 s by
+  default). A slice holds at most 2,000,000 receipts unless one hour of the deleted scope
+  holds more, and an hour too large to mark within the deadline fails the step or the
+  purge pass before anything is deleted, on every retry, until the deadline is raised. A slice's statements
+  read the scope's receipts of the months it touches, so a scope whose month holds many
+  slices is read once per slice.
+- **A rollback deletes unmarked.** After a rollback to a build without the markers, its
+  erasures and revocation purges delete receipts with no marker; once rolled forward, a recount reports those
+  windows `deletion (receipts)`.
 - **A late insert is not tampering.** A backfill into an old window is reported as
   `late_insert`.
 - **No TTL by default.** Audit rows expire only under a retention window:
@@ -539,6 +784,7 @@ All settings are in the [configuration reference](../../reference/configuration.
 
 ## Related
 
+- [Evidence pack](./evidence-pack.md): a signed export of the trail, verified offline.
 - [Telemetry](./telemetry.md): the ledger, metrics and query attribution.
 - [Cost and usage](./cost-and-usage.md).
 - [Security architecture](../../architecture/security.md).

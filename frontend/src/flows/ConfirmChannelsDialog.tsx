@@ -1,8 +1,10 @@
 /**
- * Confirm the notice of a Slack source's channels that wait for it and of those its
- * propose item offered: the notice with Copy notice and the person's statement that they
- * posted it in each chosen channel, the chosen channels, in two groups when offers are
- * among them, and Confirm, which sends them in batches of at most
+ * Confirm the notice of a Slack source's channels that wait for it, of those its propose
+ * item offered and of the read channels that wait for the notice that names decision
+ * mining: the notice with Copy notice and the person's statement that they posted it in
+ * each chosen channel, the chosen channels, in groups by state when offers or channels
+ * waiting for the mining notice are among them, and Confirm, which sends them in batches
+ * of at most
  * MAX_CONFIRM_CHANNELS, one after another, each naming the notice's SHA-256. A notice that
  * changed stops before the next batch and shows the new text; a channel another admin
  * confirmed meanwhile leaves the selection, and the rest stay chosen.
@@ -19,8 +21,11 @@ import {
   channelLabel,
   channelName,
   MAX_CONFIRM_CHANNELS,
+  MINING_GROUP,
+  miningPending,
   OFFER_NOTE,
   offeredChannel,
+  SETTLE_UNMINED,
   SETTLE_UNOFFERED,
   SETTLE_WITHOUT_READING,
   SOURCE_FIELD_LABELS,
@@ -42,9 +47,19 @@ function refusedFor(e: unknown, reason: string): e is ApiError {
   return e instanceof ApiError && e.code === "BAD_CONFIG" && e.detail.reason === reason;
 }
 
-/** The groups of the chosen channels when offers are among them. */
+/** The groups of the chosen channels when offers or channels waiting for the mining notice
+ *  are among them. */
 export const WAITING_GROUP = "Waiting for their notice";
 export const PROPOSED_GROUP = "Proposed";
+
+/** What confirming the chosen channels does: reading starts in each not read yet, and a
+ *  read one waiting for the mining notice is mined from the next sync. */
+export function confirmWords(source: string, unread: boolean, unmined: boolean): string {
+  const mined = `Loom mines each confirmed channel waiting for the mining notice from the next sync of ${source}; it is read already.`;
+  if (!unread) return `Post the notice in each channel below, then confirm. ${mined}`;
+  const read = `Post the notice in each channel below, then confirm: Loom reads each confirmed channel of ${source} from now.`;
+  return unmined ? `${read} ${mined}` : read;
+}
 
 /** The ids of a refusal's `channels`, which name the channels no longer waiting. */
 function namedIds(e: ApiError): string[] {
@@ -100,19 +115,25 @@ export function ConfirmChannelsDialog({
   }, [page, pages]);
   const listed = remaining.slice(page * CHANNEL_PAGE, (page + 1) * CHANNEL_PAGE);
   const done = remaining.length === 0;
-  // Offers among the chosen: the rows are shown in two groups by state, under the one
-  // notice; what an offer needs and how to settle one go by who found it.
-  const offers = remaining.some(offeredChannel);
+  // Offers or channels waiting for the mining notice among the chosen: the rows are shown
+  // in groups by state, under the one notice; what an offer needs and how to settle one go
+  // by who found it.
+  const unread = remaining.filter((c) => !miningPending(c));
+  const unmined = remaining.length > unread.length;
+  const offers = unread.some(offeredChannel);
   const settle = [
-    ...(remaining.every(offeredChannel) ? [] : [SETTLE_WITHOUT_READING]),
+    ...(unread.every(offeredChannel) ? [] : [SETTLE_WITHOUT_READING]),
     ...(offers ? [SETTLE_UNOFFERED] : []),
+    ...(unmined ? [SETTLE_UNMINED] : []),
   ];
-  const groups = remaining.some((c) => c.follow === "proposed")
-    ? [
-        { label: WAITING_GROUP, rows: listed.filter((c) => c.follow !== "proposed") },
-        { label: PROPOSED_GROUP, rows: listed.filter((c) => c.follow === "proposed") },
-      ].filter((g) => g.rows.length > 0)
-    : [{ label: "", rows: listed }];
+  const groups =
+    unmined || remaining.some((c) => c.follow === "proposed")
+      ? [
+          { label: WAITING_GROUP, rows: listed.filter((c) => c.follow !== "proposed" && !miningPending(c)) },
+          { label: PROPOSED_GROUP, rows: listed.filter((c) => c.follow === "proposed") },
+          { label: MINING_GROUP, rows: listed.filter(miningPending) },
+        ].filter((g) => g.rows.length > 0)
+      : [{ label: "", rows: listed }];
 
   const confirm = async () => {
     if (running.current || expired || !ticked || !shown || done) return;
@@ -196,7 +217,11 @@ export function ConfirmChannelsDialog({
       }}
       onCloseAutoFocus={onCloseAutoFocus}
       title="Confirm channels"
-      description={`Post the notice in each channel below, then confirm: Loom reads each confirmed channel of ${source} from now.${offers ? ` ${OFFER_NOTE}` : ""}`}
+      description={`${confirmWords(
+        source,
+        channels.some((c) => !miningPending(c)),
+        channels.some(miningPending),
+      )}${offers ? ` ${OFFER_NOTE}` : ""}`}
       footer={
         done ? (
           <Button type="primary" htmlType="button" onClick={onClose}>

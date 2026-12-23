@@ -370,6 +370,143 @@ Without it, the new pods stop at their preflight:
   no background loop runs (erasure recovery, retention, embeddings, code indexing) until
   an admin grants it.
 
+## Embedding key at boot
+
+Every Loom server and workers process refuses to boot when the embedder it serves needs a
+key it does not have: `text-embedding-3-*` without `OPENAI_API_KEY` (and no keyless
+inference gateway), or `gemini-embedding-001` without `GEMINI_API_KEY` or
+`GOOGLE_API_KEY`, neither in its environment nor in the configuration saved in Settings →
+Models & keys, except while model work is held: the gateway check refuses the saved
+configuration, or it is sealed under a sealing root the process does not hold (the key
+manager has not unwrapped it, or the root it answered is refused). The Helm chart's
+default embedder is `text-embedding-3-large`. An older build served such a process with
+the fake n-gram embedder and wrote its vectors under `fake-ngram-<LOOM_EMBEDDING_DIM>`,
+while its code-index reads asked for the configured model's label and found none of them
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 703).
+
+Before the upgrade, check the running deployment: `/v1/health` lists
+`embedder_key_missing`, and `fake_embedding` is true. Or run `loom doctor` from the new
+image with the deployment's settings, its sealing root included. Where no configuration
+saved in Settings → Models & keys serves, its `problem:embedder_key_missing` line fails
+for the environment's embedder, with the key to set. Where one serves, the doctor opens it
+with that root, as a server does, and reads its embedder and which keys it holds. A
+dashboard save keeps only the keys typed in the form or saved before, never the
+environment's, so the line fails, naming the saved configuration, when neither it nor the
+environment holds the key its embedder needs, and when it saves that key empty, which the
+environment's key does not replace. The line warns when the saved embedder has its key but
+the environment's embedder lacks one, as a reset to the environment's settings would be
+refused, when its sealing roots do not open the saved configuration, when the doctor
+cannot read the saved configurations, naming what stopped the read, and while the gateway
+check refuses the saved configuration, which `problem:model_configuration_refused` names.
+A `local` model without the `fastembed` package (a server installed without its
+`local-embedder` extra) refuses to boot the same way, whether the environment or the saved
+configuration names it, and the doctor grades its `problem:local_embedder_extra_missing`
+line as it grades the key, except that the line fails in each of those cases where the
+environment's search rerank default names `builtin:local`: the server refuses that default
+before it reads any saved configuration or applies a runtime override. The running
+deployment does not show this case: an older build boots without the package, fails each
+call that embeds, and its `/v1/health` shows `fake_embedding: false`. Check the
+environment the processes run in instead:
+`python -c "import fastembed"` in the new image, or the new build's `loom doctor` there.
+
+Without the key, the new pods stop at boot, with the key named in their log:
+
+- A rolling update of the web Deployment stalls while the old pods keep serving, until its
+  `progressDeadlineSeconds` marks the rollout failed.
+- With `cache.volume: existingClaim` the web Deployment uses the `Recreate` strategy: the
+  old pod stops first, and no op is served until the key is set.
+- With `workers.enabled` the workers StatefulSet has no progress deadline. Its pods are
+  replaced one at a time and the first new one stops, and with `workers.replicaCount: 1`
+  no background loop runs until the key is set.
+- A Compose stack's single server stops; nothing is served until the key is set.
+
+Where the environment's embedder lacks its key, a server refuses before it enrolls as a
+provider participant unless a configuration saved in Settings → Models & keys serves one
+that embeds, or the server cannot read the saved configurations: with none saved, a reset
+to the environment's, or a saved configuration whose embedder cannot embed either, these
+restarts leave nothing for a later model change to wait on. The server refuses only once
+the model configuration loads, after it enrolled, where the environment's embedder embeds
+but the saved configuration's does not (another model without its key, the key saved
+empty, or a `local` model without `fastembed`), where it could not read the
+configurations before enrolling (a failure other than a missing table or database), and
+where a configuration that cannot embed was committed after that read: each such boot
+leaves a participant row that the next model change waits on until it is retired
+([where a stopped participant can be retired](../architecture/provider-reconfiguration.md#where-a-stopped-participant-can-be-retired)).
+
+Two ways through:
+
+- Set the key (`secrets.extra.OPENAI_API_KEY` in the chart, the `.env` under Compose), or
+  save it in Settings → Models & keys on a server that still runs. The environment's key
+  does not replace a key the saved configuration saves empty, which a save accepts only
+  behind a keyless inference gateway: save that one in Settings → Models & keys on a
+  server that still runs, or, where none runs, start one with the gateway that
+  configuration was saved under (`LOOM_INFERENCE_TOKEN_URL`, or
+  `LOOM_INFERENCE_WORKLOAD_TOKEN_MODE=bearer`;
+  [through an inference gateway](../getting-started/models-and-keys.md#through-an-inference-gateway)),
+  which needs no key, and save it there. That save's check calls the gateway with the
+  gateway's token, not the key, so where the gateway no longer answers it fails with
+  `MODEL_VALIDATION_FAILED`: choose **Use environment configuration** on that server
+  instead (`POST /v1/admin/models/reset`), with the key and the saved configuration's
+  embedding model and width in the environment, so the reset sends nothing and queues no
+  rebuild. Where the environment held another embedding model or width, setting them
+  changes the embedding space the deployment published: publish that environment before
+  the reset (`loom deployment publish --yes` under Compose, or a new
+  `mustMatchChange.publish` token in the Helm upgrade that sets them). Until then the
+  server answers every API and sign-in call, the reset and the Models page's reads
+  included, with 503 `CONFIG_DRIFT` ([replicas](./replicas.md)). Then start every process
+  without the gateway settings. The reset drops the saved configuration, its LLM and keys
+  included, so the environment's LLM settings serve from then on. A save, and a reset
+  whose environment already held those embedding settings, change none of them, so the
+  release rolls with no publication. Then rebuild the vectors the older build wrote under
+  `fake-ngram-<dim>`, as below; some stores have no command.
+- Keep serving those vectors as they are: set `LOOM_EMBEDDING_MODEL=fake-ngram-<dim>` at
+  the width the tables store. That is a change of embedding space, so a Compose deployment
+  publishes it (`loom deployment publish --yes`) and a Helm upgrade carries a new
+  `mustMatchChange.publish` token ([kubernetes](./kubernetes.md)). Search ranks by
+  character overlap until a real embedder replaces it. Choosing that embedder in
+  Settings → Models & keys runs the provider rebuild, which embeds every store searched
+  by meaning again under it, the `fake-ngram-<dim>` rows included
+  ([rebuild staging](../architecture/provider-reconfiguration.md#rebuild-staging)): this
+  is the way that rebuilds every such store. The dashboard refuses an embedding change
+  while a vector table is not a local MergeTree table.
+
+A search by meaning reads only the vectors of the model it serves. After the first way,
+these rebuild the stores they cover
+([maintenance](./maintenance.md#re-embed-and-re-extract)):
+
+- `loom reembed`: memory, entity and conversation vectors.
+- `loom code backfill --org <org> --namespace <ns> --embed`: a code index, read again at
+  its branch tip, each chunk without a vector of the served model embedded
+  ([code index operations](./code-index-operations.md#first-index)).
+- `loom rechunk --org <org> --namespace <ns> --apply`: the namespace's text documents.
+  It skips each file `knowledge.ingest` stored and names it under `to ingest again:`; a
+  new `knowledge.ingest` of its original (`GET /v1/knowledge.download` serves it)
+  embeds it again
+  ([re-chunking](../features/knowledge.md#re-chunking-stored-documents)).
+- `loom rechunk --org <org> --namespace <ns> --source <name> --apply`, for each source
+  `loom knowledge source list --namespace <ns>` shows with `access: mirrored`: that
+  source's copies. They live in the namespace's
+  [mirror](../architecture/document-sources.md#the-mirror), which the namespace-wide run
+  does not read, and the source's sync leaves an unchanged copy's chunks as they are.
+  Only a deployment with mirrored sources (`LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED`, off
+  by default) has such copies.
+
+No command rebuilds the other stores the older build wrote under `fake-ngram-<dim>`. The
+verbatim conversation chunks (`loom.memory_chunks`), session and entity summaries,
+categories and code summaries stay out of every search by meaning until a write replaces
+them under the served model, and a cached code answer is computed again. The tracker
+embedding pass embeds the items of its window again.
+
+A `compatible` embedder with no `LOOM_EMBEDDING_API_KEY` starts on the new build and is
+called without a key, where an older build served the fake n-gram embedder for it. At a
+host that is not loopback, a restricted namespace's embedding calls are then refused, a
+request with 503 `MODEL_ENDPOINT_INSECURE` and a background job by holding its batch, until
+`LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED` lists the host or, at an https endpoint,
+`LOOM_EMBEDDING_API_KEY` is set
+([model endpoint posture](../architecture/security.md#model-endpoint-posture)). Once the
+rollout ends, the same steps rebuild the vectors the older build wrote under
+`fake-ngram-<dim>` in the stores they cover.
+
 ## The document extractor
 
 The extractor holds no state, and a server reads only the capabilities and artifact fields it knows. When a release
@@ -858,6 +995,23 @@ rows without the columns; no build writes a label yet, so nothing is lost.
 unknown `dry_run` or `preview_sha256` argument with 422 `UNKNOWN_ARGUMENT` and changes
 nothing, so a dry run sent to a replica that does not know it is never run for real.
 
+## Repository audience grants
+
+From this release a repository names, in `audience_grants`, the groups and `public`
+that read it under an audience
+([audience grants](../features/code-index/repositories.md#audience-grants)). Migration
+354 adds the table that holds them. A replica of the previous build names the field in
+`ignored_args` and stores nothing, and under an audience serves only the org-readable
+repositories, which is narrower: set the grants once every replica runs this release.
+
+An operator entry's `audience_grants` is applied from a newer configuration generation
+than the one stored (`LOOM_CONFIG_GENERATION`; the chart's `configGeneration`, or the
+release revision with `configGenerationFromRevision`, which restarts every web and
+workers pod at each `helm upgrade`). Raise it with every change to the entries: at an
+equal generation another value applies only what both values allow, and the
+`code_audience_config_unversioned` problem and `loom doctor` say so. A pod still on the
+older configuration during the rollout writes nothing over a newer one.
+
 ## The speaker erasure request
 
 `erasure.request` with `scope_type` `speaker` (the speaker erasure) changes in a later minor
@@ -865,9 +1019,6 @@ release, never in the release that first carries this notice
 ([removing something](./supported-versions.md#removing-something)). Its other scopes stay as they
 are. In that release:
 
-- MCP refuses the `speaker` scope, naming the dashboard's Erasures tab and
-  `loom erasure speaker erase`; the `user_id`, `namespace`, `namespace_list` and `session`
-  scopes stay callable over MCP.
 - A request carries the preview's `preview_id`, a `selection` holding only the documents left out
   and the names deselected, `mirrors`, which includes or leaves each source line of mirrored items
   the preview lists, and `added_left_out`; `preview_turns` is ignored and named in `ignored_args`.
@@ -939,6 +1090,49 @@ is a turn's own:
 - A turn writes its listed items newest first, so a backfill's newest documents are
   searchable first and an item edited during it is stored at its new revision.
 
+## The governance journal on the document bucket
+
+From this release a deployment whose originals go to S3 (`document_object_store: s3`) keeps
+its [governance journal](./backup-and-recovery.md#governance-journal-store) on the document
+bucket, unless `governance_journal_store` names Postgres. The journal's objects are written
+under compliance-mode object lock, which a bucket without object lock refuses. On such a
+bucket the first append, the journal's genesis, is refused as soon as a workers process of
+this release takes the journal's lease, and until the bucket has object lock:
+
+- readiness lists `governance_journal` as failing, not required, so every replica stays in
+  rotation, and `ops.health` and `loom doctor` fail the check, from the first refused pass;
+- `LoomGovernanceJournalFailing` fires once an outbox row has waited 60 seconds, at once
+  when the outbox keeps an older row, and keeps firing;
+- the outbox keeps every row, as it did before this release, and the drainer journals each
+  one once the bucket takes its writes.
+
+Before the upgrade, give the document bucket object lock, with no default retention rule:
+
+1. Turn on versioning, which object lock needs, if the bucket does not have it:
+
+   ```bash
+   aws s3api put-bucket-versioning --bucket acme-loom-documents \
+     --versioning-configuration Status=Enabled
+   ```
+
+2. Enable object lock on the bucket, with no default rule:
+
+   ```bash
+   aws s3api put-object-lock-configuration --bucket acme-loom-documents \
+     --object-lock-configuration '{"ObjectLockEnabled": "Enabled"}'
+   ```
+
+3. Add the bucket policy and the noncurrent-version lifecycle [the store's
+   setup](./backup-and-recovery.md#governance-journal-store) lists, then check the bucket
+   with `loom doctor`: its `governance_journal` line names each part of the journal's
+   setup, and its `document_bucket_lifecycle` line the lifecycle rule.
+
+A store that cannot enable object lock on the bucket, or does not refuse a second
+create-if-absent write (`If-None-Match: *`), cannot hold the journal. Under the Postgres
+authority, set `governance_journal_store: postgres` to keep it in Postgres. With ClickHouse
+alone there is no other store for it: the alert keeps firing, and the outbox keeps every
+row, until the originals move to a bucket that can hold it.
+
 ## Upgrade procedure
 
 Upgrading to the first release after 1.4 does not roll: it is
@@ -951,11 +1145,18 @@ Upgrading to the first release after 1.4 does not roll: it is
    `loom migrate --dry-run --strict`. It lists what the boot will apply and stops on
    ledger problems ([troubleshooting](./troubleshooting.md#migrations-pending-or-checksum-drift)).
    If the release declares a table rebuild, run `scripts/ops/table_rebuild.py` for that
-   table now. A deployment of the Postgres authority moving to a build that keeps
-   knowledge document heads in Postgres unsets `LOOM_RETENTION_DOCUMENTS_DAYS` now, by
-   hand: the newer build refuses to boot with it set, and under that authority no
-   retention TTL reaches `loom.documents`, and a namespace's `retention_days` does not
-   reach `loom.chunks` either
+   table now. When the dry run lists a migration and the deployment takes
+   [native backups](./backup-and-recovery.md#native-backups), run
+   `loom backup run --group content --full` now: a governance or memory backup at the new
+   head restores only with a content backup at that head, and the full makes the one after
+   the deploy (step 4) an incremental of what the migration rewrote. Until that backup
+   completes a restore takes the backups from before the deploy, and `LoomBackupOld` fires
+   for governance and memory once they pass an hour; a migration that rewrites content
+   tables makes that window as long as the content backup. A deployment of the Postgres
+   authority moving to a build that keeps knowledge document heads in Postgres unsets
+   `LOOM_RETENTION_DOCUMENTS_DAYS` now, by hand: the newer build refuses to boot with it
+   set, and under that authority no retention TTL reaches `loom.documents`, and a
+   namespace's `retention_days` does not reach `loom.chunks` either
    ([rolling upgrades](../architecture/rolling-upgrades.md), rule 38). A
    [cell](../architecture/cells.md) moving to a build that marks its sessions and
    carries the org triggers (rule 47) first points its `LOOM_PG_DSN` straight at
@@ -1031,10 +1232,13 @@ Upgrading to the first release after 1.4 does not roll: it is
    wait for it and then find nothing pending.
 
 4. Wait for `/v1/health` to report `status: ok` and an empty `schema.pending` before routing
-   traffic to it. The [zero-downtime pair](./deployment.md#zero-downtime-pair) does steps 2
-   to 4 for you except the by-hand actions in steps 2 and 3 that apply to your deployment,
-   which you do before `./redeploy.sh`. Its preflight runs only the strict dry run, and it
-   swaps only after the new colour is ready.
+   traffic to it. A deployment that takes native backups then runs
+   `loom backup run --group content` (on Kubernetes, starts its content CronJob once:
+   [schedules](./backup-and-recovery.md#schedules-on-kubernetes)). The
+   [zero-downtime pair](./deployment.md#zero-downtime-pair) does steps 2 to 4 for you
+   except the by-hand actions in steps 2 and 3 that apply to your deployment, which you do
+   before `./redeploy.sh`. Its preflight runs only the strict dry run, and it swaps only
+   after the new colour is ready.
 
    Across a [memory writer fence cutover](#memory-writer-fence-cutover) the old colour may
    not serve while the new one starts, so nothing serves until the new colour is ready.
@@ -1097,7 +1301,24 @@ Upgrading to the first release after 1.4 does not roll: it is
    embedder, a local LLM or an embedding-only configuration in Settings › Models & keys
    if the previous build cannot read that choice. A process of that
    build refuses to start on one, and one already running stops applying model changes
-   (rule 177).
+   (rule 177). Wait until then, too, to save a `compatible` embedder without a key when
+   the previous build requires one: its processes apply the configuration and serve the
+   fake n-gram embedder for it (rule 703). Wait as well before choosing
+   `local:arctic-m-v2` or `local:qwen3-0.6b`, which a build before them does not list:
+   that build refuses to start on a saved one, and with `LOOM_EMBEDDING_MODEL` naming one
+   it starts and refuses every embed (rule 709).
+   Under native Bedrock, the code summary cards, code descriptions and namespace
+   categories that a build before these aliases embedded through `embed` (the summary
+   worker, `loom code describe`, category registration) keep Cohere's `search_query`
+   vectors beside the `search_document` vectors a build with them writes, until each row
+   is written again. Search still compares them: both requests name the same model and
+   width, so both kinds are in one space, compared at a slightly different similarity
+   (rule 709). To re-embed them as documents, save the same model in Settings › Models &
+   keys under another ID that names it, at the same width: with or without the `bedrock:`
+   routing prefix, or as its inference profile. The saved model is the embedding's
+   identity, so that save queues a rebuild, which re-embeds every stored vector through
+   Bedrock. A save of the same settings queues none, and `loom reembed` rewrites only
+   rows of another model.
 9. A deployment with `LOOM_CODE_ASK_MEMORY_NAMESPACE` set, now or at any time before,
    that moves from a build whose cached `code.ask` answers do not name the memory they
    quoted (one before `086_code_answer_memory_scope.sql`) to one that does, a roll
@@ -1517,15 +1738,16 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
 
    With cells, a 1.4 router refused only two cells' prefixes that nest in a bucket of the
    same name, and the new build's cells also write under `<prefix>-scip/` and
-   `<prefix>-offloads/`. List the pairs that then share objects, against the router's
-   database:
+   `<prefix>-offloads/`, and with the governance journal on the bucket under
+   `<prefix>-governance-journal/`. List the pairs that then share objects, against the
+   router's database:
 
    ```sql
    SELECT a.cell, a.is_first, a.state, a.placed, a.bucket_prefix,
           b.cell, b.is_first, b.state, b.placed, b.bucket_prefix
    FROM loom_router.cells a
    JOIN loom_router.cells b ON a.bucket = b.bucket AND a.cell <> b.cell
-   CROSS JOIN unnest(ARRAY['-scip', '-offloads']) AS s(suffix)
+   CROSS JOIN unnest(ARRAY['-scip', '-offloads', '-governance-journal']) AS s(suffix)
    WHERE a.bucket <> ''
      AND (a.bucket_prefix = b.bucket_prefix || s.suffix
           OR starts_with(a.bucket_prefix, b.bucket_prefix || s.suffix || '/'))
@@ -1543,16 +1765,17 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    routers, or a cell and a deployment outside its router) pair the same way when one's
    prefix equals, or lies under, the other's `<prefix>-scip` or `<prefix>-offloads`, unless
    both run ClickHouse-only, which lists and writes neither root until it moves to the
-   Postgres authority. Which of the two can then delete the other's objects depends on the
-   case and on each one's document store; treat every such pair as sharing objects, though
-   not every one does. Check those by hand. Back out a later cell of such a pair that is
-   still `attaching` with no placement, as above, and prepare it again under a prefix that
-   pairs with no other deployment (a first cell's prefix holds its deployment's objects,
-   which a new prefix does not move). Otherwise, keep the deployment whose `<prefix>-scip`
-   or `<prefix>-offloads` holds the other's prefix on 1.4, and for a cell its router and
-   that router's cells. The other may upgrade: 1.4 writes nothing under either root, so the
-   new build's sweeps, erasures and lifecycle rules find nothing of the deployment kept on
-   1.4 there.
+   Postgres authority, or the other's `<prefix>-governance-journal` while that one keeps its
+   governance journal on the bucket. Which of the two can then delete the other's objects
+   depends on the case and on each one's document store; treat every such pair as sharing
+   objects, though not every one does. Check those by hand. Back out a later cell of such a
+   pair that is still `attaching` with no placement, as above, and prepare it again under a
+   prefix that pairs with no other deployment (a first cell's prefix holds its deployment's
+   objects, which a new prefix does not move). Otherwise, keep the deployment whose
+   `<prefix>-scip`, `<prefix>-offloads` or `<prefix>-governance-journal` holds the other's
+   prefix on 1.4, and for a cell its router and that router's cells. The other may upgrade:
+   1.4 writes nothing under any of those roots, so the new build's sweeps, erasures and
+   lifecycle rules find nothing of the deployment kept on 1.4 there.
 
 2. Pause the scheduled jobs and maintenance commands that run `loom` (cron jobs, CI,
    scripts), and keep the old image from starting again.
@@ -2126,6 +2349,16 @@ previous build serves. A fleet check can miss an older writer that starts after 
 check. That writer claims only its own namespace and could register the same branch
 twice ([rolling upgrades](../architecture/rolling-upgrades.md), rule 617).
 
+Before rolling back to a build without the coded copy of document vectors, stop every
+process of the newer build and run `TRUNCATE TABLE loom.chunk_ivf`: an erasure the older
+build runs does not reach the copy's rows
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 694).
+
+Before rolling back to a build without the copy's clusters, stop every process of the
+newer build and run `TRUNCATE TABLE loom.vector_centroids`: an erasure the older build
+runs does not reach the centroids
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 698).
+
 Redeploy the previous image; with the pair, `./redeploy.sh --rollback`. Before rolling
 back to a build without the document vector index, turn the indexes off and wait until
 their tables are empty: an erasure that build runs does not reach the index's rows. Set
@@ -2158,18 +2391,24 @@ WHERE credited_at < now() - INTERVAL (<days> - 1) DAY
 ```
 
 Before rolling back to a build that cannot read a saved local embedder, local LLM or
-embedding-only configuration, reset the model settings to the
-environment (Admin › Models, or `POST /v1/admin/models/reset`), once any model change in
-progress has finished: a queued, validating, rebuilding or failed change refuses the
-reset. A failed one is retried (Retry rebuild in Admin › Models, or
-`POST /v1/admin/models/retry`) until it commits, or discarded when it never switched
-stored vectors (Discard change, or `POST /v1/admin/models/discard`). The reset compares the saved model with
-the environment each process started with, not an edited `.env` file. Where that
+embedding-only configuration, reset the model settings to the environment (Admin › Models,
+or `POST /v1/admin/models/reset`), once any model change in progress has finished: a
+queued, validating, rebuilding or failed change refuses the reset, and so does an
+environment whose embedder lacks its key, or names the local embedder where the server's
+environment lacks the fastembed package of the local-embedder extra. A failed change is
+retried (Retry rebuild in Admin › Models, or `POST /v1/admin/models/retry`) until it
+commits, or discarded when it never switched stored vectors (Discard change, or
+`POST /v1/admin/models/discard`). The reset compares the saved model with the
+environment each process started with, not an edited `.env` file. Where that
 environment already names the saved local model and its width (the standalone stack's
 `LOOM_EMBEDDING_MODEL=local`), the reset rebuilds nothing; otherwise it queues a rebuild
 to the environment's embedder, and the rollback waits for it to finish. The reset drops
 the keys saved with the configuration, so the environment's LLM keys apply. Until it
-commits, a process of the previous build refuses to start (rule 177). A rollback to a
+commits, a process of the previous build refuses to start (rule 177). The same holds
+before rolling back to a build that does not list `local:arctic-m-v2` or
+`local:qwen3-0.6b` while one is saved, and where `LOOM_EMBEDDING_MODEL` names one, change
+it to a model the previous build lists and rebuild first: that build refuses every embed
+with an alias it does not know (rule 709). A rollback to a
 build that does not know a curator's drafted answers is not supported while a
 `curator_draft` row is in `loom.learnings_queue`: set `curator_mode` to `off` in every
 namespace and delete those rows first
@@ -2488,6 +2727,33 @@ of it there, ends the opt-out, and the member opts out again after the roll forw
 it is still live, a newer build refuses a new group consent or opt-out with 503
 `rollout_incomplete` and answers each person-assertion exchange 503 with `Retry-After`,
 and the bot retries ([rolling upgrades](../architecture/rolling-upgrades.md), rule 675).
+
+Before rolling back to a build older than the release that binds delegation tokens to an
+audience, set `auth_delegation_enabled` to false, and keep it off until the older build
+serves alone and an hour has passed. That build mints the tokens of a consent that names
+audiences with no audience, so they read as the person for any audience the bot names, and
+it approves a link the newer build signed with audiences as one that names none. An hour
+is the longest a consent link lives, whatever `auth_delegation_link_ttl_s` (at most 3600
+seconds) was when it was signed, and longer than the 15 minutes a delegation token lives.
+With the setting off, no build signs or approves a link or mints a token, so once the hour
+has passed no link that asks for audiences is left to approve. Revoking such consents
+before then is not enough: a person can still approve a link the newer build signed. Once
+the older build serves alone and the hour has passed, list the live consents that name an
+audience:
+
+```sql
+SELECT org, consent_id, bot_id, person_id, audiences FROM loom.delegation_consents FINAL
+WHERE NOT revoked AND notEmpty(audiences) AND expires_at > now64(3)
+```
+
+Revoke each consent it returns as an org admin of its org, or have its person revoke it:
+
+```bash
+loom call delegation.revoke org=<org> consent_id=<consent_id>
+```
+
+Then turn the setting on again, or keep it off while that build serves
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 683).
 
 There are no down-migrations. To return to an earlier schema, restore a backup taken
 before the upgrade ([backup and recovery](./backup-and-recovery.md)).

@@ -34,7 +34,7 @@ from server.auth.context import OrgScopeFilter, every_namespace_scope, resolve_o
 from server.core import jobs, pg, rmt_carry
 from server.core.naming import NOT_RESERVED_PG, not_reserved_sql
 from server.erasure.domain.scopes import Unfinished
-from server.memory.app import intent_marks, owner_report, projection_repair_boot
+from server.memory.app import intent_marks, projection_repair_boot
 from server.memory.app import projection_failures as pf
 from server.memory.store import pg_projection_repairs as pg_repairs
 from server.memory.workers import projection_repair as worker
@@ -894,7 +894,7 @@ async def test_hidden_names_past_one_parameter_are_one_array_in_postgres(
 @pytest.mark.parametrize(
     "scope",
     [
-        owner_report.namespace_scope(["a"]),
+        OrgScopeFilter(True, " AND namespace IN {nss:Array(String)}", {"nss": ["a"]}),
         OrgScopeFilter(True, " AND m.namespace IN {ns_list:Array(String)}", {"ns_list": ["a"]}),
         OrgScopeFilter(True, f" AND {not_reserved_sql()} AND agent = 'a'", {}),
     ],

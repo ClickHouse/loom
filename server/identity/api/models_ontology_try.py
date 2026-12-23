@@ -13,10 +13,10 @@ from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
 from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.identity.api.models_namespace_catalog import (
+    OntologyKind,
     RelationAttributeIn,
     _Authority,
     _Endpoint,
-    _OntologyKind,
     _OntologyStatus,
     _Spelling,
 )
@@ -37,7 +37,7 @@ class TryEntry(ClosedModel):
     # The fields of namespace.register_ontology that make the line, and the relation fields
     # that decide which aliases a relation serves, with its limits. A field not sent takes
     # the stored entry's value, as a register would keep it.
-    kind: _OntologyKind
+    kind: OntologyKind
     name: str = Field(min_length=1, max_length=200)
     status: _OntologyStatus | None = None
     description: str | None = None

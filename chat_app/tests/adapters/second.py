@@ -2,8 +2,9 @@
 its own message keys, a 500-character text limit, a body of its own shape and post
 metadata kept beside the posts rather than on them. The core suite runs on both.
 
-Tests drive it as they drive the first: `messages`, `people`, `person_error`, `posts`
-and `acks`. Importing the module registers it under its name.
+Tests drive it as they drive the first: `messages`, `people`, `person_error`,
+`conversations`, `posts`, `marks` and `acks`. Importing the module registers it under its
+name.
 """
 
 from __future__ import annotations
@@ -14,6 +15,8 @@ from dataclasses import dataclass, field
 
 from loom_chat_app import adapters, inventory
 from loom_chat_app.adapters.base import (
+    ConversationInfo,
+    ConversationRef,
     FoundPost,
     MessageRef,
     Person,
@@ -23,7 +26,7 @@ from loom_chat_app.adapters.base import (
     Target,
     ThreadMessage,
 )
-from loom_chat_app.adapters.testing import MemoryPost, member
+from loom_chat_app.adapters.testing import DIRECT, MemoryPost, member
 from loom_chat_app.config import ChatAppConfig
 from loom_chat_app.renderer import ir
 
@@ -44,7 +47,9 @@ class SecondPlatform:
     messages: dict[MessageRef, ThreadMessage] = field(default_factory=dict)
     people: dict[str, Person] = field(default_factory=dict)
     person_error: PlatformError | None = None
+    conversations: dict[str, ConversationInfo] = field(default_factory=dict)
     posts: list[MemoryPost] = field(default_factory=list)  # what the test reads
+    marks: list[tuple[MessageRef, str]] = field(default_factory=list)
     acks: list[PlatformEvent] = field(default_factory=list)
     # What the platform keeps: post metadata by post id, apart from the posts.
     _metadata: dict[str, tuple[str, Mapping[str, str]]] = field(default_factory=dict)
@@ -52,6 +57,12 @@ class SecondPlatform:
 
     def scopes_used(self) -> frozenset[str]:
         return frozenset()
+
+    async def granted_scopes(self) -> frozenset[str]:
+        return frozenset()
+
+    def down_for(self) -> float:
+        return 0.0
 
     def emit(self, event: PlatformEvent) -> None:
         self._queue.put_nowait(event)
@@ -71,6 +82,9 @@ class SecondPlatform:
             raise self.person_error
         return self.people.get(user_id) or member(user_id)
 
+    async def conversation(self, ref: ConversationRef) -> ConversationInfo:
+        return self.conversations.get(ref.conversation, DIRECT)
+
     def render(self, doc: ir.Document) -> ir.Payload:
         return render(doc)
 
@@ -84,6 +98,15 @@ class SecondPlatform:
         posted = Posted(target.conversation, post_id)
         self.posts.append(MemoryPost(target, payload, dict(metadata), posted))
         return posted
+
+    async def post_private(self, target: Target, user_id: str, payload: ir.Rendered) -> None:
+        if not isinstance(payload, ir.Rendered) or payload.entry not in inventory.ids():
+            raise TypeError("post only inventory payloads")
+        posted = Posted(target.conversation, f"p-{len(self.posts) + 1}")
+        self.posts.append(MemoryPost(target, payload, {}, posted, private_to=user_id))
+
+    async def mark(self, ref: MessageRef, mark: str) -> None:
+        self.marks.append((ref, mark))
 
     async def find_post(self, target: Target, turn_id: str) -> list[FoundPost]:
         return [

@@ -508,8 +508,12 @@ main() {
   esac
   # A model server on this machine (Ollama) for Loom's model jobs, no key:
   # offered on a new install when Ollama answers here. An install already set up keeps
-  # its models (the dashboard's Models & keys does not show in .env).
-  local_model=qwen2.5:3b
+  # its models (the dashboard's Models & keys does not show in .env). Loom Lite writes
+  # the same lines but for the base URL and the endpoint allowance below, and says the
+  # same sentences but for the allowance override and Docker Engine ones
+  # (server/cli/local_llm_preset.py); tests/unit/test_install_script.py holds this copy
+  # to that one.
+  local_model=qwen3:4b-instruct-2507-q4_K_M
   use_local=
   if [ "${LOOM_LOCAL_MODELS:-}" = ollama ]; then
     use_local=1
@@ -529,10 +533,11 @@ main() {
     # hosted model's judgment: both off rather than on the small model.
     set_env LOOM_MEMORY_EXTRACT_VERIFY_MODELS ""
     set_env LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED false
-    # A CPU reads a long prompt for minutes; the hosted default would cut it short. An
-    # attempt that long outlasts the retry budget, so a call that timed out is not tried
-    # again, and the extraction queue's pass (its lease follows) outlasts several calls.
-    set_env LOOM_LLM_REQUEST_TIMEOUT_S 900
+    # A CPU can take many minutes to read Loom's extraction prompt; the hosted default
+    # would cut it short. An attempt that long outlasts the retry budget, so a call that
+    # timed out is not tried again, and the extraction queue's pass (its lease follows)
+    # holds one call at the timeout and a shorter second one.
+    set_env LOOM_LLM_REQUEST_TIMEOUT_S 1800
     set_env LOOM_EXTRACTION_QUEUE_MAX_BATCHES_PER_PASS 1
     set_env LOOM_EXTRACTION_QUEUE_MAX_PASS_SECONDS 3600
     # A replay too long for this machine fails on its second try rather than hold the
@@ -549,7 +554,9 @@ main() {
     printf 'Loom will run its model jobs on Ollama (%s)\n' "$local_model"
     printf 'The capture verifier and the conflict resolver are off (their thresholds were set on hosted models), and entity tagging too (its pass would run out of time on a local model)\n'
     [ -z "${had_env:-}" ] \
-      || printf 'A configuration saved in Models & keys wins over .env: choose Use environment configuration there after the restart\n'
+      || printf 'A configuration saved in Models & keys wins over .env, and so does an Admin → Settings override of LOOM_LOCAL_LLM_BASE_URL, LOOM_EXTRACTION_QUEUE_MAX_BATCHES_PER_PASS or LOOM_EXTRACTION_QUEUE_MAX_ATTEMPTS: after the restart, choose Use environment configuration in Models & keys and reset each override in Admin → Settings\n'
+    [ -z "${had_env:-}" ] \
+      || printf 'An Admin → Settings override of LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED wins over .env too: restricted content goes to the model only while that override names host.docker.internal\n'
     curl -fsS --noproxy '*' --max-time 3 http://localhost:11434/api/tags 2>/dev/null \
       | grep -q "\"$local_model\"" \
       || printf 'Pull the model before the first extraction: `ollama pull %s`\n' "$local_model"

@@ -79,6 +79,14 @@ class FactsListInput(ReplyResume, PerItemInput, AudienceInput):
     )
 
 
+class SourceRef(BaseModel):
+    memory_key: str
+    # The status of the key's row: "active", "conflicted", "superseded", "duplicate",
+    # "deleted" for a deleted memory, or "" when no row was found. A key with several
+    # rows reads as its live one.
+    status: str
+
+
 class FactRow(BaseModel):
     subject: Annotated[str, CONTENT]
     relation: str
@@ -108,14 +116,6 @@ class FactRow(BaseModel):
     # Why `current` is false ("identity: <subject> is the same entity as <name>"); null
     # when it is true.
     not_current_reason: Annotated[str | None, CONTENT] = None
-
-
-class SourceRef(BaseModel):
-    memory_key: str
-    # The status of the key's row: "active", "conflicted", "superseded", "duplicate",
-    # "deleted" for a deleted memory, or "" when no row was found. A key with several
-    # rows reads as its live one.
-    status: str
 
 
 class FactsListOutput(OmitsEmptyIdentity, AudienceEcho):
@@ -255,8 +255,8 @@ class FactsTraverseInput(ReplyResume, PerItemInput, AudienceInput):
     # (everything that depends on it). Up to max_hops (4 unless sent), cycle-safe, no
     # top-K or hub trimming; each node carries the chain of stored facts behind it, and
     # `truncated` says when max_nodes ended the walk. The relation must be marked
-    # transitive. Walks facts recorded in memories, not code imports: for code use
-    # code.impact or code.callers.
+    # transitive; an alias walks as its name, the inverse the other way. Walks facts
+    # recorded in memories, not code imports: for code use code.impact or code.callers.
     closure: Literal["out", "in"] | None = None
 
 

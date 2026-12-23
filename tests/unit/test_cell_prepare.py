@@ -277,6 +277,7 @@ async def test_the_prefix_count_leaves_the_probe_out(monkeypatch) -> None:
         "eu-2/acme/ns/doc",
         "eu-2-scip/acme/ns/" + "0" * 32 + "/1-" + "1" * 32,
         "eu-2-offloads/acme/ns/u/" + "0" * 32,
+        "eu-2-governance-journal/seq/" + "0" * 19 + "1",
         # Another cell's probe under this cell's roots counts: only its own is left out.
         "eu-2-offloads/_cell_probe",
     ]
@@ -288,13 +289,14 @@ async def test_the_prefix_count_leaves_the_probe_out(monkeypatch) -> None:
         return object_store.Page([object_store.Listed(k, now) for k in under], False, now)
 
     monkeypatch.setattr(object_store, "list_page", _page)
-    assert await cell_prepare._prefix_objects() == 4
-    # Every root the cell writes under is counted: the originals', the compiler-tier parts'
-    # and the context offloads'.
+    assert await cell_prepare._prefix_objects() == 5
+    # Every root the cell writes under is counted: the originals', the compiler-tier parts',
+    # the context offloads' and the governance journal's.
     assert listed == [
         ("docs", "eu-2/", 2),
         ("docs", "eu-2-scip/", 2),
         ("docs", "eu-2-offloads/", 2),
+        ("docs", "eu-2-governance-journal/", 2),
     ]
     keys[:] = ["eu-2/_cell_probe"]
     assert await cell_prepare._prefix_objects() == 0

@@ -103,7 +103,7 @@ Ask a QUESTION about this codebase and get a grounded answer with [file:line] ci
 | `note` | `str` | Caller-facing warning about missing retrieval or synthesis. |
 | `coverage` | `Literal['', 'full', 'partial', 'none']` | Synthesis self-assessment, not verified correctness; empty on cached answers. |
 | `citations` | `list[dict[str, Any]]` | The units the answer used (or was shown when none is cited): {path, start_line, end_line, symbol, unit_id} each; the retrieved units when no answer is synthesized. |
-| `source` | `Literal['cached', 'synthesized', 'abstained']` | cached = served from the answer cache \| synthesized = answered now, or with no answer when synthesize=false or the namespace is over its cost cap \| abstained = no grounded answer (`abstain_reason` says why). |
+| `source` | `Literal['cached', 'synthesized', 'abstained']` | cached = served from the answer cache \| synthesized = answered now, or with no answer when synthesize=false, the namespace is over its cost cap or LOOM_LLM_PROVIDER=none (`degraded` names it) \| abstained = no grounded answer… |
 | `cache_similarity` | `float` | Cosine between this question and the served cached question; 0.0 unless source=cached. |
 | `cache` | `str` | What the answer cache did. hit (a cached answer whose key, identifiers and files all matched) \| miss \| stale (the nearest entry's files, prompt version or age invalidated it) \| guarded (the nearest cached question names different… |
 | `cache_saved_ms` | `int` | On a served entry: the synthesis wall (ms) and upstream cost (USD) the entry recorded when it was written, i.e. what this call did not pay. |
@@ -620,6 +620,9 @@ Briefing at the START of a task, instead of exploring file by file.
 | --- | --- | --- | --- |
 | `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `include_lessons` | `bool` | `True` | Attach `lessons`: the memories about the answer's top files (for code.context_pack, a `task` briefing's only). |
 | `lesson_namespaces` | `list[str]` | *(computed)* | The memory namespaces `lessons` reads besides the repository's team rules (over MCP the caller's memory home, filled in); one the caller cannot read is skipped. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
@@ -631,6 +634,7 @@ Briefing at the START of a task, instead of exploring file by file.
 | `task` | `str` | `''` | The change about to be made ("add a new tracker op"), or a pasted issue: a briefing instead of the map. |
 | `token_budget` | `int` | `0` | Estimated-token cap on context; 0 (default) is unlimited. |
 | `sections` | `list[Literal['symbols', 'co_change', 'tests', 'reviews', 'prs', 'qa', 'files']]` | *(computed)* | Precomputed packs only. |
+| `page` | `str` | `''` | Sent by a `cut.next`, never set by a caller: the page of the search hits a reply budget's cut of a task briefing parked, from which the briefing is built again with no search. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
@@ -638,7 +642,7 @@ Briefing at the START of a task, instead of exploring file by file.
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`; each row {path, memory_key, namespace, excerpt, code_state}, with `rev`, `first_written`, `changed_since`, `code_moved` and `supersedes_key`… |
 | `lessons_left_out` | `int` | How many rows about those files the lessons' token cap or a cut left out, with the rows another row read for the answer supersedes. |
-| `context` | `str` | The pack as Markdown text; for `unavailable`, a short note saying the PR has no pack yet. |
+| `context` | `str` | The pack as Markdown text; for `unavailable`, a short note saying the PR has no pack yet; '' on a `page` that expired. |
 | `tokens_used` | `int` | Estimated tokens of `context`. |
 | `source` | `Literal['precomputed', 'task', 'orientation', 'unavailable']` | precomputed (the PR's stored pack) \| task (a briefing for `task`) \| orientation (the repository map) \| unavailable (no pack for the PR). |
 | `truncated` | `bool` | True when a precomputed pack was cut to `token_budget`; false for the other sources. |
@@ -1995,7 +1999,7 @@ What a Git remote shows before anything is written — every branch with its hea
 
 Retire a repository index.
 
-`POST /v1/code.repo.remove` · MCP `loom_code_repo_remove` · role `admin` · idempotent · audited · stable
+`POST /v1/code.repo.remove` · not served over MCP · role `admin` · idempotent · audited · stable
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -2051,7 +2055,8 @@ A maintainer sets a repository's access — its classification (`standard` | `re
 | `join_policy` | `str \| None` | `None` | `open`, `approval` or `closed` (case-insensitive); `open` with `restricted` is refused. |
 | `confirm` | `str` | `''` | Must equal `namespace` when the call widens `restricted` to `standard`, which also needs an admin grant of the caller's own there (a copy that does not come from one of the repository's operator entries does not count); else unused. |
 | `inherits_trunk_access` | `bool \| None` | `None` | A branch only, in a call of its own: false stops it taking its trunk's readers; true starts it again where it is classified as its trunk is, with a join policy no stricter. |
-| `dry_run` | `bool` | `False` | With `inherits_trunk_access` true on a restricted repository: answer `preview` and change nothing. |
+| `audience_grants` | `list[str] \| None` | `None` | The groups (`group:<id>`), or `public`, that read the repository under an audience, in a call of its own: null keeps the stored list, [] clears it. |
+| `dry_run` | `bool` | `False` | With `inherits_trunk_access` true on a restricted repository, or with `audience_grants`: answer the preview and change nothing. |
 | `preview_sha256` | `str` | `''` | The `preview_sha256` of the dry run this call confirms. |
 
 | Output field | Type | Meaning |
@@ -2061,15 +2066,20 @@ A maintainer sets a repository's access — its classification (`standard` | `re
 | `repo` | `str` | The repository's GitHub owner/name. |
 | `classification` | `str` | The classification as written (lower-cased). |
 | `join_policy` | `str` | The join policy as written (lower-cased). |
-| `previous_classification` | `str` | The entry's classification before this call: `restricted` when either the entry, as this process last read it, or its directory row said so. |
-| `previous_join_policy` | `str` | The directory row's join policy before this call (when it had none: `open` for a public entry, else `approval`). |
+| `previous_classification` | `str` | The entry's classification before this call: `restricted` when its directory row or its registry row said so (an operator entry with no registry row: as configured). |
+| `previous_join_policy` | `str` | The join policy before this call: the directory row's, and with no directory row the registry row's, which can be `closed` (where none is stored: `open` for a public entry, else `approval`). |
 | `directory_updated` | `bool` | True when the namespace's directory row got the new access too, a branch added from the page with no row yet getting its first one; False for an operator entry with no directory row. |
 | `effective_within_s` | `int` | every process re-reads the access row within this many seconds |
 | `inherits_trunk_access` | `bool \| None` | Whether the namespace takes its trunk's readers, as stored or configured after this call; null for an undecided value. |
 | `inheritance_turned_off` | `bool` | This call's access change set the branch apart from its trunk (classified otherwise, or a stricter join policy), so it no longer takes the trunk's readers. |
-| `applied_to` | `list[str]` | A call on a trunk: the branches that take its readers and got the same access, of those `code.repos` lists to the caller. |
+| `applied_to` | `list[str]` | A call on a trunk: the branches it wrote, of those `code.repos` lists to the caller: those that take its readers, with the same access, and those a restriction restricted under their own stricter join policy. |
 | `left_unchanged` | `list[str]` | A call on a trunk: its other branches that `code.repos` lists to the caller, which keep their own readers and access. |
 | `preview` | `InheritancePreview \| None` | A dry run's answer, and a confirm's counts as it applied: who reads the branch then. |
+| `audience_grants` | `list[str]` | A call that sends `audience_grants`: the repository's list after it, as it stays after a dry run. [] on any other call, which changes the list only when a restriction drops `public`; `code.repos` lists it. |
+| `previous_audience_grants` | `list[str]` | A call that sends `audience_grants`: the repository's list before it; [] on any other call. |
+| `audience_grants_source` | `Literal['', 'op', 'config']` | A call that sends `audience_grants`: who set the list after it (`code.repos`'s `audience_grants_source`); '' on any other call. |
+| `audience_preview` | `RepoAudiencePreview \| None` | An audience grants dry run's answer; nothing was stored. |
+| `audience_applied` | `RepoAudienceCounts \| None` | A confirmed `public` addition's counts, read again as it applied. |
 
 ## `code.repo.set_documents`
 
@@ -2466,6 +2476,7 @@ Find implementations by question, behavior or identifier using `query`.
 | `top_similarity` | `float` | Raw cosine of the top vector-leg hit (0.0 when the vector leg did not run or the route was symbol_exact). |
 | `tracked` | `dict[str, Any]` | track_path diagnostic: {path, verdict, chunks, pool, best: {chunk_id, scope, start_line, lexical_rank, vector_rank, lex_score, distance, served_rank}, lexical_floor, vector_ceiling}. |
 | `fanout` | `dict[str, Any]` | Fan-out disclosure: {namespaces, interleave: "rank", timeout_ms, per_namespace: {ns: {ms, results, abstain, route, commit, trace_run_id}}, dropped: [ns...]}, and `repo_group` when the request named one. |
+| `coverage` | `Coverage \| None` | Set when an audience cut namespaces the request named: the code leg read partly (`audience`), and `withheld.audience` the lexical candidates of those namespaces, at most 200 each, left out when the count is zero or did not finish in time. |
 | `note` | `str` | Caller-facing warning when retrieval is unavailable or vector indexing is incomplete; empty when neither limitation applies. |
 | `legs_timed_out` | `list[str]` | The legs the deadline (or the model-leg grace) dropped — their rows are not in the ranking — and `epistemic` "partial" then, or when a content leg failed (`retrieval_work` names it). |
 | `epistemic` | `Literal['', 'partial']` | "partial" when a leg timed out or a content leg failed; off the wire otherwise. |

@@ -43,6 +43,104 @@ Any other framework that can call an HTTP endpoint or an MCP server uses Loom di
 see [agent integration](../../guides/agent-integration.md) and
 [MCP clients](./mcp-clients.md).
 
+## A server toolset as the model's tools
+
+`agent.tools(toolset=...)` in Python and `agent.tools(scope, { toolset })` in TypeScript
+build the model's tools from the server's MCP listing on that toolset, such as `context`
+or `core+context`. The names, descriptions and input schemas are the listing's, each call
+runs as an MCP `tools/call` on one connection, and the result is the text an MCP client of
+the same connection reads. A framework adapter takes the loaded helper in place of Loom's
+verbs: `tools=` for the Python `loom_tools` and `loom_toolset`, and `tools` in the options
+of the TypeScript `loomTools`. The helper carries its own scope and limits, so a scope,
+`only` or `max_result_chars` beside it raises, as do `maxResultChars` and `codeNamespace`
+in TypeScript.
+
+```python
+from loom import Agent
+from loom.integrations.openai_agents import loom_tools
+
+async with Agent(org="acme", namespace="support", agent="helpdesk") as bot:
+    async with bot.tools(toolset="context", user_id="alice", reply_chars=20_000) as tools:
+        function_tools = loom_tools(bot, tools=tools)
+        system_prompt = tools.instructions  # then the app's own instructions
+        ...
+```
+
+```ts
+import { loomTools } from "@clickhouse/loom/integrations/ai-sdk";
+
+const tools = await bot
+  .tools({ userId: "alice" }, { toolset: "context", replyChars: 20_000 })
+  .load();
+const toolSet = loomTools(bot, {}, { tools });
+const system = tools.instructions; // then the app's own instructions
+// ... run the model ...
+await tools.close();
+```
+
+- `load()` opens the MCP session and reads the listing once; `async with` in Python calls
+  it, and `close()` ends the session. A failure to end it is logged, not raised, since the
+  server ends an idle session itself. A `load()` that fails, or in Python is cancelled,
+  ends the session it opened.
+  `definitions()` before `load()` raises.
+- `instructions` is the text the server's `initialize` answered with: how to use the
+  toolset's tools and, for a caller with a token, the caller's authored profile. It holds
+  no memories recalled at session start, which the server adds for other MCP clients: the
+  helper reads memory through its own calls, which carry the Agent's audience. An MCP
+  client's host gives it to its model, and the server records the handshake as a read of
+  the profile, so put it in the model's system prompt. For an Agent with an audience it
+  raises `LoomError`: the profile is the caller's own, which no audience narrows.
+- The connection runs as the Agent. The Agent's name is the MCP client name, which the
+  server takes as the connection's agent for its writes and ledger rows, lower-cased with
+  each run of other characters made one hyphen, and `codex-mcp-client` taken as `codex`.
+  An Agent named otherwise, such as an unnamed Agent's `sdk-python:<script>`, writes over
+  MCP under another agent id than over HTTP, so the helper logs a warning naming both:
+  name the Agent in lower-case letters, digits and hyphens, other than
+  `codex-mcp-client`, to keep one id. Whatever the name, a call's result text comes whole,
+  also under an agent id such as `codex` whose MCP client the server answers with a
+  pointer to `structuredContent` in place of the text. The Agent's namespace and the
+  scope's user and session go into each call's arguments that leave them out. The
+  namespace does not go into a code or tracker op, which names its own, nor into a
+  search, which reads the caller's home and own namespaces, nor into an op newer than the
+  SDK, which the server may fill none into. `execute()` also takes the
+  model turn's `prompt_id` and the tool call's `tool_call_id` (`promptId`, `toolCallId`)
+  for the call's ledger row.
+- The scope's run goes as `X-Loom-Run-Id`; in Python so does the enclosing `run_scope`'s
+  or the Agent's automatic run. When it is an active run of the caller in the token's
+  default namespace, the server files each call that names no run, or names that one,
+  under it, its ledger rows and receipts among them, and a write takes it in place of the
+  MCP session's run, as the same call over HTTP would, and the session's run does not
+  begin. Otherwise the call is filed under the session's own run, as for any MCP client.
+  An Agent whose namespace is not the token's default begins its runs there (in Python
+  its `run_scope`'s and automatic runs), so its MCP calls are filed under the session's
+  run, where its HTTP calls are filed under its run. A write that names no run carries the
+  scope's run in its arguments, as over HTTP; in Python, else the enclosing `run_scope`'s
+  or the automatic run.
+- A refusal returns its text, which tells the model what to change. With `raise_errors`
+  (`raiseErrors`) it raises the refusal's typed error instead. An answer that left out a
+  field the call sent raises `NotAppliedError` in both modes.
+- The Agent's [audience](../../guides/audience-scoped-retrieval.md) goes into the
+  `audience` argument of each call, since MCP refuses the `X-Loom-Audience` header; a call
+  of an op that answers no content gets none. A call that names another audience raises,
+  and a content answer that does not echo the audience raises `NotAppliedError` in both
+  modes. With an audience, a call that runs no op the SDK knows raises `LoomError`
+  before it is sent: `loom_activate`, whose primer holds the caller's own profile, as the
+  server refuses that tool to a token bound to an audience, and an op newer than the SDK,
+  by its own tool or through `loom_op`, since the SDK has no check that its answer kept
+  to the audience. A `loom_op` help call still goes.
+- `reply_chars` (`replyChars`) is the connection's reply budget in characters, from 1 to
+  1,000,000. Set it at or below the cap your framework applies to a tool result: the
+  server then cuts a long reply itself and names the call that reads the rest, where the
+  framework would cut the text blind. The helper returns the text whole.
+- An agent that writes memory takes `core+context`, never the memory verbs of
+  `agent.tools()` beside `context`: one listing gives the model one set of names,
+  descriptions and reply budget.
+- `listing_sha256()` (`listingSha256()`) is the SHA-256 of the listing as the model reads
+  it, equal to the server's hash of the same listing.
+- A server of an earlier release answers `initialize` without naming the toolset it
+  serves, so `load()` raises `NotAppliedError` for `toolset`. Use the helper once every
+  replica runs this release.
+
 ## LangChain
 
 `LoomKnowledgeRetriever` searches the namespace's documents (`knowledge.search`) and

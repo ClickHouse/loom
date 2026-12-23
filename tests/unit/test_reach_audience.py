@@ -5,13 +5,14 @@ shares with its own tasks and with no other request."""
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
-from server.auth import aliases, machines, reach, sharing
+from server.auth import aliases, bot_flags, machines, reach, sharing
 from server.auth.bot_flags import BotFlags
 from server.auth.directory import ClassificationUnavailable
 from server.code.domain.index import repos
@@ -107,16 +108,26 @@ def test_only_an_audience_other_than_the_person_read_as_narrows(
 
 
 class _Directory(IdentityDirectory):
-    """The org's directory, with the branches that take their trunk's readers. It
-    subclasses the real directory on purpose, so its org-readable repositories come from
-    the real `org_readable_code_namespaces`, run over the `config_entries` and
-    `restricted_set` the `org` fixture patches; that method reads no instance state."""
+    """The org's directory, with the branches that take their trunk's readers and the
+    repositories each audience grant names. It subclasses the real directory on purpose,
+    so its org-readable repositories come from the real `org_readable_code_namespaces`,
+    run over the `config_entries` and `restricted_set` the `org` fixture patches; that
+    method reads no instance state."""
 
-    def __init__(self, branches: dict[str, tuple[str, ...]]) -> None:
-        self.branches = branches
+    def __init__(
+        self,
+        branches: dict[str, tuple[str, ...]],
+        granted: dict[str, set[str]] | None = None,
+    ) -> None:
+        self.branches, self.granted = branches, granted or {}
+        self.asked: list[tuple[str, ...]] = []
 
     def inheriting_branches(self, org: str, trunks: Iterable[str]) -> dict[str, tuple[str, ...]]:
         return {trunk: self.branches[trunk] for trunk in trunks if trunk in self.branches}
+
+    async def audience_granted(self, org: str, grants: Collection[str]) -> frozenset[str]:
+        self.asked.append(tuple(grants))
+        return frozenset(ns for g in grants for ns in self.granted.get(g, set()))
 
 
 @pytest.fixture
@@ -248,7 +259,77 @@ def test_an_unreadable_directory_refuses_every_audience_that_reads_repositories(
         detail = refused.value.to_detail()
         assert (detail["reason"], detail["retryable"]) == ("audience_directory_unread", True)
     assert ticks == ["unreadable"] * 3
-    assert _reads("public") == set(), "the public principal reads no repository"
+    assert _reads("public") == set(), "public reads only a repository granted to it"
+
+
+class _StoredGrants(_Directory):
+    """The directory with the real `audience_granted`, over the stored grants."""
+
+    audience_granted = IdentityDirectory.audience_granted
+
+
+def test_unread_audience_grants_refuse_every_audience_as_an_unread_directory(
+    org: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when grants that cannot be read refuse a narrowed read with a bare 503: the
+    refusal carries the directory's reason, is retryable and is counted `unreadable`, as
+    for the restricted set, `public` included."""
+    from server.code.app import repo_audience
+    from server.observability import metrics
+
+    async def unread(o: str) -> Any:
+        raise BackendUnavailableError("the repositories' audience grants could not be read")
+
+    ticks: list[str] = []
+    monkeypatch.setattr(metrics, "record_read_audience", ticks.append)
+    monkeypatch.setattr(repo_audience, "stored_rows", unread)
+    org["directory"] = _StoredGrants({})
+    for audience in ("everyone", "group:g", "user:alice", "public"):
+        with pytest.raises(BackendUnavailableError) as refused:
+            _reads(audience)
+        detail = refused.value.to_detail()
+        assert (detail["reason"], detail["retryable"]) == ("audience_directory_unread", True)
+    assert ticks == ["unreadable"] * 4
+
+
+def test_a_repository_is_read_under_the_audiences_its_grants_name(org: dict[str, Any]) -> None:
+    org["directory"] = _Directory(
+        {"repo-team": ("repo-team@release",)},
+        {"group:g": {"repo-team"}, "public": {"repo-pub"}},
+    )
+    assert {"repo-open", "repo-team", "repo-team@release", "repo-pub"} <= _reads("group:g")
+    assert "repo-team" not in _reads("group:h")
+    assert _reads("public") == {"repo-pub"}
+    # what anyone may read, the whole org may read too
+    assert "repo-pub" in _reads("everyone") and "repo-team" not in _reads("everyone")
+    # everyone is no audience grant: no repository's grants are read for it
+    assert set(org["directory"].asked) == {
+        ("group:g", "public"),
+        ("group:h", "public"),
+        ("public",),
+    }
+
+
+def test_a_person_reads_the_repositories_their_groups_and_public_are_granted(
+    org: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a person's audience reads less than a group of theirs does: a repository
+    whose audience grants name their group, or `public`, is served to the group and must be
+    served to each member alone."""
+    org["readable"] = []
+    org["directory"] = _Directory(
+        {"repo-team": ("repo-team@release",)},
+        {"group:g": {"repo-team"}, "group:h": {"repo-other"}, "public": {"repo-pub"}},
+    )
+    found = _reads("user:alice")
+    assert {"repo-team", "repo-team@release", "repo-pub"} <= found
+    assert "repo-other" not in found
+    assert _reads("user:bob") >= {"repo-pub"} and "repo-team" not in _reads("user:bob")
+    # past the group cap no group of theirs counts, and public still does
+    org["groups"] = {"alice": ["group:g", "group:x"]}
+    monkeypatch.setattr(settings, "knowledge_identity_max_groups_per_reader", 1)
+    capped = _reads("user:alice")
+    assert "repo-pub" in capped and "repo-team" not in capped
 
 
 # ── resolve ───────────────────────────────────────────────────────────────
@@ -502,12 +583,14 @@ def test_a_token_of_another_org_learns_nothing_of_its_groups_or_people(
 
     monkeypatch.setattr(sharing, "groups_with_members", _groups)
     monkeypatch.setattr(aliases, "verified_owner", _owner)
+    monkeypatch.setattr(bot_flags, "for_subject", AsyncMock(return_value=bot_flags.NO_FLAGS))
     payload = SimpleNamespace(org=ORG, audience=audience)
 
     def _audience(org: str) -> reach.Reach:
         caller = principal("viewer", org=org)
         op = OPERATIONS_BY_NAME["search.query"]
-        return asyncio.run(gates.audience(op, caller, payload, None, transport="http"))
+        resolved, _ = asyncio.run(gates.audience(op, caller, payload, None, transport="http"))
+        return resolved
 
     resolved = _audience("other")
     assert resolved.audience is reach.SELF and resolved.org == ORG and not reads

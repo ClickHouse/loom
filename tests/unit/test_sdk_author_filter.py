@@ -39,6 +39,7 @@ async def test_a_generic_read_is_not_narrowed_to_the_callers_own_rows() -> None:
     agent, sent = _agent()
     await agent.call("memory.search", {"query": "on-call lead"})
     await agent.client.memory.ask({"query": "on-call lead"})
+    await agent.client.consolidations.list()
     await agent.call("memory.search", {"query": "q"}, agent_id="writer-bot")
     await agent.call("memory.search", {"query": "q", "agent": "writer-bot"})
     await agent.call("memory.set", {"memory_key": "k", "value": "v"})
@@ -46,6 +47,7 @@ async def test_a_generic_read_is_not_narrowed_to_the_callers_own_rows() -> None:
     # the newest row of any agent and user.
     await agent.call("memory.outcome", {"memory_key": "k", "outcome": "positive"})
     assert [p["agent"] for p in sent.payloads] == [
+        "*",
         "*",
         "*",
         "writer-bot",
@@ -76,6 +78,7 @@ async def test_the_helpers_of_every_agent_reads_send_every_agent() -> None:
 
 def test_the_sdk_table_marks_the_reads_whose_agent_defaults_to_every_agent() -> None:
     assert {name for name, spec in OPS.items() if spec.every_agent} == {
+        "consolidations.list",
         "conversation.threads",
         "decision.precedents",
         "memory.ask",

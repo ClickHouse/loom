@@ -796,6 +796,40 @@ export async function adminListBots({ signal }: { signal?: AbortSignal } = {}): 
   return post("/v1/admin/bots.list", {}, signal);
 }
 
+/** A principal a source maps a bot's label to, with how many of the source's copies hold a
+ *  list naming it: `items` is null when the source's mirror holds more copies than one dry
+ *  run counts. `refused` says why it admits nothing: `reads_as_person` when Loom knows it as
+ *  a person, `unchecked` when its lookup failed. */
+export interface BotReadsAsTarget {
+  target: string;
+  items: number | null;
+  refused?: "reads_as_person" | "unchecked";
+}
+
+/** What one identity label of a bot reads as: each source within the reader's view that maps
+ *  it, with its principals. */
+export interface BotReadsAs {
+  label: string;
+  sources: { namespace: string; name: string; targets: BotReadsAsTarget[] }[];
+}
+
+/** The dry run of a bot's identity labels; `reads_as_complete` is false when more sources map
+ *  them than the answer lists. */
+export interface BotReadsAsPreview {
+  reads_as: BotReadsAs[];
+  reads_as_complete: boolean;
+}
+
+/** What bot `name`'s identity `labels` read as: the dry run of `/v1/admin/bots.create` (a
+ *  platform admin's), which saves nothing, as `loom bot create --reads-as … --dry-run` prints
+ *  it. */
+export async function previewBotReadsAs(
+  { org, name, labels }: { org: string; name: string; labels: string[] },
+  { signal }: { signal?: AbortSignal } = {},
+): Promise<BotReadsAsPreview> {
+  return post("/v1/admin/bots.create", { name, org, namespace_roles: [], reads_as: labels, dry_run: true }, signal);
+}
+
 /** Disable bot `name` (a platform admin's write): its tokens are revoked and its key leaves
  *  the credential lists. `disabled` is false when no bot the caller reaches holds the name. */
 export async function adminDisableBot({ name }: { name: string }): Promise<{ disabled: boolean }> {

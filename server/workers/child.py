@@ -322,6 +322,9 @@ class ChildWorkers:
 def child_argv(lease_fd: int, alive_fd: int) -> list[str]:
     return [
         sys.executable,
+        # The server's working directory stays off the child's module path, so a file
+        # there never stands in for an installed module of the same name.
+        "-P",
         "-m",
         "server.worker_main",
         "--lease-fd",

@@ -58,7 +58,8 @@ Pass `namespace` when the session primer names it. The MCP code tools infer
 - `abstain: true` is an answer ("nothing relevant"); do not retry with
   synonyms more than once — grep instead.
 - `as_of` names the indexed commit. Line numbers are that commit's; when the
-  session primer says your checkout is behind, report them as the index's.
+  session primer says your checkout is behind, report them as the index's. A
+  `Loom:` line after an answer names files you changed.
 - Caller and impact counts are floors: static evidence may miss dynamic calls.
   A structural claim ("nothing calls X") needs `loom_code_callers`
   evidence, not a hunch.

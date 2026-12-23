@@ -181,6 +181,20 @@ LINEAR_APP_CREDENTIAL_MIGRATION = 348
 # from one as followed ones or retires their copies, and clears `follow_confirmed` on a
 # source that holds a propose item but no follow item.
 SLACK_NAME_RULES_MIGRATION = 352
+# The migration whose build first keeps a source's recheck age (RECHECK_AFTER_S) in its
+# options: a source stores one only once every live process runs it, since an older
+# build rewrites a native row's options from the keys it knows and would drop it.
+RECHECK_AGE_MIGRATION = 356
+# The migration whose build first keeps a native source's pause (PAUSED) in its options and
+# honours it: a source is paused only once every live process runs it, since an older
+# build syncs a paused source and rewrites a native row's options from the keys it knows,
+# which would drop the pause.
+SOURCE_PAUSE_MIGRATION = 365
+# The migration whose build first holds a Slack channel's documents back from mining until
+# its members were told that a model reads them (`slack.mining_hold`). A source's mining
+# is turned on only once every live process runs it: an older build's mining leg would
+# mine every read channel at once, whatever its notice said.
+SLACK_MINING_NOTICE_MIGRATION = 359
 # A follow item's patterns: a channel name's characters, `*` and `?`, and no class.
 MAX_FOLLOW_GLOBS = 20  # not a setting: the add and update ops' wire contract
 MAX_GLOB_CHARS = 100  # not a setting: the add and update ops' wire contract
@@ -396,6 +410,23 @@ class KnowledgeSource:
     # Whether the row's stored mapping does not read, so `reads_as` maps nothing; never
     # stored. A mapping written over it replaces it, `{}` included.
     reads_as_unread: bool = False
+    # Seconds after its source's listing past which one of the source's mirror copies
+    # is rechecked live before it is served (`takes_recheck`), set by a namespace
+    # administrator; 0 is off. Stored under RECHECK_AFTER_S in a native row's options
+    # only when set.
+    recheck_after_s: int = 0
+    # Whether a namespace administrator paused the source's sync (`paused_option`): Loom
+    # starts no turn, probe, backfill or live read of it. A turn already running, a pass
+    # that read the registry before the pause, an act that names the source (an item
+    # update's or rotation's probe, `check`, `push_configure`) and a speaker erasure's
+    # preview, which looks up a person's chat member ids with a Slack source's token,
+    # still call its upstream. Its copies follow their clocks meanwhile: a mirrored
+    # source's are withheld once its last listing is older than
+    # `knowledge_source_acl_stale_seconds`, and a namespace source's follow its card's
+    # `deletion_lag_action` once its last complete listing passes the deletion bound.
+    # Stored under PAUSED in a native row's options only when on; a worker row keeps its
+    # own pause in its registration or assignment, and reads False here.
+    paused: bool = False
     created_by: str = ""
     active: bool = True
     # On an inactive row: an admin asked for the source's documents to be retired.
@@ -1566,6 +1597,38 @@ def _reads_as_principal(label: str, value: object) -> str:
     return principal
 
 
+def user_of(principal: str) -> str:
+    """The email a mapping's `user:<email>` principal names; '' for a group."""
+    return principal.removeprefix(_USER) if principal.startswith(_USER) else ""
+
+
+def group_of(principal: str) -> str:
+    """The group a mapping's `group:<name>` principal names; '' for a user."""
+    return principal.removeprefix(_GROUP) if principal.startswith(_GROUP) else ""
+
+
+def mapped_users(mapping: Mapping[Any, Iterable[str]]) -> frozenset[str]:
+    """The emails the `user:` principals of `mapping` name, over all its keys."""
+    return frozenset(e for named in mapping.values() for p in named if (e := user_of(p)))
+
+
+def mapped_groups(mapping: Mapping[Any, Iterable[str]]) -> frozenset[str]:
+    """The groups the `group:` principals of `mapping` name, over all its keys."""
+    return frozenset(g for named in mapping.values() for p in named if (g := group_of(p)))
+
+
+def reads_as_added(
+    mapping: Mapping[str, Sequence[str]], held: Mapping[str, Sequence[str]]
+) -> dict[str, tuple[str, ...]]:
+    """The principals `mapping` maps each label to that `held` does not: what storing it
+    widens. {} for a mapping that only keeps or removes principals."""
+    added = {
+        label: tuple(p for p in named if p not in held.get(label, ()))
+        for label, named in mapping.items()
+    }
+    return {label: named for label, named in added.items() if named}
+
+
 def stored_reads_as(options: Mapping[str, Any]) -> dict[str, tuple[str, ...]] | None:
     """The `reads_as` mapping a row's stored options hold (`json_object` of the column),
     {} for none; None when the stored value does not parse, which a reader takes as
@@ -1577,6 +1640,53 @@ def stored_reads_as(options: Mapping[str, Any]) -> dict[str, tuple[str, ...]] | 
         return parse_reads_as(stored)
     except BadConfigError:
         return None
+
+
+class MappedSource(NamedTuple):
+    """An active source whose stored `reads_as` names a label: where it is, its id, the
+    labels its mapping names, and its mapping as a reader takes it (`stored_reads_as`), {}
+    for one that does not read and for a row read without its principals."""
+
+    namespace: str
+    name: str
+    source_id: str
+    labels: tuple[str, ...]
+    reads_as: dict[str, tuple[str, ...]]
+
+
+# The key of a source's stored options that holds its recheck age, in whole seconds;
+# written only when set, and only once every live process reads it
+# (RECHECK_AGE_MIGRATION).
+RECHECK_AFTER_S = "recheck_after_s"
+
+
+def recheck_after(options: Mapping[str, Any]) -> int:
+    """A row's stored recheck age, from its parsed options: a positive whole number of
+    seconds, else 0 (off)."""
+    value = options.get(RECHECK_AFTER_S)
+    return value if type(value) is int and value > 0 else 0
+
+
+# The key of a native source's stored options that pauses its sync; written only as true,
+# and only once every live process honours it (SOURCE_PAUSE_MIGRATION).
+PAUSED = "paused"
+# A row's stored options as a read's coverage reduces them, when they pause the source:
+# its pause alone, the form `paused_option` reads.
+PAUSED_ONLY = json.dumps({PAUSED: True}, separators=(",", ":"))
+
+
+def paused_option(options: Mapping[str, Any]) -> bool:
+    """Whether a native row's stored options pause its sync: true alone does, so options
+    that do not read pause nothing."""
+    return options.get(PAUSED) is True
+
+
+def takes_recheck(src: KnowledgeSource) -> bool:
+    """Whether `src` takes a recheck age: a source the sync writes into its namespace's
+    mirror, whose copies are read per item (`mirror_synced`), through a shared or
+    connected credential, the two a live re-read reads with. A crawl's copies are never
+    re-read live, and a worker's are judged by their own list's bound instead."""
+    return mirror_synced(src) and src.credential_mode in {"shared", "connected"}
 
 
 # Which bound cut a source's last turn short; '' means the turn ran to its end. A closed
@@ -2042,6 +2152,7 @@ __all__ = [
     "MIRRORED_ACCESS",
     "NAMESPACE_ACCESS",
     "PASSED_STATUSES",
+    "PAUSED",
     "POLICY_COLLECTION_WIDE",
     "POLICY_CURRENT_TEAM_ACCESS",
     "POLICY_NOT_STATED",
@@ -2056,15 +2167,19 @@ __all__ = [
     "REASON_MIRRORED_SOURCES_OFF",
     "REASON_WORKER_COPIES_OFF",
     "REASON_WORKER_PAUSED",
+    "RECHECK_AFTER_S",
+    "RECHECK_AGE_MIGRATION",
     "REPOSITORY_STATUSES",
     "REVOKED_CLOCK_KEYS",
     "REVOKED_PURGE_MIGRATION",
     "SAMPLE_ITEMS",
     "SLACK_BACKFILL_MIGRATION",
     "SLACK_CHANNEL_ID_RE",
+    "SLACK_MINING_NOTICE_MIGRATION",
     "SLACK_NAME_RULES_MIGRATION",
     "SLACK_PRIVATE_MIGRATION",
     "SLACK_SOURCE_MIGRATION",
+    "SOURCE_PAUSE_MIGRATION",
     "STATE_KEY_PREFIX",
     "SYNC_FIELDS",
     "SYNC_STATE_CONSUMER",
@@ -2076,6 +2191,7 @@ __all__ = [
     "AccessRefused",
     "AccessRule",
     "KnowledgeSource",
+    "MappedSource",
     "WorkerSourceHistory",
     "access_rule",
     "backfill_state_at",
@@ -2093,6 +2209,7 @@ __all__ = [
     "fits_id_list",
     "full_request_waits",
     "governed",
+    "group_of",
     "has_home",
     "home",
     "id_list_config",
@@ -2106,6 +2223,8 @@ __all__ = [
     "item_key",
     "items_from_config",
     "json_object",
+    "mapped_groups",
+    "mapped_users",
     "meeting_id_of",
     "max_items",
     "mines",
@@ -2121,11 +2240,14 @@ __all__ = [
     "parse_include",
     "parse_items",
     "parse_reads_as",
+    "paused_option",
     "private_access",
     "private_slack",
     "prompt_not_before",
     "propose_item",
+    "reads_as_added",
     "reads_issues",
+    "recheck_after",
     "repositories_shown",
     "require_propose_patterns",
     "revoked_clock_cleared",
@@ -2149,10 +2271,12 @@ __all__ = [
     "sync_shown",
     "sync_shown_state",
     "takes_later_matches",
+    "takes_recheck",
     "turn_mapped",
     "unique_items",
     "unknown_keys",
     "unread_file_note",
+    "user_of",
     "valid_name",
     "wire_kind",
     "with_option",

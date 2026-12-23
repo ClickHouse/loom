@@ -15,10 +15,13 @@ QUESTION = "When are deploys frozen?"
 
 
 async def put(store: Store, platform: MemoryPlatform, key: str = "m1", **event: Any) -> str:
-    """Ask in a direct conversation and store the turn, as intake does; the turn id."""
+    """Ask, by default in a direct conversation, and store the turn, as intake does; the
+    turn id."""
     event.setdefault("conversation", "dm-1")
     event.setdefault("thread_key", "")
-    e = ask(platform, key, text=QUESTION, kind="direct", **event)
+    event.setdefault("kind", "direct")
+    event.setdefault("text", QUESTION)
+    e = ask(platform, key, **event)
     await intake.take(e, store, platform, lambda: None)
     return turn_id(e.platform, e.workspace, e.conversation, e.key)
 

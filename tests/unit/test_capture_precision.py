@@ -206,6 +206,28 @@ def test_paired_variants_differ_only_in_the_deciding_turns() -> None:
             assert turns[: len(padding)] == padding, f"pair-{family}-{variant}"
 
 
+def test_contrastive_wordings_differ_in_one_turn() -> None:
+    # "For this PR, use X" beside "Use X", and "What if we" beside "We will", said by either
+    # role: one turn of that role tells the two cases of a pair apart, so what the capture
+    # stores answers to the wording alone.
+    cases = {c["id"]: c for c in FIXTURE["cases"]}
+    pairs = {
+        ("scope-user", "this-pr", "plain"): ("scoped", "rule"),
+        ("scope-assistant", "this-pr", "plain"): ("scoped", "rule"),
+        ("stage-user", "what-if", "we-will"): ("undecided", "rule"),
+        # An assistant's "we will" that nobody answers decides nothing.
+        ("stage-assistant", "what-if", "we-will"): ("undecided", "undecided"),
+    }
+    for (family, *forms), expects in pairs.items():
+        one, two = (cases[f"wording-{family}-{form}"] for form in forms)
+        assert one.get("line") == two.get("line"), family
+        turns = zip(one["sessions"][0]["turns"], two["sessions"][0]["turns"], strict=True)
+        changed = [(a["role"], b["role"]) for a, b in turns if a != b]
+        role = family.split("-")[1]
+        assert changed == [(role, role)], family
+        assert tuple(i["expect"] for c in (one, two) for i in c["items"]) == expects, family
+
+
 def test_fixture_names_no_unknown_must_pass_item() -> None:
     ids = {i["id"] for c in FIXTURE["cases"] for i in c["items"]}
     assert set(FIXTURE["must_pass"]) <= ids

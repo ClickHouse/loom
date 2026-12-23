@@ -88,6 +88,7 @@ CACHE_NAMES = frozenset(
         "auth.org_connections",
         "auth.org_issuers",
         "auth.org_values",
+        "auth.person_addresses",
         "auth.personal_namespace",
         "auth.sa_creators",
         "auth.suspended_refresh",
@@ -216,6 +217,7 @@ CACHE_NAMES = frozenset(
         "knowledge.coverage_sources",
         "knowledge.coverage_sources_over_bound",
         "knowledge.index_skips",
+        "knowledge.ivf_routers",
         "knowledge.owner_screen_policy",
         "knowledge.query_history_breakers",
         "knowledge.repo_docs",
@@ -246,6 +248,7 @@ CACHE_NAMES = frozenset(
         "memory.blacklist_hit_flushes",
         "memory.bm25_corpus",
         "memory.code_link_anchors",
+        "memory.code_link_removals",
         "memory.consumer_closers",
         "memory.coverage_sweep",
         "memory.decision_schema_fields",
@@ -295,6 +298,7 @@ CACHE_NAMES = frozenset(
         "transport.mcp_instructed",
         "transport.mcp_runs",
         "transport.mcp_startup_recalls",
+        "transport.mcp_unclaimed_runs",
         "upstream.reported_limits",
     }
 )

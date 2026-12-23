@@ -19,6 +19,7 @@ import {
   installContext,
   installMode,
   installNative,
+  installNoRecallAgents,
   installPointers,
   installRecall,
   installServerUrl,
@@ -454,6 +455,7 @@ test("saved install options keep the endpoint mode and prompt pointers independe
   try {
     assert.equal(installPointers(state), undefined);
     assert.equal(installRecall(state), "", "no session saved an install");
+    assert.equal(installNoRecallAgents(state), "");
     assert.equal(installNative(state), "");
     saveInstall(env, state);
     assert.equal(installPointers(state), "auto");
@@ -470,17 +472,23 @@ test("saved install options keep the endpoint mode and prompt pointers independe
         ...enabled,
         LOOM_PROMPT_PACK: "off",
         CLAUDE_PLUGIN_OPTION_PROMPT_RECALL: "always",
+        CLAUDE_PLUGIN_OPTION_NO_RECALL_AGENTS: "code-reviewer, Verifier",
         CLAUDE_PLUGIN_OPTION_NATIVE_MEMORY: "both",
       },
       state,
     );
     assert.equal(installPointers(state), "off");
     assert.equal(installRecall(state), "always");
+    assert.equal(installNoRecallAgents(state), "code-reviewer, Verifier", "as written");
     assert.equal(installNative(state), "both");
     assert.equal(installMode({}, state), "code");
 
-    saveInstall({ ...enabled, LOOM_PROMPT_RECALL: "on", LOOM_NATIVE_MEMORY: "both" }, state);
+    saveInstall(
+      { ...enabled, LOOM_PROMPT_RECALL: "on", LOOM_NO_RECALL_AGENTS: "all", LOOM_NATIVE_MEMORY: "both" },
+      state,
+    );
     assert.equal(installRecall(state), "");
+    assert.equal(installNoRecallAgents(state), "");
     assert.equal(installNative(state), "", "the option, not the variable");
     assert.throws(() => saveInstall({ ...enabled, CLAUDE_PLUGIN_OPTION_SERVER_URL: "not an endpoint" }, state), {
       name: "EndpointError",

@@ -50,7 +50,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from server.core import request_work
+from server.core import label_scope, request_work
 from server.core.background import gather_or_cancel
 from server.core.ch import set_query_tag, stops_when_cut
 from server.core.repo_base import _default_client
@@ -658,13 +658,16 @@ def _id(ranked: dict[str, Any]) -> _Id:
     return int(ranked["version_id"]), int(ranked["chunk_idx"])
 
 
-def _narrowed(q: search.HybridSearchQuery, held: copy_freshness.Withheld) -> bool:
-    """Whether the request's WHERE over loom.chunks holds a term beside its scope's,
+async def _narrowed(q: search.HybridSearchQuery, held: copy_freshness.Withheld) -> bool:
+    """Whether the request's WHERE over loom.chunks holds a term beside its namespaces',
     `shared_only`'s and `hidden = 0`, which the postings carry: a filter of the request,
-    whichever `search._filters` renders, or the documents a read withholds (`held`): a
-    source's copies, or a native source's documents past its deletion bound."""
+    whichever `search._filters` renders, the documents a read withholds (`held`): a
+    source's copies, or a native source's documents past its deletion bound, or the rows
+    the label scope leaves out (`LabelScope.narrows`)."""
     filters, _ = search._filters(dataclasses.replace(q, shared_only=False))
-    return bool(filters) or bool(held)
+    if filters or held:
+        return True
+    return (await label_scope.scope(q.org, q.namespaces)).narrows
 
 
 def _plan(ranked: list[dict[str, Any]], top_k: int, *, full: bool) -> ranked_page.Plan:
@@ -685,7 +688,15 @@ async def _postings_reads(
     where = search._leaving_out(scope, common, held)
     params = _scored(q, common) | chunk_terms.token_params(q.tokens)
     return _Postings(
-        q, ch, where, common, params, _narrowed(q, held), pruned=pruned, held=held, scope=scope
+        q,
+        ch,
+        where,
+        common,
+        params,
+        await _narrowed(q, held),
+        pruned=pruned,
+        held=held,
+        scope=scope,
     )
 
 
@@ -814,7 +825,7 @@ async def _held_rows(reads: _Postings) -> list[dict[str, Any]]:
     The statement stops when the ranking fails (`stops_when_cut`). A failed read counts
     nothing and is noted `withheld_copies_uncounted`."""
     try:
-        return await _held_ranked(reads, reads.held, reads.common)
+        return await _held_ranked(reads, reads.held, reads.scope, reads.common)
     except Exception as e:  # noqa: BLE001 — a count that fails must not fail the page it counts for
         degradations.partial("knowledge", "withheld_copies_uncounted", e)
         return []
@@ -829,15 +840,18 @@ async def _cut_rows(reads: _Postings) -> list[dict[str, Any]]:
     set_query_tag("knowledge.search.audience_count")
     cut = reads.q.audience_withheld
     held = copy_freshness.Withheld(audience=frozenset(cut))
-    return await _held_ranked(reads, held, reads.common | {"nss": list(cut)})
+    scope, common = await search.cut_where(
+        dataclasses.replace(reads.q, namespaces=cut, audience_withheld=())
+    )
+    return await _held_ranked(reads, held, scope, common)
 
 
 async def _held_ranked(
-    reads: _Postings, held: copy_freshness.Withheld, common: dict[str, Any]
+    reads: _Postings, held: copy_freshness.Withheld, scope: list[str], common: dict[str, Any]
 ) -> list[dict[str, Any]]:
-    """The rows `held` names under `reads.scope` bound in `common`, ranked from their
-    text over the ranking's first window (`lexical.ranked`), each selecting why it is
-    held; the statement stops when its task is cancelled (`stops_when_cut`)."""
+    """The rows `held` names under `scope` bound in `common`, ranked from their text
+    over the ranking's first window (`lexical.ranked`), each selecting why it is held;
+    the statement stops when its task is cancelled (`stops_when_cut`)."""
     # not served: only the held rows' addresses are counted; no text leaves here
     q = reads.q
     scored = _scored(q, common)
@@ -845,7 +859,7 @@ async def _held_ranked(
     with stops_when_cut():
         return await lexical.ranked(
             reads.ch,
-            [*reads.scope, term],
+            [*scope, term],
             scored,
             window=_PAGES_RANKED * int(q.top_k),
             counted=stale_column(stale, audience),

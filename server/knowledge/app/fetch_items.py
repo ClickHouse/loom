@@ -13,12 +13,14 @@ are served in order while they fit beside what the rest take as deferred items; 
 is served, a page of it when it is long (its own `cut.next` reads on), or the call is
 refused, and the rest answer `deferred: true`, read by the answer's `cut.next`. A deferred
 item read in a batch keeps nothing of its read: its publication proofs are dropped with it.
-With `fresh` (`fresh_reads`) and no budget, each item is read once with it. Under a budget
-the items are chosen by their reads without it, each holding the room its read with it
-takes, and only those served are read again with it, each under that room: an item the
-answer defers is not read from its source, and only a served read keeps its proofs. Every
-read with `fresh` of a call starts at once, so each source read has the whole of its time.
-The handler of one read is passed in (`read_one`), so this module imports nothing of it."""
+A call that sends `links` reads its items without their links and names `links` in
+`ignored_args`. With `fresh` (`fresh_reads`) and no budget, each item is read once with
+it. Under a budget the items are chosen by their reads without it, each holding the room
+its read with it takes, and only those served are read again with it, each under that
+room: an item the answer defers is not read from its source, and only a served read keeps
+its proofs. Every read with `fresh` of a call starts at once, so each source read has the
+whole of its time. The handler of one read is passed in (`read_one`), so this module
+imports nothing of it."""
 
 from __future__ import annotations
 
@@ -86,7 +88,8 @@ def item_input(
     input: KnowledgeGetInput, item: FetchItem, *, fresh: bool = False
 ) -> KnowledgeGetInput:
     """The read of one document `item` names: the call with the item's address, namespace
-    and range in place of its list, read from its source too with `fresh`."""
+    and range in place of its list, read from its source too with `fresh`, and without
+    `links`, which a read of several does not serve (`_answer`)."""
     return input.model_copy(
         update={
             "items": None,
@@ -95,6 +98,7 @@ def item_input(
             "lines": item.lines,
             "chars": item.chars,
             "fresh": fresh,
+            "links": None,
         }
     )
 
@@ -306,7 +310,9 @@ def _answer(
     rest: Sequence[FetchItem],
     budget: ReplyBudget,
 ) -> KnowledgeGetOutput:
-    """The answer of `served` then `rest` deferred, with the cut whose `next` reads `rest`."""
+    """The answer of `served` then `rest` deferred, with the cut whose `next` reads `rest`.
+    A call that sent `links` names it in `ignored_args`: its items are read without their
+    links, and the call is told so rather than refused."""
     deferred = [
         FetchItemOut(source_uri=item.source_uri, namespace=_namespace(input, item), deferred=True)
         for item in rest
@@ -320,6 +326,7 @@ def _answer(
         items=[*served, *deferred],
         truncated=bool(rest),
         cut=cut,
+        ignored_args=["links"] if input.links is not None else None,
     )
 
 

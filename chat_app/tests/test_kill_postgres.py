@@ -70,6 +70,8 @@ def write_config(backend: Backend, fake_loom: FakeLoom, tmp_path: Path) -> Path:
             "credential_files": {"dsn": str(tmp_path / "dsn")},
         },
         "store": {"dsn_file": str(tmp_path / "dsn")},
+        "identity": {"email_domains": ["example.com"]},
+        "readiness": {"status_file": str(tmp_path / "ready.json")},
     }
     path.write_text(yaml.safe_dump(config))
     return path

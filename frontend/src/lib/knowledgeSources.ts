@@ -296,6 +296,10 @@ export interface AccessRule {
   permission_lag_bound_s?: number | null;
   /** The source's own bound is above the deployment's cap, which reads apply instead. */
   capped?: boolean;
+  /** The age of a copy's access list, in seconds, past which a read asks the source before
+   *  serving it; 0 when off. Null or absent for a source that takes none, which is offered
+   *  no age. */
+  recheck_after_s?: number | null;
 }
 
 /** One team of a tracker source of team or workspace items, as its sync turns left it. */
@@ -340,8 +344,10 @@ export interface KnowledgeSourceChannel {
   id: string;
   /** Its name without '#'; "" before a probe or a sync read it. */
   name: string;
-  /** ok, channel_private, channel_external, archived, not_in_channel or channel_not_found;
-   *  a later build may answer another. */
+  /** ok, channel_private, channel_external, archived, not_in_channel or channel_not_found,
+   *  or mining_pending_notice for a channel read and not mined until an admin confirms a
+   *  notice that says a model reads it (`MINING_PENDING_NOTICE`); a later build may answer
+   *  another. */
   status: string;
   /** When reading started, ISO UTC; "" in a probe's answer. */
   read_from: string;
@@ -626,8 +632,8 @@ export interface KnowledgeSource {
   /** The caller is the verified owner of a connected source or of a source worker's
    *  registration; false for a source assigned to a worker subject. */
   owned_by_caller?: boolean;
-  /** Whether a worker source is paused, as every reader of the place is answered; false
-   *  for any other source. Absent from a server that pauses none. */
+  /** Whether the source's sync is paused, as every reader of the place is answered.
+   *  Absent from a server that pauses none. */
   paused?: boolean;
   /** "namespace" or "mirrored"; a later build may write another. */
   access: string;
@@ -1025,6 +1031,16 @@ export interface KnowledgeSourceDetail extends KnowledgeSource {
    *  admin of the namespace (for a mirrored source, a platform admin alone); absent for
    *  anyone else and from an older server. */
   retirements?: SourceRetirements | null;
+  /** Its `reads_as` mapping: each bot identity label with the principals (`user:<email>`,
+   *  `group:<name>`) a bot declaring it reads the copies as. Answered to the namespace's
+   *  admins alone; null or absent for a source that maps none and to anyone else. */
+  reads_as?: Record<string, string[]> | null;
+  /** The `user:` targets of `reads_as` Loom now knows as a person, which admit no bot;
+   *  answered with `reads_as`. */
+  reads_as_person?: string[] | null;
+  /** The `user:` targets of `reads_as` whose lookup failed, which admit no bot until a lookup
+   *  answers; answered with `reads_as`, absent from an older server. */
+  reads_as_unchecked?: string[] | null;
 }
 
 export interface KnowledgeSourceList {
@@ -1323,6 +1339,8 @@ export interface AccessRuleWords {
   /** How long each copy's access list is trusted, and whether the deployment's cap cuts
    *  the source's own bound; "" unless the server answers a bound. */
   bound: string;
+  /** When a copy is rechecked with the source before it is shown; "" with no recheck age. */
+  recheck: string;
   /** Whether Loom keeps a copy; "" when the server does not say. */
   copy: string;
   /** Whether later matches are imported; "" when the server does not say. */
@@ -1397,6 +1415,7 @@ export function accessRuleWords(rule: AccessRule | null | undefined, noun: Place
       limits: [],
       token: "",
       bound: "",
+      recheck: "",
       copy: "",
       later: "",
     };
@@ -1430,6 +1449,9 @@ export function accessRuleWords(rule: AccessRule | null | undefined, noun: Place
         ? "An agent's or a service account's token reads as no person: it gets only what the provider shares with anyone."
         : "",
     bound: boundWords(rule),
+    recheck: rule.recheck_after_s
+      ? `A copy whose access list is older than ${intervalWords(rule.recheck_after_s)} is checked with the source before it is shown, and held back when the source does not answer.`
+      : "",
     copy:
       rule.stores_copy === true
         ? "Loom keeps a copy of each document."
@@ -2164,7 +2186,7 @@ export function noticeChangedLead(names: readonly string[]): string {
  *  followed channel it does not read. */
 export function okChannelNames(channels: readonly KnowledgeSourceChannel[] | undefined): string[] {
   return (channels ?? [])
-    .filter((c) => (!c.status || c.status === "ok") && (!c.follow || c.follow === "reading"))
+    .filter((c) => (!c.status || c.status === "ok" || miningPending(c)) && (!c.follow || c.follow === "reading"))
     .map((c) => c.name || c.id);
 }
 
@@ -3251,15 +3273,41 @@ export function slackFollowOnly(f: SourceForm): boolean {
  *  app. */
 export const WAITING_STATES: readonly string[] = ["pending_notice", "proposed", "awaiting_member"];
 
+/** The status of a read channel of a source that mines whose members were not told that a
+ *  model reads it: it is read, and none of its documents is mined until an admin confirms
+ *  the notice, which now says so. */
+export const MINING_PENDING_NOTICE = "mining_pending_notice";
+
+/** Whether a read channel waits for the notice that names decision mining. */
+export function miningPending(c: Pick<KnowledgeSourceChannel, "status">): boolean {
+  return c.status === MINING_PENDING_NOTICE;
+}
+
 /** The waiting channels a confirmation takes: all but a confirmed offer, which waits for
  *  a person to add the app. */
-export function confirmable(c: Pick<KnowledgeSourceChannel, "follow">): boolean {
-  return c.follow === "pending_notice" || c.follow === "proposed";
+export function confirmable(c: Pick<KnowledgeSourceChannel, "follow" | "status">): boolean {
+  return c.follow === "pending_notice" || c.follow === "proposed" || miningPending(c);
+}
+
+/** What a channel waiting for the mining notice means, wherever such channels are listed. */
+export const MINING_WAIT_NOTE =
+  "A channel waiting for the mining notice is read, and none of its documents is mined until you post the notice, which now says a model reads it, and confirm it.";
+
+/** How to settle a channel waiting for the mining notice without mining it. */
+export const SETTLE_UNMINED = "Not to be mined? Turn the source's decision mining off: the channel is read either way.";
+
+/** How many read channels wait for the mining notice, as the mining switch's answer says it. */
+export function miningWaitLine(n: number): string {
+  return n === 1 ? "1 channel waits for the mining notice" : `${fmtInt(n)} channels wait for the mining notice`;
 }
 
 /** The waiting list's heading in a source's details, which the form, the work list and the
  *  CLI's words name. */
 export const WAITING_HEADING = "Channels waiting for their notice";
+
+/** The group of the channels waiting for the mining notice, and their state, wherever such
+ *  channels are listed: the waiting list, the confirm dialog and the work list. */
+export const MINING_GROUP = "Waiting for the mining notice";
 
 /** How to settle a waiting channel without reading it, wherever waiting channels are
  *  listed. */
@@ -3285,11 +3333,11 @@ function waitingSince(c: KnowledgeSourceChannel): string {
   return c.pending_since || c.proposed_since || "";
 }
 
-/** A source's channels waiting for their notice or offered by its propose item, the longest
- *  waiting first. */
+/** A source's channels waiting for their notice, offered by its propose item or waiting for
+ *  the mining notice, the longest waiting first. */
 export function waitingChannels(source: Pick<KnowledgeSource, "channels">): KnowledgeSourceChannel[] {
   return (source.channels ?? [])
-    .filter((c) => WAITING_STATES.includes(c.follow ?? ""))
+    .filter((c) => WAITING_STATES.includes(c.follow ?? "") || miningPending(c))
     .sort((a, b) => waitingSince(a).localeCompare(waitingSince(b)) || a.name.localeCompare(b.name));
 }
 
@@ -3671,6 +3719,7 @@ export const CHANNEL_SHORT: Record<string, string> = {
   archived: "archived",
   not_in_channel: "the app is not in it",
   channel_not_found: "deleted in Slack",
+  mining_pending_notice: "waiting for the mining notice",
 };
 
 /** A channel as a line names it: "#design", else its id. */
@@ -3809,6 +3858,8 @@ export function channelStatusWords(status: string, name: string): string {
       return `The app was removed from ${c}. Nothing was deleted. Invite it back, then read the channel again.`;
     case "channel_not_found":
       return `${c} was deleted in Slack. Loom removes the threads it read from it.`;
+    case MINING_PENDING_NOTICE:
+      return `${c} is read, and none of its threads is mined until an admin confirms the notice that says a model reads it.`;
     default:
       return `${c}: ${status}`;
   }
@@ -3969,6 +4020,7 @@ export const SOURCE_FIELD_LABELS: Readonly<Record<string, string>> = {
   secret_policy: "the secret policy",
   secret_allow_patterns: "the allow patterns",
   exclude_authors: "the authors to leave out",
+  recheck_after_s: "the recheck age",
 };
 
 /** The `exclude_authors` entry that leaves posts whose metadata event type is `loom_answer`
@@ -3981,6 +4033,13 @@ export function excludedAuthors(app: boolean, ids: string): string[] {
   const typed = nonBlankLines(ids).filter((id) => id !== ANSWER_APP_AUTHOR);
   return [...new Set([...(app ? [ANSWER_APP_AUTHOR] : []), ...typed])];
 }
+
+/** A source's recheck age, as its place's administrator sets it on the Access section. */
+export const RECHECK_LABEL = "Recheck after (minutes)";
+export const RECHECK_HINT =
+  "Once a copy's access list is older than this, Loom asks the source whether the reader may still open it before showing it, and holds it back when the source does not answer. 0 turns rechecks off. Two reads never get an answer, so past this age their copies are held back until the next sync reads the lists again: any read made for an audience, even one that is only the person an agent reads as, and a read of a connected account's copies by anyone but its owner. A copy Loom cannot read live is held back past this age too.";
+export const SAVE_RECHECK = "Save recheck age";
+export const RECHECK_SAVED = "Recheck age saved.";
 
 /** The secret policies a namespace admin picks from, in the order the dialog lists them. */
 export const SECRET_POLICY_OPTIONS = [

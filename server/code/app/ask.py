@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from server.code.api.models_search import CodeAskInput, CodeAskOutput
 from server.code.app.common import (
@@ -26,6 +26,9 @@ from server.embedding.embedder import served_model_label
 from server.llm import customer
 from server.observability import degradations
 from server.settings import settings
+
+if TYPE_CHECKING:
+    from server.llm.client import LLMClient
 
 logger = logging.getLogger(__name__)
 
@@ -64,6 +67,21 @@ async def _head_before(repo: CodeRepo, org: str, ns: str) -> tuple[AsOfAcross, d
     return across, {}, "" if across.watch.unfinished else across.watch.head
 
 
+async def _ask_llm(input: CodeAskInput, org: str, ns: str) -> LLMClient | None:
+    """The client a `code.ask` call synthesizes with: LOOM_CODE_ASK_LLM_MODEL's where set,
+    else the default one; None without synthesis or with the namespace over its cost cap.
+    The caller asks only while server-side LLM jobs are on."""
+    if not input.synthesize:
+        return None
+    from server.llm.client import get_llm_client, get_llm_client_for_model
+    from server.observability.budget import namespace_over_cap
+
+    if await namespace_over_cap(org, ns, user_id=input.user_id or ""):
+        return None
+    override = settings.code_ask_llm_model
+    return get_llm_client_for_model(override) if override else get_llm_client()
+
+
 async def handle_code_ask(input: CodeAskInput) -> CodeAskOutput:
     require_code_intel()
     if input.synthesize:
@@ -83,14 +101,8 @@ async def handle_code_ask(input: CodeAskInput) -> CodeAskOutput:
         logger.warning("code.ask embedding provider unavailable: %s", error_kind(exc))
         embedder = None
 
-    llm = None
-    if input.synthesize:
-        from server.llm.client import get_llm_client, get_llm_client_for_model
-        from server.observability.budget import namespace_over_cap
-
-        if not await namespace_over_cap(org, ns, user_id=input.user_id or ""):
-            override = settings.code_ask_llm_model
-            llm = get_llm_client_for_model(override) if override else get_llm_client()
+    llm_off = input.synthesize and settings.llm_disabled()
+    llm = None if llm_off else await _ask_llm(input, org, ns)
 
     abstain_threshold, noise_floor, confident_similarity = await resolve_code_thresholds(org, ns)
     from server.code.app.answers import ask
@@ -113,6 +125,10 @@ async def handle_code_ask(input: CodeAskInput) -> CodeAskOutput:
     )
     if across.watch is not None:
         as_of = await across.after()
+    if llm_off and res.source == "synthesized" and not res.answer:
+        # A cache hit still serves the answer an earlier model wrote, since a cache read
+        # calls none; on a miss the units come back as citations, and the note says why.
+        degradations.partial("llm", "answer_not_synthesized", "LOOM_LLM_PROVIDER=none")
     record_code_ask_cache(
         cache=res.cache,
         saved_ms=res.cache_saved_ms,

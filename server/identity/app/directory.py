@@ -7,7 +7,7 @@ would register as new already holds data or grants."""
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
@@ -17,6 +17,7 @@ from server.code.domain import inheritance
 from server.code.domain.index import repos
 from server.code.domain.index.repos import RepoConfig
 from server.core.ch import sequential_reads
+from server.core.errors import BackendUnavailableError
 from server.core.logging_config import log_value
 from server.core.repo_base import _CHClient
 from server.erasure.app import ledger_reads
@@ -92,6 +93,13 @@ async def trunk_branches(org: str, trunk: str) -> tuple[tuple[str, ...], tuple[s
         return (), ()  # no branch: nothing to read
     await namespace_classification.restricted_set(org)
     return _split_branches(repos.entry_index(), org, trunk)
+
+
+def branches_of(org: str, trunk: str) -> frozenset[str]:
+    """The namespaces of `trunk`'s branches as this process lists them
+    (`repos.entry_index`), those that take its readers and those that keep their own. No
+    I/O."""
+    return frozenset(cfg.namespace for cfg in repos.entry_index().branches.get((org, trunk), ()))
 
 
 def _split_branches(
@@ -240,6 +248,16 @@ class IdentityDirectory:
             if taking := _split_branches(index, org, trunk)[0]:
                 found[trunk] = taking
         return found
+
+    async def audience_granted(self, org: str, grants: Collection[str]) -> frozenset[str]:
+        from server.code.app import repo_audience
+
+        try:
+            return await repo_audience.granted_namespaces(org, grants)
+        except BackendUnavailableError as e:  # unread grants open nothing
+            raise ClassificationUnavailable(
+                "the repositories' audience grants could not be read"
+            ) from e
 
     async def fanout_namespaces(
         self, org: str, namespaces: list[str], kinds: str | None = None

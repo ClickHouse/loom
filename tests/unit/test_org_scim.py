@@ -25,6 +25,7 @@ from server.core import ch, pg
 from server.core.errors import OrgRegistryUnavailableError, PreconditionFailedError
 from server.identity.api.models_org_scim import OrgScimIssueInput, OrgScimRevokeInput
 from server.identity.app import invites, org_scim, scim_groups
+from server.observability.metrics import auth_refusal_reason
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from tests.unit.principals import acting_as, principal
@@ -302,6 +303,34 @@ async def test_an_org_tokens_requests_read_and_write_the_orgs_users_alone(
 
     await org_scim_tokens.revoke("acme", token_id)
     assert call("GET", "/Users", "acme.loom.example") == 401
+
+
+async def test_an_org_token_the_store_cannot_check_counts_once_as_unavailable(
+    tokens: _Tokens, client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the 503 a request gets while the store cannot say whether its org token
+    is live is left out of `loom.auth.refusals`, counted twice, or counted as a bad token."""
+    c, asked = client
+    token, _ = await org_scim_tokens.issue("acme")
+    counted: list[tuple[str, str]] = []
+    for module in (scim_routes, scim_groups):
+        monkeypatch.setattr(
+            module,
+            "record_auth_refusal",
+            lambda e, **kw: counted.append((auth_refusal_reason(e), kw["transport"])),
+        )
+
+    async def down(sql: str, *args: Any) -> bool:
+        raise pg.PostgresUnavailableError("Postgres did not answer")
+
+    monkeypatch.setattr(pg, "fetchval", down)
+    headers = {"Authorization": f"Bearer {token}", "Host": "acme.loom.example"}
+    for path in ("/Users", "/Groups"):
+        counted.clear()
+        r = c.get(f"/scim/v2{path}", headers=headers)
+        assert r.status_code == 503 and r.headers["Retry-After"] == "5", path
+        assert counted == [("unavailable", "scim")], path
+    assert asked == []
 
 
 def test_an_orgs_users_have_ids_of_their_own() -> None:

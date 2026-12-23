@@ -205,6 +205,7 @@ CONTEXT_FIELD_DESCRIPTIONS: dict[tuple[str, str], str] = {
     ("loom_fetch", "fields"): (
         "Only these answer fields; each answer keeps found, its address and the span it holds."
     ),
+    ("loom_fetch", "links"): "Also the document's links, in graph.",
     ("loom_query", "calls"): "Operations to run at once, each as a catalogue hit names it.",
     ("loom_query", "handle"): (
         "A stored result to page, as a call's next or a search's cut.next_live names it."
@@ -267,8 +268,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         + "\n\n**Other writes:** memory.lock guards a fact from change or deletion; "
         "memory.apply changes many.\n\n"
         "**Auto-tag** scope words: billing → tags=['billing']. " + REPOSITORY_MEMORY_TAGS + "\n\n"
-        "Do NOT save questions, code help, world knowledge, acknowledgements, "
-        "hypotheticals or your own echoes.\n\n"
+        "Do NOT save questions, code help, world knowledge, acknowledgements "
+        "or your own echoes.\n\n"
         "Writes land in ONE namespace (your home); pass "
         "`namespace=<name>` only to write elsewhere. Don't override "
         "`memory_type` (defaults `semantic`); use "
@@ -280,7 +281,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "deadline, a temporary state ('on call this week'), a rotating value: "
         "pass `ttl_seconds` AND `on_expire` (tombstone | demote | anonymize) "
         "in the SAME call — the expiry sweep applies it. Without "
-        "`on_expire` the row stops being current. " + REVIEW_RULE_WRITES
+        "`on_expire` the row stops being current. A one-off takes `only_for`, "
+        "an open idea `stage`. " + REVIEW_RULE_WRITES
     ),
     "memory.aggregate": (
         "Run a SQL aggregation over typed memory records (count, sum, "
@@ -375,10 +377,11 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "list.\n\n"
         "REINFORCEMENT: `reinforcement` on the response says whether this "
         "read's recall credit was written — `credited`, or `not_credited "
-        "(measurement_label | no_consumer | no_closer)`. A read counts "
-        "toward ranking only from a named `consumer` that reads inside a "
+        "(measurement_label | no_consumer | no_closer)`. A read adds to "
+        "`recall_count` only from a named `consumer` that reads inside a "
         "run or has posted run.complete / memory.outcome in the last 14 "
-        "days; the `*` / `-` / `eval-*` labels never credit.\n\n"
+        "days; it moves no ranking. The `*` / `-` / `eval-*` labels never "
+        "credit.\n\n"
         "EXPLAIN: hits carry `explanation` / `score_components` only under "
         "`explain: true`.\n\n"
         "HISTORY: a replaced value is `status: superseded`, not served by "
@@ -409,8 +412,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "WHICH REMOVAL: one key is this tool; many saved memories by filter or "
         "search is memory.apply with action=delete; refusing later writes on a "
         "topic is blacklist.add; every memory of an agent or user is "
-        "memory.clear, for an admin; a user's request to erase all their data is "
-        "erasure.request.\n"
+        "memory.clear, for an admin; one session's raw turns is erasure.request; "
+        "an admin erases a user's data.\n"
         "ARGS: memory_key. Server fills identity."
     ),
     "memory.promote": (
@@ -545,17 +548,17 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "returning it immediately; the row is preserved for audit.\n"
         "WHEN: Explicit, unambiguous user request — 'delete the X "
         "doc', 'remove the lease from my library'.\n"
-        "WHEN NOT: Never as cleanup, never on inferred intent. For "
-        "erasing a user's data, use erasure.request — that cascades "
-        "across external systems too.\n"
+        "WHEN NOT: Never as cleanup, never on inferred intent. Erasing a "
+        "user's data is an admin's request, outside the chat.\n"
         "ARGS: `source_uri`; `expected_revision` deletes only that live revision."
     ),
     "erasure.request": (
-        "Erase the rows about a user or namespace (the audit trail is kept). "
-        "DESTRUCTIVE — only call on an explicit, unambiguous request to erase "
-        "a user's or namespace's data. Deprecated for scope_type speaker: a later minor "
-        "release refuses that scope over MCP (its other scopes stay), and a person confirms "
-        "that erasure on the dashboard's Erasures tab or with `loom erasure speaker erase`."
+        "Erase one session's raw turns and queued extraction in one namespace (the audit "
+        "trail is kept; the memories extracted from it stay). DESTRUCTIVE — only call on an "
+        "explicit, unambiguous request to erase that session. Pass scope_type 'session' and "
+        'scope_value \'{"namespace": "<ns>", "session_id": "<id>"}\'. Any other scope_type (a '
+        "user, a namespace, a namespace list, a speaker) is refused here: an admin asks for "
+        "it outside the chat."
     ),
     "erasure.export": (
         "Export the rows about a user, a namespace or a list of namespaces, each section "
@@ -782,6 +785,13 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         'role. Call when the user wants to audit membership: "who can '
         'see X", "list everyone with access to Y".'
     ),
+    "grants.resolve": (
+        "For each login handle, email or service account given, the live grant on a "
+        "namespace that admits that person, named as grants.list names them, or null. Call "
+        "before grants.create when keeping a namespace's grants in step with a list of "
+        "people, so a person granted under another spelling is not granted again. Caller "
+        "must be admin on the namespace."
+    ),
     "grants.revoke": (
         "Remove a subject's grant on a namespace. Call when the user "
         'wants to cut someone\'s access: "remove Bob from X", "revoke '
@@ -809,8 +819,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "memory.verify": (
         "Attest that a memory is TRUE, as the signed-in person (or revoke "
         "that attestation). Use only when the user explicitly confirms a "
-        "fact ('yes, that's right', 'mark that as verified') — never on your "
-        "own judgement. Send if_match_sha256, the content_sha256 memory.get "
+        "fact ('yes, that's right', 'mark that as verified'). When the person "
+        "says to keep a memory, send this. Do not send it on your own "
+        "judgement. Send if_match_sha256, the content_sha256 memory.get "
         "returned with the text the user confirmed (a search hit carries none); "
         "a 409 means the memory changed: show the current "
         "text and ask again, never resend the returned hash unseen. "
@@ -851,8 +862,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "memory.pin": (
         "WHAT: Save a standing fact and protect it. A pinned memory is never "
-        "evicted by a later conflicting write: the newer fact is stored beside "
-        "it and answers 409 PINNED_CONFLICT, and pinned rows rank ahead of "
+        "evicted by a later conflicting write: that write, whatever agent sends "
+        "it, answers 409 PINNED_CONFLICT, and pinned rows rank ahead of "
         "unpinned ones in file context. Same arguments as memory.set; pinned "
         "is forced on.\n"
         "WHEN: The user marks a fact as permanent or asks for it to be kept "
@@ -3197,7 +3208,8 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "writer's own; all to an admin). A call lists one kind at most: "
         "with no `kinds` it returns each "
         "kind's `total`, why it waits and the role that settles it (`settle_role`), and no "
-        "rows; `kinds` set to one kind's name adds at most five of its rows. A kind is "
+        "rows; `kinds` set to one kind's name returns at most five of its rows and, beside "
+        "rows, every other kind's counts without why it waits or who settles it. A kind is "
         "listed whole only when its `truncated` is false. `items` are memory rows, the most "
         "served key first: the row, who verified it and its key's served reads over "
         "`window_days`, never its value; for changed evidence an item's `state` says "

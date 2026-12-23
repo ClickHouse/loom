@@ -191,8 +191,8 @@ def table(monkeypatch: pytest.MonkeyPatch) -> _Table:
     def drop(_org: str, _ns: str, stage: str, reason: str, *, item: str, n: int) -> None:
         t.drops.append((stage, reason, item, n))
 
-    monkeypatch.setattr(lifecycle, "heads_by_ids", heads)
-    monkeypatch.setattr(memory_repo, "heads_by_ids", read_heads)
+    monkeypatch.setattr(lifecycle, "heads_by_ids_for_write", heads)
+    monkeypatch.setattr(memory_repo, "heads_by_ids_for_write", read_heads)
     monkeypatch.setattr(lifecycle, "insert_memory_versions", insert)
     monkeypatch.setattr(lifecycle, "mirror_status_to_embeddings", mirror)
     monkeypatch.setattr(lifecycle, "_default_client", lambda: object())
@@ -1013,7 +1013,7 @@ async def test_flag_bulk_never_raises_and_notes_restates_unflagged(
     async def down(*_: Any, **__: Any) -> dict[str, Any]:
         raise ConnectionError("ClickHouse is down")
 
-    monkeypatch.setattr(memory_repo, "heads_by_ids", down)
+    monkeypatch.setattr(memory_repo, "heads_by_ids_for_write", down)
     table.rows[WINNER] = _row(WINNER, "staging_deploy_day", NEW, session_id="s2")
     state = _bulk_state(table)
     state.memory_rows.append(memory_repo.build_memory_version_row(table.rows[WINNER]))

@@ -66,6 +66,7 @@ REASONS = {
 READS: dict[str, frozenset[str]] = {
     "knowledge.store.documents": frozenset(
         {
+            "admitted_heads",
             "committed_lists",
             "copies_owed",
             "copies_owed_at",
@@ -77,12 +78,14 @@ READS: dict[str, frozenset[str]] = {
             "fields_under",
             "get_many_by_uris",
             "get_one",
+            "head_columns",
             "head_facts",
             "head_labels",
             "heads_owed_at",
             "heads_owed_in",
             "holds_protected",
             "known_uris",
+            "label_hidden",
             "list_deleted",
             "list_rows_at",
             "list_with_chunk_counts",
@@ -102,6 +105,7 @@ READS: dict[str, frozenset[str]] = {
             "revision_heads",
             "section_slice",
             "set_members",
+            "shared_document_count",
             "shared_document_exists",
             "tags_of",
             "written_outside",
@@ -246,7 +250,9 @@ NOT_READS: dict[str, frozenset[str]] = {
             "mark_docs_superseded",
             "moves_params",  # the bindings of a statement, no statement
             "moves_parts",  # the bindings of a statement, no statement
+            "moves_revision_params",  # the bindings of a statement, no statement
             "retire_versions",
+            "revision_params",  # the bindings of a statement, no statement
         }
     ),
     "knowledge.store.inspect": frozenset(
@@ -263,6 +269,7 @@ APPLIES = frozenset(
         "knowledge.app.access_explain._withheld",
         "knowledge.app.citations._compared",
         "knowledge.app.citations._identified",
+        "knowledge.app.citations.first_unshared",
         "knowledge.app.covering._read_page",
         "knowledge.app.covering._rows",
         "knowledge.app.covering.covering_rows",
@@ -284,6 +291,7 @@ APPLIES = frozenset(
         "knowledge.app.document_state.head_states",
         "knowledge.app.download_routes._download",
         "knowledge.app.drafts._replaced",
+        "knowledge.app.drafts.get_reads",
         "knowledge.app.grep.run_grep",
         "knowledge.app.held_items._admitted_item",
         "knowledge.app.held_items._listable",
@@ -299,6 +307,8 @@ APPLIES = frozenset(
         "knowledge.app.inspect._Inspect.named",
         "knowledge.app.inspect._Inspect.one",
         "knowledge.app.inspect._Inspect.withheld",
+        "knowledge.app.item_links_read.resolve",
+        "knowledge.app.item_links_read.visible",
         "knowledge.app.link_targets._not_withheld",
         "knowledge.app.link_targets._usable_targets",
         "knowledge.app.link_targets.newly_replaced",
@@ -309,6 +319,7 @@ APPLIES = frozenset(
         "knowledge.app.list_directory.list_directory",
         "knowledge.app.past_time._get_at",
         "knowledge.app.past_time._get_revision",
+        "knowledge.app.past_time._head",
         "knowledge.app.past_time._kept",
         "knowledge.app.past_time.passages_as_served",
         "knowledge.app.query._live_versions",
@@ -388,6 +399,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.document_reads.document_counts": "count",
     "knowledge.app.document_reads.document_tally": "count",
     "knowledge.app.document_reads.has_shared_document": "count",
+    "knowledge.app.document_reads.shared_document_count": "count",
     # the lineage of a mined decision records its document's head as stored
     "knowledge.app.document_state.head_facts": "writer",
     "knowledge.app.grep.served": ("inner", "knowledge.app.grep.run_grep"),
@@ -426,6 +438,8 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # a sync's catch-up reads the heads it claimed: a copy left out would read as deleted
     # and lose every link, explicit ones too
     "knowledge.app.item_links_write._caught_up": "writer",
+    # the heads a links read resolves an end or an owner to, each then checked by `visible`
+    "knowledge.app.item_links_read._heads": ("inner", "knowledge.app.item_links_read.resolve"),
     # a leak probe checks the canary copy its turn put, read only in the source's mirror
     "knowledge.app.leak_probe._probe": "mirror",
     # the heads a write or the links leg observes a page's sources against, and the live
@@ -460,6 +474,9 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # a rolling source's sweep purges the versions below each live head, a withheld one too
     "knowledge.app.rolling_sweep._purge_versions": "retirement and sync",
     "knowledge.app.source_claims.heads_under_claim": "writer",
+    # a recheck reads the rows of the copies past their source's age, each in its mirror,
+    # to ask their source about them
+    "knowledge.app.source_access.ReadPlan.confirm": "mirror",
     "knowledge.app.source_governance._purge_owed": "retirement and sync",
     "knowledge.app.source_retirements._owed": "retirement and sync",
     "knowledge.app.source_retirements.copies_at": "retirement and sync",
@@ -663,6 +680,8 @@ TABLE_MODULES: dict[str, str] = {
     # follows it reaches, a withheld copy too.
     "server/knowledge/store/speaker_matches.py": "erasure",
     "server/knowledge/store/tune.py": "store",
+    # The vector copy's rows of the chunks a write copies, picked as the chunk copy picks.
+    "server/knowledge/store/vector_copy.py": "writer",
     "server/knowledge/store/vector_index.py": "writer",
     "server/knowledge/workers/blob_gc.py": "text",
     "server/knowledge/workers/chunk_terms.py": "text",

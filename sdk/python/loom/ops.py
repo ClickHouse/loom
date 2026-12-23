@@ -15,9 +15,16 @@ from typing import Any, Literal, NotRequired, Optional, Required, TypedDict, Uni
 
 __all__ = [
     "APPLIED_FIELDS",
+    "LOOM_OP_HELP",
+    "MCP_AGENT_ALIASES",
+    "MCP_AGENT_MAX_CHARS",
+    "MCP_TOOL_OPS",
+    "NO_DEFAULT_NAMESPACE_OPS",
     "OPS",
     "OP_NAMES",
     "PAST_TIME_OPS",
+    "REPLY_CHARS_MAX",
+    "TOOLSET_MAX_CHARS",
     "OpName",
     "OpSpec",
     "spec",
@@ -143,6 +150,7 @@ OpName = Literal[
     "collection.list",
     "collection.move",
     "collection.settings_set",
+    "compliance.export",
     "conflicts.allowlist_list",
     "conflicts.allowlist_remove",
     "conflicts.bulk_accept",
@@ -218,6 +226,7 @@ OpName = Literal[
     "grants.list",
     "grants.list_invites",
     "grants.pending_for_me",
+    "grants.resolve",
     "grants.revoke",
     "grants.share_agent",
     "grants.unshare_agent",
@@ -731,6 +740,7 @@ OP_NAMES: tuple[str, ...] = (
     "collection.list",
     "collection.move",
     "collection.settings_set",
+    "compliance.export",
     "conflicts.allowlist_list",
     "conflicts.allowlist_remove",
     "conflicts.bulk_accept",
@@ -806,6 +816,7 @@ OP_NAMES: tuple[str, ...] = (
     "grants.list",
     "grants.list_invites",
     "grants.pending_for_me",
+    "grants.resolve",
     "grants.revoke",
     "grants.share_agent",
     "grants.unshare_agent",
@@ -2325,6 +2336,20 @@ OPS: dict[str, OpSpec] = {
         True,
         False,
     ),
+    "compliance.export": OpSpec(
+        "compliance.export",
+        "ComplianceExportInput",
+        "ComplianceExportBody",
+        "ComplianceExportOutput",
+        True,
+        "org_admin",
+        "experimental",
+        2000,
+        False,
+        False,
+        client_timeout_s=120,
+        replays=False,
+    ),
     "conflicts.allowlist_list": OpSpec(
         "conflicts.allowlist_list",
         "ConflictsAllowlistListInput",
@@ -2432,6 +2457,7 @@ OPS: dict[str, OpSpec] = {
         200,
         False,
         True,
+        every_agent=True,
     ),
     "context.fetch": OpSpec(
         "context.fetch",
@@ -3207,7 +3233,7 @@ OPS: dict[str, OpSpec] = {
         True,
         "viewer",
         "stable",
-        80,
+        150,
         False,
         True,
     ),
@@ -3234,6 +3260,19 @@ OPS: dict[str, OpSpec] = {
         150,
         False,
         True,
+    ),
+    "grants.resolve": OpSpec(
+        "grants.resolve",
+        "GrantsResolveInput",
+        "GrantsResolveBody",
+        "GrantsResolveOutput",
+        True,
+        "admin",
+        "experimental",
+        250,
+        True,
+        False,
+        replays=False,
     ),
     "grants.revoke": OpSpec(
         "grants.revoke",
@@ -8406,8 +8445,17 @@ PAST_TIME_OPS: dict[str, tuple[tuple[str, ...], str]] = {
 # field only a server that applied it sends ('': only `ignored_args` tells). A field
 # of each `entries` item is written `entries[].<name>`.
 APPLIED_FIELDS: dict[str, dict[str, str]] = {
-    "audit.list": {"document": "", "document_day": "", "document_source": "", "reply_offset": ""},
+    "audit.list": {
+        "document": "",
+        "document_day": "",
+        "document_source": "",
+        "mirror_purges": "",
+        "term_kind": "",
+        "term_name": "",
+        "reply_offset": "",
+    },
     "code.bisect_candidates": {"page": "", "audience": "audience"},
+    "code.context_pack": {"page": "", "reply_offset": "", "audience": "audience"},
     "code.review_brief": {"order": "", "reply_offset": "", "audience": "audience"},
     "code.repo.set_documents": {
         "auto_anchor_exclude": "",
@@ -8428,6 +8476,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "cost.summary": {"measures": "", "reply_offset": ""},
     "decision.precedents": {"namespaces": "", "page": "", "audience": "audience"},
     "decision.record": {"depends_on": "", "supersedes": "", "audience": "audience"},
+    "delegation.consent_link": {"audiences": "audiences"},
     "erasure.list": {"person_email": "", "reply_offset": ""},
     "facts.traverse": {"closure": "", "reply_offset": "", "audience": "audience"},
     "insights.query": {"doc_sets": "doc_sets", "audience": "audience"},
@@ -8504,6 +8553,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "terms": "contract",
         "deletion_lag_action": "contract",
         "reads_as": "reads_as",
+        "dry_run": "",
         "audience": "audience",
     },
     "knowledge.source.list_org": {"kinds": "", "states": ""},
@@ -8532,6 +8582,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "include_turns": "",
         "items": "items",
         "lines": "",
+        "links": "",
         "machine_authored": "",
         "reply_unit": "",
         "turns_cursor": "",
@@ -8576,6 +8627,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "date": "",
         "exclude": "",
         "exclude_tags": "",
+        "expand": "",
         "include_hidden": "",
         "include_turns": "",
         "kinds": "",
@@ -8629,6 +8681,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.export_evidence": {"own": "own", "reply_offset": "", "audience": "audience"},
     "memory.demonstrate": {"page": "", "audience": "audience"},
     "memory.for_file": {"include_documents": "", "reply_offset": "", "audience": "audience"},
+    "memory.get": {"include_embedding_models": "", "reply_offset": "", "audience": "audience"},
+    "memory.import": {"entries[].valid_to": "valid_to_written"},
     "memory.search": {
         "exclude_tags": "",
         "since": "",
@@ -8643,6 +8697,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "audience": "audience",
     },
     "memory.link": {"reaffirm": "", "successor_key": ""},
+    "memory.pin": {"only_for": "", "stage": "", "audience": "audience"},
+    "memory.set": {"only_for": "", "stage": "", "audience": "audience"},
     "memory.set_from_messages": {"source_class": "", "audience": "audience"},
     "namespace.worklist": {"upstream_key": "", "reply_offset": "", "audience": "audience"},
     "ops.capabilities": {"cursor": ""},
@@ -8656,6 +8712,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "date": "",
         "exclude": "",
         "exclude_tags": "",
+        "expand": "",
         "formats": "",
         "include_turns": "",
         "kinds": "",
@@ -8686,6 +8743,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     "skill.decide": {"dry_run": "dry_run", "audience": "audience"},
     "task.counts": {"question_namespaces": "", "reply_offset": ""},
+    "task.history": {"since_seq": "", "reply_offset": "", "audience": "audience"},
     "task.list": {"for_me": "", "reply_offset": "", "audience": "audience"},
     "agents.connected": {"reply_offset": ""},
     "assistant.ask": {"audience": "audience"},
@@ -8702,7 +8760,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "code.callers": {"reply_offset": "", "audience": "audience"},
     "code.catch_up": {"reply_offset": "", "audience": "audience"},
     "code.changed_paths": {"reply_offset": "", "audience": "audience"},
-    "code.context_pack": {"audience": "audience"},
     "code.context_packs": {"reply_offset": "", "audience": "audience"},
     "code.conventions": {"reply_offset": "", "audience": "audience"},
     "code.coverage": {"reply_offset": ""},
@@ -8855,7 +8912,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.evidence": {"reply_offset": "", "audience": "audience"},
     "memory.extraction_status": {"reply_offset": ""},
     "memory.extraction_status_mine": {"reply_offset": ""},
-    "memory.get": {"reply_offset": "", "audience": "audience"},
     "memory.get_by_id": {"reply_offset": "", "audience": "audience"},
     "memory.health": {"reply_offset": "", "audience": "audience"},
     "memory.history": {"reply_offset": "", "audience": "audience"},
@@ -8868,7 +8924,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.move": {"audience": "audience"},
     "memory.outline": {"reply_offset": "", "audience": "audience"},
     "memory.owner_report": {"reply_offset": ""},
-    "memory.pin": {"audience": "audience"},
     "memory.proposals": {"reply_offset": "", "audience": "audience"},
     "memory.provenance": {"reply_offset": "", "audience": "audience"},
     "memory.recall": {"reply_offset": "", "audience": "audience"},
@@ -8878,7 +8933,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.record.write": {"audience": "audience"},
     "memory.related": {"reply_offset": "", "audience": "audience"},
     "memory.search_trace_log": {"reply_offset": "", "audience": "audience"},
-    "memory.set": {"audience": "audience"},
     "memory.set_aside": {"audience": "audience"},
     "memory.stack": {"audience": "audience"},
     "memory.statuses": {"reply_offset": ""},
@@ -8956,7 +9010,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "task.fail": {"audience": "audience"},
     "task.get": {"reply_offset": "", "audience": "audience"},
     "task.heartbeat": {"audience": "audience"},
-    "task.history": {"reply_offset": "", "audience": "audience"},
     "task.progress": {"audience": "audience"},
     "task.pull": {"audience": "audience"},
     "task.reassign": {"audience": "audience"},
@@ -8982,6 +9035,577 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "working_memory.get": {"reply_offset": "", "audience": "audience"},
     "working_memory.render": {"reply_offset": "", "audience": "audience"},
 }
+
+
+# Each tool an MCP listing may carry, with the op it calls (`loom_op` names its op
+# per call).
+MCP_TOOL_OPS: dict[str, str] = {
+    "loom_agents_connected": "agents.connected",
+    "loom_assistant_ask": "assistant.ask",
+    "loom_blacklist_add": "blacklist.add",
+    "loom_calibration_get": "calibration.get",
+    "loom_code_ask": "code.ask",
+    "loom_code_backport_gap": "code.backport_gap",
+    "loom_code_backport_gaps": "code.backport_gaps",
+    "loom_code_bisect_candidates": "code.bisect_candidates",
+    "loom_code_blame_range": "code.blame_range",
+    "loom_code_branch_diff": "code.branch.diff",
+    "loom_code_callees": "code.callees",
+    "loom_code_callers": "code.callers",
+    "loom_code_catch_up": "code.catch_up",
+    "loom_code_context_pack": "code.context_pack",
+    "loom_code_conventions": "code.conventions",
+    "loom_code_coverage": "code.coverage",
+    "loom_code_coverage_claim": "code.coverage_claim",
+    "loom_code_diagram": "code.diagram",
+    "loom_code_draft_doc": "code.draft_doc",
+    "loom_code_draft_targets": "code.draft_targets",
+    "loom_code_edit_context": "code.edit_context",
+    "loom_code_enclosing": "code.enclosing",
+    "loom_code_examples": "code.examples",
+    "loom_code_files": "code.files",
+    "loom_code_first_build": "code.first_build",
+    "loom_code_grep": "code.grep",
+    "loom_code_history": "code.history",
+    "loom_code_impact": "code.impact",
+    "loom_code_index_errors": "code.index_errors",
+    "loom_code_index_status": "code.index_status",
+    "loom_code_map": "code.map",
+    "loom_code_outline": "code.outline",
+    "loom_code_path_guards": "code.path_guards",
+    "loom_code_paths_ingest": "code.paths_ingest",
+    "loom_code_paths_status": "code.paths_status",
+    "loom_code_pr_check": "code.pr_check",
+    "loom_code_read": "code.read",
+    "loom_code_recent_commits": "code.recent_commits",
+    "loom_code_rename_plan": "code.rename_plan",
+    "loom_code_repo_group_list": "code.repo_group.list",
+    "loom_code_repo_set_documents": "code.repo.set_documents",
+    "loom_code_repo_set_pr_decisions": "code.repo.set_pr_decisions",
+    "loom_code_repo_set_source": "code.repo.set_source",
+    "loom_code_repos": "code.repos",
+    "loom_code_review_brief": "code.review_brief",
+    "loom_code_scip_ingest": "code.scip_ingest",
+    "loom_code_scip_status": "code.scip_status",
+    "loom_code_search": "code.search",
+    "loom_code_setting_facts": "code.setting_facts",
+    "loom_code_symbol": "code.symbol",
+    "loom_code_symbol_history": "code.symbol_history",
+    "loom_code_test_gate": "code.test_gate",
+    "loom_code_test_home": "code.test_home",
+    "loom_code_tests_for": "code.tests_for",
+    "loom_code_trace": "code.trace",
+    "loom_code_verify": "code.verify",
+    "loom_code_verify_citations": "code.verify_citations",
+    "loom_code_why": "code.why",
+    "loom_collection_budget_set": "collection.budget_set",
+    "loom_collection_create": "collection.create",
+    "loom_collection_list": "collection.list",
+    "loom_collection_move": "collection.move",
+    "loom_collection_settings_set": "collection.settings_set",
+    "loom_conflicts_list": "conflicts.list",
+    "loom_conflicts_resolve": "conflicts.resolve",
+    "loom_connection_disconnect": "connection.disconnect",
+    "loom_connection_list": "connection.list",
+    "loom_consolidations_list": "consolidations.list",
+    "loom_context_fetch": "context.fetch",
+    "loom_context_offload": "context.offload",
+    "loom_context_pack": "context.pack",
+    "loom_conversation_append": "conversation.append",
+    "loom_conversation_compact": "conversation.compact",
+    "loom_conversation_create": "conversation.create",
+    "loom_conversation_delete": "conversation.delete",
+    "loom_conversation_get": "conversation.get",
+    "loom_conversation_import": "conversation.import",
+    "loom_conversation_list": "conversation.list",
+    "loom_conversation_list_saved_messages": "conversation.list_saved_messages",
+    "loom_conversation_save_message": "conversation.save_message",
+    "loom_conversation_saved_status": "conversation.saved_status",
+    "loom_conversation_search": "conversation.search",
+    "loom_conversation_search_saved_messages": "conversation.search_saved_messages",
+    "loom_conversation_set_logging": "conversation.set_logging",
+    "loom_conversation_threads": "conversation.threads",
+    "loom_conversation_unsave_message": "conversation.unsave_message",
+    "loom_conversation_update": "conversation.update",
+    "loom_cost_agent_summary": "cost.agent_summary",
+    "loom_cost_budget_status": "cost.budget_status",
+    "loom_cost_record_turns": "cost.record_turns",
+    "loom_curator_opinions_request": "curator.opinions_request",
+    "loom_curator_status": "curator.status",
+    "loom_decision_outcome": "decision.outcome",
+    "loom_decision_pr_block": "decision.pr_block",
+    "loom_decision_precedents": "decision.precedents",
+    "loom_decision_record": "decision.record",
+    "loom_decision_review_queue": "decision.review_queue",
+    "loom_delegation_admin_consent_list": "delegation.admin_consent.list",
+    "loom_delegation_consent_link": "delegation.consent_link",
+    "loom_delegation_list": "delegation.list",
+    "loom_delegation_revoke": "delegation.revoke",
+    "loom_entity_history": "entity.history",
+    "loom_erasure_export": "erasure.export",
+    "loom_erasure_list": "erasure.list",
+    "loom_erasure_request": "erasure.request",
+    "loom_erasure_speaker_preview": "erasure.speaker_preview",
+    "loom_erasure_suppressions_list": "erasure.suppressions_list",
+    "loom_experiment_record": "experiment.record",
+    "loom_extraction_policy_get": "extraction_policy.get",
+    "loom_facts_expire_by_adapter": "facts.expire_by_adapter",
+    "loom_facts_list": "facts.list",
+    "loom_facts_path": "facts.path",
+    "loom_facts_related": "facts.related",
+    "loom_facts_traverse": "facts.traverse",
+    "loom_fetch": "knowledge.get",
+    "loom_grants_accept_invite": "grants.accept_invite",
+    "loom_grants_approve": "grants.approve",
+    "loom_grants_cancel_invite": "grants.cancel_invite",
+    "loom_grants_create": "grants.create",
+    "loom_grants_invite": "grants.invite",
+    "loom_grants_list": "grants.list",
+    "loom_grants_list_invites": "grants.list_invites",
+    "loom_grants_pending_for_me": "grants.pending_for_me",
+    "loom_grants_resolve": "grants.resolve",
+    "loom_grants_revoke": "grants.revoke",
+    "loom_grants_share_agent": "grants.share_agent",
+    "loom_grants_unshare_agent": "grants.unshare_agent",
+    "loom_help_get": "help.get",
+    "loom_help_search": "help.search",
+    "loom_hypothesis_record": "hypothesis.record",
+    "loom_identity_members_in": "identity.members_in",
+    "loom_inbox_list": "inbox.list",
+    "loom_inbox_policy_list": "inbox.policy_list",
+    "loom_inbox_policy_set": "inbox.policy_set",
+    "loom_inbox_principals": "inbox.principals",
+    "loom_inbox_register": "inbox.register",
+    "loom_insights_catalog": "insights.catalog",
+    "loom_insights_query": "insights.query",
+    "loom_insights_sql_access": "insights.sql_access",
+    "loom_knowledge_access_explain": "knowledge.access.explain",
+    "loom_knowledge_add": "knowledge.add",
+    "loom_knowledge_bulk_add": "knowledge.bulk_add",
+    "loom_knowledge_bulk_delete": "knowledge.bulk_delete",
+    "loom_knowledge_catalog": "knowledge.catalog",
+    "loom_knowledge_citations_check": "knowledge.citations.check",
+    "loom_knowledge_corrections_cancel": "knowledge.corrections.cancel",
+    "loom_knowledge_corrections_checkpoint": "knowledge.corrections.checkpoint",
+    "loom_knowledge_corrections_close": "knowledge.corrections.close",
+    "loom_knowledge_corrections_get": "knowledge.corrections.get",
+    "loom_knowledge_corrections_list": "knowledge.corrections.list",
+    "loom_knowledge_corrections_open": "knowledge.corrections.open",
+    "loom_knowledge_covering": "knowledge.covering",
+    "loom_knowledge_dataset_approve": "knowledge.dataset_approve",
+    "loom_knowledge_dataset_get": "knowledge.dataset_get",
+    "loom_knowledge_dedup_list": "knowledge.dedup_list",
+    "loom_knowledge_dedup_resolve": "knowledge.dedup_resolve",
+    "loom_knowledge_delete": "knowledge.delete",
+    "loom_knowledge_formats": "knowledge.formats",
+    "loom_knowledge_gaps_draft": "knowledge.gaps.draft",
+    "loom_knowledge_gaps_list": "knowledge.gaps.list",
+    "loom_knowledge_grep": "knowledge.grep",
+    "loom_knowledge_ingest": "knowledge.ingest",
+    "loom_knowledge_ingest_cancel": "knowledge.ingest_cancel",
+    "loom_knowledge_ingest_retry": "knowledge.ingest_retry",
+    "loom_knowledge_ingest_status": "knowledge.ingest_status",
+    "loom_knowledge_inspect": "knowledge.inspect",
+    "loom_knowledge_legal_hold_get": "knowledge.legal_hold.get",
+    "loom_knowledge_legal_hold_list": "knowledge.legal_hold.list",
+    "loom_knowledge_legal_hold_place": "knowledge.legal_hold.place",
+    "loom_knowledge_list": "knowledge.list",
+    "loom_knowledge_move": "knowledge.move",
+    "loom_knowledge_outline": "knowledge.outline",
+    "loom_knowledge_query": "knowledge.query",
+    "loom_knowledge_query_history_list": "knowledge.query_history.list",
+    "loom_knowledge_query_history_remove": "knowledge.query_history.remove",
+    "loom_knowledge_reports_evidence": "knowledge.reports.evidence",
+    "loom_knowledge_reports_get": "knowledge.reports.get",
+    "loom_knowledge_reports_list": "knowledge.reports.list",
+    "loom_knowledge_reports_request_removal": "knowledge.reports.request_removal",
+    "loom_knowledge_reports_submit": "knowledge.reports.submit",
+    "loom_knowledge_reports_update": "knowledge.reports.update",
+    "loom_knowledge_restore": "knowledge.restore",
+    "loom_knowledge_schema_checks_get": "knowledge.schema_checks.get",
+    "loom_knowledge_schema_checks_list": "knowledge.schema_checks.list",
+    "loom_knowledge_schema_checks_run": "knowledge.schema_checks.run",
+    "loom_knowledge_schema_checks_set": "knowledge.schema_checks.set",
+    "loom_knowledge_search": "knowledge.search",
+    "loom_knowledge_source_check": "knowledge.source.check",
+    "loom_knowledge_source_exclude": "knowledge.source.exclude",
+    "loom_knowledge_source_inspect": "knowledge.source.inspect",
+    "loom_knowledge_source_list": "knowledge.source.list",
+    "loom_knowledge_source_live": "knowledge.source.live",
+    "loom_knowledge_source_parse_links": "knowledge.source.parse_links",
+    "loom_knowledge_source_push_configure": "knowledge.source.push_configure",
+    "loom_knowledge_source_push_status": "knowledge.source.push_status",
+    "loom_knowledge_source_remove": "knowledge.source.remove",
+    "loom_knowledge_source_sync_now": "knowledge.source.sync_now",
+    "loom_knowledge_source_update": "knowledge.source.update",
+    "loom_knowledge_source_worker_accounts": "knowledge.source.worker_accounts",
+    "loom_knowledge_source_worker_approve": "knowledge.source.worker_approve",
+    "loom_knowledge_source_worker_assign": "knowledge.source.worker_assign",
+    "loom_knowledge_source_worker_assign_preview": "knowledge.source.worker_assign_preview",
+    "loom_knowledge_source_worker_capabilities": "knowledge.source.worker_capabilities",
+    "loom_knowledge_source_worker_claim": "knowledge.source.worker.claim",
+    "loom_knowledge_source_worker_commit": "knowledge.source.worker.commit",
+    "loom_knowledge_source_worker_disconnect": "knowledge.source.worker_disconnect",
+    "loom_knowledge_source_worker_enroll": "knowledge.source.worker_enroll",
+    "loom_knowledge_source_worker_link": "knowledge.source.worker_link",
+    "loom_knowledge_source_worker_preview": "knowledge.source.worker_preview",
+    "loom_knowledge_source_worker_profiles": "knowledge.source.worker_profiles",
+    "loom_knowledge_source_worker_put": "knowledge.source.worker.put",
+    "loom_knowledge_source_worker_register": "knowledge.source.worker_register",
+    "loom_knowledge_source_worker_renew": "knowledge.source.worker.renew",
+    "loom_knowledge_source_worker_resources": "knowledge.source.worker_resources",
+    "loom_knowledge_source_worker_stored": "knowledge.source.worker.stored",
+    "loom_knowledge_source_worker_unlink": "knowledge.source.worker_unlink",
+    "loom_knowledge_suites_add_draft": "knowledge.suites.add_draft",
+    "loom_knowledge_synthesize": "knowledge.synthesize",
+    "loom_knowledge_update_metadata": "knowledge.update_metadata",
+    "loom_knowledge_upsert": "knowledge.upsert",
+    "loom_knowledge_vector_search_set": "knowledge.vector_search_set",
+    "loom_knowledge_vector_search_status": "knowledge.vector_search_status",
+    "loom_learnings_quality": "learnings.quality",
+    "loom_live_source_check": "live.source.check",
+    "loom_live_source_list": "live.source.list",
+    "loom_live_source_set_spec": "live.source.set_spec",
+    "loom_memory_agents_list": "memory.agents_list",
+    "loom_memory_aggregate": "memory.aggregate",
+    "loom_memory_amend": "memory.amend",
+    "loom_memory_apply": "memory.apply",
+    "loom_memory_apply_everywhere": "memory.apply_everywhere",
+    "loom_memory_ask": "memory.ask",
+    "loom_memory_assign_category": "memory.assign_category",
+    "loom_memory_auto_retirements": "memory.auto_retirements",
+    "loom_memory_backlinks": "memory.backlinks",
+    "loom_memory_brief": "memory.brief",
+    "loom_memory_chain": "memory.chain",
+    "loom_memory_changes": "memory.changes",
+    "loom_memory_clear": "memory.clear",
+    "loom_memory_consolidate": "memory.consolidate",
+    "loom_memory_consolidate_apply": "memory.consolidate_apply",
+    "loom_memory_copy_rule_list": "memory.copy_rule.list",
+    "loom_memory_copy_rule_run": "memory.copy_rule.run",
+    "loom_memory_copy_to": "memory.copy_to",
+    "loom_memory_cross_promote": "memory.cross_promote",
+    "loom_memory_definitions_disputes": "memory.definitions.disputes",
+    "loom_memory_definitions_list": "memory.definitions.list",
+    "loom_memory_delete": "memory.delete",
+    "loom_memory_demonstrate": "memory.demonstrate",
+    "loom_memory_demote": "memory.demote",
+    "loom_memory_digests": "memory.digests",
+    "loom_memory_evidence": "memory.evidence",
+    "loom_memory_export_evidence": "memory.export_evidence",
+    "loom_memory_exposure_summary": "memory.exposure_summary",
+    "loom_memory_extraction_retry_mine": "memory.extraction_retry_mine",
+    "loom_memory_extraction_status_mine": "memory.extraction_status_mine",
+    "loom_memory_for_file": "memory.for_file",
+    "loom_memory_get": "memory.get",
+    "loom_memory_get_by_id": "memory.get_by_id",
+    "loom_memory_health": "memory.health",
+    "loom_memory_history": "memory.history",
+    "loom_memory_import": "memory.import",
+    "loom_memory_import_curated": "memory.import_curated",
+    "loom_memory_import_evidence": "memory.import_evidence",
+    "loom_memory_inspect": "memory.inspect",
+    "loom_memory_instructions_plan": "memory.instructions_plan",
+    "loom_memory_instructions_sync": "memory.instructions_sync",
+    "loom_memory_lineage": "memory.lineage",
+    "loom_memory_link": "memory.link",
+    "loom_memory_list": "memory.list",
+    "loom_memory_lock": "memory.lock",
+    "loom_memory_move": "memory.move",
+    "loom_memory_outcome_run": "memory.outcome_run",
+    "loom_memory_outline": "memory.outline",
+    "loom_memory_owner_report": "memory.owner_report",
+    "loom_memory_pin": "memory.pin",
+    "loom_memory_promote": "memory.promote",
+    "loom_memory_proposal_decide": "memory.proposal_decide",
+    "loom_memory_proposals": "memory.proposals",
+    "loom_memory_provenance": "memory.provenance",
+    "loom_memory_record_conflicts": "memory.record.conflicts",
+    "loom_memory_record_history": "memory.record.history",
+    "loom_memory_record_query": "memory.record.query",
+    "loom_memory_record_write": "memory.record.write",
+    "loom_memory_redact": "memory.redact",
+    "loom_memory_reindex": "memory.reindex",
+    "loom_memory_reject": "memory.reject",
+    "loom_memory_related": "memory.related",
+    "loom_memory_resolve_orphan_duplicates": "memory.resolve_orphan_duplicates",
+    "loom_memory_restore": "memory.restore",
+    "loom_memory_schema_approve": "memory_schema.approve",
+    "loom_memory_schema_list": "memory_schema.list",
+    "loom_memory_schema_propose": "memory_schema.propose",
+    "loom_memory_schema_register": "memory_schema.register",
+    "loom_memory_search_trace_log": "memory.search_trace_log",
+    "loom_memory_set": "memory.set",
+    "loom_memory_set_aside": "memory.set_aside",
+    "loom_memory_set_from_messages": "memory.set_from_messages",
+    "loom_memory_stack": "memory.stack",
+    "loom_memory_statuses": "memory.statuses",
+    "loom_memory_suggestion_decide": "memory.suggestion_decide",
+    "loom_memory_suggestions": "memory.suggestions",
+    "loom_memory_timeline": "memory.timeline",
+    "loom_memory_unpin": "memory.unpin",
+    "loom_memory_update": "memory.update",
+    "loom_memory_update_by_id": "memory.update_by_id",
+    "loom_memory_user_corrections_accept": "memory.user_corrections.accept",
+    "loom_memory_user_corrections_decline": "memory.user_corrections.decline",
+    "loom_memory_user_corrections_dismiss": "memory.user_corrections.dismiss",
+    "loom_memory_user_corrections_list": "memory.user_corrections.list",
+    "loom_memory_user_corrections_undecline": "memory.user_corrections.undecline",
+    "loom_memory_verify": "memory.verify",
+    "loom_mentor_brief": "mentor.brief",
+    "loom_mentor_guide": "mentor.guide",
+    "loom_namespace_audit": "namespace.audit",
+    "loom_namespace_browse": "namespace.browse",
+    "loom_namespace_cancel_request": "namespace.cancel_request",
+    "loom_namespace_delete": "namespace.delete",
+    "loom_namespace_findings_history": "namespace.findings_history",
+    "loom_namespace_get": "namespace.get",
+    "loom_namespace_guide_get": "namespace.guide_get",
+    "loom_namespace_guide_history": "namespace.guide_history",
+    "loom_namespace_guide_set": "namespace.guide_set",
+    "loom_namespace_history_coverage": "namespace.history_coverage",
+    "loom_namespace_inventory": "namespace.inventory",
+    "loom_namespace_join": "namespace.join",
+    "loom_namespace_leave": "namespace.leave",
+    "loom_namespace_list_accessible": "namespace.list_accessible",
+    "loom_namespace_list_categories": "namespace.list_categories",
+    "loom_namespace_list_mine": "namespace.list_mine",
+    "loom_namespace_list_ontology": "namespace.list_ontology",
+    "loom_namespace_mark_seen": "namespace.mark_seen",
+    "loom_namespace_register": "namespace.register",
+    "loom_namespace_register_category": "namespace.register_category",
+    "loom_namespace_register_ontology": "namespace.register_ontology",
+    "loom_namespace_rollback": "namespace.rollback",
+    "loom_namespace_search_categories": "namespace.search_categories",
+    "loom_namespace_summary": "namespace.summary",
+    "loom_namespace_taxonomy": "namespace.taxonomy",
+    "loom_namespace_try_ontology": "namespace.try_ontology",
+    "loom_namespace_tune": "namespace.tune",
+    "loom_namespace_tune_apply": "namespace.tune_apply",
+    "loom_namespace_validate": "namespace.validate",
+    "loom_namespace_worklist": "namespace.worklist",
+    "loom_observe_crystallize": "observe.crystallize",
+    "loom_observe_record": "observe.record",
+    "loom_ops_capabilities": "ops.capabilities",
+    "loom_ops_incidents": "ops.incidents",
+    "loom_org_model_calls": "org.model_calls",
+    "loom_org_retention": "org.retention",
+    "loom_policy_check": "policy.check",
+    "loom_policy_list": "policy.list",
+    "loom_procedure_add": "procedure.add",
+    "loom_procedure_evolve": "procedure.evolve",
+    "loom_procedure_fork": "procedure.fork",
+    "loom_procedure_list": "procedure.list",
+    "loom_procedure_locate": "procedure.locate",
+    "loom_procedure_match": "procedure.match",
+    "loom_procedure_record_run": "procedure.record_run",
+    "loom_procedure_revise": "procedure.revise",
+    "loom_profile_activity": "profile.activity",
+    "loom_profile_append": "profile.append",
+    "loom_profile_render": "profile.render",
+    "loom_profile_replace": "profile.replace",
+    "loom_profile_schema_clear": "profile_schema.clear",
+    "loom_profile_schema_get": "profile_schema.get",
+    "loom_profile_schema_set": "profile_schema.set",
+    "loom_profile_set": "profile.set",
+    "loom_profile_structured": "profile.structured",
+    "loom_query": "live.query",
+    "loom_question_answer": "question.answer",
+    "loom_question_ask": "question.ask",
+    "loom_requirement_record": "requirement.record",
+    "loom_run_active": "run.active",
+    "loom_run_begin": "run.begin",
+    "loom_run_compare_revisions": "run.compare_revisions",
+    "loom_run_complete": "run.complete",
+    "loom_run_get": "run.get",
+    "loom_run_grade": "run.grade",
+    "loom_run_intent": "run.intent",
+    "loom_run_progress": "run.progress",
+    "loom_run_reliance": "run.reliance",
+    "loom_run_retract_credit": "run.retract_credit",
+    "loom_run_revision_runs": "run.revision_runs",
+    "loom_search": "search.query",
+    "loom_session_brief_delete": "session.brief_delete",
+    "loom_session_brief_get": "session.brief_get",
+    "loom_session_brief_list": "session.brief_list",
+    "loom_session_brief_save": "session.brief_save",
+    "loom_skill_check": "skill.check",
+    "loom_skill_fork": "skill.fork",
+    "loom_skill_get": "skill.get",
+    "loom_skill_list": "skill.list",
+    "loom_skill_save": "skill.save",
+    "loom_skill_usage": "skill.usage",
+    "loom_stewardship_assign": "stewardship.assign",
+    "loom_stewardship_get": "stewardship.get",
+    "loom_stewardship_list": "stewardship.list",
+    "loom_stewardship_review": "stewardship.review",
+    "loom_task_accept": "task.accept",
+    "loom_task_block": "task.block",
+    "loom_task_cancel": "task.cancel",
+    "loom_task_claim": "task.claim",
+    "loom_task_complete": "task.complete",
+    "loom_task_counts": "task.counts",
+    "loom_task_create": "task.create",
+    "loom_task_defer": "task.defer",
+    "loom_task_fail": "task.fail",
+    "loom_task_get": "task.get",
+    "loom_task_heartbeat": "task.heartbeat",
+    "loom_task_history": "task.history",
+    "loom_task_list": "task.list",
+    "loom_task_progress": "task.progress",
+    "loom_task_pull": "task.pull",
+    "loom_task_reassign": "task.reassign",
+    "loom_task_reopen": "task.reopen",
+    "loom_task_resume": "task.resume",
+    "loom_task_unblock": "task.unblock",
+    "loom_task_update": "task.update",
+    "loom_task_updates": "task.updates",
+    "loom_task_wont_do": "task.wont_do",
+    "loom_tracker_answer": "tracker.answer",
+    "loom_tracker_binding": "tracker.binding",
+    "loom_tracker_component": "tracker.component",
+    "loom_tracker_contract": "tracker.contract",
+    "loom_tracker_duplicate_check": "tracker.duplicate_check",
+    "loom_tracker_flaky": "tracker.flaky",
+    "loom_tracker_item": "tracker.item",
+    "loom_tracker_links": "tracker.links",
+    "loom_tracker_release": "tracker.release",
+    "loom_tracker_similar": "tracker.similar",
+    "loom_tracker_source_check": "tracker.source.check",
+    "loom_tracker_source_list": "tracker.source.list",
+    "loom_tracker_source_remove": "tracker.source.remove",
+    "loom_tracker_source_set_mapping": "tracker.source.set_mapping",
+    "loom_tracker_test_signal": "tracker.test_signal",
+    "loom_webhook_deliveries": "webhook.deliveries",
+    "loom_webhook_list": "webhook.list",
+    "loom_webhook_register": "webhook.register",
+    "loom_webhook_remove": "webhook.remove",
+    "loom_working_memory_append": "working_memory.append",
+    "loom_working_memory_delete": "working_memory.delete",
+    "loom_working_memory_get": "working_memory.get",
+    "loom_working_memory_render": "working_memory.render",
+    "loom_working_memory_replace": "working_memory.replace",
+    "loom_working_memory_set": "working_memory.set",
+}
+
+# The `op` values a `loom_op` call reads as a help call, which runs no op.
+LOOM_OP_HELP: frozenset[str] = frozenset({"", "?", "catalog", "help", "list", "ops"})
+
+# The ops an MCP call that names no namespace is given none for: a code op's comes
+# from the connection's code scope, a tracker op names its index, and a search reads
+# the caller's home and own namespaces.
+NO_DEFAULT_NAMESPACE_OPS: frozenset[str] = frozenset(
+    {
+        "code.agent_sessions",
+        "code.agent_use",
+        "code.ask",
+        "code.backport_gap",
+        "code.backport_gaps",
+        "code.bisect_candidates",
+        "code.blame_range",
+        "code.branch.diff",
+        "code.calibrate",
+        "code.callees",
+        "code.callers",
+        "code.catch_up",
+        "code.changed_paths",
+        "code.context_pack",
+        "code.context_packs",
+        "code.conventions",
+        "code.coverage",
+        "code.coverage.unwatch",
+        "code.coverage.watch",
+        "code.coverage_claim",
+        "code.diagram",
+        "code.draft_doc",
+        "code.draft_targets",
+        "code.edit_context",
+        "code.enclosing",
+        "code.examples",
+        "code.files",
+        "code.first_build",
+        "code.grep",
+        "code.history",
+        "code.hook_events",
+        "code.impact",
+        "code.index_errors",
+        "code.index_status",
+        "code.map",
+        "code.outcome",
+        "code.outline",
+        "code.path_guards",
+        "code.paths_ingest",
+        "code.paths_status",
+        "code.pr_check",
+        "code.read",
+        "code.recent_commits",
+        "code.refresh",
+        "code.reindex",
+        "code.rename_plan",
+        "code.repo.add",
+        "code.repo.add_branch",
+        "code.repo.remote_branches",
+        "code.repo.remove",
+        "code.repo.remove_all",
+        "code.repo.set_access",
+        "code.repo.set_documents",
+        "code.repo.set_pr_decisions",
+        "code.repo.set_source",
+        "code.repo_group.delete",
+        "code.repo_group.list",
+        "code.repo_group.set",
+        "code.repos",
+        "code.review_brief",
+        "code.scip_ingest",
+        "code.scip_status",
+        "code.search",
+        "code.session_timeline",
+        "code.setting_facts",
+        "code.symbol",
+        "code.symbol_history",
+        "code.test_gate",
+        "code.test_home",
+        "code.tests_for",
+        "code.trace",
+        "code.verify",
+        "code.verify_citations",
+        "code.why",
+        "search.query",
+        "tracker.answer",
+        "tracker.binding",
+        "tracker.component",
+        "tracker.contract",
+        "tracker.duplicate_check",
+        "tracker.flaky",
+        "tracker.item",
+        "tracker.links",
+        "tracker.release",
+        "tracker.similar",
+        "tracker.source.add",
+        "tracker.source.check",
+        "tracker.source.inspect",
+        "tracker.source.list",
+        "tracker.source.remove",
+        "tracker.source.rotate",
+        "tracker.source.set_audience",
+        "tracker.source.set_mapping",
+        "tracker.test_signal",
+    }
+)
+
+# The MCP client names the server takes as another agent id, with that id.
+MCP_AGENT_ALIASES: dict[str, str] = {
+    "codex-mcp-client": "codex",
+}
+
+# The longest agent id the server makes of an MCP client name.
+MCP_AGENT_MAX_CHARS = 64
+
+# The largest `reply_chars` a call or an MCP connection may send.
+REPLY_CHARS_MAX = 1_000_000
+
+# The longest toolset value a token mint takes.
+TOOLSET_MAX_CHARS = 64
 
 
 def spec(name: str) -> Optional[OpSpec]:
@@ -9094,6 +9718,7 @@ class AssistantAskInput(TypedDict, total=False):
     answer_chars: NotRequired[Optional[int]]
     turn_key: NotRequired[Optional[str]]
     history_budget_chars: NotRequired[Optional[int]]
+    effort: NotRequired[Literal["", "low", "medium", "high"]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -9113,6 +9738,7 @@ class AssistantAskBody(TypedDict, total=False):
     answer_chars: NotRequired[Optional[int]]
     turn_key: NotRequired[Optional[str]]
     history_budget_chars: NotRequired[Optional[int]]
+    effort: NotRequired[Literal["", "low", "medium", "high"]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -9396,6 +10022,7 @@ class AssistantCompletion(TypedDict, total=False):
     model: Required[str]
     request_id: Required[str]
     turn_key_checked: NotRequired[Optional[bool]]
+    effort_applied: NotRequired[bool]
     outcome: Required[Literal["ok", "ok_partial", "ok_unsupported", "no_answer", "needs_choice"]]
 
 
@@ -9419,12 +10046,16 @@ class AuditListInput(TypedDict, total=False):
     event_type: NotRequired[Optional[str]]
     actor: NotRequired[Optional[list[str]]]
     since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
     limit: NotRequired[int]
     cursor: NotRequired[Optional[str]]
     fields: NotRequired[Optional[list[str]]]
     document: NotRequired[Optional[str]]
     document_source: NotRequired[Optional[str]]
     document_day: NotRequired[Optional[str]]
+    term_kind: NotRequired[Optional[Literal["entity_type", "relation_verb", "attribute"]]]
+    term_name: NotRequired[Optional[str]]
+    mirror_purges: NotRequired[bool]
 
 
 class AuditListBody(TypedDict, total=False):
@@ -9437,12 +10068,16 @@ class AuditListBody(TypedDict, total=False):
     event_type: NotRequired[Optional[str]]
     actor: NotRequired[Optional[list[str]]]
     since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
     limit: NotRequired[int]
     cursor: NotRequired[Optional[str]]
     fields: NotRequired[Optional[list[str]]]
     document: NotRequired[Optional[str]]
     document_source: NotRequired[Optional[str]]
     document_day: NotRequired[Optional[str]]
+    term_kind: NotRequired[Optional[Literal["entity_type", "relation_verb", "attribute"]]]
+    term_name: NotRequired[Optional[str]]
+    mirror_purges: NotRequired[bool]
 
 
 class AuditListOutput(TypedDict, total=False):
@@ -9460,6 +10095,7 @@ class AuditListRow(TypedDict, total=False):
     subject: Required[str]
     request_id: Required[str]
     row_hash: Required[str]
+    mirror: NotRequired[bool]
 
 
 class AuditReadsInput(TypedDict, total=False):
@@ -10998,6 +11634,9 @@ class CodeChangedPathsOutput(TypedDict, total=False):
 class CodeContextPackInput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
+    reply_offset: NotRequired[Optional[int]]
+    reply_item_offset: NotRequired[Optional[int]]
+    reply_set: NotRequired[Optional[str]]
     include_lessons: NotRequired[bool]
     lesson_namespaces: NotRequired[list[str]]
     org: NotRequired[str]
@@ -11011,12 +11650,16 @@ class CodeContextPackInput(TypedDict, total=False):
     sections: NotRequired[
         list[Literal["symbols", "co_change", "tests", "reviews", "prs", "qa", "files"]]
     ]
+    page: NotRequired[str]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class CodeContextPackBody(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
+    reply_offset: NotRequired[Optional[int]]
+    reply_item_offset: NotRequired[Optional[int]]
+    reply_set: NotRequired[Optional[str]]
     include_lessons: NotRequired[bool]
     lesson_namespaces: NotRequired[list[str]]
     org: NotRequired[str]
@@ -11030,6 +11673,7 @@ class CodeContextPackBody(TypedDict, total=False):
     sections: NotRequired[
         list[Literal["symbols", "co_change", "tests", "reviews", "prs", "qa", "files"]]
     ]
+    page: NotRequired[str]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -13339,6 +13983,7 @@ class CodeRepoSetAccessInput(TypedDict, total=False):
     join_policy: NotRequired[Optional[str]]
     confirm: NotRequired[str]
     inherits_trunk_access: NotRequired[Optional[bool]]
+    audience_grants: NotRequired[Optional[list[str]]]
     dry_run: NotRequired[bool]
     preview_sha256: NotRequired[str]
 
@@ -13352,6 +13997,7 @@ class CodeRepoSetAccessBody(TypedDict, total=False):
     join_policy: NotRequired[Optional[str]]
     confirm: NotRequired[str]
     inherits_trunk_access: NotRequired[Optional[bool]]
+    audience_grants: NotRequired[Optional[list[str]]]
     dry_run: NotRequired[bool]
     preview_sha256: NotRequired[str]
 
@@ -13371,6 +14017,11 @@ class CodeRepoSetAccessOutput(TypedDict, total=False):
     applied_to: NotRequired[list[str]]
     left_unchanged: NotRequired[list[str]]
     preview: NotRequired[Optional["InheritancePreview"]]
+    audience_grants: NotRequired[list[str]]
+    previous_audience_grants: NotRequired[list[str]]
+    audience_grants_source: NotRequired[Literal["", "op", "config"]]
+    audience_preview: NotRequired[Optional["RepoAudiencePreview"]]
+    audience_applied: NotRequired[Optional["RepoAudienceCounts"]]
 
 
 class InheritancePreview(TypedDict, total=False):
@@ -13379,6 +14030,25 @@ class InheritancePreview(TypedDict, total=False):
     trunk: Required[str]
     direct_grant_holders: Required[int]
     preview_sha256: Required[str]
+
+
+class RepoAudiencePreview(TypedDict, total=False):
+    "An audience grants change's dry run: its counts, and the hash that confirms it."
+
+    namespaces: NotRequired[list[str]]
+    chunks: NotRequired[int]
+    files: NotRequired[int]
+    rows: NotRequired[int]
+    preview_sha256: Required[str]
+
+
+class RepoAudienceCounts(TypedDict, total=False):
+    "What a repository's audience grants reach: its namespaces, code and shared rows."
+
+    namespaces: NotRequired[list[str]]
+    chunks: NotRequired[int]
+    files: NotRequired[int]
+    rows: NotRequired[int]
 
 
 class CodeRepoSetDocumentsInput(TypedDict, total=False):
@@ -13755,6 +14425,8 @@ class CodeRepoSummary(TypedDict, total=False):
         ]
     ]
     may_turn_on_inheritance: NotRequired[bool]
+    audience_grants: NotRequired[list[str]]
+    audience_grants_source: NotRequired[Literal["", "op", "config"]]
     trunk_namespace: NotRequired[str]
     docs_namespace: NotRequired[str]
     primary_namespace: NotRequired[str]
@@ -14131,6 +14803,7 @@ class CodeSearchOutput(TypedDict, total=False):
     top_similarity: NotRequired[float]
     tracked: NotRequired[dict[str, Any]]
     fanout: NotRequired[dict[str, Any]]
+    coverage: NotRequired[Optional["Coverage"]]
     note: NotRequired[str]
     legs_timed_out: NotRequired[list[str]]
     epistemic: NotRequired[Literal["", "partial"]]
@@ -15095,6 +15768,50 @@ class AttributionPreview(TypedDict, total=False):
     preview_sha256: NotRequired[str]
 
 
+class ComplianceExportInput(TypedDict, total=False):
+    "Plans one org's evidence pack and writes no file; POST /v1/compliance/pack streams it."
+
+    org: Required[str]
+    since: Required[str]  # date-time as ISO-8601 text
+    until: Required[str]  # date-time as ISO-8601 text
+    sections: NotRequired[list[Literal["audit", "reads_summary", "erasures", "canaries"]]]
+    read_rows: NotRequired[bool]
+
+
+class ComplianceExportBody(TypedDict, total=False):
+    "Plans one org's evidence pack and writes no file; POST /v1/compliance/pack streams it."
+
+    org: NotRequired[str]
+    since: Required[str]  # date-time as ISO-8601 text
+    until: Required[str]  # date-time as ISO-8601 text
+    sections: NotRequired[list[Literal["audit", "reads_summary", "erasures", "canaries"]]]
+    read_rows: NotRequired[bool]
+
+
+class ComplianceExportOutput(TypedDict, total=False):
+    org: Required[str]
+    since: Required[str]  # date-time as ISO-8601 text
+    until: Required[str]  # date-time as ISO-8601 text
+    role: Required[str]
+    scope: NotRequired[str]
+    scope_statement: Required[str]
+    sections: Required[list["SectionEstimate"]]
+    estimated_bytes: Required[int]
+    max_bytes: Required[int]
+    key_id: Required[str]
+    stream: Required["StreamPlan"]
+
+
+class SectionEstimate(TypedDict, total=False):
+    section: Required[str]
+    bytes: Required[int]
+
+
+class StreamPlan(TypedDict, total=False):
+    path: NotRequired[str]
+    body: Required[dict[str, Any]]
+
+
 class ConflictsAllowlistListInput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
@@ -15411,7 +16128,7 @@ class ConnectionEntry(TypedDict, total=False):
 
 
 class ConsolidationsListInput(TypedDict, total=False):
-    "Namespace-scoped consolidation-run history. agent + user_id are"
+    "A namespace's consolidation runs, newest first."
 
     reply_chars: NotRequired[Optional[int]]
     reply_offset: NotRequired[Optional[int]]
@@ -15427,7 +16144,7 @@ class ConsolidationsListInput(TypedDict, total=False):
 
 
 class ConsolidationsListBody(TypedDict, total=False):
-    "Namespace-scoped consolidation-run history. agent + user_id are"
+    "A namespace's consolidation runs, newest first."
 
     reply_chars: NotRequired[Optional[int]]
     reply_offset: NotRequired[Optional[int]]
@@ -16694,6 +17411,9 @@ class CostRecordTurnsInput(TypedDict, total=False):
     session_id: Required[str]
     consumer: NotRequired[str]
     turns: Required[list["TurnUsage"]]
+    plugin_version: NotRequired[str]
+    recall_mode: NotRequired[str]
+    recall_arm: NotRequired[str]
 
 
 class TurnUsage(TypedDict, total=False):
@@ -16721,6 +17441,9 @@ class CostRecordTurnsBody(TypedDict, total=False):
     session_id: NotRequired[str]
     consumer: NotRequired[str]
     turns: Required[list["TurnUsage"]]
+    plugin_version: NotRequired[str]
+    recall_mode: NotRequired[str]
+    recall_arm: NotRequired[str]
 
 
 class CostRecordTurnsOutput(TypedDict, total=False):
@@ -17999,6 +18722,7 @@ class DelegationConsentLinkInput(TypedDict, total=False):
     return_url: Required[str]
     client_state: NotRequired[str]
     code_challenge: Required[str]
+    audiences: NotRequired[list[str]]
 
 
 class DelegationConsentLinkBody(TypedDict, total=False):
@@ -18009,11 +18733,13 @@ class DelegationConsentLinkBody(TypedDict, total=False):
     return_url: Required[str]
     client_state: NotRequired[str]
     code_challenge: Required[str]
+    audiences: NotRequired[list[str]]
 
 
 class DelegationConsentLinkOutput(TypedDict, total=False):
     url: Required[str]
     expires_at: Required[str]  # date-time as ISO-8601 text
+    audiences: NotRequired[list[str]]
 
 
 class DelegationGrantInput(TypedDict, total=False):
@@ -18081,6 +18807,8 @@ class DelegationRow(TypedDict, total=False):
     group: NotRequired[str]
     opted_out: NotRequired[bool]
     namespaces: Required[list[str]]
+    audiences: NotRequired[list[str]]
+    audience_names: NotRequired[list[str]]
     granted_at: Required[str]  # date-time as ISO-8601 text
     expires_at: Required[str]  # date-time as ISO-8601 text
     last_used_at: Required[Optional[str]]
@@ -18454,6 +19182,8 @@ class WaitingOnHold(TypedDict, total=False):
 
 
 class ErasureRequestInput(TypedDict, total=False):
+    "Erase one scope's rows everywhere Loom keeps them (the audit trail is kept)."
+
     org: Required[str]
     scope_type: Required[Literal["user_id", "namespace", "namespace_list", "session", "speaker"]]
     scope_value: Required[str]
@@ -18467,6 +19197,8 @@ class ErasureRequestInput(TypedDict, total=False):
 
 
 class ErasureRequestBody(TypedDict, total=False):
+    "Erase one scope's rows everywhere Loom keeps them (the audit trail is kept)."
+
     org: NotRequired[str]
     scope_type: Required[Literal["user_id", "namespace", "namespace_list", "session", "speaker"]]
     scope_value: Required[str]
@@ -19538,6 +20270,35 @@ class PendingForMeEntry(TypedDict, total=False):
     requested_role: Required[Literal["viewer", "writer", "admin"]]
     pending_since: NotRequired[Optional[str]]
     has_admin: NotRequired[bool]
+
+
+class GrantsResolveInput(TypedDict, total=False):
+    "For each spelling of a person, the live grant on the namespace it folds onto."
+
+    org: Required[str]
+    namespace: Required[str]
+    subjects: Required[list[str]]
+
+
+class GrantsResolveBody(TypedDict, total=False):
+    "For each spelling of a person, the live grant on the namespace it folds onto."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    subjects: Required[list[str]]
+
+
+class GrantsResolveOutput(TypedDict, total=False):
+    rows: Required[list["ResolvedGrant"]]
+
+
+class ResolvedGrant(TypedDict, total=False):
+    asked: Required[str]
+    subject: NotRequired[Optional[str]]
+    role: NotRequired[Optional[Literal["viewer", "writer", "admin"]]]
+    status: NotRequired[Optional[Literal["active", "pending"]]]
+    granted_at: NotRequired[Optional[str]]
+    granted_by: NotRequired[Optional[str]]
 
 
 class GrantsRevokeInput(TypedDict, total=False):
@@ -22237,6 +22998,7 @@ class KnowledgeGetInput(TypedDict, total=False):
     machine_authored: NotRequired[Literal["demote", "include", "exclude"]]
     draft: NotRequired[Optional[Literal["mine"]]]
     draft_id: NotRequired[Optional[str]]
+    links: NotRequired[Optional["LinksRequest"]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -22261,6 +23023,19 @@ class CharRange(TypedDict, total=False):
 
     start: Required[int]
     end: NotRequired[Optional[int]]
+
+
+class LinksRequest(TypedDict, total=False):
+    "Which of an item's links to read into the answer's `graph`."
+
+    relations: NotRequired[Optional[list[str]]]
+    direction: NotRequired[Literal["out", "in", "both"]]
+    authority: NotRequired[Literal["strong", "all"]]
+    depth: NotRequired[int]
+    limit: NotRequired[Optional[int]]
+    as_of: NotRequired[Optional[str]]
+    derived: NotRequired[bool]
+    cursor: NotRequired[Optional[str]]
 
 
 class KnowledgeGetBody(TypedDict, total=False):
@@ -22289,6 +23064,7 @@ class KnowledgeGetBody(TypedDict, total=False):
     machine_authored: NotRequired[Literal["demote", "include", "exclude"]]
     draft: NotRequired[Optional[Literal["mine"]]]
     draft_id: NotRequired[Optional[str]]
+    links: NotRequired[Optional["LinksRequest"]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -22369,6 +23145,10 @@ class KnowledgeGetOutput(TypedDict, total=False):
     on_hold: NotRequired[Optional[bool]]
     hold_ids: NotRequired[Optional[list[str]]]
     items: NotRequired[Optional[list["FetchItemOut"]]]
+    graph: NotRequired[Optional["Graph"]]
+    applied: NotRequired[list["Applied"]]
+    ignored_args: NotRequired[Optional[list[str]]]
+    namespaces_unread_count: NotRequired[Optional[int]]
 
 
 class TextRange(TypedDict, total=False):
@@ -22559,6 +23339,76 @@ class FetchItemOut(TypedDict, total=False):
     on_hold: NotRequired[Optional[bool]]
     hold_ids: NotRequired[Optional[list[str]]]
     deferred: NotRequired[bool]
+
+
+class Graph(TypedDict, total=False):
+    "An item's links: the item and each item linked to it, and each link once."
+
+    nodes: Required[list["GraphNode"]]
+    edges: Required[list["GraphEdge"]]
+    truncated: NotRequired[bool]
+    cut: NotRequired[Optional["GraphCut"]]
+
+
+class GraphNode(TypedDict, total=False):
+    "One linked item, listed once however many links reach it."
+
+    address: Required[str]
+    title: NotRequired[str]
+    kind: Required[str]
+    namespace: NotRequired[str]
+    source_class: NotRequired[Optional[str]]
+    state: Required[Literal["live", "revised", "gone", "unresolved"]]
+    hop: Required[int]
+    moved_from: NotRequired[Optional[str]]
+    hub: NotRequired[Optional[bool]]
+    degree: NotRequired[Optional[int]]
+    degree_bounded: NotRequired[Optional[bool]]
+    truncated: NotRequired[Optional[bool]]
+    cut: NotRequired[Optional["NodeCut"]]
+
+
+class NodeCut(TypedDict, total=False):
+    "A node whose links were not all served, and the call that serves the rest."
+
+    reason: Required[Literal["limit", "hub", "reply_budget"]]
+    remaining: NotRequired[Optional[int]]
+    next: Required["NextCall"]
+
+
+GraphEdge = TypedDict(
+    "GraphEdge",
+    {
+        "from": Required[str],
+        "to": Required[str],
+        "relation": Required[str],
+        "direction": Required[Literal["out", "in"]],
+        "authority": Required[Literal["strong", "lead"]],
+        "basis": Required[Literal["declared", "stated", "inferred", "decided"]],
+        "asserters": Required[list[str]],
+        "attributes": NotRequired[dict[str, str]],
+        "validity": NotRequired["Validity"],
+        "hop": Required[int],
+    },
+    total=False,
+)
+
+
+Validity = TypedDict(
+    "Validity",
+    {
+        "from": NotRequired[Optional[str]],
+        "to": NotRequired[Optional[str]],
+    },
+    total=False,
+)
+
+
+class GraphCut(TypedDict, total=False):
+    "A graph cut short, and the call that serves the rest."
+
+    reason: Required[Literal["nodes", "reply_budget", "transport_ceiling"]]
+    next: Required["NextCall"]
 
 
 class KnowledgeGrepInput(TypedDict, total=False):
@@ -24851,6 +25701,7 @@ class KnowledgeSearchInput(TypedDict, total=False):
     lifecycle: NotRequired[Literal["include", "down_rank", "exclude_archived"]]
     machine_authored: NotRequired[Literal["demote", "include", "exclude"]]
     include_hidden: NotRequired[bool]
+    expand: NotRequired[Optional["ExpandRequest"]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -24859,6 +25710,20 @@ class LiveSourceRef(TypedDict, total=False):
 
     namespace: Required[str]
     name: Required[str]
+
+
+class ExpandRequest(TypedDict, total=False):
+    "What to add to each knowledge hit after ranking, which no addition changes."
+
+    links: NotRequired[Optional["ExpandLinks"]]
+
+
+class ExpandLinks(TypedDict, total=False):
+    "Which of each knowledge hit's links to serve under its `linked`."
+
+    relations: NotRequired[Optional[list[str]]]
+    authority: NotRequired[Literal["strong", "all"]]
+    limit: NotRequired[Optional[int]]
 
 
 class KnowledgeSearchBody(TypedDict, total=False):
@@ -24915,6 +25780,7 @@ class KnowledgeSearchBody(TypedDict, total=False):
     lifecycle: NotRequired[Literal["include", "down_rank", "exclude_archived"]]
     machine_authored: NotRequired[Literal["demote", "include", "exclude"]]
     include_hidden: NotRequired[bool]
+    expand: NotRequired[Optional["ExpandRequest"]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -25008,6 +25874,8 @@ class SearchHit(TypedDict, total=False):
     superseded_at: NotRequired[Optional[str]]
     restored_since: NotRequired[Optional[bool]]
     hidden: NotRequired[str]
+    linked: NotRequired[Optional[list["LinkedItem"]]]
+    linked_cut: NotRequired[Optional["NodeCut"]]
 
 
 class Alternate(TypedDict, total=False):
@@ -25036,6 +25904,7 @@ class CodeLink(TypedDict, total=False):
     suggestion: NotRequired[str]
     was_path: NotRequired[str]
     was_symbol: NotRequired[str]
+    confirmed: NotRequired[bool]
 
 
 class DecisionChangeOut(TypedDict, total=False):
@@ -25049,6 +25918,13 @@ class DecisionChangeOut(TypedDict, total=False):
     ]
     successor: NotRequired[str]
     readable: Required[bool]
+
+
+class LinkedItem(TypedDict, total=False):
+    "One link of a search hit and the item at its other end."
+
+    edge: Required["GraphEdge"]
+    node: Required["GraphNode"]
 
 
 class VectorIndexSkip(TypedDict, total=False):
@@ -25339,6 +26215,7 @@ class KnowledgeSourceAccessRule(TypedDict, total=False):
     limits: NotRequired[list[str]]
     permission_lag_bound_s: NotRequired[Optional[int]]
     capped: NotRequired[bool]
+    recheck_after_s: NotRequired[Optional[int]]
 
 
 class KnowledgeSourceCheckInput(TypedDict, total=False):
@@ -25596,6 +26473,8 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     mine_decisions: NotRequired[bool]
     discover_org_wide: NotRequired[bool]
     reads_as: NotRequired[Optional[dict[str, list[str]]]]
+    reads_as_person: NotRequired[Optional[list[str]]]
+    reads_as_unchecked: NotRequired[Optional[list[str]]]
     repo: NotRequired[str]
     kind_options: NotRequired[Optional["KnowledgeSourceKindOptions"]]
     author_tag_types: NotRequired[Optional[list[str]]]
@@ -26623,6 +27502,9 @@ class KnowledgeSourceUpdateInput(TypedDict, total=False):
     exclude_authors: NotRequired[Optional[list[str]]]
     discover_org_wide: NotRequired[Optional[bool]]
     reads_as: NotRequired[Optional[dict[str, list[str]]]]
+    dry_run: NotRequired[bool]
+    preview_sha256: NotRequired[str]
+    recheck_after_s: NotRequired[Optional[int]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -26697,6 +27579,9 @@ class KnowledgeSourceUpdateBody(TypedDict, total=False):
     exclude_authors: NotRequired[Optional[list[str]]]
     discover_org_wide: NotRequired[Optional[bool]]
     reads_as: NotRequired[Optional[dict[str, list[str]]]]
+    dry_run: NotRequired[bool]
+    preview_sha256: NotRequired[str]
+    recheck_after_s: NotRequired[Optional[int]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -26722,12 +27607,26 @@ class KnowledgeSourceUpdateOutput(TypedDict, total=False):
     backfill_days: NotRequired[Optional[int]]
     read_floor_days: NotRequired[Optional[int]]
     notice: NotRequired[str]
+    hint: NotRequired[str]
     optout_reaction: NotRequired[Optional[str]]
     recording_links: NotRequired[bool]
     card: NotRequired[Optional["SourceCardSummary"]]
     contract: NotRequired[Optional["ContractView"]]
     reads_as: NotRequired[Optional[dict[str, list[str]]]]
     labels_without_bot: NotRequired[Optional[list[str]]]
+    reads_as_preview: NotRequired[Optional[list["ReadsAsLabel"]]]
+    preview_sha256: NotRequired[str]
+
+
+class ReadsAsLabel(TypedDict, total=False):
+    label: Required[str]
+    targets: Required[list["ReadsAsTarget"]]
+
+
+class ReadsAsTarget(TypedDict, total=False):
+    target: Required[str]
+    items: Required[Optional[int]]
+    refused: NotRequired[Optional[Literal["reads_as_person", "unchecked"]]]
 
 
 class KnowledgeSourceWorkerClaimInput(TypedDict, total=False):
@@ -28284,6 +29183,7 @@ class KnowledgeVectorSearchSetOutput(TypedDict, total=False):
     eligible: Required[bool]
     refusal: NotRequired[str]
     class_defaults: NotRequired[list["VectorClassDefault"]]
+    ivf: NotRequired[Optional["VectorIvfStatus"]]
     changed: NotRequired[bool]
 
 
@@ -28314,6 +29214,21 @@ class VectorClassDefault(TypedDict, total=False):
     ]
     method: Required[Literal["exact", "codes_first", "hnsw", "ivf"]]
     exact_tables: NotRequired[list[str]]
+
+
+class VectorIvfStatus(TypedDict, total=False):
+    "The clusters of a namespace whose method is `ivf`, read through its coded copy."
+
+    generation: NotRequired[int]
+    clusters: NotRequired[Optional[int]]
+    clusters_capped_by: NotRequired[str]
+    probes: NotRequired[int]
+    codes_multiplier: NotRequired[int]
+    fresh_rows: NotRequired[int]
+    checked_recall: NotRequired[Optional[float]]
+    checked_recall_strict: NotRequired[Optional[float]]
+    phase: NotRequired[str]
+    detail: NotRequired[str]
 
 
 class KnowledgeVectorSearchStatusInput(TypedDict, total=False):
@@ -28377,6 +29292,7 @@ class KnowledgeVectorSearchStatusOutput(TypedDict, total=False):
     eligible: Required[bool]
     refusal: NotRequired[str]
     class_defaults: NotRequired[list["VectorClassDefault"]]
+    ivf: NotRequired[Optional["VectorIvfStatus"]]
 
 
 class LearningsListInput(TypedDict, total=False):
@@ -30069,6 +30985,10 @@ class MemoryGetOutput(TypedDict, total=False):
     origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
     confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
+    code_state: NotRequired[
+        Union[Literal["fresh", "moved", "changed", "unresolved", "missing"], Literal[""]]
+    ]
+    changed_since: NotRequired[str]
     verdict: NotRequired[
         Optional[
             Literal[
@@ -30163,6 +31083,7 @@ class MemoryGetOutput(TypedDict, total=False):
     recall_by_agent: NotRequired[list["RecallByAgent"]]
     sensitivity: NotRequired[str]
     shared: NotRequired[Optional[bool]]
+    embedding_models: NotRequired[Optional[list[str]]]
 
 
 class EventRef(TypedDict, total=False):
@@ -30299,6 +31220,8 @@ class BulkSetEntry(TypedDict, total=False):
     evidence_class: NotRequired[Literal["", "firsthand", "reported", "inferred"]]
     ttl_seconds: NotRequired[Optional[int]]
     tags: NotRequired[list[str]]
+    stage: NotRequired[Literal["", "decided", "undecided"]]
+    only_for: NotRequired[Literal["", "session", "branch"]]
     entities: NotRequired[list[str]]
     relations: NotRequired[list[tuple[str, str, str]]]
     derived: NotRequired[list[dict[str, Any]]]
@@ -31901,6 +32824,7 @@ class MemoryGetInput(TypedDict, total=False):
     follow: NotRequired[bool]
     include_reviews: NotRequired[bool]
     include_shared: NotRequired[bool]
+    include_embedding_models: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -31927,6 +32851,7 @@ class MemoryGetBody(TypedDict, total=False):
     follow: NotRequired[bool]
     include_reviews: NotRequired[bool]
     include_shared: NotRequired[bool]
+    include_embedding_models: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -31968,6 +32893,10 @@ class MemoryGetByIdOutput(TypedDict, total=False):
     origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
     confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
+    code_state: NotRequired[
+        Union[Literal["fresh", "moved", "changed", "unresolved", "missing"], Literal[""]]
+    ]
+    changed_since: NotRequired[str]
     verdict: NotRequired[
         Optional[
             Literal[
@@ -32307,6 +33236,7 @@ class MemoryImportEntry(TypedDict, total=False):
     value: Required[str]
     tags: NotRequired[list[str]]
     valid_at: NotRequired[Optional[str]]
+    valid_to: NotRequired[Optional[str]]
     source_trace: NotRequired[str]
     category: NotRequired[str]
     sensitivity: NotRequired[Literal["", "low", "medium", "high"]]
@@ -32329,6 +33259,7 @@ class MemoryImportOutput(TypedDict, total=False):
     totals: Required["MemoryImportTotals"]
     results: Required[list["MemoryImportResult"]]
     dry_run: NotRequired[bool]
+    valid_to_written: NotRequired[Optional[int]]
 
 
 class MemoryImportTotals(TypedDict, total=False):
@@ -32361,6 +33292,7 @@ class MemoryImportResult(TypedDict, total=False):
             "proposed",
             "revised",
             "sensitivity_kept",
+            "valid_to_kept",
             "repeated",
             "unknown",
             "duplicate",
@@ -32450,6 +33382,8 @@ class MemoryImportEvidenceOutput(TypedDict, total=False):
     edited: NotRequired[list[str]]
     skipped: NotRequired[int]
     unchecked: NotRequired[int]
+    forgotten_chunks: NotRequired[list[str]]
+    forgotten_digests: NotRequired[list[str]]
 
 
 class MemoryInspectInput(TypedDict, total=False):
@@ -33063,6 +33997,7 @@ class MemoryListOutput(TypedDict, total=False):
     hidden_hint: NotRequired[str]
     coverage: NotRequired[Optional["Coverage"]]
     next_cursor: NotRequired[Optional[str]]
+    degraded: NotRequired[list[str]]
 
 
 class MemoryListEntry(TypedDict, total=False):
@@ -33070,6 +34005,10 @@ class MemoryListEntry(TypedDict, total=False):
     origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
     confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
+    code_state: NotRequired[
+        Union[Literal["fresh", "moved", "changed", "unresolved", "missing"], Literal[""]]
+    ]
+    changed_since: NotRequired[str]
     verdict: NotRequired[
         Optional[
             Literal[
@@ -33462,6 +34401,8 @@ class MemorySetInput(TypedDict, total=False):
     memory_type: NotRequired[str]
     value: Required[Union[dict[str, Any], list[Any], str, int, float, bool]]
     tags: NotRequired[list[str]]
+    stage: NotRequired[Literal["", "decided", "undecided"]]
+    only_for: NotRequired[Literal["", "session", "branch"]]
     entities: NotRequired[list[str]]
     relations: NotRequired[list[tuple[str, str, str]]]
     files: NotRequired[Optional[list[str]]]
@@ -33499,6 +34440,8 @@ class MemorySetBody(TypedDict, total=False):
     memory_type: NotRequired[str]
     value: Required[Union[dict[str, Any], list[Any], str, int, float, bool]]
     tags: NotRequired[list[str]]
+    stage: NotRequired[Literal["", "decided", "undecided"]]
+    only_for: NotRequired[Literal["", "session", "branch"]]
     entities: NotRequired[list[str]]
     relations: NotRequired[list[tuple[str, str, str]]]
     files: NotRequired[Optional[list[str]]]
@@ -35879,6 +36822,8 @@ class MemoryVerifyOutput(TypedDict, total=False):
     verification: NotRequired[str]
     version: NotRequired[int]
     content_sha256: NotRequired[str]
+    marks_cleared: NotRequired[bool]
+    attestation_kept: NotRequired[bool]
 
 
 class MemorySchemaApproveInput(TypedDict, total=False):
@@ -37322,6 +38267,7 @@ class SnapshotMemoryRow(TypedDict, total=False):
     confidence: Required[float]
     source_trace: Required[str]
     pinned: Required[bool]
+    pinned_by: NotRequired[str]
     expires_at: NotRequired[Optional[str]]
     entities: NotRequired[list[str]]
     version: NotRequired[int]
@@ -37333,6 +38279,8 @@ class SnapshotMemoryRow(TypedDict, total=False):
     verified_by: NotRequired[str]
     verified_at: NotRequired[Optional[str]]
     verified_sha256: NotRequired[str]
+    verified_via: NotRequired[str]
+    confirmed_at: NotRequired[Optional[str]]
     grounding: NotRequired[str]
     evidence: NotRequired[str]
     tags: NotRequired[list[str]]
@@ -38517,6 +39465,7 @@ class OrgAdminChangeOutput(TypedDict, total=False):
     org: Required[str]
     subject: Required[str]
     is_org_admin: Required[bool]
+    changed: NotRequired[Optional[bool]]
 
 
 class OrgCreateInput(TypedDict, total=False):
@@ -38799,6 +39748,7 @@ class OrgRetentionOutput(TypedDict, total=False):
     updated_by: NotRequired[str]
     retention_changed_at: NotRequired[Optional[str]]
     retention_applies_by: NotRequired[Optional[str]]
+    changed: NotRequired[Optional[bool]]
 
 
 class OrgScimIssueInput(TypedDict, total=False):
@@ -41287,6 +42237,7 @@ class SearchQueryInput(TypedDict, total=False):
     block_types: NotRequired[list[str]]
     brute_force: NotRequired[bool]
     rerank: NotRequired[str]
+    expand: NotRequired[Optional["ExpandRequest"]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -41358,6 +42309,7 @@ class SearchQueryBody(TypedDict, total=False):
     block_types: NotRequired[list[str]]
     brute_force: NotRequired[bool]
     rerank: NotRequired[str]
+    expand: NotRequired[Optional["ExpandRequest"]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -42960,6 +43912,7 @@ class TaskHistoryInput(TypedDict, total=False):
     namespace: Required[str]
     agent: NotRequired[str]
     task_id: Required[str]
+    since_seq: NotRequired[int]
     limit: NotRequired[int]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
@@ -42974,6 +43927,7 @@ class TaskHistoryBody(TypedDict, total=False):
     namespace: NotRequired[str]
     agent: NotRequired[str]
     task_id: Required[str]
+    since_seq: NotRequired[int]
     limit: NotRequired[int]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
@@ -42982,6 +43936,7 @@ class TaskHistoryOutput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     found: Required[bool]
     events: Required[list["TaskEventPayload"]]
+    truncated: NotRequired[bool]
 
 
 class TaskEventPayload(TypedDict, total=False):
