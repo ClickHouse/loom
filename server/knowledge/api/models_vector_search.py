@@ -34,8 +34,8 @@ class VectorSearchStatusInput(ReplyResume):
 
     org: str
     namespace: str
-    # One class, listed with its scopes whatever the namespace holds; null for every
-    # class, each listed with its scopes only where the namespace holds its vectors.
+    # One class alone, listed with its scopes whatever the namespace holds; null for
+    # every class, each listed with its scopes only where the namespace holds its vectors.
     vector_class: VectorClass | None = None
 
 

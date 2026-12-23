@@ -3196,7 +3196,7 @@ Read a namespace's vector search method of every class and scope.
 | `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `vector_class` | `Literal['documents', 'memory', 'code', 'conversations', 'entities', 'tracker', 'other'] \| None` | `None` | One class, listed with its scopes whatever the namespace holds; null for every class, each listed with its scopes only where the namespace holds its vectors. |
+| `vector_class` | `Literal['documents', 'memory', 'code', 'conversations', 'entities', 'tracker', 'other'] \| None` | `None` | One class alone, listed with its scopes whatever the namespace holds; null for every class, each listed with its scopes only where the namespace holds its vectors. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

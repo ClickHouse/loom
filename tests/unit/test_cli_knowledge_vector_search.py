@@ -2,13 +2,14 @@
 it prints.
 
 A defect these fail on: a `set` without `--apply` that changes the method, an apply sent
-before its dry run or to a server that ignored the class or the scope, a body that
-names the class and scope at their defaults (which a server a release behind ignores),
-a method outside the closed set sent to the server, a `--json` that prints two
-documents or words the answer, a status that prints a class with no scope, drops a
-class default, a scope's warning or the org's budget line, a progress or cluster count
-printed where the answer holds none, an older server's status read as a namespace with
-no vectors, and a dry run that drops a figure or a warning's setting.
+before its dry run or to a server that ignored the class or the scope, an apply whose
+answer ignored either reported as a success, a body that names the class and scope at
+their defaults (which a server a release behind ignores), a method outside the closed
+set sent to the server, a `--json` that prints two documents or words the answer, a
+status that prints a class with no scope, drops a class default, a scope's warning or
+the org's budget line, a progress or cluster count printed where the answer holds none,
+an older server's status read as a namespace with no vectors, and a dry run that drops
+a figure or a warning's setting.
 """
 
 from __future__ import annotations
@@ -268,6 +269,34 @@ def test_a_server_that_ignores_the_class_gets_no_apply(
         assert json.loads(printed.out) == dry
     else:
         assert printed.out == ""
+
+
+@pytest.mark.parametrize("json_flag", [(), ("--json",)], ids=["text", "json"])
+def test_an_apply_a_server_ignored_the_class_of_is_no_success(
+    server: _Server, capsys: pytest.CaptureFixture[str], json_flag: tuple[str, ...]
+) -> None:
+    """Behind one load balancer the dry run can reach this release and the apply one a
+    release behind, which sets the documents method: the command says so and fails."""
+    applied = _set_answer(False, ignored_args=["vector_class", "scope"])
+    server.answers = [(200, _set_answer(True)), (200, applied)]
+    argv = ("set", "brute_force", "--class", "conversations", "--scope", "agent:bot", "--apply")
+    assert _run(*argv, *json_flag) == 1
+    assert [body["dry_run"] for _, body in server] == [True, False]
+    printed = capsys.readouterr()
+    assert printed.err == (
+        "not applied by this server: vector_class, scope; the server set the method of the "
+        "documents class's whole namespace instead\n"
+    )
+    if json_flag:
+        assert json.loads(printed.out) == applied
+    else:
+        assert printed.out.startswith("Dry run: nothing changed. conversations agent:bot: ")
+        assert "Applied" not in printed.out and "Unchanged" not in printed.out
+    # A server that took the class and ignored the scope set that class's whole namespace.
+    server.clear()
+    server.answers = [(200, _set_answer(True)), (200, _set_answer(False, ignored_args=["scope"]))]
+    assert _run(*argv, *json_flag) == 1
+    assert capsys.readouterr().err.endswith("the conversations class's whole namespace instead\n")
 
 
 def test_a_documents_call_goes_through_whatever_the_server_ignores(server: _Server) -> None:

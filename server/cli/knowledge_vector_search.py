@@ -7,8 +7,10 @@ sentence, warnings, clusters and figures, then the other classes' defaults and t
 org's use of the memory budget. `set` sends a dry run first and prints what the change
 costs; only `--apply` sends the change, and only when the server took every field the
 dry run sent: a server that ignores `vector_class` or `scope` would set the documents
-method in place of the scope asked for. With `--json` either command prints the op's
-answer.
+method in place of the scope asked for. Behind one load balancer the apply can still
+reach such a server after another answered the dry run, so an apply whose answer
+ignored either field says what the server set instead and exits 1. With `--json`
+either command prints the op's answer.
 """
 
 from __future__ import annotations
@@ -18,7 +20,7 @@ import json
 import sys
 from typing import Any, Final
 
-from server.cli._client import print_notes
+from server.cli._client import print_notes, refuse_unapplied, unapplied
 from server.cli.knowledge_source import _call, _common
 from server.core.vectors.index.classes import VECTOR_CLASSES
 from server.knowledge.domain.vector_search_option import duration_text, size
@@ -48,6 +50,8 @@ _OLDER_SERVER: Final = (
     "read; upgrade the server, or pass --json to print its answer."
 )
 _STOPPED: Final = "The server does not take {keys} yet; nothing was changed."
+# What a server that ignored the apply's class or scope set in its place.
+_SET_ELSEWHERE: Final = "the server set the method of the {cls} class's whole namespace instead"
 _HINT: Final = "Pass --apply to set it."
 
 
@@ -317,15 +321,22 @@ def _cmd_set(args: argparse.Namespace) -> int:
     if rc:
         return rc
     applied = answers[1]
+    # Another server than the dry run's can take the apply: one a release behind sets
+    # the method without the class or the scope it ignored, which is no success.
+    sent = [k for k in body if k != "method"]
+    missed = unapplied(applied, sent)
     if args.json:
         print(json.dumps(applied, indent=2, sort_keys=True))
-        return 0
-    scope = _scope_of(applied, args.vector_class, args.scope)
-    verb = "Applied" if applied.get("changed") else "Unchanged"
-    shown = scope_line(scope) if scope else _scope_label(args.vector_class, args.scope)
-    _print([*_dry_run_text(args, body, dry), "", f"{verb}: {shown}"])
-    print_notes(applied)
-    return 0
+    elif missed:
+        _print(_dry_run_text(args, body, dry))
+    else:
+        scope = _scope_of(applied, args.vector_class, args.scope)
+        verb = "Applied" if applied.get("changed") else "Unchanged"
+        shown = scope_line(scope) if scope else _scope_label(args.vector_class, args.scope)
+        _print([*_dry_run_text(args, body, dry), "", f"{verb}: {shown}"])
+        print_notes(applied)
+    cls = "documents" if "vector_class" in missed else args.vector_class
+    return refuse_unapplied(applied, sent, then=_SET_ELSEWHERE.format(cls=cls)) or 0
 
 
 def _dry_run_text(args: argparse.Namespace, body: dict[str, Any], dry: dict[str, Any]) -> list[str]:

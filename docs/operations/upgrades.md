@@ -2663,6 +2663,33 @@ newer build and run `TRUNCATE TABLE loom.vector_centroids`: an erasure the older
 runs does not reach the centroids
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 698).
 
+Before rolling back to a build whose index builds drop a graph only for a `method` row
+that says `brute_force`, wait until the first query below answers no row, on
+`loom.chunk_vector_state` and again on `loom.memory_vector_state` (under the Postgres
+authority the document index's state is in Postgres). Each namespace it lists was set
+to a scan or cleared to its class default, and only the newer build drops its graph.
+One still listed after the rollback keeps its graph, and an erasure the older build
+runs waits for a drop that never comes: write `brute_force` over its `method` row with
+the second statement, on the same table
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 731):
+
+```sql
+SELECT org, namespace FROM loom.chunk_vector_state FINAL
+WHERE slot IN ('method', 'build')
+GROUP BY org, namespace
+HAVING anyIf(value, slot = 'method') IN ('exact', 'codes_first', 'default')
+   AND anyIf(value, slot = 'build') != 'off';
+
+INSERT INTO loom.chunk_vector_state (org, namespace, slot, value, detail, actor, written_at)
+SELECT org, namespace, 'method', 'brute_force', '{}', 'operator',
+       greatest(now64(3), max(written_at) + toIntervalMillisecond(1))
+FROM loom.chunk_vector_state FINAL
+WHERE slot IN ('method', 'build')
+GROUP BY org, namespace
+HAVING anyIf(value, slot = 'method') IN ('exact', 'codes_first', 'default')
+   AND anyIf(value, slot = 'build') != 'off';
+```
+
 Before rolling back to a build whose Python tier indexes every delta over the whole
 tree, stop every process of the newer build and delete from each Python tier checkout a
 `scip-pyrightconfig.json` whose first line is

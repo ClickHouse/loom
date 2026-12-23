@@ -671,9 +671,11 @@ async def test_every_class_carries_its_default_and_the_present_ones_their_scopes
 async def test_an_empty_namespace_lists_no_scope_but_the_class_asked_for(world: World) -> None:
     world.present = frozenset()
     assert all(not c.scopes for c in (await _status()).classes)
+    # A status that names a class answers that class alone, with its scopes.
     asked = await _status(vector_class="tracker")
-    assert {c.vector_class for c in asked.classes if c.scopes} == {"tracker"}
-    # An unread existence read lists the classes with state rows alone.
+    assert [(c.vector_class, [s.scope for s in c.scopes]) for c in asked.classes] == [
+        ("tracker", [""])
+    ]
     # An unread existence read lists every class's scopes: none is taken for empty.
     world.present = RuntimeError("down")
     world.slots[(NS, "method/conversations/agent:bot-1")] = "exact"
@@ -780,6 +782,33 @@ async def test_a_graph_that_follows_the_class_default_says_no_build_begins_it(
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 0)
     scope = _scope(await _status())
     assert (scope.reason, scope.phase) == (rules.REASON_DISABLED, "queued")
+
+
+@pytest.mark.parametrize("method", ["", rules.DEFAULT])
+async def test_clusters_that_follow_the_class_default_say_the_scope_is_scanned(
+    world: World, monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    """A search reads clusters only for a `method` row that names `ivf`: a scope that
+    follows an `ivf` default is scanned, with no generation, clusters, recall or phase
+    from the rows an earlier `ivf` method left."""
+    monkeypatch.setattr(settings, "vector_method_default_documents", vi.IVF)
+    measured = {"method": vi.IVF, "recall": 0.98, "recall_strict": 0.97}
+    world.row.update(method=method, build=vi.CLUSTERING, build_detail=json.dumps(measured))
+    world.slots[(NS, "generation")] = "3:a1"
+    world.generation = [{"slot": "generation", "value": "3:a1", "detail": {"clusters": 220}}]
+    scope = _scope(await _status())
+    assert (scope.configured, scope.serving, scope.source, scope.phase) == (
+        "ivf",
+        "codes_first",
+        "default",
+        "queued",
+    )
+    assert scope.reason == rules.REASON_DEFAULT_NOT_BUILT and scope.progress is None
+    assert (scope.generation, scope.clusters, scope.recall, scope.ivf) == (None, None, None, None)
+    assert scope.detail == (
+        "No build begins for a scope that follows the class default, IVF; compressed scan "
+        "serves until IVF is set for it."
+    )
 
 
 def _default_search() -> search.HybridSearchQuery:
@@ -1125,6 +1154,7 @@ def _placeholders(template: str) -> set[str]:
 
 _TEMPLATES = [
     *rules.DETAIL.values(),
+    *rules.IVF_FAILED.values(),
     rules.QUEUED_FOR_PASS,
     rules.HELD_UNNAMED,
     rules.HELD_FOR_SLOT,
@@ -1178,11 +1208,14 @@ def test_every_reason_a_scope_can_carry_has_its_sentence() -> None:
         rules.REASON_ERASURE,
         rules.REASON_FLEET,
         rules.REASON_DISABLED,
-        rules.REASON_ONE_CLUSTER,
         rules.REASON_DEFAULT_NOT_BUILT,
+        *option._IVF_REASONS,
     }
     for reason in reasons:
         assert rules.detail(reason, serving="codes_first", limit="x"), reason
+    # A failed `ivf` build's reason also has the sentence that says what its searches read.
+    for reason in rules.IVF_FAILED:
+        assert rules.detail(reason, read="x").endswith("; searches read x."), reason
 
 
 @pytest.mark.parametrize(

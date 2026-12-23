@@ -16792,6 +16792,7 @@ in ClickHouse as before.
      rotation made during the rollout reaches such a process when N replaces it.
      Rollback: nothing stored. `tests/unit/test_qa_intel_client.py` checks N's side; the
      mixed-version gate does not check this rule.
+
 725. **Automatic recall leaves out undecided memories and other repositories'** (no
      migration). On N, `context.pack`, `memory.stack` and `memory.for_file` leave out an
      undecided memory and one tagged only with repositories the request does not name
@@ -17120,10 +17121,20 @@ in ClickHouse as before.
      N-1 ignores the two fields and names them in `ignored_args`, so a set it serves
      changes the documents method of the whole namespace in place of the scope asked
      for. N's CLI sends a dry run before every `--apply` and stops, exit 2, when the dry
-     run's `ignored_args` names either field; the dashboard holds Confirm on it, and the
-     SDKs raise their not-applied error (`server/operations/applied_fields.py`). Every
-     applied set waits for `METHOD_SLOTS_MIGRATION` (rule 480), so N writes no slot
-     N-1 cannot read. A rollback needs no step: N-1 reads every row N wrote.
+     run's `ignored_args` names either field. That narrows the window and does not
+     close it: behind one load balancer the apply can reach N-1 after N answered the
+     dry run, so when the apply's `ignored_args` names either field the CLI says which
+     class's whole namespace the server set instead and exits 1. The dashboard sets
+     the documents class's whole namespace alone, and the SDKs raise their not-applied
+     error (`server/operations/applied_fields.py`). Every applied set waits for
+     `METHOD_SLOTS_MIGRATION` (rule 480), so N writes no slot N-1 cannot read. N-1's
+     index builds drop a graph only for a `method` row that says `brute_force`, and N
+     stores `exact`, `codes_first` or `default` for a scan or a cleared override: the
+     graph of such a namespace is dropped, and its `build` row turned `off`, by N's
+     builds alone, and until then N-1's erasure reads the namespace as one whose drop
+     is still to come. So before a rollback, wait until no such namespace's `build`
+     row reads other than `off`; after one, write `brute_force` over the `method` row
+     of any namespace still listed ([rollback](../operations/upgrades.md#rollback)).
      `tests/unit/test_vector_search_option.py` and
      `tests/unit/test_cli_knowledge_vector_search.py` check N's side, and the
      mixed-version gate checks the status and the set across both builds

@@ -160,6 +160,10 @@ DETAIL: Final[Mapping[str, str]] = {
     vi.RECALL_CHECK_FAILED: (
         "The recall check measured {recall} (needs {floor}); {serving} keeps serving."
     ),
+    vi.DELETES_UNAPPLIED: (
+        "ClickHouse left the deletes of the rows the build moved into their clusters "
+        "unapplied for an hour (system.mutations says why); {serving} keeps serving."
+    ),
     vi.QUEUED: (
         "The build waits for a free slot under {limit}. It starts on its own, oldest "
         "first; {serving} serves until it is ready."

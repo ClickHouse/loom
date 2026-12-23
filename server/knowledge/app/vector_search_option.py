@@ -32,15 +32,17 @@ build reads it yet.
 The status answers one `ClassStatus` per class with its default, and one `ScopeStatus`
 per scope where the namespace holds the class's vectors (`methods.classes_present`) or a
 `method` or `build` row of it: the namespace-wide scope, and each scope with a row of
-its own. A scope's method is `methods.method_for`'s. The documents class's
+its own. A status that names a class answers that class alone, with its scopes whatever
+the namespace holds. A scope's method is `methods.method_for`'s. The documents class's
 whole-namespace scope also reads what its index holds (the graph's parts and loaded
 bytes, or the clusters) and whether a search that sets only its query reads it now, by
 asking the read path's own plan (`vector_index_read.default_search_skip`). Its loaded
 bytes are the figure the namespace's `build` row records as its own, else the block
 model of its parts: a row the release before this one wrote as failed for the index
-cache sums every org's graphs. A graph that follows the class default is no build's,
-and says so: phase `queued`, reason `default_not_built`, and no build time,
-verification or recall. The class also carries its coded copy (`vector_copy`).
+cache sums every org's graphs. A graph or clusters that follow the class default are
+no build's, and say so: the class's scan serving, phase `queued`, reason
+`default_not_built`, and no build time, verification, recall or clusters. The class
+also carries its coded copy (`vector_copy`).
 
 A namespace admin's status carries the org's use of the memory budget (`org_budget`)
 and each scope's refusals. A viewer's (`rules.redact`) holds the sizes of the documents
@@ -430,7 +432,16 @@ async def _scope(
     facts: dict[str, Any] = {}
     if docs is not None:
         fields["rows"] = docs.rows
-        if vi.IVF in (state.configured, state.serving):
+        if state.configured == vi.IVF and state.source == "default":
+            # A search reads clusters only for a `method` row that names `ivf`, and no
+            # build reads the class default: the scope is scanned, and a generation or
+            # build an earlier `ivf` row left is none of its own.
+            fields.update(
+                serving=methods.class_scan(cls),
+                phase="queued",
+                reason=rules.REASON_DEFAULT_NOT_BUILT,
+            )
+        elif vi.IVF in (state.configured, state.serving):
             fields.update(await _clusters(org, namespace, docs))
         if state.configured == vi.HNSW:
             fields.update(await _graph(org, namespace, docs, state))
@@ -629,7 +640,7 @@ async def _status(
 
 async def handle_vector_search_status(input: VectorSearchStatusInput) -> VectorSearchStatusOutput:
     admin = await _admin(input.org, input.namespace)
-    status = await _status(input.org, input.namespace, admin=admin, asked=input.vector_class)
+    status = await _status(input.org, input.namespace, admin=admin, only=input.vector_class)
     return VectorSearchStatusOutput(**status)
 
 

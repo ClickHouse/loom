@@ -92,9 +92,10 @@ order of the table above, each with its `default`, `exact_tables` (the tables a
 with, `vector_copy` (the documents class's coded copy, [the coded
 copy](../features/document-vector-search.md#the-coded-copy)) and `scopes`. A class lists
 its scopes only where the namespace holds its vectors (one `LIMIT 1` read per table, on
-the `(org, namespace)` key prefix) or a `method` or `build` row of it, or where the call
-names the class in `vector_class`; the whole-namespace scope comes first. While the
-existence read fails, every class lists its scopes. Beside the classes it answers
+the `(org, namespace)` key prefix) or a `method` or `build` row of it; the
+whole-namespace scope comes first. While the existence read fails, every class lists
+its scopes. A call that names a class in `vector_class` answers that class alone, with
+its scopes whatever the namespace holds. Beside the classes it answers
 `can_change_defaults` (the caller is a platform admin) and, for a namespace admin,
 `org_budget`: the loaded bytes of the org's graphs over its share of the memory budget
 (`memory_share`, null with the budget at `0`). An `ivf` router is not counted there, nor
@@ -173,9 +174,10 @@ consistency. A cleared override is never refused and weighs nothing: no build re
 word `default` as a graph or clusters yet. Where the class default is `hnsw` or `ivf`,
 such a scope is read by a scan of its vectors and a graph it held is dropped, while its
 status names the class default as `configured` with phase `queued`; its dry run states
-the scan's costs with the warning `default_not_built`, and a graph default's status the
-reason of that name, with no `built_at`, `verified_at` or `recall` from a graph the build
-rows describe, which no search reads.
+the scan's costs with the warning `default_not_built`, and its status the reason of that
+name and the scan as `serving`, with no `built_at`, `verified_at`, `recall`,
+`generation` or `clusters` from a graph or clusters the state rows describe, which no
+search reads.
 
 The graph of the documents whole-namespace scope lives in that scope's partitions of
 `chunk_vectors`, which the index build drops when the method row turns to a scan or

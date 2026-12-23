@@ -86,7 +86,7 @@ chunks and does not serve below the floor.
 
 | `reason`              | A search that sets only its query is ranked by a scan because                                                                                                                                                                                                                                                                                                                                                                                                    |
 | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `default_not_built`   | the method is the class default, which no build reads: the phase is `queued`, and a set of `hnsw` begins the build                                                                                                                                                                                                                                                                                                                                               |
+| `default_not_built`   | the method is the class default, which no build reads: the phase is `queued`, and a set of `hnsw` or `ivf` begins the build                                                                                                                                                                                                                                                                                                                                      |
 | `not_built`           | no build has begun: the build has not started                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `building`            | the index is being built, or built again after a change of the embedding model or a worn index                                                                                                                                                                                                                                                                                                                                                                   |
 | `merging`             | the index is in too many parts, or holds rows outside a graph; ClickHouse's merges fix both                                                                                                                                                                                                                                                                                                                                                                      |
@@ -142,7 +142,9 @@ Pass --apply to set it.
 
 With `--apply` the command sends the change only when the dry run's answer names no
 field the server did not take (`--class` or `--scope` on a server a release behind),
-and prints the scope's status line after it. The answer of a set carries the status
+and prints the scope's status line after it. Behind one load balancer the change can
+still reach such a server after another answered the dry run: the command then says
+which class's whole namespace the server set instead and exits 1. The answer of a set carries the status
 after it, `dry_run` and `changed`. Setting the method the namespace holds changes
 nothing, except `hnsw` on a `failed` build, which starts the build again. The call is
 audited.
@@ -169,9 +171,9 @@ lets ClickHouse merge them into graphs, checks recall and verifies the index. Se
 are ranked by a scan until then, and the status answers `building`. After a set to a
 scan, searches stop reading the index within about 30 seconds and the build drops the
 index's storage about 90 seconds later; the documents are untouched. A set to `default`
-is read the same way while the documents default is `hnsw`: no graph is built yet for a
-namespace that follows the class default, and its dry run and its status say so
-(`default_not_built`). A namespace moves from `hnsw` to `ivf` through a scan: `ivf` is
+is read the same way while the documents default is `hnsw` or `ivf`: no graph or
+clusters are built yet for a namespace that follows the class default, and its dry run
+and its status say so (`default_not_built`). A namespace moves from `hnsw` to `ivf` through a scan: `ivf` is
 refused while a graph may be in place, since nothing drops it once the method is `ivf`.
 [The index build](../architecture/clickhouse.md#the-index-row-is-written-first) has the
 statements.
