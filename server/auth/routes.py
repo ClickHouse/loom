@@ -100,8 +100,9 @@ async def whoami(request: Request, ceiling_access: bool = False) -> dict[str, ob
     When the request carries a valid bearer token, returns the verified
     claims (sub, org, namespaces, roles, kid, exp) and `wielded_roles`, the
     flat roles the checks count (`AuthorizationClaims.wielded_roles`): `roles`
-    with a `platform_admin` the token does not wield counted as `writer`. A
-    token with `ns_roles` acts by those instead, and the answer lists them
+    with a `platform_admin` the token does not wield counted as `writer`, as it
+    is for a call that acts for the subject this request's `X-Loom-On-Behalf-Of`
+    names. A token with `ns_roles` acts by those instead, and the answer lists them
     (namespace -> role; the gate caps each at a grant the subject holds there).
     `roles` and `ns_roles` are listed as minted, but at viewer for a token whose
     `bot_flags` claim sets `read_only` (`AuthorizationClaims.bot_flags`). `saves_to`:
@@ -109,7 +110,7 @@ async def whoami(request: Request, ceiling_access: bool = False) -> dict[str, ob
     `delegated`: the token carries a `creator`, so it acts within that account's live
     grants.
     `reads_org`: the gate admits it in its own org past the namespaces its claim names
-    and its grants.
+    and its grants, read as `wielded_roles` is for a call that acts for a subject.
     `effective_subject` and `impersonated_by`: the subject a call sent with this
     request's `X-Loom-On-Behalf-Of` runs as, resolved as the op transports resolve the
     header, and the trusted caller acting for it: `""` when the header is ignored, and
@@ -207,11 +208,12 @@ async def whoami(request: Request, ceiling_access: bool = False) -> dict[str, ob
         "subject": info.subject,
         "org": info.org,
         "namespaces": list(info.namespaces),
-        "roles": [r.name for r in info.roles],
-        "wielded_roles": [r.name for r in info.wielded_roles],
+        # Read from the identity a call sent with this request's header runs as.
+        "roles": [r.name for r in acting.roles],
+        "wielded_roles": [r.name for r in acting.wielded_roles],
         "is_service_account": info.is_service_account,
         "delegated": bool(info.creator),
-        "reads_org": reads_past_claims(info),
+        "reads_org": reads_past_claims(acting),
         "kid": header.get("kid"),
         "exp": unverified_claims.get("exp"),
         "iat": unverified_claims.get("iat"),
