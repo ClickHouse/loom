@@ -5,25 +5,33 @@ namespace it came from (org/namespace are the payload's); a restore re-emits eac
 snapshot row through the version-row builder (the single loom.memory writer) and
 commits them with the typed insert, which refuses a row that is not a full version
 row. Both column lists derive from the persisted columns, so a new column lands in
-both at once (the registry test compares them to the schema)."""
+both at once (the registry test compares them to the schema).
+
+A snapshot holds the labelled rows of the namespace's derived shadow its caller may read,
+each with its label entries and removals; a restore stores a row with entries in the
+target's shadow, as the write that labelled it did, and its label set and removal entries
+before the rows (`record_labels`), so a restore serves no row to a reader its label
+leaves out (docs/architecture/labels.md)."""
 
 from __future__ import annotations
 
 import json
-from collections.abc import Container, Mapping, Sequence
+from collections.abc import Container, Iterable, Mapping, Sequence
 from datetime import datetime
 from typing import Any
 from uuid import UUID
 
 import server.memory.store as store
-from server.core import label_scope, pg, pg_lease, usage_counters
+from server.auth import namespace_labels
+from server.core import label_scope, naming, pg, pg_lease, usage_counters
 from server.core.datetimes import fits_datetime_column
 from server.core.errors import ChecksRequiredError, PreconditionFailedError, ValidationError
 from server.core.hashing import hash_text
 from server.core.nesting import MAX_NESTING, nests_past
 from server.identity.app.request_scope import request_narrowed
-from server.memory.app import suite_holds
+from server.memory.app import labels, run_reads, suite_holds
 from server.memory.domain.delete_marks import copied_trace, set_aside_marked
+from server.memory.domain.labels import LabelSet
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.store import pg_memory
 from server.memory.store.lifecycle import hear_new_rows
@@ -41,7 +49,8 @@ SNAPSHOT_COLUMNS: tuple[str, ...] = tuple(
     for c in persisted_columns()
     # Capture provenance holds only for a write this deployment verified: a restored row
     # is the restorer's import, of no captured origin, and answers no idempotency key. A
-    # label is the reads of the run that wrote the row, which the restorer did not make.
+    # label travels as its entries and removals: the set id is computed from the entries
+    # again, and the cited run is one of the deployment that wrote the row.
     if c
     not in (
         "org",
@@ -50,7 +59,8 @@ SNAPSHOT_COLUMNS: tuple[str, ...] = tuple(
         "capture_origin",
         "capture_sha256",
         "client_op_id",
-        *label_scope.HEAD_COLUMNS,
+        "label_set_id",
+        "derived_from_run",
     )
 )
 # Columns a snapshot selects as other than themselves: the usage counters a read serves
@@ -86,22 +96,25 @@ RESTORE_IDENTITY_OVERRIDES: frozenset[str] = frozenset(
 _INT_COLUMNS = frozenset(
     {"version", "evidence_count", "recall_count", "reinforcement_count", "char_limit"}
 )
-_LIST_COLUMNS = frozenset({"tags", "entities", "conflict_with", "files", "concepts"})
+_LIST_COLUMNS = frozenset(
+    {"tags", "entities", "conflict_with", "files", "concepts", "input_namespaces", "reach_removed"}
+)
 
 
 async def read_namespace(ch: Any, *, org: str, namespace: str) -> list[dict[str, Any]]:
-    """The namespace's live loom.memory rows, oldest first, with every column
-    `snapshot_fields` reads. Under Postgres, the heads the authority holds (every
-    persisted column): ClickHouse may not have a committed delete yet, or may never (a
-    parked delivery). Only the rows the request's label scope admits: a snapshot exports
-    what its caller may read."""
+    """The live loom.memory rows of the namespace and of its derived shadow, oldest first,
+    with every column `snapshot_fields` reads. Under Postgres, the heads the authority
+    holds (every persisted column): ClickHouse may not have a committed delete yet, or may
+    never (a parked delivery). Only the rows the request's label scope admits: a snapshot
+    exports what its caller may read."""
     if pg.enabled():
         label = await label_scope.scope(org, [namespace])
         heads: list[dict[str, Any]] = []
-        after = None
-        while page := await pg_memory.live_heads_in(org, namespace, after=after):
-            heads += [h for h in page if label_scope.admits(h, label)]
-            after = identity_key(page[-1])
+        for name in (namespace, naming.shadow_of(namespace)):
+            after = None
+            while page := await pg_memory.live_heads_in(org, name, after=after):
+                heads += [h for h in page if label_scope.admits(h, label)]
+                after = identity_key(page[-1])
         return sorted(heads, key=lambda r: r["created_at"])
     # `ns` names the namespace of the usage totals joined to the rows.
     params: dict[str, Any] = {"org": org, "ns": namespace}
@@ -169,18 +182,22 @@ def restore_rows(
     the row keeps its attestation and provenance, less a `source_trace` only the server
     writes: a payload does not say that a copy rule's run wrote a row. A set-aside
     decision's trace takes memory.set_aside's prefix (`set_aside_marked`), which tells the
-    upstream rule to read its state."""
+    upstream rule to read its state. A row keeps its label entries and removals: one with
+    entries is stored in the target's derived shadow under the set id of its entries."""
     rows: list[dict[str, Any]] = []
     for i, m in enumerate(memories):
         agent = rebind_agent or m.agent
+        label = row_label(m)
+        namespace = labels.store_namespace(target_namespace, label)
         source = store.MemoryRow.from_snapshot(
-            m, org=org, namespace=target_namespace, agent=agent, value=m.value
+            m, org=org, namespace=namespace, agent=agent, value=m.value
         )
         rows.append(
             store.build_memory_version_row(
                 source,
                 org=org,
-                namespace=target_namespace,
+                namespace=namespace,
+                **labels.label_columns(label),
                 agent=agent,
                 actor=actor or m.actor,
                 source_class="imported",
@@ -200,15 +217,52 @@ def restore_rows(
     return rows
 
 
+def row_label(m: Any) -> LabelSet:
+    """A payload row's label: its entries and removals, as the write that stored it
+    computed them."""
+    return _label(m.input_namespaces, m.reach_removed)
+
+
+def _label(entries: Iterable[str], removed: Iterable[str]) -> LabelSet:
+    # The writer rule and kind are no part of a stored label: only the audit row names them.
+    return LabelSet(tuple(sorted(set(entries))), tuple(sorted(set(removed))), "person", "person")
+
+
+async def record_labels(
+    org: str, target: str, rows: Sequence[Mapping[str, Any]], *, actor: str
+) -> None:
+    """Store, before a restore's `rows` (as `restore_rows` builds them), each label set
+    they carry under the target's shadow and each removal entry in the target's summary
+    (`labels.record_write`): a row whose entry the summary lacks would be served to the
+    readers its removal leaves out. A labelled row waits for every live build to store
+    labelled rows, and a removal for every build to apply removals: 503
+    `rollout_incomplete` until then, with nothing written."""
+    found = {_label(r["input_namespaces"], r["reach_removed"]) for r in rows}
+    carried = sorted(
+        (label for label in found if labels.carries_label(label)),
+        key=lambda label: (label.entries, label.reach_removed),
+    )
+    entries = any(label.entries for label in carried)
+    removals = any(label.reach_removed for label in carried)
+    if (entries and not await namespace_labels.label_writes_ready()) or (
+        removals and not await namespace_labels.removals_ready()
+    ):
+        raise run_reads.rollout_incomplete()
+    for label in carried:
+        await labels.record_write(org, target, label, actor=actor)
+
+
 async def without_erased(
     org: str, namespace: str, memories: Sequence[Any]
 ) -> tuple[list[Any], int]:
     """The snapshot's memories a restore into `namespace` writes, and how many it leaves
-    out: under Postgres, those an erasure removed from it while their deletion evidence
-    is kept, whose rows cannot be told from a stale writer's."""
+    out: under Postgres, those an erasure removed from it or from its derived shadow while
+    their deletion evidence is kept, whose rows cannot be told from a stale writer's."""
     if not pg.enabled() or not memories:
         return list(memories), 0
-    erased = await pg_memory.erased_ids(org, namespace, [m.memory_id for m in memories])
+    ids = [m.memory_id for m in memories]
+    erased = await pg_memory.erased_ids(org, namespace, ids)
+    erased |= await pg_memory.erased_ids(org, naming.shadow_of(namespace), ids)
     kept = [m for m in memories if m.memory_id not in erased]
     return kept, len(memories) - len(kept)
 

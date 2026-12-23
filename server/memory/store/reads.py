@@ -843,6 +843,40 @@ async def memory_rows_by_identity_keys(
     return {identity_key(r): _hydrate(r) for r in rows}
 
 
+# What a write's label is decided by of a key's head (`label_heads_by_identity_keys`).
+_LABEL_HEAD_COLUMNS = (
+    "org, namespace, agent, user_id, session_id, memory_key, version, input_namespaces, "
+    "label_set_id, reach_removed"
+)
+
+
+async def label_heads_by_identity_keys(
+    keys: Sequence[IdentityKey], *, ch: _CHClient | None = None
+) -> dict[IdentityKey, dict[str, Any]]:
+    """The live head of each of N exact identity keys, as `memory_rows_by_identity_keys`
+    reads it with sequential consistency, with only what a write's label is decided by:
+    the identity, `version`, `input_namespaces`, `label_set_id` and `reach_removed`, no
+    value. Keyed by the six-tuple; a key with no live head is absent. Under Postgres, the
+    authority's heads."""
+    if not keys:
+        return {}
+    if pg.enabled():
+        return await pg_memory.label_heads_by_keys(keys)
+    rows = await query_all_sliced(
+        ch or _default_client(),
+        f"""SELECT {_LABEL_HEAD_COLUMNS}
+        FROM loom.memory FINAL
+        PREWHERE (org, namespace, agent, user_id, session_id, memory_key)
+                 IN {{keys:{_IDENTITY_KEY_TUPLE}}}
+        WHERE tombstoned_at IS NULL
+        {_SEQUENTIAL}
+        """,
+        {"keys": list(keys)},
+        "keys",
+    )
+    return {identity_key(r): r for r in rows}
+
+
 _GUIDANCE_COLUMNS = (
     "memory_id",
     "version",
@@ -1060,9 +1094,10 @@ async def key_heads_across_sessions(
 ) -> list[dict[str, Any]]:
     """The newest version of each of `memory_keys` across the sessions of the identity
     `(org, namespace, agent, user_id)` that `scope` may read, tombstones and every status
-    included: `memory_key`, `deleted`, `head_status`, `head_sha256`, `head_sensitivity`.
-    Sequentially consistent, since a write decides on the answer; under Postgres, the
-    authority's heads."""
+    included: `memory_key`, `deleted`, `head_status`, `head_sha256`, `head_sensitivity`, and
+    `head_version`, `head_label_set_id` and `head_reach_removed`, which a caller judges under
+    the request's label scope. Sequentially consistent, since a write decides on the answer;
+    under Postgres, the authority's heads."""
     if not memory_keys:
         return []
     if pg.enabled():
@@ -1084,7 +1119,10 @@ async def key_heads_across_sessions(
                argMax(tombstoned_at IS NOT NULL, version) AS deleted,
                argMax(status, version) AS head_status,
                argMax(content_sha256, version) AS head_sha256,
-               argMax(sensitivity, version) AS head_sensitivity
+               argMax(sensitivity, version) AS head_sensitivity,
+               max(version) AS head_version,
+               argMax(label_set_id, version) AS head_label_set_id,
+               argMax(reach_removed, version) AS head_reach_removed
         FROM loom.memory
         WHERE org = {{org:String}}
           AND namespace = {{ns:String}}

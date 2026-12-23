@@ -356,6 +356,13 @@ restores one and rolls back.
 | `namespace.restore`  | `VIEWER` on a fresh target, `ADMIN` on an existing one | writes a snapshot payload into `target_namespace` (optionally `rebind_agent`); idempotent by `snapshot_id`. Rows keep `version`, `content_sha256` and the attestation columns, so `verified_by` stays; a payload value its column cannot hold (a memory id that is not a UUID) is refused with 422, and so is a memory value nested more than 100 arrays and objects deep, which `memory.set` refuses too: that 422 names the memory. A collection is refused: its snapshot restores into a plain namespace |
 | `namespace.rollback` | `ADMIN`                                                | returns every memory head (or `memory_keys`) to the version it had at `as_of`: reinstates the older version as the new head, tombstones keys created after it. Dry run by default (`dry_run=false` applies); at most `max_keys` per call (`truncated` says when to call again)                                                                                                                                                                                                                              |
 
+A snapshot holds the labelled rows of the namespace's derived shadow its caller may
+read, each with its label entries and removals, and a restore stores such a row in the
+target's shadow under the same label, with its label set and removal entries stored first
+([labels](../architecture/labels.md#snapshots-restores-and-transfers)). A restore of a
+labelled row answers 503 `rollout_incomplete` until every replica runs a build that stores
+labelled rows.
+
 A snapshot row keeps the namespace and id a copy was made from only when the caller
 reads that namespace, and its audit tail names a copy's source to the same callers; for
 any other caller the row carries no lineage, and a restore stores it as an uncopied row.

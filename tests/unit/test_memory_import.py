@@ -28,9 +28,11 @@ from server.memory.api.models_bulk import (
     REJECTED_BEFORE,
     MemoryBulkSetInput,
     _BulkSetEntry,
+    _BulkSetResult,
 )
 from server.memory.api.models_import import MAX_IMPORT_ENTRIES, MemoryImportInput
 from server.memory.app import bulk_set as _bulk_set_mod
+from server.memory.app import labels
 from server.memory.app import memory_import as _import_mod
 from server.memory.app.memory_import import handle_memory_import
 from server.memory.domain.conflicts import ConflictPeer, ConflictResult
@@ -497,6 +499,18 @@ async def test_a_text_repeated_in_one_request_is_written_once(harness) -> None:
     assert [(r["memory_key"], r["category_id"]) for r in links] == [(out.results[0].key, "cat-1")]
 
 
+@pytest.mark.asyncio
+async def test_a_repeat_counts_once_among_the_labels_applied(harness) -> None:
+    """Fails when `labels_applied` counts a repeat, whose label is never computed: only
+    the first entry of a text is labelled."""
+    ch = _StoreCH()
+    harness(ch)
+    item = {"value": "Dog is Biscuit.", "labels": []}
+    out = await handle_memory_import(_input(item, item, {"value": "Cat is Tom."}))
+    assert _outcomes(out) == [("written", ""), ("skipped", "repeated"), ("written", "")]
+    assert out.labels_applied == 1
+
+
 def test_a_repeat_with_other_labels_is_refused() -> None:
     """A repeat is not written again, so labels it adds would be dropped."""
     with pytest.raises(pydantic.ValidationError, match="entries 0 and 1"):
@@ -510,6 +524,7 @@ async def test_a_repeat_of_a_refused_entry_is_refused_as_it_was(harness) -> None
     harness(ch, blacklist="launch code")
     out = await handle_memory_import(_input({"value": secret}, {"value": secret}))
     assert _outcomes(out) == [("refused", "blacklist"), ("refused", "blacklist")]
+    assert out.results[0].message == out.results[1].message
     assert out.totals.refused == 2 and ch.rows_for("loom.memory") == []
 
 
@@ -1025,6 +1040,39 @@ async def test_a_registered_category_is_linked_and_an_unregistered_one_noted(har
 
 
 @pytest.mark.asyncio
+async def test_the_batchs_audit_row_names_each_entrys_declaration(
+    harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an entry the batch writes leaves its label's declaration out of the
+    call's audit row: a bot's `labels: []` there would be audited nowhere, where the same
+    write alone records it on its receipt."""
+    from server.memory.domain.labels import LabelSet
+
+    rec = harness(_StoreCH())
+    computed = LabelSet((), (), "bot", "service_account")
+    external = LabelSet((), (), "bot", "service_account", declaration="external")
+
+    async def entry_label(ctx: Any, declared: labels.Declared, **_: Any) -> LabelSet:
+        return external if declared.labels == () else computed
+
+    monkeypatch.setattr(labels, "entry_label", entry_label)
+    out = await handle_memory_import(
+        _input({"value": "Dog is Biscuit.", "labels": []}, {"value": "Cat is Miso."})
+    )
+    assert _outcomes(out) == [("written", ""), ("written", "")]
+    subject = dict(rec.audits)["memory.bulk_set"]["subject"]
+    assert (subject["writer_rule"], subject["writer_kind"]) == ("bot", "service_account")
+    assert subject["labels"] == {
+        import_key("Dog is Biscuit."): {
+            "label_checked": True,
+            "label_unchecked_reason": "",
+            "declaration": "external",
+            "derived_from_run": "",
+        }
+    }
+
+
+@pytest.mark.asyncio
 async def test_a_rerun_links_a_category_registered_since(harness) -> None:
     ch = _StoreCH()
     harness(ch)
@@ -1331,3 +1379,96 @@ async def test_a_suite_refusal_reads_refused_checks_required(harness) -> None:
     ]
     assert out.totals.model_dump() == {"written": 1, "held": 0, "skipped": 0, "refused": 2}
     assert [json.loads(r["value"]) for r in ch.rows_for("loom.memory")] == [free_text]
+
+
+async def test_a_key_is_judged_against_the_version_its_writer_is_served(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an import skips an entry against a shadow version its writer may not
+    read, which would confirm that text exists under a label, or keeps an older version
+    over the newer one it is served."""
+    from server.core import label_scope
+
+    heads = {
+        "c": [
+            {"memory_key": "newer-apart", "deleted": False, "head_version": 1},
+            {"memory_key": "hidden", "deleted": True, "head_version": 4},
+            {"memory_key": "gone", "deleted": True, "head_version": 2},
+        ],
+        "c~derived": [
+            {
+                "memory_key": "newer-apart",
+                "deleted": False,
+                "head_version": 5,
+                "head_label_set_id": 7,
+            },
+            {"memory_key": "hidden", "deleted": False, "head_version": 6, "head_label_set_id": 9},
+        ],
+    }
+
+    async def key_heads(org: str, ns: str, *_: Any, **__: Any) -> list[dict[str, Any]]:
+        return heads[ns]
+
+    async def scope(org: str, targets: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=("c",), shadows={"c~derived": (7,)})
+
+    monkeypatch.setattr(memory_repo, "key_heads_across_sessions", key_heads)
+    monkeypatch.setattr(label_scope, "scope", scope)
+    body = MemoryImportInput(org="acme", namespace="c", agent="a", entries=[{"value": "x"}])
+    got = await _import_mod._key_heads(body, ["newer-apart", "hidden", "gone"], None)
+    assert sorted((h["memory_key"], h["namespace"], h["version"]) for h in got) == [
+        ("gone", "c", 2),
+        ("hidden", "c", 4),
+        ("newer-apart", "c~derived", 5),
+    ]
+
+
+async def test_a_key_is_read_under_the_namespace_alone_when_no_shadow_set_is_served(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an import reads its keys under the derived shadow for a writer whose
+    label scope admits no label set there: no version under it can be served, and each
+    read is a sequentially consistent statement."""
+    from server.core import label_scope
+
+    read: list[str] = []
+
+    async def key_heads(org: str, ns: str, *_: Any, **__: Any) -> list[dict[str, Any]]:
+        read.append(ns)
+        return [{"memory_key": "k", "deleted": False, "head_version": 3}]
+
+    async def scope(org: str, targets: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=("c",))
+
+    monkeypatch.setattr(memory_repo, "key_heads_across_sessions", key_heads)
+    monkeypatch.setattr(label_scope, "scope", scope)
+    body = MemoryImportInput(org="acme", namespace="c", agent="a", entries=[{"value": "x"}])
+    got = await _import_mod._key_heads(body, ["k"], None)
+    assert read == ["c"]
+    assert [(h["memory_key"], h["namespace"], h["version"]) for h in got] == [("k", "c", 3)]
+
+
+def test_a_refused_entry_says_why_as_its_write_does() -> None:
+    """Fails when a refused import entry answers its reason alone, dropping the code or
+    the text the bulk result carries (a quota, the namespaces a label names)."""
+    said = "QUOTA_EXCEEDED: the org holds its most memories"
+    result = _BulkSetResult(memory_key="k", version=0, conflict_verdict="write_refused", next=said)
+    assert _import_mod._entry_outcome("k", result, None) == (
+        "refused",
+        "write_refused",
+        "",
+        said,
+    )
+    wide = _BulkSetResult(
+        memory_key="k", version=0, conflict_verdict="label_too_wide", next="names 9: r1, r2"
+    )
+    assert _import_mod._entry_outcome("k", wide, None).message == "names 9: r1, r2"
+    written = _BulkSetResult(memory_key="k", version=3, next="stored")
+    assert _import_mod._entry_outcome("k", written, None).message == ""
+
+
+def test_an_import_takes_no_more_entries_than_a_call_writes_alone() -> None:
+    """Fails when an import may send more entries than one bulk call writes alone for
+    their labels: the import has no reason for an entry refused past that bound, and
+    would answer it `skipped`."""
+    assert MAX_IMPORT_ENTRIES <= labels.ALONE_MAX

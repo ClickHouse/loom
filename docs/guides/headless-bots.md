@@ -541,21 +541,35 @@ served only to a reader of every namespace it names; its answer lists them in
 [Run reads](../features/runs.md#labelling-a-write-from-its-run) has the full rules, and
 [labels](../architecture/labels.md#storing-a-labelled-write) how the row is stored.
 
-### Ingest writes and derived sources
+### Bulk writes
 
-The bulk writes take the same fields on each entry, and label each entry on its own: an
-entry whose label is refused answers that refusal on its own result, and the other
-entries are stored. Each result carries `label_checked` and `input_namespaces`, and
-`memory.import` answers how many entries' `labels` it applied in `labels_applied`.
+`memory.bulk_set`, `memory.import` and `knowledge.bulk_add` take the same fields on each
+entry, and label each entry on its own: an entry whose label is refused answers that
+refusal on its own result, and the other entries are stored. Each result carries
+`label_checked` and `input_namespaces`, and each op answers in `labels_applied` how many
+entries sent `labels` and had their label computed from them; a server a release behind
+answers none, and the SDKs then raise `NotAppliedError` for a call whose entries sent any
+label field. An entry whose label names a namespace is stored as a single write, four
+keys at once, so a call of `memory.bulk_set` or `knowledge.bulk_add` writes the first 200
+of them and refuses each one past them `labelled_entries_over_limit` on its own result:
+send those again in another call.
+
+### Ingest writes and derived sources
 
 A source worker's upload (`knowledge.source.worker.put`) is an ingest write: it stores
 what the upstream holds, so it declares `labels: []` for itself while neither its run nor
-its token recorded a read, and is stored unlabelled with the declaration `implicit`. Once
-the worker's run or token read a namespace, that read labels the upload, as it would any
-write. A source registered as `derived` carries content built from Loom reads: each of
-its uploads sends `labels` (`[]` for one from outside Loom) or `derived_from_run`, and one
-that sends neither is refused 422 `derivation_required` with `cause: derived_source`,
-while the turn goes on.
+its token recorded a read, and is stored unlabelled with the declaration `implicit`,
+which its audit row records. Once the worker's run or token read a namespace, that read
+labels the upload, and an upload whose label names a namespace is refused (422
+`label_too_wide` with `cause: source_copy`, or `derived_from_mirror` on a mirrored
+source): a copy is stored in the source's namespace, never apart. An upload is labelled
+only where its copy is about to be written: one answered `unchanged` or `over_cap` reads
+no run record, and one whose write is then refused (`over_budget`, a required suite)
+counts no declaration. A source whose stored options mark it `derived` carries
+content built from Loom reads: each of its uploads sends `labels` (`[]` for one from
+outside Loom) or `derived_from_run`, and one that sends neither is refused 422
+`derivation_required` with `cause: derived_source`, while the turn goes on. No
+registration op sets that option yet.
 
 ## 5. When the bot is quiet
 

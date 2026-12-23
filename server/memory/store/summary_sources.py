@@ -8,11 +8,13 @@ from collections.abc import Mapping
 from typing import Any
 from uuid import uuid4
 
-from server.core import lease_writes, pg, pg_lease, rmt_carry
+from server.core import label_scope, lease_writes, pg, pg_lease, rmt_carry
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now
 from server.core.errors import BackendUnavailableError
+from server.core.label_scope import LabelScope
 from server.core.repo_base import _CHClient
+from server.memory.domain.labels import derivable
 from server.memory.domain.sensitivity import value_reads_high
 from server.memory.domain.summary_provenance import render_summary, source_text
 from server.memory.store import blacklist_policy, pg_memory
@@ -85,13 +87,26 @@ async def _source_heads(
         return await memory_rows_by_identity_keys(keys, ch=ch, sequential=True, max_value_chars=cap)
 
 
+def _usable(source: MemoryRow, scope: LabelScope | None) -> bool:
+    """Whether a digest may stand on `source`: a reader's label `scope` admits it, or, for
+    a worker that derives from the digest (None), no label names it and no removal drops it
+    (`labels.derivable`), since what the worker writes carries neither."""
+    if scope is None:
+        columns = ("namespace", "label_set_id", "reach_removed")
+        return bool(derivable([{c: getattr(source, c, None) for c in columns}], gated=False)[0])
+    return label_scope.admits(source, scope)
+
+
 def _verified(
     rows: list[dict[str, Any]],
     heads: Mapping[IdentityKey, MemoryRow],
     *,
     org: str,
     namespace: str,
+    scope: LabelScope | None = None,
 ) -> list[dict[str, Any]]:
+    """The digests of `rows` whose every fact is its source head's current text. A source
+    head `_usable` refuses counts as missing, so the digest is withheld whole."""
     now = naive_utc_now()
     result = []
     for row in rows:
@@ -100,6 +115,8 @@ def _verified(
         texts = []
         for key in row["derived_from"]:
             source = heads.get((org, namespace, *_identity(row), key))
+            if source is not None and not _usable(source, scope):
+                source = None
             text = source_text(source, now=now) if source else None
             if text is None:
                 break
@@ -115,12 +132,17 @@ async def current_summary_sources(
     *,
     org: str,
     namespace: str,
+    scope: LabelScope | None,
 ) -> list[dict[str, Any]]:
-    """Withhold missing, unverifiable and rewritten lineage, including legacy digests."""
+    """Withhold missing, unverifiable and rewritten lineage, including legacy digests. A
+    reader's read passes its label `scope`: a digest one of whose sources the scope does
+    not admit (a removal that lapsed for the reader) is withheld whole. A worker that
+    derives from the digests passes None: a digest with a labelled source or one that
+    carries removals is withheld from it."""
     if not rows:
         return []
     heads = await _source_heads(ch, rows, org=org, namespace=namespace)
-    verified = _verified(rows, heads, org=org, namespace=namespace)
+    verified = _verified(rows, heads, org=org, namespace=namespace, scope=scope)
     if not verified:
         return []
     policy = await blacklist_policy.current_policy().capture(org)
@@ -203,7 +225,9 @@ async def stored_session_digest(
 
 
 async def verified_summary_batch(ch: _CHClient, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Verify a worker batch without mixing source identities across tenants."""
+    """Verify a worker batch without mixing source identities across tenants. The batch
+    feeds a derivation: a digest standing on a source a label names or a removal drops is
+    withheld (`current_summary_sources`)."""
     groups: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     for row in rows:
         if row.get("org") and row.get("namespace"):
@@ -211,7 +235,10 @@ async def verified_summary_batch(ch: _CHClient, rows: list[dict[str, Any]]) -> l
     verified: set[int] = set()
     for (org, namespace), batch in groups.items():
         verified.update(
-            id(r) for r in await current_summary_sources(ch, batch, org=org, namespace=namespace)
+            id(r)
+            for r in await current_summary_sources(
+                ch, batch, org=org, namespace=namespace, scope=None
+            )
         )
     return [row for row in rows if id(row) in verified]
 

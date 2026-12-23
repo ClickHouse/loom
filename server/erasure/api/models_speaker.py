@@ -312,6 +312,25 @@ class SpeakerNamingDecision(BaseModel):
     outcome: Annotated[str, CONTENT]
 
 
+class SpeakerDerivedRow(BaseModel):
+    """A document, memory or shadow row built from the person's items, found through the
+    provenance it records: a document's `derived_from` source, or a memory's
+    `derived_from` edge to an item's address."""
+
+    kind: Literal["document", "memory", "shadow"]
+    # The namespace it is served from: a shadow row's target namespace.
+    namespace: str
+    # A document's address, or a memory's key.
+    key: str
+    memory_id: str = ""  # a memory's or shadow row's
+    # `quotes`: its text holds a run of the person's words from one of its sources;
+    # `names`: it names the person and quotes none of their words.
+    basis: Literal["quotes", "names"]
+    # How it links to the person: the relation and the item address it names.
+    path: str
+    summary: Annotated[str, CONTENT]  # a document's title or a memory's value, cut to 200
+
+
 class SpeakerPreviewNamespace(BaseModel):
     namespace: str
     documents: list[SpeakerPreviewDocument]
@@ -335,6 +354,18 @@ class SpeakerPreviewNamespace(BaseModel):
     code_rows: list[SpeakerCodeRow] = Field(default_factory=list)
     code_rows_more: int = 0
     mirrors: list[SpeakerMirrorLine] = Field(default_factory=list)
+    # The documents, memories and shadow rows built from the person's items listed here
+    # that quote or name them, within the erasure's reach and where the caller may read
+    # them, at most 500 of each kind, each listed once across the blocks. The extractor's
+    # decisions are listed above.
+    derived_rows: list[SpeakerDerivedRow] = Field(default_factory=list)
+    # Derived rows within the erasure's reach that are not listed: past the 500 of their
+    # kind, in a namespace the caller does not administer, or a shadow row whose label the
+    # caller cannot read. Counted, never listed.
+    derived_more: int = 0
+    # Derived rows that quote or name the person outside the erasure's reach (another
+    # namespace, for an admin who is not an org admin): counted and left in place.
+    derived_outside_scope: int = 0
 
 
 class ErasureSpeakerPreviewOutput(AudienceEcho):
@@ -359,6 +390,8 @@ class ErasureSpeakerPreviewOutput(AudienceEcho):
     # and current names and mention forms, then the names given. Answered to the requester
     # only and never stored.
     search_forms: list[str] = Field(default_factory=list)
+    # How the erasure judges derived rows, the same words on every preview and receipt.
+    derived_line: str = ""
 
 
 class ErasureSuppressionsListInput(BaseModel):
@@ -453,6 +486,7 @@ __all__ = [
     "ErasureSuppressionsRemoveOutput",
     "MatchBasis",
     "SpeakerCodeRow",
+    "SpeakerDerivedRow",
     "SpeakerHeld",
     "SpeakerIdentifiersInput",
     "SpeakerMatchedId",

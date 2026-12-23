@@ -1812,11 +1812,14 @@ def steps_to_reopen(residue: Mapping[str, Any] | str | None, scope_type: str) ->
 # A speaker census's keys that are not tables, by the step that owns them: rows below a
 # rewritten head (`versions:<table>`), a purged decision's Postgres rows
 # (`decisions:pg:<table>`), an exclusion rule's note still naming the person
-# (`notes:loom.knowledge_source_rules`), and ledger and spend rollup rows still naming
-# them (`events:<table>`, tables the census does not count in any scope of its own).
+# (`notes:loom.knowledge_source_rules`), ledger and spend rollup rows still naming
+# them (`events:<table>`, tables the census does not count in any scope of its own), and
+# the rows of the derived documents, memories and shadow rows it erased or scrubbed
+# (`derived:<table>`).
 SPEAKER_PREFIXES: dict[str, str] = {
     "versions:": "speaker.purge_versions",
     "decisions:": "speaker.decisions",
+    "derived:": "speaker.derived",
     "notes:": "speaker.rewrite",
     "events:": "speaker.receipts",
 }

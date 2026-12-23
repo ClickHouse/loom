@@ -167,6 +167,14 @@ class ValidationError(LoomServerError):
     `declares_derivation_required` for `derived_from_complete` from a writer not registered
     with `--declares-derivation`, and `person_entry_user` for a write whose label holds a
     person's entry while the request names another `user_id`. Nothing was written.
+    `knowledge.source.worker.put` answers `derivation_required` (cause `derived_source`)
+    for an upload its derived source needs a declaration for, `derived_from_mirror` for a
+    mirror's copy whose label names or drops a namespace, and `label_too_wide` (cause
+    `source_copy`) for a namespace source's copy whose label names one; the turn goes on.
+    `memory.bulk_set`, `memory.import` and `knowledge.bulk_add` answer each of these
+    reasons on the entry it refuses, the others stored, and `labelled_entries_over_limit`
+    on each entry past the first 200 of a `memory.bulk_set` or `knowledge.bulk_add` call to
+    be written alone for their labels, which another call writes.
     `memory.promote` answers it with `reason` `labelled_row` for a row that carries a label
     or a removal: the shared layer carries neither, so the copy would reach readers the
     label leaves out; nothing was written."""
@@ -226,7 +234,8 @@ class LabelTooWideError(ValidationError):
     `cause` says why: `width`, more namespaces after the removals than `limit`
     (`write_label_max_namespaces`); `reads`, a run's record holds more namespaces than a
     label is computed from; `persons`, the reads were made for more than one person
-    (`limit` 1). Not retryable."""
+    (`limit` 1); `source_copy`, a source worker's copy, which is stored in its namespace,
+    names one (`limit` 0). Not retryable."""
 
     def __init__(self, message: str, *, namespaces: Sequence[str], limit: int, cause: str) -> None:
         super().__init__(
@@ -1593,8 +1602,9 @@ class OverloadedError(LoomServerError):
     same reason, retry and text; nothing was stored or served); a `memory.set`,
     `memory.pin` or `knowledge.upsert` whose label names a namespace while a live replica
     runs a build that does not store labelled rows, or whose label drops a namespace for
-    every reader of its target while one does not apply removals (the same reason, retry
-    and text; nothing was written); a `knowledge.source.held` release
+    every reader of its target while one does not apply removals, and a `namespace.restore`
+    of a snapshot row that carries such a label (the same reason, retry and text; nothing
+    was written); a `knowledge.source.held` release
     or purge while a live replica runs a build whose purge of a document's older versions
     deletes the decision (the same reason, retry and text; nothing was written); a
     `knowledge.source.held` call on a mirrored source whose readers could not be checked
@@ -1621,8 +1631,10 @@ class OverloadedError(LoomServerError):
     worker subject, its preview and a pause, a resume or a `discover_org_wide` change of
     an assigned source (`knowledge.source.worker_assign`, `.worker_assign_preview`,
     `.update`), an assignment or its preview with `access: mirrored`, a
-    `knowledge.ingest` of an audio or video upload, and a live source's add, rotate
-    or remove while a live replica lacks the live source tables; a live source's add,
+    `knowledge.ingest` of an audio or video upload, a live source's add, rotate
+    or remove while a live replica lacks the live source tables, and a person erasure
+    (`erasure.request`, scope `speaker`) whose preview record holds a derived document,
+    memory or shadow row; a live source's add,
     rotate or remove while another change of the namespace's live sources holds their
     claim (`retry_after_s` 1; nothing was written); an archive import while the
     org already runs `knowledge_source_archive_jobs_max_per_org` jobs (`reason: "busy"`,

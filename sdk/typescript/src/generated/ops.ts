@@ -6007,6 +6007,9 @@ export interface ErasureListRow {
   documents_rewritten?: number | null;
   turns_removed?: number | null;
   decisions_purged?: number | null;
+  derived_erased?: Record<string, number> | null;
+  derived_scrubbed?: Record<string, number> | null;
+  derived_outside_scope?: number | null;
 }
 
 export interface WaitingOnHold {
@@ -6119,6 +6122,9 @@ export interface SpeakerPreviewNamespace {
   code_rows?: SpeakerCodeRow[];
   code_rows_more?: number;
   mirrors?: SpeakerMirrorLine[];
+  derived_rows?: SpeakerDerivedRow[];
+  derived_more?: number;
+  derived_outside_scope?: number;
 }
 
 export interface SpeakerPreviewDocument {
@@ -6218,6 +6224,16 @@ export interface SpeakerMirrorLine {
   count?: number | null;
 }
 
+export interface SpeakerDerivedRow {
+  kind: "document" | "memory" | "shadow";
+  namespace: string;
+  key: string;
+  memory_id?: string;
+  basis: "quotes" | "names";
+  path: string;
+  summary: string;
+}
+
 export interface ErasureSpeakerPreviewOutput {
   audience?: string | null;
   namespaces: SpeakerPreviewNamespace[];
@@ -6228,6 +6244,7 @@ export interface ErasureSpeakerPreviewOutput {
   truncated?: boolean;
   unchecked_namespaces?: string[];
   search_forms?: string[];
+  derived_line?: string;
 }
 
 export interface ErasureStatusInput {
@@ -6239,6 +6256,11 @@ export interface SourceWithoutReader {
   namespace: string;
   name: string;
   kind: string;
+}
+
+export interface HeldDerived {
+  namespace: string;
+  source_uri: string;
 }
 
 export interface ErasureStatusOutput {
@@ -6276,6 +6298,12 @@ export interface ErasureStatusOutput {
   found_after_preview?: number | null;
   name_only_not_erased?: number | null;
   deleted_documents_purged?: number | null;
+  derived_erased?: Record<string, number> | null;
+  derived_scrubbed?: Record<string, number> | null;
+  derived_outside_scope?: number | null;
+  held_derived?: HeldDerived[] | null;
+  held_sentence?: string | null;
+  derived_line?: string | null;
 }
 
 export interface ErasureSuppressionsListInput {
@@ -7427,6 +7455,7 @@ export interface KnowledgeEntryRefusal {
   reason?: string;
   refused_action?: string;
   declared?: string;
+  message?: string;
 }
 
 export interface KnowledgeBulkAddOutput {
@@ -7437,6 +7466,7 @@ export interface KnowledgeBulkAddOutput {
   outcomes?: KnowledgeBulkEntryOutcome[] | null;
   sources_linked?: number | null;
   replaces_linked?: number | null;
+  labels_applied?: number | null;
   embedding_model: string;
   embedding_dim: number;
 }
@@ -13695,6 +13725,7 @@ export interface MemoryBulkSetOutput {
   unchecked?: number;
   retyped?: string[];
   identity_duplicates?: Record<string, string>;
+  labels_applied?: number;
   stage_ms?: Record<string, number>;
 }
 
@@ -14446,7 +14477,7 @@ export interface BulkSetEntry {
   evidence?: string;
   grounding?: string;
   sensitivity?: "" | "low" | "medium" | "high";
-  /** Items this entry was derived from, as memory:<namespace>/<key> or knowledge:<namespace>/<source_uri>; each one the writer reads joins the entry's label. Default */
+  /** Items this write was derived from, as memory:<namespace>/<key> or knowledge:<namespace>/<source_uri>; each one the writer reads joins the label. Default none. */
   derived_from?: string[] | null;
 }
 
@@ -15816,7 +15847,7 @@ export interface MemoryImportEntry {
   source_trace?: string;
   category?: string;
   sensitivity?: "" | "low" | "medium" | "high";
-  /** Items this entry was derived from, as memory:<namespace>/<key> or knowledge:<namespace>/<source_uri>; each one the writer reads joins the entry's label. Default */
+  /** Items this write was derived from, as memory:<namespace>/<key> or knowledge:<namespace>/<source_uri>; each one the writer reads joins the label. Default none. */
   derived_from?: string[] | null;
 }
 
@@ -15848,9 +15879,10 @@ export interface MemoryImportResult {
   index: number;
   key: string;
   outcome: "written" | "held" | "skipped" | "refused";
-  reason?: "" | "blacklist" | "blacklist_unchecked" | "pinned" | "locked" | "pinned_peer" | "checks_required" | "review_required" | "merge" | "identity_duplicate" | "unchanged" | "deleted" | "superseded" | "rejected" | "proposed" | "revised" | "sensitivity_kept" | "repeated" | "unknown" | "duplicate" | "conflicted" | "refines" | "derivation_required" | "derivation_unknown" | "derived_from_mirror" | "label_too_wide" | "label_shadow" | "declares_derivation_required" | "person_entry_user";
+  reason?: "" | "blacklist" | "blacklist_unchecked" | "pinned" | "locked" | "pinned_peer" | "checks_required" | "review_required" | "merge" | "identity_duplicate" | "unchanged" | "deleted" | "superseded" | "rejected" | "proposed" | "revised" | "sensitivity_kept" | "repeated" | "unknown" | "duplicate" | "conflicted" | "refines" | "derivation_required" | "derivation_unknown" | "derived_from_mirror" | "label_too_wide" | "label_shadow" | "declares_derivation_required" | "person_entry_user" | "write_refused";
   held_by?: string;
   content_sha256?: string;
+  message?: string;
   note?: "" | "category_unregistered" | "category_refused" | "category_not_linked" | "category_rescinded";
 }
 
@@ -19076,6 +19108,8 @@ export interface SnapshotMemoryRow {
   expire_reason?: string;
   files?: string[];
   concepts?: string[];
+  input_namespaces?: string[];
+  reach_removed?: string[];
 }
 
 export interface SnapshotTypeRow {
@@ -25061,7 +25095,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "instance.transfer.list", group: "instance", method: "transferList", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: false, replays: false },
   { name: "knowledge.access.explain", group: "knowledge", method: "accessExplain", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: false, replays: false },
   { name: "knowledge.add", group: "knowledge", method: "add", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 115, audit: false, readOnly: false, appliedFields: {"change_note": "", "decisions": "", "derived_from": "", "expected_draft_sha256": "", "expected_revision": "outcome", "replaces": "", "audience": "audience"} },
-  { name: "knowledge.bulk_add", group: "knowledge", method: "bulkAdd", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 2000, audit: false, readOnly: false, appliedFields: {"entries[].derived_from": "sources_linked", "entries[].expected_revision": "outcomes", "entries[].replaces": "replaces_linked", "audience": "audience"} },
+  { name: "knowledge.bulk_add", group: "knowledge", method: "bulkAdd", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 2000, audit: false, readOnly: false, appliedFields: {"entries[].derived_from": "sources_linked", "entries[].derived_from_complete": "labels_applied", "entries[].derived_from_run": "labels_applied", "entries[].expected_revision": "outcomes", "entries[].labels": "labels_applied", "entries[].replaces": "replaces_linked", "audience": "audience"} },
   { name: "knowledge.bulk_delete", group: "knowledge", method: "bulkDelete", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 500, audit: true, readOnly: false },
   { name: "knowledge.catalog", group: "knowledge", method: "catalog", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 500, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },
   { name: "knowledge.citations.check", group: "knowledge", method: "citationsCheck", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true, appliedFields: {"include_turns": "", "audience": "audience"} },
@@ -25184,7 +25218,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.backlinks", group: "memory", method: "backlinks", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },
   { name: "memory.brief", group: "memory", method: "brief", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 4000, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },
   { name: "memory.bulk_get", group: "memory", method: "bulkGet", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 80, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage", appliedFields: {"audience": "audience"} },
-  { name: "memory.bulk_set", group: "memory", method: "bulkSet", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 300, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
+  { name: "memory.bulk_set", group: "memory", method: "bulkSet", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 300, audit: false, readOnly: false, appliedFields: {"entries[].derived_from": "labels_applied", "entries[].derived_from_complete": "labels_applied", "entries[].derived_from_run": "labels_applied", "entries[].labels": "labels_applied", "audience": "audience"} },
   { name: "memory.chain", group: "memory", method: "chain", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },
   { name: "memory.changes", group: "memory", method: "changes", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true },
   { name: "memory.clear", group: "memory", method: "clear", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 600, audit: true, readOnly: false },
@@ -25217,7 +25251,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.get_by_id", group: "memory", method: "getById", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 50, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage", appliedFields: {"audience": "audience"} },
   { name: "memory.health", group: "memory", method: "health", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 400, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },
   { name: "memory.history", group: "memory", method: "history", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },
-  { name: "memory.import", group: "memory", method: "import", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false, appliedFields: {"entries[].labels": "labels_applied"} },
+  { name: "memory.import", group: "memory", method: "import", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false, appliedFields: {"entries[].derived_from": "labels_applied", "entries[].derived_from_complete": "labels_applied", "entries[].derived_from_run": "labels_applied", "entries[].labels": "labels_applied"} },
   { name: "memory.import_curated", group: "memory", method: "importCurated", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "memory.import_evidence", group: "memory", method: "importEvidence", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "memory.inspect", group: "memory", method: "inspect", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },

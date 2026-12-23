@@ -49,10 +49,12 @@ from server.core.errors import (
     DerivationRequiredError,
     DerivedFromMirrorError,
     LabelTooWideError,
+    LoomServerError,
     ValidationError,
 )
 from server.core.label_scope import RemovalRule
 from server.core.ttl_cache import TtlCache
+from server.knowledge.domain.sources import KnowledgeSource, json_object
 from server.memory.api.models_labels import DERIVED_FROM_REFS_MAX
 from server.memory.app import run_reads
 from server.memory.domain import labels as rules
@@ -70,6 +72,7 @@ from server.memory.domain.run_reads import READS_MAX, RunReads, entry_text
 from server.memory.store import label_sets, label_sets_pg
 from server.memory.store.label_sets import RemovalKey
 from server.observability import metrics, run_context
+from server.observability.invocation import call_transport
 from server.operations.base import Role
 from server.settings import settings
 
@@ -144,6 +147,22 @@ DERIVED_SOURCE_TEXT: Final = (
     "This source carries content built from Loom reads: send labels or derived_from_run "
     "with each entry."
 )
+# The entries of one bulk call written alone for their label, at most; each past them is
+# refused on its own. It is the most sets the Python SDK coalesces into one
+# memory.bulk_set, so no coalesced flush meets it: an SDK of an earlier release reads an
+# entry refused here as a set that changed nothing. Those writes cost what the same sets
+# sent one by one would, and an import (at most `MAX_IMPORT_ENTRIES`) never meets it
+# either.
+# not a setting: the bulk ops' wire contract, held to the SDK's coalescing bound
+ALONE_MAX: Final = 200
+ALONE_MAX_TEXT: Final = (
+    "This entry is stored as a single write for its label, past the first {limit} such "
+    "entries of this call: send it again in another call."
+)
+# The keys of one bulk call whose entries are written alone at once; the entries of one
+# key are written one after another.
+# not a setting: one request's share of the write path, which the pool settings size
+ALONE_AT_ONCE: Final = 4
 # The derived_from items read at once.
 _ITEM_READS: Final = 8
 # A request with no run, or a person's into a target that does not label people's writes.
@@ -217,21 +236,24 @@ class Declared:
         return cls(labels=(), implicit=True)
 
 
-def source_derived(options: Mapping[str, Any]) -> bool:
-    """Whether a source carries content built from Loom reads: its options' `derived`,
-    False when absent."""
-    return options.get("derived") is True
+def source_derived(source: KnowledgeSource) -> bool:
+    """Whether a source carries content built from Loom reads: the `derived` of the
+    options its worker registration stored; False when absent, and for a source with no
+    worker registration."""
+    history = source.worker_history
+    return history is not None and json_object(history.options_json).get("derived") is True
 
 
-def source_entry_declaration(options: Mapping[str, Any], entry: Declares) -> Declared:
-    """The declaration an entry a source carries in is labelled from: its own `labels` and
+def source_entry_declaration(source: KnowledgeSource, entry: Declares) -> Declared:
+    """The declaration an entry `source` carries in is labelled from: its own `labels` and
     `derived_from_run` when it sends either. One that sends neither takes the implicit
-    `labels: []`, unless its source's options say `derived`, which refuses it (422
-    `derivation_required`, cause `derived_source`)."""
+    `labels: []`, unless the source carries content built from Loom reads
+    (`source_derived`), which refuses it (422 `derivation_required`, cause
+    `derived_source`)."""
     if entry.labels is not None or entry.derived_from_run:
         sent = None if entry.labels is None else tuple(entry.labels)
         return Declared(labels=sent, derived_from_run=entry.derived_from_run)
-    if source_derived(options):
+    if source_derived(source):
         raise DerivationRequiredError(DERIVED_SOURCE_TEXT, cause="derived_source")
     return Declared.implicit_empty()
 
@@ -400,10 +422,8 @@ async def _computed(ctx: WriteContext, declared: Declared) -> LabelSet:
                 derived_from_run=declared.derived_from_run,
             )
         raise _refused(out, limit)
-    if out.declaration in ("external", "implicit"):
-        metrics.count_write_label_declared_empty(ctx.op.name, out.declaration)
-    elif out.declaration == "complete":
-        metrics.count_write_derivation_declared_complete(ctx.op.name)
+    if not ctx.op.ingest:
+        count_declaration(ctx.op.name, out)
     if out.token_run_excluded:
         metrics.count_write_token_run_excluded(ctx.op.name)
     if (out.entries and not await namespace_labels.label_writes_ready()) or (
@@ -412,6 +432,16 @@ async def _computed(ctx: WriteContext, declared: Declared) -> LabelSet:
         raise run_reads.rollout_incomplete()
     act = p.act if p.kind == "public_client" else ""
     return dataclasses.replace(out, derived_from_run=declared.derived_from_run, act=act)
+
+
+def count_declaration(op: str, label: LabelSet) -> None:
+    """Count a write of `op` whose label stands on what it declared: `labels: []`, sent
+    (`external`) or an ingest op's own (`implicit`), or `derived_from_complete`. A write
+    counts it when its label is computed; an ingest op, once its copy is stored."""
+    if label.declaration in ("external", "implicit"):
+        metrics.count_write_label_declared_empty(op, label.declaration)
+    elif label.declaration == "complete":
+        metrics.count_write_derivation_declared_complete(op)
 
 
 async def declares_derivation(ctx: WriteContext, p: Principal) -> bool:
@@ -713,6 +743,30 @@ async def key_pair(
     return rules.pair_of(rows, current, own_actor=own_actor, table="loom.memory")
 
 
+async def key_pairs(
+    identity: Identity, memory_keys: Sequence[str]
+) -> dict[str, Pair[dict[str, Any]]]:
+    """`key_pair` for many keys of one identity at once, as a bulk write reads them: each
+    key's live head under the target and under its derived shadow, with its version and
+    label columns alone, in one sequentially consistent read, split by the request's label
+    scope of the target. A key with no live head under either name is absent."""
+    import server.memory.store as memory_repo
+
+    target = naming.target_of(identity.namespace)
+    held = await memory_repo.label_heads_by_identity_keys(
+        [
+            (identity.org, name, identity.agent, identity.user_id, identity.session_id, key)
+            for name in (target, naming.shadow_of(target))
+            for key in dict.fromkeys(memory_keys)
+        ]
+    )
+    rows: dict[str, list[dict[str, Any]]] = {}
+    for key, row in held.items():
+        rows.setdefault(key[5], []).append(row)
+    current = await label_scope.scope(identity.org, [target])
+    return {k: rules.pair_of(r, current, table="loom.memory") for k, r in rows.items()}
+
+
 async def record_pair(
     org: str,
     namespace: str,
@@ -887,14 +941,38 @@ def carries_label(label: LabelSet) -> bool:
     return bool(label.entries or label.reach_removed)
 
 
-async def entry_label(ctx: WriteContext, declared: Declared) -> LabelSet | ValidationError:
-    """`label_for_write` for one entry of a bulk write: its label, or the 422 that refuses
+async def entry_label(
+    ctx: WriteContext, declared: Declared, *, replaced: RowLabel | None = None
+) -> LabelSet | ValidationError:
+    """`label_for_write` for one entry of a bulk write, over the version it replaces when
+    that version is served to the writer (`replaced`): its label, or the 422 that refuses
     that entry alone. A 503 (a record or label state that could not be read, a fleet still
     upgrading) refuses the whole call."""
     try:
-        return await label_for_write(ctx, declared)
+        return await label_for_write(ctx, declared, replaced=replaced)
     except ValidationError as e:
         return e
+
+
+def past_alone_max() -> ValidationError:
+    """The refusal of a bulk entry to write alone (a label that names or drops a namespace,
+    over its own or the version it replaces) past the first `ALONE_MAX` of its call: each
+    is a single write, with its own embedding, check and inserts. It refuses that entry
+    alone, before any write; the call's other entries are stored."""
+    return ValidationError(
+        ALONE_MAX_TEXT.format(limit=ALONE_MAX),
+        reason="labelled_entries_over_limit",
+        limit=ALONE_MAX,
+    )
+
+
+def refusal_text(e: LoomServerError) -> str:
+    """The message of the refusal `e` as the request's transport words it: over MCP its
+    `mcp_message` when it has one, which names only the fields MCP lists."""
+    said = getattr(e, "mcp_message", "")
+    if said and call_transport() == "mcp":
+        return str(said)
+    return str(e.to_detail().get("message") or "")
 
 
 def reply_fields(label: LabelSet) -> dict[str, Any]:
@@ -933,3 +1011,61 @@ def audit_fields(label: LabelSet | None, refs: Sequence[str]) -> dict[str, Any]:
     if refs:
         out["derived_from"] = list(refs[:DERIVED_FROM_REFS_MAX])
     return out
+
+
+# What `audit_fields` says, past the writer rule and kind, of a label computed from the
+# writer's reads alone.
+_FROM_READS: Final[dict[str, Any]] = {
+    "label_checked": True,
+    "label_unchecked_reason": "",
+    "declaration": "",
+    "derived_from_run": "",
+}
+
+
+def bulk_audit_fields(entries: Sequence[tuple[str, LabelSet, Sequence[str]]]) -> dict[str, Any]:
+    """The label fields of a bulk write's one audit row over its stored `entries` (key,
+    label, the references the entry sent in `derived_from`): the writer rule and kind,
+    which are the call's, and by key the other fields (`audit_fields`) of each entry whose
+    label is not computed from the writer's reads alone: one it declared, one stored
+    unchecked, one that cites a run or items."""
+    out: dict[str, Any] = {}
+    declared: dict[str, dict[str, Any]] = {}
+    for key, label, refs in entries:
+        fields = audit_fields(label, refs)
+        out["writer_rule"] = fields.pop("writer_rule")
+        out["writer_kind"] = fields.pop("writer_kind")
+        if fields != _FROM_READS:
+            declared[key] = fields
+    if declared:
+        out["labels"] = declared
+    return out
+
+
+# --- Derived rows ------------------------------------------------------------------------
+
+
+async def derivation_gated() -> bool:
+    """Whether every live build carries a derived row's removals
+    (`label_scope.DERIVED_LABEL_MIGRATION`); an unread fleet answers False. Read once per
+    pass: before it, a row that carries removals feeds no derivation."""
+    return await machines.fleet_at_cached(label_scope.DERIVED_LABEL_MIGRATION)
+
+
+def derive_from[R: Mapping[str, Any]](worker: str, rows: Sequence[R], *, gated: bool) -> list[R]:
+    """The rows of `rows` `worker` may derive from (`rules.derivable`), the rest counted in
+    `loom.labels.derivation_skipped`."""
+    kept, skipped = rules.derivable(rows, gated=gated)
+    if skipped:
+        metrics.count_labels_derivation_skipped(worker, skipped)
+        log.debug("%s: %d labelled row(s) left out of a derivation", worker, skipped)
+    return kept  # type: ignore[return-value]
+
+
+def skips_namespace(worker: str, namespace: str) -> bool:
+    """Whether a derivation pass leaves `namespace` out: a shadow holds only labelled rows,
+    which no derivation reads."""
+    if naming.is_shadow(namespace):
+        log.debug("%s: shadow namespace %s left out", worker, namespace)
+        return True
+    return False

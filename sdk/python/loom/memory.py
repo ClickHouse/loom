@@ -159,7 +159,10 @@ class _SetCoalescer:
     raises the error the same set alone would have raised, and a failed bulk
     request fails every set of its flush still waiting with the same exception.
     The sets the blacklist could not check in the batch go out again in order,
-    in smaller batches."""
+    in smaller batches. A set whose row wrote nothing under a verdict this SDK
+    neither raises nor answers from the row (a refusal for its label, its write
+    alone refused, a verdict newer than this SDK) goes out again alone, in
+    order, and its caller gets what memory.set answers."""
 
     def __init__(self, transport: Any) -> None:
         self._transport = transport
@@ -276,28 +279,30 @@ class _SetCoalescer:
         batch: list[tuple[dict[str, Any], asyncio.Future[dict[str, Any]]]],
     ) -> None:
         # Entries the blacklist could not check go out again in order, in batches the size
-        # of what the last request checked; one unchecked at the front of a request, alone.
+        # of what the last request checked; one unchecked at the front of a request, and
+        # one only a set alone answers, alone, ending the request before it.
         sizes = {id(fut): _value_bytes(entry) for entry, fut in batch}
+        alone: set[int] = set()  # by future: the entries that go out alone
         pending = batch
         room: int | None = None  # the value bytes the last request checked
         while len(pending) > 1:
             size = len(pending) if room is None else _entries_within(pending, sizes, room)
-            if size == 1:
+            size = next((n for n, (_, f) in enumerate(pending[:size]) if id(f) in alone), size)
+            if size <= 1:
                 await self._set_alone(identity, *pending[0])
                 pending = pending[1:]
                 continue
             sent, pending = pending[:size], pending[size:]
             try:
-                unchecked, room = await self._bulk_round(identity, sent, sizes)
+                again, room = await self._bulk_round(identity, sent, sizes, alone)
             except Exception as e:  # noqa: BLE001 — every caller still waiting gets the failure
                 for _, fut in sent + pending:
                     if not fut.done():
                         fut.set_exception(e)
                 return
-            if unchecked and unchecked[0][1] is sent[0][1]:
-                await self._set_alone(identity, *unchecked[0])
-                unchecked = unchecked[1:]
-            pending = unchecked + pending
+            if again and again[0][1] is sent[0][1]:
+                alone.add(id(sent[0][1]))
+            pending = again + pending
         for entry, fut in pending:
             await self._set_alone(identity, entry, fut)
 
@@ -306,10 +311,12 @@ class _SetCoalescer:
         identity: dict[str, str],
         batch: list[tuple[dict[str, Any], asyncio.Future[dict[str, Any]]]],
         sizes: dict[int, int],
+        alone: set[int],
     ) -> tuple[list[tuple[dict[str, Any], asyncio.Future[dict[str, Any]]]], int]:
         """Send `batch` as one memory.bulk_set and answer each entry from its row. Returns
-        the entries the blacklist could not check, in order, and the value bytes (from
-        `sizes`, by future) of the ones it did check."""
+        the entries to send again, in order: those the blacklist could not check, and
+        those only a set alone answers (`_answered_alone`), which it adds to `alone` (by
+        future); and the value bytes (from `sizes`, by future) of the ones it checked."""
         payload: dict[str, Any] = dict(identity)
         payload["entries"] = [entry for entry, _ in batch]
         res = await self._post("/v1/memory.bulk_set", payload)
@@ -323,7 +330,7 @@ class _SetCoalescer:
             held_by_key.setdefault(str(listed.get("memory_key")), []).append(listed)
         proposed = {str(key) for key in res.get("proposed") or []}
         conflicted = {str(key) for key in res.get("conflicted") or []}
-        unchecked: list[tuple[dict[str, Any], asyncio.Future[dict[str, Any]]]] = []
+        again: list[tuple[dict[str, Any], asyncio.Future[dict[str, Any]]]] = []
         checked = 0
         for entry, fut in batch:
             rows = rows_by_key.get(str(entry["memory_key"])) or []
@@ -338,7 +345,11 @@ class _SetCoalescer:
             # taken even for a caller gone: the key's next held entry keeps its own
             held = _next_held(held_by_key, row)
             if row["conflict_verdict"] == "blacklist_unchecked":
-                unchecked.append((entry, fut))
+                again.append((entry, fut))
+                continue
+            if _answered_alone(row):
+                alone.add(id(fut))
+                again.append((entry, fut))
                 continue
             # The blacklist read this entry's value: it was written, matched a pattern, or
             # reached the conflict check. A skipped restatement or a pinned or locked key
@@ -371,7 +382,7 @@ class _SetCoalescer:
             elif row["version"] and row["conflict_verdict"] == "duplicate":
                 row["status"] = "duplicate"
             fut.set_result(row)
-        return unchecked, checked
+        return again, checked
 
     async def _set_alone(
         self, identity: dict[str, str], entry: dict[str, Any], fut: asyncio.Future[dict[str, Any]]
@@ -457,6 +468,24 @@ _COALESCED_REFUSALS: dict[str, tuple[int, str, str]] = {
         "prepare a correction (knowledge.corrections.open) for an admin to accept",
     ),
 }
+# Verdicts of a row that wrote nothing a coalesced set answers from the row: a restatement
+# the server skipped, a merge, an identity duplicate.
+_UNWRITTEN_ANSWERS = frozenset({"clear", "merge", "duplicate"})
+
+
+def _answered_alone(row: dict[str, Any]) -> bool:
+    """Whether only a memory.set of the entry answers its caller as the set asked: its row
+    wrote nothing, under a verdict that is no refusal this SDK raises from the row and none
+    it answers (a refusal for the entry's label, its write alone refused, a verdict newer
+    than this SDK). The caller of an entry the blacklist could not check is answered by
+    the batch that checks it, never here."""
+    verdict = row["conflict_verdict"]
+    return (
+        not row["version"]
+        and verdict not in _UNWRITTEN_ANSWERS
+        and verdict not in _COALESCED_REFUSALS
+    )
+
 
 # The line memory.set alone puts first in `advisories` for a write the namespace's review
 # rule stored as a proposal; a coalesced result of such a write carries it too.

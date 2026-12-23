@@ -3052,7 +3052,9 @@ async def key_heads_across_sessions(
     org: str, namespace: str, agent: str, user_id: str, memory_keys: Sequence[str], *, scope: Any
 ) -> list[dict[str, Any]]:
     """`reads.key_heads_across_sessions` from the authority: the newest head of each key
-    across the identity's sessions in `scope`, tombstones and every status included."""
+    across the identity's sessions in `scope`, tombstones and every status included, with
+    its version and label fields (`head_version`, `head_label_set_id`,
+    `head_reach_removed`)."""
     keys = sorted({k for k in memory_keys if not pg.unstorable(k)})
     if (
         not keys
@@ -3066,7 +3068,9 @@ async def key_heads_across_sessions(
         "SELECT DISTINCT ON (memory_key) memory_key, "
         "row->>'tombstoned_at' IS NOT NULL AS deleted, "
         "coalesce(row->>'status', 'active') AS head_status, content_sha256 AS head_sha256, "
-        "coalesce(row->>'sensitivity', '') AS head_sensitivity "
+        "coalesce(row->>'sensitivity', '') AS head_sensitivity, "
+        "version AS head_version, (row->>'label_set_id')::numeric AS head_label_set_id, "
+        "row->'reach_removed' AS head_reach_removed "
         "FROM loom.memory_current WHERE org = $1 AND namespace = $2 AND agent = $3 "
         f"AND user_id = $4 AND memory_key = ANY($5::text[]){pg_scope_and(scope, args)} "
         "ORDER BY memory_key, version DESC",
@@ -3256,6 +3260,22 @@ async def heads_by_keys(
     return {identity_key(r): _counted(r) for r in rows}
 
 
+async def label_heads_by_keys(keys: Sequence[IdentityKey]) -> dict[IdentityKey, dict[str, Any]]:
+    """`reads.label_heads_by_identity_keys` from the authority: the live head of each exact
+    key, expired ones included, with its identity, `version`, `input_namespaces` and label
+    columns alone; a key with none is absent."""
+    keys = [k for k in keys if not pg.unstorable(k)]
+    if not keys:
+        return {}
+    rows = await pg.fetch(
+        "SELECT c.org, c.namespace, c.agent, c.user_id, c.session_id, c.memory_key, "
+        f"c.version, row->'input_namespaces' AS input_namespaces, {_LABEL_FIELDS} "
+        f"{_EXACT_KEYS} WHERE row->>'tombstoned_at' IS NULL",
+        *_key_arrays(keys),
+    )
+    return {identity_key(r): dict(r) for r in rows}
+
+
 async def key_rows_left(keys: Sequence[IdentityKey]) -> dict[str, int]:
     """The rows of exact keys still in `memory_current` (a deleted head too) and
     `memory_journal`, by table; a table with none is absent."""
@@ -3273,6 +3293,67 @@ async def key_rows_left(keys: Sequence[IdentityKey]) -> dict[str, int]:
         "memory_current": await pg.fetchval("SELECT count(*) " + _EXACT_KEYS, *args),
         "memory_journal": await pg.fetchval(journal, *args),
     }
+    return {table: int(n) for table, n in counts.items() if n}
+
+
+def _holds_text(row: str) -> str:
+    """The predicate that the stored row `row` (a jsonb expression) still holds its text:
+    not redacted, and a value or a sealed one's ciphertext."""
+    return (
+        f"({row}->>'redacted_at' IS NULL "
+        f"AND ({row} ? '{SEALED}' OR coalesce({row}->>'value', '') <> ''))"
+    )
+
+
+# The current heads and the journal revisions of exact keys, each at or below its bound,
+# and the journal revisions of exact (key, memory_id, version) revisions.
+_BOUND_KEYS = (
+    "JOIN unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], "
+    "$7::bigint[]) AS k(org, namespace, agent, user_id, session_id, memory_key, bound) "
+    "USING (org, namespace, agent, user_id, session_id, memory_key)"
+)
+_JOURNAL_REVISIONS = (
+    "FROM loom.memory_journal j JOIN unnest($1::text[], $2::text[], $3::text[], $4::text[], "
+    "$5::text[], $6::text[], $7::uuid[], $8::bigint[]) "
+    "AS k(org, namespace, agent, user_id, session_id, memory_key, memory_id, version) "
+    "USING (org, namespace, agent, user_id, session_id, memory_key, memory_id, version)"
+)
+
+
+async def text_left(
+    ends: Sequence[tuple[IdentityKey, int]], versions: Sequence[tuple[IdentityKey, str, int]] = ()
+) -> dict[str, int]:
+    """What a redaction left on the authority, by table: of each key of `ends` (erased
+    whole, with the version that ended its judged head), its head in `memory_current`
+    while that is at or below the version and not deleted or holding its text, and each
+    `memory_journal` revision of it at or below the version holding its text (a later
+    write is not the erasure's); of `versions` ((key, memory_id, version) a scrub named),
+    each of those revisions holding its text: one statement a table, however many keys.
+    A table with none is absent."""
+    ends = [e for e in ends if not pg.unstorable_key(e[0])]
+    versions = [v for v in versions if not pg.unstorable_key(v[0])]
+    holds = _holds_text(_PAYLOAD_ROW)
+    counts: dict[str, int] = defaultdict(int)
+    if ends:
+        args = [*_key_arrays([k for k, _e in ends]), [int(e) for _k, e in ends]]
+        counts["memory_current"] += await pg.fetchval(
+            f"SELECT count(*) FROM loom.memory_current c {_BOUND_KEYS} "
+            f"WHERE c.version <= k.bound "
+            f"AND (c.row->>'tombstoned_at' IS NULL OR {_holds_text('c.row')})",
+            *args,
+        )
+        counts["memory_journal"] += await pg.fetchval(
+            f"SELECT count(*) FROM loom.memory_journal j {_BOUND_KEYS} "
+            f"WHERE j.version <= k.bound AND {holds}",
+            *args,
+        )
+    if versions:
+        counts["memory_journal"] += await pg.fetchval(
+            f"SELECT count(*) {_JOURNAL_REVISIONS} WHERE {holds}",
+            *_key_arrays([k for k, _m, _v in versions]),
+            [UUID(str(m)) for _k, m, _v in versions],
+            [int(v) for _k, _m, v in versions],
+        )
     return {table: int(n) for table, n in counts.items() if n}
 
 

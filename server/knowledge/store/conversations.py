@@ -11,7 +11,7 @@ import contextlib
 import hashlib
 import json
 import math
-from collections.abc import AsyncIterator, Collection
+from collections.abc import AsyncIterator, Collection, Mapping
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any, NotRequired, TypedDict, cast
@@ -139,6 +139,9 @@ class ThreadRow(TypedDict):
     created_at: datetime
     updated_at: datetime
     agent: str
+    # The title's removals (`ThreadInsertRow`).
+    label_set_id: NotRequired[int]
+    reach_removed: NotRequired[list[str]]
 
 
 class ThreadInsertRow(TypedDict):
@@ -157,6 +160,26 @@ class ThreadInsertRow(TypedDict):
     created_at: datetime
     updated_at: datetime
     tombstoned_at: NotRequired[datetime | None]
+    # The removals of the turns the title was written from (the titler's); a row that
+    # replaces another carries them (`thread_label`).
+    label_set_id: NotRequired[int]
+    reach_removed: NotRequired[list[str]]
+
+
+class ThreadLabel(TypedDict, total=False):
+    """A thread row's label columns: its title's removals."""
+
+    label_set_id: int
+    reach_removed: list[str]
+
+
+def thread_label(row: Mapping[str, Any] | None) -> ThreadLabel:
+    """The label columns a thread row written over `row` keeps: its title's removals, which
+    a write that keeps the title keeps too."""
+    held = label_scope.carried(row or {}, label_scope.DEPENDENT_COLUMNS)
+    return ThreadLabel(
+        label_set_id=int(held["label_set_id"]), reach_removed=list(held["reach_removed"])
+    )
 
 
 class ConversationEmbeddingRow(TypedDict):
@@ -995,7 +1018,9 @@ async def fetch_thread(
     ch: _CHClient | None = None,
 ) -> ThreadRow | None:
     """Return the thread-level metadata row, or None if absent. `agent=None`
-    reads it whoever owns it (a thread is one row per thread_id).
+    reads it whoever owns it (a thread is one row per thread_id). Every row, with its
+    title's removals: a write carries them, and the request path's read
+    (`thread_heads.fetch_thread`) blanks a title its label scope does not admit.
 
     `loom.conversation_threads` is ReplacingMergeTree(updated_at) so
     FINAL collapses earlier (title/metadata) versions; we read the
@@ -1010,7 +1035,8 @@ async def fetch_thread(
         params["agent"] = agent
     row = await ch.query_one(
         f"""
-        SELECT thread_id, title, metadata, run_id, user_id, created_at, updated_at, agent
+        SELECT thread_id, title, metadata, run_id, user_id, created_at, updated_at, agent,
+               label_set_id, reach_removed
         FROM loom.conversation_threads FINAL
         WHERE org = {{org:String}}
           AND namespace = {{ns:String}}
@@ -1121,6 +1147,8 @@ async def untitle_emptied_threads(
                 "title": "",
                 "metadata": without_title_refused(r["metadata"]),
                 "updated_at": max(when, r["updated_at"]),
+                # No title, so none of the removals it carried.
+                "reach_removed": [],
             }
             for r in rows
         ]
@@ -1475,13 +1503,16 @@ async def thread_titles(
     if not thread_ids:
         return {}
     ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "ids": thread_ids}
+    # A title carries the removals of the turns it was written from.
+    names = await label_scope.where(params, org=org, targets=[namespace])
     rows = await ch.query_all(
-        """
+        f"""
         SELECT thread_id, title FROM loom.conversation_threads FINAL
-        WHERE org = {org:String} AND namespace = {ns:String}
-          AND thread_id IN {ids:Array(String)} AND tombstoned_at IS NULL
+        WHERE org = {{org:String}} AND {names}
+          AND thread_id IN {{ids:Array(String)}} AND tombstoned_at IS NULL
         """,
-        params={"org": org, "ns": namespace, "ids": thread_ids},
+        params=params,
     )
     return {str(t["thread_id"]): str(t.get("title") or "") for t in rows}
 
@@ -1960,7 +1991,7 @@ async def titler_candidates(
 
 _THREAD_COLUMNS = (
     "org, namespace, agent, thread_id, title, metadata, run_id, user_id, "
-    "created_at, updated_at, tombstoned_at"
+    "created_at, updated_at, tombstoned_at, label_set_id, reach_removed"
 )
 
 
@@ -1995,12 +2026,14 @@ async def thread_rows(
 async def opening_turns(
     org: str, namespace: str, thread_id: str, *, limit: int, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
-    """The first live user/assistant turns of a thread (any agent), oldest first."""
+    """The first live user/assistant turns of a thread (any agent), oldest first, each with
+    its namespace and label columns, which decide whether a title may be written from it
+    (`labels.derivable`)."""
     ch = ch or _default_client()
     live = _live("org = {o:String} AND namespace = {ns:String} AND thread_id = {tid:String}")
     return await ch.query_all(
         f"""
-        SELECT role, content FROM loom.conversations
+        SELECT role, content, namespace, label_set_id, reach_removed FROM loom.conversations
         WHERE org = {{o:String}} AND namespace = {{ns:String}} AND thread_id = {{tid:String}}
           AND {live} AND role IN ('user', 'assistant')
         ORDER BY ts ASC, msg_id ASC

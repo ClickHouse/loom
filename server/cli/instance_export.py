@@ -516,10 +516,11 @@ def _count(counts: Counts, org: str, ns: str, section: str) -> None:
 async def _memories(
     w: BundleWriter, ch: Any, selected: dict[str, list[str]], counts: Counts
 ) -> tuple[set[tuple[str, str]], set[tuple[str, str]]]:
-    """Every live head of each namespace, as the snapshot payload's rows plus their org
-    and namespace; returns each (org, user id) of an end user they name, and each (org,
-    subject) of a verifier or locker."""
-    from server.core.naming import is_anonymous_user
+    """Every live head of each namespace and of its derived shadow, as the snapshot
+    payload's rows (a labelled row with its entries, which place it on import) plus their
+    org and namespace; returns each (org, user id) of an end user they name, and each
+    (org, subject) of a verifier or locker."""
+    from server.core.naming import is_anonymous_user, shadow_of
     from server.identity.api.models import _SnapshotMemoryRow
     from server.memory.app import snapshot_rows as snap
 
@@ -528,8 +529,8 @@ async def _memories(
     actors: set[tuple[str, str]] = set()
     with w.section("memories") as sink:
         for org, names in selected.items():
-            for ns in names:
-                async for r in memory_heads(ch, org, ns):
+            for ns, name in ((n, stored) for n in names for stored in (n, shadow_of(n))):
+                async for r in memory_heads(ch, org, name):
                     sink.write({"org": org, "namespace": ns, **snap.snapshot_fields(r, keep)})
                     _count(counts, org, ns, "memories")
                     if not is_anonymous_user(user := str(r.get("user_id") or "")):
@@ -585,12 +586,13 @@ async def _documents(
                 # An end user's document stays behind: the writer takes its user from the
                 # caller's token only, so the target could not erase it as theirs. So does
                 # a synced copy while a source of its namespace writes it again or retires it
-                # (`_RESYNCED`).
+                # (`_RESYNCED`), and one that carries removals, which the writer would store
+                # with none (`_NO_REMOVALS`).
                 async for d in stream_rows(
                     ch,
                     "SELECT * FROM loom.documents FINAL WHERE org = {org:String} "
                     "AND namespace = {ns:String} AND superseded_at IS NULL AND user_id = '-' "
-                    f"AND NOT ({synced})",
+                    f"AND NOT ({synced}) AND {_NO_REMOVALS}",
                     {"org": org, "ns": ns, "sync": SYNC_WORKER_ACTOR, "orgs": [org], **resynced},
                 ):
                     if d.get("blob_path") and not d.get("blob_erased_at"):
@@ -682,6 +684,9 @@ _TYPED_LIVE_VALUE = (
     f"WHERE {_SCOPE}) AND {TYPE_HOLDER_SQL})"
 )
 # What the import does not write, counted per namespace: (kind, table, its live rows).
+# A document the import writes: `knowledge.upsert` labels the import's own write, so a
+# document that carries removals (namespaces its readers lose) would land with none.
+_NO_REMOVALS = "empty(reach_removed)"
 _LEFT_BEHIND = (
     # Content
     ("conversations", "loom.conversations", turn_liveness.stamp_sql()),
@@ -696,6 +701,11 @@ _LEFT_BEHIND = (
     # A model gave them, so nothing rebuilds them; those of live values.
     ("entity_types", "loom.entity_type_rows FINAL", _TYPED_LIVE_VALUE),
     ("documents_of_end_users", "loom.documents FINAL", "superseded_at IS NULL AND user_id != '-'"),
+    (
+        "documents_with_removals",
+        "loom.documents FINAL",
+        f"superseded_at IS NULL AND user_id = '-' AND NOT ({_RESYNCED}) AND NOT {_NO_REMOVALS}",
+    ),
     (
         "documents_of_sources",
         "loom.documents FINAL",

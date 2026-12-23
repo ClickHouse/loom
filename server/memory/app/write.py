@@ -132,28 +132,26 @@ def _guard_existing_row(
         input.pinned = True
         return restated, None
     blocker = str(getattr(existing, "memory_id", "") or "")
+    refusal = {
+        "code": "PINNED_CONFLICT",
+        "message": (
+            f"memory.set: {input.memory_key!r} is pinned; a write that does not "
+            "pin never replaces it. Change it with memory.update (keeps the pin) "
+            "or memory.set with pinned=true (re-pins), or store the new fact under its own key."
+        ),
+        "pinned_blocker_id": blocker,
+        "peer_ids": [blocker],
+        "memory_key": input.memory_key,
+    }
     if input.dry_run:
-        return restated, _pinned_dry_run_output(input, blocker, retyped_from)
-    raise HTTPException(
-        status_code=409,
-        detail={
-            "code": "PINNED_CONFLICT",
-            "message": (
-                f"memory.set: {input.memory_key!r} is pinned; a write that does not "
-                "pin never replaces it. Change it with memory.update (keeps the pin) "
-                "or memory.set with pinned=true (re-pins), or store the new fact under its own key."
-            ),
-            "pinned_blocker_id": blocker,
-            "peer_ids": [blocker],
-            "memory_key": input.memory_key,
-        },
-    )
+        return restated, _pinned_dry_run_output(input, blocker, retyped_from, refusal)
+    raise HTTPException(status_code=409, detail=refusal)
 
 
 def _pinned_dry_run_output(
-    input: MemorySetInput, blocker: str, retyped_from: str
+    input: MemorySetInput, blocker: str, retyped_from: str, refusal: dict[str, Any]
 ) -> MemorySetOutput:
-    return MemorySetOutput(
+    out = MemorySetOutput(
         retyped_from=retyped_from,
         version=0,
         pinned=False,
@@ -169,6 +167,8 @@ def _pinned_dry_run_output(
         noop=True,
         dry_run=True,
     )
+    out._refusal = refusal
+    return out
 
 
 async def handle_memory_set_op(input: MemorySetInput) -> MemorySetOutput:
@@ -189,13 +189,21 @@ async def write_label(input: MemorySetInput, op: str) -> LabelSet:
     ctx = labels.WriteContext.current(input.org, input.namespace, op)
     refs = [labels.parse_ref(r) for r in input.derived_from or ()]
     label = await labels.label_for_write(ctx, labels.Declared.of(input, refs))
+    await store_label(input, label)
+    return label
+
+
+async def store_label(input: MemorySetInput, label: LabelSet) -> None:
+    """Make ready `input`'s write under `label`: a label that holds a person's entry makes
+    the row that person's (`user_id`; 422 `person_entry_user` for a write that names
+    another user), and its label set and removal entries are stored first unless the
+    write is a dry run (`labels.record_write`)."""
     if person := await labels.person_user(input.org, label, input.user_id):
         input.user_id = person
     if not input.dry_run:
         await labels.record_write(
             input.org, input.namespace, label, actor=app_provenance.writer_actor() or ""
         )
-    return label
 
 
 async def handle_memory_set(

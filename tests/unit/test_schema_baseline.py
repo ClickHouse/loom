@@ -391,6 +391,8 @@ def test_the_journal_files() -> None:
         "325_audience_gate.sql",
         "332_label_state.sql",
         "358_run_reads.sql",
+        "363_person_erasure_derived_gate.sql",
+        "376_derived_label_columns.sql",
     ]
 
 

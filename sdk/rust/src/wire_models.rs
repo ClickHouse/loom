@@ -3043,7 +3043,10 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         "knowledge.bulk_add",
         &[
             ("entries[].derived_from", "sources_linked"),
+            ("entries[].derived_from_complete", "labels_applied"),
+            ("entries[].derived_from_run", "labels_applied"),
             ("entries[].expected_revision", "outcomes"),
+            ("entries[].labels", "labels_applied"),
             ("entries[].replaces", "replaces_linked"),
             ("audience", "audience"),
         ],
@@ -3272,7 +3275,16 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ("memory.backlinks", &[("audience", "audience")]),
     ("memory.brief", &[("audience", "audience")]),
     ("memory.bulk_get", &[("audience", "audience")]),
-    ("memory.bulk_set", &[("audience", "audience")]),
+    (
+        "memory.bulk_set",
+        &[
+            ("entries[].derived_from", "labels_applied"),
+            ("entries[].derived_from_complete", "labels_applied"),
+            ("entries[].derived_from_run", "labels_applied"),
+            ("entries[].labels", "labels_applied"),
+            ("audience", "audience"),
+        ],
+    ),
     ("memory.chain", &[("audience", "audience")]),
     ("memory.consolidate", &[("audience", "audience")]),
     ("memory.definitions.disputes", &[("audience", "audience")]),
@@ -3289,7 +3301,15 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ("memory.get_by_id", &[("audience", "audience")]),
     ("memory.health", &[("audience", "audience")]),
     ("memory.history", &[("audience", "audience")]),
-    ("memory.import", &[("entries[].labels", "labels_applied")]),
+    (
+        "memory.import",
+        &[
+            ("entries[].derived_from", "labels_applied"),
+            ("entries[].derived_from_complete", "labels_applied"),
+            ("entries[].derived_from_run", "labels_applied"),
+            ("entries[].labels", "labels_applied"),
+        ],
+    ),
     ("memory.import_curated", &[("audience", "audience")]),
     ("memory.inspect", &[("audience", "audience")]),
     ("memory.instructions_plan", &[("audience", "audience")]),
@@ -38235,6 +38255,12 @@ pub struct ErasureListRow {
     pub turns_removed: Option<Integer>,
     #[serde(default = "default_erasure_list_row_decisions_purged")]
     pub decisions_purged: Option<Integer>,
+    #[serde(default = "default_erasure_list_row_derived_erased")]
+    pub derived_erased: Option<std::collections::HashMap<String, Integer>>,
+    #[serde(default = "default_erasure_list_row_derived_scrubbed")]
+    pub derived_scrubbed: Option<std::collections::HashMap<String, Integer>>,
+    #[serde(default = "default_erasure_list_row_derived_outside_scope")]
+    pub derived_outside_scope: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -38762,6 +38788,39 @@ pub struct SpeakerMirrorLine {
     pub count: Option<Integer>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SpeakerDerivedRowKind {
+    #[serde(rename = "document")]
+    Document,
+    #[serde(rename = "memory")]
+    Memory,
+    #[serde(rename = "shadow")]
+    Shadow,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SpeakerDerivedRowBasis {
+    #[serde(rename = "quotes")]
+    Quotes,
+    #[serde(rename = "names")]
+    Names,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SpeakerDerivedRow {
+    pub kind: SpeakerDerivedRowKind,
+    pub namespace: String,
+    pub key: String,
+    #[serde(default = "default_speaker_derived_row_memory_id")]
+    pub memory_id: String,
+    pub basis: SpeakerDerivedRowBasis,
+    pub path: String,
+    pub summary: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct SpeakerPreviewNamespace {
@@ -38788,6 +38847,12 @@ pub struct SpeakerPreviewNamespace {
     pub code_rows_more: Integer,
     #[serde(default = "default_speaker_preview_namespace_mirrors")]
     pub mirrors: Vec<SpeakerMirrorLine>,
+    #[serde(default = "default_speaker_preview_namespace_derived_rows")]
+    pub derived_rows: Vec<SpeakerDerivedRow>,
+    #[serde(default = "default_speaker_preview_namespace_derived_more")]
+    pub derived_more: Integer,
+    #[serde(default = "default_speaker_preview_namespace_derived_outside_scope")]
+    pub derived_outside_scope: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -38806,6 +38871,8 @@ pub struct ErasureSpeakerPreviewOutput {
     pub unchecked_namespaces: Vec<String>,
     #[serde(default = "default_erasure_speaker_preview_output_search_forms")]
     pub search_forms: Vec<String>,
+    #[serde(default = "default_erasure_speaker_preview_output_derived_line")]
+    pub derived_line: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -39034,6 +39101,13 @@ pub struct SourceWithoutReader {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct HeldDerived {
+    pub namespace: String,
+    pub source_uri: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ErasureStatusOutput {
     pub found: bool,
     pub erasure_id: String,
@@ -39101,6 +39175,18 @@ pub struct ErasureStatusOutput {
     pub name_only_not_erased: Option<Integer>,
     #[serde(default = "default_erasure_status_output_deleted_documents_purged")]
     pub deleted_documents_purged: Option<Integer>,
+    #[serde(default = "default_erasure_status_output_derived_erased")]
+    pub derived_erased: Option<std::collections::HashMap<String, Integer>>,
+    #[serde(default = "default_erasure_status_output_derived_scrubbed")]
+    pub derived_scrubbed: Option<std::collections::HashMap<String, Integer>>,
+    #[serde(default = "default_erasure_status_output_derived_outside_scope")]
+    pub derived_outside_scope: Option<Integer>,
+    #[serde(default = "default_erasure_status_output_held_derived")]
+    pub held_derived: Option<Vec<HeldDerived>>,
+    #[serde(default = "default_erasure_status_output_held_sentence")]
+    pub held_sentence: Option<String>,
+    #[serde(default = "default_erasure_status_output_derived_line")]
+    pub derived_line: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -43770,6 +43856,8 @@ pub struct KnowledgeEntryRefusal {
     pub refused_action: String,
     #[serde(default = "default_knowledge_entry_refusal_declared")]
     pub declared: String,
+    #[serde(default = "default_knowledge_entry_refusal_message")]
+    pub message: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -43823,6 +43911,8 @@ pub struct KnowledgeBulkAddOutput {
     pub sources_linked: Option<Integer>,
     #[serde(default = "default_knowledge_bulk_add_output_replaces_linked")]
     pub replaces_linked: Option<Integer>,
+    #[serde(default = "default_knowledge_bulk_add_output_labels_applied")]
+    pub labels_applied: Option<Integer>,
     pub embedding_model: String,
     pub embedding_dim: Integer,
 }
@@ -67558,6 +67648,8 @@ pub struct MemoryBulkSetOutput {
     pub retyped: Vec<String>,
     #[serde(default = "default_memory_bulk_set_output_identity_duplicates")]
     pub identity_duplicates: std::collections::HashMap<String, String>,
+    #[serde(default = "default_memory_bulk_set_output_labels_applied")]
+    pub labels_applied: Integer,
     #[serde(default = "default_memory_bulk_set_output_stage_ms")]
     pub stage_ms: std::collections::HashMap<String, f64>,
 }
@@ -77104,6 +77196,8 @@ pub enum MemoryImportResultReason {
     DeclaresDerivationRequired,
     #[serde(rename = "person_entry_user")]
     PersonEntryUser,
+    #[serde(rename = "write_refused")]
+    WriteRefused,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -77139,6 +77233,8 @@ pub struct MemoryImportResult {
     pub held_by: String,
     #[serde(default = "default_memory_import_result_content_sha256")]
     pub content_sha256: String,
+    #[serde(default = "default_memory_import_result_message")]
+    pub message: String,
     #[serde(default = "default_memory_import_result_note")]
     pub note: MemoryImportResultNote,
 }
@@ -95053,6 +95149,18 @@ pub struct SnapshotMemoryRow {
         deserialize_with = "present_value"
     )]
     pub concepts: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub input_namespaces: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub reach_removed: Option<Vec<String>>,
 }
 impl SnapshotMemoryRow {
     pub fn new(required: SnapshotMemoryRowRequired) -> Self {
@@ -95116,6 +95224,8 @@ impl SnapshotMemoryRow {
             expire_reason: None,
             files: None,
             concepts: None,
+            input_namespaces: None,
+            reach_removed: None,
         }
     }
     pub fn expires_at(mut self, expires_at: impl Into<String>) -> Self {
@@ -95381,6 +95491,20 @@ impl SnapshotMemoryRow {
     }
     pub fn concepts(mut self, concepts: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.concepts = Some(concepts.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn input_namespaces(
+        mut self,
+        input_namespaces: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.input_namespaces = Some(input_namespaces.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn reach_removed(
+        mut self,
+        reach_removed: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.reach_removed = Some(reach_removed.into_iter().map(Into::into).collect());
         self
     }
 }
@@ -95934,6 +96058,10 @@ pub struct NamespaceSnapshotOutputSnapshotMemoryRow {
     pub files: Vec<String>,
     #[serde(default = "default_namespace_snapshot_output_snapshot_memory_row_concepts")]
     pub concepts: Vec<String>,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_memory_row_input_namespaces")]
+    pub input_namespaces: Vec<String>,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_memory_row_reach_removed")]
+    pub reach_removed: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -125849,6 +125977,16 @@ fn default_erasure_list_row_turns_removed() -> Option<Integer> {
 fn default_erasure_list_row_decisions_purged() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_erasure_list_row_derived_erased() -> Option<std::collections::HashMap<String, Integer>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_list_row_derived_scrubbed() -> Option<std::collections::HashMap<String, Integer>>
+{
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_list_row_derived_outside_scope() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_erasure_list_output_next_cursor() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -125975,6 +126113,18 @@ fn default_speaker_mirror_line_count() -> Option<Integer> {
 fn default_speaker_preview_namespace_mirrors() -> Vec<SpeakerMirrorLine> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_speaker_derived_row_memory_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_speaker_preview_namespace_derived_rows() -> Vec<SpeakerDerivedRow> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_speaker_preview_namespace_derived_more() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_speaker_preview_namespace_derived_outside_scope() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_erasure_speaker_preview_output_truncated() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
@@ -125983,6 +126133,9 @@ fn default_erasure_speaker_preview_output_unchecked_namespaces() -> Vec<String> 
 }
 fn default_erasure_speaker_preview_output_search_forms() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_erasure_speaker_preview_output_derived_line() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_erasure_status_output_org() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
@@ -126078,6 +126231,26 @@ fn default_erasure_status_output_name_only_not_erased() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_erasure_status_output_deleted_documents_purged() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_status_output_derived_erased(
+) -> Option<std::collections::HashMap<String, Integer>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_status_output_derived_scrubbed(
+) -> Option<std::collections::HashMap<String, Integer>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_status_output_derived_outside_scope() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_status_output_held_derived() -> Option<Vec<HeldDerived>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_status_output_held_sentence() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_status_output_derived_line() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_suppression_identifier_counts_upstream_ids() -> Integer {
@@ -126551,6 +126724,9 @@ fn default_knowledge_entry_refusal_refused_action() -> String {
 fn default_knowledge_entry_refusal_declared() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_knowledge_entry_refusal_message() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_knowledge_bulk_entry_outcome_refused() -> Option<KnowledgeEntryRefusal> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -126582,6 +126758,9 @@ fn default_knowledge_bulk_add_output_sources_linked() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_bulk_add_output_replaces_linked() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_bulk_add_output_labels_applied() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_catalog_output_audience() -> Option<String> {
@@ -130803,6 +130982,9 @@ fn default_memory_bulk_set_output_identity_duplicates() -> std::collections::Has
 {
     serde_json::from_str("{}").expect("schema default")
 }
+fn default_memory_bulk_set_output_labels_applied() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_memory_bulk_set_output_stage_ms() -> std::collections::HashMap<String, f64> {
     serde_json::from_str("{}").expect("schema default")
 }
@@ -132486,6 +132668,9 @@ fn default_memory_import_result_held_by() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_memory_import_result_content_sha256() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_import_result_message() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_memory_import_result_note() -> MemoryImportResultNote {
@@ -134924,6 +135109,12 @@ fn default_namespace_snapshot_output_snapshot_memory_row_files() -> Vec<String> 
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_namespace_snapshot_output_snapshot_memory_row_concepts() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_memory_row_input_namespaces() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_memory_row_reach_removed() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_namespace_snapshot_output_snapshot_type_row_dedup_threshold() -> Option<f64> {

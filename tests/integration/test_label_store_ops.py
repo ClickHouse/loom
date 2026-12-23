@@ -3,16 +3,20 @@ that requires a token (`test_write_label_rules.served`).
 
 A bot whose run read `r1`, a namespace a reader of the target cannot read, calls each op
 of `label_store_cases.STORE_CASES` into the target: the head row is stored in the target's
-derived shadow with `r1` in its label, and the answer says so. A bulk write labels each
-entry on its own: an entry that declares `labels` is stored under them beside one that
-declares nothing, an entry whose label is too wide or cites a run the writer may not cite
-is refused alone, and an unreadable run record refuses the whole call before any write.
-An import proves its entries' labels with `labels_applied`, on a dry run too. The cases
-read the stored rows from ClickHouse, so they skip under the Postgres authority.
+derived shadow with `r1` in its label, every row stored beside it (embeddings, chunks)
+carries the head's label set, the answer says so, and a person who reads the target and
+`r1` is served the head where a person who reads the target alone is not. A bulk write
+labels each entry on its own: an entry that declares `labels` is stored under them beside
+one that declares nothing, an entry whose label is too wide or cites a run the writer may
+not cite is refused alone, and an unreadable run record refuses the whole call before any
+write. An import proves its entries' labels with `labels_applied`, and its dry run answers
+each entry as the real run does. The cases read the stored rows from ClickHouse, so they
+skip under the Postgres authority.
 """
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Sequence
 from typing import Any
 
@@ -21,7 +25,7 @@ import pytest
 from server.memory.app import run_reads
 from server.memory.domain.import_keys import import_key
 from server.settings import settings
-from tests.integration.label_store_cases import AGENT, STORE_CASES, TEXT
+from tests.integration.label_store_cases import AGENT, STORE_CASES, TEXT, StoreCase
 from tests.integration.test_write_label_rules import (  # noqa: F401 — fixture reuse
     NS,
     World,
@@ -35,6 +39,13 @@ pytestmark = pytest.mark.asyncio
 
 R1 = "r1"
 SHADOW = f"{NS}~derived"
+# The tables of the rows a head of each table stores beside it, found by the head's key,
+# each with whether its read takes FINAL: `loom.chunks` is a plain MergeTree, which refuses
+# it, and a write inserts its chunks once.
+DEPENDENTS = {
+    "loom.memory": (("loom.memory_embeddings", True),),
+    "loom.documents": (("loom.chunks", False),),
+}
 
 
 async def _run_read_r1(w: World, run: str) -> dict[str, str]:
@@ -60,9 +71,34 @@ def _names(entries: Sequence[str]) -> list[str]:
     return sorted(str(e).split("#", 1)[0] for e in entries)
 
 
+async def _label_sets(
+    w: World, table: str, column: str, value: str, *, final: bool = True
+) -> list[int]:
+    """The label set of each stored row of `table` whose `column` is `value`, read with
+    FINAL when `final`."""
+    rows = await w.store.query_all(
+        f"SELECT label_set_id FROM {table}{' FINAL' if final else ''}"
+        f" WHERE org = {{org:String}} AND {column} = {{v:String}}"
+        " SETTINGS select_sequential_consistency = 1",
+        {"org": w.org, "v": value},
+    )
+    return [int(r["label_set_id"]) for r in rows]
+
+
+async def _served(w: World, token: str, case: StoreCase) -> bool:
+    """Whether a read by `token` of the target serves the head `case` stores."""
+    if case.table == "loom.documents":
+        listed = await w.ok(token, "knowledge.list", {"namespace": NS})
+        return case.value in {d["source_uri"] for d in listed["rows"]}
+    op = "memory.get" if case.table == "loom.memory" else "working_memory.get"
+    got = await w.ok(token, op, {"namespace": NS, "agent": AGENT, case.column: case.value})
+    return bool(got["found"])
+
+
 @pytest.mark.parametrize("op", sorted(STORE_CASES))
 async def test_a_bots_write_after_a_restricted_read_is_stored_labelled(
     world: World,  # noqa: F811
+    mint_test_token: Any,
     op: str,
 ) -> None:
     w, case = world, STORE_CASES[op]
@@ -73,6 +109,23 @@ async def test_a_bots_write_after_a_restricted_read_is_stored_labelled(
     answer = case.answer(reply)
     assert (answer["label_checked"], answer["input_namespaces"]) == (True, [R1]), reply
     assert await _heads(w, case.table, case.column, case.value) == [(SHADOW, [R1])]
+    (head_set,) = await _label_sets(w, case.table, case.column, case.value)
+    assert head_set > 0
+    for table, final in DEPENDENTS.get(case.table, ()):
+        stored = await _label_sets(w, table, case.column, case.value, final=final)
+        assert stored and set(stored) == {head_set}, (table, head_set, stored)
+    # p2, a person who reads the target and not `r1`.
+    p2 = mint_test_token(
+        org=w.org,
+        namespaces=[NS],
+        roles=["viewer"],
+        subject="p2",
+        is_service_account=False,
+        session_id=f"s-{uuid.uuid4().hex[:8]}",
+        first_party=True,
+    )
+    assert await _served(w, w.p1, case)
+    assert not await _served(w, p2, case)
 
 
 async def test_each_entry_of_a_bulk_add_is_labelled_on_its_own(
@@ -156,12 +209,15 @@ async def test_an_import_answers_how_many_entries_labels_it_applied(
     assert await _heads(w, "loom.memory", "memory_key", import_key(declared)) == []
     out = await w.ok(w.x, "memory.import", body)
     assert out["labels_applied"] == 2
-    # An experimental op refuses a bot's entry that declares nothing.
-    assert [(r["outcome"], r["reason"]) for r in out["results"]] == [
+    # An experimental op refuses a bot's entry that declares nothing; the dry run answered
+    # each entry as the real run does, the one written alone for its label included.
+    outcomes = [(r["outcome"], r["reason"]) for r in out["results"]]
+    assert outcomes == [
         ("written", ""),
         ("written", ""),
         ("refused", "derivation_required"),
     ], out
+    assert [(r["outcome"], r["reason"]) for r in dry["results"]] == outcomes, dry
     assert out["results"][0]["input_namespaces"] == [R1]
     assert await _heads(w, "loom.memory", "memory_key", import_key(declared)) == [(SHADOW, [R1])]
     again = await w.ok(w.x, "memory.import", body)

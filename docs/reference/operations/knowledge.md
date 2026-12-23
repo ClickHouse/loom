@@ -109,6 +109,7 @@ Batched ingestion: many documents in one CH round-trip.
 | `outcomes` | `list[_KnowledgeBulkEntryOutcome] \| None` | One per entry, in input order: what was done with it. |
 | `sources_linked` | `int \| None` | The documents the `derived_from` lists of the entries written or rebuilt name. |
 | `replaces_linked` | `int \| None` | The documents the `replaces` lists of the entries written or rebuilt name. |
+| `labels_applied` | `int \| None` | How many entries sent `labels` and had their label computed from them. |
 | `embedding_model` | `str` | Embedding model that produced the chunk vectors. |
 | `embedding_dim` | `int` | Dimension of the chunk vectors. |
 

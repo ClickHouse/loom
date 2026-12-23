@@ -5,13 +5,14 @@ from __future__ import annotations
 import json
 import uuid
 from datetime import date, datetime
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, get_args
 
 from pydantic import BaseModel, Field, StringConstraints, field_validator
 
 from server.code.domain.index.remote import OptionalRepoReference
 from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
+from server.core.label_scope import RemovalRule
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
 from server.identity.api.models_attribution import (
@@ -34,12 +35,14 @@ from server.identity.api.models_labels import (
 from server.knowledge.api.models_anchors import DocumentRulesOut
 from server.knowledge.domain.lifecycle import PREFERRED_MAX
 from server.memory.api.models_common import ChecksHeld
+from server.memory.api.models_labels import LABELS_MAX
 from server.memory.domain import curator
 from server.memory.domain.classify_endpoints import ClassifyEndpoint
 from server.memory.domain.code_change import CodeChangePolicy
 from server.memory.domain.curator import Mode as CuratorMode
 from server.memory.domain.proposal_policy import ProposalPolicy
 from server.memory.domain.rerank_names import RerankName
+from server.memory.domain.run_reads import READS_MAX
 from server.operations.base import MCP_HIDDEN, GrantRoleStr
 from server.operations.reply_shape import ReplyChars
 
@@ -838,6 +841,21 @@ class NamespaceMarkSeenOutput(BaseModel):
 UInt32 = Annotated[int, Field(ge=0, lt=2**32)]
 
 
+# A label entry: `<namespace>#<incarnation>`, or a person's `user:<subject>`.
+_LabelEntry = Annotated[
+    str,
+    StringConstraints(max_length=NAMESPACE_MAX_LEN + 24, pattern=r"^(user:\S+|[^#\s]+#\d{1,20})$"),
+]
+# A removal entry: `<namespace>#<incarnation>:<rule>`.
+_RemovalEntry = Annotated[
+    str,
+    StringConstraints(
+        max_length=NAMESPACE_MAX_LEN + 40,
+        pattern=rf"^[^#\s]+#\d{{1,20}}:({'|'.join(get_args(RemovalRule))})$",
+    ),
+]
+
+
 class _SnapshotMemoryRow(BaseModel):
     """One memory row in a snapshot payload: every persisted loom.memory
     column but org, namespace (the restore target supplies them) and
@@ -912,6 +930,15 @@ class _SnapshotMemoryRow(BaseModel):
     expire_reason: Annotated[str, CONTENT] = ""
     files: Annotated[list[str], CONTENT] = Field(default_factory=list, fail_fast=True)
     concepts: Annotated[list[str], CONTENT] = Field(default_factory=list, fail_fast=True)
+    # The row's label (docs/architecture/labels.md): the entries a reader must hold, and
+    # the removal entries of the namespaces its readers lose. A restore stores a row with
+    # entries in the target's derived shadow, as the write that labelled it did.
+    input_namespaces: list[_LabelEntry] = Field(
+        default_factory=list, max_length=LABELS_MAX + 1, fail_fast=True
+    )
+    reach_removed: list[_RemovalEntry] = Field(
+        default_factory=list, max_length=READS_MAX, fail_fast=True
+    )
 
     @field_validator("memory_id")
     @classmethod

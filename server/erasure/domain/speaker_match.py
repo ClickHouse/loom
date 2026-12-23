@@ -549,6 +549,41 @@ def names_person(texts: Sequence[str], needles: Needles) -> bool:
     return any(text_names_person(t, needles) is not None for t in texts)
 
 
+# The kinds of row a person erasure finds through recorded provenance from the person's
+# items, besides the mined decisions: a document whose `derived_from` edge names an item, a
+# memory whose `derived_from` edge points at an item's address, and such a memory stored in
+# a namespace's derived shadow.
+DerivedKind = Literal["document", "memory", "shadow"]
+DERIVED_KINDS: tuple[DerivedKind, ...] = ("document", "memory", "shadow")
+# A person saga's counts of its derived rows: erased and scrubbed by kind, and those
+# outside its reach.
+DERIVED_COUNT_KEYS: tuple[str, ...] = (
+    *(f"derived_{c}_{k}" for c in ("erased", "scrubbed") for k in DERIVED_KINDS),
+    "derived_outside_scope",
+)
+# Why a derived row is listed: it holds a run of the person's words from one of its
+# sources, or, quoting none, it names the person.
+Basis = Literal["quotes", "names"]
+
+
+def text_run_hashes(org: str, texts: Sequence[str]) -> frozenset[str]:
+    """`quote_run_hashes` of every run of QUOTE_RUN words of `texts`: what a derived
+    row's text is matched against a preview record's keyed runs with."""
+    return quote_run_hashes(org, quote_runs(texts))
+
+
+def basis_of(
+    org: str, texts: Sequence[str], run_hashes: Collection[str], needles: Needles
+) -> Basis | None:
+    """Why a derived row is the person's: "quotes" when one of its texts holds a run of
+    the person's words in its sources (`run_hashes`, keyed by `org` as a preview record
+    keeps them, so another org's runs never match), else "names" when a text names the
+    person, else None: the row is kept and not listed."""
+    if run_hashes and not text_run_hashes(org, texts).isdisjoint(run_hashes):
+        return "quotes"
+    return "names" if names_person(texts, needles) else None
+
+
 def mention_count(
     turn_map: TurnMap,
     text: str,
@@ -769,14 +804,18 @@ __all__ = [
     "CHAT_KIND",
     "CODE_HOST_KIND",
     "MAX_SUGGESTIONS",
+    "DERIVED_COUNT_KEYS",
+    "DERIVED_KINDS",
     "QUOTE_RUN",
     "SAMPLE_CHARS",
     "SIMILAR_RATIO",
     "STRONG_BASES",
     "UPSTREAM_KINDS",
+    "Basis",
     "ChangeDoc",
     "ClearPerson",
     "DocMatch",
+    "DerivedKind",
     "DocRole",
     "GoneDoc",
     "HashedPerson",
@@ -784,6 +823,7 @@ __all__ = [
     "PersonKeys",
     "Step",
     "SuppressionEntry",
+    "basis_of",
     "change_lines",
     "edits_unattributed",
     "given_tokens",
@@ -803,6 +843,7 @@ __all__ = [
     "resembles",
     "resolve",
     "role_of",
+    "text_run_hashes",
     "turn_body",
     "turn_sha256",
     "upstream_id_of",

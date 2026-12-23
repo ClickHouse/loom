@@ -1,0 +1,24 @@
+"""The fixed words of a person (speaker) erasure: the same bytes on every preview and
+receipt, on the dashboard, the CLI and `loom call`, whatever the person holds or whoever
+reads them. Pure.
+"""
+
+from __future__ import annotations
+
+from typing import Final
+
+# On every preview and every receipt: how the erasure decides a derived document, memory
+# or shadow row, and what it does to a kept one's earlier versions.
+DERIVED_LINE: Final = (
+    "A derived record is judged against the person's words in the items it records as its "
+    "sources. The confirmation also scrubs the earlier versions of kept derived records "
+    "that quote the person, or that name them when names are included."
+)
+# On every receipt: what a legal hold keeps of the derived documents, whether the person
+# had any there or not.
+HELD_SENTENCE: Final = (
+    "Derived documents under a legal hold, erased or kept, are cleared of the person's words "
+    "when the hold is released; this receipt's residue census does not cover them until then."
+)
+
+__all__ = ["DERIVED_LINE", "HELD_SENTENCE"]

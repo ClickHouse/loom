@@ -8,6 +8,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from server.core import label_scope
 from server.core.errors import caller_text
 from server.core.ttl_cache import TtlCache
 from server.core.vectors.search_settings import vector_search_settings
@@ -154,7 +155,9 @@ async def fetch_session_summaries(
         rows = await ch.query_all(sql, params=params)
         from server.memory.store.summary_sources import current_summary_sources
 
-        rows = await current_summary_sources(ch, rows, org=org, namespace=namespace)
+        # A digest one of whose sources the reader's label scope hides is withheld whole.
+        scope = await label_scope.scope(org, [namespace])
+        rows = await current_summary_sources(ch, rows, org=org, namespace=namespace, scope=scope)
     except Exception as e:  # noqa: BLE001 — the session-summary leg is additive; fail open
         degradations.partial("memory.search", "session_summary_leg_dropped", e)
         log.warning("fetch_session_summaries failed (fail-open): %s", e)
@@ -207,36 +210,43 @@ async def summary_entities_present(ch: Any, org: str, namespaces: list[str]) -> 
 
     Cached per (org, namespaces) for a short TTL — the summary plane changes
     only when the offline worker runs, so brief staleness is fine and the hot
-    path pays at most one small DISTINCT scan per minute. Fail-open to the empty
-    set (the leg simply falls back to its @handle/enrichment seeds)."""
+    path pays at most one small DISTINCT scan per minute. A summary carries the
+    removals of the rows it was built from, so a request whose label scope leaves
+    rows of a namespace out reads past the cache, which holds what every reader of
+    the namespaces reads. Fail-open to the empty set (the leg simply falls back to
+    its @handle/enrichment seeds)."""
     import time
 
     key = (org, tuple(sorted(set(namespaces))))
+    scope = await label_scope.scope(org, key[1])
     now = time.monotonic()
-    cached = _SUMMARY_ENTITY_CACHE.get(key)
+    cached = None if scope.narrows else _SUMMARY_ENTITY_CACHE.get(key)
     if cached is not None and (now - cached[0]) < settings.memory_summary_entity_ttl_s:
         if cached[2]:  # each search served from a failed read names it
             degradations.partial("memory.search", "summary_entities_unread", cached[2])
         return cached[1]
     failure = ""
     try:
+        params: dict[str, Any] = {"org": org}
+        names = label_scope.namespaces_sql(scope, params)
         rows = await ch.query_all(
-            """
+            f"""
             SELECT DISTINCT lower(entity) AS e
             FROM loom.entity_summaries FINAL
-            WHERE org = {org:String}
-              AND namespace IN {ns:Array(String)}
+            WHERE org = {{org:String}}
+              AND {names}
               AND tombstoned_at IS NULL
               AND embedding_dim > 0
             """,
-            params={"org": org, "ns": sorted(set(namespaces))},
+            params=params,
         )
         ents = frozenset(str(r.get("e") or "") for r in rows if r.get("e"))
     except Exception as e:  # noqa: BLE001 — a failed vocabulary read disables the summary gate
         degradations.partial("memory.search", "summary_entities_unread", e)
         log.warning("summary_entities_present failed (fail-open): %s", e)
         ents, failure = frozenset(), caller_text(e)
-    _SUMMARY_ENTITY_CACHE.put(key, (now, ents, failure), started=now)
+    if not scope.narrows:
+        _SUMMARY_ENTITY_CACHE.put(key, (now, ents, failure), started=now)
     return ents
 
 
@@ -268,24 +278,24 @@ async def fetch_entity_summaries(
     ents = sorted({e for e in (entity_filter or []) if e})
     if not ents:
         return []
+    params: dict[str, Any] = {
+        "q": query_vec,
+        "org": org,
+        "uid": user_id or "-",
+        "model": embedding_model,
+        "ents": ents,
+        "n": int(n),
+    }
     where = [
         "org = {org:String}",
-        "namespace = {ns:String}",
+        # A summary carries the removals of the rows it was built from.
+        await label_scope.where(params, org=org, targets=[namespace]),
         "user_id = {uid:String}",
         "embedding_model = {model:String}",
         "embedding_dim > 0",
         "tombstoned_at IS NULL",
         "entity IN {ents:Array(String)}",
     ]
-    params: dict[str, Any] = {
-        "q": query_vec,
-        "org": org,
-        "ns": namespace,
-        "uid": user_id or "-",
-        "model": embedding_model,
-        "ents": ents,
-        "n": int(n),
-    }
     if agent and agent not in ("*", "-"):
         # A named agent reads its own summaries plus the shared ones: rows
         # written with agent '*' are shared by construction (the community

@@ -26,7 +26,13 @@ from server.auth.alias_rows import AliasClaim
 from server.auth.reader_identity import ReaderIdentity
 from server.core import ch, control_state, grant_cache, idempotency
 from server.core.ch_params import chunks
-from server.erasure.app import org_delete, speaker_entries, speaker_saga
+from server.erasure.app import (
+    hold_waits,
+    org_delete,
+    speaker_derived,
+    speaker_entries,
+    speaker_saga,
+)
 from server.erasure.domain.held_scope import include
 from server.erasure.domain.speaker_match import HashedPerson
 from server.erasure.store import census, steps_principals
@@ -292,6 +298,19 @@ async def _speaker_release(client: _SettingsRecorder) -> None:
         await speaker_saga.erase_released("acme", "docs", [doc], erasure_id="e-1", rows=rows)
 
 
+async def _speaker_derived_release(client: _SettingsRecorder) -> None:
+    """The release runners of a person erasure's held derived documents, which read the
+    holds and the rows a release deletes: the whole document, or its quoting revisions."""
+    doc = "doc://acme/notes"
+    rows = [{"source_uri": doc, "decision_keys": ["revision:1"]}]
+    due = hold_waits._INDEX_DUE.set(set())  # as `run_released` calls them
+    try:
+        await speaker_derived.release_scrub("acme", "docs", [doc], erasure_id="e-1", rows=rows)
+        await speaker_derived.release_erase("acme", "docs", [doc], erasure_id="e-1", rows=rows)
+    finally:
+        hold_waits._INDEX_DUE.reset(due)
+
+
 async def _hold_release_residue(client: _SettingsRecorder) -> None:
     """The count of a released document's rows that the release runner reads before
     reporting it erased."""
@@ -390,6 +409,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     "speaker erasure census": _speaker_census,
     "speaker release runner": _speaker_release,
+    "speaker derived release runners": _speaker_derived_release,
     "hold release residue": _hold_release_residue,
     "directory spellings": lambda c: aliases.spellings("acme", "ada@example.com"),
     # The grants a widening's confirm hashes.

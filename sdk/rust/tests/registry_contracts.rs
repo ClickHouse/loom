@@ -1795,6 +1795,11 @@ fn memory_bulk_set() {
         "memory.bulk_set:identity_duplicates"
     );
     assert_eq!(
+        encoded["labels_applied"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.bulk_set:labels_applied"
+    );
+    assert_eq!(
         encoded["stage_ms"],
         serde_json::from_str::<serde_json::Value>("{}").unwrap(),
         "memory.bulk_set:stage_ms"
@@ -1886,6 +1891,11 @@ fn memory_append_batch() {
         encoded["identity_duplicates"],
         serde_json::from_str::<serde_json::Value>("{}").unwrap(),
         "memory.append_batch:identity_duplicates"
+    );
+    assert_eq!(
+        encoded["labels_applied"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.append_batch:labels_applied"
     );
     assert_eq!(
         encoded["stage_ms"],
@@ -5661,6 +5671,11 @@ fn knowledge_bulk_add() {
         encoded["replaces_linked"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.bulk_add:replaces_linked"
+    );
+    assert_eq!(
+        encoded["labels_applied"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.bulk_add:labels_applied"
     );
 }
 #[test]
@@ -10007,6 +10022,36 @@ fn erasure_status() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "erasure.status:deleted_documents_purged"
     );
+    assert_eq!(
+        encoded["derived_erased"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.status:derived_erased"
+    );
+    assert_eq!(
+        encoded["derived_scrubbed"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.status:derived_scrubbed"
+    );
+    assert_eq!(
+        encoded["derived_outside_scope"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.status:derived_outside_scope"
+    );
+    assert_eq!(
+        encoded["held_derived"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.status:held_derived"
+    );
+    assert_eq!(
+        encoded["held_sentence"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.status:held_sentence"
+    );
+    assert_eq!(
+        encoded["derived_line"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.status:derived_line"
+    );
 }
 #[test]
 fn erasure_export() {
@@ -10070,6 +10115,11 @@ fn erasure_speaker_preview() {
         encoded["search_forms"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "erasure.speaker_preview:search_forms"
+    );
+    assert_eq!(
+        encoded["derived_line"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "erasure.speaker_preview:derived_line"
     );
 }
 #[test]
