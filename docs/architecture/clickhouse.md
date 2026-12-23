@@ -1218,13 +1218,15 @@ index's state, `memory_vector_state`, stays in ClickHouse in both modes.
 
 The state then sits in one store and the partitions it describes in the other, and a restore
 rewinds only one of them. So after a restore of either store, once the erasures ran again,
-`loom reconcile` resets every document index in one statement, with the reason `restore`: no
-restored `ready` row vouches for partitions that changed after the point, and searches scan
-until each index is built again. The reset is written over an erasure's `drop: pending`
-reset too, which a Postgres restore between a user erasure's two resets brings back while
-ClickHouse records the step as done. Every server and worker is stopped, and the build
-drops every partition of the namespace before it copies the chunks again, as that drop
-would ([backup and recovery](../operations/backup-and-recovery.md)).
+`loom reconcile` resets every document index, `hnsw` and `ivf`, in one statement, with the
+reason `restore`: no restored `ready` row vouches for partitions, or a generation of
+centroids, that changed after the point, and searches scan until each index is built again.
+The reset is written over an erasure's `drop: pending` reset too, which a Postgres restore
+between a user erasure's two resets brings back while ClickHouse records the step as done.
+Every server and worker is stopped. An `hnsw` build drops every partition of the namespace
+before it copies the chunks again, as that drop would, and an `ivf` build, which waits while
+that reset stands, trains again on the copy rows the erasure left
+([backup and recovery](../operations/backup-and-recovery.md)).
 
 **Setting the method.** `knowledge.vector_search_set`
 (`server/knowledge/app/vector_search_option.py`) writes the `method` row, for a

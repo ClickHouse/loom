@@ -4619,6 +4619,9 @@ type ObserveRecordOutput = wire.ObserveRecordOutput
 // OntologyEntry is a model used by Loom operations.
 type OntologyEntry = wire.OntologyEntry
 
+// OntologyNote is a model used by Loom operations.
+type OntologyNote = wire.OntologyNote
+
 // OntologyRef is a model used by Loom operations.
 type OntologyRef = wire.OntologyRef
 

@@ -13,7 +13,7 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any, Final
 
-from server.core import naming, pg
+from server.core import governance_journal, naming, pg
 from server.core.datetimes import as_aware_utc
 from server.core.errors import ValidationError
 from server.memory.domain.run_reads import BEGIN, INCOMPLETE, PARENT, BeginRow
@@ -122,7 +122,9 @@ async def insert(rows: Sequence[dict[str, Any]]) -> None:
     keys = sorted({(str(r["org"]), str(r["run_key"])) for r in rows})
     try:
         async with pg.transaction() as conn:
-            await conn.execute(_DROP_EXPIRED, [o for o, _ in keys], [k for _, k in keys])
+            # Rows past their expiry, as the retention sweep drops them.
+            with governance_journal.not_journalled("pg.retention_sweep"):
+                await conn.execute(_DROP_EXPIRED, [o for o, _ in keys], [k for _, k in keys])
             await conn.execute(_INSERT, *columns)
     except Exception as e:
         raise RunReadsUnavailable(type(e).__name__) from e

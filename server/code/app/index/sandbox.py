@@ -26,10 +26,9 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Required, TypedDict, Unpack
-from urllib.parse import unquote
 
 from server.code.app.index import git_proxy, output_mask
-from server.code.domain.index.remote import CredentialInUrl, parse_remote, remote_host
+from server.code.domain.index.remote import parse_remote, remote_host
 from server.code.domain.index.state import (
     EGRESS_PROXY_REFUSAL,
     EGRESS_REMOTE_REFUSAL,
@@ -1203,42 +1202,14 @@ class SandboxRequiredError(RuntimeError):
     cannot run the sandbox."""
 
 
-# What the user info of an `https://` remote may not hold, written or percent-encoded:
-# the characters a reader of a URL ends its authority or starts its host by, and a space.
-_USER_INFO_MARKS = "/?#@[]\\ "
-
-
-def _refused_for_user_info_alone(remote: str) -> bool:
-    """Whether `parse_remote` refuses the `https://` URL `remote` for its user info and
-    nothing else, the form an operator's entry holds a user name or a token in. The URL
-    without the user info is one the parser takes, and the user info, percent-decoded
-    once, is printable and holds none of `_USER_INFO_MARKS`: the host and the port that
-    follow it are then read alike with it and without."""
-    if not remote.startswith("https://"):
-        return False
-    rest = remote.removeprefix("https://")
-    authority = rest
-    for end in "/?#":
-        authority = authority.partition(end)[0]
-    user_info, at, _host = authority.rpartition("@")
-    decoded = unquote(user_info)
-    if not at or not decoded.isprintable() or any(mark in decoded for mark in _USER_INFO_MARKS):
-        return False
-    try:
-        parse_remote("https://" + rest[len(user_info) + 1 :])
-    except ValueError:
-        return False
-    return True
-
-
 def unread_remote_refusal(job: Mapping[str, object]) -> str:
     """Why a git job's remote is not one a job is started for, '' when it is, and for a
     job that names none. `job` is `run_job`'s options, or `gitrepo.remote_access` alone
     for a caller that asks before it writes anything about the job. A network remote is
     one `parse_remote` takes, the rule `code.repo.add` asks of a network remote it
-    stores, or an `https://` URL that rule refuses for its user info alone
-    (`_refused_for_user_info_alone`): the host and the port a job is checked by are read
-    from a remote that rule takes. A job that reads a path on this host names no network
+    stores: the host and the port a job is checked by are read from a remote that rule
+    takes, and a URL it refuses for the credential its user info can hold is one no
+    entry is read or stored with. A job that reads a path on this host names no network
     remote (`gitrepo.remote_access` sorts the two by `gitrepo.is_local_remote`) and is
     not asked: `local_paths.path_entry_skip` and the mount decide an entry added by
     path. A remote that holds a character that does not print is refused before the
@@ -1252,8 +1223,6 @@ def unread_remote_refusal(job: Mapping[str, object]) -> str:
         return UNREAD_REMOTE_REFUSAL
     try:
         parse_remote(named)
-    except CredentialInUrl:
-        return "" if _refused_for_user_info_alone(named) else UNREAD_REMOTE_REFUSAL
     except ValueError:
         return UNREAD_REMOTE_REFUSAL
     return ""

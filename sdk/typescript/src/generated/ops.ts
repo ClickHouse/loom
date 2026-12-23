@@ -16217,6 +16217,7 @@ export interface BulkSetResult {
   peers?: MemorySetPeer[];
   next?: string;
   pinned_blocker_id?: string;
+  ontology_notes?: OntologyNote[];
 }
 
 export interface MemorySetPeer {
@@ -16225,6 +16226,15 @@ export interface MemorySetPeer {
   excerpt?: string;
   valid_at?: string | null;
   similarity?: number;
+}
+
+export interface OntologyNote {
+  kind: "relation_verb" | "entity_type";
+  name: string;
+  reason: "alias" | "unregistered" | "pending" | "retired" | "type_unregistered" | "type_pending" | "type_ambiguous" | "entity_not_named" | "endpoint_type";
+  stored_as?: string;
+  text: string;
+  suggest?: string;
 }
 
 export interface ChecksHeld {
@@ -19353,6 +19363,7 @@ export interface MemorySetOutput {
   dry_run?: boolean;
   advisories?: string[];
   chunks_written?: number;
+  ontology_notes?: OntologyNote[];
 }
 
 export interface MemoryPromoteInput {
@@ -20315,6 +20326,7 @@ export interface MemorySetFromMessagesOutput {
   ignored_args?: string[];
   segmenter?: string;
   cached_tokens_in?: number;
+  ontology_notes?: OntologyNote[];
   ontology_warnings?: string[];
   evidence_ids?: string[];
   belief_source_links?: number;
@@ -20657,6 +20669,7 @@ export interface MemoryUpdateOutput {
   conflict_peers?: number;
   duplicate_of?: string;
   idempotent_replay?: string;
+  ontology_notes?: OntologyNote[];
 }
 
 export interface MemoryUpdateByIdInput {
@@ -20681,6 +20694,7 @@ export interface MemoryUpdateByIdOutput {
   conflict_peers?: number;
   duplicate_of?: string;
   idempotent_replay?: string;
+  ontology_notes?: OntologyNote[];
 }
 
 export interface MemoryUserCorrectionsAcceptInput {

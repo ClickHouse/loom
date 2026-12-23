@@ -1677,6 +1677,8 @@ class CodeSettings(BaseModel):
     # derived from code_repo: `var/code_repos/<name>.git`.
     code_git_dir: str = ""
     # The scalar entry's fetch remote; empty = `https://github.com/<owner>/<name>.git`.
+    # A URL with a user name under `https://`, or a password under `https://` or
+    # `ssh://`, is refused: a token goes in `code_github_token`.
     code_git_remote: str = ""
     # The scalar entry's branch: the one the ingest worker fetches and indexes.
     code_git_branch: str = "main"

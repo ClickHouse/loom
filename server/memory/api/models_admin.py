@@ -484,8 +484,8 @@ class MemoryReindexInput(BaseModel):
     limit: int = Field(default=200, ge=1, le=2000)
     # Also re-embed rows already matching the current model (force a clean rebuild).
     force: bool = False
-    # The previous call's next_cursor, to go on below the last memory it embedded or left
-    # out; omit to start at the newest memory.
+    # The previous call's next_cursor, to go on past the last row it read; omit to start at
+    # the newest memory.
     cursor: str | None = None
 
 
@@ -495,9 +495,12 @@ class MemoryReindexOutput(BaseModel):
     # Rows read but left as they were: the embedding model does not take their text (too
     # long by Loom's count, or refused by the provider with a 400, 403, 413 or 422).
     left_out: int = 0
-    # Pass as cursor to go on; null once the namespace was read to its oldest memory.
+    # Pass as cursor to go on, also after a short or empty page; null once the walk read
+    # the namespace's oldest memory and its last search document holding an escape.
     next_cursor: str | None = None
-    # Always 0: rows with a vector of the current model are not read unless `force`.
+    # Rows read for an excerpt that looks escaped but is the one this build cuts (a
+    # backslash the writer put in a procedure's text), left as they were. A memory with a
+    # vector of the current model is otherwise not read unless `force`.
     skipped_already_current: int
     # The embedding model the rows were re-embedded under (the current one).
     target_model: str

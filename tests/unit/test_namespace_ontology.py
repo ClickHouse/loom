@@ -31,12 +31,14 @@ from server.identity.api.models_namespace_catalog import (
 from server.identity.app import code_refs, ontology_lease, ontology_refs
 from server.identity.app import namespace_ontology as onto
 from server.identity.domain import relation_map, relations
+from server.identity.domain.type_tree import TypeLookup
 from server.identity.domain.vocabulary import (
     CODE_REFS_MIGRATION,
     DESCRIPTION_CHARS,
     VOCABULARY_MIGRATION,
 )
 from server.identity.store import ontology as store
+from server.memory.domain.graph_quality import lemma_relation
 from server.operations.base import Role
 from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
@@ -105,7 +107,7 @@ class Ontology:
                 else ""
             }
             for r in self._scoped(params)
-            if r["status"] == "accepted" or r["kind"] == "relation_verb"
+            if r["status"] in ("accepted", "pending") or r["kind"] == "relation_verb"
         ]
 
     def _verbs(self, _sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
@@ -2515,6 +2517,61 @@ async def test_a_seed_relation_reaches_the_relation_map_only_under_a_namespace_e
     assert rmap.resolve("caus") == relation_map.Resolved(  # `causes` as stored
         "caused_by", "causes", is_inverse=True, via="inverse"
     )
+
+
+async def test_the_snapshot_holds_the_types_and_verb_states_a_write_is_noted_against(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    assert (await onto.load_snapshot("acme", "eng")).cold
+    await _register(kind="entity_type", name="service", aliases=["svc"])
+    await _register(kind="entity_type", name="vendor", status="pending")
+    await _register(name="renews_on", status="pending", aliases=["renewed_on"])
+    await _register(name="owned_by", status="tombstoned")
+    snapshot = await onto.load_snapshot("acme", "eng")
+    # An accepted type warms the namespace, though it accepts no verb.
+    assert not snapshot.cold and not snapshot.relation_map.defs
+    assert snapshot.types.resolve("SVC") == TypeLookup("accepted", "service")
+    assert snapshot.types.resolve("vendors") == TypeLookup("pending", "vendor")
+    # By the spelling's key or its stored form, the name's or an alias's.
+    states = [
+        snapshot.relation_state(v, lemma_relation(v))
+        for v in ("Renews On", "renewed", "owned by", "owns")
+    ]
+    assert states == ["pending", None, "retired", None]
+    assert snapshot.relation_state("renewed on", lemma_relation("renewed on")) == "pending"
+    # The stored form is the caller's, not stemmed again.
+    assert snapshot.relation_state("zz", lemma_relation("renews on")) == "pending"
+
+
+async def test_a_verb_state_is_read_by_key_and_by_stored_form_apart(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    # Fails when one map holds both kinds of key: "found by" keys as `found_by`, the
+    # stored form of "founded by", and is stored as `find_by`, another verb.
+    await _register(name="founded_by", status="pending")
+    eng = await onto.load_snapshot("acme", "eng")
+    assert eng.relation_state("found by", lemma_relation("found by")) is None
+    assert eng.relation_state("Founded By", lemma_relation("Founded By")) == "pending"
+    # The other way round: "founded by" is stored as `found_by`, the key of "found by".
+    await _register(namespace="ops", name="found_by", status="pending")
+    ops = await onto.load_snapshot("acme", "ops")
+    assert ops.relation_state("founded by", lemma_relation("founded by")) is None
+    assert ops.relation_state("found by", lemma_relation("found by")) == "pending"
+
+
+async def test_an_unread_snapshot_leaves_a_write_unnoted_and_says_so_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def down(org: str, namespace: str) -> onto.OntologySnapshot:
+        raise RuntimeError("TIMEOUT")
+
+    monkeypatch.setattr(onto, "load_snapshot", down)
+    with onto.degradations.scoped() as noted:
+        # A write's handler and its triple projection each read the snapshot: the answer
+        # names the unread vocabulary once.
+        assert await onto.snapshot_or_none("acme", "eng") is None
+        assert await onto.snapshot_or_none("acme", "eng") is None
+    assert noted == ["identity: ontology_unread (RuntimeError)"]
 
 
 async def test_a_declared_cardinality_covers_the_verbs_aliases_in_their_stored_form(
