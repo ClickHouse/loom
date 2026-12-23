@@ -24,6 +24,7 @@ name (`next_version`).
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import logging
@@ -179,11 +180,15 @@ async def refresh_db_sources(*, force: bool = False, ch: Any | None = None) -> l
     cannot be read keeps the last snapshot."""
     if not bool(settings.tracker_self_service_enabled):
         return []
-    ttl = float(settings.tracker_sources_refresh_seconds)
-    if not force and _LOADED_AT and time.monotonic() - _LOADED_AT < ttl:
-        return sources.registered()
-    await _read(force=force, ch=ch)
+    if force or not _fresh():
+        await _read(force=force, ch=ch)
     return sources.registered()
+
+
+def _fresh() -> bool:
+    """The snapshot was read less than `tracker_sources_refresh_seconds` ago."""
+    ttl = float(settings.tracker_sources_refresh_seconds)
+    return bool(_LOADED_AT) and time.monotonic() - _LOADED_AT < ttl
 
 
 async def read_registry() -> bool:
@@ -194,27 +199,48 @@ async def read_registry() -> bool:
     return await _read(force=True, ch=None)
 
 
+_reading: tuple[asyncio.AbstractEventLoop, asyncio.Lock] | None = None
+
+
+def _one_read() -> asyncio.Lock:
+    """One registry read at a time (per event loop: a lock binds to one), so a read's rows
+    are installed only after those of the read that started before it."""
+    global _reading
+    loop = asyncio.get_running_loop()
+    if _reading is None or _reading[0] is not loop:
+        _reading = (loop, asyncio.Lock())
+    return _reading[1]
+
+
 async def _read(*, force: bool, ch: Any | None) -> bool:
-    """Read the active rows into the snapshot. False when the read failed, noted: the
-    last snapshot is kept."""
+    """Read the active rows into the snapshot, after every read that started before this
+    one: a plain read still in flight when a forced one starts cannot put its older rows
+    back over the forced one's. A plain read that finds a read in flight waits for it and
+    reads nothing more: the snapshot it wanted is the one that read leaves. False when
+    the read failed, noted, or the read waited for did: the last snapshot is kept."""
     global _LOADED_AT
-    now = time.monotonic()
     try:
         from server.core.ch import get_client, sequential_reads, shared_work
 
         client = ch or get_client()
-        # A forced refresh follows a write (add, rotate, retire)
-        # or a miss right after one on another process; on Cloud a plain read
-        # can land on a replica that has not seen that write yet. Every request reads
-        # the snapshot, so the read runs outside a best-effort lane.
-        with shared_work(), sequential_reads() if force else contextlib.nullcontext():
-            rows = await _read_rows(client)
-        read = [row_to_source(r) for r in rows if r.get("name") and r.get("host")]
-        _warn_of_unopened(read)
-        sources.set_registered(read)
-        _LOADED_AT = now
-        # A source that left the map: its slot and client go with it.
-        qa_intel.close_removed()
+        one_read = _one_read()
+        waited = one_read.locked()
+        async with one_read:
+            if waited and not force:
+                return _fresh()
+            now = time.monotonic()
+            # A forced refresh follows a write (add, rotate, retire)
+            # or a miss right after one on another process; on Cloud a plain read
+            # can land on a replica that has not seen that write yet. Every request reads
+            # the snapshot, so the read runs outside a best-effort lane.
+            with shared_work(), sequential_reads() if force else contextlib.nullcontext():
+                rows = await _read_rows(client)
+            read = [row_to_source(r) for r in rows if r.get("name") and r.get("host")]
+            _warn_of_unopened(read)
+            sources.set_registered(read)
+            _LOADED_AT = now
+            # A source that left the map: its slot and client go with it.
+            qa_intel.close_removed()
     except Exception as e:  # noqa: BLE001 — keep the last snapshot
         degradations.partial("tracker", "sources_registry_unread", e)
         logger.warning(
@@ -241,8 +267,9 @@ def find(org: str, name: str) -> DbSource | None:
 
 
 def reset_for_tests(rows: list[DbSource] | None = None) -> None:
-    global _LOADED_AT, _UNOPENED
+    global _LOADED_AT, _UNOPENED, _reading
     _UNOPENED = frozenset()
+    _reading = None
     sources.set_registered(list(rows or []))
     _LOADED_AT = time.monotonic() if rows else 0.0
 
