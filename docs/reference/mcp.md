@@ -688,7 +688,11 @@ refuses `scope_type` `user_id`, `namespace`, `namespace_list` or `speaker` with
 or with `loom erasure`. No other call over MCP starts one: `collection.delete`,
 `code.repo.remove` and `code.repo.remove_all`, which erase the namespace they remove, are
 hidden, and `conversation.delete` erases the raw turns of the one session it deletes
-(`tests/unit/test_mcp_starts_no_wide_erasure.py`). A namespace-wide view can be hidden
+(`tests/unit/test_mcp_starts_no_wide_erasure.py`).
+`namespace.register` stays callable, and gives `kind` `bench`, the kind the `namespace_gc`
+worker erases once idle, to a new name only, as over HTTP
+([throwaway namespaces](../features/namespaces-and-sharing.md#throwaway-namespaces)).
+A namespace-wide view can be hidden
 while a variant bounded to the caller stays on MCP: `namespace.list` is hidden and
 `namespace.list_mine` callable (listed on `all` and `readonly`, through `loom_op` on
 every other toolset except `assistant`); `memory.extraction_status` (every batch queued
