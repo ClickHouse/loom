@@ -282,7 +282,7 @@ def test_the_guide_row_of_erasure_request_names_the_scope_mcp_serves() -> None:
         line
         for name in ("SKILL.md", "reference.md")
         for line in (AGENT_GUIDE_DIR / name).read_text(encoding="utf-8").splitlines()
-        if f"`{OP.name}`" in line
+        if OP.name in line
     ]
 
     assert lines, "the guide names no erasure.request"
