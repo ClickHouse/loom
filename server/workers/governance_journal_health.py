@@ -14,8 +14,8 @@ from server.core import governance_journal_store as journal_store
 from server.core import object_store, pg, readiness
 from server.settings import settings
 from server.workers import status, status_store
+from server.workers.governance_journal_drainer import WORKER
 
-WORKER: Final = "governance_journal_drainer"
 # A drainer pass older than this, or an outbox row waiting longer, fails the check.
 STALE_S: Final = 60
 # The drainer passes the check reads: any older one is stale already.

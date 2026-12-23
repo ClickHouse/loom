@@ -11,10 +11,10 @@ Once a session, a fixture creates its two Loom databases as Replicated on every 
 a replicated deployment does before its first migration, and starts a Loom server on the
 first replica, whose boot migrates them. `two_replica_shape` and `three_replica_shape` run
 it under the ClickHouse authority in `loom`; `two_replica_shape_pg` under the Postgres
-authority, in databases of its own and a Postgres database it creates on LOOM_PG_DSN's
-server and drops afterwards. Each yields the stack: the server's URL, a client of each
-replica, the stop, kill and start of one, another server on the first replica, and
-`loom doctor` run as the server is configured.
+authority, in databases of its own that it makes new each session, and a Postgres database
+it creates on LOOM_PG_DSN's server and drops afterwards. Each yields the stack: the
+server's URL, a client of each replica, the stop, kill and start of one, another server on
+the first replica, and `loom doctor` run as the server is configured.
 """
 
 from __future__ import annotations
@@ -49,6 +49,7 @@ _CREATE = (
     "CREATE DATABASE IF NOT EXISTS {db} ENGINE = Replicated('/loom/databases/{db}',"
     " '{{shard}}', '{{replica}}') SETTINGS collection_name = 'replicas'"
 )
+_DROP = "DROP DATABASE IF EXISTS {db} SYNC"
 # A migrating boot of a replicated deployment runs every migration through Keeper.
 _BOOT_S = 900.0
 _COMPOSE_S = 120
@@ -160,7 +161,9 @@ def _stack(
 ) -> Iterator[ReplicaStack]:
     """The stack of `compose`, its server under the Postgres authority with `postgres`,
     else under ClickHouse's. A deployment records its authority in its ClickHouse
-    database, so the Postgres one has databases of its own."""
+    database, so the Postgres one has databases of its own, new with each Postgres
+    database: boot refuses a ClickHouse that records a Postgres authority this Postgres
+    lacks."""
     stack = ReplicaStack(ROOT / compose, ports, database="loom_pg" if postgres else "loom")
     if not all(stack.answers(i) for i in range(len(ports))):
         pytest.skip(f"the replicated ClickHouse is not running: docker compose -f {compose} up -d")
@@ -168,13 +171,16 @@ def _stack(
     if postgres:
         admin = os.environ.get("LOOM_PG_DSN") or pytest.skip("LOOM_PG_DSN not set")
     telemetry = f"{stack.database}_telemetry"
-    for i in range(len(ports)):
-        client = stack.client(i)
-        try:
-            for db in (stack.database, telemetry):
-                client.command(_CREATE.format(db=db))
-        finally:
-            client.close()
+    # Every replica drops its copy before any creates one: a copy created while another
+    # replica keeps one joins it and reads its tables back.
+    for statement in (_DROP, _CREATE) if postgres else (_CREATE,):
+        for i in range(len(ports)):
+            client = stack.client(i)
+            try:
+                for db in (stack.database, telemetry):
+                    client.command(statement.format(db=db))
+            finally:
+                client.close()
     env = {
         "LOOM_CH_HOST": "127.0.0.1",
         "LOOM_CH_PORT": str(ports[0]),
