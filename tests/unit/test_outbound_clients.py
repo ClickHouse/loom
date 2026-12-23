@@ -26,7 +26,9 @@ commands under server/cli/ run on an operator's machine, not in a server process
   than to reach a name in it. These checks also refuse the spellings that would carry a
   target or a pin past them (a partial, a call of a type, a special method, a re-exported
   module), so a live engine's sends stay pinned short of `getattr`, `importlib`,
-  `__import__`, a star import, a type-checker override or a patch of the vetters.
+  `__import__`, a star import, a type-checker override, a patch of the vetters, or a value
+  the checks see only as an expression: what follows a target's base in its URL, a base
+  that reads more than its pin's address, or a target typed `Any`.
 - A module that opens a boto3 client guards it (`guard_boto_client`); the model provider
   that takes only credentials from boto3 sends through the model client.
 - The two senders of other libraries, which
@@ -549,16 +551,20 @@ def _annotation_nodes(tree: ast.Module) -> set[int]:
     return {id(sub) for root in roots if root is not None for sub in ast.walk(root)}
 
 
-def _fields(tree: ast.Module, cls: str) -> list[str]:
-    """The annotated fields of the module-level class `cls`, in order."""
-    for node in tree.body:
-        if isinstance(node, ast.ClassDef) and node.name == cls:
-            return [
-                s.target.id
-                for s in node.body
-                if isinstance(s, ast.AnnAssign) and isinstance(s.target, ast.Name)
-            ]
-    return []
+def _class_named(tree: ast.Module, name: str) -> ast.ClassDef | None:
+    """The module-level class `name`, the first of that name; None when there is none."""
+    return next((n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == name), None)
+
+
+def _fields(cls: ast.ClassDef | None) -> list[str]:
+    """The annotated fields of `cls`, in order; none without a class."""
+    if cls is None:
+        return []
+    return [
+        s.target.id
+        for s in cls.body
+        if isinstance(s, ast.AnnAssign) and isinstance(s.target, ast.Name)
+    ]
 
 
 def _arg(call: ast.Call, index: int, keyword: str) -> ast.expr | None:
@@ -601,23 +607,21 @@ def _live_builder_faults(tree: ast.Module, rule: _LiveRule) -> list[str]:
     takes no one `Pinned` pin, binds it again or passes another pin on; and the maker making
     no target, or one with another pin or on a base that does not read its pin's address."""
     target_class, target_maker, builders = rule.target_class, rule.target_maker, rule.builders
-    fields = _fields(tree, target_class)
+    node = _class_named(tree, target_class)
+    fields = _fields(node)
     shaped = {"base", "pin"} <= set(fields)
     faults = [] if shaped else [f"no class {target_class} holds a base and a pin"]
-    for node in tree.body:
-        if isinstance(node, ast.ClassDef) and node.name == target_class:
-            if not _frozen_with_slots(node):
-                faults.append(
-                    f"line {node.lineno}: class {target_class} is not a frozen dataclass with slots"
-                )
-            faults += [
-                f"line {stmt.lineno}: class {target_class} holds more than its fields"
-                for i, stmt in enumerate(node.body)
-                if not isinstance(stmt, ast.AnnAssign)
-                and not (
-                    i == 0 and isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant)
-                )
-            ]
+    if node is not None:
+        if not _frozen_with_slots(node):
+            faults.append(
+                f"line {node.lineno}: class {target_class} is not a frozen dataclass with slots"
+            )
+        faults += [
+            f"line {stmt.lineno}: class {target_class} holds more than its fields"
+            for i, stmt in enumerate(node.body)
+            if not isinstance(stmt, ast.AnnAssign)
+            and not (i == 0 and isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant))
+        ]
     found = set()
     for _cls, fn in _functions(tree):
         fname = fn.name
@@ -693,14 +697,7 @@ def test_a_live_engine_builds_a_pinned_target_only_where_it_vetted_the_pin() -> 
             for c in ast.walk(fn)
             if isinstance(c, ast.Call)
         ), f"{name}: no function builds a pinned target"
-    pinned = next(
-        (
-            n
-            for n in modules[_PINNED_MODULE].body
-            if isinstance(n, ast.ClassDef) and n.name == "Pinned"
-        ),
-        None,
-    )
+    pinned = _class_named(modules[_PINNED_MODULE], "Pinned")
     assert pinned is not None and _frozen_with_slots(pinned), _PINNED_MODULE
 
 
