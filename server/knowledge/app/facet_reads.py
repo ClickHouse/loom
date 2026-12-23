@@ -13,7 +13,11 @@ readable sources declare, a request's conditions resolved against them, and the 
 of each asked field over the count set, every readable item that passes the request's
 filters and exact-text predicates, whatever the ranking. A mirrored copy counts only
 under an access-list group the reader's plan admits; a group the counts cannot judge is
-left out and the answer says so."""
+left out and the answer says so.
+
+A `knowledge.query` facets dataset (docs/features/knowledge.md#facet-aggregates): the same
+count set over one namespace and its sources, grouped and aggregated by facet values in
+one statement, with the share of its items holding each named field."""
 
 from __future__ import annotations
 
@@ -27,12 +31,13 @@ from typing import Any, Final, NamedTuple
 
 from server.core import cut_deadline, pg
 from server.core.background import retrieve_task
-from server.core.ch import query_tag, sequential_reads
+from server.core.ch import caller_shaped, query_tag, sequential_reads
 from server.core.diagnostics import private_work
 from server.core.errors import LoomServerError, ScopeTooLargeError, ValidationError
 from server.core.logging_config import log_value
-from server.core.read_envelope import Applied, LegCoverage
+from server.core.read_envelope import REASON_WORDS, Applied, LegCoverage
 from server.core.repo_base import _default_client
+from server.embedding import get_embedder
 from server.knowledge.api.models_facets import (
     FacetCondition,
     FacetFieldCounts,
@@ -40,16 +45,25 @@ from server.knowledge.api.models_facets import (
     FacetValueCount,
 )
 from server.knowledge.api.models_knowledge import KnowledgeFacetExplain, _SearchHit
-from server.knowledge.app import coverage_sources, hit_documents, search
+from server.knowledge.api.models_query import (
+    KnowledgeQueryInput,
+    KnowledgeQueryOutput,
+    QueryReceipt,
+    QueryResultColumn,
+)
+from server.knowledge.app import coverage_sources, hit_documents, search, source_access
+from server.knowledge.app.datasets import json_value
 from server.knowledge.app.source_access import AccessSet, ReadPlan
+from server.knowledge.domain import facet_query
 from server.knowledge.domain.access_list import from_json
-from server.knowledge.domain.docset import FacetPredicate
+from server.knowledge.domain.docset import DocSetFilter, FacetPredicate
 from server.knowledge.domain.facet_counts import (
     DeclaredField,
     canonical_values,
     fold_counts,
     range_bound,
     range_column,
+    unknown_facet,
 )
 from server.knowledge.domain.facets import (
     COUNT_PREFIX,
@@ -60,10 +74,12 @@ from server.knowledge.domain.facets import (
     METADATA_INPUT,
     RULE_UNKNOWN,
 )
+from server.knowledge.domain.query import param_text
 from server.knowledge.domain.source_profile import BLOCKS_CLASS, FACETS_CLASS, digest_parts
-from server.knowledge.domain.sources import source_id_tag
+from server.knowledge.domain.sources import source_id_tag, source_tag
 from server.knowledge.store import document_facets, source_rules
 from server.knowledge.store import documents as documents_store
+from server.knowledge.store import facet_query as facet_query_store
 from server.knowledge.store.document_facets import FacetsRecord, ItemFacet, MirrorGroup
 from server.knowledge.store.documents import DocumentRow
 from server.observability import metrics
@@ -75,8 +91,6 @@ log = logging.getLogger(__name__)
 EXCERPT_CHARS: Final = 160
 # What a derivation record counts for each stored facet rule its derive did not read.
 _UNREAD: Final = f"{COUNT_PREFIX}{RULE_UNKNOWN}"
-# not a setting: the declared fields an `unknown_facet` refusal names
-DECLARED_NAMED_MAX: Final = 50
 # not a setting: what a search needs after its counts are stopped to answer its hits
 # before its caller cuts it (`cut_deadline`): the wait for the coverage sources, then the
 # render
@@ -302,6 +316,23 @@ def _served(span: tuple[int, int], cuts: Sequence[tuple[int, int]]) -> tuple[int
 
 # {field: how the sources in scope declare it}
 type DeclaredFields = Mapping[str, DeclaredField]
+# {(namespace, name): source id} of live sources
+type Live = Mapping[tuple[str, str], str]
+
+
+async def _live_sources(
+    org: str, namespaces: Sequence[str], *, field: str, kinds: Collection[str] = ()
+) -> dict[tuple[str, str], str]:
+    """The live sources of `namespaces`, those of `kinds` alone when it names any, from
+    the read a search's coverage makes and keeps (`coverage_sources.live_sources`). Past
+    that read's bound, the request's `field` is refused as reading too many sources."""
+    try:
+        return await coverage_sources.live_sources(org, namespaces, kinds=kinds)
+    except coverage_sources.SourcesOverBound as e:
+        raise ScopeTooLargeError(
+            "facets read the declared fields of too many sources; narrow the namespaces",
+            field=field,
+        ) from e
 
 
 async def declared(
@@ -310,45 +341,26 @@ async def declared(
     """{field: its declared value types and an enum's values} of the active facet rules
     of the live sources registered in `namespaces`, the caller's readable ones, or of
     those among them that `sources` names ((namespace, name) pairs a source filter
-    selected) when given: the sources from the read a search's coverage makes and keeps
-    (`coverage_sources.live_sources`), the rules from one statement per parameter's worth
-    of them. A failed read raises, so a filter is never dropped unsaid; a field past the
-    statement's bound reads as undeclared, which refuses."""
-    try:
-        live = await coverage_sources.live_sources(org, namespaces)
-    except coverage_sources.SourcesOverBound as e:
-        raise ScopeTooLargeError(
-            "facets read the declared fields of too many sources; narrow the namespaces",
-            field="facets",
-        ) from e
-    kept = [
-        (ns, name, sid)
-        for (ns, name), sid in live.items()
-        if sources is None or (ns, name) in sources
-    ]
-    if not kept:
+    selected) when given (`declared_of`)."""
+    live = await _live_sources(org, namespaces, field="facets")
+    if sources is not None:
+        live = {k: sid for k, sid in live.items() if k in sources}
+    return await declared_of(org, live)
+
+
+async def declared_of(org: str, live: Live) -> dict[str, DeclaredField]:
+    """{field: its declared value types and an enum's values} of the active facet rules
+    of the sources `live`: the rules from one statement per parameter's worth of them. A
+    failed read raises, so a filter is never dropped unsaid; a field past the statement's
+    bound reads as undeclared, which refuses."""
+    if not live:
         return {}
-    found, cut = await source_rules.declared_facets(org, kept)
+    found, cut = await source_rules.declared_facets(
+        org, [(ns, name, sid) for (ns, name), sid in live.items()]
+    )
     if cut:
         log.warning("declared facet fields of org %s reached the read's bound", log_value(org))
     return {field: decl for field, decl in found.items() if decl.types}
-
-
-def _unknown(field: str, known: DeclaredFields) -> ValidationError:
-    names = sorted(known)
-    shown = names[:DECLARED_NAMED_MAX]
-    more = len(names) - len(shown)
-    if not names:
-        listed = "declare no facets"
-    else:
-        listed = "declare " + ", ".join(shown) + (f" and {more} more" if more else "")
-    return ValidationError(
-        f"unknown facet {field!r}: the sources in scope {listed}",
-        reason="unknown_facet",
-        field=field,
-        declared=shown,
-        declared_more=more,
-    )
 
 
 def predicates(
@@ -363,7 +375,7 @@ def predicates(
     for field in sorted(raw):
         decl = known.get(field)
         if decl is None:
-            raise _unknown(field, known)
+            raise unknown_facet(field, known)
         cond = raw[field]
         if isinstance(cond, FacetRange):
             column, (value_type,) = range_column(field, decl.types)
@@ -393,7 +405,7 @@ def count_fields(fields: Sequence[str], known: DeclaredFields) -> tuple[str, ...
         )
     for field in asked:
         if field not in known:
-            raise _unknown(field, known)
+            raise unknown_facet(field, known)
     return asked
 
 
@@ -699,3 +711,114 @@ def _text(explain: Mapping[str, Any], key: str) -> str | None:
     """A string the stored explanation records under `key`; None without one."""
     v = explain.get(key)
     return v if isinstance(v, str) and v else None
+
+
+# What a facets dataset's plan narrows by when a statement passes a caller-shaped ceiling.
+_NARROW: Final = "a filter, fewer sources or kinds, or fewer fields"
+# The fields of a slot dataset, which a facets dataset leaves unset: not in its receipt's plan.
+_SLOT_KEYS: Final = {"source_uri", "dataset_id"}
+
+
+async def _selected_sources(
+    org: str, namespace: str, names: Sequence[str], kinds: Sequence[str]
+) -> Live:
+    """The live sources of `namespace` a facets dataset reads: those `names` and `kinds`
+    name, both holding, and every one when neither names any. A name that is no live
+    source of the namespace, of one of `kinds` when it names any, refuses with
+    `unknown_source`."""
+    live = await _live_sources(org, [namespace], field="datasets", kinds=kinds)
+    if not names:
+        return live
+    held = {name for _, name in live}
+    for name in names:
+        if name not in held:
+            of_kinds = f" of kind {' or '.join(kinds)}" if kinds else ""
+            raise ValidationError(
+                f"no live source {name!r}{of_kinds} in {namespace!r}",
+                reason="unknown_source",
+                field="sources",
+            )
+    return {k: sid for k, sid in live.items() if k[1] in names}
+
+
+def _source_tags(sources: Live) -> list[str]:
+    """The tags that mark the copies of `sources`: `source:<name>` for a namespace
+    source's and `source-id:<id>` for a mirrored source's (`copy_tag`), each source
+    named both ways, which the access mode it was registered under need not be read for."""
+    return sorted(
+        {t for (_, name), sid in sources.items() for t in (source_tag(name), source_id_tag(sid))}
+    )
+
+
+async def query(input: KnowledgeQueryInput) -> KnowledgeQueryOutput:
+    """`knowledge.query` over a facets dataset: its plan resolved against the fields its
+    sources declare, then one statement over the live facet values of the count set,
+    every live readable item of the namespace (and of its mirrors, where the reader's plan
+    admits a copy's access list) from those sources that passes the plan's filters. The
+    statement and the presence of each field are read side by side under the
+    caller-shaped ceilings: a plan that needs more fails rather than returning part of an
+    aggregate. The receipt binds the statement and its parameters, the share of the items
+    holding each field and how many were read; a count set that left readable items out
+    says so in `incomplete`."""
+    dataset = input.datasets[0]
+    narrowed = bool(dataset.sources or dataset.kinds)
+    sources = await _selected_sources(
+        input.org, input.namespace, dataset.sources or (), dataset.kinds or ()
+    )
+    known = await declared_of(input.org, sources)
+    plan = input.model_dump(
+        exclude={"org": True, "namespace": True, "datasets": {"__all__": _SLOT_KEYS}}
+    )
+    fp = facet_query.resolve_facets(plan, known)
+    read_plan = await source_access.prepare(input.org, [input.namespace])
+    q = search.HybridSearchQuery(
+        org=input.org,
+        namespaces=(input.namespace,),
+        embedding_model=get_embedder().model_name,
+        query_vec=[],
+        top_k=1,
+        tags=_source_tags(sources) if narrowed else [],
+        docset=DocSetFilter(facets=fp.filters),
+    )
+    cs = await count_set(q, read_plan)
+    sql, params = facet_query_store.compile_facet_plan(
+        fp, cs.where, cs.params, mirrors=bool(cs.mirrors)
+    )
+    began = time.monotonic()
+    with (
+        query_tag("knowledge.facets.aggregate"),
+        private_work() if cs.mirrors else nullcontext(),
+        caller_shaped(narrow=_NARROW),
+    ):
+        rows, present = await asyncio.gather(
+            facet_query_store.run(sql, params),
+            document_facets.presence(
+                cs.where,
+                cs.params,
+                columns=[(c.field, c.type) for c in fp.columns],
+                mirrors=bool(cs.mirrors),
+            ),
+        )
+    metrics.record_facet_query("aggregate", (time.monotonic() - began) * 1000)
+    total = present.get("", 0)
+    outputs = fp.outputs
+    return KnowledgeQueryOutput(
+        columns=[QueryResultColumn(name=o.name, type=o.type) for o in outputs],
+        rows=[[json_value(r[f"c{i}"]) for i in range(len(outputs))] for r in rows[: input.limit]],
+        truncated=len(rows) > input.limit,
+        complete=cs.partial is None,
+        incomplete=(
+            [f"facets: some items are left out ({REASON_WORDS[cs.partial]})"] if cs.partial else []
+        ),
+        receipt=QueryReceipt(
+            snapshots=[],
+            plan=plan,
+            sql=sql,
+            params={k: param_text(v) for k, v in params.items()},
+            coverage={
+                c.field: round(present.get(c.field, 0) / total, 4) if total else 0.0
+                for c in fp.columns
+            },
+            items=total,
+        ),
+    )

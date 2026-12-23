@@ -1,8 +1,9 @@
 """`loom.document_facets`: an item's typed field values, one row per (item, field, value),
 keyed for filters and counts; `loom.document_facet_items` holds the same rows keyed by
 item, written by its materialized view only (docs/architecture/links.md#tables-and-keys).
-A search's facet counts read the field-keyed table, with the access-list groups of the
-mirrored copies its count set may hold.
+A search's facet counts, and the share of a facets dataset's items holding each field,
+read the field-keyed table, with the access-list groups of the mirrored copies its count
+set may hold.
 
 Every write goes to `document_facets`: a direct write to the item-keyed table would
 count its rows twice. The reads by item (a derive's owned-set diff, a fetch's facets, a
@@ -423,3 +424,33 @@ async def counts(
         sql, params=bound, settings=decision_settings() if mirrors else None
     )
     return [dict(r) for r in rows]
+
+
+async def presence(
+    where: Sequence[str],
+    params: Mapping[str, Any],
+    *,
+    columns: Sequence[tuple[str, str]],
+    mirrors: bool,
+    ch: _CHClient | None = None,
+) -> dict[str, int]:
+    """How many items of the count set the chunk terms `where` keep (bound by `params`)
+    hold a live value of each of `columns` (field, its value type), by field, and under
+    '' the count set's items: one statement, one scan of the facet table. A field no
+    item holds is absent. An item counts once, as `counts` counts it."""
+    key = item_key_sql(mirrors=mirrors)
+    csw = " AND ".join(where)
+    sql = (
+        f"SELECT field, uniqExact({key}) AS n FROM {FACET_TABLE} FINAL "
+        "WHERE org = {org:String} AND namespace IN {nss:Array(String)} "
+        "AND field IN {fields:Array(String)} "
+        "AND (field, value_type) IN {typed:Array(Tuple(String, String))} AND removed = 0 "
+        f"AND (namespace, source_uri) IN (SELECT DISTINCT namespace, source_uri "
+        f"FROM loom.chunks WHERE {csw}) "
+        "GROUP BY field "
+        "UNION ALL "
+        f"SELECT '' AS field, uniqExact({key}) AS n FROM loom.chunks WHERE {csw}"
+    )
+    bound = {**params, "fields": [f for f, _ in columns], "typed": list(columns)}
+    rows = await (ch or _default_client()).query_all(sql, params=bound)
+    return {str(r["field"]): int(r["n"]) for r in rows}

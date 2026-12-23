@@ -23741,10 +23741,12 @@ type QueryOrder struct {
 
 // QueryReceipt is a model used by Loom operations.
 type QueryReceipt struct {
-	Snapshots []QuerySnapshot            `json:"snapshots"`
-	Plan      map[string]json.RawMessage `json:"plan"`
-	SQL       string                     `json:"sql"`
-	Params    map[string]string          `json:"params"`
+	Snapshots []QuerySnapshot              `json:"snapshots"`
+	Plan      map[string]json.RawMessage   `json:"plan"`
+	SQL       string                       `json:"sql"`
+	Params    map[string]string            `json:"params"`
+	Coverage  Optional[map[string]float64] `json:"coverage,omitempty"`
+	Items     Optional[int64]              `json:"items,omitempty"`
 }
 
 // QueryResultColumn is a model used by Loom operations.

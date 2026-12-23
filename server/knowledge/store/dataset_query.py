@@ -38,12 +38,15 @@ _BUCKET = {"day": "toDate32({})", "month": "toStartOfMonth({})", "year": "toStar
 
 
 class _Params:
-    def __init__(self) -> None:
+    """A statement's parameters, named `<prefix>0`, `<prefix>1`, ... in the order added."""
+
+    def __init__(self, prefix: str = "p") -> None:
+        self.prefix = prefix
         self.values: dict[str, Any] = {}
 
     def add(self, value: Any, typ: str) -> str:
         """A placeholder of `value`, typed in the statement."""
-        name = f"p{len(self.values)}"
+        name = f"{self.prefix}{len(self.values)}"
         self.values[name] = value
         return f"{{{name}:{typ}}}"
 

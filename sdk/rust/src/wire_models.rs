@@ -63919,6 +63919,10 @@ pub struct QueryReceipt {
     pub plan: std::collections::HashMap<String, Value>,
     pub sql: String,
     pub params: std::collections::HashMap<String, String>,
+    #[serde(default = "default_query_receipt_coverage")]
+    pub coverage: Option<std::collections::HashMap<String, f64>>,
+    #[serde(default = "default_query_receipt_items")]
+    pub items: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -64287,6 +64291,10 @@ pub enum QueryAggregateFn {
     Min,
     #[serde(rename = "max")]
     Max,
+    #[serde(rename = "p50")]
+    P50,
+    #[serde(rename = "p95")]
+    P95,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -158473,6 +158481,12 @@ fn default_knowledge_query_output_truncated() -> bool {
 }
 fn default_knowledge_query_output_incomplete() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_query_receipt_coverage() -> Option<std::collections::HashMap<String, f64>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_query_receipt_items() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_query_history_list_output_enabled() -> bool {
     serde_json::from_str("false").expect("schema default")

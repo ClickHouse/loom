@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
+from decimal import Decimal
 from typing import Any
 
 from server.knowledge.domain import datasets as ds
@@ -108,8 +109,21 @@ def resolve(plan: Mapping[str, Any], catalogs: Mapping[str, Mapping[str, Any]]) 
     if not aggregates and not plan.get("select"):
         raise ValueError("the plan needs aggregates, or columns to select")
     selected = tuple(_selected(column(s), aliases) for s in plan.get("select") or ())
-    outputs = groups + aggregates + selected
-    names = [o.name for o in outputs]
+    return Resolved(
+        catalogs=tuple(catalogs[a] for a in aliases),
+        filters=filters,
+        joins=joins,
+        groups=groups,
+        aggregates=aggregates,
+        selected=selected,
+        order=result_order(plan, [o.name for o in groups + aggregates + selected]),
+        limit=int(plan["limit"]),
+    )
+
+
+def result_order(plan: Mapping[str, Any], names: list[str]) -> tuple[tuple[int, bool], ...]:
+    """The plan's `order_by` over its result columns `names`, as (column, descending).
+    Two result columns of one name, or an order by a name no column has, raise."""
     repeated = sorted({n for n in names if names.count(n) > 1})
     if repeated:
         raise ValueError(f"result columns need names of their own: {', '.join(repeated)}")
@@ -118,16 +132,19 @@ def resolve(plan: Mapping[str, Any], catalogs: Mapping[str, Mapping[str, Any]]) 
         if o["by"] not in names:
             raise ValueError(f"order_by {o['by']!r} is not a result column")
         order.append((names.index(o["by"]), bool(o.get("desc"))))
-    return Resolved(
-        catalogs=tuple(catalogs[a] for a in aliases),
-        filters=filters,
-        joins=joins,
-        groups=groups,
-        aggregates=aggregates,
-        selected=selected,
-        order=tuple(order),
-        limit=int(plan["limit"]),
-    )
+    return tuple(order)
+
+
+def param_text(v: Any) -> str:
+    """A statement parameter as a receipt shows it: a decimal in plain digits (not
+    `0E-9`), a list or tuple as a JSON array of such text, nested as it nests."""
+    return json.dumps(_param_json(v)) if isinstance(v, list | tuple) else _param_json(v)
+
+
+def _param_json(v: Any) -> Any:
+    if isinstance(v, list | tuple):
+        return [_param_json(x) for x in v]
+    return format(v, "f") if isinstance(v, Decimal) else str(v)
 
 
 def _schema(catalog: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -199,6 +216,8 @@ def _group(c: Column, g: Mapping[str, Any]) -> Output:
 
 def _aggregate(c: Column | None, a: Mapping[str, Any]) -> Output:
     fn, name = a["fn"], a["name"]
+    if fn in ("p50", "p95"):
+        raise ValueError(f"{fn} applies to a facets dataset; a dataset's columns have no quantile")
     if c is None:
         if fn != "count":
             raise ValueError(f"{fn} needs a column")

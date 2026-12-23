@@ -10,7 +10,7 @@ continue into one on either side: `x-ab-12` is whole in `see (x-ab-12).` and not
 `x-ab-123`, `xx-ab-12` or `x-ab-12.5`.
 
 Its facets keep the items holding a live facet value that matches each condition: one of
-a set of canonical values, or a typed value within a range (`facet_sql`).
+a set of canonical values, a typed value within a range, or any value (`facet_sql`).
 """
 
 from __future__ import annotations
@@ -72,8 +72,9 @@ FacetBound = float | datetime | tuple[int, ...]
 @dataclass(frozen=True)
 class FacetPredicate:
     """One facet condition: the items holding a live value of `field` among `values`
-    (canonical texts), or, for a range, one whose typed `column` lies within `lo` and `hi`,
-    both inclusive, and whose type is among `types`."""
+    (canonical texts), or, for a range, one whose typed `column` lies within `lo` and `hi`
+    and whose type is among `types`; with neither, any live value of `field`. With
+    `negate`, the items holding no such value."""
 
     field: str
     values: tuple[str, ...] = ()
@@ -81,6 +82,10 @@ class FacetPredicate:
     types: tuple[str, ...] = ()
     lo: FacetBound | None = None
     hi: FacetBound | None = None
+    # `>` and `<` in place of `>=` and `<=`.
+    lo_strict: bool = False
+    hi_strict: bool = False
+    negate: bool = False
 
 
 @dataclass(frozen=True)
@@ -195,11 +200,14 @@ def facet_sql(preds: Sequence[FacetPredicate]) -> tuple[list[str], dict[str, Any
             # An Enum8 compared by its name.
             terms.append(f"toString(value_type) IN {{{name}t:Array(String)}}")
             params[f"{name}t"] = list(p.types)
-            for bound, side, op in ((p.lo, "lo", ">="), (p.hi, "hi", "<=")):
+            for bound, strict, side, op in (
+                (p.lo, p.lo_strict, "lo", ">"),
+                (p.hi, p.hi_strict, "hi", "<"),
+            ):
                 if bound is not None:
-                    terms.append(f"{p.column} {op} {{{name}{side}:{typed}}}")
+                    terms.append(f"{p.column} {op}{'' if strict else '='} {{{name}{side}:{typed}}}")
                     params[f"{name}{side}"] = _bound_value(bound)
-        else:
+        elif p.values:
             terms.append(f"value IN {{{name}v:Array(String)}}")
             params[f"{name}v"] = list(p.values)
         held = (
@@ -207,7 +215,7 @@ def facet_sql(preds: Sequence[FacetPredicate]) -> tuple[list[str], dict[str, Any
             "WHERE org = {org:String} AND namespace IN {nss:Array(String)} AND "
             + " AND ".join(terms)
         )
-        where.append(f"(namespace, source_uri) IN ({held})")
+        where.append(f"(namespace, source_uri) {'NOT IN' if p.negate else 'IN'} ({held})")
     return where, params
 
 

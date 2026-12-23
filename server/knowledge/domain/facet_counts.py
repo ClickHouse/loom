@@ -1,7 +1,7 @@
 """Facet filters and counts over a search's count set (docs/features/knowledge.md#facets):
 the item a facet or chunk row counts as, the typed column a facet range compares and its
-bounds, a condition's values in canonical form, and the counts statement's rows folded
-per field. Pure: no I/O."""
+bounds, a condition's values in canonical form, the refusal of a field no source in scope
+declares, and the counts statement's rows folded per field. Pure: no I/O."""
 
 from __future__ import annotations
 
@@ -23,6 +23,9 @@ MIRROR_SID_SQL: Final = (
 
 # A value as a request sends it.
 type Scalar = str | int | float | bool
+
+# not a setting: the declared fields an `unknown_facet` refusal names
+DECLARED_NAMED_MAX: Final = 50
 
 # The range column of each value type a range applies to.
 _RANGE_COLUMNS: Final[Mapping[str, RangeColumn]] = {
@@ -76,6 +79,25 @@ def _stored(value_type: str, text: str, enum_values: Iterable[str]) -> set[str]:
         found = _parsed(value_type, text)
         return set() if found is None else {found.value}
     return {v for v in enum_values if isinstance(parse(value_type, text, [v]), FacetValue)}
+
+
+def unknown_facet(field: str, declared: Mapping[str, DeclaredField]) -> ValidationError:
+    """The refusal of `field`, which no source in scope declares: it names at most
+    DECLARED_NAMED_MAX of the `declared` fields and counts the rest."""
+    names = sorted(declared)
+    shown = names[:DECLARED_NAMED_MAX]
+    more = len(names) - len(shown)
+    if not names:
+        listed = "declare no facets"
+    else:
+        listed = "declare " + ", ".join(shown) + (f" and {more} more" if more else "")
+    return ValidationError(
+        f"unknown facet {field!r}: the sources in scope {listed}",
+        reason="unknown_facet",
+        field=field,
+        declared=shown,
+        declared_more=more,
+    )
 
 
 def _invalid(field: str, text: str, types: Iterable[str]) -> ValidationError:

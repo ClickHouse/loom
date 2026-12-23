@@ -839,7 +839,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_example",
         "dashboard",
     ),
-    "knowledge.query": ("sdk_method",),
+    "knowledge.query": (
+        "sdk_method",
+        "sdk_example",
+    ),
     "knowledge.query_history.add": (
         "sdk_method",
         "sdk_example",

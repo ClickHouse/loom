@@ -1,0 +1,215 @@
+"""A `knowledge.query` plan over a facets dataset, checked against the fields the sources in
+scope declare and resolved to typed columns (docs/features/knowledge.md#facet-aggregates).
+
+The dataset's rows are the live readable items of the addressed namespace, one per item,
+and its columns are the facet fields the plan names, each holding the item's values of
+that field under its one declared type. A text field (keyword, enum, version, boolean,
+person or address) is grouped by its value; a number or duration is measured in
+`value_number`; a datetime in epoch milliseconds, so that it averages and takes
+quantiles. Filters become facet predicates over the count set, groups and aggregates
+result columns the store compiles.
+
+Pure and I/O-free. A plan that does not hold raises ValidationError, with a `reason`
+where the refusal is a facets dataset's own.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any, Final, Literal
+
+from server.core.errors import ValidationError
+from server.knowledge.domain.docset import FacetPredicate
+from server.knowledge.domain.facet_counts import (
+    DeclaredField,
+    canonical_values,
+    range_bound,
+    range_column,
+    unknown_facet,
+)
+from server.knowledge.domain.query import result_order
+
+# Where a column's values are read from: `value`, `value_number`, or `value_time` in
+# epoch milliseconds.
+type Pivot = Literal["text", "number", "time"]
+
+_PIVOTS: Final[Mapping[str, Pivot]] = {"number": "number", "duration": "number", "datetime": "time"}
+# A column's result type by its value type: every other type is read as its text.
+_RESULT_TYPES: Final = {"number": "number", "duration": "duration", "datetime": "datetime"}
+# The value types each measuring aggregate takes, and its refusal's words for them; count
+# and count_distinct take any.
+_ADDED: Final = (frozenset({"number", "duration"}), "number and duration")
+_MEASURED: Final = (frozenset({"number", "duration", "datetime"}), "number, duration and datetime")
+_RANGE_OPS: Final = {
+    "lt": ("hi", True),
+    "le": ("hi", False),
+    "gt": ("lo", True),
+    "ge": ("lo", False),
+}
+
+
+@dataclass(frozen=True)
+class FacetColumn:
+    """A facet field the plan names: `index` is its place in the dataset's `fields`."""
+
+    index: int
+    field: str
+    # Its one declared value type.
+    type: str
+
+    @property
+    def pivot(self) -> Pivot:
+        return _PIVOTS.get(self.type, "text")
+
+
+@dataclass(frozen=True)
+class FacetOutput:
+    """A result column: a group (with its bucket) or an aggregate."""
+
+    name: str
+    # string, number, duration, datetime or date
+    type: str
+    column: FacetColumn | None
+    fn: str = ""  # an aggregate's
+    bucket: str = ""  # a group's
+
+
+@dataclass(frozen=True)
+class FacetPlan:
+    # The named fields, in `fields` order, each once.
+    columns: tuple[FacetColumn, ...]
+    # The `where` conditions, each a predicate the count set keeps items by.
+    filters: tuple[FacetPredicate, ...]
+    groups: tuple[FacetOutput, ...]
+    aggregates: tuple[FacetOutput, ...]
+    order: tuple[tuple[int, bool], ...]  # (result column, descending)
+    limit: int
+
+    @property
+    def outputs(self) -> tuple[FacetOutput, ...]:
+        return self.groups + self.aggregates
+
+
+def resolve_facets(plan: Mapping[str, Any], declared: Mapping[str, DeclaredField]) -> FacetPlan:
+    """`plan` (a `knowledge.query` input's fields) over a facets dataset, against
+    `declared`, {field: how the sources in scope declare it}."""
+    datasets = plan["datasets"]
+    if len(datasets) != 1 or plan.get("joins") or plan.get("select"):
+        raise ValidationError(
+            "a facets dataset is read alone, with group_by and aggregates",
+            reason="facet_dataset_alone",
+        )
+    (dataset,) = datasets
+    columns = tuple(
+        FacetColumn(i, field, _one_type(field, declared))
+        for i, field in enumerate(dict.fromkeys(dataset["fields"]))
+    )
+    by_field = {c.field: c for c in columns}
+
+    def column(ref: Mapping[str, Any]) -> FacetColumn:
+        alias = ref.get("dataset") or dataset["alias"]
+        if alias != dataset["alias"]:
+            raise ValidationError(
+                f"column {ref['column']!r}: no dataset in the plan is called {alias!r}"
+            )
+        found = by_field.get(ref["column"])
+        if found is None:
+            raise ValidationError(
+                f"column {ref['column']!r} is not a field of the facets dataset; name it in fields"
+            )
+        return found
+
+    filters = tuple(_filter(column(f["column"]), f, declared) for f in plan.get("where") or ())
+    groups = tuple(_group(column(g["column"]), g) for g in plan.get("group_by") or ())
+    aggregates = tuple(
+        _aggregate(column(a["column"]) if a.get("column") else None, a)
+        for a in plan.get("aggregates") or ()
+    )
+    if not aggregates:
+        raise ValidationError("a facets dataset is read with aggregates, per group or overall")
+    try:
+        order = result_order(plan, [o.name for o in groups + aggregates])
+    except ValueError as e:
+        raise ValidationError(str(e)) from None
+    return FacetPlan(columns, filters, groups, aggregates, order, int(plan["limit"]))
+
+
+def _one_type(field: str, declared: Mapping[str, DeclaredField]) -> str:
+    decl = declared.get(field)
+    if decl is None:
+        raise unknown_facet(field, declared)
+    types = decl.types
+    if len(types) > 1:
+        raise ValidationError(
+            f"facet {field!r} is declared as {' or '.join(sorted(types))} by the sources in "
+            "this scope; name the sources that agree in sources",
+            reason="facet_type_conflict",
+            field=field,
+            types=sorted(types),
+        )
+    (value_type,) = types
+    return value_type
+
+
+def _filter(
+    c: FacetColumn, f: Mapping[str, Any], declared: Mapping[str, DeclaredField]
+) -> FacetPredicate:
+    # The field's declaration, of the one type `_one_type` read, with an enum's values.
+    op, decl = f["op"], declared[c.field]
+    if op == "is_null":
+        return FacetPredicate(c.field, negate=True)
+    if op == "not_null":
+        return FacetPredicate(c.field)
+    if op == "in":
+        if not f.get("values"):
+            raise ValidationError(f"in on {c.field!r} needs values")
+        return FacetPredicate(c.field, values=canonical_values(c.field, decl, f["values"]))
+    if op != "eq" and op not in _RANGE_OPS:
+        raise ValidationError(
+            "a facets dataset filters with eq, in, lt, le, gt, ge, is_null or not_null",
+            reason="facet_filter_op",
+            field=c.field,
+        )
+    value = f.get("value")
+    if value is None:
+        raise ValidationError(f"{op} on {c.field!r} needs a value; is_null finds items without one")
+    if op == "eq":
+        return FacetPredicate(c.field, values=canonical_values(c.field, decl, [value]))
+    column, (value_type,) = range_column(c.field, decl.types)
+    bound = range_bound(c.field, value_type, value)
+    side, strict = _RANGE_OPS[op]
+    if side == "lo":
+        return FacetPredicate(
+            c.field, column=column, types=(value_type,), lo=bound, lo_strict=strict
+        )
+    return FacetPredicate(c.field, column=column, types=(value_type,), hi=bound, hi_strict=strict)
+
+
+def _group(c: FacetColumn, g: Mapping[str, Any]) -> FacetOutput:
+    bucket = g.get("bucket") or ""
+    if bucket and c.type != "datetime":
+        raise ValidationError(
+            f"bucket {bucket} applies to datetime facets; {c.field!r} is a {c.type} facet"
+        )
+    kind = "date" if bucket else _RESULT_TYPES.get(c.type, "string")
+    return FacetOutput(g.get("name") or c.field, kind, c, bucket=bucket)
+
+
+def _aggregate(c: FacetColumn | None, a: Mapping[str, Any]) -> FacetOutput:
+    fn, name = a["fn"], a["name"]
+    if c is None:
+        if fn != "count":
+            raise ValidationError(f"{fn} needs a column")
+        return FacetOutput(name, "number", None, fn=fn)
+    if fn in ("count", "count_distinct"):
+        return FacetOutput(name, "number", c, fn=fn)
+    takes, named = _ADDED if fn == "sum" else _MEASURED
+    if c.type not in takes:
+        raise ValidationError(
+            f"{fn} applies to {named} facets; {c.field!r} is a {c.type} facet",
+            reason="aggregate_type",
+            field=c.field,
+            fn=fn,
+        )
+    return FacetOutput(name, _RESULT_TYPES[c.type], c, fn=fn)

@@ -82,6 +82,13 @@ def test_a_value_set_is_one_key_range_read_of_the_live_facet_rows() -> None:
             ["value_version <= {fct0_hi:Array(UInt32)}"],
             {"fct0_hi": [26, 10]},
         ),
+        (
+            FacetPredicate(
+                "release", column="value_version", types=("version",), hi=(26, 10), hi_strict=True
+            ),
+            ["value_version < {fct0_hi:Array(UInt32)}"],
+            {"fct0_hi": [26, 10]},
+        ),
     ],
 )
 def test_a_range_compares_its_typed_column_within_its_type(
@@ -93,6 +100,20 @@ def test_a_range_compares_its_typed_column_within_its_type(
         assert t in term
     assert "value IN" not in term
     assert params == {"fct0_f": pred.field, "fct0_t": list(pred.types), **bound}
+
+
+def test_a_negated_condition_keeps_the_items_holding_no_match() -> None:
+    (term,), _ = facet_sql([FacetPredicate("component", values=("A",), negate=True)])
+    assert term.startswith("(namespace, source_uri) NOT IN (SELECT")
+
+
+def test_a_condition_with_no_value_keeps_the_items_holding_any_value() -> None:
+    (held,), params = facet_sql([FacetPredicate("ttr")])
+    (missing,), _ = facet_sql([FacetPredicate("ttr", negate=True)])
+    assert held.startswith("(namespace, source_uri) IN (") and "value" not in held
+    assert held.endswith("field = {fct0_f:String} AND removed = 0)")
+    assert missing.startswith("(namespace, source_uri) NOT IN (")
+    assert params == {"fct0_f": "ttr"}
 
 
 def test_parameter_names_do_not_move_with_the_order_fields_are_listed_in() -> None:
@@ -225,7 +246,7 @@ async def test_resolve_reads_the_declared_fields_once_and_serves_values_at_the_c
 ) -> None:
     reads: list[list[tuple[str, str, str]]] = []
 
-    async def live(org: str, namespaces: Any) -> dict[tuple[str, str], str]:
+    async def live(org: str, namespaces: Any, **_: Any) -> dict[tuple[str, str], str]:
         return {("eng", "tickets"): "sid-1"}
 
     async def declared(org: str, sources: Any, **_: Any) -> tuple[dict[str, DeclaredField], bool]:

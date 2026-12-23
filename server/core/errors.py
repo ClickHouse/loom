@@ -196,9 +196,17 @@ class ValidationError(LoomServerError):
     version, `facet_type_conflict` for a range over a field the sources declare as two
     types, `facet_past_time` for `facets` or `facet_counts` beside a time field, and
     `limit_exceeded` with `setting` `knowledge_facet_count_max_fields`, `limit` and `count`
-    for more counted fields than that setting allows. `knowledge.query` and
-    `knowledge.synthesize` answer it with `reason` `facets_not_served` for a `facets`
-    dataset, which this server does not serve yet; nothing was read.
+    for more counted fields than that setting allows. `knowledge.query` answers it for a
+    `facets` dataset, before any statement over its items, with `reason`
+    `facet_dataset_alone` for a plan that reads it beside another dataset, a join or a
+    select, `unknown_source` with `field` `sources` for a name that is no live source of
+    the namespace, `unknown_facet` as a search does, `facet_type_conflict` with `field`
+    and `types` for a field the dataset's sources declare as two types, `facet_filter_op`
+    with `field` for a filter other than `eq`, `in`, `lt`, `le`, `gt`, `ge`, `is_null` and
+    `not_null`, `aggregate_type` with `field` and `fn` for an aggregate the field's type
+    does not take, and `facet_value_invalid` or `facet_range_type` for a filter value as a
+    search does. `knowledge.synthesize` answers it with `reason` `facets_not_served` for a
+    `facets` dataset, which `knowledge.query` reads; nothing was read.
     `live.source.add` and `live.source.rotate` answer it with `reason` `checklist` and
     `checks` (each check's number, verdict, sentence and the statement that fixes it) for
     a check the target failed, `check_timeout` for a checklist past its bound, and
