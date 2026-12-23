@@ -11,8 +11,11 @@ can re-read. `verify` reads it:
   under the owner's own account; any other source, a kind with no reader, an address its
   reader does not bind, a copy of an earlier source of the same name and a shared
   source's mirrored copy of a kind whose reader reads no access list read `no_binding`;
-- a source its admin paused reads `unavailable` to a caller who may read it otherwise,
-  and its upstream is not read;
+- a mirrored copy and a copy of a connected source read as one person, so a read for an
+  audience (`LiveReach.narrowed`) answers them `not_permitted`;
+- a source its admin paused reads `unavailable`, and its upstream is not read. The pause
+  is judged after every refusal above, so a caller refused for an unpaused source is
+  refused alike for a paused one and learns nothing of the pause;
 - a copy one of the source's active exclusion rules removes, judged on the copy as
   stored, reads `excluded`, and its upstream is not read: like the sync gate, a fresh
   read applies a rule from its save, a rule whose change is still pending included.
@@ -205,8 +208,7 @@ async def _refusal(item: FreshItem, src: KnowledgeSource) -> FreshUnavailable | 
     """Why `src` cannot re-read `item`, or None when it can: `no_binding` for another
     kind, a copy written under another registration or access, or a credential that is
     neither shared nor connected; `not_permitted` for a connected source the caller does
-    not own; `unavailable` for a source its admin paused, which starts no live read. A
-    non-owner is answered `not_permitted` whether or not the source is paused."""
+    not own."""
     from server.knowledge.app import connected_accounts
 
     if (
@@ -225,8 +227,6 @@ async def _refusal(item: FreshItem, src: KnowledgeSource) -> FreshUnavailable | 
             return FreshUnavailable(reason="not_permitted")
         if subject != src.owner_subject:
             return FreshUnavailable(reason="not_permitted")
-    if src.paused:
-        return FreshUnavailable(reason="unavailable")
     return None
 
 
@@ -239,9 +239,15 @@ async def _reread(
     audit_namespace: str,
 ) -> Fresh | FreshUnavailable:
     """`item` re-read upstream in one `verify` leg, on the budget `src`'s sync turns draw
-    on; `excluded`, with nothing read, when one of `src`'s exclusion rules removes it."""
+    on. With nothing read: `unavailable` when `src`'s admin paused it, `excluded` when one
+    of `src`'s exclusion rules removes the copy. `verify` calls it only once every one of
+    its refusals has passed, so the pause is told only to a caller an unpaused source
+    would be read for."""
     from server.knowledge.app import read_item, source_draw
 
+    if src.paused:
+        # A paused source starts no live read.
+        return _done(item, FreshUnavailable(reason="unavailable"))
     try:
         excluded = await read_item.excluded(src, item.source_uri)
     except Exception as e:  # noqa: BLE001 — rules that cannot be read refuse the read, as they block a sync turn

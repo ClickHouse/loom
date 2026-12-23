@@ -1545,8 +1545,8 @@ async def contract_incidents(
     first (`catalog_store.contract_incidents`): a source removed since its last refresh,
     or one of a deactivated namespace, which no pass refreshes, is none, and is left out
     before the rows are cut to `limit`. A failing probe's detail is its line, such as
-    "1 of 3 examples failed". The sources are read without their secrets,
-    items or options (`coverage_sources_in`)."""
+    "1 of 3 examples failed". The sources are read without their secrets or items, and
+    with their options reduced to a pause (`coverage_sources_in`)."""
     rows = await catalog_store.contract_incidents(org, scope=scope, scope_params=scope_params)
     if not rows:
         return []
