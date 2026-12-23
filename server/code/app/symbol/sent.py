@@ -18,6 +18,7 @@ from server.code.app.index.sent_text import SentFile, SentTree
 from server.code.app.symbol.neighbours import _soft
 from server.code.app.symbol.resolve import (
     NEAR_LIMIT,
+    _extent,
     _is_compiler,
     _joined,
     _near_miss,
@@ -113,13 +114,15 @@ async def sent_lookup(
     if local and len(found) >= NAME_ROWS // 2:  # a row can stand for one of each tier
         found = await _uncut(repo, org, ns, scope, found, local)
         known = known and len(scope.deleted) <= po.DELETED_MAX
-    hidden = _definitions([r for r in found if tree.replaces(str(r["path"]))])
+    hidden, doubtful = _definitions([r for r in found if tree.replaces(str(r["path"]))])
     names = {str(r["name"]) for r in hidden}
     forms = [f.row(s) for f in scope.files.values() for s in f.symbols if s.name in names]
     twins = _twins(hidden, forms)
     sent = {_place(r): r for r in [*asked, *(r for r in forms if _place(r) in twins)]}
     rows = _served(tree, found, sent, twins, local)
-    changes, compared = await _changes(repo, org, ns, tree, hidden, list(sent.values()), twins)
+    changes, compared = await _changes(
+        repo, org, ns, tree, hidden, doubtful, list(sent.values()), twins
+    )
     near: list[Row] = []
     if not rows:
         near = [
@@ -147,9 +150,9 @@ async def _at_line(
     # with their namesakes: which of two overloads is new shows only beside the other
     names = {r["name"] for r in around}
     here = [r for r in here if r["name"] in names]
-    hidden = _definitions([r for r in indexed if r["name"] in names])
+    hidden, doubtful = _definitions([r for r in indexed if r["name"] in names])
     twins = _twins(hidden, here)
-    changes, known = await _changes(repo, org, ns, tree, hidden, here, twins)
+    changes, known = await _changes(repo, org, ns, tree, hidden, doubtful, here, twins)
     asked = {norm(str(r["qualified_name"])) for r in around}
     changes = tuple(c for c in changes if c.callee in asked)
     return SentLookup(tree, [_lend_ids(r, twins) for r in around], twins, changes, known)
@@ -313,18 +316,32 @@ def _compiler_only(row: Row) -> bool:
     return _is_compiler(row) and not (_joined(row) or row.get("parsed"))
 
 
-def _definitions(rows: list[Row]) -> list[Row]:
-    """The index rows `rows` with one per definition: a compiler row beside the parser's of
-    the same definition is left out."""
+def _definitions(rows: list[Row]) -> tuple[list[Row], list[Row]]:
+    """(the index rows `rows` with one per definition: a compiler row beside the parser's of
+    its name is left out; those left out that can be of a definition no parse shows)."""
     parsed: dict[tuple[str, str], list[Row]] = defaultdict(list)
     for r in rows:
         if not _compiler_only(r):
             parsed[str(r["path"]), str(r["name"])].append(r)
+    kept: list[Row] = []
+    doubtful: list[Row] = []
+    for r in rows:
+        named = parsed.get((str(r["path"]), str(r["name"])), []) if _compiler_only(r) else []
+        beside = [p for p in named if _same_name(r, p)]
+        if not beside:
+            kept.append(r)
+        elif not any(_is_of(r, p) for p in beside):
+            doubtful.append(r)
+    return kept, doubtful
 
-    def again(r: Row) -> bool:
-        return any(_same_name(r, p) for p in parsed.get((str(r["path"]), str(r["name"])), ()))
 
-    return [r for r in rows if not (_compiler_only(r) and again(r))]
+def _is_of(compiled: Row, parsed: Row) -> bool:
+    """Whether the compiler row `compiled` is surely of the definition `parsed` of its name:
+    both tiers gave it one id, or the row's line is in it. Any other row can be of an older
+    file or of an overload that a macro makes."""
+    first, last = _extent(parsed)
+    shared = parsed.get("tier_ids") or [parsed["symbol_id"]]
+    return shared == [compiled["symbol_id"]] or first <= _extent(compiled)[0] <= last
 
 
 async def _changes(
@@ -333,16 +350,24 @@ async def _changes(
     ns: str,
     tree: SentTree,
     indexed: list[Row],
+    doubtful: list[Row],
     sent: list[Row],
     twins: Mapping[Place, Row],
 ) -> tuple[tuple[OverlayChange, ...], bool]:
     """(what the edits did to the definitions `indexed`, whose sent forms are among `sent`;
     whether the text says it of each). It does not of one the index can have only in another
-    file (`_held_elsewhere`), nor of a `_compiler_only` one that is gone or on another line.
+    file (`_held_elsewhere`), nor of a `_compiler_only` one that is gone or on another line,
+    nor of a `doubtful` one (`_definitions`), which a sent one without an index row can be.
     A definition whose index row starts at the line of its name is compared by that line of
     the text, not by a decorator's or a return type's above it."""
     now = {_place(r): po.row_definition(r) for r in sent}
     unsure = await _held_elsewhere(repo, org, ns, tree, sent, twins)
+    unsure |= {
+        p
+        for r in sent
+        if (p := _place(r)) not in twins
+        and any(d["name"] == r["name"] and _same_file(d, r) and _same_name(d, r) for d in doubtful)
+    }
     forms = {id(twins[p]): r for r in sent if (p := _place(r)) in twins}
     was: dict[str, list[Definition]] = defaultdict(list)
     lost = False  # a definition the text does not show, whether it is there or not
@@ -367,7 +392,7 @@ async def _changes(
             text[place[0]].append(form)
     paths = sorted(was.keys() | text.keys())
     changes = (c for p in paths for c in definition_changes(p, was[p], text[p]))
-    return tuple(changes), not (lost or unsure)
+    return tuple(changes), not (lost or unsure or doubtful)
 
 
 async def _held_elsewhere(
@@ -450,5 +475,5 @@ async def outline_changes(
 ) -> tuple[tuple[OverlayChange, ...], bool]:
     """`_changes` of the declarations of a replaced file: `indexed` and `sent` are its
     outline in the two versions."""
-    was = _definitions(indexed)
-    return await _changes(repo, org, ns, tree, was, sent, _twins(was, sent))
+    was, doubtful = _definitions(indexed)
+    return await _changes(repo, org, ns, tree, was, doubtful, sent, _twins(was, sent))

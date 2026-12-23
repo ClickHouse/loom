@@ -72,12 +72,14 @@ class CodeOutlineInput(
 
 class CodeOutlineOutput(_LessonsOut, _WorkingTreeOut, AudienceEcho):
     @model_serializer(mode="wrap")
-    def _drop_empty_head(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        # only a reference fixture carries a head; other outlines omit it
+    def _drop_empty_keys(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        # only a reference fixture carries a head, and only a deleted file a note
         data: dict[str, Any] = handler(self)
         if not data.get("head"):
             data.pop("head", None)
             data.pop("head_truncated", None)
+        if not data.get("overlay_note"):
+            data.pop("overlay_note", None)
         return _drop_empty_lessons(_drop_unset_overlay(data))
 
     # The repo-relative path read, normalised from the request.
@@ -124,7 +126,7 @@ class CodeOutlineOutput(_LessonsOut, _WorkingTreeOut, AudienceEcho):
     overlay: bool = False
     # `working:` and a digest of what was sent.
     overlay_head_sha: str = ""
-    # Says that the edits delete the file.
+    # Says that the edits delete the file; omitted for any other file.
     overlay_note: str = ""
 
 

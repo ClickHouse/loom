@@ -1627,7 +1627,7 @@ Tell loom what you did with a code answer, by its trace_run_id: 'used_in_answer'
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
 | `overlay` | `bool` | On the wire only when a working tree was sent: true = the file is answered as the checkout has it, from its text when that was sent and is not in `overlay_unused`. |
 | `overlay_head_sha` | `str` | `working:` and a digest of what was sent. |
-| `overlay_note` | `str` | Says that the edits delete the file. |
+| `overlay_note` | `str` | Says that the edits delete the file; omitted for any other file. |
 
 ## `code.path_guards`
 

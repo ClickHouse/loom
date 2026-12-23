@@ -260,7 +260,7 @@ def test_a_move_is_measured_from_the_line_the_index_row_gives(
 ) -> None:
     """The parser starts the function at its type, the compiler tier one line lower at its
     name, and a move by one line puts the one where the other was. Where the compiler row is
-    of an older file, the definition has the parser's start."""
+    of an older file, the definition has the parser's start, and the row can be of another."""
     from server.code.store.index.symbol_rank import _prefer_scip
 
     text = "static int\nused(int n)\n{\n    return n;\n}\n"
@@ -275,7 +275,7 @@ def test_a_move_is_measured_from_the_line_the_index_row_gives(
         out = _symbol(asked, working_files={CPP: "\n" * lines + text})
         assert _found(out) == [("used", CPP, 1 + lines, 5 + lines)]
         assert _changes(out) == ([("moved", CPP, was, was + lines, "used")] if lines else [])
-        assert out["overlay_changes_known"] is True
+        assert _known(out) is fresh
 
 
 def test_a_definition_past_the_cut_of_a_common_name_is_compared(repo: _Repo) -> None:
@@ -541,6 +541,24 @@ def test_a_definition_only_the_compiler_sees_leaves_the_changes_unknown(repo: _R
     assert not _known(_outline(path=CPP, working_files={CPP: text}, kinds=["function", "method"]))
 
 
+@pytest.mark.parametrize("name", ["db::size", "outer::db::size"])
+def test_a_second_definition_only_the_compiler_sees_leaves_the_changes_unknown(
+    repo: _Repo, name: str
+) -> None:
+    """A macro can define it, or its row is the first one's in an older file. The text says of
+    neither that it is gone, and one of its name there is not said to be new."""
+    repo.symbols.append(_compiled(_row(repo, "db::size"), 20, qualified_name=name))
+    second = "int size(int n, int m)\n{\n    return m;\n}\n"
+    for text in (CPP_WAS, CPP_WAS.replace("}\n\n}", f"}}\n\n{second}\n}}")):
+        sent = {"working_files": {CPP: text}}
+        for out in (
+            _symbol("size", **sent),
+            _symbol(f"{CPP}:5", **sent),
+            _outline(path=CPP, **sent),
+        ):
+            assert out["overlay"] is True and _changes(out) == [] and not _known(out)
+
+
 def test_a_large_edited_class_lists_its_sent_members(repo: _Repo) -> None:
     methods = "".join(f"    def m{i}(self):\n" + "        x = 1\n" * 40 for i in range(6))
     out = _symbol("Box", token_budget=900, working_files={UTIL: f"class Box:\n{methods}"})
@@ -655,6 +673,7 @@ def test_an_outline_of_a_sent_file_is_that_of_its_text(repo: _Repo) -> None:
         ("class", "pkg.util::Box", 10),
     ]
     assert {e["tier"] for e in out["entries"]} == {"overlay"} and out["indexed"] is True
+    assert out["overlay"] is True and "overlay_note" not in out
     assert (out["total"], out["verdict"], repo.reads.count("outline_for_path")) == (3, "", 1)
     assert _changes(out) == [
         ("moved", UTIL, 1, 2, LOAD),
@@ -736,17 +755,23 @@ def test_an_outline_reads_the_index_beside_the_parse(
 
 def test_a_compiler_row_at_the_name_or_of_an_older_file_is_no_change(repo: _Repo) -> None:
     """The compiler tier starts a function at the line of its name, the parser at its type,
-    and a row the compiler wrote before an edit has the line of then."""
+    and a row the compiler wrote before an edit has the line of then. With an id of its own,
+    a row outside the parser's lines can be of another definition."""
     text = "\nstatic int\nsize(int n)\n{\n    return n;\n}\n"
     parser = _row(repo, "db::size")
     parser |= {"qualified_name": "size", "start_line": 2, "end_line": 6}
-    compiler = {**parser, "tier": "scip", "start_line": 3, "end_line": 3}
-    older = {**compiler, "symbol_id": "c2", "start_line": 9, "end_line": 9}
-    for rows in ([parser, compiler, older], [compiler]):
+    shared = parser["symbol_id"]
+    at_name, older = _compiled(parser, 3), _compiled(parser, 9)
+    for rows, known in (
+        ([_compiled(parser, 3, symbol_id=shared)], True),
+        ([parser, at_name], True),
+        ([parser, _compiled(parser, 9, symbol_id=shared)], True),
+        ([parser, older], False),
+    ):
         repo.symbols = rows
         out = _outline(path=CPP, working_files={CPP: text})
         assert [e["start_line"] for e in out["entries"]] == [2]
-        assert out["overlay_changes_known"] is True and "overlay_changes" not in out
+        assert "overlay_changes" not in out and _known(out) is known
 
 
 # ---- the comparison ------------------------------------------------------------
