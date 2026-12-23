@@ -235,10 +235,10 @@ _BY_LITERAL = re.compile(r"\b(BY\s+)'(?:[^'\\]|\\.)*'?", re.IGNORECASE)
 
 
 def error_line(e: BaseException, limit: int | None = 200) -> str:
-    """The first line of an error a person can read, cut to `limit` characters
-    (None: uncut): without the driver's prefix and the URL it appends, and with
-    each `BY '<password>'` after the first IDENTIFIED cut out before that cut,
-    or the exception's type when it has no text."""
+    """The first line of an error a person can read, at most `limit` characters
+    (None: all of it): without the driver's prefix and the URL it appends, and
+    with the literal after each `BY` past the first IDENTIFIED replaced by `'…'`
+    before the line is shortened, or the exception's type when it has no text."""
     lines = str(e).splitlines()
     if not lines:
         return type(e).__name__

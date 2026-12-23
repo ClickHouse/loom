@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 from bench.bench_namespaces import (
-    BENCH_OWNER_EMAIL,
+    BENCH_REQUESTER,
     erase_bench_namespaces,
     erase_bench_namespaces_sync,
     erase_on_exit,
@@ -29,7 +29,7 @@ def test_register_body_turns_capture_on_and_keeps_caller_fields() -> None:
     body = register_body("dev", "lme-abc", description="LongMemEval item q1")
     assert body["org"] == "dev" and body["namespace"] == "lme-abc"
     assert body["capture_generation_io"] is True
-    assert body["owner_email"] == BENCH_OWNER_EMAIL and body["tags"] == ["bench"]
+    assert body["owner_email"] == "" and body["tags"] == ["bench"]
     # No retention by default: a per-namespace retention is a table-level TTL
     # clause and registering one re-issues MODIFY TTL on eight tables; bench
     # namespaces retire through namespaces-gc by idleness.
@@ -99,13 +99,13 @@ def test_namespace_scope_erases_each_name_on_its_own() -> None:
             "org": "dev",
             "scope_type": "namespace",
             "scope_value": "a",
-            "requester": BENCH_OWNER_EMAIL,
+            "requester": BENCH_REQUESTER,
         },
         {
             "org": "dev",
             "scope_type": "namespace",
             "scope_value": "b",
-            "requester": BENCH_OWNER_EMAIL,
+            "requester": BENCH_REQUESTER,
         },
     ]
 

@@ -1017,7 +1017,7 @@ against the head alone and reads an included mirror by its heads, so a saga it r
 resumes before that step completed, leaves a decision whose quote is the person's turn in
 a version below a head that no longer holds them, and no census key of either build counts
 it. Each build purges the decision keys the other recorded
-([rolling upgrades](rolling-upgrades.md), rule 734).
+([rolling upgrades](rolling-upgrades.md), rule 736).
 
 `erasure.suppressions_list` and `erasure.suppressions_remove` need no migration. A build
 N-1 answers both as an unknown operation; it reads only `state = 'active'` entries, so a

@@ -102,7 +102,11 @@ async def note_restricted_access(
     round trip, up to `ch_batched_insert_wait_max_ms` of batching, and the part
     write. `restricted_audit_inline=false` writes it beside the request instead
     (same row, same hash, drained at shutdown) and accepts losing it to a
-    SIGKILL."""
+    SIGKILL.
+
+    The row of a call about a private note is filed with the call's other rows
+    (`request_work.filed_in`), since the team reads its own audit log, and names the
+    restricted namespace in its subject."""
     if auth is None or not org or not namespace:
         return False
     try:
@@ -112,14 +116,17 @@ async def note_restricted_access(
         if not is_restricted_cached(str(org), str(namespace)):
             return False
         from server.auth.context import process_caller
+        from server.core import request_work
         from server.memory.domain.trust import actor_for
         from server.observability import audit
 
+        filed = request_work.filed_in()
+        row_org, row_namespace = filed or (str(org), str(namespace))
         roles, counted = auth.roles, auth.wielded_roles
         write = audit.emit(
             EVENT_TYPE,
-            org=str(org),
-            namespace=str(namespace),
+            org=row_org,
+            namespace=row_namespace,
             actor=actor_for(auth.subject or "-", is_service_account=process_caller(auth)),
             subject={
                 "op": op,
@@ -136,6 +143,7 @@ async def note_restricted_access(
                 ),
                 # a mint: the token subject the namespace was granted to
                 **({"granted_to": granted_to} if granted_to else {}),
+                **({"restricted": str(namespace)} if row_namespace != str(namespace) else {}),
             },
         )
         if settings.restricted_audit_inline:

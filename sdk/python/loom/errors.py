@@ -397,6 +397,11 @@ ERROR_CODES: dict[str, type[LoomError]] = {
     # draft a newer revision overtook. Both are 409s; `.code` tells them apart.
     "DRAFT_LIMIT": PreconditionFailed,
     "DRAFT_OUTDATED": PreconditionFailed,
+    # A private note that was not saved (the token cannot keep one, or the person's own
+    # namespace holds the key for something else) or not moved (the team holds the key).
+    "PRIVATE_UNAVAILABLE": AuthInsufficient,
+    "KEY_IN_USE": PreconditionFailed,
+    "KEY_TAKEN": PreconditionFailed,
     "WRONG_CELL": WrongCell,
     "ANSWER_ALREADY_STARTED": AnswerAlreadyStarted,
     # The store refused an override: no precondition, and not retried.

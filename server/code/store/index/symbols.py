@@ -24,7 +24,7 @@ from server.code.store.index.symbol_rank import (
     rank_named,
     return_type_from_signature,
 )
-from server.core.ch_params import FIELD_BYTES, chunks, chunks_multi, pair_widths, rendered_width
+from server.core.ch_params import FIELD_BYTES, chunks, chunks_multi, rendered_width
 
 NameCandidates = dict[str, list[tuple[str, str, str]]]
 # The kinds `functions_for_paths` reads unless asked for others.
@@ -1388,28 +1388,33 @@ class SymbolsMixin(CodeRepoBase):
         self, org: str, ns: str, places: Sequence[tuple[str, str]], *, members: bool = False
     ) -> dict[tuple[str, str], list[str]]:
         """(path, qualified name) -> every symbol id either tier ever stored of the
-        definitions at `places`; with `members`, of those declared inside them too. No
-        liveness filter: an id holds the signature, and an unchanged caller's edge names the
-        id its callee had before a change of signature. Read a page at a time: a class has
-        an id for each signature its members ever had."""
-        inside = (
-            """OR arrayExists(n -> startsWith(qualified_name, concat(n, '::'))
-                                OR startsWith(qualified_name, concat(n, '.')),
-                           {names:Array(String)})"""
-            if members
-            else ""
-        )
+        definitions at `places`; with `members`, of those declared inside them in the same
+        file too. The pairs are matched whole, never a name of one in the path of another,
+        so the answer does not depend on which pairs share a statement. No liveness filter:
+        an id holds the signature, and an unchanged caller's edge names the id its callee
+        had before a change of signature. Read a page at a time: a class has an id for each
+        signature its members ever had."""
+        # The tuple IN prunes by the sort key's qualified_name and by the path skip index.
+        # The OR that adds the members uses neither, and `path IN` gives the skip index back.
+        asked = "(path, qualified_name) IN {places:Array(Tuple(String, String))}"
+        if members:
+            asked = f"""path IN {{paths:Array(String)}}
+                AND ({asked}
+                     OR arrayExists(
+                         p -> p.1 = path
+                              AND (startsWith(qualified_name, concat(p.2, '::'))
+                                   OR startsWith(qualified_name, concat(p.2, '.'))),
+                         {{places:Array(Tuple(String, String))}}))"""
         out: dict[tuple[str, str], list[str]] = {}
-        batches = batched(places, IDS_PLACES)
-        for part in (p for some in batches for p in chunks_multi(some, widths=pair_widths)):
+        # a pair renders wider than its path: the paths of a part that fits a field fit one
+        for part in (p for some in batched(places, IDS_PLACES) for p in chunks(some)):
             after = "", "", ""
             while True:
                 rows = await self._ch.query_all(
                     f"""
                     SELECT DISTINCT path, qualified_name, symbol_id FROM loom.code_symbols
                     WHERE org = {{org:String}} AND namespace = {{ns:String}}
-                      AND path IN {{paths:Array(String)}}
-                      AND (qualified_name IN {{names:Array(String)}} {inside})
+                      AND {asked}
                       AND (path, qualified_name, symbol_id)
                           > {{after:Tuple(String, String, String)}}
                     ORDER BY path, qualified_name, symbol_id
@@ -1418,10 +1423,10 @@ class SymbolsMixin(CodeRepoBase):
                     {
                         "org": org,
                         "ns": ns,
-                        "paths": sorted({path for path, _ in part}),
-                        "names": sorted({name for _, name in part}),
+                        "places": part,
                         "after": after,
                         "limit": IDS_PAGE,
+                        **({"paths": sorted({path for path, _ in part})} if members else {}),
                     },
                 )
                 for r in rows:

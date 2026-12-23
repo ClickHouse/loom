@@ -287,7 +287,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "code.tests_for": ("sdk_method",),
     "code.trace": ("sdk_method",),
     "code.verify": ("sdk_method",),
-    "code.verify_citations": ("sdk_method",),
+    "code.verify_citations": (
+        "sdk_method",
+        "plugin_hook",
+    ),
     "code.why": (
         "sdk_method",
         "dashboard",
@@ -1332,6 +1335,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "memory.move_to_team": ("sdk_method",),
     "memory.outcome": (
         "sdk_method",
         "dashboard",
