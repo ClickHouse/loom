@@ -451,7 +451,9 @@ def searched_text(stored: str) -> str:
     decoded, so that a newline or an arrow parts two names there as it does in a string."""
     text = claim_text(stored)
     if stored[:1] in ("{", "[") or (stored[:1] == '"' and text is stored):
-        return _ESCAPES.sub(lambda run: json.loads(f'"{run[0]}"'), text[:TEXT_MAX])
+        # The callers cut to `TEXT_MAX`: a cut here would count an escape as six characters.
+        # Each run decodes to one character or more, so none past `TEXT_MAX` runs is read.
+        return _ESCAPES.sub(lambda run: json.loads(f'"{run[0]}"'), text, count=TEXT_MAX)
     return text
 
 

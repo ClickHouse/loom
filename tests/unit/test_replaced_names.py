@@ -12,6 +12,7 @@ import pytest
 from server.memory.domain.replaced_names import (
     NOTE,
     SHORT,
+    TEXT_MAX,
     dropped,
     named,
     names,
@@ -317,6 +318,16 @@ def test_an_escape_in_an_object_parts_two_names(parted: str, found: list[str]) -
     rule = f"Sessions live in Redis{parted}Restart the pods after a change."
     for value in (rule, {"rule": rule}):
         assert [name.shown for name in names(searched_text(json.dumps(value)))] == found
+
+
+@pytest.mark.parametrize("before", ["\u044f" * (TEXT_MAX - 100), "\u044f " * (TEXT_MAX // 2 - 50)])
+def test_an_object_is_read_as_far_as_a_string(before: str) -> None:
+    """Fails when the text is cut while each letter is still an escape of six characters."""
+    rule = f"{before} Redis"
+    for value in (rule, {"rule": rule}):
+        (redis,) = dropped(searched_text(json.dumps(value)), None)
+        assert redis.shown == "Redis"
+        assert named(note_text(json.dumps(value), "setup/env"), redis) == "Redis"
 
 
 def test_the_two_sentences_word_for_word() -> None:
