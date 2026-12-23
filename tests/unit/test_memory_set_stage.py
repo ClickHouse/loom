@@ -12,9 +12,13 @@ from server.core.errors import ScopeUnknownError, ValidationError
 from server.core.hashing import sha256_value
 from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry
 from server.memory.api.models_crud import MemorySetInput
+from server.memory.api.models_move import MemoryMoveInput
+from server.memory.app import bulk_set, conflicts, pipeline, set_commit
 from server.memory.app import write as write_mod
 from server.memory.app.bulk_set import handle_memory_bulk_set
 from server.memory.app.handlers import handle_memory_pin
+from server.memory.app.move import handle_memory_move
+from server.memory.domain.conflicts import ConflictResult
 from server.memory.domain.decision_schema import PROPOSED_TAG
 from server.memory.domain.request_repo import (
     set_request_branch,
@@ -64,8 +68,8 @@ async def _set(**fields: Any) -> Any:
     return await write_mod.handle_memory_set(_input(**fields))
 
 
-def _tags(store: MemoryStore) -> list[str]:
-    head = store.head(memory_key=KEY)
+def _tags(store: MemoryStore, key: str = KEY) -> list[str]:
+    head = store.head(memory_key=key)
     assert head is not None
     return list(head["tags"])
 
@@ -127,13 +131,81 @@ async def test_a_pin_of_an_undecided_memory_is_refused(store: MemoryStore) -> No
     assert store.versions == []
 
 
+async def test_a_pinned_memory_is_not_said_again_as_undecided(
+    store: MemoryStore, counted: list[str]
+) -> None:
+    await _set(pinned=True)
+    with pytest.raises(ValidationError, match="A pin decides"):
+        await _set(stage="undecided")
+    assert len(store.versions) == 1 and _tags(store) == []
+    assert counted == ["rejected"]
+
+
+@pytest.mark.usefixtures("on_branch")
+async def test_a_moved_memory_keeps_applying_where_it_did(store: MemoryStore) -> None:
+    """The new key holds the same text for one branch: the row moved onto it applies
+    everywhere, as it did, and the move retires its source."""
+    await _set(only_for="branch")
+    await _set(memory_key="old_key", tags=["ci"])
+    identity = {"org": "o", "namespace": "n", "agent": "a", "user_id": "u"}
+    out = await handle_memory_move(MemoryMoveInput(**identity, from_key="old_key", to_key=KEY))
+    assert _tags(store) == ["ci"]
+    assert out.redirected and out.advisories == []
+
+
+@pytest.fixture
+def merges(store: MemoryStore, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every write under a key but `KEY` merges into the row `KEY` holds."""
+
+    async def check(*, memory_key: str, **_: Any) -> ConflictResult:
+        head = store.head(memory_key=KEY)
+        if head is None or memory_key == KEY:
+            return ConflictResult(verdict="clear", peers=[])
+        return ConflictResult(verdict="merge", peers=[], existing_memory_id=head["memory_id"])
+
+    monkeypatch.setattr(conflicts, "check_on_commit", check)
+
+
+@pytest.mark.usefixtures("merges")
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize(
+    ("stored", "say", "told"),
+    [
+        ("undecided", {"stage": "decided"}, True),
+        ("undecided", {}, True),
+        ("undecided", {"pinned": True}, True),
+        ("undecided", {"stage": "undecided"}, False),
+        ("decided", {"stage": "decided"}, False),
+    ],
+)
+async def test_a_decided_save_merged_into_an_idea_says_it_is_undecided(
+    store: MemoryStore, stored: str, say: dict[str, Any], told: bool, dry_run: bool
+) -> None:
+    await _set(stage=stored)
+    out = await _set(memory_key="new_key", dry_run=dry_run, **say)
+    assert (out.conflict_verdict, out.merged_into_key, out.noop) == ("merge", KEY, True)
+    assert [a.split(":")[0] for a in out.advisories] == (["still_undecided"] if told else [])
+    assert len(store.versions) == 1
+
+
+@pytest.mark.usefixtures("merges")
+async def test_a_merge_names_no_idea_the_caller_may_not_read(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _set(stage="undecided")
+    monkeypatch.setattr(set_commit, "_peer_in_read_scope", lambda _peer: False)
+    out = await _set(memory_key="new_key", stage="decided")
+    assert out.conflict_verdict == "merge" and out.advisories == []
+
+
 @pytest.mark.usefixtures("on_branch")
 async def test_a_restatement_narrows_and_never_widens(store: MemoryStore) -> None:
     await _set(tags=["ci"])
     await _set(tags=["ci"], only_for="branch")
     assert _tags(store) == [*BRANCH, "ci"]
-    # The same words with no `only_for` are no request to apply them everywhere.
-    out = await _set(tags=["build"])
+    # The same words with no `only_for` are no request to apply them everywhere, nor on the
+    # same branch of the repository MCP tags the save with.
+    out = await _set(tags=["build", "repo:9999999999"])
     assert _tags(store) == [*BRANCH, "build"]
     assert [a.split(":")[0] for a in out.advisories] == ["scope_kept"]
     # Other words under the key are a new rule, which applies everywhere.
@@ -163,11 +235,27 @@ def _bulk(*entries: _BulkSetEntry, session_id: str = "s") -> MemoryBulkSetInput:
 
 
 @pytest.fixture
-def bulk_ch(monkeypatch: pytest.MonkeyPatch) -> StubCH:
+def vectors() -> list[dict[str, Any]]:
+    """The embedding rows a batch inserts."""
+    return []
+
+
+@pytest.fixture
+def bulk_ch(monkeypatch: pytest.MonkeyPatch, vectors: list[dict[str, Any]]) -> StubCH:
     ch = StubCH()
-    wire_stubs(monkeypatch, ch, BatchEmbedder(), [])
+    wire_stubs(monkeypatch, ch, BatchEmbedder(), vectors)
     no_delete_in_flight(monkeypatch)
     return ch
+
+
+def _store_row(ch: StubCH, tags: list[str], **columns: Any) -> None:
+    """`KEY` holds `VALUE` with `tags` before the batch."""
+    row = {"memory_key": KEY, "tags": tags, "content_sha256": sha256_value(VALUE), **columns}
+    ch.lookup_rows = StubCH([row]).lookup_rows
+
+
+def _entry(**fields: Any) -> _BulkSetEntry:
+    return _BulkSetEntry(**{"memory_key": KEY, "value": VALUE, **fields})
 
 
 async def test_each_bulk_entry_says_its_own(bulk_ch: StubCH) -> None:
@@ -210,14 +298,100 @@ async def test_a_refused_bulk_entry_writes_none(bulk_ch: StubCH) -> None:
         # No `only_for`: the scope stays, also when another label makes it a revision.
         ({}, BRANCH, None),
         ({"stage": "undecided"}, BRANCH, [*BRANCH, PROPOSED_TAG]),
+        # No `stage`: an idea stays one, unless a pin decides it.
+        ({"only_for": "branch"}, [PROPOSED_TAG], [*BRANCH, PROPOSED_TAG]),
+        ({"sensitivity": "medium"}, [PROPOSED_TAG], [PROPOSED_TAG, "sensitivity:medium"]),
+        ({"pinned": True}, [PROPOSED_TAG], []),
     ],
 )
 async def test_the_same_bulk_bytes_with_another_stage_or_scope_are_a_revision(
     bulk_ch: StubCH, say: dict[str, Any], stored: list[str], revised: list[str] | None
 ) -> None:
-    row = {"memory_key": KEY, "tags": stored, "content_sha256": sha256_value(VALUE)}
-    bulk_ch.lookup_rows = StubCH([row]).lookup_rows
-    out = await handle_memory_bulk_set(_bulk(_BulkSetEntry(memory_key=KEY, value=VALUE, **say)))
+    _store_row(bulk_ch, stored)
+    out = await handle_memory_bulk_set(_bulk(_entry(**say)))
     written = [r["tags"] for r in bulk_ch.rows_for("loom.memory")]
     assert written == ([] if revised is None else [revised])
     assert (out.written[0].version == 0) == (revised is None)
+
+
+@pytest.mark.usefixtures("on_branch")
+@pytest.mark.parametrize(
+    ("stored", "batch", "landed"),
+    [
+        # A relabel keeps the scope an earlier entry of the batch gave the key.
+        (
+            None,
+            [{"only_for": "branch"}, {"sensitivity": "medium"}],
+            [BRANCH, [*BRANCH, "sensitivity:medium"]],
+        ),
+        # The stored scope went with the text an earlier entry replaced.
+        (BRANCH, [{"value": "Run CI in eight shards."}, {}], [[], []]),
+        ([PROPOSED_TAG], [{"value": "Run CI in eight shards."}, {}], [[], []]),
+    ],
+)
+async def test_a_repeat_in_a_batch_keeps_what_its_key_holds_by_then(
+    bulk_ch: StubCH,
+    vectors: list[dict[str, Any]],
+    stored: list[str] | None,
+    batch: list[dict[str, Any]],
+    landed: list[list[str]],
+) -> None:
+    if stored is not None:
+        _store_row(bulk_ch, stored)
+    await handle_memory_bulk_set(_bulk(*(_entry(**say) for say in batch)))
+    assert [r["tags"] for r in bulk_ch.rows_for("loom.memory")] == landed
+    assert [v["tags"] for v in vectors] == landed
+
+
+@pytest.mark.usefixtures("on_branch")
+async def test_a_repeat_of_an_entry_that_did_not_land_takes_no_scope_from_it(
+    bulk_ch: StubCH, vectors: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The branch entry merges into a row of its branch. The repeat then applies
+    everywhere, so the merge, which its own check found on that branch, does not hold."""
+    merge = ConflictResult(verdict="merge", peers=[], existing_memory_id="on-the-branch")
+
+    async def verdicts(*_: Any, **__: Any) -> dict[int, ConflictResult]:
+        return {0: merge, 1: merge}
+
+    monkeypatch.setattr(bulk_set, "_bulk_conflict_verdicts", verdicts)
+    out = await handle_memory_bulk_set(
+        _bulk(_entry(only_for="branch"), _entry(sensitivity="medium"))
+    )
+    assert [r.conflict_verdict for r in out.written] == ["merge", "clear"]
+    for rows in (bulk_ch.rows_for("loom.memory"), vectors):
+        assert [r["tags"] for r in rows] == [["sensitivity:medium"]]
+
+
+@pytest.mark.parametrize("stored_pin", [True, False])
+async def test_a_bulk_entry_does_not_reopen_a_pinned_memory(
+    bulk_ch: StubCH, stored_pin: bool
+) -> None:
+    entries = [_entry(stage="undecided")]
+    if stored_pin:
+        _store_row(bulk_ch, [], pinned=1)
+    else:
+        entries.insert(0, _entry(pinned=True))
+    out = await handle_memory_bulk_set(_bulk(*entries))
+    assert out.skipped_pinned == [KEY]
+    assert (out.written[-1].conflict_verdict, out.written[-1].version) == ("pinned", 0)
+    written = [(r["pinned"], r["tags"]) for r in bulk_ch.rows_for("loom.memory")]
+    assert written == ([] if stored_pin else [(1, [])])
+
+
+async def test_a_captured_rule_applies_everywhere_over_a_scoped_save(
+    bulk_ch: StubCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The extractor labels each fact, so one with no scope says that it applies
+    everywhere, where a caller's entry only leaves the scope out."""
+
+    async def keep_all(_ch: Any, _scope: Any, entries: list[Any]) -> tuple[list[Any], list[Any]]:
+        return entries, []
+
+    monkeypatch.setattr(pipeline, "drop_deleted_values", keep_all)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: bulk_ch)
+    _store_row(bulk_ch, BRANCH)
+    identity = {"org": "test", "namespace": "personal", "agent": "cursor", "user_id": "u"}
+    state = pipeline.WorkflowState(**identity, session_id="s", messages=[])
+    await pipeline._write_entries(state, [_entry(tags=["ci"])], {})
+    assert [r["tags"] for r in bulk_ch.rows_for("loom.memory")] == [["ci"]]

@@ -107,13 +107,16 @@ class _Step:
     entry: Any
     row: dict[str, Any]
     repeats: _Step | None = None
-    # The level the entry names or its value reads as, and its tags before the level's tag:
-    # the row's labels are settled again against what its key holds when it is replayed.
+    # The level the entry names or its value reads as, and its tags before those it keeps of
+    # its key and the level's (`_row_tags`): the row's labels are settled again against what
+    # its key holds when it is replayed.
     own_level: str = ""
     base_tags: list[str] = field(default_factory=list)
     embedding: dict[str, Any] | None = None
     verdict: Any = None
-    stale: bool = False  # its verdict judged bytes an earlier landed row replaced
+    # Its verdict judged bytes an earlier landed row replaced, or the peers of a scope the
+    # replay took from the row.
+    stale: bool = False
     outcome: StepOutcome | None = None
 
 
@@ -262,6 +265,8 @@ class _BulkWriteState:
     vectorless_keys: set[str] = field(default_factory=set)
     # A distinct occurrence batch may neither skip an entry nor revise an existing key.
     strict_append: bool = False
+    # Each entry's tags say in full where it applies (`MemoryBulkSetInput._states_scope`).
+    states_scope: bool = False
     # The namespace's review rule decides this batch (a writer who is not a person, the
     # namespace-wide scope, the rule on): each entry lands as a proposal, but for one
     # over a key of `fact_keys`, the batch's keys that hold an accepted fact under any
@@ -488,6 +493,10 @@ def _bulk_skip_gate(
     ):
         _refuse_locked(state, entry.memory_key)
         return True
+    own_id = state.existing_ids.get(entry.memory_key, "")
+    if restated and state.existing_pinned.get(entry.memory_key) and entry.stage == "undecided":
+        _refuse_pinned(state, entry.memory_key, own_id)  # a pin decides (memory.set: 422)
+        return True
     if latest is None and restated and _restates_stored_row(state, entry):
         state.skipped_unchanged += 1
         _note_restatement(state, state.existing_ids.get(entry.memory_key, ""))
@@ -529,7 +538,6 @@ def _bulk_skip_gate(
         return True
     # A pinning write may replace a pinned value, as on memory.set.
     if latest is None and not getattr(entry, "pinned", False):
-        own_id = state.existing_ids.get(entry.memory_key, "")
         stored = _stored_held(state, entry.memory_key)
         blocker = _pin_blocker(own_id, entry_sha, stored, holder)
         if blocker is not None:
@@ -548,7 +556,7 @@ def _restates_stored_row(state: _BulkWriteState, entry: Any) -> bool:
     counts: an extracted fact names none, and keeps the stored one. The same bytes with
     another scope or stage are a revision (`_says_otherwise`)."""
     live = state.existing_rows.get(entry.memory_key)
-    if live is not None and _says_otherwise(entry, live.tags, live.session_id):
+    if live is not None and _says_otherwise(state, entry, live.tags, live.session_id):
         return False
     stored_level = str(getattr(live, "sensitivity", "") or "")
     named_level = str(getattr(entry, "sensitivity", "") or "")
@@ -562,15 +570,36 @@ def _restates_stored_row(state: _BulkWriteState, entry: Any) -> bool:
     )
 
 
-def _says_otherwise(entry: Any, tags: Sequence[str], session: str) -> bool:
+def _says_otherwise(state: _BulkWriteState, entry: Any, tags: Sequence[str], session: str) -> bool:
     """Whether an entry repeating the value of a row with `tags`, written in `session`,
     limits it to another scope or names a `stage` the row does not hold. An entry that names
-    no scope keeps the row's (`_carried_tags`)."""
+    no scope keeps the row's (`_row_tags`), but in a batch whose tags say it in full
+    (`states_scope`)."""
     said = entry.tags or ()
-    rescoped = fact_scope.is_scoped(said) and (
+    rescoped = (state.states_scope or fact_scope.is_scoped(said)) and (
         fact_scope.scope_key(said, session) != fact_scope.scope_key(tags, session)
     )
     return rescoped or bool(entry.stage and (entry.stage == "undecided") != (PROPOSED_TAG in tags))
+
+
+def _row_tags(
+    state: _BulkWriteState,
+    entry: Any,
+    entry_sha: str,
+    base_tags: list[str],
+    level: str,
+    held: _Held,
+) -> list[str]:
+    """The tags of an entry's row over what its key holds: `base_tags` and its level's. An
+    entry repeating the held bytes keeps their scope when it names none
+    (`fact_scope.restated_tags`), and leaves an idea undecided when it neither names a
+    `stage` nor pins it. A batch whose tags say it all (`states_scope`) keeps neither."""
+    if held.sha == entry_sha and not state.states_scope:
+        base_tags = fact_scope.restated_tags(base_tags, held.tags)
+        undecided = PROPOSED_TAG in held.tags and not (entry.stage or entry.pinned)
+        if undecided and PROPOSED_TAG not in base_tags:
+            base_tags = [*base_tags, PROPOSED_TAG]
+    return _with_sensitivity_tag(base_tags, level)
 
 
 def _stored_held(state: _BulkWriteState, memory_key: str) -> _Held:
@@ -738,9 +767,14 @@ def _settle_step(
     if step.repeats is not None:
         return _settle_repeat(step, step.repeats, held, rewritten)
     row = step.row
+    session = str(row["session_id"])
+    judged_scope = fact_scope.scope_key(row["tags"], session)
     _relabel(state, step, held)
     same_bytes = held.sha == row["content_sha256"]
     if same_bytes and held.pinned:
+        if step.entry.stage == "undecided":
+            step.result.pinned_blocker_id = str(row["memory_id"])
+            return StepOutcome.PINNED  # a pin decides (memory.set: 422)
         # the same bytes keep the pin and its mark, as on memory.set
         row.update(pinned=1, pinned_by=held.pinned_by)
     # built over the stored row: the key may hold another text by now
@@ -752,7 +786,7 @@ def _settle_step(
         and not sets_ttl
         and level == held.level
         and bool(row["pinned"]) == held.pinned
-        and not _says_otherwise(step.entry, held.tags, str(row["session_id"]))
+        and not _says_otherwise(state, step.entry, held.tags, session)
     ):
         return StepOutcome.UNCHANGED
     sha, expires_at = str(row["content_sha256"]), row.get("expires_at")
@@ -766,7 +800,9 @@ def _settle_step(
     if _changes_locked_expiry(state, step.entry, sha, expires_at):
         return StepOutcome.LOCKED
     target = verdict_target(step.verdict)
-    step.stale = bool(target) and target in rewritten
+    # A verdict reached on the peers of another scope says nothing of this row's.
+    rescoped = fact_scope.scope_key(row["tags"], session) != judged_scope
+    step.stale = rescoped or (bool(target) and target in rewritten)
     verdict = str(getattr(step.verdict, "verdict", "") or "")
     if verdict in NOT_LANDING and not step.stale:
         return StepOutcome.KEPT_OUT
@@ -809,17 +845,21 @@ def _evidence_class(state: _BulkWriteState, entry: Any, entry_sha: str, held: _H
 
 
 def _relabel(state: _BulkWriteState, step: _Step, held: _Held) -> None:
-    """Give a built row the level, expiry and evidence class it takes over what its key
-    holds now. It was built over the key's latest row in the batch, which may not have
+    """Give a built row the level, expiry, tags and evidence class it takes over what its
+    key holds now. It was built over the key's latest row in the batch, which may not have
     landed."""
     row = step.row
     sha = str(row["content_sha256"])
     row["evidence_class"] = _evidence_class(state, step.entry, sha, held)
     labels = _labels(state, step.entry, sha, step.own_level, held)
-    if labels == (row.get("sensitivity", ""), row.get("expires_at"), row.get("on_expire", "")):
-        return
     level, expires_at, on_expire = labels
-    tags = _with_sensitivity_tag(step.base_tags, level)
+    tags = _row_tags(state, step.entry, sha, step.base_tags, level, held)
+    if tags == row["tags"] and labels == (
+        row.get("sensitivity", ""),
+        row.get("expires_at"),
+        row.get("on_expire", ""),
+    ):
+        return
     row.update(sensitivity=level, expires_at=expires_at, on_expire=on_expire, tags=tags)
     if step.embedding is None:
         # Built unembedded (a type search skips, or a guess of 'high'): it lands without a
@@ -880,18 +920,12 @@ def _copy_verdict(state: _BulkWriteState, plan: BulkVerdictPlan, step: _Step) ->
         plan.rejected_pinned.append(res.memory_key)
 
 
-def _carried_tags(state: _BulkWriteState, entry: Any, entry_sha: str) -> list[str]:
+def _carried_tags(state: _BulkWriteState, entry: Any) -> list[str]:
     """The entry's tags over its key's live head: the head's reserved tags (kind status,
     set-aside and decision people) are the server's, so an entry's tags replace only the
-    others (`carry_state`), and one repeating the head's bytes keeps its scope
-    (`fact_scope.restated_tags`)."""
+    others (`carry_state`)."""
     live = state.existing_rows.get(entry.memory_key)
-    if live is None:
-        return carry_state(entry.tags or (), ())
-    said = entry.tags or []
-    if state.existing_sha.get(entry.memory_key) == entry_sha:
-        said = fact_scope.restated_tags(said, live.tags)
-    return carry_state(said, live.tags)
+    return carry_state(entry.tags or (), live.tags if live is not None else ())
 
 
 def _retyped(state: _BulkWriteState, entry: Any) -> Any:
@@ -1001,13 +1035,13 @@ async def _bulk_build_rows(
             continue
         original_entry = entry  # what a later restatement is compared with
         entry = _retyped(state, entry)
-        entry_tags = _carried_tags(state, entry, entry_sha)  # every label below is added to them
+        entry_tags = _carried_tags(state, entry)  # every label below is added to them
         entry_anchor_dt = parse_iso_dt(entry.temporal_anchor)
         entry_entities = entity_list(entry.entities or [])
         # The protected-attribute and sensitivity labels ride the row's tags, and the
         # embedding row's: the ranking reads them there.
         base_tags = _with_attribute_tags(entry_tags, decoded_value)
-        row_tags = _with_sensitivity_tag(base_tags, entry_sensitivity)
+        row_tags = _row_tags(state, entry, entry_sha, base_tags, entry_sensitivity, held)
         state.entry_metas.append((entry, serialized_value, row_tags, entry_entities, expires_at))
         memory_row = {
             "org": input.org,

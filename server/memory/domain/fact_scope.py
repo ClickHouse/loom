@@ -298,11 +298,13 @@ def said_tags(
 def restated_tags(tags: Iterable[str], stored: Sequence[str]) -> list[str]:
     """`tags` of a restatement of a row with `stored` tags. One that names no scope keeps
     the row's, which only memory.apply_everywhere lifts: the same words said again do not
-    turn a one-off instruction into a rule."""
+    turn a one-off instruction into a rule. Its own `repo:`, `branch:` and `lineage:` tags
+    go: `in_line` serves a row on any line its tags name, so one would widen the scope."""
     said = list(tags)
     if is_scoped(said) or not is_scoped(stored):
         return said
-    return list(dict.fromkeys([*scope_tag_subset(stored), *said]))
+    plain = (t for t in said if not t.startswith(SCOPE_TAG_PREFIXES))
+    return list(dict.fromkeys([*scope_tag_subset(stored), *plain]))
 
 
 def scope_mark(kind: str) -> str:

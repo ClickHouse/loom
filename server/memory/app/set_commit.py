@@ -119,10 +119,10 @@ def count_write(outcome: str) -> None:
     a `merged` write means the caller restated something Loom already knew
     (no row inserted), a `duplicate` means it inserted a near-copy the
     conflict checker could not canonicalize, and `rejected` means a pinned
-    row blocked it. Counting only requests — which is all `loom.requests`
-    does — makes all four look like the same successful POST, so a namespace
-    that has stopped learning anything new is indistinguishable from one
-    that is ingesting steadily.
+    row blocked it or its body was refused (422). Counting only requests —
+    which is all `loom.requests` does — makes all four look like the same
+    successful POST, so a namespace that has stopped learning anything new
+    is indistinguishable from one that is ingesting steadily.
 
     Outcome is a bounded enum:
 
@@ -976,6 +976,23 @@ def _writers_own(row: Any, input: MemorySetInput) -> bool:
     return (row.agent, row.user_id) == (input.agent, input.user_id)
 
 
+def _still_undecided(w: _SetWrite, merged_into: Any) -> list[str]:
+    """What a decided save that merged into an open idea is told: no row was written, so
+    the idea still reads undecided. memory.update finds the key whoever wrote it, where a
+    second memory.set from another agent, user or session would merge again."""
+    if (
+        merged_into is None
+        or memory_stage.row_stage(merged_into) != "undecided"
+        or memory_stage.row_stage(w.memory_row) == "undecided"
+    ):
+        return []
+    return [
+        f"still_undecided: {merged_into.memory_key!r} holds this text as an idea nobody "
+        "decided, and nothing was written. To decide it, send memory.update for that key "
+        "with the `kept_tags` memory.get answers for it as its `tags`."
+    ]
+
+
 async def _set_merge(
     w: _SetWrite, ch: Any, _cfg: Any, conflict_result: Any, peers_out: list[Any]
 ) -> MemorySetOutput:
@@ -1057,10 +1074,12 @@ async def _set_merge(
         merged_into_key=merged_into_key,
         merged_into_user=_merged_into_user(existing, input) if merged_into_key else "",
     )
+    advisories = _still_undecided(w, existing)
     if input.dry_run:
         # The verdict without the side effects: no evidence event, no
         # drop counter, no write tick.
         return MemorySetOutput(
+            advisories=advisories,
             retyped_from=retyped_from,
             version=0,
             pinned=input.pinned,
@@ -1095,6 +1114,7 @@ async def _set_merge(
     # ingesting" from "only ever hearing the same things again".
     count_write("merged")
     return MemorySetOutput(
+        advisories=advisories,
         retyped_from=retyped_from,
         version=version,
         pinned=input.pinned,

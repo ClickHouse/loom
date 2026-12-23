@@ -319,6 +319,39 @@ def test_said_tags_refuses_a_tag_of_another_scope(only_for: str, tag: str) -> No
     assert not isinstance(refused.value, ScopeUnknownError)
 
 
+@pytest.mark.parametrize(
+    ("stored", "said", "expected", "elsewhere"),
+    [
+        # MCP adds the `repo:` tag of the connection's own repository to a save.
+        (
+            BRANCH_TAGS,
+            ["a", "repo:9999999999"],
+            [*BRANCH_TAGS, "a"],
+            ServeLine(repo="9999999999", branch="feat/x"),
+        ),
+        (
+            ["scope:session", "lineage:s-abc", "old"],
+            ["lineage:s-xyz", "a"],
+            ["scope:session", "lineage:s-abc", "a"],
+            ServeLine(lineage="s-xyz"),
+        ),
+    ],
+)
+def test_restated_tags_serve_no_other_line(
+    stored: list[str], said: list[str], expected: list[str], elsewhere: ServeLine
+) -> None:
+    kept = fact_scope.restated_tags(said, stored)
+    assert kept == expected
+    assert fact_scope.in_line(kept, "-", ServeLine(lineage="s-abc", repo=REPO, branch="feat/x"))
+    assert not fact_scope.in_line(kept, "-", elsewhere)
+
+
+def test_restated_tags_of_a_named_or_no_stored_scope_are_as_said() -> None:
+    said = ["a", "repo:9999999999"]
+    assert fact_scope.restated_tags(said, ["old", f"repo:{REPO}"]) == said
+    assert fact_scope.restated_tags(["scope:session"], BRANCH_TAGS) == ["scope:session"]
+
+
 def test_scope_key_reads_only_the_scope_tags() -> None:
     lineage = ["scope:session", "lineage:abc", "topic"]
     assert fact_scope.scope_key(lineage, "S-1") == ("session", "abc")

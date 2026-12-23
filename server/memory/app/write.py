@@ -412,9 +412,7 @@ async def _set_expiry(
 
 def nested_value_refusal() -> HTTPException:
     """The 422 of a write whose value nests past `MAX_NESTING`, and of one that would keep
-    the string a read served in place of such a value (`rows.serves_unread_text`). An
-    HTTPException because `handle_memory_set` counts any other exception as a failure of
-    the store."""
+    the string a read served in place of such a value (`rows.serves_unread_text`)."""
     return HTTPException(
         status_code=422,
         detail=ValidationError(
@@ -836,9 +834,15 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
         _pin_refusal.advisories = [*_pin_refusal.advisories, *advice]
         return _pin_refusal
     if _restated and existing is not None:
-        tags = fact_scope.restated_tags(input.tags, existing.tags)
-        if tags != input.tags:
-            input = input.model_copy(update={"tags": tags})
+        if existing.pinned and input.stage == "undecided":
+            raise ValidationError(
+                "A pin decides: unpin the memory before stage='undecided'.",
+                field="stage",
+                memory_key=input.memory_key,
+            )
+        kept = fact_scope.restated_tags(input.tags, existing.tags)
+        if kept != input.tags and not input._states_scope:
+            input = input.model_copy(update={"tags": kept})
             advice.append(fact_scope.KEPT_ADVISORY)
 
     expires_at = await _set_expiry(input, existing, _cfg_task, resolved_memory_type)

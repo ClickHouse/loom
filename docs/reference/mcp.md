@@ -989,7 +989,7 @@ the session never calls.
 
 The default connection (`LOOM_MCP_TOOLSET=core`, `LOOM_MCP_SCHEMA_PROFILE=standard`,
 `LOOM_MCP_CODE_TOOLS` off) lists 9 tools: the `core` roster plus `loom_search`,
-`loom_activate` and `loom_op`. The array is 21,445 bytes (21.4 KB) and 5,361 tokens.
+`loom_activate` and `loom_op`. The array is 21,430 bytes (21.4 KB) and 5,357 tokens.
 
 Bytes are the UTF-8 length of that array as compact JSON (`,` and `:` separators,
 non-ASCII left as characters), the encoding of the HTTP body. The KB column is that
@@ -999,7 +999,7 @@ the remainder. `tests/unit/test_mcp_listing_budget.py` applies that estimate to
 [`loom.mcp.listing_tokens`](../features/observability/telemetry.md#requests-and-cost)
 counts the array with `estimate_value` (`server/observability/token_estimate.py`):
 long tool text as prose, the JSON structure at 1.15, then rounded up. The default
-listing is 5,693 on that estimate. These figures are the listing the server builds.
+listing is 5,689 on that estimate. These figures are the listing the server builds.
 The budget test fails when a roster grows past its ceiling.
 
 The HTTP body wraps the array as a JSON-RPC result with `ttlMs` and `cacheScope`.
@@ -1009,11 +1009,11 @@ when it is `private`. A `coding` URL with `schema_profile=compact`, and any `plu
 
 | Listing                                        | Tools |   Bytes |    KB | Tokens |
 | ---------------------------------------------- | ----: | ------: | ----: | -----: |
-| Default: `core`, `standard`                    |     9 |  21,445 |  21.4 |  5,361 |
+| Default: `core`, `standard`                    |     9 |  21,430 |  21.4 |  5,357 |
 | `core`, `compact`                              |     9 |  13,113 |  13.1 |  3,278 |
-| `core`, `full`                                 |     9 |  97,312 |  97.3 | 24,328 |
-| `core`, `standard`, `LOOM_MCP_CODE_TOOLS=true` |    17 |  35,310 |  35.3 |  8,827 |
-| `coding`, `standard`                           |    24 |  42,327 |  42.3 | 10,581 |
+| `core`, `full`                                 |     9 |  97,297 |  97.3 | 24,324 |
+| `core`, `standard`, `LOOM_MCP_CODE_TOOLS=true` |    17 |  35,295 |  35.3 |  8,823 |
+| `coding`, `standard`                           |    24 |  42,312 |  42.3 | 10,578 |
 | `coding`, `compact`                            |    24 |  29,655 |  29.7 |  7,413 |
 | `coding`, `compact`, `X-Loom-Code-Scope` set   |    14 |  16,117 |  16.1 |  4,029 |
 | `coding`, `plugin`                             |    21 |  26,764 |  26.8 |  6,691 |
@@ -1023,23 +1023,23 @@ when it is `private`. A `coding` URL with `schema_profile=compact`, and any `plu
 | `tasks`, `standard`                            |    16 |  19,429 |  19.4 |  4,857 |
 | `tracker`, `standard`                          |    16 |  24,138 |  24.1 |  6,034 |
 | `readonly`, `standard`                         |    47 |  55,054 |  55.1 | 13,763 |
-| `assistant`, `standard`                        |    36 |  57,885 |  57.9 | 14,471 |
-| `all`, `standard`                              |    80 | 115,647 | 115.6 | 28,911 |
+| `assistant`, `standard`                        |    36 |  57,971 |  58.0 | 14,492 |
+| `all`, `standard`                              |    80 | 115,632 | 115.6 | 28,908 |
 | `context`, `standard`                          |     4 |  12,499 |  12.5 |  3,124 |
-| `core+context`, `standard`                     |    11 |  29,287 |  29.3 |  7,321 |
-| `coding+context`, `standard`                   |    26 |  51,221 |  51.2 | 12,805 |
+| `core+context`, `standard`                     |    11 |  29,272 |  29.3 |  7,318 |
+| `coding+context`, `standard`                   |    26 |  51,206 |  51.2 | 12,801 |
 
 `compact` and `full` keep a roster's tools and change the schemas. On the toolsets
 without a `compact` row, `compact` is `atomic` 18,181 bytes, `tasks` 14,129,
 `tracker` 14,275, `readonly` 42,584, `assistant` 46,283, `all` 85,617, `context` 10,649,
-`core+context` 20,840 and `coding+context` 39,257. `full` on `all` is 491,555 bytes
-(122,888 tokens).
+`core+context` 20,840 and `coding+context` 39,257. `full` on `all` is 491,540 bytes
+(122,885 tokens).
 
 What selects the array:
 
 - `?toolset=` on the URL, or `LOOM_MCP_TOOLSET` when the URL names none. The rosters
   are [above](#toolsets). `?toolset=coding+tracker` at `standard` is 34 tools,
-  53,385 bytes, 13,346 tokens.
+  53,370 bytes, 13,342 tokens.
 - `?schema_profile=` or `LOOM_MCP_SCHEMA_PROFILE`: `standard` (the default),
   `compact` or `full`. `compact` on a `coding` URL, together with
   `X-Loom-Code-Scope`, is the 14-tool row. The same compact profile set only by
@@ -1052,16 +1052,16 @@ What selects the array:
 - `LOOM_MCP_CODE_TOOLS=true` adds `loom_code_search`, `loom_code_ask`,
   `loom_code_symbol`, `loom_code_callers`, `loom_code_grep`, `loom_code_enclosing`,
   `loom_code_outline` and `loom_code_context_pack` to `core`. `all` becomes 97 tools,
-  137,415 bytes, 34,353 tokens, `readonly` 64 tools, 77,241 bytes, 19,310 tokens, and
-  `core+context` 19 tools, 42,179 bytes, 10,544 tokens. `coding` and `tracker` already
+  138,396 bytes, 34,599 tokens, `readonly` 64 tools, 77,818 bytes, 19,454 tokens, and
+  `core+context` 19 tools, 43,137 bytes, 10,784 tokens. `coding` and `tracker` already
   list their code tools, and `context` alone lists none.
 - `LOOM_MCP_CODE_UPLOAD_TOOLS=true` adds `loom_code_scip_ingest` and
-  `loom_code_scip_status` to `all` when code tools are listed (99 tools, 138,450
-  bytes, 34,612 tokens). No curated roster lists them.
+  `loom_code_scip_status` to `all` when code tools are listed (99 tools, 139,431
+  bytes, 34,857 tokens). No curated roster lists them.
 - `X-Loom-Tool-Loading: on-demand` and `LOOM_MCP_ALWAYS_LOAD_TOOLS` change which
   schemas a client is asked to load up front. The listed tools stay the same. On the 21-tool
-  `plugin` list the header removes the `anthropic/alwaysLoad` marks: 26,301 bytes,
-  6,575 tokens. On the 14-tool `mode=code` list: 16,071 bytes, 4,017 tokens. The
+  `plugin` list the header removes the `anthropic/alwaysLoad` marks: 26,650 bytes,
+  6,662 tokens. On the 14-tool `mode=code` list: 16,071 bytes, 4,017 tokens. The
   memory listing has no such marks. The Claude Code plugin sends the header outside
   memory mode.
 - Loom Lite (`loom lite`, `LOOM_STORAGE=chdb`) serves the listing above. It has no

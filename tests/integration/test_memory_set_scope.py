@@ -138,6 +138,46 @@ async def test_a_bulk_restatement_narrows_a_rule_and_never_widens_it(client, me)
     assert got["fact_scope"] == "branch"
 
 
+async def test_a_batch_repeat_keeps_what_its_key_holds_by_then(client, me) -> None:
+    rule = {"memory_key": KEY, "value": VALUE}
+    batch = [{**rule, "only_for": "branch"}, {**rule, "sensitivity": "medium"}]
+    await _ok(client, "memory.bulk_set", _body(me, entries=batch), ON_X)
+    got = await _ok(client, "memory.get", _body(me, memory_key=KEY), {})
+    assert (got["fact_scope"], got["sensitivity"]) == ("branch", "medium")
+    # The scope went with the text the first entry replaced.
+    batch = [{**rule, "value": "Use the real broker"}, rule]
+    await _ok(client, "memory.bulk_set", _body(me, entries=batch), ON_X)
+    got = await _ok(client, "memory.get", _body(me, memory_key=KEY), {})
+    assert got["value"] == VALUE and "fact_scope" not in got
+
+
+async def test_a_pinned_memory_is_not_reopened(client, me) -> None:
+    await _set(client, me, {}, pinned=True)
+    entry = {"memory_key": KEY, "value": VALUE, "stage": "undecided"}
+    r = await client.post("/v1/memory.set", json=_body(me, **entry))
+    assert r.status_code == 422 and r.json()["detail"]["field"] == "stage", r.text
+    out = await _ok(client, "memory.bulk_set", _body(me, entries=[entry]), {})
+    assert out["skipped_pinned"] == [KEY]
+    got = await _ok(client, "memory.get", _body(me, memory_key=KEY), {})
+    assert got["pinned"] is True and got["tags"] == []
+
+
+async def test_a_decided_save_merged_into_an_idea_says_how_to_decide_it(client, me) -> None:
+    """The idea is another session's, so the same memory.set under its key would merge
+    again; what the advisory names decides it."""
+    await _set(client, me, {}, stage="undecided", session_id="earlier", tags=["ci"])
+    await _hit(client, me, {}, stage="undecided")
+    out = await _set(client, me, {}, memory_key="broker_rule", stage="decided")
+    assert (out["conflict_verdict"], out["merged_into_key"]) == ("merge", KEY)
+    assert [a.split(":")[0] for a in out["advisories"]] == ["still_undecided"]
+    idea = _body(me, memory_key=KEY, session_id="earlier")
+    got = await _ok(client, "memory.get", idea, {})
+    assert got["stage"] == "undecided"
+    await _ok(client, "memory.update", {**idea, "tags": got["kept_tags"]}, {})
+    got = await _ok(client, "memory.get", idea, {})
+    assert got["value"] == VALUE and got.get("stage", "") == "" and "ci" in got["tags"]
+
+
 async def test_an_undecided_save_reads_undecided_until_it_is_decided(client, me) -> None:
     await _set(client, me, {}, stage="undecided")
     await _hit(client, me, {}, stage="undecided")

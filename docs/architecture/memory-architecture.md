@@ -3327,10 +3327,16 @@ person. Tags match as stored, case-sensitively.
   names no such line is refused (422 `SCOPE_UNKNOWN`) rather than stored everywhere. The
   line's tags go first, since `scope_key` reads the first tag of a prefix and MCP adds the
   `repo:` tag of the connection's indexed repository. A restatement of the same bytes that
-  names no scope keeps the row's (`fact_scope.restated_tags`), so only
-  `memory.apply_everywhere` lifts one; one that names another scope or stage is a
-  revision, in a batch too (`bulk_rows._says_otherwise`). The caller names the key of a
-  direct save, so reserved keys do not apply to it.
+  names no scope keeps the row's and loses its own `repo:`, `branch:` and `lineage:` tags
+  (`fact_scope.restated_tags`), since `in_line` serves a row on any line its tags name. So
+  no direct save lifts a scope, `memory.apply_everywhere` does; one that names another
+  scope or stage is a revision, in a batch too (`bulk_rows._says_otherwise`), where each
+  entry is settled over what its key holds by then (`bulk_rows._row_tags`). A capture and
+  the write of `memory.move` say in full where their row applies (`_states_scope`), so the
+  same bytes with no scope apply everywhere. Narrowing keeps `created_at`, the key's first
+  write on every version of its life, so a row narrowed to a branch that merged after that
+  write has ended. The caller names the key of a direct save, so reserved keys do not
+  apply to it.
 - **Reserved keys.** A scoped fact never takes the key of a row of another scope its
   writer holds, since bulk_set would write it as a new version of that row
   (`line_isolation.scoped_keys`): it takes `<key>_this_session` or `<key>_this_branch`,

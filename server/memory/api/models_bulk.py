@@ -182,6 +182,10 @@ class MemoryBulkSetInput(_Identity, PerItemInput, AudienceInput):
     # key, which the capture's proposal names as the rows it replaces. Set once per
     # extraction, so every admission pass of the batch reads the same map.
     _replaces: dict[str, list[str]] = PrivateAttr(default_factory=dict)
+    # Not a wire field: set by the extraction pipeline, whose tags say in full where a fact
+    # applies. An entry that repeats a scoped row's text and names no scope then applies
+    # everywhere, where a caller's keeps the row's scope.
+    _states_scope: bool = PrivateAttr(default=False)
 
 
 class _Message(BaseModel):
@@ -544,7 +548,8 @@ class _BulkSetResult(BaseModel):
     # `blacklisted`, `blacklist_unchecked` (too long for this request's blacklist regexes:
     # send it in a smaller one, or shorten it if it is too long alone; every later entry
     # of its key is answered so too, to be sent again after it), `pinned` or
-    # `locked` (refused, version 0; a restatement of a pinned or locked key's value is not),
+    # `locked` (refused, version 0; a restatement of a pinned or locked key's value is not,
+    # unless it says `stage: "undecided"` of a pinned one: a pin decides),
     # or `checks_required` (a required regression suite holds the text, version 0;
     # `skipped_checks_required` names the suite and the hash to record results under),
     # or `review_required` (the namespace requires independent review and the key holds
@@ -576,7 +581,9 @@ class MemoryBulkSetOutput(AudienceEcho):
     written: list[_BulkSetResult]
     # Keys a pinned row holds in the entry's scope, this writer's own or another agent's or
     # session's: skipped (result version=0) rather than overwritten or contradicted, where
-    # memory.set would answer 409 PINNED_CONFLICT. An entry that pins too is written.
+    # memory.set would answer 409 PINNED_CONFLICT. An entry that pins too is written. An
+    # entry that repeats the pinned value with `stage: "undecided"` is skipped too: a pin
+    # decides.
     skipped_pinned: list[str] = Field(default_factory=list)
     # Keys whose live row is locked read_only: skipped (result version=0), where memory.set
     # would answer 423 LOCKED. Unlocking is the owner's act (memory.unlock).

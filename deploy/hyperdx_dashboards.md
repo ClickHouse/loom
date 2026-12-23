@@ -473,11 +473,11 @@ Outcome is an eleven-value enum set in `memory/app/set_commit.count_write`:
 | `merged`              | canonical-form match — caller restated something Loom already knew, **no row inserted**                                                                                |
 | `duplicate`           | very-high similarity but canonical mismatch; inserted with `status='duplicate'`                                                                                        |
 | `conflicted`          | close-but-different peers; inserted and both sides flagged                                                                                                             |
-| `rejected`            | a pinned peer blocked the write (409 PINNED_CONFLICT)                                                                                                                  |
+| `rejected`            | a pinned peer blocked the write (409 PINNED_CONFLICT), or the body was refused (422 VALIDATION_FAILED, SCOPE_UNKNOWN)                                                  |
 | `blacklisted`         | value matched a blacklist pattern (422 BLACKLISTED)                                                                                                                    |
 | `too_large`           | value exceeded `char_limit` (422 CHAR_LIMIT_EXCEEDED)                                                                                                                  |
 | `precondition_failed` | `if_match_sha256` did not match the live row (409)                                                                                                                     |
-| `error`               | any other `HTTPException` — a CH outage or a namespace-config bug, deliberately NOT labelled `rejected` so an infrastructure failure is not read as a policy refusal   |
+| `error`               | any other failure — a CH outage or a namespace-config bug, deliberately NOT labelled `rejected` so an infrastructure failure is not read as a policy refusal           |
 | `unchanged`           | bulk/extract path only: a byte-identical restatement skipped by the re-ingest gate. Distinct from `merged`, which is a canonical-form conflict merge on the point path |
 
 The four refusal outcomes are mapped once at the handler boundary from the

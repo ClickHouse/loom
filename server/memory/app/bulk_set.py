@@ -1741,6 +1741,7 @@ async def _bulk_set_once(
         conflict_check_cap=conflict_check_cap,
         reinforce=reinforce,
         strict_append=strict_append,
+        states_scope=input._states_scope,
         entity_types=entity_types,
     )
     if pg.enabled():
