@@ -44,8 +44,15 @@ _done = False
 _drift: dict[tuple[str, str], str] = {}
 
 
-def _config_owned() -> list[RepoConfig]:
+def operator_entries() -> list[RepoConfig]:
+    """The operator entries, each deciding its repository's audience grants: one that
+    sets `audience_grants` owns them, one that leaves it out hands them back."""
     return [c for c in repos.config_entries() if c.source == "config"]
+
+
+def owning_entries() -> list[RepoConfig]:
+    """The operator entries that set `audience_grants`, and so own the value."""
+    return [c for c in operator_entries() if c.audience_grants is not None]
 
 
 def change_id(decision: Decision) -> str:
@@ -82,7 +89,7 @@ async def _apply_all() -> bool:
     generation = int(settings.config_generation)
     configured = repos.configured_audience_grants()
     by_org: dict[str, list[RepoConfig]] = {}
-    for entry in _config_owned():
+    for entry in operator_entries():
         by_org.setdefault(entry.org, []).append(entry)
     decided = True
     written = 0
@@ -225,5 +232,7 @@ __all__: list[str] = [
     "change_id",
     "drift",
     "local_value",
+    "operator_entries",
+    "owning_entries",
     "readiness_check",
 ]

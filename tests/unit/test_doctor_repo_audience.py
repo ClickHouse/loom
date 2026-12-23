@@ -1,6 +1,7 @@
 """The `repo_audience_config` doctor line: an operator entry's audience grants that
 changed without a new configuration generation, a maintainer's row included, an entry
-older than the stored row, and an unversioned configuration."""
+older than the stored row, a row narrower than the entry at its generation, and an
+unversioned configuration."""
 
 from __future__ import annotations
 
@@ -31,10 +32,15 @@ def _entry(ns: str, grants: tuple[str, ...] | None, *, source: str = "config") -
 
 
 def _stored(
-    ns: str, grants: tuple[str, ...], generation: int, *, source: str = "config"
+    ns: str,
+    grants: tuple[str, ...],
+    generation: int,
+    *,
+    source: str = "config",
+    value: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
-    """A row as the doctor reads it: the configuration's carries its entry's digest, a
-    maintainer's (`op`) none."""
+    """A row as the doctor reads it: the configuration's carries the digest of its
+    entry's `value` (default: `grants`), a maintainer's (`op`) none."""
     return {
         "org": "acme",
         "namespace": ns,
@@ -42,8 +48,17 @@ def _stored(
         "source": source,
         # JSONEachRow quotes a UInt64
         "config_generation": str(generation),
-        "config_digest": entry_digest("acme", ns, grants) if source == "config" else "",
+        "config_digest": entry_digest("acme", ns, value or grants) if source == "config" else "",
     }
+
+
+@pytest.fixture(autouse=True)
+def registry(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The registry read the line takes before grading, recorded and never run: read."""
+    reads: list[str] = []
+    monkeypatch.setattr(doctor, "_read_code_registry", lambda: reads.append("registry"))
+    monkeypatch.setattr(repos, "registry_unread", lambda: False)
+    return reads
 
 
 def _line(
@@ -140,6 +155,22 @@ def test_a_registry_restriction_of_an_entry_naming_public_is_no_drift(
     assert grade == doctor.PASS
 
 
+def test_a_row_a_restriction_left_without_public_warns_once_the_entry_serves_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an entry that serves `public` again, its repository opened, passes while
+    its row, stored at this generation with the entry's own value, still lacks it: only a
+    newer generation stores it again. Until the registry is read the repository may still
+    be restricted, so the line says nothing of it."""
+    configured = ("group:eng", "public")
+    row = _stored("app", ("group:eng",), 7, value=configured)
+    _, grade, detail = _line(monkeypatch, [_entry("app", configured)], [row], 7)
+    assert grade == doctor.WARN
+    assert "stored narrower than the configuration: acme/app serve" in detail
+    monkeypatch.setattr(repos, "registry_unread", lambda: True)
+    assert _line(monkeypatch, [_entry("app", configured)], [row], 7)[1] == doctor.PASS
+
+
 @pytest.mark.parametrize(
     ("entries", "rows"),
     [
@@ -157,7 +188,9 @@ def test_an_applied_or_newer_configuration_passes(
     assert _line(monkeypatch, entries, rows, 7)[1] == doctor.PASS
 
 
-def test_no_entry_with_the_key_reads_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_no_entry_with_the_key_reads_nothing(
+    monkeypatch: pytest.MonkeyPatch, registry: list[str]
+) -> None:
     def query(*_: Any) -> list[dict[str, Any]]:
         raise AssertionError("no read without an entry that sets the key")
 
@@ -168,7 +201,7 @@ def test_no_entry_with_the_key_reads_nothing(monkeypatch: pytest.MonkeyPatch) ->
     )
     monkeypatch.setattr(doctor, "_doctor_ch_query", query)
     _, grade, detail = doctor._doctor_repo_audience_check(SimpleNamespace(config_generation=0))
-    assert grade == doctor.PASS and "no operator entry" in detail
+    assert grade == doctor.PASS and "no operator entry" in detail and registry == []
 
 
 def test_an_unreadable_table_warns_and_the_line_is_listed(

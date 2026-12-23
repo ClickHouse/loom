@@ -805,6 +805,23 @@ async def test_public_is_added_by_an_org_admin_through_a_confirmed_dry_run(
 
 
 @pytest.mark.asyncio
+async def test_the_counts_name_only_the_branches_the_listing_shows(
+    world: World, audiences: Audiences
+) -> None:
+    """Fails when a dry run's or a confirm's counts name a branch `code.repos` hides from
+    the caller, which `applied_to` in the same answer leaves out; their totals still
+    count it."""
+    world.hidden = {B3}
+    shown = await _call(TRUNK, audience_grants=["public"])
+    preview = shown.audience_preview
+    assert preview is not None and (preview.namespaces, preview.chunks) == ([TRUNK], 40)
+    out = await _call(TRUNK, audience_grants=["public"], preview_sha256=preview.preview_sha256)
+    applied = out.audience_applied
+    assert applied is not None and (applied.namespaces, applied.chunks) == ([TRUNK], 40)
+    assert out.applied_to == [] and audiences.counted == [TRUNK, TRUNK]
+
+
+@pytest.mark.asyncio
 async def test_a_restriction_drops_public_first_and_keeps_the_groups(
     world: World, audiences: Audiences, monkeypatch: pytest.MonkeyPatch
 ) -> None:

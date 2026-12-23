@@ -319,6 +319,11 @@ restarts nothing. A release rendered with `helm template` has no revision: set
 `configGenerationFromRevision` off or setting `configGeneration` in place of the
 revision: an entry whose generation is below the stored one is never applied, and
 `loom doctor` names it. Set `configGeneration` above the last revision the release used.
+A `helm rollback` reapplies the older revision's manifest, so under
+`configGenerationFromRevision` it lowers the generation: the rolled-back entries'
+`audience_grants` only narrow what is stored, none of their widenings applies until a
+later `helm upgrade` at a higher revision, and `loom doctor` names those entries until
+then.
 
 ## Changing what cannot roll
 

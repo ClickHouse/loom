@@ -772,23 +772,22 @@ def _doctor_repo_audience_check(settings: Any) -> tuple[str, str, str]:
     entries that set `audience_grants` as the configuration step grades it
     (`config_decision`): WARN naming the entries whose value differs from a row stored at
     this deployment's configuration generation, a maintainer's included (only what both
-    values allow is served), and those whose value differs from a row stored at a newer
-    generation (never applied); or, at generation 0, that a later change applies only its
-    narrowing. PASS otherwise."""
-    from server.code.app.index.audience_config import local_value
+    values allow is served), those whose value differs from a row stored at a newer
+    generation (never applied), and those that serve less than their value from a row of
+    that value at this generation (a restriction, or another value at the generation,
+    dropped the rest, which only a newer generation stores again); or, at generation 0,
+    that a later change applies only its narrowing. PASS otherwise."""
+    from server.code.app.index.audience_config import local_value, owning_entries
     from server.code.domain.audience import config_decision
     from server.code.domain.index import repos
     from server.code.store.index.code_repo_audience import stored
 
     name = "repo_audience_config"
     try:
-        keyed = [
-            e
-            for e in repos.config_entries()
-            if e.source == "config" and e.audience_grants is not None
-        ]
-        if not keyed:
+        if not owning_entries():
             return (name, PASS, "no operator entry sets audience_grants")
+        _read_code_registry()  # the entries as a maintainer's restriction leaves them
+        keyed = owning_entries()
         rows = _doctor_ch_query(
             settings,
             "SELECT org, namespace, audience_grants, source, config_generation, config_digest "
@@ -802,8 +801,12 @@ def _doctor_repo_audience_check(settings: Any) -> tuple[str, str, str]:
     generation = int(settings.config_generation)
     held = {(r["org"], r["namespace"]): stored(r) for r in rows}
     configured = repos.configured_audience_grants()
+    # Until the registry is read, an entry a maintainer restricted still names `public`,
+    # which its stored row no longer holds: no row is graded narrower then.
+    restrictions_read = not repos.registry_unread()
     drifted: list[str] = []
     behind: list[str] = []
+    short: list[str] = []
     newest = 0
     for entry in keyed:
         row = held.get((entry.org, entry.namespace))
@@ -815,6 +818,12 @@ def _doctor_repo_audience_check(settings: Any) -> tuple[str, str, str]:
         elif row.generation > generation and row.digest != local.digest:
             behind.append(entry.label)
             newest = max(newest, row.generation)
+        elif (
+            restrictions_read
+            and row.generation == generation
+            and not set(local.grants or ()) <= set(row.grants)
+        ):
+            short.append(entry.label)
     found = []
     if drifted:
         found.append(
@@ -827,6 +836,12 @@ def _doctor_repo_audience_check(settings: Any) -> tuple[str, str, str]:
             f"configuration older than the stored one: {', '.join(behind)} keep the stored "
             f"value; raise configGeneration (Helm) or LOOM_CONFIG_GENERATION above {newest}, "
             "then roll out"
+        )
+    if short:
+        found.append(
+            f"stored narrower than the configuration: {', '.join(short)} serve only what "
+            "a restriction, or another value at this generation, left stored; raise "
+            "configGeneration (Helm) or LOOM_CONFIG_GENERATION, then roll out"
         )
     if found:
         return (name, WARN, "; ".join(found))

@@ -146,9 +146,10 @@ Then it writes from each build and reads from the other, and checks:
   N-1 names it in `ignored_args` and keeps the stored value, and N sets it alone
   (skipped where N-1 declares the field);
 - a repository's `audience_grants` sent to `code.repo.set_access` on N-1 is named in
-  `ignored_args` and stores no audience row, so the repository is served to no audience
-  past the org-readable code, which is narrower, and N stores it (skipped where N-1
-  declares the field);
+  `ignored_args` and stores no audience row, and N stores it; N-1 then refuses a code
+  search of the repository under that group, which it serves the caller alone, so no
+  audience reads more than the org-readable code there, which is narrower (skipped
+  where N-1 declares the field; the search, where N-1 carries no audience gate);
 - a search's `lifecycle` option sent to a base build that does not know it is named in
   `ignored_args`, as a source's `archived_on` and `preferred_sources` are on a card write
   that build stores, and a base build without the card table refuses that write, which
@@ -3349,8 +3350,11 @@ class Scenario:
         """A repository's `audience_grants` sent to `code.repo.set_access` on a standard
         trunk whose directory and registry rows the gate writes. N-1 does not know the
         field: it names it in `ignored_args`, applies the access sent beside it and stores
-        no audience row, so the repository is served to no audience past the org-readable
-        code, which is narrower. N stores it. Skipped where N-1's set_access declares the
+        no audience row. N stores it, and N-1, which reads no audience grant, still
+        refuses a code search of the repository under that group while serving the
+        caller alone: no audience reads more than the org-readable code there, which is
+        narrower (skipped where N-1 carries no audience gate, as it then serves every
+        audience for the caller alone). Skipped where N-1's set_access declares the
         field: it then stores it as N does."""
         models = self.builds["N-1"].tree / "server" / "code" / "api" / "models_repos.py"
         text = models.read_text() if models.is_file() else ""
@@ -3409,6 +3413,30 @@ class Scenario:
         self.check(
             (new.get("audience_grants"), stored()) == (["group:h"], "group:h"),
             "N stores a repository's audience grants",
+        )
+        if not any(
+            (self.builds["N-1"].tree / "schemas" / "migrations").glob("*_audience_gate.sql")
+        ):
+            print("  skip  N-1 under a group audience: N-1 carries no audience gate")
+            return
+        # an audience names a group of the org with a member
+        group = {
+            "org": org,
+            "group_id": "h",
+            "members": ["user:mixed-member"],
+            "version": time.time_ns(),
+        }
+        sql(
+            self.ch_port,
+            f"INSERT INTO loom.principal_groups FORMAT JSONEachRow\n{json.dumps(group)}",
+        )
+        search = {**scope, "query": "mixed-version audience"}
+        alone, _ = self.answer("N-1", "code.search", search, token)
+        grouped, _ = self.answer("N-1", "code.search", {**search, "audience": "group:h"}, token)
+        self.check(
+            alone != 403 and grouped == 403,
+            "N-1 reads no audience grant: under group:h it refuses the repository whose "
+            f"grants N stored, which it serves the caller alone ({alone}, {grouped})",
         )
 
     def vocabulary_fields_across(self) -> None:

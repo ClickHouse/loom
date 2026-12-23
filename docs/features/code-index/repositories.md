@@ -1312,7 +1312,9 @@ one user (shared memories, records and documents), with a `preview_sha256` over 
 change, the repository's live grants and its current audience grants, never the counts.
 A call that adds `public` without the hash answers that preview and stores nothing.
 A call that leaves a repository restricted, or opens it, drops `public` from its grants,
-so an opening serves `public` again only after a new dry run. Every call is audited
+so an opening serves `public` again only after a new dry run. A value an operator entry
+sets has no dry run: it serves `public` again once the configuration is applied at a
+newer generation, and until then `loom doctor` names the entry. Every call is audited
 (`code.repo.set_access`, with the list sent and the lists before and after, which a dry
 run leaves equal), and every change journalled.
 

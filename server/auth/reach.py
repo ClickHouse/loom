@@ -26,8 +26,10 @@ namespace:
 
 The public principal reads a collection its grant names and none of its children. An
 org-readable repository is one neither its entry nor its directory row restricts, as the
-gate asks first: a restricted one reaches a person audience only by their direct grant,
-and a directory that cannot be read refuses the request with 503
+gate asks first. A restricted one reaches a person audience through their direct grant
+on it or through its audience grants naming one of their groups, and a group audience
+through its audience grants naming the group; never the public principal. A directory,
+or audience grants, that cannot be read refuse the request with 503
 `audience_directory_unread`. A repository branch that takes its trunk's readers is read
 by an audience that reads the trunk.
 
@@ -537,7 +539,7 @@ async def _namespaces(org: str, audience: Audience) -> frozenset[str]:
                 found |= await namespaces.audience_granted(org, granted)
             if audience.kind != "public":
                 found |= await namespaces.org_readable_code_namespaces(org)
-        except ClassificationUnavailable as e:  # an unknown restriction opens nothing
+        except ClassificationUnavailable as e:  # an unknown restriction or grant opens nothing
             from server.observability.metrics import record_read_audience
 
             record_read_audience("unreadable")

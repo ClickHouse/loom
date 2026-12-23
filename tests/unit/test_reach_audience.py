@@ -261,6 +261,36 @@ def test_an_unreadable_directory_refuses_every_audience_that_reads_repositories(
     assert _reads("public") == set(), "public reads only a repository granted to it"
 
 
+class _StoredGrants(_Directory):
+    """The directory with the real `audience_granted`, over the stored grants."""
+
+    audience_granted = IdentityDirectory.audience_granted
+
+
+def test_unread_audience_grants_refuse_every_audience_as_an_unread_directory(
+    org: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when grants that cannot be read refuse a narrowed read with a bare 503: the
+    refusal carries the directory's reason, is retryable and is counted `unreadable`, as
+    for the restricted set, `public` included."""
+    from server.code.app import repo_audience
+    from server.observability import metrics
+
+    async def unread(o: str) -> Any:
+        raise BackendUnavailableError("the repositories' audience grants could not be read")
+
+    ticks: list[str] = []
+    monkeypatch.setattr(metrics, "record_read_audience", ticks.append)
+    monkeypatch.setattr(repo_audience, "stored_rows", unread)
+    org["directory"] = _StoredGrants({})
+    for audience in ("everyone", "group:g", "user:alice", "public"):
+        with pytest.raises(BackendUnavailableError) as refused:
+            _reads(audience)
+        detail = refused.value.to_detail()
+        assert (detail["reason"], detail["retryable"]) == ("audience_directory_unread", True)
+    assert ticks == ["unreadable"] * 4
+
+
 def test_a_repository_is_read_under_the_audiences_its_grants_name(org: dict[str, Any]) -> None:
     org["directory"] = _Directory(
         {"repo-team": ("repo-team@release",)},

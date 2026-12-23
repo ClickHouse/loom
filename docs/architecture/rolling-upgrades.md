@@ -15346,8 +15346,9 @@ in ClickHouse as before.
      `tests/unit/test_code_audience_domain.py`,
      `tests/unit/test_repo_audience_config.py` and
      `tests/unit/test_code_search_fanout.py` check N's side; the mixed-version gate
-     checks that N-1 names the field in `ignored_args` and stores no audience row, and
-     that N stores it, but not N-1's narrower serving under a group.
+     checks that N-1 names the field in `ignored_args` and stores no audience row, that
+     N stores it, and that N-1 then refuses a code search of the repository under that
+     group while serving the caller alone.
 
 ## What checks them
 
@@ -15518,8 +15519,10 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   build has the gate);
 - a repository's `audience_grants` sent to `code.repo.set_access` is named in
   `ignored_args` by a base build that does not know the field, which stores no audience
-  row, and this build stores it (`repo_audience_across`, rule 672; skipped where the
-  base build declares the field);
+  row, and this build stores it; the base build then refuses a code search of the
+  repository under that group, which it serves the caller alone
+  (`repo_audience_across`, rule 672; skipped where the base build declares the field,
+  and the search where it carries no audience gate);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build
   that does not know the reference kind serves the report without the reference and

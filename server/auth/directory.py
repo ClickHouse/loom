@@ -120,8 +120,8 @@ class NamespaceDirectory(Protocol):
     async def audience_granted(self, org: str, grants: Collection[str]) -> frozenset[str]:
         """The repository namespaces of `org` whose own audience grants (`group:<id>`,
         `public`) name one of `grants`, each trunk without the branches that take its
-        readers. Kept per org until a change in it; raises `BackendUnavailableError` when
-        they cannot be read."""
+        readers. Kept per org until a change in it; raises `ClassificationUnavailable` like
+        `is_restricted`, also when the grants cannot be read."""
         ...
 
     async def fanout_namespaces(

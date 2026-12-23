@@ -18,7 +18,7 @@ import hmac
 import json
 import logging
 import math
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager, nullcontext
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -2509,13 +2509,18 @@ async def _audience_answer(
     as it stands, and the grants after the call (`stored`) or as they stay (a dry run).
     Of the trunk's `branches` (those that take its readers, those that keep their own)
     `code.repos` lists to the caller, a change names the first in `applied_to`, and every
-    answer the others in `left_unchanged`."""
+    answer the others in `left_unchanged`. The counts name the trunk and those of the
+    first, and their totals cover every branch that takes its readers."""
     from server.code.app.repos import listed
 
     classification, join_policy = access
     changed = stored and change.new != change.old
     taking, keeping = branches
-    shown = await listed(current_auth(), cfg.org, [*taking, *keeping])
+    shown = await listed(current_auth(), cfg.org, [*taking, *keeping]) | {cfg.namespace}
+    if preview is not None:
+        preview = preview.model_copy(update={"namespaces": _named(preview.namespaces, shown)})
+    if applied is not None:
+        applied = applied.model_copy(update={"namespaces": _named(applied.namespaces, shown)})
     return CodeRepoSetAccessOutput(
         org=cfg.org,
         namespace=cfg.namespace,
@@ -2532,9 +2537,14 @@ async def _audience_answer(
         audience_grants_source="op" if changed else change.source,
         audience_preview=preview,
         audience_applied=applied,
-        applied_to=[ns for ns in taking if changed and ns in shown],
-        left_unchanged=[ns for ns in keeping if ns in shown],
+        applied_to=_named(taking, shown) if changed else [],
+        left_unchanged=_named(keeping, shown),
     )
+
+
+def _named(namespaces: Sequence[str], shown: Collection[str]) -> list[str]:
+    """Those of `namespaces` an answer names: the ones `code.repos` lists to the caller."""
+    return [ns for ns in namespaces if ns in shown]
 
 
 def _inheritance_answer(

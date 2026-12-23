@@ -1952,9 +1952,9 @@ class BackendUnavailableError(LoomServerError):
     them yet): nothing was served, so resend the read.
 
     A content read under an audience that narrows it answers it with `reason:
-    "audience_directory_unread"` and `retryable: true` when the namespace directory, which
-    decides the repositories the audience reads, could not be read: nothing was served,
-    so resend the read.
+    "audience_directory_unread"` and `retryable: true` when the namespace directory or the
+    repositories' audience grants, which decide the repositories the audience reads, could
+    not be read: nothing was served, so resend the read.
 
     The router sends the code without raising this class; on an operator change it means
     the change may have been made.

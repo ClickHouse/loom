@@ -581,7 +581,8 @@ class InheritancePreview(BaseModel):
 class RepoAudienceCounts(BaseModel):
     """What a repository's audience grants reach: its namespaces, code and shared rows."""
 
-    # The repository's namespace and the branches that take its readers.
+    # The repository's namespace and the branches that take its readers which `code.repos`
+    # lists to the caller; the counts cover every branch that takes them.
     namespaces: list[str] = Field(default_factory=list)
     # The indexed code chunks of those namespaces.
     chunks: int = Field(default=0, ge=0)

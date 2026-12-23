@@ -30,10 +30,8 @@ CONFIG_ENTRY_READERS = {
     "insights/app/sql_access.py",
     # Who an audience reads: a repository's entry narrows its stored audience grants.
     "code/app/repo_audience.py",
-    # Applies the operator entries' audience grants.
+    # Applies the operator entries' audience grants, which the doctor grades.
     "code/app/index/audience_config.py",
-    # Compares the operator entries' audience grants with the stored ones.
-    "cli/doctor.py",
 }
 # The snapshot's internals and the raw configuration: only repos.py reads them.
 INTERNALS = {

@@ -97,7 +97,7 @@ async def served_grants(org: str, namespace: str) -> tuple[tuple[str, ...], Audi
     row = (await stored_rows(org)).get(target)
     if row is None:
         return NO_GRANTS
-    entry = repos.entry_index().entries.get((org, target), (None, None))[0]
+    entry, _trunk = repos.entry_index().entries.get((org, target), (None, None))
     return await _served(org, target, row.grants, entry), row.source
 
 
@@ -110,12 +110,13 @@ async def granted_namespaces(org: str, grants: Collection[str]) -> frozenset[str
     entries = repos.entry_index().entries
     found: set[str] = set()
     for namespace, row in rows.items():
-        held = entries.get((org, namespace))
-        if wanted.isdisjoint(row.grants) or held is None:
+        indexed = entries.get((org, namespace))
+        if wanted.isdisjoint(row.grants) or indexed is None:
             continue
         if await directory().trunk_of(org, namespace):
             continue  # it reads its trunk's grants
-        if not wanted.isdisjoint(await _served(org, namespace, row.grants, held[0])):
+        entry, _trunk = indexed
+        if not wanted.isdisjoint(await _served(org, namespace, row.grants, entry)):
             found.add(namespace)
     return frozenset(found)
 
