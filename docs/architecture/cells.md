@@ -1001,34 +1001,35 @@ id (the pairing check a single deployment already runs). The bucket, when one is
 identified by its name and prefix (a cell without a bucket takes part in no bucket check),
 which no two cells share on any endpoint: no cell's prefix in a bucket of the same name
 nests inside another's or holds it, each prefix counted together with the roots beside it
-that the cell writes under, the compiler-tier parts' `<prefix>-scip` and the context
-offloads' `<prefix>-offloads`, so an endpoint taken from the environment cannot land inside
-another cell's prefix. No store is identified by its address, so a standby replaced, a
-failover, an address taken from the environment or a restore to a new endpoint changes
-nothing the cell checks. The deployment id, the bucket name and the prefix never change
-after prepare: `loom cell update` refuses a change to any of them, adding a bucket to a cell
-prepared without one included, and moving a cell's data to other stores, or adding one, is a
-design of its own (Operations). Bots are not in it: `loom bot create` adds them at run time,
-each with one org, and placement already bounds them. The cell's own row in `loom.cell_self`
-holds an accepted fingerprint, `current`, and during a change a second, `next`. These rows
-and the cell heartbeat (the cell's Postgres table `loom.cell_heartbeats`) hold no memory
-content and are classified so for erasure. The heartbeat is a row keyed by the process's
-`instance_id`. Under the Postgres authority a server's `loom.instances` row is in the cell's
-Postgres too, and each beat upserts both rows in one transaction, committed after the local
-flush, then reads the live rows, on the process's heartbeat connection, which no request
-takes: a pool full of requests holds no beat, a stalled synchronous standby holds none, and
-the next beat rewrites a row a failover lost. The workers leader deletes rows an hour past
-their last beat, in a task of its own. A ClickHouse-only process writes no cell row, since
-no cell runs there. A workers child writes only the cell heartbeat, pooled, under the
-Postgres authority whatever `LOOM_CELL` says, as a server process does. It writes its first
-cell heartbeat before starting supervised work (with `LOOM_CELL` set, after reading its cell
-state), then refreshes it every `LOOM_INSTANCE_HEARTBEAT_SECONDS`: with `LOOM_CELL` set a
-failed first write refuses boot, and without it the failure is logged; a missed later write
-is logged and retried on the next interval, and the loop stops before guarded retirement.
-The `loom cell` commands judge only the heartbeats of processes with a `loom.instances` row,
-and read a workers child's row only for the provider participant id it carries ([processes
-on another Postgres](#processes-on-another-postgres)). The heartbeat records the `LOOM_CELL`
-it runs with, the state its last read makes, its fingerprint and [the keys beside
+that the cell writes under, the compiler-tier parts' `<prefix>-scip`, the context offloads'
+`<prefix>-offloads` and the governance journal's `<prefix>-governance-journal`, so an
+endpoint taken from the environment cannot land inside another cell's prefix. No store is
+identified by its address, so a standby replaced, a failover, an address taken from the
+environment or a restore to a new endpoint changes nothing the cell checks. The deployment
+id, the bucket name and the prefix never change after prepare: `loom cell update` refuses a
+change to any of them, adding a bucket to a cell prepared without one included, and moving a
+cell's data to other stores, or adding one, is a design of its own (Operations). Bots are
+not in it: `loom bot create` adds them at run time, each with one org, and placement already
+bounds them. The cell's own row in `loom.cell_self` holds an accepted fingerprint,
+`current`, and during a change a second, `next`. These rows and the cell heartbeat (the
+cell's Postgres table `loom.cell_heartbeats`) hold no memory content and are classified so
+for erasure. The heartbeat is a row keyed by the process's `instance_id`. Under the Postgres
+authority a server's `loom.instances` row is in the cell's Postgres too, and each beat
+upserts both rows in one transaction, committed after the local flush, then reads the live
+rows, on the process's heartbeat connection, which no request takes: a pool full of requests
+holds no beat, a stalled synchronous standby holds none, and the next beat rewrites a row a
+failover lost. The workers leader deletes rows an hour past their last beat, in a task of
+its own. A ClickHouse-only process writes no cell row, since no cell runs there. A workers
+child writes only the cell heartbeat, pooled, under the Postgres authority whatever
+`LOOM_CELL` says, as a server process does. It writes its first cell heartbeat before
+starting supervised work (with `LOOM_CELL` set, after reading its cell state), then
+refreshes it every `LOOM_INSTANCE_HEARTBEAT_SECONDS`: with `LOOM_CELL` set a failed first
+write refuses boot, and without it the failure is logged; a missed later write is logged and
+retried on the next interval, and the loop stops before guarded retirement. The `loom cell`
+commands judge only the heartbeats of processes with a `loom.instances` row, and read a
+workers child's row only for the provider participant id it carries ([processes on another
+Postgres](#processes-on-another-postgres)). The heartbeat records the `LOOM_CELL` it runs
+with, the state its last read makes, its fingerprint and [the keys beside
 it](#the-heartbeats-keys). A process matches a value when every field both know is equal, a
 field the value lacks counting as equal only at its default, so builds N and N+1 with the
 same configuration match one row. With `LOOM_CELL` set, while its cell's own row, `first`
@@ -2033,7 +2034,11 @@ created before owner claims: a platform admin issues one with
   every write that landed. When they are exactly one active SSO-only account in the claim's
   org naming the email, the account the email's SSO sign-in resolves to, the redeem spends
   the claim and makes that account an org admin, writing no account; one whose subject is
-  revoked or refused by SCIM is refused, spending nothing. An email that reaches anything
+  revoked or refused by SCIM is refused, spending nothing. When that grant fails and its
+  row may be live all the same (a commit whose answer was lost, or with no router any
+  failure but a refused lease), the page says that the person may be the org's admin and
+  the redeem writes `auth.org_owner_grant_unconfirmed` naming the org and the account, so
+  an org admin row that landed has an audit row. An email that reaches anything
   else (an account in another org, a linked password account, two owners) is refused,
   spending nothing: sign-in by a verified email lands in exactly one org of the cell and
   fails closed across two ([SCIM and sign-in across cells](#scim-and-sign-in-across-cells)).
@@ -2270,7 +2275,10 @@ org](#suspending-an-org), [deleting an org](#deleting-an-org)).
   `org.admin.add` and `add_org_admin` write the row, sign-in reads it by key, and
   `org.admin.remove` and `remove_org_admin` revoke it and write the same cutoff as on a
   cell. Each write reads the row and writes its next version under the org's lease,
-  the directory's, so the later write wins whatever the clocks say. A refused account write
+  the directory's, so the later write wins whatever the clocks say. A grant of a live row
+  and a revocation of a revoked one write nothing, as on a cell, and the read under the
+  lease is what tells `org.admin.add` and `org.admin.remove` whether the call changed the
+  row. A refused account write
   revokes the row again, as on a cell. A grant that could not take the lease wrote nothing
   and revokes nothing; a write cut off after its insert was sent keeps the lease until its
   TTL, so a revoke of that org answers 503 `OVERLOADED` until then. The redeem's revoke of

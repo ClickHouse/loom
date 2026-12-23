@@ -29,8 +29,13 @@ def auth_shapes(bot: str) -> dict[str, AuthInfo]:
         "own": _token(f"sa:{bot}", service_account=True),
         "agent": _token(f"sa:{bot}:agent-x", service_account=True),
         "acting_for": _token("u1@example.com", service_account=False, impersonated_by=f"sa:{bot}"),
+        # A delegation token reads as the person who consented, its creator.
         "delegation": _token(
-            "u1@example.com", service_account=False, act=f"sa:{bot}", delegation_id="d-1"
+            "u1@example.com",
+            service_account=False,
+            act=f"sa:{bot}",
+            creator="u1@example.com",
+            delegation_id="d-1",
         ),
     }
 

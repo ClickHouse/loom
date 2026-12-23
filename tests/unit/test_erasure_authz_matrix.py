@@ -120,7 +120,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
     async def _none_hidden(org: str) -> list[str]:
         return []
 
-    async def _mine(org: str, subject: str | None = None) -> list[str]:
+    async def _mine(org: str, subject: str | None = None, **_: Any) -> list[str]:
         from server.auth.context import current_auth
 
         auth = current_auth()

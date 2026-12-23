@@ -16,6 +16,7 @@ from server.assistant.app import ledger_facts, runtime
 from server.assistant.domain.budgets import WRAP_UP_MESSAGE, WRAPPED_UP_CODE
 from server.llm import agent as model
 from server.llm import agent_http, agent_vertex
+from server.llm.billing import Usage
 from server.llm.customer import Customer
 from server.observability import cost_accumulator, metrics
 from tests.unit import _assistant_script
@@ -35,7 +36,7 @@ ANSWER = f"Deploys freeze from Friday noon {CITED}."
 # A price reference with a rate, so the cost budget is projected.
 PRICED = "claude-haiku-4-5"
 # A first turn's usage, and what it costs at `PRICED`.
-HEAVY = model.Usage(400_000, 10)
+HEAVY = Usage(400_000, 10)
 HEAVY_USD = cost_accumulator.turn_cost_usd(
     PRICED, input_tokens=HEAVY.input, output_tokens=HEAVY.output
 )
@@ -246,7 +247,7 @@ def test_a_turn_past_the_step_share_wraps_up_before_it_is_sent(
 
 def test_tokens_past_their_share_wrap_up(monkeypatch: pytest.MonkeyPatch) -> None:
     ticks = _wrap_ups(monkeypatch)
-    heavy = Turn(calls=[(SEARCH, {"query": "a"})], usage=model.Usage(790_000, 10))
+    heavy = Turn(calls=[(SEARCH, {"query": "a"})], usage=Usage(790_000, 10))
     answer, _ = run_answer(
         monkeypatch,
         "When do deploys freeze?",
@@ -336,13 +337,13 @@ def test_an_answer_that_fits_its_budgets_never_wraps_up(monkeypatch: pytest.Monk
         # and then the budget.
         (
             {"assistant_max_tokens": 1_000_000},
-            [Turn(calls=[(SEARCH, {"query": "a"})], usage=model.Usage(999_000, 10)), ANSWER],
+            [Turn(calls=[(SEARCH, {"query": "a"})], usage=Usage(999_000, 10)), ANSWER],
             "tokens",
             "token_budget",
         ),
         (
             {"assistant_max_steps": 2},
-            [_searches("a"), Turn(text=ANSWER, usage=model.Usage(100, 5000))],
+            [_searches("a"), Turn(text=ANSWER, usage=Usage(100, 5000))],
             "steps",
             "output_token_cap",
         ),

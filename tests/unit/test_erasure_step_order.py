@@ -127,6 +127,7 @@ _SPELLINGS_REBUILD = (
 )
 # The postings of the chunks: term rows, then chunk rows, lightweight.
 _CHUNK_TERMS = ("chunk_terms.erase", ((L, "loom.chunk_terms"), (L, "loom.chunk_terms")))
+_CHUNK_IVF = ("chunk_ivf.delete", ((L, "loom.chunk_ivf"),))
 USER_BACKENDS = ["langfuse.delete_user", "clickstack.delete_user"]
 NS_BACKENDS = [
     "langfuse.delete_namespace",
@@ -339,6 +340,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     _TERM_AGGREGATES,
     ("chunks.supersede", ((L, "loom.chunks"),)),
     _CHUNK_TERMS,
+    _CHUNK_IVF,
     _CHUNK_VECTORS_NS,
     _MEMORY_VECTORS_NS,
     (
@@ -655,6 +657,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ),
     ("chunks.supersede", ((L, "loom.chunks"),)),
     _CHUNK_TERMS,
+    _CHUNK_IVF,
     _CHUNK_VECTORS_USER,
     # the edges quoting the user's documents stamped, their older versions deleted
     ("decision_sources.scrub", (("OTHER", "INSERT"), (L, "loom.decision_sources"))),
@@ -682,6 +685,9 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     _DISCUSSION_TURNS_USER,
     *_ITEM_LINKS,
     _ARCHIVE_IMPORTS_USER,
+    # The user's name blanked on the evidence pack exports they made: no live row names
+    # them here, so no older version is deleted.
+    ("compliance_exports.scrub", (("OTHER", "INSERT"),)),
     # The user's email aliases, then their name off the aliases they entered for others,
     # under the org's alias lease.
     (

@@ -595,7 +595,8 @@ _UNREAD_REMOTE_FIX = (
     "code.repo.add_branch: where the repository has a remote code.repo.add takes, remove "
     "the entry and add it by that remote, and where it has none ask the operator to list "
     "it over a path on the server. An operator's entry: rewrite its git_remote as a path "
-    "on the server or as a remote code.repo.add takes; the token goes in github_token."
+    "on the server or as a remote code.repo.add takes, with no tab or other character "
+    "that does not print; the token goes in github_token."
 )
 
 

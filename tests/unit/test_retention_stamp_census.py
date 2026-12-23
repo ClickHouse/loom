@@ -32,6 +32,10 @@ STAMPED_SITES = {
     ("server/knowledge/store/chunks.py", "copy_revisions"): (
         "a tag rewrite's copy within the namespace: its REPLACE sets the namespace's stamps"
     ),
+    ("server/knowledge/store/vector_copy.py", "<module>"): (
+        "the vector copy of the chunks a move, a re-flag or a tag rewrite copies: binds the "
+        "target's stamps, as the chunk copy sets them"
+    ),
 }
 
 # Statements whose target table is computed, by (file, function): what they reach.

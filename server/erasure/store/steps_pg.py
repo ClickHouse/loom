@@ -96,6 +96,7 @@ import logging
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
 from datetime import datetime
+from functools import partial
 from typing import Any, NamedTuple
 from urllib.parse import quote
 from uuid import UUID
@@ -246,10 +247,13 @@ _HEAD_KEY = ("namespace", "agent", "user_id", "session_id", "memory_key")
 # takes its heads in the order its bound advances.
 _KEY_ORDER = "ORDER BY org, " + ", ".join(_HEAD_KEY)
 
+# The key of a knowledge head after its org.
+_DOCUMENT_KEY = ("namespace", "source_uri")
 # The order every locker of knowledge heads takes them in: a copy of
 # `pg_documents._KEY_ORDER`, which this layer cannot import (pinned equal in
-# test_pg_authority).
-_KNOWLEDGE_KEY_ORDER = "ORDER BY org, namespace, source_uri"
+# test_pg_authority), so a keyset page bounded by `_DOCUMENT_KEY` takes its heads in the
+# order its bound advances.
+_KNOWLEDGE_KEY_ORDER = "ORDER BY org, " + ", ".join(_DOCUMENT_KEY)
 
 _BUMP_SCOPES = (
     "INSERT INTO loom.scope_generations AS g (org, scope, generation) "
@@ -2177,6 +2181,78 @@ def pg_document_person(param: str) -> str:
     return "(" + " OR ".join(_pg_names_user(k, param) for k in PERSON_COLUMNS) + ")"
 
 
+# A user erasure's rewrites in place of rows of any writer that name the user, the
+# memories' (`scrub_pg_principals`) and the documents' (`scrub_pg_document_people`): each
+# runs in pages, a page a transaction answering what it rewrote, the leases of the
+# publishers that may still send a row it rewrote as it was, and whether it was the last.
+_Rewritten = tuple[int, list[float], bool]
+
+
+class _Keyset:
+    """A scan of the rows of a table in key order (`key`, the columns after the org), a
+    page at a time: past the key of the last row a page took (`after`), until a page takes
+    fewer rows than it asked for."""
+
+    def __init__(self, key: tuple[str, ...]) -> None:
+        self.key = key
+        self.after: tuple[Any, ...] = ()
+        self.left = True
+
+    async def take(
+        self,
+        conn: Any,
+        statement: Callable[[int, str], str],
+        args: Sequence[Any],
+        limit: int,
+    ) -> list[Any]:
+        """The next page's rows, in key order: `statement` for its limit's parameter number
+        and the condition of a row past `after`, bound after `args` and that limit."""
+        n = len(args) + 1
+        past = ""
+        if self.after:
+            bound = ", ".join(f"${n + i}" for i in range(1, len(self.key) + 1))
+            past = f" AND ({', '.join(self.key)}) > ({bound})"
+        rows: list[Any] = await conn.fetch(statement(n, past), *args, limit, *self.after)
+        self.left = len(rows) == limit
+        if rows:
+            self.after = tuple(rows[-1][k] for k in self.key)
+        return rows
+
+
+async def _earlier_fences(conn: Any, org: str, deliveries: str) -> list[float]:
+    """What an earlier run of a paged rewrite may have left in flight, as a lease: a run
+    that committed a page and stopped before its wait (the process died) leaves a
+    publisher that read a row before that commit still sending it, and this run finds the
+    row rewritten, so it has no row to read the lease by. The page kept that lease in the
+    `fenced_until` of the org's `deliveries` it rewrote (`fence_deliveries_sql`,
+    `_owed_rows_page`), which stays while that publisher may still send: a memory
+    delivery's until the insert bound has passed after it (`pg_memory.sweep_settled`), a
+    document's until its publication has landed. So the latest of the org's covers it, a
+    redaction's or another erasure's fence included. The saga's ledger row cannot tell
+    such a run: the memories' last page alone marks its step, and the documents' rewrite
+    marks none. An empty list when no delivery of the org is fenced."""
+    left = await conn.fetchval(
+        f"SELECT extract(epoch FROM max(d.fenced_until) - now()) FROM {deliveries} d "
+        "WHERE d.org = $1",
+        org,
+    )
+    return [] if left is None else [float(left)]
+
+
+async def _pages_waited_out(earlier: list[float], page: Callable[[], Awaitable[_Rewritten]]) -> int:
+    """`page` until one answers it was the last, each committed and then followed by the
+    wait for the leases it read, the first also by `earlier`'s (`_earlier_fences`), so a
+    commit of a row the rewrite locks waits for one page, and the ClickHouse rewrite after
+    this finds every copy a publisher sent. The rows rewritten."""
+    rewritten, last = 0, False
+    while not last:
+        n, leases, last = await page()
+        rewritten += n
+        await pg.wait_out([*earlier, *leases])
+        earlier = []
+    return rewritten
+
+
 class ScrubbedHeads(NamedTuple):
     """What `scrub_pg_document_people` did: the values it rewrote, and the addresses
     (namespace, source_uri) of the heads that named the user, whatever their time."""
@@ -2185,65 +2261,133 @@ class ScrubbedHeads(NamedTuple):
     addresses: list[tuple[str, str]]
 
 
+# The key of an owed row after its org, a delivery of one of a document head's versions,
+# and the order a keyset page bounded by it takes them in.
+_OWED_KEY = (*_DOCUMENT_KEY, "version")
+_OWED_ORDER = "ORDER BY org, " + ", ".join(_OWED_KEY)
+
+
 async def scrub_pg_document_people(
     org: str, spellings: Sequence[str], *, before: datetime | None = None
 ) -> ScrubbedHeads:
     """Stand ERASED in for the user in the document heads and owed rows of any writer that
     name them (`spellings`, lower-cased) in one of `PERSON_COLUMNS`, with `before` only
     for a name set before that time (as `steps_living_documents.scrub_document_people`),
-    then wait out the publishers that may still send an owed row as it was, so the
-    ClickHouse rewrite after this finds every copy. Under a legal-hold filter, a held
-    document's rows keep the name (`_pg_doc_filter`). Nothing without the Postgres
-    authority."""
+    in pages of at most `pg_erasure_page_rows` heads and as many owed rows, each its own
+    transaction followed by the wait for the publishers that may still send an owed row
+    it rewrote as it was, so the ClickHouse rewrite after this finds every copy. A page
+    holds its heads' locks to its commit, so a commit of one of them waits for one page,
+    not the whole rewrite; the first page's wait also covers what an earlier run may have
+    left in flight (`_earlier_fences`). Under a legal-hold filter, a held document's rows
+    keep the name (`_pg_doc_filter`). Nothing without the Postgres authority."""
     names = [s for s in spellings if not pg.unstorable(s)]
     if not pg.enabled() or pg.unstorable(org) or not names:
         return ScrubbedHeads(0, [])
-    bound = [] if before is None else [to_naive_utc(before)]
-    f = current_doc_filter()
-    locked, held_args = _pg_doc_filter(f)
-    kept, _ = _pg_doc_filter(f, 4 + len(bound))
-    rewritten, leases = 0, []
+    rewrite = _PeopleRewrite(org, names, before, current_doc_filter())
+    limit = settings.pg_erasure_page_rows
     # A user's documents span the org: its own connection, with no statement timeout.
-    async with pg.dedicated(session_class="long") as conn, conn.transaction():
-        # Locked in a commit's order: heads by key, then the deliveries.
-        heads = await conn.fetch(
-            "SELECT namespace, source_uri FROM loom.knowledge_heads "
-            f"WHERE org = $1 AND {pg_document_person('$2')}{locked} "
-            f"{_KNOWLEDGE_KEY_ORDER} FOR UPDATE",
-            org,
-            names,
-            *held_args,
-        )
-        for key, set_at in PERSON_COLUMNS.items():
-            erased = f"row = jsonb_set(row, '{{{key}}}', to_jsonb($3::text))"
-            person = (
-                _pg_named_before(key, set_at, "$2", "$4") if bound else _pg_names_user(key, "$2")
-            )
-            named = f"org = $1 AND {person}{kept}"
-            rewritten += int(
-                await conn.fetchval(
-                    f"WITH s AS (UPDATE loom.knowledge_heads SET {erased} WHERE {named}"
-                    " RETURNING 1) SELECT count(*) FROM s",
-                    org,
-                    names,
-                    ERASED,
-                    *bound,
-                    *held_args,
-                )
-            )
-            owed = await conn.fetch(
-                f"UPDATE loom.knowledge_deliveries d SET {erased} WHERE {named}"
-                f" RETURNING {pg.LEASE_LEFT_S} AS left_s",
-                org,
-                names,
-                ERASED,
-                *bound,
-                *held_args,
-            )
-            rewritten += len(owed)
-            leases += [float(r["left_s"]) for r in owed if r["left_s"] is not None]
-    await pg.wait_out(leases)
-    return ScrubbedHeads(rewritten, [(str(r["namespace"]), str(r["source_uri"])) for r in heads])
+    async with pg.dedicated(session_class="long") as conn:
+        earlier = await _earlier_fences(conn, org, "loom.knowledge_deliveries")
+        rewritten = await _pages_waited_out(earlier, lambda: rewrite.page(conn, limit))
+    return ScrubbedHeads(rewritten, rewrite.addresses)
+
+
+class _PeopleRewrite:
+    """`scrub_pg_document_people`'s rewrite of the rows naming the user, a page at a time:
+    the heads naming them, whatever the name's time, each locked for its address
+    (`addresses`), and the owed rows it rewrites, each by key past the last one a page
+    took."""
+
+    def __init__(
+        self, org: str, names: list[str], before: datetime | None, f: DocFilter | None
+    ) -> None:
+        bound = [] if before is None else [to_naive_utc(before)]
+        held, held_args = _pg_doc_filter(f, 4 + len(bound))
+        # ERASED is `$3` and the bound `$4`, as each person column's condition binds it.
+        self.args: list[Any] = [org, names, ERASED, *bound, *held_args]
+        self.named = {
+            key: _pg_named_before(key, set_at, "$2", "$4") if bound else _pg_names_user(key, "$2")
+            for key, set_at in PERSON_COLUMNS.items()
+        }
+        any_named = " OR ".join(f"({c})" for c in self.named.values())
+        self.heads_where = f"org = $1 AND {pg_document_person('$2')}{held}"
+        self.owed_where = f"org = $1 AND ({any_named}){held}"
+        self.heads = _Keyset(_DOCUMENT_KEY)
+        self.owed = _Keyset(_OWED_KEY)
+        self.addresses: list[tuple[str, str]] = []
+
+    async def page(self, conn: Any, limit: int) -> _Rewritten:
+        """The next page in its own transaction, committed on return, its locks taken in a
+        commit's order: up to `limit` heads by key, then up to `limit` owed rows by key,
+        each rewritten as it is locked. The values rewritten, the leases of the owed rows
+        as they were locked, and whether this was the last page."""
+        rewritten = 0
+        leases: list[float] = []
+        async with conn.transaction():
+            if self.heads.left:
+                statement = partial(_document_heads_page, self.heads_where, self.named)
+                heads = await self.heads.take(conn, statement, self.args, limit)
+                self.addresses += [(str(r["namespace"]), str(r["source_uri"])) for r in heads]
+                rewritten += sum(int(r["n"]) for r in heads)
+            if self.owed.left:
+                statement = partial(_owed_rows_page, self.owed_where, self.named)
+                owed = await self.owed.take(conn, statement, self.args, limit)
+                rewritten += sum(int(r["n"]) for r in owed)
+                leases = [float(r["left_s"]) for r in owed if r["left_s"] is not None]
+        return rewritten, leases, not (self.heads.left or self.owed.left)
+
+
+def _erased_people(named: Mapping[str, str]) -> str:
+    """The rewrite of a document row (`row`) with ERASED (`$3`) in each of
+    `PERSON_COLUMNS` whose condition in `named` holds."""
+    values = ", ".join(f"'{key}', CASE WHEN {c} THEN $3::text END" for key, c in named.items())
+    return f"row = row || jsonb_strip_nulls(jsonb_build_object({values}))"
+
+
+def _named_count(named: Mapping[str, str]) -> str:
+    """How many of a document row's `PERSON_COLUMNS` the conditions in `named` hold for."""
+    # A column the row lacks, or a name with no set time, makes its condition NULL: no
+    # match, as `_erased_people` reads it, not a NULL count.
+    return " + ".join(f"(({c}) IS TRUE)::int" for c in named.values())
+
+
+def _document_heads_page(where: str, named: Mapping[str, str], n: int, past: str) -> str:
+    """The statement locking by key up to `$n` document heads of org `$1` that `where`
+    selects past the key bound `past`, and rewriting their names (`_erased_people`): each
+    one's address and how many values it rewrote (`n`), in key order."""
+    key = ", ".join(_DOCUMENT_KEY)
+    # A head (`h`) of those locked (`l`), matched by its key.
+    h_key, l_key = (", ".join(f"{alias}.{k}" for k in _DOCUMENT_KEY) for alias in "hl")
+    return (
+        f"WITH locked AS (SELECT {key}, {_named_count(named)} AS n "
+        f"FROM loom.knowledge_heads WHERE {where}{past} {_KNOWLEDGE_KEY_ORDER} "
+        f"LIMIT ${n} FOR UPDATE), done AS (UPDATE loom.knowledge_heads h "
+        f"SET {_erased_people(named)} FROM locked l "
+        f"WHERE (h.org, {h_key}) = ($1, {l_key}) AND l.n > 0) "
+        f"SELECT {key}, n FROM locked ORDER BY {key}"
+    )
+
+
+def _owed_rows_page(where: str, named: Mapping[str, str], n: int, past: str) -> str:
+    """The statement locking by key up to `$n` owed rows of org `$1` that `where` selects
+    past the key bound `past`, rewriting their names (`_erased_people`) and keeping each
+    one's lease in its `fenced_until`, where a later run reads it (`_earlier_fences`):
+    each one's key, how many values it rewrote (`n`) and the seconds left on its lease as
+    it was locked (`left_s`), in key order. The token stays: a knowledge delivery's claim
+    never renews its lease, so the lease read bounds every send of the row as it was."""
+    key = ", ".join(_OWED_KEY)
+    # An owed row (`d`) of those locked (`l`), matched by its key.
+    d_key, l_key = (", ".join(f"{alias}.{k}" for k in _OWED_KEY) for alias in "dl")
+    return (
+        f"WITH locked AS (SELECT {key}, {_named_count(named)} AS n "
+        f"FROM loom.knowledge_deliveries WHERE {where}{past} {_OWED_ORDER} "
+        f"LIMIT ${n} FOR UPDATE), done AS (UPDATE loom.knowledge_deliveries d "
+        f"SET {_erased_people(named)}, "
+        "fenced_until = GREATEST(d.fenced_until, NULLIF(d.lease_until, 'infinity')) "
+        f"FROM locked l WHERE (d.org, {d_key}) = ($1, {l_key}) "
+        f"RETURNING {l_key}, l.n, {pg.LEASE_LEFT_S} AS left_s) "
+        f"SELECT * FROM done ORDER BY {key}"
+    )
 
 
 async def count_pg_document_people(org: str, spellings: Sequence[str], *, before: datetime) -> int:
@@ -2420,15 +2564,12 @@ def _erased_principals(table: str, made: str, alias: str = "") -> str:
     return f"{sets}, {WRITER} = CASE WHEN {writer} THEN {_pg_erased(WRITER)} ELSE {WRITER} END"
 
 
-def _head_page(made: str, n: int, *, after: bool) -> str:
+def _head_page(made: str, n: int, past: str) -> str:
     """The statement locking by key up to `$n` heads of org `$1` naming the user (`made` as
-    `_names_principal`), with `after` only those past the key bound in the five parameters
-    after `$n`, and rewriting them: their keys, in key order."""
+    `_names_principal`) past the key bound `past`, and rewriting them: their keys, in key
+    order."""
     heads, key = _MEMORY_HEADS, ", ".join(_HEAD_KEY)
-    where = _names_user_in(heads, made)
-    if after:
-        bound = ", ".join(f"${n + i}" for i in range(1, len(_HEAD_KEY) + 1))
-        where += f" AND ({key}) > ({bound})"
+    where = _names_user_in(heads, made) + past
     # A head (`c`) of those locked (`l`), matched by its key.
     c_key, l_key = (", ".join(f"{alias}.{k}" for k in _HEAD_KEY) for alias in "cl")
     return (
@@ -2490,45 +2631,21 @@ async def scrub_pg_principals(
     if not pg.enabled() or pg.unstorable(org) or not names:
         return 0
     limit = settings.pg_erasure_page_rows
-    rewritten, last = 0, False
     # The rows of any writer across the org: its own connection, with no statement timeout.
     async with pg.dedicated(session_class="long") as conn:
         named = await memory_names.named_memories(org, spellings, before=before, conn=conn)
         args = [org, *_named_args(names, named, before)]
-        earlier = await _earlier_fences(conn, org)
+        earlier = await _earlier_fences(conn, org, "loom.memory_deliveries")
         rewrite = await _PrincipalRewrite.scan(conn, args, "" if before is None else "<")
-        while not last:
-            n, leases, last = await rewrite.page(conn, limit)
-            rewritten += n
-            await pg.wait_out([*earlier, *leases])
-            earlier = []
-    return rewritten
-
-
-async def _earlier_fences(conn: Any, org: str) -> list[float]:
-    """What an earlier run of the step may have left in flight, as a lease: a run that
-    committed a page and stopped before its wait (the process died) leaves a publisher that
-    read a row before that commit still sending it, and this run finds the row rewritten,
-    so it has no commit to read the lease by. The page's fence kept that lease in the
-    delivery's `fenced_until` (`fence_deliveries_sql`), which stays until the insert bound
-    has passed after it (`pg_memory.sweep_settled`), so the latest of the org's covers it,
-    a redaction's or another erasure's fence included. The saga's ledger row cannot tell
-    such a run: only the last page marks the step. An empty list when no delivery of the
-    org is fenced."""
-    left = await conn.fetchval(
-        "SELECT extract(epoch FROM max(d.fenced_until) - now()) "
-        "FROM loom.memory_deliveries d WHERE d.org = $1",
-        org,
-    )
-    return [] if left is None else [float(left)]
+        return await _pages_waited_out(earlier, lambda: rewrite.page(conn, limit))
 
 
 class _PrincipalRewrite:
     """`scrub_pg_principals`'s rewrite of the rows naming the user (`args`, `made` as
     `_names_principal`), a page at a time, and what its pages have left: the heads past the
-    key of the last one a page locked (`after`) until a page finds the last of them, and the
-    commits whose journal rows name the user (`pending`, by (namespace, seq)), each found by
-    the scan before the first page or by a page's read under its heads' locks."""
+    key of the last one a page locked (`heads`) until a page finds the last of them, and
+    the commits whose journal rows name the user (`pending`, by (namespace, seq)), each
+    found by the scan before the first page or by a page's read under its heads' locks."""
 
     def __init__(
         self,
@@ -2543,8 +2660,7 @@ class _PrincipalRewrite:
         # that read missed is numbered past it (`_ORG_GENERATIONS`).
         self.seen = seen
         self.pending = _commit_pairs(found)
-        self.after: tuple[str, ...] | None = None
-        self.heads_left = True
+        self.heads = _Keyset(_HEAD_KEY)
 
     @classmethod
     async def scan(cls, conn: Any, args: list[Any], made: str) -> _PrincipalRewrite:
@@ -2558,7 +2674,7 @@ class _PrincipalRewrite:
         )
         return cls(args, made, seen, found)
 
-    async def page(self, conn: Any, limit: int) -> tuple[int, list[float], bool]:
+    async def page(self, conn: Any, limit: int) -> _Rewritten:
         """The next page in its own transaction, committed on return, its locks taken in a
         commit's order as a redaction takes them: up to `limit` heads by key, rewritten as
         they are locked; under them, the journal rows numbered past the generations read
@@ -2570,15 +2686,9 @@ class _PrincipalRewrite:
         org, n = self.args[0], len(self.args) + 1
         rewritten = 0
         async with conn.transaction():
-            if self.heads_left:
-                bound = list(self.after or ())
-                locked = await conn.fetch(
-                    _head_page(self.made, n, after=bool(bound)), *self.args, limit, *bound
-                )
-                rewritten = len(locked)
-                self.heads_left = rewritten == limit
-                if locked:
-                    self.after = tuple(locked[-1][k] for k in _HEAD_KEY)
+            if self.heads.left:
+                statement = partial(_head_page, self.made)
+                rewritten = len(await self.heads.take(conn, statement, self.args, limit))
             seen = await conn.fetch(_ORG_GENERATIONS, org)
             since = await conn.fetch(
                 _journal_since(self.made, n),
@@ -2591,7 +2701,7 @@ class _PrincipalRewrite:
                 self.pending = _commit_pairs(since, self.pending)
             batch, self.pending = self.pending[:limit], self.pending[limit:]
             journal_rows, leases = await _rewrite_commits(conn, self.args, self.made, batch)
-            last = not (self.heads_left or self.pending)
+            last = not (self.heads.left or self.pending)
             if last:
                 await _mark_step(conn, org)
         return rewritten + journal_rows, leases, last
@@ -4307,13 +4417,28 @@ GOVERNANCE_OUTBOX_REASON = (
     "replay values, never memory content. Actor, user and subject ids, an erasure's scope, "
     "a blacklist pattern and a keep-out entry's person hashes stay plain until the row is "
     "journalled and sealed. "
-    "Nothing journals, seals or drops outbox rows yet, so an erased person's ids stay here "
-    "with no bound; once rows are journalled, they stay for at most the keep period (the "
-    "longest backup interval plus 7 days) after it, when the row's day leaves the outbox."
+    "A row's day leaves the outbox once it ended 8 days ago and the journal holds each of "
+    "its rows, so an erased person's ids stay here for that keep period after the row; "
+    "the journal holds them sealed under a month data key."
+)
+GOVERNANCE_JOURNAL_REASON = (
+    "One signed note per governance record: ids, org-salted person hashes, offsets and "
+    "replay values, never memory content. Actor, user and subject ids, an erasure's scope, "
+    "a blacklist pattern and a keep-out entry's person hashes are sealed under the data key "
+    "of the append's month, so they read only while that key exists. Append-only: nothing "
+    "updates or deletes a record."
 )
 # The Postgres tables that hold none, with the reason.
 PG_NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.governance_outbox": GOVERNANCE_OUTBOX_REASON,
+    "loom.governance_journal": GOVERNANCE_JOURNAL_REASON,
+    "loom.governance_journal_head": (
+        "the governance journal's last sequence number and hash; no tenant data."
+    ),
+    "loom.governance_journal_keys": (
+        "the month data keys that seal person ids inside journal records, each sealed under "
+        "the sealing root; no tenant data."
+    ),
     "loom.memory_refusals": "durable consent fingerprints, no removed plaintext; survives erasure",
     "loom.authority": "the deployment's recorded authority and epoch; no tenant data.",
     "loom.authority_mover_scopes": (

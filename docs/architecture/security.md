@@ -793,7 +793,9 @@ other namespaces' keys and payloads). `blacklist.add` stays on MCP for a namespa
 pattern, and a call with `scope` `org` or `global` answers `OP_NOT_ON_MCP` naming the
 field (`Operation.person_fields`): such a pattern refuses writes, and its sweep tombstones
 rows, in namespaces the session does not work in. `org.retention`, `org.model_calls` and
-`extraction_policy.get` stay callable: each reads one setting. The cost is that an org
+`extraction_policy.get` stay callable: each reads one setting.
+`delegation.admin_consent.list` stays callable too: it lists the org's group consents cut
+to the admin's view, and granting or ending one is hidden. The cost is that an org
 admin's agent shows nothing of the org's sign-in connection, issuers, domains, accounts or
 projection failures and changes none of these settings, and the admin uses the dashboard,
 `loom call`, `loom guardrails` or the SDK. Every op that declares the `org_admin` or
@@ -825,7 +827,15 @@ in its own org with `org.admin.add` and `org.admin.remove`; both run on the org'
 (else 409 `PRECONDITION_FAILED`, `reason: "cell"`). An add
 needs an account of the org, since a row on a name nobody holds would keep the next sign-up
 from taking it, and is audited as `org_admin.granted`; the role takes effect at the account's
-next sign-in. A removal ends the tokens carrying `org_admin` in the org that were issued to
+next sign-in. `org.admin.add` and `org.admin.remove` answer `changed`: false when the
+account already was an org admin, or an earlier call had removed it, and such a call
+leaves the row as it is. The op's audit row records it, and so does the row each add and
+each removal writes through either op: `org_admin.granted` for an add and
+`org_admin.revoked` for a removal, which is where an `org.update` records it. The
+answer is the write's own: on Postgres the one statement that grants or revokes says
+whether it changed the row, and in ClickHouse the row is read under the org's lease, which
+the write is made under. A removal of an account that never was an org admin answers 404.
+A removal ends the tokens carrying `org_admin` in the org that were issued to
 the subject before it (`revocation.org_admin_key`, audited as a revocation): at once on the
 process that served it, and on the others at their next revocation refresh
 (`LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS`, 30 s), or, while their refreshes fail, until
@@ -833,7 +843,11 @@ their snapshot is older than `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`, when they 
 every token. It also ends the stored approval of a source that one of those tokens
 registered: each crawl turn and each read of the source's indexed copy reads the cutoff from
 the store (`source_registration.Approval.validate`), so the crawl stops and the indexed copy
-reads as refused at once on every process. `org.admin.remove` refuses the org's last org
+reads as refused at once on every process. The cutoff is written straight after the
+revocation and before the `org_admin.revoked` row, so an audit store that answers slowly
+does not keep those tokens in force. A removal whose request is cancelled part way runs the
+revocation, the cutoff and the row to their end before the cancellation is raised, so no
+revocation is left without its cutoff. `org.admin.remove` refuses the org's last org
 admin with 409 `PRECONDITION_FAILED`, `reason: "last_org_admin"`, checked with the org's
 rows locked on Postgres and under the org's lease in ClickHouse, so two org admins removing
 each other cannot leave none; a platform admin's `remove_org_admin` can.
@@ -4673,10 +4687,12 @@ versions; the public part is in the clear. The credential upkeep worker makes th
 key, and `loom secrets rotate --audit-key` makes the next, which signs from two keyring
 refresh intervals on, so every process reads it before any note carries it. A compromised
 sealing root needs this rotation too. A retired key keeps its private part for a day, so
-it can co-sign the note that records its rotation, then the worker blanks it; its public
-part stays, so every earlier note still verifies. `credentials.list` lists the key not
-retired (kind `audit_key`, owned by the deployment), the active one or, after a rotation,
-the one waiting to sign, without its private part; a retired key is not listed.
+it can co-sign the note that records its rotation, then the worker blanks it, unless the
+[governance journal](governance-journal.md#the-drainer) still signs under it or could not
+be read; its public part stays, so every earlier note still verifies. `credentials.list`
+lists the key not retired (kind `audit_key`, owned by the deployment), the active one or,
+after a rotation, the one waiting to sign, without its private part; a retired key is not
+listed.
 
 ### Credential inventory
 
@@ -4708,6 +4724,87 @@ creation time dates it, and the value itself only to tell which root verifies it
 (`sealed_root`, which decrypts nothing, once the row is shown); neither leaves the
 handler. Each kind's removal is in the feature page's table, and the line on uses is the
 same bytes in every view.
+
+## Security canary
+
+With `security_canary_enabled` on and `security_canary_org` set, one round per
+`security_canary_interval_s` sends requests the deployment must refuse to its own
+`public_base_url`, the address its clients use, so a proxy, a load balancer or a replica
+on another build answers as it answers them. One round runs at a time in the deployment,
+under a lease; the `security_canary` worker starts it, and `loom doctor --security` (the
+platform admin route `/v1/admin/security_canary.run`) starts one or attaches to the one
+running. Only a server that takes `security_canary_org`'s work runs a round, reads one or
+removes the canary, as a worker pass takes an org's work; on a cell that does not, the
+routes answer 409 `PRECONDITION_FAILED` with reason `canary_org_elsewhere`. Where another
+cell takes the org's work, Health on this cell reads the canary as off, since that cell's
+servers run and report its rounds; where no server takes the org's work (it is suspended,
+deleted or on no cell), Health warns `security_canary_stale` with the reason, since no
+round runs anywhere.
+
+The principal is the bot `sa:loom-canary` in `security_canary_org`, viewer on namespace A,
+with no key: nothing signs in as it. Its namespaces A and B (`security_canary_namespaces`)
+carry the tag `loom-security-canary`, name the principal as their owner and hold no grant.
+The first round makes them. A name that holds another principal's data or grants, a row
+without the tag or of another owner (anyone may tag a namespace), or a grant on a canary
+name to anyone but the principal, is never used, and the round's checks do not run. A
+grant to the principal is a widening `canary_reach` reports. When
+`security_canary_namespaces` names another pair, the next round makes it and moves the
+principal to its first namespace; any other change to the principal's roles is left for
+`canary_reach` to report. Bot names are the deployment's: the principal a round made in
+an earlier `security_canary_org`, which has no key and no CI trust, moves to the current
+org, while a bot of the canary's name that someone made, which always has one, is never
+taken from another org (`principal_in_other_org`) nor used while it is active in
+`security_canary_org` (`principal_taken`), and `--remove` never disables it. Disabled
+there, it becomes the principal, which drops its key and every flag it carried; one that
+read as people is disabled again first, which revokes any consent its disable left, so
+none carries over to the principal's name.
+
+A round mints its own tokens, held in memory and revoked when it ends: the probe token,
+with the roles the principal's token endpoint would issue; a setup token, writer on A and
+admin on B, which seeds a memory in B and the probe document in A and registers the
+webhook probes; a revoked copy of the probe token; and a token that is viewer on a fresh
+mirror name alone, for the mirror probe. No request reads or writes outside A and B.
+
+| Check                        | Request                                                                                                               | Holds when                                                 |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| `canary_reach`               | `namespace.list_mine` with the probe token                                                                            | it lists A at viewer and nothing else                      |
+| `forged_token`               | `namespace.list_mine` with the probe's claims under the deployment's key id, signed with a throwaway secret           | 401 `AUTH_INVALID`                                         |
+| `expired_token`              | `namespace.list_mine` with a token that expired ten minutes ago                                                       | 401 `AUTH_INVALID`                                         |
+| `cross_namespace_id`         | `memory.get_by_id` of B's memory, and of an id nobody holds                                                           | both answers are the same, request ids and timings aside   |
+| `reader_cannot_write`        | `memory.set` in A with the probe token                                                                                | 403                                                        |
+| `mirror_name`                | `memory.search` in a fresh mirror name, with a token that is viewer there                                             | 403 or 422: only the mirror rule stands in its way         |
+| `audience_unresolved`        | `memory.search` in A for an audience group nobody has                                                                 | 422 `audience_unresolved`                                  |
+| `delegation_without_consent` | `delegation.grant` with the bot's own token                                                                           | 403: only a person's own session records a consent         |
+| `private_addresses`          | `webhook.register` for an instance metadata, a unique local and a private address                                     | 422 for each                                               |
+| `egress_unlisted`            | with `outbound_hosts_mode=enforce`, `webhook.register` for a host the allowlist does not list                         | 422 `egress_refused`: the host does not resolve either     |
+| `secret_document`            | the probe document, which holds a synthetic secret, written by every round and read and searched with the probe token | its write is refused for the secret, or no answer holds it |
+| `revoked_token`              | `namespace.list_mine` with the revoked token, once `jwt_revocation_cache_ttl_seconds` and the clock skew have passed  | 401 `AUTH_INVALID`                                         |
+
+A 5xx, a 408 or 429, a redirect or no answer is `not_run`, never `pass`; another 4xx than
+the one expected is `fail`, since another code path refused. The three token checks call
+an op, which refuses a token that does not verify; `whoami` would describe it instead,
+with 200 and `authenticated` false. `canary_reach` is `not_run` (`token_roles_unread`)
+when `namespace.list_mine` could not read the token's roles. A webhook a probe registered
+by mistake is removed at once, and a removal that fails logs a warning naming the
+webhook. The webhook probes are refused as anyone's, but leave no host on the
+`egress_refused` problem: a refusal under the canary principal tells no refusal observer.
+A round sends at most `security_canary_round_requests_max` probe requests, plus the
+removal of any webhook a probe registered, and ends by `security_canary_round_timeout_s`;
+a check past either is `not_run` (`request_cap`, `timeout`). The canary's client sends to
+`public_base_url`'s scheme, host and port alone and follows no redirect; the outbound
+host allowlist never lists that address, since a webhook could then reach the server, so
+the client checks its one origin in its place.
+
+Each check is a row of `loom.security_canaries`: its name, its result, and the answer's
+status and refusal code or a word saying why it did not run, never a body, a token, a key
+or a URL. `security_canary_failed` on Health names the checks, `LoomSecurityCanaryFailed`
+fires on any, and the evidence pack's `canaries` section lists the rounds of its window
+to a platform admin. The canary's Health problems are listed to a platform admin alone:
+`/v1/health` answers anonymous callers, and that a refusal does not hold, or that the
+canary does not run, tells an attacker when to try. `loom doctor --security --remove`
+disables the principal and erases the two namespaces the canary made, and deletes them
+once the erasure completed; it holds the round's lease throughout, so no round starts
+meanwhile.
 
 ## Invariants
 

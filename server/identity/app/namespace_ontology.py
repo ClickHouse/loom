@@ -1211,6 +1211,9 @@ def _audited(entry: Mapping[str, Any] | None) -> dict[str, Any] | None:
     )
     return {
         "status": entry.get("status", ""),
+        # The entry's own verdict: a term accepted once and retired from pending is retired,
+        # not rejected, which the two statuses alone cannot tell.
+        "rejected": bool(entry.get("rejected")),
         "cardinality": entry.get("cardinality", ""),
         "origin": entry.get("origin", "namespace"),
         "inverse": entry.get("inverse", ""),

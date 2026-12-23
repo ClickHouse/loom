@@ -10,8 +10,8 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-from server.core import pg
-from server.core.ch import get_client
+from server.core import label_scope, pg
+from server.core.ch import CHClient, get_client
 from server.core.escaped_text import escaped_len
 from server.core.naming import SENTINEL
 from server.core.read_envelope import current_budget
@@ -76,8 +76,9 @@ def _usage_scope(input: Any) -> dict[str, Any]:
 # lands on), its pin and write-time counters, and every live row id of the key so the
 # ledger sums cover the session copies too — the copies the read may see: a user- or
 # session-scoped read sums only its own user's (session's) rows. Under Postgres the
-# same rows come from the heads (`pg_memory.usage_rows`).
-def _usage_rows_sql(scope_params: dict[str, Any]) -> str:
+# same rows come from the heads (`pg_memory.usage_rows`). `names` is the namespace
+# condition the request reads the namespaces under (`label_scope.where`).
+def _usage_rows_sql(scope_params: dict[str, Any], names: str) -> str:
     scope = ""
     if "uid" in scope_params:
         scope += " AND user_id = {uid:String}"
@@ -90,10 +91,19 @@ def _usage_rows_sql(scope_params: dict[str, Any]) -> str:
            max(evidence_count) AS evidence_count,
            max(reinforcement_count) AS reinforcement_base
     FROM loom.memory FINAL
-    WHERE org = {{org:String}} AND namespace IN {{nss:Array(String)}}
+    WHERE org = {{org:String}} AND {names}
       AND memory_key IN {{keys:Array(String)}} AND tombstoned_at IS NULL{scope}
     GROUP BY namespace, memory_key
 """
+
+
+async def _usage_rows(
+    ch: CHClient, org: str, nss: list[str], keys: list[str], scope_params: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """`_usage_rows_sql`'s rows of `keys` in the namespaces `nss`."""
+    params: dict[str, Any] = {"org": org, "keys": keys, **scope_params}
+    names = await label_scope.where(params, org=org, targets=nss)
+    return await ch.query_all(_usage_rows_sql(scope_params, names), params)
 
 
 # The usage ledger's sums for those ids: a primary-key read on
@@ -174,10 +184,7 @@ async def _fill_hit_usage(hits: list[Any], input: Any, namespaces: list[str] | N
                 session_id=scope_params.get("sid"),
             )
         else:
-            rows = await ch.query_all(
-                _usage_rows_sql(scope_params),
-                {"org": input.org, "nss": nss, "keys": keys, **scope_params},
-            )
+            rows = await _usage_rows(ch, input.org, nss, keys, scope_params)
         key_of_mid: dict[tuple[str, str], tuple[str, str]] = {}
         for r in rows:
             ns, key = str(r["namespace"]), str(r["memory_key"])

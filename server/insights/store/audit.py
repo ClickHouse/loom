@@ -115,6 +115,19 @@ _DOCUMENT_MATCH = (
     " OR JSONExtractString(subject, 'source_uri') IN {doc_u:Array(String)}"
     " OR hasAny(JSONExtract(subject, 'source_uris', 'Array(String)'), {doc_u:Array(String)}))"
 )
+# The rows of an ontology term's history: every audited op that changes one term writes
+# its `kind` and `name` in the subject (tests/unit/test_audit_term_filter.py holds this
+# list to the registry). In one namespace its rows lie in one range of the sort key
+# `(org, namespace, event_type, ts)` per event type, the JSON match applied inside them,
+# so a term's whole history is read with no time bound; an org-wide read has no namespace
+# prefix and reads every granule of the org. Every successful call of an audited op writes
+# its row, a dry run too; a preview is no part of the history.
+ONTOLOGY_EVENTS = ("namespace.register_ontology", "namespace.confirm_ontology")
+_TERM_MATCH = (
+    " AND event_type IN {term_events:Array(String)}"
+    " AND JSONExtractString(subject, 'kind') = {term_kind:String}"
+    " AND NOT JSONExtractBool(subject, 'dry_run')"
+)
 # The rows that name a source's documents with their item time.
 _DAY_EVENTS = ("knowledge.document.removed", "knowledge.document.deferred")
 _ITEM_TIME = "parseDateTime64BestEffortOrNull(JSONExtractString(subject, 'item_time'), 3, 'UTC')"
@@ -162,9 +175,11 @@ async def list_page(
     event_type: str | None = None,
     actors: list[str] | None = None,
     since: datetime | None = None,
+    until: datetime | None = None,
     before: tuple[datetime, str, str | None] | None = None,
     write: tuple[datetime, str] | None = None,
     document: tuple[list[str], list[str]] | None = None,
+    term: tuple[str, str | None] | None = None,
     limit: int,
     ch: _CHClient | None = None,
 ) -> list[AuditRow]:
@@ -179,7 +194,9 @@ async def list_page(
     `write` = (ts, request_id) keeps only that one write's rows. `document` =
     (address hashes, addresses) keeps only the DOCUMENT_EVENTS rows that name one of
     them: a hash in `address_sha256`, `address_sha256s` or `released_sha256s`, an
-    address in `source_uri` or `source_uris`."""
+    address in `source_uri` or `source_uris`. `term` = (kind, name or None) keeps only
+    the ONTOLOGY_EVENTS rows of terms of that kind, of that exact name when given, that
+    are no dry run."""
     ch = ch or _default_client()
     where = scope_where
     params: dict[str, Any] = {**scope_params, "org": org, "lim": int(limit)}
@@ -194,6 +211,9 @@ async def list_page(
         # clickhouse-connect binds naive datetimes as client-local; pin UTC.
         where += " AND ts >= {since:DateTime64(3)}"
         params["since"] = since if since.tzinfo is not None else since.replace(tzinfo=UTC)
+    if until is not None:
+        where += " AND ts < {until:DateTime64(3)}"
+        params["until"] = until if until.tzinfo is not None else until.replace(tzinfo=UTC)
     if before is not None:
         cur_ts, cur_rid, cur_hash = before
         # Keyset via tuple comparison.
@@ -212,6 +232,13 @@ async def list_page(
     if document is not None:
         where += _DOCUMENT_MATCH
         params.update(doc_events=list(DOCUMENT_EVENTS), doc_h=document[0], doc_u=document[1])
+    if term is not None:
+        kind, name = term
+        where += _TERM_MATCH
+        params.update(term_events=list(ONTOLOGY_EVENTS), term_kind=kind)
+        if name is not None:
+            where += " AND JSONExtractString(subject, 'name') = {term_name:String}"
+            params["term_name"] = name
     rows = await ch.query_all(
         f"""
         SELECT ts, event_type, org, namespace, actor, subject,

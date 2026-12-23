@@ -62,6 +62,10 @@ Then it writes from each build and reads from the other, and checks:
 - while N-1 serves without the private receipt store, N answers `audit.reads` with a 503
   `OVERLOADED` `rollout_incomplete` and a 30-second retry; once N-1 has stopped, N serves
   it (beside an N-1 with the store, at once);
+- while N-1 serves without the evidence pack's export table, N answers `compliance.export`
+  and `POST /v1/compliance/pack` with a 503 `OVERLOADED` `rollout_incomplete` and a
+  30-second retry, and N-1 answers `compliance.export` as 404; once N-1 has stopped, N
+  plans and streams the pack (beside an N-1 with the table, at once);
 - while N-1 serves, N refuses `outbound_hosts_mode=enforce` with a 409
   `fleet_not_ready` and stores nothing, so `ops.capabilities` still answers `egress: off`
   (skipped where N-1 carries the egress gate migration);
@@ -346,6 +350,9 @@ Then it writes from each build and reads from the other, and checks:
 - each build answers `insights.query` on the analyst entities at N's version,
   and no logged statement text or error holds the scope key or its pads
   (both skipped where N-1 has no analysis plane);
+- while N-1, which has no erasure step for `loom.chunk_ivf`, serves, a document N adds
+  has no row in the table, and once N-1 stops one N adds has a row there for each chunk
+  that carries a vector (rule 694; skipped where N-1 carries the table's migration);
 - with every process on `LOOM_BACKGROUND_WORKERS=auto`, exactly one process
   runs the workers, and it is N+1: its tree carries one no-op migration more,
   so N hands the lease over to it.
@@ -933,6 +940,7 @@ class Scenario:
         self.sealed_values_across()
         self.access_lists_wait_for_the_fleet()
         self.receipt_reads_wait_for_the_fleet()
+        self.evidence_pack_waits_for_the_fleet()
         self.bot_rows_across()
         self.flagged_bots_wait_for_the_fleet()
         self.person_sources_wait_for_the_fleet()
@@ -1000,6 +1008,7 @@ class Scenario:
         self.sign_in_across()
         self.dashboard_loads_across()
         self.shared_history_across()
+        self.chunk_copy_waits_for_the_fleet()
         self.one_leader()
         return self.failures
 
@@ -1976,6 +1985,64 @@ class Scenario:
             while self.refusal("N", op, probe)[0] == 503 and time.monotonic() < deadline:
                 time.sleep(2)
             self.check(served(), "N lists read receipts once N-1 has stopped")
+        finally:
+            base.start()
+
+    def evidence_pack_waits_for_the_fleet(self) -> None:
+        """N writes no evidence pack while a replica of a base build without the export
+        table serves: that build neither reads nor erases the export rows. N answers the
+        plan and the stream route 503 `OVERLOADED` `rollout_incomplete` with a 30-second
+        retry before it reads anything, and a base build without the op answers it 404.
+        Once every process runs the table's migration, N plans and streams the pack: beside
+        a base build that carries it at once, and otherwise after the base build stops. A
+        fresh deployment may not have made its audit key yet: a 503 `evidence_unavailable`
+        then counts as served, being past the fleet gate."""
+        admin = mint(self.org, "*", role="org_admin")
+        until = datetime.now(UTC) + timedelta(hours=1)
+        probe = {
+            "org": self.org,
+            "since": (until - timedelta(days=1)).isoformat(),
+            "until": until.isoformat(),
+        }
+        paths = ("compliance.export", "compliance/pack")
+
+        def answers() -> list[tuple[int, Any, Any]]:
+            return [
+                (status, detail.get("retry_after_s"), detail.get("reason"))
+                for status, detail in (self.answer("N", p, probe, token=admin) for p in paths)
+            ]
+
+        def served() -> bool:
+            return all(
+                status == 200 or (status, reason) == (503, "evidence_unavailable")
+                for status, _, reason in answers()
+            )
+
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_compliance_exports.sql")):
+            self.check(
+                served(), "N plans and streams an evidence pack beside an N-1 with the table"
+            )
+            return
+        self.check(
+            answers() == [(503, 30, "rollout_incomplete")] * len(paths),
+            "N refuses compliance.export and its pack route with a 503 rollout_incomplete and "
+            "a 30-second retry while N-1 serves",
+        )
+        self.check(
+            self.answer("N-1", "compliance.export", probe, token=admin)[0] == 404,
+            "N-1 answers compliance.export, which it does not have, as 404",
+        )
+        base = self.builds["N-1"]
+        base.stop()
+        try:
+            deadline = time.monotonic() + REOPEN_WAIT_S
+            while (
+                any(reason == "rollout_incomplete" for _, _, reason in answers())
+                and time.monotonic() < deadline
+            ):
+                time.sleep(2)
+            self.check(served(), "N plans and streams an evidence pack once N-1 has stopped")
         finally:
             base.start()
 
@@ -6883,6 +6950,59 @@ class Scenario:
             if time.monotonic() > deadline:
                 return False
             time.sleep(2)
+
+    def chunk_copy_waits_for_the_fleet(self) -> None:
+        """N writes no row to `loom.chunk_ivf`, the coded copy of document vectors, while
+        N-1, whose erasure has no step for the table, serves (rule 694): a document N adds
+        has chunks and no copy row, so an erasure N-1 runs has none to leave behind. Once
+        N-1 stops, a document N adds has a copy row for each chunk that carries a vector,
+        and N-1 starts again. N, having seen every replica at the table's migration, then
+        refuses a document write while N-1 serves: the check runs after every other that
+        writes one through N, and `one_leader` restarts every process after it. A base
+        build that carries the table's migration is no such replica."""
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_chunk_ivf.sql")):
+            print("  skip  the vector copy waits for the fleet: N-1 carries the table")
+            return
+        scope = {"org": self.org, "namespace": "mixed-copy"}
+        token = mint(self.org, scope["namespace"])
+        text = "The harbour master logs the draught of each vessel before it berths."
+
+        def added(uri: str) -> tuple[int, int]:
+            """N adds the document: its copy rows, and its chunk rows that carry a vector."""
+            self.call("N", "knowledge.add", {**scope, "source_uri": uri, "content": text}, token)
+            where = "org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String}"
+            counted = sql(
+                self.ch_port,
+                f"SELECT (SELECT count() FROM loom.chunk_ivf WHERE {where}), "
+                f"(SELECT count() FROM loom.chunks WHERE {where} AND embedding_dim > 0) "
+                "FORMAT TSV",
+                {"org": self.org, "ns": scope["namespace"], "uri": uri},
+            )
+            copies, chunks = (int(n) for n in counted.split())
+            return copies, chunks
+
+        copies, chunks = added("gate://copy-beside-base")
+        self.check(
+            chunks > 0 and copies == 0,
+            f"N writes no vector copy row while N-1 serves ({copies} of {chunks})",
+        )
+        base = self.builds["N-1"]
+        base.stop()
+        try:
+            deadline = time.monotonic() + REOPEN_WAIT_S
+            attempt = 0
+            while (copies == 0 or copies != chunks) and time.monotonic() < deadline:
+                attempt += 1
+                copies, chunks = added(f"gate://copy-after-base-{attempt}")
+                time.sleep(2)
+            self.check(
+                chunks > 0 and copies == chunks,
+                f"N writes a vector copy row for each chunk once N-1 has stopped "
+                f"({copies} of {chunks})",
+            )
+        finally:
+            base.start()
 
     def one_leader(self) -> None:
         """Every process on `auto`: one holds the workers lease, and it is N+1,

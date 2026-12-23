@@ -16,7 +16,7 @@ from collections.abc import Awaitable
 from datetime import datetime
 from typing import cast, get_args
 
-from server.auth import sharing
+from server.auth import aliases, sharing
 from server.auth.authz import check_authorized, is_org_readable_code_namespace
 from server.auth.context import current_auth
 from server.auth.fail_closed import note_answered_unverified
@@ -47,6 +47,7 @@ from server.memory.app.search import pg_validation
 from server.memory.app.webhooks import webhook_tally
 from server.memory.domain.identity_columns import IdentityColumn
 from server.operations.base import Role
+from server.settings import settings
 from server.tasks.app.run import run_tally
 
 log = logging.getLogger(__name__)
@@ -102,7 +103,7 @@ async def _inventory(input: NamespaceInventoryInput) -> NamespaceInventoryOutput
         sections=section_rows,
         populations=population_rows,
         capabilities=[
-            InventoryCapability(name="llm", enabled=not llm_is_fake()),
+            InventoryCapability(name="llm", enabled=not (llm_is_fake() or settings.llm_disabled())),
             InventoryCapability(name="embedder", enabled=not embedder_is_fake()),
         ],
         computed_at=computed_at,
@@ -150,6 +151,12 @@ def _missing(plane: InventoryPlane, reason: str) -> InventorySection:
     return InventorySection(plane=plane, count=None, latest_at=None, complete=False, reason=reason)
 
 
+async def _member_count(org: str, lineage: list[str]) -> tuple[int, int]:
+    """`lineage`'s members, folded as `grants.list` folds them (`aliases.alias_holders`)."""
+    held = await aliases.alias_holders(org, (), granted_on=lineage, fresh=False)
+    return await grants_repo.member_count(org, lineage, held=held)
+
+
 async def _members(org: str, ns: str) -> InventoryPopulation:
     # Grants hold no user's memory: counted under any scope, as `grants.list` lists them.
     if sharing.is_personal(ns):
@@ -163,7 +170,7 @@ async def _members(org: str, ns: str) -> InventoryPopulation:
         if tree is None:
             return _not_counted("members", failed)
         lineage = tree.lineage(ns)
-    counted, failed = await _attempt("members", grants_repo.member_count(org, lineage))
+    counted, failed = await _attempt("members", _member_count(org, lineage))
     if counted is None:
         return _not_counted("members", failed)
     people, shared = counted

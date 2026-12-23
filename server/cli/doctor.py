@@ -57,7 +57,7 @@ def _doctor_llm_provider_check() -> tuple[str, str, str]:
     the provider is keyed but its key is not in the environment: an inferred
     `openai` from `LOOM_LLM_MODEL=gpt-6-luna` with no OPENAI_API_KEY runs
     extraction on the fake client and yields zero facts. An explicit `fake` is
-    a PASS: the operator chose it.
+    a PASS: the operator chose it, and so is `none`, which runs no server-side LLM job.
     """
     from server.core.llm_provider import KEY_ENV_BY_PROVIDER
     from server.llm.client import provider_key_missing
@@ -71,6 +71,21 @@ def _doctor_llm_provider_check() -> tuple[str, str, str]:
     )
     if provider == "vertex":
         how += ", uses Google Application Default Credentials"
+    if settings.llm_disabled():
+        # Ask AI runs on its own provider, which `none` leaves as it is.
+        assistant = (
+            f"; Ask AI still calls {settings.assistant_model or 'its model'} on "
+            f"LOOM_ASSISTANT_PROVIDER={settings.assistant_provider}"
+            if settings.assistant_provider
+            else ""
+        )
+        return (
+            "llm_provider",
+            PASS,
+            f"none ({how}): unless an LLM saved in Models & keys is in force, no "
+            "server-side LLM job runs; extraction, entity tagging, conflict resolution and "
+            f"answer synthesis are off, and the per-job model settings are unused{assistant}",
+        )
     if provider_key_missing(provider):
         key_env = KEY_ENV_BY_PROVIDER.get(provider, "its API key")
         return (
@@ -923,6 +938,26 @@ def _in_force(snapshot: Any, name: str) -> Any:
     return settings_overrides.started_with(name)
 
 
+async def _doctor_client_read[T](
+    purpose: str, read: Callable[[Any], Awaitable[T]], *, check_authority: bool = False
+) -> T:
+    """`read(client)` on a client connected for the org-free read `purpose`, disconnected
+    after. Raises what the read raises, kept when the close raises too."""
+    from server.core.ch import get_client
+
+    client = get_client()
+    try:
+        await connect_declared(client, org_free=reads(purpose), check_authority=check_authority)
+        return await read(client)
+    finally:
+        first = sys.exception()
+        try:
+            await disconnect(client)
+        except BaseException:  # keep the diagnostic failure when close also fails
+            if first is None:
+                raise
+
+
 def _doctor_overrides_read[T](
     purpose: str, timeout_s: float, read: Callable[[Any, Any], Awaitable[T]]
 ) -> T:
@@ -933,22 +968,15 @@ def _doctor_overrides_read[T](
     import asyncio
 
     from server.core import runtime_overrides
-    from server.core.ch import get_client
 
-    async def go() -> T:
-        client = get_client()
-        try:
-            await connect_declared(client, org_free=reads(purpose), check_authority=True)
-            return await read(client, await runtime_overrides.load(ch=client))
-        finally:
-            first = sys.exception()
-            try:
-                await disconnect(client)
-            except BaseException:  # keep the diagnostic failure when close also fails
-                if first is None:
-                    raise
+    async def with_overrides(client: Any) -> T:
+        return await read(client, await runtime_overrides.load(ch=client))
 
-    return asyncio.run(asyncio.wait_for(go(), timeout=timeout_s))
+    return asyncio.run(
+        asyncio.wait_for(
+            _doctor_client_read(purpose, with_overrides, check_authority=True), timeout=timeout_s
+        )
+    )
 
 
 def _not_checked(name: str, e: Exception, timeout_s: float) -> tuple[str, str, str]:
@@ -1052,6 +1080,7 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
                     "session_search",
                     "sources_capped",
                     "settings_notices",
+                    "governance_journal",
                 )
             ),
         ]
@@ -1069,7 +1098,65 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
         *_doctor_session_search_checks(),
         _doctor_sources_capped_check(),
         _doctor_settings_notices_check(),
+        _doctor_governance_journal_check(),
     ]
+
+
+_GOVERNANCE_JOURNAL_READ_S = 30.0  # not a setting: a bound on one diagnostic read
+_DOCTOR_GRADE = {"ok": PASS, "warn": WARN, "fail": FAIL}
+
+
+def _doctor_governance_journal_check() -> tuple[str, str, str]:
+    """The `governance_journal` doctor line: the journal's health as `ops.health` reports
+    it (the store, the genesis, the failure domain, the coverage start and the first
+    covered restore point), then the store's setup. FAIL when the store is unreachable or
+    misconfigured, WARN when the recovery target is not met, else PASS."""
+    import asyncio
+
+    from server.core import governance_journal_store as journal_store
+    from server.core import pg
+    from server.workers import governance_journal_health as journal_health
+
+    async def read(client: Any) -> tuple[Any, list[tuple[str, str]]]:
+        h = await journal_health.health(ch=client)
+        return h, await _governance_journal_setup(h)
+
+    async def go() -> tuple[Any, list[tuple[str, str]]]:
+        try:
+            return await _doctor_client_read("loom doctor reads the governance journal", read)
+        finally:
+            # No pool keyed by this loop stays behind once it closes.
+            if journal_store.configured() == "postgres":
+                await pg.close_pool()
+
+    try:
+        h, setup = asyncio.run(asyncio.wait_for(go(), timeout=_GOVERNANCE_JOURNAL_READ_S))
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return ("governance_journal", FAIL, f"not checked: {type(e).__name__}")
+    grade = _DOCTOR_GRADE[h.status()]
+    lines = [h.detail()]
+    if h.repair:
+        lines.append(h.repair)
+    for line_grade, text in setup:
+        lines.append(text)
+        if line_grade == FAIL or (line_grade == WARN and grade == PASS):
+            grade = line_grade
+    if h.limitation and h.limitation not in lines:
+        lines.append(h.limitation)
+    return ("governance_journal", grade, "; ".join(lines))
+
+
+async def _governance_journal_setup(h: Any) -> list[tuple[str, str]]:
+    """The journal store's setup lines, whenever the store answered: before the drainer's
+    first pass too, as before go-live. A setup read that fails is its own FAIL line."""
+    from server.workers import governance_journal_health as journal_health
+
+    if h.store is None or not h.reachable:
+        return []
+    try:
+        return await journal_health.store_setup(h.store)
+    except Exception as e:  # noqa: BLE001 — a doctor line names a failed check, never crashes
+        return [(FAIL, f"the journal store's setup was not read ({type(e).__name__})")]
 
 
 _GRADE_BY_SEVERITY = {"error": FAIL, "warn": WARN, "info": PASS}
@@ -1517,6 +1604,13 @@ def _cmd_doctor(_args: argparse.Namespace) -> int:
     operator sees the full picture. Exit 0 = nothing failed (warnings are
     listed but do not fail); 1 = at least one FAIL.
     """
+    from server.cli import doctor_security
+
+    if refusal := doctor_security.usage_refusal(_args):
+        print(f"ERROR: {refusal}", file=sys.stderr)
+        return 2
+    if getattr(_args, "security", False):
+        return doctor_security.run_security(_args)
     checks = _run_doctor_checks(tuple(getattr(_args, "pg_allow_role", None) or ()))
     if getattr(_args, "capacity", False):
         from server.cli.doctor_capacity import capacity_checks
@@ -1637,7 +1731,10 @@ def _add_doctor_flags(p_doc: argparse.ArgumentParser) -> None:
     p_doc.add_argument(
         "--json",
         action="store_true",
-        help="Emit the checks and the problem list as JSON.",
+        help=(
+            "Emit the checks and the problem list as JSON; with --security, the round "
+            "(or the removal) as one object."
+        ),
     )
     p_doc.add_argument(
         "--client",
@@ -1680,3 +1777,25 @@ def _add_doctor_flags(p_doc: argparse.ArgumentParser) -> None:
         help="The single namespace to observe with --capacity-org.",
     )
     p_doc.add_argument("--token", default=None, help="Override the client's token.")
+    p_doc.add_argument(
+        "--security",
+        action="store_true",
+        help="Run one security canary round on the server, or attach to the one running, "
+        "and print each check; exit 1 on any failure.",
+    )
+    p_doc.add_argument(
+        "--last",
+        action="store_true",
+        help="With --security: print the newest finished round without starting one.",
+    )
+    p_doc.add_argument(
+        "--remove",
+        action="store_true",
+        help="With --security: disable the canary principal and erase and delete its two "
+        "namespaces, after a confirmation.",
+    )
+    p_doc.add_argument(
+        "--yes",
+        action="store_true",
+        help="With --remove: skip the confirmation; needed off a terminal.",
+    )
