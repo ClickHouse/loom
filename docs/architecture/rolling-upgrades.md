@@ -15315,7 +15315,10 @@ in ClickHouse as before.
      mirrors and through the same helper. `namespace.register` and `namespace.restore`
      refuse the form, and N's org-wide scopes and exports leave it out; N's namespace
      erasure also erases the name with `~derived` after it. N-1 admits the form as any
-     other name. The migration refuses to run while any namespace of the form is
+     other name. N's analyst event views leave the form out too (`naming.not_reserved_sql`):
+     their text changes, so the analyst entity version is 12, and N-1, at version 11, never
+     puts its own views back over N's (rule 108); after a rollback the entities stay at
+     version 12. The migration refuses to run while any namespace of the form is
      registered or holds live rows in ClickHouse (`prechecks.no_shadow_names`), naming up
      to ten with their tables as rule 51 does and counting the rest; the operator clears
      it with N-1, as rule 51 says. No build registers such a name, since a new name never
@@ -15324,9 +15327,9 @@ in ClickHouse as before.
      default, to the head, dependent and history tables: N-1 writes version rows without
      them and carries them on `memory` and `documents` (`rmt_carry`), and no build writes a
      label yet, so nothing is lost ([labels](labels.md#rolling-upgrades)).
-     `tests/unit/test_naming_shadows.py` checks N's side, and the mixed-version gate checks
-     that a labelled memory and document keep their label through a version write by each
-     build.
+     `tests/unit/test_naming_shadows.py` and `tests/unit/test_analysis_boundary.py` check
+     N's side, and the mixed-version gate checks that a labelled memory and document keep
+     their label through a version write by each build.
 
 672. **A private chat channel in a source's answer, per viewer** (no migration; no stored
      shape; wire change on `knowledge.source.list`, `.inspect` and `.update`). N shows a

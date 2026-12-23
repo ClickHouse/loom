@@ -1765,7 +1765,7 @@ requests to the provider, so a reasoning block never crosses builds. Set
 this build sends the effort, and only it refuses answers on a route that takes none
 (`effort_unsupported`).
 
-The analyst's main profile is at version 11, whose statements start with the operator's
+From version 11 on, the analyst's main profile's statements start with the operator's
 profile. A build at version 10 never writes over it, so during the roll the inherited
 profile stays in force, and that build's `insights.query` statements run on the serving
 compute until it is replaced, since it does not read `LOOM_CH_ANALYST_HOST`.
