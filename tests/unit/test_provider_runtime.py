@@ -608,6 +608,35 @@ async def test_a_configuration_under_an_unwrapped_sealing_root_holds_model_work_
 
 
 @pytest.mark.asyncio
+async def test_a_configuration_held_sealed_is_held_so_no_more_once_its_root_opens_no_envelope(
+    monkeypatch,
+):
+    """Where the root the key manager answers does not open the envelope (a key rotated
+    without the previous root kept), the refresh pass's load raises the load's refusal and
+    the configuration is no longer held sealed, so `/v1/health` stops blaming a sealing
+    root the process holds. Fails with the hold left set after that refusal."""
+    from server.core.secrets_at_rest import SealingUnavailable
+
+    row = {"config_id": "sealed", "state": "active", "version": 126, "envelope": "saved"}
+    monkeypatch.setattr(runtime, "configurations", AsyncMock(return_value=[row]))
+    unwrapped = False
+
+    def open_configuration(envelope: str) -> ProviderSetupInput:
+        if not unwrapped:
+            raise SealingUnavailable()
+        raise ValueError("no root opens it")
+
+    monkeypatch.setattr(runtime, "open_configuration", open_configuration)
+    await runtime.load_active_configuration(hold_sealed=True)
+    assert runtime.sealed_configuration_held() is True
+    unwrapped = True
+    with pytest.raises(RuntimeError):
+        await runtime.load_active_configuration()
+    assert runtime.sealed_configuration_held() is False
+    assert runtime.sealed_configuration_unread() == ""
+
+
+@pytest.mark.asyncio
 async def test_committed_embedding_change_waits_for_registered_deferred_write(monkeypatch):
     row = {"config_id": "new", "state": "active", "version": 123, "envelope": "saved"}
     monkeypatch.setattr(runtime, "configurations", AsyncMock(return_value=[row]))

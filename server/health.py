@@ -200,7 +200,6 @@ def _health_provider_fields(
             # A saved configuration's embedder that cannot embed is named as the doctor
             # names it: the environment's key does not replace one it saves empty.
             saved_embedder=applied_saved_embedder(),
-            rerank_refusal_at_boot=settings_overrides.as_started().rerank_default_refusal(),
             code_tier_failures=tier_health.problem_rows(),
             code_tier_names="unrestricted" if platform_admin else "none",
             code_repos=known_repo_count(),

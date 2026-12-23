@@ -367,6 +367,9 @@ async def load_active_configuration(
         if pending is None and _maintenance_config_id is None:
             _hold_admission(str(active["config_id"]))
         return
+    except RuntimeError:
+        _sealed_held = False  # a root answered and opens no envelope: the hold is not why
+        raise
     _sealed_held = False
     target = _embedding_target(setup)
     changed = target != current_embedding()

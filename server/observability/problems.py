@@ -256,9 +256,10 @@ class HealthState:
     # None where the environment's settings serve, and where no root the doctor holds
     # opens the envelope.
     saved_embedder: SavedEmbedder | None = None
-    # Why the server refuses to start on a search rerank default, read from the values the
+    # Why a server refuses to start on a search rerank default, read from the values the
     # process started with (`settings_overrides.as_started`), as the boot reads them
-    # before any runtime override applies; both graders pass it.
+    # before any runtime override applies. The doctor passes it; a server that answers
+    # `/v1/health` started, so it has none.
     rerank_refusal_at_boot: str = ""
 
 

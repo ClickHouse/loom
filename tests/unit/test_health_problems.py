@@ -455,12 +455,13 @@ def test_the_rerank_default_is_graded_as_the_boot_reads_it(
 
 
 @pytest.mark.parametrize("caller", ["health", "doctor"])
-def test_both_graders_pass_the_rerank_refusal_read_as_the_process_started(
+def test_the_doctor_passes_the_rerank_refusal_read_as_the_process_started(
     monkeypatch: pytest.MonkeyPatch, caller: str
 ) -> None:
-    """`/v1/health` and the doctor hand the grader the rerank refusal read from the values
-    the process started with (`settings_overrides.as_started`). Fails when either caller
-    leaves it out or reads it from `settings`."""
+    """The doctor hands the grader the rerank refusal read from the values the process
+    started with (`settings_overrides.as_started`). A server that answers `/v1/health`
+    started, so it refused on none and passes none. Fails when the doctor leaves it out or
+    reads it from `settings`."""
     from types import SimpleNamespace
 
     from server import health
@@ -481,7 +482,7 @@ def test_both_graders_pass_the_rerank_refusal_read_as_the_process_started(
         health.health_problems()
     else:
         doctor._doctor_problems()
-    assert seen == ["as started"]
+    assert seen == ["" if caller == "health" else "as started"]
 
 
 @pytest.mark.parametrize(
