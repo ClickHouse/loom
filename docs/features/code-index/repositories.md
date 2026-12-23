@@ -384,7 +384,10 @@ changing what is indexed. A maintainer (role `admin` on the namespace) names the
 
 The call takes the entry's account claim, waiting as the other registry writers do,
 reads the row under it and writes only that row: if another change still holds the entry
-when the wait ends, it answers busy and nothing changes. The answer lists the fields written and when each applies.
+when the wait ends, it answers busy and nothing changes. If the namespace was retired
+and taken by another repository (or the same one at another branch or remote) since the
+call read it, the update is refused (`NOT_A_REPO`) and nothing changes. The answer lists
+the fields written and when each applies.
 
 An update does not change the remote, the branch, the paths and excludes, `embed_exclude`, the contrib and ignore-file rules or the embedding
 model: naming one is refused (`REMOVE_AND_ADD`); remove the repository and add it again.

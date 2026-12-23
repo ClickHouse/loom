@@ -129,3 +129,40 @@ async def test_a_write_over_a_row_that_changed_since_it_was_read_writes_nothing(
     assert not await store.change_code_repo_fields(read, {"forge": "forgejo"})  # `read` is stale
     now = await store.code_repo_row(org, added.namespace)
     assert now is not None and now["forge"] == "git"
+
+
+async def test_an_update_refuses_a_namespace_another_repository_took_before_its_claim(
+    admin_of: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """acme/api and tools/api share their last segment, so both are named `code-api`: when
+    the entry the update read is replaced by tools/api's before the account claim is taken,
+    the update writes nothing and names the replacement, rather than changing tools/api's
+    row and answering for acme/api."""
+    from server.code.api.models_repos import CodeRepoAddInput, CodeRepoUpdateInput
+    from server.code.app import repo_admin
+    from server.code.store.index import CodeRepo
+    from server.core.errors import ValidationError
+
+    org = admin_of
+    added = await repo_admin.handle_code_repo_add(
+        CodeRepoAddInput(org=org, repo="acme/api", branch="main", forge="forgejo")
+    )
+    assert added.namespace == "code-api"
+    store = CodeRepo()
+    read_first = repo_admin._require_updatable
+
+    async def replaced_before_the_claim(input: CodeRepoUpdateInput) -> Any:
+        cfg = await read_first(input)
+        row = await store.code_repo_row(org, added.namespace)
+        assert row is not None and cfg.repo == "acme/api"
+        assert await store.change_code_repo_fields(row, {"repo": "tools/api"})
+        return cfg
+
+    monkeypatch.setattr(repo_admin, "_require_updatable", replaced_before_the_claim)
+    with pytest.raises(ValidationError, match="tools/api") as refused:
+        await repo_admin.handle_code_repo_update(
+            CodeRepoUpdateInput(org=org, namespace=added.namespace, forge="git")
+        )
+    assert refused.value.to_detail()["code"] == "NOT_A_REPO"
+    now = await store.code_repo_row(org, added.namespace)
+    assert now is not None and (now["repo"], now["forge"]) == ("tools/api", "forgejo")

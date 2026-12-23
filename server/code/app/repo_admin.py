@@ -1214,8 +1214,10 @@ async def handle_code_repo_update(input: CodeRepoUpdateInput) -> CodeRepoUpdateO
     what its registry entry says about itself without changing what is indexed
     (`CodeRepoUpdateInput`). The entry's row is read under the account claim every writer
     of the whole row holds (busy once the usual wait ends), with the caller's admin right on the
-    namespace, and the write is refused when the row is not the one read: nothing is written
-    on a refusal. Each
+    namespace, and the write is refused when the row is not the one read, or when it names
+    another repository, branch or remote than the entry the call was checked against (the
+    namespace was retired and taken by another repository since): nothing is written on a
+    refusal. Each
     process re-reads the entry within `code_repos_refresh_seconds`; this one at once."""
     require_code_intel()
     _require_self_service()
@@ -1239,6 +1241,16 @@ async def handle_code_repo_update(input: CodeRepoUpdateInput) -> CodeRepoUpdateO
                 f"{quoted_name(cfg.namespace)} is an entry of the deployment's configuration: "
                 "it changes there",
                 code="REPO_FROM_CONFIG",
+            )
+        # The entry the call was read and checked against, not another repository the
+        # namespace was retired to and taken by since.
+        repo, branch = str(row.get("repo") or ""), str(row.get("git_branch") or "master")
+        if (repo, branch, reg.row_git_dir(row)) != (cfg.repo, cfg.git_branch, cfg.git_dir):
+            raise ValidationError(
+                f"{quoted_name(cfg.namespace)} now indexes {quoted_name(repo)} at "
+                f"{quoted_name(branch)}, not {quoted_name(cfg.repo)} at "
+                f"{quoted_name(cfg.git_branch)}: nothing was changed",
+                code="NOT_A_REPO",
             )
         if input.org_readable and row.get("classification") == "restricted":
             raise ValidationError(
