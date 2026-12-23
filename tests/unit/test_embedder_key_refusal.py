@@ -1103,6 +1103,8 @@ def boot_steps(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     monkeypatch.setattr(boot, "require_clickhouse_ready", AsyncMock())
     monkeypatch.setattr(main, "get_client", lambda: SimpleNamespace(connect=AsyncMock()))
     monkeypatch.setattr(boot, "register_readiness_checks", lambda ch: None)
+    # The moved-away check has its own tests (test_deployment_move.py).
+    monkeypatch.setattr(boot, "refuse_moved_away", AsyncMock())
     monkeypatch.setattr(boot, "start_postgres", step("start_postgres"))
     monkeypatch.setattr(boot, "run_fenced_boot_migrations", step("migrations"))
     monkeypatch.setattr(provider_barrier, "enroll_before_migrations", step("enroll"))

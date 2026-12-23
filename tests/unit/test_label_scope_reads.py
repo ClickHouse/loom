@@ -842,7 +842,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.shared:newest_shared_vector_version",
             "server.memory.store.sql:final_sql",
             "server.memory.store.sql:heads_sql",
-            "server.memory.store.sweeps:_confirmed_stubs",
             "server.memory.store.sweeps:_orphan_heads",
             "server.memory.store.sweeps:_stub_rows",
             "server.memory.store.sweeps:find_embedding_stubs",
