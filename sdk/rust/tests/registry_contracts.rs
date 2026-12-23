@@ -3295,6 +3295,16 @@ fn memory_import_evidence() {
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "memory.import_evidence:unchecked"
     );
+    assert_eq!(
+        encoded["forgotten_chunks"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.import_evidence:forgotten_chunks"
+    );
+    assert_eq!(
+        encoded["forgotten_digests"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.import_evidence:forgotten_digests"
+    );
 }
 #[test]
 fn memory_timeline() {

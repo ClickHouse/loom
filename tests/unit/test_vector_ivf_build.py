@@ -17,8 +17,9 @@ it, a user erasure that leaves a stored centroid equal to an erased chunk's vect
 its retrain fails or one trained on the user's chunk rows before the fill copied them, a
 training past the pass's deadline or deaf to the pass's stop, a
 turn taken with every index turned off or beside a process below the centroids'
-migration, and a batch, a training or a serve that writes copy rows, centroids or state
-rows after an erasure's reset.
+migration, a batch, a training or a serve that writes copy rows, centroids or state
+rows after an erasure's reset, and a rewrite or a prune that deletes outside the build's
+journal path.
 """
 
 from __future__ import annotations
@@ -26,14 +27,15 @@ from __future__ import annotations
 import json
 import time
 from collections import Counter
-from collections.abc import Collection
+from collections.abc import Awaitable, Callable, Collection
 from datetime import datetime
 from typing import Any
 
 import numpy as np
 import pytest
 
-from server.core import ch_params, instances, org_registry
+from server.core import ch_params, governance_journal, instances, org_registry
+from server.core.governance_journal import GovernanceBypass
 from server.core.vectors.index import budget, build, ivf, methods
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
@@ -543,6 +545,47 @@ async def test_the_generations_below_are_deleted_once_no_read_routes_by_them(wor
     assert w.deleted_below == []
     assert await ivf_build.turn(w.state(build_age_ms=build.unread_after_ms()), w.env()) == vi.READY
     assert w.deleted_below == [1] and list(w.gens) == [1]
+
+
+async def test_the_rewrite_and_the_prune_delete_inside_the_builds_journal_path(
+    world: Any, monkeypatch: pytest.MonkeyPatch, census_guard: Callable[[Any], None]
+) -> None:
+    """The rewrite's delete of the rows it moved and the prune of the generations below
+    the serving one send their statements while the guard refuses a delete from a content
+    table outside a journal path that holds it. Fails when either runs outside the build's
+    path: the turn raises, and a server counts a governance bypass."""
+    w = world()
+
+    def guarded(sql: str, send: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+        async def sent(*args: Any, **kw: Any) -> Any:
+            governance_journal.observe_statement(sql)  # as `CHClient.execute` does
+            return await send(*args, **kw)
+
+        return sent
+
+    monkeypatch.setattr(
+        copy_repo, "delete_rewritten", guarded(copy_repo.DELETE_REWRITTEN, w.delete_rewritten)
+    )
+    monkeypatch.setattr(
+        vector_centroids,
+        "delete_generations_below",
+        guarded(vector_centroids.DELETE_GENERATIONS_BELOW, w.delete_generations_below),
+    )
+    # rows stored in the fresh tier before any centroids: the rewrite moves them
+    half = sorted(w.chunks)[::2]
+    await w.insert_copy_rows(vector_copy.copy_rows([_chunk(u, w.chunks[u]) for u in half]))
+
+    assert (await _turns(w))[-1] == vi.READY
+    w.gens[0] = w.gens[1]  # one before it
+    assert await ivf_build.turn(w.state(build_age_ms=build.unread_after_ms()), w.env()) == vi.READY
+
+    assert w.deletes and w.deleted_below == [1]
+    assert governance_journal.bypasses() == []
+    # Outside the build the guard refuses the same statements.
+    with pytest.raises(GovernanceBypass, match="loom.chunk_ivf"):
+        await copy_repo.delete_rewritten(ORG, NS, model=MODEL, keys=[])
+    with pytest.raises(GovernanceBypass, match="loom.vector_centroids"):
+        await vector_centroids.delete_generations_below(ORG, NS, "documents", "", generation=1)
 
 
 async def test_a_namespace_below_the_threshold_is_ready_as_one_cluster(world: Any) -> None:

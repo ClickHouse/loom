@@ -22,7 +22,7 @@ from server.auth.context import current_auth
 from server.auth.fail_closed import note_answered_unverified
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import BACKEND_NOT_NOW
-from server.embedding.embedder import embedder_is_fake
+from server.embedding.embedder import no_semantic_embedder
 from server.identity.api.models_inventory import (
     InventoryCapability,
     InventoryIdentity,
@@ -104,7 +104,7 @@ async def _inventory(input: NamespaceInventoryInput) -> NamespaceInventoryOutput
         populations=population_rows,
         capabilities=[
             InventoryCapability(name="llm", enabled=not (llm_is_fake() or settings.llm_disabled())),
-            InventoryCapability(name="embedder", enabled=not embedder_is_fake()),
+            InventoryCapability(name="embedder", enabled=not no_semantic_embedder()),
         ],
         computed_at=computed_at,
     )

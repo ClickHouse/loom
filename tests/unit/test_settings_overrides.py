@@ -127,6 +127,18 @@ async def test_reset_removes_a_stored_row_of_a_setting_read_at_startup(stored: d
     assert before is not None and after is not None and before["value"] == after["value"]
 
 
+def test_as_started_reads_each_field_with_no_override_in_force(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """What a boot step that runs before the overrides apply reads. Fails when an override
+    in force shows through, or when the view is `settings` itself."""
+    monkeypatch.setattr(settings, LIVE, 0.3)  # as this process's env set it
+    so.adopt({so.KIND: {(LIVE,): 0.9}})
+    started = so.as_started()
+    assert started is not settings and getattr(started, LIVE) == 0.3
+    assert getattr(settings, LIVE) == 0.9
+
+
 def test_adopt_lays_the_table_over_this_process_and_restores_what_left_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
