@@ -368,18 +368,20 @@ async def path_hint_links(
     *,
     until: float,
 ) -> list[dict[str, Any]]:
-    """Current-revision link metadata for the files in one source response."""
+    """Current-revision metadata of the links at a definition in the files of one source
+    response, with what `code_change.standing` reads."""
     if not revisions or fitting(revisions) != revisions:
         return []
     return await _path_hint_rows(
         f"""
         SELECT path, qualified_name, namespace, toString(memory_id) AS mid, inputs_hash,
-               checked_commit, start_line, end_line
+               checked_commit, start_line, end_line, state, changed_at, checked_at,
+               deps_changed, deps_more
         {_LIVE} AND org = {{org:String}} AND code_namespace = {{trunk:String}}
           AND path IN {{paths:Array(String)}}
           AND (path, checked_commit) IN {{revisions:Array(Tuple(String, String))}}
           AND namespace IN {{nss:Array(String)}}
-          AND complete AND qualified_name != '' AND state IN ('fresh', 'moved')
+          AND complete AND qualified_name != '' AND state IN {{located:Array(String)}}
         LIMIT {{lim:UInt32}}
         """,
         {
@@ -388,6 +390,7 @@ async def path_hint_links(
             "paths": [path for path, _ in revisions],
             "revisions": revisions,
             "nss": list(namespaces),
+            "located": list(code_change.LOCATED),
         },
         until,
     )
@@ -402,7 +405,8 @@ async def path_hint_heads(
     return await _path_hint_rows(
         f"""
         SELECT namespace, user_id, toString(memory_id) AS mid,
-               toString(content_sha256) AS sha, tags, files
+               toString(content_sha256) AS sha, tags, files,
+               confirmed_at, verified_by, verified_at, verified_sha256
         FROM loom.memory FINAL
         WHERE org = {{org:String}} AND namespace IN {{nss:Array(String)}}
           AND (namespace, memory_id) IN {{candidates:Array(Tuple(String, UUID))}}

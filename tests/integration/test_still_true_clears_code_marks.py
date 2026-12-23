@@ -1,9 +1,9 @@
 """Saying a memory is still true (memory.verify) clears its code marks in every read, under
 both storage authorities: the marks stay cleared through later link passes until the code
-changes again, and then every read names the later commit. An agent's "still true" clears a
-merged pull request's mark and a changed upstream memory's, and leaves the person's
-attestation as it was. Against a git repository indexed in a live ClickHouse; the Postgres
-case takes a database of its own."""
+changes again, and then every read names the later commit. A decision's marks come back once
+nobody stands behind it. An agent's "still true" clears a merged pull request's mark and a
+changed upstream memory's, and leaves the person's attestation as it was. Against a git
+repository indexed in a live ClickHouse; the Postgres case takes a database of its own."""
 
 from __future__ import annotations
 
@@ -169,6 +169,23 @@ async def _searched(w: _Linked, key: str) -> bool:
     return key in {h.memory_key for h in found.results}
 
 
+async def _read_first(w: _Linked, commit: str) -> bool:
+    """Whether a code answer that shows `edited_rows` at `commit` reads the lessons of its
+    file ahead of other files'."""
+    from server.memory.app import path_lessons
+
+    paths = await path_lessons.paths_with_matched_links(
+        w.org,
+        [w.namespace],
+        w.code,
+        [_EDITED],
+        {_EDITED: {"edited_rows"}},
+        path_lessons.SourceSpans({}, {_EDITED: {commit}}),
+        timeout_s=30.0,
+    )
+    return paths == {_EDITED}
+
+
 async def _assert_the_marks_clear_until_the_next_change(w: _Linked, ids: dict[str, str]) -> None:
     from server.memory.store import code_links as store
 
@@ -176,6 +193,7 @@ async def _assert_the_marks_clear_until_the_next_change(w: _Linked, ids: dict[st
     assert fresh["get"] == fresh["search"] == ("fresh", "") and fresh["stale_links"] is None
     first = await w.commit({_EDITED: _edited(2), _GONE: None})
     assert await _shown(w) == _all("changed", first)
+    assert not await _read_first(w, first)
     assert await _links(w, _LOST) == [("missing", first, False)]
     assert not await _searched(w, _LOST)
 
@@ -184,6 +202,7 @@ async def _assert_the_marks_clear_until_the_next_change(w: _Linked, ids: dict[st
         assert said.marks_cleared and not said.attestation_kept
         assert await _links(w, key) == [(state, first, True)]
     assert await _shown(w) == fresh
+    assert await _read_first(w, first)
     assert await _searched(w, _LOST)
     assert not (await _verify(w, ids[_KEY])).marks_cleared
 
@@ -239,12 +258,18 @@ def on_clickhouse(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(pg, "enabled", lambda: False)
 
 
-@pytest.mark.usefixtures("on_clickhouse")
-async def test_every_read_clears_the_marks_until_the_next_change(env: Repo) -> None:  # noqa: F811
+def _on_clickhouse(repo: Repo) -> _Linked:
     async def published() -> None:
         return None
 
-    w = _Linked(linked.ORG, linked.MEM, "claude-code", linked.TRUNK, env, linked._pass, published)
+    return _Linked(
+        linked.ORG, linked.MEM, "claude-code", linked.TRUNK, repo, linked._pass, published
+    )
+
+
+@pytest.mark.usefixtures("on_clickhouse")
+async def test_every_read_clears_the_marks_until_the_next_change(env: Repo) -> None:  # noqa: F811
+    w = _on_clickhouse(env)
     await _assert_the_marks_clear_until_the_next_change(w, await _remember(w))
 
 
@@ -313,13 +338,55 @@ async def _kept_by_an_agent(org: str, namespace: str, key: str, patch: pytest.Mo
     assert (after.verified_by, after.verified_at) == (before.verified_by, before.verified_at)
 
 
-async def _attested_by_ana(org: str, namespace: str, key: str, patch: pytest.MonkeyPatch) -> None:
+async def _attested_by_ana(org: str, namespace: str, key: str, patch: pytest.MonkeyPatch) -> str:
+    """Ana's own call says that memory `key` is still true; its memory_id."""
     from server.memory.app.verify import handle_memory_verify
 
     at = {"org": org, "namespace": namespace, "agent": "claude-code", "memory_key": key}
     with _signed_in(org, "ana", "http", patch):
         out = await handle_memory_verify(MemoryVerifyInput(**at))
     assert out.verification == "human" and not out.attestation_kept
+    return out.memory_id
+
+
+@pytest.mark.usefixtures("on_clickhouse")
+async def test_a_withdrawn_confirmation_brings_a_decisions_marks_back(
+    env: Repo,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.domain.index.remote import repo_tag
+    from server.memory.api.models_decision import DecisionRecordInput, DecisionReviewInput
+    from server.memory.app import decision_review
+    from server.memory.app.decision import handle_decision_record
+
+    # reviews wait until every live replica records them; this test needs no server
+    monkeypatch.setattr(decision_review, "_ready_until", float("inf"))
+    w = _on_clickhouse(env)
+    text, path = _TEXTS[_KEY]
+    at: dict[str, Any] = {"org": w.org, "namespace": w.namespace}
+    decision = await handle_decision_record(
+        DecisionRecordInput(
+            **at,
+            agent=w.agent,
+            category="rows",
+            scenario="what the row counter returns",
+            reasoning="Callers count from one.",
+            outcome=text,
+            files=[path],
+            tags=[repo_tag(linked.REMOTE)],
+        )
+    )
+    key = decision.memory_key
+    await w.commit({_EDITED: _edited(1)})
+    first = await w.commit({_EDITED: _edited(2)})
+    assert await _links(w, key) == [("changed", first, False)]
+    memory_id = await _attested_by_ana(w.org, w.namespace, key, monkeypatch)
+    assert await _links(w, key) == [("changed", first, True)]
+    with _signed_in(w.org, "ana", "http", monkeypatch):
+        await decision_review.handle_decision_review(
+            DecisionReviewInput(**at, memory_id=memory_id, action="withdraw")
+        )
+    assert await _links(w, key) == [("changed", first, False)]
 
 
 @pytest.mark.usefixtures("on_clickhouse")

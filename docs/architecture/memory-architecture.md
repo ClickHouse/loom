@@ -2111,11 +2111,11 @@ marks the memory (`marks`) when the ref is cued with a class the build knows, of
 repository indexed here, made from the memory's current inputs; the item merged or closed
 (not as a duplicate) after `written_at`, and was opened before it (a branch has no opening
 time); the head is served; and no attestation of the current text, nor its `confirmed_at`,
-is dated at or after the event. The mirror is the one place an item's state lives, so a ref stored before its
-item is mirrored needs no retry, a reopen unmarks at the next read, and a memory is never
-written by the mark: a person keeps it with `memory.verify` or rewrites it. Every attestation writes a version dated
-now, a repeat by the same actor too, so a keep after a reopen and a second close clears
-the mark again.
+is dated at or after the event. The mirror is the one place an item's state lives, so a
+ref stored before its item is mirrored needs no retry, a reopen unmarks at the next read,
+and a memory is never written by the mark: a person keeps it with `memory.verify` or
+rewrites it. Every attestation writes a version dated now, a repeat by the same actor too,
+so a keep after a reopen and a second close clears the mark again.
 
 Coverage says whether those checks run for a repository, and if not why and who fixes it
 (`server/code/domain/event_coverage.py`). The causes are checked in a fixed order, so the

@@ -521,8 +521,8 @@ async def _recheck[R: FollowRow](
 ) -> list[Move[R]]:
     """The moves of these links rechecked at `head`, each followed over `changed` or
     from its own commit. What a link becomes is read twice: first to learn which links go
-    stale, then, for those, with the commit that changed or removed their code. One whose
-    changed code was edited again keeps the commit it names, and its move the later one."""
+    stale, then, for those, with the commit that changed or removed their code
+    (`_name_commits`)."""
     found: list[_Read[R]] = []
     lost: dict[str, str] = {}  # qualified name -> the path it was lost from
     for a in rows:
@@ -590,6 +590,23 @@ async def _recheck[R: FollowRow](
         after = again()
         doubt = after.state == "unresolved" and renamed.unmatched
         answers.append(_Answer(r, again, after, doubt))
+    await _name_commits(subject, org, cns, answers, head, files)
+    return moves + [
+        Move(x.read.row, x.link, x.latest, x.edited_at) for x in answers if x.link != x.read.before
+    ]
+
+
+async def _name_commits[R: FollowRow](
+    subject: AnchorSubject[R],
+    org: str,
+    cns: str,
+    answers: Sequence[_Answer[R]],
+    head: str,
+    files: RepoReads,
+) -> None:
+    """Read the links of `answers` that go stale again, with the commit that changed or
+    removed their code. One whose changed code was edited again keeps the commit it names,
+    and its answer the later one (`edited_at`)."""
     stale = [x for x in answers if x.doubt or x.went_stale or x.edited_again]
     for x, at in zip(stale, await _found_at(subject, org, cns, stale, head, files), strict=True):
         if x.edited_again:
@@ -598,9 +615,6 @@ async def _recheck[R: FollowRow](
         x.link, x.latest = x.again(since=at.commit), at.latest or at.commit
         if x.doubt and await removed_plainly(files, _local(x.read.before), at):
             x.link = x.again(since=at.commit, uncertain=False)
-    return moves + [
-        Move(x.read.row, x.link, x.latest, x.edited_at) for x in answers if x.link != x.read.before
-    ]
 
 
 async def _found_at[R: FollowRow](

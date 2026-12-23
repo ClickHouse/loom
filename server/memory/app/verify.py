@@ -33,7 +33,8 @@ Rules, all enforced here rather than trusted from the body:
   * Every attestation writes a version dated now, a repeat by the same actor on
     unchanged content too, and sets `confirmed_at`: a "still true" clears the
     memory's out-of-date marks made up to then (`code_change.standing`,
-    `event_refs`, `upstream`) however often it is given. A revoke unsets it.
+    `event_refs`, `upstream`) however often it is given. A revoke unsets it, and so
+    does a review that leaves a decision without an attestation (`write_attestation`).
     Revoking a row that has no attestation writes nothing.
   * A person's attestation is renewed only by a person's own call. Where one binds the
     text and the call is an agent's, the version moves `confirmed_at` alone
@@ -241,11 +242,11 @@ async def handle_memory_verify(input: MemoryVerifyInput) -> MemoryVerifyOutput:
         return _unchanged(row, before, sha)
     if decision_path:
         note_budget_shape("decision")
-    caller = (deciding_actor() or "-") if input.revoke else _actor_for_caller(input.actor)
+    attester = "" if input.revoke else _actor_for_caller(input.actor)
     marked = not input.revoke and await _code_marked(row)
     kept = False
     if decision_path:
-        caller = trust.fold_principal(caller)
+        caller = trust.fold_principal(attester or deciding_actor() or "-")
         async with decision_review.review_lease(row.org, str(row.memory_id)):
             # Another review of this decision may have written a version while this call
             # waited for the lease: the record and the attestation go over the head read
@@ -275,7 +276,7 @@ async def handle_memory_verify(input: MemoryVerifyInput) -> MemoryVerifyOutput:
     else:
         # A repeat by the same actor writes too: its new times clear the marks made since
         # the earlier attestation.
-        actor, verified_at = ("", None) if input.revoke else (caller, naive_utc_now())
+        actor, verified_at = attester, None if input.revoke else naive_utc_now()
         version = await write_attestation(
             row, actor=actor, verified_at=verified_at, sha=sha, confirmed_at=verified_at
         )
@@ -349,7 +350,10 @@ async def write_attestation(
     """Write the version that carries the attestation `actor` (none when '') at
     `verified_at` on content `sha` over the head `row`, with `confirmed_at` when given; the
     version written. Also the projection write of a decision's review records, which says
-    nothing of when somebody last confirmed the memory."""
+    nothing of when somebody last confirmed the memory. Without an actor nobody stands
+    behind the text any more, so `confirmed_at` goes too and the marks show again."""
+    if not actor:
+        confirmed_at = None
     said = {} if confirmed_at == "carry" else {"confirmed_at": confirmed_at}
     return await _write_version(
         row,

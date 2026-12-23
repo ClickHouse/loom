@@ -563,11 +563,12 @@ ranks the memory down or leaves it out for them:
   changed.
 
 A later change marks the memory again, and a code mark then names the later commit. A new
-text ends the confirmation with the text it was of, and a revoke brings back the marks that
-still stand. `marks_cleared` in the answer says whether the memory's code showed a mark
-before the call. `memory.get` keeps the state the last check left each link in under
-`code`, with `confirmed: true` on a link whose mark is cleared; every other read counts that
-link as `fresh`.
+text ends the confirmation with the text it was of. A revoke brings back the marks that
+still stand, and so does a review that leaves nobody standing behind a decision.
+`marks_cleared` in the answer says whether the memory's code showed a mark before the call.
+`memory.get` keeps the state the last check left each link in under `code`, with
+`confirmed: true` on a link whose mark is cleared; every other read counts that link as
+`fresh`.
 
 A person's attestation is renewed only by a person's own call: one with their own token
 over HTTP, which the dashboard, the CLI and the SDKs make. When an agent or a service

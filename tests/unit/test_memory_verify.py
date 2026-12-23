@@ -475,6 +475,23 @@ async def test_with_sign_in_off_only_the_single_users_agent_is_not_the_owner(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("actor", ["human:bob", ""])
+async def test_a_projection_keeps_the_confirmation_while_somebody_stands_behind_the_text(
+    monkeypatch: pytest.MonkeyPatch, actor: str
+) -> None:
+    """Fails when a decision whose last confirmation was withdrawn keeps its marks cleared,
+    or when one another person still confirms gets them back."""
+    sha = _sha("Tue and Thu only; never Friday.")
+    row = _by_a_person(memory_type="decision", confirmed_at=_NOW, content_sha256=sha)
+    ch = _wire(monkeypatch, row)
+    _record_mirrors(monkeypatch)
+    at = _NOW if actor else None
+    await mv.write_attestation(row, actor=actor, verified_at=at, sha=sha)
+    ((_, (new,)),) = ch.inserted
+    assert (new["verified_by"], new["confirmed_at"]) == (actor, at)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("revoke", [False, True], ids=["attest", "revoke"])
 @pytest.mark.parametrize("state", ["", *STATE_RANK])
 async def test_the_answer_says_whether_a_code_mark_stood(

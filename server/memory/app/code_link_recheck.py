@@ -493,9 +493,9 @@ def _moves_for_current_heads(
     }
     out = []
     for m in moves:
-        inputs, said = served.get(m.row["memory_id"], ("", (None, None)))
-        if m.row["inputs_hash"] == inputs:
-            out.append(_marked_anew(m, *said))
+        now = served.get(m.row["memory_id"])
+        if now is not None and m.row["inputs_hash"] == now[0]:
+            out.append(_marked_anew(m, *now[1]))
     return out
 
 
@@ -504,7 +504,12 @@ def _marked_anew(
 ) -> Move[LinkRow]:
     """`m`, naming the edit it is of (`edited_at`) where the mark its link carried was
     cleared (`code_change.standing`), so that the link is marked again. A mark nobody has
-    answered keeps the first commit that changed the code."""
+    answered keeps the first commit that changed the code.
+
+    A "still true" that lands between the read of these times and the insert of `m` is not
+    seen: it clears the mark `m` keeps, and this edit goes unmarked until the next one. A
+    second read after the insert would still miss most of them, as a mark and an answer of
+    the same second count as seen."""
     if m.link is None or not m.edited_at:
         return m
     (was,) = code_change.standing([m.row], confirmed_at, verified_at)

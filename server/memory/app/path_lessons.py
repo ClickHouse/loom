@@ -162,7 +162,8 @@ async def paths_with_matched_links(
     *,
     timeout_s: float,
 ) -> set[str]:
-    """Files with a visible, current lesson for the returned source."""
+    """Files with a visible, current lesson for the returned source: its code is as the
+    memory describes it, or somebody said since the change that the memory is still true."""
     until = time.monotonic() + timeout_s
     revisions = [
         (path, next(iter(commits)))
@@ -184,11 +185,16 @@ async def paths_with_matched_links(
         return set()
     candidates = sorted({(link["namespace"], link["mid"]) for link in matches})
     heads = await code_links.path_hint_heads(org, candidates, until=until)
-    hashes = {(head["namespace"], head["mid"]): inputs_now(org, head) for head in heads}
+    current = {
+        (head["namespace"], head["mid"]): (inputs_now(org, head), code_change.clear_times(head))
+        for head in heads
+    }
     return {
         link["path"]
         for link in matches
-        if hashes.get((link["namespace"], link["mid"])) == link["inputs_hash"]
+        if (now := current.get((link["namespace"], link["mid"]))) is not None
+        and now[0] == link["inputs_hash"]
+        and _vouched(code_change.standing([link], *now[1])[0]["state"])
     }
 
 
@@ -428,17 +434,16 @@ def _source_lesson(
             unchecked=unchecked,
         )
     if hit.get("pinned") or is_whole_row(hit.get("memory_type", ""), hit.get("tags") or []):
-        return _lesson(
-            hit
-            | {
+        lost = [link for link in links if not code_change.located(link)]
+        # A row whose lost code somebody has answered for shows what memory.for_file shows.
+        if not lost or not all(map(code_change.confirmed, lost)):
+            hit = hit | {
                 "code_state": "unresolved",
                 "code_changed_since": "",
                 "code_rev": "",
                 "code_moved": [],
-            },
-            path,
-            unchecked=unchecked,
-        )
+            }
+        return _lesson(hit, path, unchecked=unchecked)
     return None
 
 

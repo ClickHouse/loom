@@ -496,8 +496,9 @@ _CODE_LINKS_STALE = (
     "without a clear successor, or is gone (search "
     "leaves out one whose code is all gone, unless the namespace's code_change_policy "
     "is `flag` or a person holds it). Check it against the code and memory.update it, "
-    "or memory.delete it when it no longer holds. Only repositories you may read "
-    "are counted, and only links made from the memory as it is now.",
+    "memory.verify it when it still holds, or memory.delete it when it no longer holds. "
+    "Only repositories you may read are counted, and only links made from the memory as "
+    "it is now.",
 )
 
 
