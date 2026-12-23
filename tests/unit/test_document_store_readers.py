@@ -591,7 +591,7 @@ TABLE_MODULES: dict[str, str] = {
     "server/core/vectors/codes_state.py": "text",
     "server/core/vectors/index/classes.py": "text",
     # The statement that counts each namespace's live chunk rows of a model: the copy
-    # back-fill's list of namespaces and the upgrade check's.
+    # back-fill's list of namespaces and `loom doctor`'s vector copy line.
     "server/core/vectors/index/domain.py": "count",
     "server/core/vectors/placeholders.py": "text",
     "server/erasure/app/saga_steps.py": "erasure",
@@ -717,8 +717,10 @@ TABLE_MODULES: dict[str, str] = {
     # follows it reaches, a withheld copy too.
     "server/knowledge/store/speaker_matches.py": "erasure",
     "server/knowledge/store/tune.py": "store",
-    # The vector copy's rows of the chunks a write copies, picked as the chunk copy picks.
-    "server/knowledge/store/vector_copy.py": "writer",
+    # The vector copy's rows of the chunks a write copies, picked as the chunk copy picks,
+    # and the back-fill's statements: the rows it fills, a namespace's counts of chunk
+    # rows and of rows its copy lacks, and the repair check of a complete copy.
+    "server/knowledge/store/vector_copy.py": "writer, count",
     "server/knowledge/store/vector_index.py": "writer",
     "server/knowledge/workers/blob_gc.py": "text",
     "server/knowledge/workers/chunk_terms.py": "text",
