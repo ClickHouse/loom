@@ -110,11 +110,11 @@ def _row(r: dict[str, Any]) -> CompositeRow:
         declaration=str(r["declaration"]),
         state=r["state"],
         set_at=r["set_at"],
-        approved_at=r.get("approved_at"),
+        approved_at=r["approved_at"],
         version=int(r["version"]),
-        agent=str(r.get("agent") or "-"),
-        user_id=str(r.get("user_id") or "-"),
-        session_id=str(r.get("session_id") or "-"),
+        agent=str(r["agent"]),
+        user_id=str(r["user_id"]),
+        session_id=str(r["session_id"]),
     )
 
 

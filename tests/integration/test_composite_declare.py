@@ -11,8 +11,14 @@ from __future__ import annotations
 
 import json
 import uuid
+from dataclasses import replace
 from typing import Any
 
+from server.core.datetimes import naive_utc_now_ms
+from server.knowledge.api.models_composite import CompositeSetInput
+from server.knowledge.domain import composites as dom
+from server.knowledge.store.composites import CompositeRow
+from server.settings import settings
 from tests.fixtures.composite_decl import composite_decl
 from tests.integration._catalog import mcp_request
 from tests.integration._catalog import served as served  # the fixture
@@ -36,14 +42,18 @@ def _declaration(org: str, ns: str, **changes: Any) -> dict[str, Any]:
     return {**composite_decl(), "org": org, "namespace": ns, **changes}
 
 
-async def _rows(org: str, ns: str) -> list[tuple[str, str, int]]:
-    """(digest, state, version) of each stored row of the namespace, newest version per key."""
+async def _stored(org: str, ns: str) -> list[CompositeRow]:
+    """Each stored row of `blocker_fixes` in the namespace, newest version per key."""
     from server.core.ch import own_write_reads
     from server.knowledge.store import composites
 
     with own_write_reads():
-        rows = await composites.rows(org, ns, "blocker_fixes")
-    return sorted((r.digest, r.state, r.version) for r in rows)
+        return await composites.rows(org, ns, "blocker_fixes")
+
+
+async def _rows(org: str, ns: str) -> list[tuple[str, str, int]]:
+    """(digest, state, version) of each stored row of the namespace, newest version per key."""
+    return sorted((r.digest, r.state, r.version) for r in await _stored(org, ns))
 
 
 async def _audited(
@@ -89,9 +99,33 @@ async def test_a_declared_composite_is_approved_by_a_person_and_served_as_a_card
     assert await _rows(org, ns) == []
 
     digest = dry.json()["digest"]
+    before = naive_utc_now_ms()
     stored = await post(served, admin, "knowledge.composite.set", _declaration(org, ns))
     assert stored.status_code == 200, stored.text[:500]
     assert (stored.json()["digest"], stored.json()["state"]) == (digest, "pending")
+    # The row as ClickHouse holds it: the canonical declaration under the namespace's
+    # identity, naming no person, not approved yet.
+    [row] = await _stored(org, ns)
+    decl = dom.parse(
+        CompositeSetInput.model_validate(_declaration(org, ns)).model_dump(),
+        max_parts=settings.knowledge_composite_max_parts,
+    )
+    assert row == CompositeRow(
+        org=org,
+        namespace=ns,
+        name="blocker_fixes",
+        digest=digest,
+        description=composite_decl()["description"],
+        declaration=dom.declaration_json(decl),
+        state="pending",
+        set_at=row.set_at,
+        approved_at=None,
+        version=row.version,
+        agent="-",
+        user_id="-",
+        session_id="-",
+    )
+    assert before <= row.set_at <= naive_utc_now_ms()
     # The audit row names the version, never its description or a part's request.
     audited = await _audited(served, admin, org, ns, "knowledge.composite.set", dry_run=False)
     assert audited == {
@@ -108,9 +142,15 @@ async def test_a_declared_composite_is_approved_by_a_person_and_served_as_a_card
     approve = {"org": org, "namespace": ns, "name": "blocker_fixes", "digest": digest}
     refused = await post(served, admin, "knowledge.composite.approve", approve)
     assert refused.status_code == 403, refused.text[:300]
+    before = naive_utc_now_ms()
     approved = await post(served, person, "knowledge.composite.approve", approve)
     assert approved.status_code == 200, approved.text[:500]
     assert approved.json()["changed"] is True
+    # The next version of the same row: only its state and approval time change.
+    [now] = await _stored(org, ns)
+    assert now.approved_at is not None and before <= now.approved_at <= naive_utc_now_ms()
+    assert now.version > row.version
+    assert now == replace(row, state="approved", approved_at=now.approved_at, version=now.version)
 
     listed = await post(served, viewer, "knowledge.composite.list", {"org": org, "namespace": ns})
     [entry] = listed.json()["composites"]

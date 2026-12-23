@@ -48,7 +48,8 @@ class _World:
     written: list[store.CompositeRow] = field(default_factory=list)
     reads: int = 0
     fleet: bool = True
-    lease: bool = True
+    busy: str = ""  # the prefix of the leases another change holds
+    leased: list[str] = field(default_factory=list)
     actor: str = PERSON
     transport: str = "http"
     refreshed: list[tuple[str, str]] = field(default_factory=list)
@@ -96,8 +97,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
     @contextlib.asynccontextmanager
     async def holding(name: str, **_: Any) -> AsyncIterator[bool]:
-        assert name.startswith(f"composite:{ORG}:")
-        yield w.lease
+        w.leased.append(name)
+        yield not (w.busy and name.startswith(w.busy))
 
     async def fleet_at(_ch: Any, migration: int) -> bool:
         assert migration == h.COMPOSITES_MIGRATION
@@ -222,7 +223,7 @@ async def test_a_set_waits_for_every_replica(world: _World) -> None:
 
 
 async def test_a_busy_name_answers_503(world: _World) -> None:
-    world.lease = False
+    world.busy = "composite:"
     with pytest.raises(OverloadedError) as refused:
         await h.handle_set(_set())
     assert refused.value.extra == {"retry_after_s": 1, "reason": "composite_busy"}
@@ -241,6 +242,43 @@ async def test_a_namespace_holds_at_most_its_limit_of_names(
     assert refused.value.extra == {"reason": "too_many_composites", "limit": 2}
     # A held name takes a new version whatever the count.
     await _stored(world, name="first_one", description="Another description of it here.")
+
+
+async def test_a_new_name_is_counted_under_the_namespaces_lease(world: _World) -> None:
+    """A change that brings a name into service takes the namespace's lease inside the
+    name's, so two new names cannot both take the last place; a held name's does not."""
+    await _stored(world)
+    assert world.leased == [f"composite:{ORG}:{NS}:blocker_fixes", f"composite-names:{ORG}:{NS}"]
+    world.leased.clear()
+    world.busy = "composite-names:"
+    await _stored(world, description="Blocker issues and the changes that fix them.")
+    assert world.leased == [f"composite:{ORG}:{NS}:blocker_fixes"]
+    with pytest.raises(OverloadedError) as refused:
+        await h.handle_set(_set(name="another_one"))
+    assert refused.value.extra == {"retry_after_s": 1, "reason": "composite_busy"}
+    assert {r.name for r in world.written} == {"blocker_fixes"}
+
+
+async def test_a_retired_name_comes_back_by_approval_within_the_limit(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An approval of a superseded version of a name that holds no pending or approved
+    one brings the name back, so the namespace's limit holds there too."""
+    monkeypatch.setattr(dom, "COMPOSITES_PER_NAMESPACE_MAX", 2)
+    old = await _stored(world)
+    await _stored(world, description="Blocker issues and the changes that fix them.")
+    await h.handle_remove(CompositeRemoveInput(org=ORG, namespace=NS, name="blocker_fixes"))
+    await _stored(world, name="first_one")
+    await _stored(world, name="second_one")
+    approve = CompositeApproveInput(org=ORG, namespace=NS, name="blocker_fixes", digest=old)
+    with pytest.raises(ValidationError) as refused:
+        await h.handle_approve(approve)
+    assert refused.value.extra == {"reason": "too_many_composites", "limit": 2}
+    assert world.state()[old] == "superseded" and world.refreshed == []
+
+    await h.handle_remove(CompositeRemoveInput(org=ORG, namespace=NS, name="second_one"))
+    assert (await h.handle_approve(approve)).changed
+    assert world.state()[old] == "approved"
 
 
 @pytest.mark.parametrize(("actor", "transport"), [(AGENT, "http"), (PERSON, "mcp")])

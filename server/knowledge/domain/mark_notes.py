@@ -972,8 +972,9 @@ REFUSALS: dict[str, str] = {
         "The description cannot be published: {rule} ({detail}). Edit the description and "
         "set the composite again."
     ),
-    # A second change to one composite read while another holds its lease (503).
-    "composite_busy": "Another change to this composite is in progress; retry.",
+    # A change to one composite read while another holds its lease, or one that brings a
+    # name into service while another holds the namespace's (503).
+    "composite_busy": "Another change to this namespace's composite reads is in progress; retry.",
     # A new composite read name in a namespace that holds the most (422).
     "too_many_composites": (
         "This namespace already holds {limit} composite reads; remove one first."

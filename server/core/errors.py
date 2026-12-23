@@ -1943,7 +1943,8 @@ class OverloadedError(LoomServerError):
     written); `code.repo.set_pr_decisions` while another save of the same trunk's switches
     held its claim past the 5 s wait (`retry_after_s` 1; nothing was written);
     `knowledge.composite.set`, `.approve` or `.remove` while another change of the same
-    composite read held its lease past the 5 s wait (`reason: "composite_busy"`,
+    composite read held its lease past the 5 s wait, or a set or approve that brings a name
+    into service while another such change of the namespace did (`reason: "composite_busy"`,
     `retry_after_s` 1; nothing was written), and `knowledge.composite.set` while a live
     replica lacks the composite reads table (`reason: "rollout_incomplete"`,
     `retry_after_s` 30; nothing was written); the

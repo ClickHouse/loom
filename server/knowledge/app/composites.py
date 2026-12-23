@@ -4,15 +4,16 @@ discard a pending version or retire the name; and the catalogue card of each app
 one (`CompositeCards`).
 
 A set, an approval and a removal of one name hold the name's lease, read its rows and
-write the next version of each row they change in one insert. A set waits until every
-replica runs `COMPOSITES_MIGRATION`, so no row exists while an earlier build serves.
+write the next version of each row they change in one insert; one that brings the name
+into service also holds the namespace's lease while it counts the names. A set waits until
+every replica runs `COMPOSITES_MIGRATION`, so no row exists while an earlier build serves.
 """
 
 from __future__ import annotations
 
 import logging
 from collections.abc import AsyncIterator, Collection, Sequence
-from contextlib import asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from typing import Any, Final
 from urllib.parse import urlsplit
 
@@ -59,8 +60,8 @@ log = logging.getLogger(__name__)
 # The migration that adds `loom.knowledge_composites`: a set writes once every replica
 # runs it, and the index lines of composites wait for it too.
 COMPOSITES_MIGRATION: Final = 370
-NAME_LEASE_TTL_S: Final = 30  # not a setting: one read and one insert under the lease
-NAME_LEASE_WAIT_S: Final = 5  # not a setting: another change of the same name
+LEASE_TTL_S: Final = 30  # not a setting: one read and one insert under the lease
+LEASE_WAIT_S: Final = 5  # not a setting: another change of the same name or namespace
 # not a setting: a namespace's names, each with an approved and a pending version, and one
 # more to tell a full read
 LIST_CAP: Final = 2 * dom.COMPOSITES_PER_NAMESPACE_MAX + 1
@@ -153,19 +154,42 @@ def _view(f: catalog_card.LintFinding) -> LintView:
 
 
 @asynccontextmanager
-async def _name_lease(org: str, namespace: str, name: str) -> AsyncIterator[None]:
-    """The name's lease for one change: 503 `composite_busy` while another holds it."""
+async def _lease(key: str) -> AsyncIterator[None]:
+    """`key`'s lease for one change: 503 `composite_busy` while another holds it."""
     async with leases.holding(
-        f"composite:{org}:{namespace}:{name}",
-        ttl_s=NAME_LEASE_TTL_S,
-        wait_s=NAME_LEASE_WAIT_S,
-        settle_writes=True,
+        key, ttl_s=LEASE_TTL_S, wait_s=LEASE_WAIT_S, settle_writes=True
     ) as mine:
         if not mine:
             raise OverloadedError(
                 mark_notes.refusal_text("composite_busy"),
                 retry_after_s=1,
                 reason="composite_busy",
+            )
+        yield
+
+
+def _name_lease(org: str, namespace: str, name: str) -> AbstractAsyncContextManager[None]:
+    return _lease(f"composite:{org}:{namespace}:{name}")
+
+
+@asynccontextmanager
+async def _room(
+    org: str, namespace: str, held: Sequence[store.CompositeRow]
+) -> AsyncIterator[None]:
+    """The block of a change that writes under the name's lease. One that brings the name
+    into service, whose `held` rows hold no pending or approved version, counts the
+    namespace's names and writes under the namespace's lease too, so two new names cannot
+    both take the last place: 422 `too_many_composites` at the bound. Every taker holds a
+    name's lease first, so no two wait on each other."""
+    if any(r.state in ("pending", "approved") for r in held):
+        yield
+        return
+    async with _lease(f"composite-names:{org}:{namespace}"):
+        if await store.names(org, namespace) >= (most := dom.COMPOSITES_PER_NAMESPACE_MAX):
+            raise ValidationError(
+                mark_notes.refusal_text("too_many_composites", limit=most),
+                reason="too_many_composites",
+                limit=most,
             )
         yield
 
@@ -215,7 +239,7 @@ async def handle_set(input: CompositeSetInput) -> CompositeSetOutput:
         return out
     if bad := [c for c in checks if not c.valid]:
         first = bad[0]
-        field = first.errors[0].loc if first.errors else "request"
+        field = first.errors[0].loc
         raise ValidationError(
             mark_notes.refusal_text("composite_invalid_part", part=first.id, field=field),
             reason="invalid_part",
@@ -229,20 +253,12 @@ async def handle_set(input: CompositeSetInput) -> CompositeSetOutput:
         same = next((r for r in held if r.digest == digest), None)
         if same is not None and same.state in ("pending", "approved"):
             return out.model_copy(update={"state": same.state})
-        live = [r for r in held if r.state in ("pending", "approved")]
-        if not live and await store.names(input.org, input.namespace) >= (
-            most := dom.COMPOSITES_PER_NAMESPACE_MAX
-        ):
-            raise ValidationError(
-                mark_notes.refusal_text("too_many_composites", limit=most),
-                reason="too_many_composites",
-                limit=most,
-            )
-        version = store.next_version(held)
-        # One pending version per name: a new set supersedes the one waiting, which stays
-        # approvable by its digest.
-        older = [r.with_state("superseded", version) for r in held if r.state == "pending"]
-        await store.write([_new_row(input, decl, digest, version), *older])
+        async with _room(input.org, input.namespace, held):
+            version = store.next_version(held)
+            # One pending version per name: a new set supersedes the one waiting, which
+            # stays approvable by its digest.
+            older = [r.with_state("superseded", version) for r in held if r.state == "pending"]
+            await store.write([_new_row(input, decl, digest, version), *older])
     log.info("composite %s/%s set %s state=pending", input.namespace, decl.name, digest[:12])
     return out.model_copy(update={"state": "pending", "stored": True})
 
@@ -272,13 +288,16 @@ async def handle_approve(input: CompositeApproveInput) -> CompositeApproveOutput
                 findings=[_view(f).model_dump() for f in refusing],
             )
         current = next((r for r in held if r.state == "approved"), None)
-        version = store.next_version(held)
-        await store.write(
-            [
-                row.approved(at=naive_utc_now_ms(), version=version),
-                *([current.with_state("superseded", version)] if current else []),
-            ]
-        )
+        # A superseded digest of a name that holds no pending or approved one, after a
+        # retire or a discard, brings the name back: within the namespace's bound.
+        async with _room(input.org, input.namespace, held):
+            version = store.next_version(held)
+            await store.write(
+                [
+                    row.approved(at=naive_utc_now_ms(), version=version),
+                    *([current.with_state("superseded", version)] if current else []),
+                ]
+            )
     _refresh_cards(input.org, input.namespace)
     log.info("composite %s/%s approve %s", input.namespace, input.name, input.digest[:12])
     return CompositeApproveOutput(

@@ -55738,6 +55738,8 @@ pub enum CatalogCardType {
     Registration,
     #[serde(rename = "composite")]
     Composite,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

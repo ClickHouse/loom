@@ -2791,8 +2791,9 @@ digest: the hash of its description and its declaration, without the name, so th
 body under two names has one digest. A set of a digest that is pending or approved writes
 nothing and answers its state (`stored: false`). A name holds one pending version: a new
 one supersedes the version waiting, which stays approvable by its digest. A namespace
-holds at most 200 composite reads, and one declares at most
-`knowledge_composite_max_parts` parts (16 by default, at most 64).
+holds at most 200 composite reads, counted when a set adds a name or an approval brings
+back a name with no pending or approved version (`too_many_composites`), and one declares
+at most `knowledge_composite_max_parts` parts (16 by default, at most 64).
 
 Only a person approves a version, over HTTP: in the dashboard, Library → Sources →
 Catalogue → **Approve**, which shows the description, the parameters and each part's op,
@@ -2810,7 +2811,8 @@ it is approved itself.
 
 `knowledge.composite.remove` with a pending version's `digest` discards that version and
 leaves the serving one; without `digest` it retires the name, its pending version and its
-card. `knowledge.composite.list` answers the approved versions with their parameters,
+card, and a person who approves one of its superseded versions brings it back.
+`knowledge.composite.list` answers the approved versions with their parameters,
 parts and the call that runs them, and each description as the card serves it. A
 namespace admin's answer also holds each part's request and bindings, the description as
 written with its lint findings and when each version was set, and `include_pending` adds
@@ -2820,7 +2822,9 @@ alone, and `applied` names the field.
 Each approved composite read is a catalogue card of type `composite`, at
 `catalog://<namespace>/composite/<name>`, with its parameter schema, its parts and the call
 that runs it, and a line of the catalogue index, so a `loom_search` for its name finds
-it. The card and the line serve only to readers of its namespace. `live.query` does not
+it. The card and the line serve only to readers of its namespace; a card whose namespace
+grant cannot be verified is left out, and the answer says so in `degraded`
+(`identity: composite_reach_unverified`). `live.query` does not
 run a composite read yet: a call of `<namespace>/composite/<name>` answers as an operation
 that does not exist. Each version is a row of `loom.knowledge_composites` that names no
 person: who set, approved or removed it is in the audit log, whose rows hold the name and
