@@ -21,9 +21,7 @@ from server.code.store.index.symbol_rank import (
     SYMBOL_NOISE_PATH_RE,
     _prefer_scip,
     collapse_outline_rows,
-    demote_generated_paths,
-    demote_member_rows,
-    demote_noise_paths,
+    rank_named,
     return_type_from_signature,
 )
 from server.core.ch_params import FIELD_BYTES, chunks, chunks_multi, pair_widths, rendered_width
@@ -525,9 +523,7 @@ class SymbolsMixin(CodeRepoBase):
                 "generated": SYMBOL_GENERATED_PATH_RE,
             },
         )
-        if "::" not in name:  # a bare name answers its top-level declaration first
-            rows = demote_member_rows(rows)
-        return _prefer_scip(demote_generated_paths(demote_noise_paths(rows)))
+        return _prefer_scip(rank_named(rows, name))
 
     async def functions_for_paths(
         self,

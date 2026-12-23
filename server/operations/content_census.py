@@ -113,6 +113,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.code.api.models_ingest:CodeRefreshOutput.head_before": "hash",
     "server.code.api.models_ingest:CodeReindexOutput.new_head": "hash",
     "server.code.api.models_ingest:CodeReindexOutput.previous_head": "hash",
+    "server.code.api.models_navigation:CodeOutlineOutput.overlay_note": "enum",
     "server.code.api.models_paths:CodePathsStatusOutput.extractor_stamp": "version",
     "server.code.api.models_paths:CodePathsStatusOutput.git_head": "hash",
     "server.code.api.models_paths:CodePathsStatusOutput.index_shipment": "id",

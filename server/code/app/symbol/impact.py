@@ -935,7 +935,7 @@ async def _symbol_seeds(
     rows and how many ids dispatch added. A name that resolves to nothing is a 404."""
     with code_span("impact.resolve") as sp:
         seeds = await _resolve_symbols(repo, org, ns, symbol_id=input.symbol_id, name=input.name)
-        seeds = _with_overlay_seeds(seeds, overlay, input.name)
+        seeds = _with_overlay_seeds(seeds, overlay, input.name, input.symbol_id)
         span_attrs(sp, results=len(seeds), tier=tier_of(seeds))
     if not seeds:
         raise SymbolNotFoundError(org, ns, name=input.name, symbol_id=input.symbol_id)

@@ -10630,6 +10630,9 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     },
     # "group" and "working_tree": as code.callers' above.
     "code.impact": {"group": 2000, "working_tree": 2500},
+    # "working_tree": as code.callers' above; no walk, one read of the file's index rows.
+    # Not measured.
+    "code.outline": {"working_tree": 1200},
     # "prefix_bundle": a scope bundle the request built on a miss in the per-commit cache:
     # the files, their outlines (one read per 200 files), up to ten caller counts four at a
     # time and one `git cat-file` of up to 8 MB. A 2,000-file directory of a 25,000-file
@@ -10658,12 +10661,14 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # A lookup ranked by the change at hand (near_paths / pr_number) reads the
     # PR's files and the candidates' neighbourhoods; the compact uses block adds a
     # mention leg. Each is priced from its served p99; `lead` and `group` are described
-    # above.
+    # above. "working_tree": the parse of the edited files, then the lookup and its `lead`
+    # block in what is left. Not measured.
     "code.symbol": {
         "group": 3500,
         "lead": 600,
         "ranked": 3000,
         "uses_brief": 1500,
+        "working_tree": 1200,
     },
     # "working_tree": as code.callers' above; the citations are judged twice, on the index
     # and on the text sent. Not measured.

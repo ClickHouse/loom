@@ -16448,6 +16448,26 @@ fn code_symbol() {
         "code.symbol:audience"
     );
     assert_eq!(
+        encoded["overlay_unused"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.symbol:overlay_unused"
+    );
+    assert_eq!(
+        encoded["overlay_changes"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.symbol:overlay_changes"
+    );
+    assert_eq!(
+        encoded["overlay_changes_more"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "code.symbol:overlay_changes_more"
+    );
+    assert_eq!(
+        encoded["overlay_changes_known"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "code.symbol:overlay_changes_known"
+    );
+    assert_eq!(
         encoded["lead"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "code.symbol:lead"
@@ -16567,6 +16587,16 @@ fn code_symbol() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "code.symbol:read_sources"
     );
+    assert_eq!(
+        encoded["overlay"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "code.symbol:overlay"
+    );
+    assert_eq!(
+        encoded["overlay_head_sha"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.symbol:overlay_head_sha"
+    );
 }
 #[test]
 fn code_edit_context() {
@@ -16581,6 +16611,26 @@ fn code_edit_context() {
         encoded["audience"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "code.edit_context:audience"
+    );
+    assert_eq!(
+        encoded["overlay_unused"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.edit_context:overlay_unused"
+    );
+    assert_eq!(
+        encoded["overlay_changes"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.edit_context:overlay_changes"
+    );
+    assert_eq!(
+        encoded["overlay_changes_more"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "code.edit_context:overlay_changes_more"
+    );
+    assert_eq!(
+        encoded["overlay_changes_known"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "code.edit_context:overlay_changes_known"
     );
     assert_eq!(
         encoded["lead"],
@@ -16701,6 +16751,16 @@ fn code_edit_context() {
         encoded["read_sources"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "code.edit_context:read_sources"
+    );
+    assert_eq!(
+        encoded["overlay"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "code.edit_context:overlay"
+    );
+    assert_eq!(
+        encoded["overlay_head_sha"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.edit_context:overlay_head_sha"
     );
 }
 #[test]
@@ -19092,6 +19152,26 @@ fn code_outline() {
         "code.outline:audience"
     );
     assert_eq!(
+        encoded["overlay_unused"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.outline:overlay_unused"
+    );
+    assert_eq!(
+        encoded["overlay_changes"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.outline:overlay_changes"
+    );
+    assert_eq!(
+        encoded["overlay_changes_more"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "code.outline:overlay_changes_more"
+    );
+    assert_eq!(
+        encoded["overlay_changes_known"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "code.outline:overlay_changes_known"
+    );
+    assert_eq!(
         encoded["lessons"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "code.outline:lessons"
@@ -19145,6 +19225,21 @@ fn code_outline() {
         encoded["trace_run_id"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "code.outline:trace_run_id"
+    );
+    assert_eq!(
+        encoded["overlay"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "code.outline:overlay"
+    );
+    assert_eq!(
+        encoded["overlay_head_sha"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.outline:overlay_head_sha"
+    );
+    assert_eq!(
+        encoded["overlay_note"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.outline:overlay_note"
     );
 }
 #[test]

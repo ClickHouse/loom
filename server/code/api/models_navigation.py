@@ -11,8 +11,11 @@ from pydantic import Field, SerializerFunctionWrapHandler, model_serializer
 from server.code.api.models_common import (
     _CodeIdentity,
     _drop_empty_lessons,
+    _drop_unset_overlay,
     _LessonsOut,
     _ResultLessons,
+    _WorkingTree,
+    _WorkingTreeOut,
 )
 from server.code.domain.units import CodeUnit
 from server.core.content_tag import CONTENT
@@ -49,7 +52,9 @@ OUTLINE_DEFAULT_KINDS: tuple[str, ...] = (
 )
 
 
-class CodeOutlineInput(_CodeIdentity, _ResultLessons, ReplyResume, PerItemInput, AudienceInput):
+class CodeOutlineInput(
+    _CodeIdentity, _WorkingTree, _ResultLessons, ReplyResume, PerItemInput, AudienceInput
+):
     """ "What is in this file?" — the question a whole-file read answers at
     the price of the whole file. The outline answers it from the symbol
     table: every declaration in source order with its line span, so the
@@ -65,7 +70,7 @@ class CodeOutlineInput(_CodeIdentity, _ResultLessons, ReplyResume, PerItemInput,
     token_budget: int = Field(default=0, ge=0)
 
 
-class CodeOutlineOutput(_LessonsOut, AudienceEcho):
+class CodeOutlineOutput(_LessonsOut, _WorkingTreeOut, AudienceEcho):
     @model_serializer(mode="wrap")
     def _drop_empty_head(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         # only a reference fixture carries a head; other outlines omit it
@@ -73,11 +78,12 @@ class CodeOutlineOutput(_LessonsOut, AudienceEcho):
         if not data.get("head"):
             data.pop("head", None)
             data.pop("head_truncated", None)
-        return _drop_empty_lessons(data)
+        return _drop_empty_lessons(_drop_unset_overlay(data))
 
     # The repo-relative path read, normalised from the request.
     path: Annotated[str, CONTENT]
-    # source order: {kind, qualified_name, signature, start_line, end_line, tier}
+    # source order: {kind, qualified_name, signature, start_line, end_line, tier}; every
+    # entry of a file sent in `working_files` comes from its text, with tier `overlay`
     entries: Annotated[list[dict[str, Any]], CONTENT]
     total: int  # declarations found for the requested kinds
     # Entries in `entries`.
@@ -88,12 +94,13 @@ class CodeOutlineOutput(_LessonsOut, AudienceEcho):
     # nothing was elided); a larger token_budget re-fetches the whole list.
     next: str = ""
     # False when the path has no live symbol rows: unindexed, renamed, or
-    # the index has not caught up — read the file.
+    # the index has not caught up — read the file. True for a file whose sent text was read.
     indexed: bool = True
     # Why `entries` is empty, '' when it is not.
     # `no_indexed_paths`: the file type declares nothing the symbol table
     # indexes (.sql / .reference / .xml / .md) or the held file has none of
-    # the requested kinds — an answer; read the file if you need its text.
+    # the requested kinds — an answer; read the file if you need its text. Also the verdict
+    # of a file in `working_deleted`, whose deletion `overlay_note` says.
     # `not_covered`: a source-language path the index does not hold (abstain).
     # `no_match`: the file is held but its parse failed (abstain).
     verdict: str = ""
@@ -112,6 +119,13 @@ class CodeOutlineOutput(_LessonsOut, AudienceEcho):
     as_of: dict[str, Any] = Field(default_factory=dict)
     # Id of this call's trace row; pass it to `code.outcome`.
     trace_run_id: str = ""
+    # On the wire only when a working tree was sent: true = the file is answered as the
+    # checkout has it, from its text when that was sent and is not in `overlay_unused`.
+    overlay: bool = False
+    # `working:` and a digest of what was sent.
+    overlay_head_sha: str = ""
+    # Says that the edits delete the file.
+    overlay_note: str = ""
 
 
 # ============================================================

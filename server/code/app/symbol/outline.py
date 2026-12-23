@@ -19,16 +19,24 @@ from server.code.app.common import (
     schedule_code_trace,
     tier_of,
 )
+from server.code.app.index.pr_overlay import reads_post_image
+from server.code.app.index.sent_text import SentFile, SentTree, sent_tree
 from server.code.app.spans import code_span, set_code_span_attributes, span_attrs
 from server.code.app.symbol.resolve import _file_row, symbol_body
+from server.code.app.symbol.sent import outline_changes
 from server.code.domain.extract.lang_reference import REFERENCE_LANG
-from server.code.domain.index.verdicts import is_abstain, outline_verdict
-from server.code.store.index import CodeRepo
+from server.code.domain.index.verdicts import (
+    VERDICT_NO_INDEXED_PATHS,
+    is_abstain,
+    outline_verdict,
+)
+from server.code.store.index import CodeRepo, collapse_outline_rows
 from server.core.errors import ValidationError
 from server.observability import degradations
 
 logger = logging.getLogger(__name__)
 
+DELETED_NOTE = "deleted in the sent files"
 
 # A container whose span reaches this many lines is served as a skeleton + outline by
 # code.symbol instead of a joined body (the skeleton chunk already elides method bodies,
@@ -106,14 +114,7 @@ async def _container_skeleton(
     members did not fit. Fail-soft to the joined body when the skeleton
     chunk or the outline read is unavailable, so a repo without the readers
     (tests) or a chunker version that emitted no skeleton still answers."""
-    from server.code.domain.units import (
-        estimate_unit_tokens,
-        remaining_token_budget,
-        unit_from_symbol,
-    )
-
     path, qn = str(sym["path"]), str(sym["qualified_name"])
-    lo, hi = int(sym.get("start_line") or 0), int(sym.get("end_line") or 0)
     try:
         skel, rows = await asyncio.gather(
             repo.class_skeleton_chunk(org, ns, path, qn),
@@ -124,25 +125,77 @@ async def _container_skeleton(
         logger.warning("code.symbol skeleton read failed for %s", qn)
         return await symbol_body(repo, org, ns, sym), [], ""
     body = str(skel["content"]) if skel else await symbol_body(repo, org, ns, sym)
+    return body, *_member_outline(sym, body, rows, token_budget)
+
+
+def sent_unit(
+    file: SentFile, sym: dict[str, Any], *, include_body: bool, token_budget: int
+) -> tuple[str, list[dict[str, Any]], str, str]:
+    """`symbol._symbol_bodies` of a definition of a sent file, from the text alone: its lines,
+    or for a large container under a budget its skeleton and members."""
+    if not include_body:
+        return "", [], "", "unit"
+    if not token_budget or not _is_large_container(sym):
+        return file.body(int(sym["start_line"]), int(sym["end_line"])), [], "", "unit"
+    body = file.skeleton(sym)
+    members = [file.row(s) for s in file.symbols]
+    return body, *_member_outline(sym, body, members, token_budget), "skeleton"
+
+
+def _member_outline(
+    sym: dict[str, Any], body: str, rows: list[dict[str, Any]], token_budget: int
+) -> tuple[list[dict[str, Any]], str]:
+    """(entries, next): the members of the container `sym` among its file's `rows`, in what
+    its `body` leaves of the budget."""
+    from server.code.domain.units import (
+        estimate_unit_tokens,
+        remaining_token_budget,
+        unit_from_symbol,
+    )
+
+    lo, hi = int(sym.get("start_line") or 0), int(sym.get("end_line") or 0)
     members = [
         r
         for r in rows
-        if lo <= int(r.get("start_line") or 0) <= hi and str(r.get("qualified_name") or "") != qn
+        if lo <= int(r.get("start_line") or 0) <= hi
+        and str(r.get("qualified_name") or "") != str(sym["qualified_name"])
     ]
     spent = estimate_unit_tokens(unit_from_symbol(sym, body=body))
     entries, _tokens, nxt = budget_outline(
         members, remaining_token_budget(token_budget, spent + 40)
     )
     if nxt or (members and not entries):
-        nxt = f"code.outline path={path}"
-    return body, entries, nxt
+        nxt = f"code.outline path={sym['path']}"
+    return entries, nxt
 
 
+async def _sent_outline(
+    repo: CodeRepo, org: str, ns: str, tree: SentTree, path: str, kinds: tuple[str, ...]
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """(rows, the overlay fields) of a file whose text or deletion the request sent. The
+    index's outline is read only to say what the edits changed."""
+    file = tree.files.get(path)
+    rows = [file.row(s) for s in file.symbols if s.kind in kinds] if file else []
+    rows = collapse_outline_rows(rows)
+    try:
+        indexed = await repo.outline_for_path(org, ns, path, kinds=kinds)
+    except Exception as e:  # the text answers without the comparison
+        logger.warning("code.outline: the index rows of a sent file are unread", exc_info=True)
+        degradations.partial("code_index", "overlay_index_rows_unread", e)
+        fields = tree.disclosure((), known=False)
+    else:
+        changes, known = outline_changes(tree, indexed, rows)
+        fields = tree.disclosure(changes, known=known)
+    return rows, fields if file else {**fields, "overlay_note": DELETED_NOTE}
+
+
+@reads_post_image
 async def handle_code_outline(input: CodeOutlineInput) -> CodeOutlineOutput:
     """One file's declarations with line spans, in source order, whole-row budgeted. The
     answer to "what is in this file?", which the plugin's read shunt redirects here
     instead of to a symbol lookup that needs a name the agent does not yet have. One
-    symbol-table read (path bloom index) + as_of; no chunk read, no body."""
+    symbol-table read (path bloom index) + as_of; no chunk read, no body. A file the
+    request sent is outlined from its text."""
     require_code_intel()
     started = time.monotonic()
     org, ns = resolve_code_identity(input.org, input.namespace)
@@ -152,9 +205,17 @@ async def handle_code_outline(input: CodeOutlineInput) -> CodeOutlineOutput:
     if not path or not kinds:
         raise ValidationError("code.outline needs a repo-relative path and at least one kind")
     across = await as_of_watch(repo, org, ns)
+    tree = await sent_tree(org, ns)
+    edited = tree if tree is not None and tree.replaces(path) else None
 
+    overlay: dict[str, Any] = {}
     with code_span("outline.symbols", paths=1) as sp:
-        rows = await repo.outline_for_path(org, ns, path, kinds=kinds)
+        if edited is not None:
+            rows, overlay = await _sent_outline(repo, org, ns, edited, path, kinds)
+        else:
+            rows = await repo.outline_for_path(org, ns, path, kinds=kinds)
+            if tree is not None:
+                overlay = tree.disclosure((), known=path not in tree.unused)
         span_attrs(sp, rows=len(rows))
     with code_span("outline.budget"):
         entries, tokens, nxt = budget_outline(rows, input.token_budget)
@@ -164,7 +225,9 @@ async def handle_code_outline(input: CodeOutlineInput) -> CodeOutlineOutput:
     # (abstains).
     verdict = ""
     head, head_truncated = "", False
-    if not rows:
+    if not rows and edited is not None:
+        verdict = VERDICT_NO_INDEXED_PATHS
+    elif not rows:
         file_row = await _file_row(repo, org, ns, path)
         verdict = outline_verdict(path=path, rows=rows, file_row=file_row)
         if file_row is not None and str(file_row.get("lang") or "") == REFERENCE_LANG:
@@ -218,7 +281,7 @@ async def handle_code_outline(input: CodeOutlineInput) -> CodeOutlineOutput:
         returned=len(entries),
         elided=len(rows) - len(entries),
         next=nxt,
-        indexed=bool(rows) or bool(head),
+        indexed=bool(rows) or bool(head) or (edited is not None and path in edited.files),
         verdict=verdict,
         tokens_returned=tokens,
         took_ms=took_ms,
@@ -226,6 +289,7 @@ async def handle_code_outline(input: CodeOutlineInput) -> CodeOutlineOutput:
         head_truncated=head_truncated,
         as_of=await across.after(),
         trace_run_id=trace_run_id,
+        **overlay,
     )
 
 

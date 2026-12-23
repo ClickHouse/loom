@@ -13,6 +13,9 @@ from typing import Any
 
 from server.code.app.common import record_code_overlay
 from server.code.app.index import pr_overlay as po
+from server.code.domain.extract.chunker import _elide_bodies_rows
+from server.code.domain.index.overlay_merge import OverlayChange
+from server.code.store.index.symbols import FUNCTION_KINDS
 
 # A decorator or an annotation, up to the parenthesis that opens its arguments
 _DECORATOR = r"@[\w$.:]*(?:(?:<[^()\n]*>)?\s*(?P<args>\())?"
@@ -43,6 +46,26 @@ class SentFile:
             "doc_comment": s.doc_comment,
             "indexed_commit": "",
         }
+
+    def body(self, start: int, end: int) -> str:
+        """The lines `start`..`end`, as sent."""
+        return "\n".join(self.lines[start - 1 : end])
+
+    def skeleton(self, row: dict[str, Any]) -> str:
+        """The lines of the container `row` with the bodies of its functions elided, as the
+        ingest chunks one."""
+        at = (row["start_line"], row["qualified_name"])
+        whole = next(s for s in self.symbols if (s.start_line, s.qualified_name) == at)
+        inner = [
+            s
+            for s in self.symbols
+            if s.kind in FUNCTION_KINDS
+            and s.has_body
+            and whole.start_line < s.start_line
+            and s.end_line <= whole.end_line
+        ]
+        source = [f"{text}\n" for text in self.lines]
+        return "".join(_elide_bodies_rows(source, whole, inner, self.lang)[0])
 
     def name_line(self, row: dict[str, Any]) -> int:
         """The first line of the definition `row` whose code holds its name as a whole word,
@@ -88,6 +111,16 @@ class SentTree:
             for p, f in self.files.items()
             if p.startswith(under) and any(literal in text for text in f.lines)
         ]
+
+    def disclosure(self, changes: Sequence[OverlayChange], *, known: bool) -> dict[str, Any]:
+        """The answer's overlay fields; `known` says that `changes` come from a comparison
+        with the index."""
+        compared = known and bool(self.files or self.deleted)
+        return {
+            "overlay": True,
+            "overlay_head_sha": self.head,
+            **po.working_disclosure(self.unused, changes, known=compared),
+        }
 
 
 async def sent_tree(org: str, ns: str) -> SentTree | None:

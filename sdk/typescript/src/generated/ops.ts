@@ -2172,6 +2172,10 @@ export interface CodeEditReadSite {
 
 export interface CodeSymbolOutput {
   audience?: string | null;
+  overlay_unused?: OverlayUnused[];
+  overlay_changes?: OverlayChangeWire[];
+  overlay_changes_more?: number;
+  overlay_changes_known?: boolean;
   lead?: Array<Record<string, unknown>>;
   definitions: CodeUnit[];
   lessons_left_out?: number;
@@ -2197,6 +2201,8 @@ export interface CodeSymbolOutput {
   names_not_read?: string[];
   names_not_listed?: number;
   read_sources?: CodeEditReadSource[] | null;
+  overlay?: boolean;
+  overlay_head_sha?: string;
 }
 
 export interface CodeEnclosingInput {
@@ -2785,6 +2791,9 @@ export interface CodeOutlineInput {
   reply_set?: string | null;
   include_lessons?: boolean;
   lesson_namespaces?: string[];
+  working_files?: Record<string, string>;
+  working_deleted?: string[];
+  working_diff?: string;
   org?: string;
   namespace?: string;
   agent?: string;
@@ -2798,6 +2807,10 @@ export interface CodeOutlineInput {
 
 export interface CodeOutlineOutput {
   audience?: string | null;
+  overlay_unused?: OverlayUnused[];
+  overlay_changes?: OverlayChangeWire[];
+  overlay_changes_more?: number;
+  overlay_changes_known?: boolean;
   lessons?: CodeLesson[];
   lessons_left_out?: number;
   path: string;
@@ -2814,6 +2827,9 @@ export interface CodeOutlineOutput {
   head_truncated?: boolean;
   as_of?: Record<string, unknown>;
   trace_run_id?: string;
+  overlay?: boolean;
+  overlay_head_sha?: string;
+  overlay_note?: string;
 }
 
 export interface CodePathGuardsInput {
@@ -4047,6 +4063,9 @@ export interface CodeSymbolInput {
   reply_offset?: number | null;
   reply_item_offset?: number | null;
   reply_set?: string | null;
+  working_files?: Record<string, string>;
+  working_deleted?: string[];
+  working_diff?: string;
   org?: string;
   namespace?: string;
   agent?: string;

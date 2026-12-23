@@ -160,21 +160,33 @@ def demote_member_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return top + deep
 
 
+def rank_named(rows: list[dict[str, Any]], name: str) -> list[dict[str, Any]]:
+    """The definitions of `name`, in the order the lookup sorts them, with those in tests,
+    examples and generated files last and, for a bare name, members after top-level
+    declarations."""
+    if "::" not in name:
+        rows = demote_member_rows(rows)
+    return demote_generated_paths(demote_noise_paths(rows))
+
+
 def collapse_outline_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Source-ordered outline rows, one per (qualified_name, start_line):
     the row with the widest extent wins the span, and `tier` is 'scip' when
     ANY tier-scip row named the declaration at that line. The signature
     keeps its own tier so the formatter can distinguish a real empty
-    parameter list from a compiler placeholder."""
+    parameter list from a compiler placeholder. `parsed` says that the parser
+    has a row there too: a compiler row alone can be one of an older file."""
     best: dict[tuple[str, int], dict[str, Any]] = {}
     order: list[tuple[str, int]] = []
     for r in rows:
         key = (str(r.get("qualified_name") or ""), int(r.get("start_line") or 0))
         cur = best.get(key)
+        parsed = str(r.get("tier")) != "scip"
         if cur is None:
-            best[key] = {**r, "signature_tier": r.get("tier")}
+            best[key] = {**r, "signature_tier": r.get("tier"), "parsed": parsed}
             order.append(key)
             continue
+        cur["parsed"] |= parsed
         if int(r.get("end_line") or 0) > int(cur.get("end_line") or 0):
             tiers = (str(cur.get("tier")), str(r.get("tier")))
             tier = "scip" if "scip" in tiers else str(r.get("tier") or "")

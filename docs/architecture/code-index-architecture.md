@@ -712,8 +712,8 @@ the load of the overlay: a hop adds none. If one fails, the parsed edges answer 
 ### The edited files of a checkout
 
 `working_files`, `working_deleted` and `working_diff` carry a checkout's edits, which belong
-to no pull request, to `code.callers`, `code.callees`, `code.impact`,
-`code.verify_citations` and `code.review_brief`
+to no pull request, to `code.symbol`, `code.outline`, `code.callers`, `code.callees`,
+`code.impact`, `code.verify_citations` and `code.review_brief`
 ([how to ask](../features/code-index/freshness.md#ask-with-your-edited-files)). They become
 the request's `PostImage`, of kind `working`, and take the path of the section above.
 
@@ -725,6 +725,17 @@ the request's `PostImage`, of kind `working`, and take the path of the section a
   share 1.0 s (`WORKING_PARSE_WINDOW_S`), and a request stops waiting at its end, since a
   coding agent's hook waits a few seconds at most. What still runs then ends on its pool and
   is kept by path and content: the next ask has it, or waits for the same job while it runs.
+- **Definitions.** `sent_lookup` (`server/code/app/symbol/sent.py`) answers `code.symbol`: a
+  definition of a sent file is a symbol of its parse, and no index row or chunk of the file
+  gives a line or a body. The index row of the same name and signature, else of the same
+  qualified name, lends its ids, so what is kept under them (history, tests, callers) is
+  still found, and those reads get the index row itself. In another file only a row of the
+  very same name does, since a file-local name can be another function's there. A move is
+  measured from the line the index row starts at, which for a compiler row is the line of
+  the name. A definition the index has and the text does not is left out of the answer. One
+  that only the compiler tier has, such as a function a macro defines, is in no parse, so its
+  loss is not reported and the changes are unknown. `code.outline` lists the parse, and
+  reads the index's outline only to name the changes.
 - **Citations.** `replace_sent` (`server/code/app/citations.py`) takes the rows of each sent
   or deleted file out of what every namespace's read found and puts the sent text's own in
   their place, so a file the edits delete is not found in the base namespace either. A
@@ -3005,7 +3016,7 @@ the answer's `as_of.commit`. `code.symbol`, `code.callers`, `code.callees` and
 minutes after the index moved on a line can name a file that no longer differs, or miss
 one that does.
 
-There is no overlay of local content on the index: a file the checkout changed runs where
+The hook lays no local content over the index: a file the checkout changed runs where
 it is, and the index answers only what it holds as it is. A refusal names `asOf`, says the
 call ran nowhere, and ends with how to run it anyway; the identical call within ten
 minutes runs (`repeat_allowed`).

@@ -546,8 +546,10 @@ async def _leg(
     base: dict[str, Any],
     d: dict[str, Any],
     claim: ch.BestEffortClaim,
-    pin: at_commit.AtCommit | None = None,
+    pin: at_commit.AtCommit | None,
+    answers: dict[str, Any],
 ) -> dict[str, Any]:
+    """The compact answer of the leg `name`; the op's own goes into `answers`."""
     op, fields, compact = LEGS[name]
     model, handler = _ops()[op]
     try:
@@ -586,6 +588,7 @@ async def _leg(
             at_commit.merges_held(pin, _merge_shas(name, out), op=op),
         )
         view = View(files, merges)
+    answers[name] = out
     return compact(out, view)
 
 
@@ -658,10 +661,13 @@ def unread_of(lead: list[dict[str, Any]]) -> str:
 
 class Block(NamedTuple):
     """The `lead` block's entries, and whether a leg ran: one held a lane slot or ran until
-    the wall. Only a block that ran prices its call by the block's shape."""
+    the wall. Only a block that ran prices its call by the block's shape. `callers` is the
+    code.callers output behind the entry, None when that leg did not answer: the entry leaves
+    out what a request's edited files changed."""
 
     entries: list[dict[str, Any]]
     ran: bool
+    callers: Any = None
 
 
 async def definition_leads(
@@ -701,10 +707,13 @@ async def definition_leads(
     tasks: dict[str, asyncio.Future[dict[str, Any]]] = {}
     deadline = time.monotonic() + wall + _MARGIN_S
     width = asyncio.Semaphore(call_slots())
+    answers: dict[str, Any] = {}
     claims = {name: ch.BestEffortClaim(_slots(), deadline=deadline, width=width) for name in LEGS}
     with _unshaped():
         for name in LEGS:
-            tasks[name] = asyncio.ensure_future(_leg(name, base, picked, claims[name], pin))
+            tasks[name] = asyncio.ensure_future(
+                _leg(name, base, picked, claims[name], pin, answers)
+            )
             tasks[name].add_done_callback(retrieved)
     try:
         await asyncio.wait(tasks.values(), timeout=wall)
@@ -721,4 +730,4 @@ async def definition_leads(
         if why != "":
             degradations.partial(op_name, f"lead_{name}_unread", why)
     ran = any(c.held for c in claims.values()) or any(t.cancelled() for t in tasks.values())
-    return Block([entry], ran)
+    return Block([entry], ran, answers.get("callers"))
