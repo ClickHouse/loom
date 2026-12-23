@@ -221,19 +221,21 @@ read its answer. Loom then serves only what both the caller and that audience ma
 so a reply posted to a channel draws on nothing a member of the channel could not open
 (`server/auth/reach.py`).
 
-| Audience                        | Reads                                                                                                                                         |
-| ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `user:<handle>`, `user:<email>` | That person's reach: their direct grants, the collections they, their groups, `everyone` and `public` read, and the org-readable repositories |
-| `group:<id>`                    | The collections the group, `everyone` and `public` read, and the org-readable repositories                                                    |
-| `everyone`                      | The collections `everyone` and `public` read, and the org-readable repositories                                                               |
-| `public`                        | The collections `public` reads                                                                                                                |
+| Audience                        | Reads                                                                                                                                                                                                                      |
+| ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `user:<handle>`, `user:<email>` | That person's reach: their direct grants, the collections they, their groups, `everyone` and `public` read, the org-readable repositories, and the repositories whose audience grants name one of their groups or `public` |
+| `group:<id>`                    | The collections the group, `everyone` and `public` read, the org-readable repositories, and the repositories whose audience grants name the group or `public`                                                              |
+| `everyone`                      | The collections `everyone` and `public` read, the org-readable repositories, and the repositories whose audience grants name `public`                                                                                      |
+| `public`                        | The collections `public` reads, and the repositories whose audience grants name `public`                                                                                                                                   |
 
 An org-readable repository counts for an audience only while neither its entry nor its
-directory row restricts it, as the gate decides: a restricted one reaches a person
-audience only through that person's direct grant on it. A repository branch that takes
-its trunk's readers is read by every audience that reads the trunk. A narrowed read
-whose directory cannot be read answers 503 `audience_directory_unread`, a retryable
-refusal, and serves nothing.
+directory row restricts it, as the gate decides. A restricted one reaches a person
+audience through that person's direct grant on it, or through its audience grants naming
+one of their groups, and a group audience through its audience grants naming that
+group; it never reaches `public`. A repository branch that takes its trunk's readers is
+read by every audience that reads the trunk. A narrowed read whose directory, or whose
+repositories' audience grants, cannot be read answers 503 `audience_directory_unread`, a
+retryable refusal, and serves nothing.
 
 A request names the audience in the op's `audience` field or, over HTTP, the
 `X-Loom-Audience` header; a token can be bound to one by its `aud_principal` claim, and
@@ -294,8 +296,9 @@ refuses whatever it names, reads for no audience on either transport: its audien
 not looked up, so no `audience_unresolved` tells it whether a group has a member or a
 person exists, and over MCP the audience does not address the call. The gate refuses it
 on the namespace it names or the one filled in, in the words of a namespace that does
-not exist (`AUTH_INSUFFICIENT`), never as having nothing to search. A token pinned to
-one user's rows is served on any content read and on the download only under
+not exist (`AUTH_INSUFFICIENT`), never as having nothing to search. The person erasure's
+preview and export are refused 403 `grants_only` by name instead. A token pinned
+to one user's rows is served on any content read and on the download only under
 `user:<the person it reads as>`, spelled as the request names that person (the token's
 subject, or `X-Loom-On-Behalf-Of`); any other audience is refused `audience_user_rows`
 before it is looked up, so the refusal is the same whether whom it names exists. Another
@@ -316,7 +319,33 @@ with `audience_unsupported`: the primer is the caller's own. A bot registered wi
 | 403 `audience_user_rows`             | The request names an audience and a user's rows, or its token is pinned to one user and the audience is not `user:<the person it reads as>`                                                                                             |
 | 403 `audience_unsupported`           | The op, a route outside the op endpoint or an MCP request cannot keep its answer to the audience                                                                                                                                        |
 | 403 `assistant_audience_unsupported` | `assistant.ask` and the chat route, for an audience that narrows, an audience-bound token, and on the chat route any `X-Loom-Audience` header; an audience naming the caller is served, but to a bot registered with `require_audience` |
-| 503 `audience_directory_unread`      | The namespace directory, which decides the repositories the audience reads, could not be read                                                                                                                                           |
+| 503 `audience_directory_unread`      | The namespace directory or the repositories' audience grants, which decide the repositories the audience reads, could not be read                                                                                                       |
+
+### Audiences and code
+
+A repository is read under an audience by its maintainers' or its operator entry's
+choice, not by a grant: its `audience_grants` names the groups and `public` it is served
+to ([audience grants](../features/code-index/repositories.md#audience-grants)). A
+repository served to `public` is served to every group, to `everyone` and to each
+person too, as a collection `public` reads is, and one served to a group is served to
+each of its members. The org-readable repositories are served to every audience
+of the org; a branch that takes its trunk's readers is served as its trunk is; `public`
+is never served from a restricted repository. Each process holds an org's grants as one
+grant-cache value, dropped on a change in the org within the watermark poll, and narrows
+a repository's stored grants by its own operator entry at once
+(`server/code/app/repo_audience.py`). A table that cannot be read refuses the read with
+503 `audience_directory_unread` rather than guess.
+
+`code.search` over several namespaces, or a repository group, under an audience searches
+only those the audience reads, after checking the whole list, with the namespace the
+request names or the deployment's default, on the caller's own grants: a namespace the
+caller cannot read is still refused, and one the audience does not read is never refused
+for the audience, whatever its place in the list. The others are counted, not searched:
+one statement counts their lexical candidates, at most the lexical leg's pool of each,
+and the answer's `coverage.withheld.audience` carries the count, a lower bound since the
+vector leg's candidates are not counted. The code leg is `partial` with reason
+`audience` either way, and `withheld.audience` is left out when the count finds none or
+does not finish inside the fan-out's deadline.
 
 Every replica narrows a read by its audience once every live process runs the build
 that does; `ops.capabilities` reports `audience: enforced` from then, and `pending`

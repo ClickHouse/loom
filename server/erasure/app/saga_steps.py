@@ -570,8 +570,9 @@ async def _step_revoke_grants_by_user(org: str, user_id: str) -> int:
 
 async def _step_delete_consents_by_user(org: str, user_id: str) -> int:
     """The consents naming the user under any of their spellings, as the person who gave
-    one or as the operator who revoked it: each unended one revoked, then every version
-    deleted. Returns the rows deleted."""
+    one or opted out of a group consent, the org admin who set a group consent, or the
+    operator who revoked one: each unended one revoked, then every version deleted.
+    Returns the rows deleted."""
     return await _delete_consents(
         org, CONSENT_PERSON, {"spellings": await folded_spellings(org, user_id)}
     )
@@ -1485,7 +1486,10 @@ async def record_held_waits(
     version, and a `done` row stays done. `before`: a replay's bound, the second after
     the one its erasure completed in; a held head a delivery still owes is recorded only
     when the erasure covered it, by its last commit or by its writer and the times of
-    its text, its names and its first commit (`held_scope`). The rows written."""
+    its text, its names and its first commit, or, for a user's scope, when another
+    writer wrote it, it does not name the user and a row of the user's is stored at its
+    address, in ClickHouse or as a delivery not yet settled in Postgres (`held_scope`).
+    The rows written."""
     from server.erasure.app import hold_waits
     from server.knowledge.app import legal_holds
 

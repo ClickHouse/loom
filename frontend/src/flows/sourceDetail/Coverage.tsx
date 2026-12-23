@@ -7,6 +7,7 @@ import {
   containerStateWords,
   linkCounts,
   okChannelNames,
+  proposeLine,
   slackChannelsOf,
   slackFollowLine,
   teamLine,
@@ -54,15 +55,16 @@ export interface ChannelControls {
  *  repeats), then its channels, each with when reading started, the day it reads back to,
  *  the oldest day Slack returned, the copies kept that Slack no longer returns, the copies
  *  the reader may read, how its members were read and what its status means, then how far
- *  Loom follows Slack's deletions and edits, and the notice with the channels it reads,
- *  followed ones included. The place's administrator reads a stopped channel again, and
- *  removes a deleted one from the source. */
+ *  Loom follows Slack's deletions and edits, the propose item's patterns and counts, and
+ *  the notice with the channels it reads, followed ones included. The place's
+ *  administrator reads a stopped channel again, and removes a deleted one from the source. */
 function SlackChannelsSection({ detail, controls }: { detail: KnowledgeSourceDetail; controls: ChannelControls }) {
   const { busy, expired, headingId, rowRef, onReadAgain, onRemove } = controls;
   const channels = slackChannelsOf(detail);
   const follow = slackFollowLine(detail.sync);
   const old = detail.sync.slack_old_reply_edits_reflected_at;
   const listing = channels.find((c) => c.listing_state)?.listing_state;
+  const proposing = proposeLine(detail.propose);
   return (
     <section className="space-y-2">
       <SectionHeading label="Channels" level={4} count={channels.length} id={headingId} focusable />
@@ -123,6 +125,7 @@ function SlackChannelsSection({ detail, controls }: { detail: KnowledgeSourceDet
           <p>{SLACK_NOT_YET_REREAD}</p>
         )}
         {old && <p>Edits of replies in threads quiet for more than 7 days are reflected up to {listTimeTitle(old)}.</p>}
+        {proposing && <p>{proposing}</p>}
       </div>
       <SlackNotice
         notice={detail.notice ?? ""}

@@ -22,6 +22,7 @@ from server.settings import settings
 ORG, NS, MIRROR = "acme", "team", "acl-" + "a" * 24
 SID = "22222222-2222-4222-8222-222222222222"
 SECRET, QUIET, WAITING, CAPPED = "G0SEEDED01", "G0SEEDED02", "G0SEEDED03", "G0SEEDED04"
+PENDING = "pending_notice"
 MEMBER = to_json(AccessList(emails=("member@example.com",)))
 OTHER = to_json(AccessList(emails=("other@example.com",)))
 
@@ -54,6 +55,10 @@ def _row(namespace: str, channel: str, access_json: str, documents: int) -> dict
 
 async def _unasked(src: KnowledgeSource) -> bool:
     raise AssertionError("no source of private channels: no admin check")
+
+
+async def _unasked_role(src: KnowledgeSource) -> bool:
+    raise AssertionError("no source with a propose item: no admin role check")
 
 
 class _Plan:
@@ -135,7 +140,9 @@ async def _view(
     async def is_admin(s: KnowledgeSource) -> bool:
         return admin
 
-    seen = await source_items_view.read(ORG, NS, [src], admin=is_admin, op="knowledge.source.list")
+    seen = await source_items_view.read(
+        ORG, NS, [src], admin=is_admin, admin_role=_unasked_role, op="knowledge.source.list"
+    )
     return seen.view(src, channels)
 
 
@@ -278,7 +285,9 @@ async def test_each_source_of_private_channels_is_asked_for_its_own_admin(world)
         return s.access == "namespace"
 
     waiting = KnowledgeSourceChannel(id=WAITING, name="seeded-waiting", follow="pending_notice")
-    seen = await source_items_view.read(ORG, NS, [ATTESTED, members], admin=admin, op="op")
+    seen = await source_items_view.read(
+        ORG, NS, [ATTESTED, members], admin=admin, admin_role=_unasked_role, op="op"
+    )
     assert asked == ["chat", "chat-two"]
     attested = seen.view(ATTESTED, [*CHANNELS, waiting])
     assert attested.visibility == {SECRET: "full", QUIET: "full", WAITING: "name_only"}
@@ -317,7 +326,9 @@ async def test_channel_items_alone_are_judged_by_their_id(world) -> None:
 
 
 async def test_a_public_source_asks_no_admin_and_prepares_no_plan(world) -> None:
-    seen = await source_items_view.read(ORG, NS, [PUBLIC], admin=_unasked, op="op")
+    seen = await source_items_view.read(
+        ORG, NS, [PUBLIC], admin=_unasked, admin_role=_unasked_role, op="op"
+    )
     view = seen.view(PUBLIC, CHANNELS)
     assert view.visibility == {SECRET: "full", QUIET: "full"}
     assert view.documents == {SECRET: 4, QUIET: 1} and view.shows_follow_names is True
@@ -326,14 +337,65 @@ async def test_a_public_source_asks_no_admin_and_prepares_no_plan(world) -> None
 
 async def test_a_namespace_with_no_chat_source_reads_nothing(world) -> None:
     folder = KnowledgeSource(ORG, NS, "drive", "gdrive", SID, access="mirrored")
-    seen = await source_items_view.read(ORG, NS, [folder], admin=_unasked, op="op")
+    seen = await source_items_view.read(
+        ORG, NS, [folder], admin=_unasked, admin_role=_unasked_role, op="op"
+    )
     assert (seen.plan, seen.counts, world["prepared"], world["read"]) == (None, {}, 0, [])
 
 
 async def test_a_count_read_for_the_list_is_one_per_namespace(world) -> None:
     other = _source("", name="chat-two", sid="33333333-3333-4333-8333-333333333333")
-    seen = await source_items_view.read(ORG, NS, [PUBLIC, other], admin=_unasked, op="op")
+    seen = await source_items_view.read(
+        ORG, NS, [PUBLIC, other], admin=_unasked, admin_role=_unasked_role, op="op"
+    )
     assert world["read"] == [NS] and set(seen.counts) == {SID}
+
+
+async def test_an_offer_of_a_propose_item_is_named_to_an_admin_and_hidden_from_others(
+    world,
+) -> None:
+    """Fails when a channel a propose item offered, which no turn reads yet, is shown to
+    a reader who cannot confirm it, or counted for an admin who can, one waiting for its
+    notice again after it changed included."""
+    proposing = KnowledgeSource(
+        ORG, NS, "chat", "slack", SID, items=[{"type": "propose", "include": ["seeded-*"]}]
+    )
+    offers = {WAITING: "proposed", "C0SEEDED04": "awaiting_member", "C0SEEDED05": PENDING}
+    channels = [
+        *CHANNELS,
+        *(
+            KnowledgeSourceChannel(id=cid, name=cid.lower(), follow=state, origin="propose")
+            for cid, state in offers.items()
+        ),
+        # The follow item's waiting channel of the same source: the container rule.
+        KnowledgeSourceChannel(id="C0SEEDED06", name="seeded-six", follow=PENDING, origin="follow"),
+    ]
+
+    async def role(answer: bool) -> Any:
+        async def asked(src: KnowledgeSource) -> bool:
+            assert src is proposing
+            return answer
+
+        return asked
+
+    for answer, shown in ((True, "name_only"), (False, "hidden")):
+        seen = await source_items_view.read(
+            ORG, NS, [proposing], admin=_unasked, admin_role=await role(answer), op="op"
+        )
+        view = seen.view(proposing, channels)
+        assert view.proposals is answer
+        assert view.visibility == {
+            SECRET: "full",
+            QUIET: "full",
+            **dict.fromkeys(offers, shown),
+            "C0SEEDED06": "full",
+        }
+        assert view.documents == {SECRET: 4, QUIET: 1, "C0SEEDED06": 0}
+    world["platform"] = True
+    seen = await source_items_view.read(
+        ORG, NS, [proposing], admin=_unasked, admin_role=_unasked_role, op="op"
+    )
+    assert seen.view(proposing, channels).visibility[WAITING] == "name_only"
 
 
 def test_channels_and_items_are_projected_as_their_view_says() -> None:

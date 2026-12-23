@@ -1201,7 +1201,8 @@ def test_deadline_joins_blocked_tool(offline: list, monkeypatch: pytest.MonkeyPa
                 ticket, [{"role": "user", "content": "policy"}], runtime.Answer()
             ):
                 pass
-        assert closed == [True]
+        # Both reads of the host plan, sent together, are joined.
+        assert closed == [True, True]
 
     asyncio.run(scenario())
 
@@ -1934,7 +1935,8 @@ def test_tool_limit_counts_host_context_before_any_model(offline, monkeypatch):
     monkeypatch.setattr(model, "model_for", lambda *_: pytest.fail("model sent"))
     with pytest.raises(AssistantUpstreamError, match="tool budget"):
         run()
-    assert [name for name, _ in offline] == ["loom_memory_search"]
+    # Every call of the plan is checked before any is sent: a plan past the budget sends none.
+    assert offline == []
 
 
 def test_reported_output_above_the_token_cap_refuses(offline, monkeypatch):
@@ -2096,7 +2098,8 @@ def test_tool_failure_records_no_receipt_and_withholds_done(offline, monkeypatch
         ]
 
     asyncio.run(scenario())
-    assert len(attempted) == (1 if origin == "host_context" else 3)
+    # The host plan's two reads are sent together.
+    assert len(attempted) == (2 if origin == "host_context" else 3)
     assert len(turns) == (0 if origin == "host_context" else 1)
 
 

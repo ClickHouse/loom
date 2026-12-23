@@ -682,3 +682,38 @@ def test_a_bot_keeps_its_token_when_a_renewal_refuses_the_runner_s_request_token
     login._renew_at = 0  # due for renewal, and not yet run out
     assert login.token() == "t1"
     assert runner.bearers == ["Bearer job-bearer"] and len(token_endpoint) == 1
+
+
+def test_a_person_assertion_names_the_person_and_the_server_takes_it(monkeypatch) -> None:
+    """The SDK's person assertion is the bot's key over the person's address, with the
+    header the server tells it from a client assertion by."""
+    import jwt as pyjwt
+
+    from server.auth import machines
+
+    endpoint = "https://loom.example/oauth/token"
+    private, public = machines.generate_key()
+    login = machine.MachineLogin(
+        "https://loom.example", "triage-bot", key_source=("LOOM_CLIENT_KEY", private.decode())
+    )
+    monkeypatch.setattr(login, "_audience_of_assertion", lambda: endpoint)
+    assertion = login.person_assertion("Ada@Example.com")
+    assert pyjwt.get_unverified_header(assertion)["typ"] == "loom-person+jwt"
+    claims = pyjwt.decode(assertion, options={"verify_signature": False})
+    assert (claims["iss"], claims["sub"], claims["aud"]) == (
+        "triage-bot",
+        "Ada@Example.com",
+        endpoint,
+    )
+    assert claims["exp"] - claims["iat"] <= 300
+    bot = {"name": "triage-bot", "public_keys": machines.public_jwks(public)}
+    assert machines.verify_person_assertion(assertion, bot, [endpoint]).email == "ada@example.com"
+    # The client assertion carries no such header, and the server takes it as no person's.
+    client = login.client_assertion()
+    assert "typ" not in pyjwt.get_unverified_header(client) or (
+        pyjwt.get_unverified_header(client)["typ"] != "loom-person+jwt"
+    )
+    with pytest.raises(machines.Refused):
+        machines.verify_person_assertion(client, bot, [endpoint])
+    with pytest.raises(AuthInvalid, match="needs the bot's key"):
+        machine.MachineLogin("https://loom.example", "ci-bot").person_assertion("ada@example.com")

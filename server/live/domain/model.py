@@ -550,6 +550,10 @@ class Leg:
     locator: str = ""
     # Answer the call's estimate and read no data; never answered from or kept in the cache.
     estimate_only: bool = False
+    # The namespace the leg's `live.leg` audit row is filed under; '' files it under the
+    # registration's. A permission recheck files it under the copy's mirror, which no
+    # token reads.
+    audit_namespace: str = ""
 
 
 @dataclass(frozen=True, slots=True)

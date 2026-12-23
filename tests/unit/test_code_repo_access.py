@@ -27,6 +27,19 @@ from server.tracker.app import binding
 from tests.unit.claims_fake import MemoryClaims
 from tests.unit.not_public import NOT_PUBLIC, NotPublic, not_public, unfiltered_lines
 
+
+@pytest.fixture(autouse=True)
+def _no_audience_grants(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No repository here names an audience: a restriction reads its stored audience
+    grants, and finds none."""
+    from server.code.store.index import code_repo_audience
+
+    async def none(org: str, namespace: str) -> None:
+        return None
+
+    monkeypatch.setattr(code_repo_audience, "read_one", none)
+
+
 ORG = "clickhouse"
 
 

@@ -164,6 +164,12 @@ def register_bot_cli(sub: Any) -> None:
         "identity.members_in; repeatable",
     )
     p_create.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Save nothing: print, for each --reads-as label, each source that maps it, the "
+        "principals it maps to there and how many of the source's copies each list names",
+    )
+    p_create.add_argument(
         "--replace",
         action="store_true",
         help="Replace a bot of the same name; its earlier tokens end",
@@ -263,6 +269,10 @@ def _print_created(args: argparse.Namespace, bot: Machine, replaced: Machine | N
 
 
 def _cmd_create(args: argparse.Namespace) -> int:
+    return _dry_run(args) if args.dry_run else _create(args)
+
+
+def _create(args: argparse.Namespace) -> int:
     from server.auth import revocation
     from server.auth.grant_claims import NotClaimed
     from server.core.errors import GrantBusyError
@@ -309,6 +319,52 @@ def _cmd_create(args: argparse.Namespace) -> int:
         return 0
 
     return run_connected(_run, orgs=(args.org,))
+
+
+def _dry_run(args: argparse.Namespace) -> int:
+    """What the bot's --reads-as labels would read as, as `bots.create`'s dry run answers
+    it with no view to cut; nothing is saved."""
+    from server.identity.app import account_admin
+    from server.knowledge.app import source_reads_as
+
+    try:
+        labels = account_admin.labels_checked(args.reads_as)
+    except ValueError as e:
+        return _fail(str(e))
+    if not labels:
+        return _fail("--dry-run shows what --reads-as labels read as: name at least one")
+
+    async def _run(ch: Any) -> int:
+        mapped, complete = await source_reads_as.preview(
+            args.org, labels, hidden=[], scope="", scope_params={}
+        )
+        for row in mapped:
+            print(f"  {row['label']}:" + ("" if row["sources"] else " mapped on no source"))
+            for src in row["sources"]:
+                print(f"    {src['namespace']}/{src['name']}")
+                for t in src["targets"]:
+                    print(f"      {t['target']}  {_counted(t)}")
+        if not complete:
+            print("  ! more sources map these labels than this lists")
+        return 0
+
+    return run_connected(_run, orgs=(args.org,))
+
+
+# Why a dry run counts no copy for a target, by its `refused`: it admits nothing.
+_REFUSED = {
+    "reads_as_person": "a person: admits nothing",
+    "unchecked": "not checked: admits nothing until its lookup answers",
+}
+
+
+def _counted(target: dict[str, Any]) -> str:
+    """A dry run's target as printed: its copies, or why it has none or was not counted."""
+    if refused := target.get("refused"):
+        return _REFUSED[refused]
+    if (n := target["items"]) is None:
+        return "not counted: past what one dry run reads"
+    return f"{n} item" if n == 1 else f"{n} items"
 
 
 def _drop(key_file: str | None) -> None:

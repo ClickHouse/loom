@@ -13112,7 +13112,8 @@ in ClickHouse as before.
      N copies the narrowing flags into the bot's tokens as the `bot_flags` claim, only
      when one is set, so an unflagged bot's token is the same on both builds and either
      serves the other's. N serves a grants-only token (`grants_only`) by refusing its
-     content reads as missing namespaces and every other call, and refuses a token with
+     content reads as missing namespaces and every other call, the person erasure's
+     preview and export among them, 403 `grants_only`, and refuses a token with
      any other flag, or one it cannot read, with 503 `AUTH_UNAVAILABLE`
      (`reason: bot_flags_pending`, `Retry-After: 30`) before any read;
      `ops.capabilities.bot_flags` and `/v1/whoami` answer `pending`. N-1 ignores the
@@ -15373,7 +15374,169 @@ in ClickHouse as before.
      operator step, and a rollback needs none.
      `tests/unit/test_same_text_write_time.py` checks N's side.
 
-674. **An org admin change and an org's default retention say whether the call changed
+674. **A search's live access recheck, and a fresh read that shows access neither way**
+     (no migration; wire change; `permission_recheck`, `fresh.verify`). N's
+     `knowledge.search` and `search.query` take `recheck_permissions`. N-1 names it in
+     `ignored_args`, which the Python SDK raises as `NotAppliedError`, and serves every
+     hit as last synced with no `coverage.rechecked` or `recheck_unavailable`. A
+     `search.query` listing ordered by date that N parks keeps the call's arguments in
+     its note, `recheck_permissions` among them, and N rechecks the top of what each
+     later page lists past the cursor. N-1 reads a parked note's arguments without
+     checking for unknown keys, so a later page N-1 serves is not rechecked, names nothing
+     in `ignored_args` and carries no `rechecked`; N serves a listing N-1 parked as N-1
+     does, its arguments holding no `recheck_permissions`. N's `knowledge.get` with
+     `fresh` serves as stored a mirrored copy whose current access the source shows
+     neither way: a list the source withheld, access evidence that cannot be read, or a
+     shared source's credential the upstream refused for the item answer
+     `fresh_unavailable: "unavailable"`, and a shared source's copy of a kind whose
+     reader reads no access list answers `no_binding` with no upstream call. N-1 answers
+     each of them `found: false`, as for a caller the item's list leaves out, so a client
+     can read the copy from N and not from N-1 until every replica runs N; a copy whose
+     current list leaves the caller out answers `found: false` on both. N files a
+     recheck's `live.leg` audit row under the copy's mirror, which only N's
+     `LoomPermissionRecheckFailing` gauge reads, and N-1 files none. A recheck's outcomes
+     live in its request's memory alone, so a rollback needs no step: N-1 ignores the
+     `recheck_permissions` of the notes N parked until they expire after
+     `search_page_ttl_s`, and the rows N filed under mirrors stay for the audit log's
+     retention, read by nothing. `tests/unit/test_permission_recheck.py`,
+     `tests/unit/test_parked_recent.py`, `tests/unit/test_live_fresh.py` and
+     `tests/integration/test_permission_recheck.py` check N's side; the mixed-version gate
+     checks that each build applies `recheck_permissions` or names it in `ignored_args`
+     on both ops over HTTP and MCP's `loom_op`, and does not check a parked listing or
+     `knowledge.get`.
+
+675. **An org admin's group consent lets a bot read as the group's members once every
+     process reads consents by kind and checks membership** (`351_group_consents.sql`;
+     `consent.ADMIN_CONSENT_MIGRATION`). The migration adds `kind`, `group_name` and
+     `granted_by` to `loom.delegation_consents`; their defaults read as a person's own
+     consent, so a row N-1 writes stays one. N writes rows of kinds `admin_group` and
+     `opt_out`, and reads people's own consents by `kind`. N-1 reads every row as a
+     person's consent: it would list a group consent to an org admin as a consent of no
+     person, read a member's opt-out as their consent to the bot, and revoke both when the
+     bot is disabled, its tombstones dropping their kind. N mints a token under a group
+     consent with a `delegation_group` claim, which every request checks still names a
+     group of the person; N-1 ignores the claim and would serve the token after the person
+     left the group. So until `machines.fleet_at` says every live process runs migration
+     351, N writes no group consent or opt-out: `delegation.admin_consent.set`, and a
+     member's `delegation.revoke` of a group consent, answer 503 `OVERLOADED` with
+     `reason: rollout_incomplete` and `retry_after_s` 30. N answers the person-assertion
+     exchange (`subject_token_type` a jwt) with 503 `temporarily_unavailable` and
+     `Retry-After: 30` until then, before it spends either assertion. N-1 never meets a row
+     of the new kinds during the roll. It answers the three `delegation.admin_consent.*`
+     ops 404 and the person-assertion exchange `invalid_request`, which the SDKs read as a
+     server with no group consent and fall back to the consent link. N's user erasure of
+     the admin who set a group consent revokes its tokens before it deletes its rows. A
+     rollback first ends every group consent, or turns delegation off and waits 15
+     minutes, as `docs/operations/upgrades.md` says; N-1 then reads each member's opt-out
+     as a consent with no namespace, which grants nothing, and a disable of the bot or the
+     member's own approval of it on N-1 ends the opt-out.
+     `tests/unit/test_consent_exchange.py` checks the exchange's gate,
+     `tests/unit/test_delegation_admin_ops.py` and `tests/unit/test_delegation_manage.py`
+     the writes' gates, and `tests/unit/test_consent.py` that a person's consent is read by
+     kind; `scripts/gates/mixed_version.py` checks both builds' answers.
+
+676. **A Slack source's propose item** (`352_slack_name_rules_gate.sql`, no statement;
+     `SLACK_NAME_RULES_MIGRATION`). N-1 knows no propose item: its turn lists no public
+     channel and reads no channel an offer holds, and it keeps only the follow item's
+     entries and stopped ones, so its state write drops the offers, a source that also
+     holds a follow item has the propose item's read channels taken as followed ones,
+     and the copies of a channel read through the propose item are retired (restorable).
+     So N stores a propose item, on add or update, and takes `confirm_channels` on a
+     source that holds one, only once `machines.fleet_at` says every live process runs
+     the gate migration: until then the call answers 503 `OVERLOADED`
+     (`reason: "rollout_incomplete"`, `retry_after_s` 30) and writes nothing
+     (`source_gates.gate_of`). A call whose items after it hold no propose item is not
+     gated by it, so removing the item is accepted while N-1 serves. The state keys N
+     writes (`propose_listed_at`, `propose_tried_at`, `propose_read`, `propose_count`,
+     `propose_skipped_count`, `bot_name`) are kept by N-1's state writes, which keep
+     keys they do not know; N-1 clears `follow_confirmed` on a turn of a source with no
+     follow item, so an offer confirmed before such a turn is confirmed again. The entry
+     keys (`origin`, `proposed_since`, `in_channel`) go with the entries N-1 drops, and
+     an entry it keeps holds them as stored, since its `channel_entry` and
+     `stored_entry` keep a key they do not know, so N reads the entry as the propose
+     item's again. The answer fields (`propose`, `proposed_channels`, each channel's
+     `origin`, `proposed_since` and `hint`) and the work-list kind `channel_proposed`
+     are additive. Rolled back to N-1, remove each propose item first (`remove_items`);
+     under N again its channels are offered anew, and a read one restores its retired
+     copies once it is confirmed and read again.
+     `tests/unit/test_knowledge_source_slack_propose.py` checks the gate; the
+     mixed-version gate does not check this rule.
+
+677. **An erasure beside a legal hold keeps what the address of a held head not yet
+     published holds** (`steps_held._unpublished` and `steps_held._stored_at` under the
+     Postgres authority; no migration, no stored form, no step name): where a document
+     is held only through a head committed in Postgres and not yet published, N keeps
+     the originals that the versions ClickHouse stores at its address name, for a
+     user's erasure every stored version's and for a namespace's the stored head's.
+     At the address of a held head not yet published N also keeps an original that a
+     delivery not yet settled there names, any writer's.
+     Where another writer wrote that head and it does not name the user, N takes the
+     document as a held document of a user erasure's scope when a row of the user's is
+     stored at its address, in ClickHouse or as a delivery not yet settled in Postgres:
+     N's document steps skip the rows there, its record of held documents writes the
+     document's wait row, and the release of the hold erases them. A server of N-1
+     reads such a head as none of the user's scope and those originals as erasable.
+     Each step is checkpointed, and the record and the census run at every run of an
+     erasure, so for an erasure whose document steps N ran and that a server of N-1
+     resumes, that server's record writes no wait row for such an address and its
+     census counts the user's rows there while the head is not yet published. An
+     erasure N-1 began and N resumes is recorded by N. Once every server runs N,
+     request again each user or namespace erasure beside a legal hold that ran during
+     the rollout: the new request skips the held documents as N does and writes the
+     wait row of each, of a document whose head was published since as of one not yet
+     published, and the release of its hold erases the rows kept there. Both builds
+     store rows of one form, and a wait row N wrote is a row N-1's release leg reads as
+     any other, so a rollback needs no step of its own: an erasure that ran while the
+     builds were mixed is requested again the same way once every server runs N.
+     `tests/unit/test_held_statements.py`, `tests/unit/test_legal_holds_local_ch.py`,
+     `tests/integration/test_document_catalog_pg.py` and
+     `tests/integration/test_restore_reconcile.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+678. **The ordinary receipt table refuses a derived shadow's name**
+     (`353_read_receipts_reserved_names.sql`): N replaces the CHECK constraint
+     `ordinary_namespaces_only` on `loom.read_receipts` with one that refuses every
+     reserved name of `naming.not_reserved_sql`, a name that ends in `~derived` after at
+     least one character as well as a mirror's and a code store's, so an insert that
+     carries one is refused (code 469) with every row it holds. N-1 runs on N's schema
+     with the constraint and no insert of N-1 meets it. N-1 carries migration 350 and
+     picks an answer's store by the namespaces of its items, so an answer that carries an
+     item under a reserved name goes whole to `loom.read_receipts_private`
+     (`is_private_answer`). Its one ordinary insert that skips that choice, a
+     `code.catch_up` position (`note_catch_up`), is filed under the code namespace the
+     request reads, and `authz.check_authorized` refuses a reserved name there for every
+     caller. An erasure writes no receipt. A build before migration 350 files a
+     `~derived` name's receipts in the ordinary table, and no release is one: 1.4 ends at
+     migration 119 and has no receipt table. ClickHouse checks a constraint on an insert
+     only, so the rows already stored, merges, and the erasure and retention deletes of
+     both builds run as before. A rollback keeps the constraint, which N-1 never meets.
+     `tests/unit/test_read_receipts.py` checks N's side; the mixed-version gate does not
+     check this rule.
+
+679. **A repository names the audiences it is served to** (`354_repo_audience.sql`): the
+     migration adds `loom.code_repo_audience`, which no earlier build reads or writes. N
+     takes `audience_grants` on `code.repo.set_access`, lists it on `code.repos`, and
+     under an audience serves a repository besides the org-readable ones only when its
+     grants name that audience's group or `public`. N-1 names the field in
+     `ignored_args` and stores nothing, and under an audience serves no repository
+     beyond the org-readable ones, which is narrower. A restriction by N-1 leaves
+     `public` in the stored grants: N serves no restricted repository to `public`, and
+     N's next access change on it, an opening included, drops it. An operator entry's
+     `audience_grants` is written by N alone, once per configuration change, and only
+     from a newer `config_generation` than the stored one, so an N process still on the
+     older configuration never takes a change back; an equal generation with another
+     value applies only what both allow. Operators set audience grants once every
+     replica runs N ([upgrades](../operations/upgrades.md#repository-audience-grants)).
+     A rollback leaves rows nothing reads, holding audience labels and no content, and
+     N-1 serves narrower until N serves again.
+     `tests/unit/test_code_audience_domain.py`,
+     `tests/unit/test_repo_audience_config.py` and
+     `tests/unit/test_code_search_fanout.py` check N's side; the mixed-version gate
+     checks that N-1 names the field in `ignored_args` and stores no audience row, that
+     N stores it, and that N-1 then refuses a code search of the repository under that
+     group while serving the caller alone.
+
+680. **An org admin change and an org's default retention say whether the call changed
      anything** (no migration; no stored form but keys of an audit row's subject; wire
      change on `org.admin.add`, `org.admin.remove` and `org.set_retention`). N answers
      `changed` on each: false when the account already was an org admin of the org, when
@@ -15572,6 +15735,18 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   audience 400 `audience_required`, and reads one sent with an audience for that
   audience (`audience_required_bots_wait_for_the_fleet`, rule 666; skipped where the base
   build has the gate);
+- while a base build without the group consents migration serves, this build refuses an
+  org admin's group consent with a 503 `rollout_incomplete` and a 30-second retry, and a
+  bot's person-assertion exchange with a 503 `temporarily_unavailable` and a 30-second
+  retry; once the base build stops, this build sets the group consent and issues a member
+  of the group a token that names the group (`group_consent_across`, rule 675; skipped
+  where the base build has the migration);
+- a repository's `audience_grants` sent to `code.repo.set_access` is named in
+  `ignored_args` by a base build that does not know the field, which stores no audience
+  row, and this build stores it; the base build then refuses a code search of the
+  repository under that group, which it serves the caller alone
+  (`repo_audience_across`, rule 679; skipped where the base build declares the field,
+  and the search where it carries no audience gate);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build
   that does not know the reference kind serves the report without the reference and
@@ -15629,6 +15804,10 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   which counts the name the caller cannot read in `namespaces_unread_count`; a base
   build that does not know them names them in `ignored_args`, on which the Python SDK
   raises `NotAppliedError`, and answers no count (`named_namespaces_across`, rule 622);
+- `search.query` and `knowledge.search` with `recheck_permissions`, over HTTP and MCP's
+  `loom_op`, are applied by this build; a base build that does not know the field names
+  it in `ignored_args`, on which the Python SDK raises `NotAppliedError`
+  (`recheck_across`, rule 674; a base build that knows it answers as this build does);
 - `cost.summary` grouped by `model` on this build books the ledger row of an op each
   build served, which called no model, under `''`, and splits a row stored with
   `cost_by_model` into one row per model whose costs sum to the op's, counting the op,

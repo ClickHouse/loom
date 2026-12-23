@@ -105,6 +105,7 @@ from server.knowledge.domain.sources import (
     SYNC_STATE_COPY,
     SYNC_WORKER_ACTOR,
     KnowledgeSource,
+    MappedSource,
     WorkerSourceHistory,
     discovers_org_wide,
     id_list_config,
@@ -533,29 +534,49 @@ async def reads_as_rows(
     scope: str,
     scope_params: dict[str, Any],
     limit: int,
+    with_principals: bool,
     ch: _CHClient | None = None,
-) -> list[tuple[str, str, tuple[str, ...]]]:
-    """`(namespace, name, labels)` of the org's active sources whose `reads_as` mapping
-    names one of `labels`, by namespace and name, `limit` at most: each with the labels
-    its mapping names. No row of a namespace in `hidden`, nor of a collection `scope`
-    leaves out (`collection_clause`'s fragment and its `scope_params`; "" for every
-    collection), is read, so none decides the limit. No label reads nothing."""
+) -> list[MappedSource]:
+    """The org's active sources whose `reads_as` mapping names one of `labels`, by
+    namespace and name, `limit` at most, each with its id and the labels its mapping names,
+    read back as label names alone, which is all a listing of the labels needs; and
+    `with_principals`, its whole mapping as a reader takes it. No other column is read. No
+    row of a namespace in `hidden`, nor of a collection `scope` leaves out
+    (`collection_clause`'s fragment and its `scope_params`; "" for every collection), is
+    read, so none decides the limit. No label reads nothing."""
     if not labels:
         return []
     if pg.enabled():
         return await pg_sources.reads_as_rows(
-            org, labels, hidden=hidden, readable=_pg_readable(scope, scope_params), limit=limit
+            org,
+            labels,
+            hidden=hidden,
+            readable=_pg_readable(scope, scope_params),
+            limit=limit,
+            with_principals=with_principals,
         )
     not_hidden, bound = ch_params.none_of("namespace", hidden, "map_hidden")
     keys = f"JSONExtractKeys(options_json, '{READS_AS}')"
+    mapping = f", JSONExtractRaw(options_json, '{READS_AS}') AS mapping" if with_principals else ""
     rows = await (ch or _default_client()).query_all(
-        f"SELECT namespace, name, {keys} AS labels FROM {TABLE} FINAL "
+        f"SELECT namespace, name, source_id, {keys} AS labels{mapping} FROM {TABLE} FINAL "
         "WHERE org = {org:String} AND active AND NOT pending_delete "
         f"AND hasAny({keys}, {{labels:Array(String)}}) AND {not_hidden}{scope} "
         "ORDER BY namespace, name LIMIT {limit:UInt32}",
         params={**scope_params, "org": org, "labels": list(labels), **bound, "limit": limit},
     )
-    return [(str(r["namespace"]), str(r["name"]), tuple(r["labels"])) for r in rows]
+    return [
+        MappedSource(
+            str(r["namespace"]),
+            str(r["name"]),
+            str(r["source_id"]),
+            tuple(r["labels"]),
+            (stored_reads_as({READS_AS: json_object(str(r["mapping"]))}) or {})
+            if with_principals
+            else {},
+        )
+        for r in rows
+    ]
 
 
 async def active_sources_in(
