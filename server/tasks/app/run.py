@@ -140,9 +140,8 @@ LIKELY_USED = "memories_likely_used"
 RECALLED = "recalled_keys"
 # The fields of a report that are plain lists of memory keys.
 _KEY_FIELDS: Final = ("memories_used", "memories_misled", "memories_likely_used", "recalled_keys")
-# How long an answer waits for a person's private notes to be credited, for those labels to
-# land, or for the credit to be taken back. A label insert this call sends is not cut:
-# `ch_timeout_write_s` bounds it.
+# How long an answer waits for a person's private notes to be credited, or for the credit to
+# be taken back.
 # not a setting: only a store that is down takes longer
 _PRIVATE_WRITE_S: Final = 5.0
 # The metadata key that says who ends a run with a coding plugin's `environment`
@@ -1159,7 +1158,7 @@ async def _credit_private(
     labelled = counts.used_keys or counts.misled_keys or counts.likely_keys
     # The labels alone say what the run reported of a note: a report sent again and
     # `run.get` find them only once they landed.
-    if labelled and not await run_feedback.labels_landed(_PRIVATE_WRITE_S):
+    if labelled and not await run_feedback.labels_landed("run.complete"):
         degradations.partial("run.complete", "private_labels_pending")
     if counts.used:
         out._team_part = out.model_copy()

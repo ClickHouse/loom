@@ -157,7 +157,7 @@ settings:
 
   # Longest wait, ms, of the usage-event flusher's ticks and shutdown drain, the
   # write-mark timer's flush and the read-receipt sender's inserts, which no request
-  # waits on, except run.retract_credit, and a run.complete that names a private note,
+  # waits on, except run.retract_credit, and a run.complete that waits for its labels,
   # while a tick is already sending. [live]
   # ch_batched_insert_background_wait_max_ms: 200
 

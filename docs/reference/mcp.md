@@ -1079,7 +1079,7 @@ The default listing is 9 tools, 21,755 bytes (21.8 KB) and 5,438 tokens. The bud
 | --- | ---: | ---: | ---: | ---: |
 | Default: `core`, `standard` | 9 | 21,755 | 21.8 | 5,438 |
 | `core`, `compact` | 9 | 13,430 | 13.4 | 3,357 |
-| `core`, `full` | 9 | 102,741 | 102.7 | 25,685 |
+| `core`, `full` | 9 | 102,799 | 102.8 | 25,699 |
 | `core`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 17 | 35,619 | 35.6 | 8,904 |
 | `coding`, `standard` | 24 | 42,325 | 42.3 | 10,581 |
 | `coding`, `compact` | 24 | 29,661 | 29.7 | 7,415 |
