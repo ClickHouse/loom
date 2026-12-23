@@ -233,6 +233,9 @@ class MemoryGetOutput(
         # A row whose writer stated no evidence class pays no tokens for it.
         if not self.evidence_class:
             data.pop("evidence_class", None)
+        # Nor does a row that is about no file.
+        if not self.files:
+            data.pop("files", None)
         # A row whose upstream did not change, and every bulk_get entry, pays nothing either.
         if not self.upstream_changes:
             data.pop("upstream_changes", None)
@@ -412,6 +415,8 @@ class MemoryGetOutput(
     tags: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # Entity names stored on the row (lowercased), internal sentinels left out.
     entities: Annotated[list[str], CONTENT] = Field(default_factory=list)
+    # The repo files this memory is about; left out when it names none.
+    files: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # SHA-256 of the live value (canonical JSON); pass back as if_match_sha256
     # for a no-clobber update against the value THIS read saw.
     content_sha256: str = ""

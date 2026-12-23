@@ -24,7 +24,8 @@ Typed edges travel: export pages the namespace's live
 as `relates_to` frontmatter; import re-creates them with `memory.link`
 (`--no-links` skips either side). Provenance travels: the
 `loom:` block carries `source_class`, `sensitivity`, `superseded_by` and
-`valid_to`; `sensitivity: high` rows stay home unless `--include-high`.
+`valid_to`; `sensitivity: high` rows stay home unless `--include-high`. Pins and files
+travel: an import adds a pin the bundle marks and never takes one away.
 
 Import is `memory.set` per concept (under the writer each file records, or `--agent`), subject
 to conflict detection. A concept whose live row or pending proposal already holds
@@ -79,7 +80,9 @@ from server.core.naming import SENTINEL, fits_rule
 from server.memory.domain import okf_bundle as okf
 from server.memory.domain import okf_evidence as okf_ev
 from server.memory.domain import okf_lint
+from server.memory.domain.conflicts import canonical
 from server.memory.domain.edge_relations import canonical_edge
+from server.memory.domain.files import detect_value_files, normalize_files
 from server.memory.domain.graph_quality import canonical_entities
 from server.memory.domain.procedural_contract import retype_for
 from server.memory.domain.provenance import class_from_trace
@@ -121,6 +124,7 @@ _LIVE_FIELDS = [
     # a pending proposal is named among the keys that wait for a review, and a changed
     # concept is written to it as a proposal (`_set_body`)
     "status",
+    "pinned",
 ]
 # What memory.list does not return, or blanks for a high row (its hash and entities are
 # served by key only); read with memory.bulk_get.
@@ -1204,6 +1208,12 @@ def _concept_payload(c: okf.Concept, org: str, args: argparse.Namespace) -> dict
     """The memory.set body for one concept, identity included."""
     # A blank org (no token) is the one the server fills: unknown here, not a name.
     payload = okf.concept_to_memory(c, target_org=org or None, target_namespace=args.namespace)
+    # memory.set detects no file beside a list it is sent, so one that only the edited body
+    # names is added here.
+    if payload.get("files") and okf_lint.edited_since_export({"title": c.title}, c.body, c.loom):
+        payload["files"] = normalize_files(
+            [*payload["files"], *detect_value_files(payload["value"])]
+        )
     bundle_actor = okf.human_verified_actor(c)
     if bundle_actor:
         payload["tags"] = [*payload["tags"], f"okf:verified_by:{bundle_actor}"]
@@ -1237,12 +1247,13 @@ def _row_of(payload: dict[str, Any]) -> Row:
 
 
 async def _live_rows(
-    client: _Client, org: str, args: argparse.Namespace, planned: set[Row]
+    client: _Client, org: str, args: argparse.Namespace, planned: set[Row], *, with_files: bool
 ) -> dict[Row, dict[str, Any]]:
     """The live rows and pending proposals the import may write in the target namespace, by
     (agent, user_id, session_id, memory_key): under `--agent`, that agent's; without it,
     every writer's. A `planned` row also carries every field memory.set writes that a read
-    returns; the rest only what the listing returns, which is all prune reads."""
+    returns, `files` only `with_files`; the rest only what the listing returns, which is all
+    prune reads."""
     agent = args.agent or "*"
     user_id = (args.user_id or SENTINEL) if args.agent else "*"
     sessions = "*" if args.keep_sessions or not args.agent else (args.session_id or SENTINEL)
@@ -1285,6 +1296,8 @@ async def _live_rows(
             break
         offset += len(entries)
 
+    # A server that predates `files` answers 422 for it, so only a bundle that has files asks.
+    fields = [*_BULK_FIELDS, "files"] if with_files else _BULK_FIELDS
     by_writer: dict[tuple[str, str, str], list[str]] = {}
     for a, u, sid, key in sorted(rows.keys() & planned):
         by_writer.setdefault((a, u, sid), []).append(key)
@@ -1299,13 +1312,13 @@ async def _live_rows(
                     "user_id": u,
                     "session_id": sid,
                     "memory_keys": keys[i : i + _BULK],
-                    "fields": _BULK_FIELDS,
+                    "fields": fields,
                 },
             )
             for key, g in (got.get("results") or {}).items():
                 if g.get("resolved_from"):
                     continue  # another row answered (the listed one is gone): not its fields
-                rows[(a, u, sid, key)].update({f: g.get(f) for f in _BULK_FIELDS})
+                rows[(a, u, sid, key)].update({f: g.get(f) for f in fields})
     return rows
 
 
@@ -1390,7 +1403,7 @@ def _unchanged(payload: dict[str, Any], row: dict[str, Any], exported_sha256: st
     tags = _without_owned_and_marks(sent, home)
     row_tags = _without_owned_and_marks(row.get("tags") or [], home)
     return (
-        row.get("content_sha256") in {sha256_value(payload["value"]), exported_sha256} - {""}
+        _holds_text_and_pin(payload, row, exported_sha256)
         and row.get("memory_type") == memory_type
         and (home or row.get("source_trace") == payload["source_trace"])
         and _comparable_tags(row_tags, tags) == set(tags)
@@ -1403,7 +1416,26 @@ def _unchanged(payload: dict[str, Any], row: dict[str, Any], exported_sha256: st
         and _when(row.get("valid_at")) == _when(payload.get("valid_at"))
         and _when(row.get("valid_to")) == _when(payload.get("valid_to"))
         and _stored_class_matches(row, payload, home=home)
+        # Without `files` the target keeps its own, detected from the text.
+        and (
+            "files" not in payload or _file_names(row.get("files")) == _file_names(payload["files"])
+        )
     )
+
+
+def _holds_text_and_pin(payload: dict[str, Any], row: dict[str, Any], exported_sha256: str) -> bool:
+    """Whether the row holds the concept's text, as the file reads or as it was exported,
+    and its pin. An import never takes a pin away: a bundle without the mark says nothing
+    of it."""
+    texts = {sha256_value(payload["value"]), exported_sha256} - {""}
+    return row.get("content_sha256") in texts and (
+        not payload.get("pinned") or bool(row.get("pinned"))
+    )
+
+
+def _file_names(files: list[str] | None) -> set[str]:
+    """What two lists of files are compared by: neither order nor case is a change."""
+    return {f.lower() for f in normalize_files(files or [])}
 
 
 def _stored_class_matches(row: dict[str, Any], payload: dict[str, Any], *, home: bool) -> bool:
@@ -1439,6 +1471,43 @@ def _comparable_tags(row_tags: list[str], payload_tags: list[str]) -> set[str]:
     return {t for t in row_tags if t in payload_tags or not t.startswith(_SERVER_TAGS)}
 
 
+def _in_write_order(
+    planned: list[tuple[okf.Concept, dict[str, Any]]],
+) -> list[tuple[okf.Concept, dict[str, Any]]]:
+    """The concepts that do not pin, then the pins, then those that would take the place of
+    a pinned row if written before it.
+
+    A pinned row refuses a later write of a close text, and one of its key that does not
+    pin, so the bundle's own pins would keep its other rows out. But the target merges a
+    write into a row that holds its text under another key, and a merged write pins nothing:
+    an unpinned concept with the text of a pinned one goes after it, as the source's
+    duplicates do. Not when the pin's write names another user: it is judged against that
+    user's rows alone, and a shared row written after it would merge into the user's.
+
+    Within each group shared rows go before a user's: a shared write merges into any user's
+    row with its text, a user's write only into their own."""
+    pins: dict[str, set[tuple[str, str]]] = {}  # text -> (user_id, memory_key) of each pin
+    for _, p in planned:
+        if "pinned" in p:
+            pins.setdefault(_merge_text(p), set()).add((p["user_id"], p["memory_key"]))
+
+    def rank(item: tuple[okf.Concept, dict[str, Any]]) -> tuple[bool, bool, bool]:
+        c, p = item
+        pinned = "pinned" in p
+        takes_place = not pinned and any(
+            user in (SENTINEL, p["user_id"]) and key != p["memory_key"]
+            for user, key in pins.get(_merge_text(p), ())
+        )
+        return _is_duplicate(c) or takes_place, pinned, p["user_id"] != SENTINEL
+
+    return sorted(planned, key=rank)
+
+
+def _merge_text(payload: dict[str, Any]) -> str:
+    """The form of a value the server merges by: two that are equal are one fact."""
+    return canonical(json.dumps(payload["value"]))
+
+
 async def _import_concepts(
     client: _Client,
     org: str,
@@ -1453,18 +1522,11 @@ async def _import_concepts(
     `waiting`, as does the key of a pending proposal that already holds the concept. A
     changed concept whose row is a pending proposal is written as one (`_set_body`)."""
     n: Counter[str] = Counter()
-    for c, payload in planned:
+    for c, payload in _in_write_order(planned):
         bundle_actor = okf.human_verified_actor(c)
         row = live.get(_row_of(payload))
         if row is not None and _unchanged(payload, row, _exported_sha256(c)):
-            n["unchanged"] += 1
-            if row.get("status") == "proposed":
-                # Not sent again, and still served to nobody until a review accepts it.
-                waiting.append(payload["memory_key"])
-            # A skipped row is re-attested when no attestation binds its current content.
-            unattested = row.get("verification") in ("none", "stale")
-            if args.verify and bundle_actor and not args.dry_run and unattested:
-                n[await _verify(client, org, args, payload, c)] += 1
+            n.update(await _left_as_is(client, org, args, c, payload, row, waiting))
             continue
         if row is not None and _moved_on(row, c):
             n["moved_on"] += 1
@@ -1482,30 +1544,32 @@ async def _import_concepts(
             res = await client.post("memory.set", _set_body(payload, row))
         except RuntimeError as e:
             if (
-                isinstance(e, _OpRefused)
-                and e.code == "VALIDATION_FAILED"
-                and e.detail.get("reason") == "forgotten"
+                row is not None
+                and isinstance(e, _OpRefused)
+                and e.code == "PINNED_CONFLICT"
+                and _holds_text_and_pin(payload, row, _exported_sha256(c))
             ):
-                # A previous deletion at the target intentionally refuses this text.
-                n["forgotten"] += 1
-                print(f"  skipped {c.path}: refused by a previous deletion")
-                continue
-            n["failed"] += 1
-            refusal = _suite_refusal(e)
-            if refusal:
-                n["checks_required"] += 1
-                print(f"  ✗ {c.path}: {refusal}", file=sys.stderr)
+                # Only metadata differs, and the pin refuses it on every run: a scheduled copy
+                # that has the text must not fail each time.
+                print(
+                    f"  skipped {c.path}: a pinned memory refuses the change to its metadata; "
+                    "its text is already there"
+                )
+                n.update(await _left_as_is(client, org, args, c, payload, row, waiting))
             else:
-                if isinstance(e, _OpRefused) and e.code == "KEY_HOLDS_FACT":
-                    # A failure counted apart; the server's line names the remedy.
-                    n["over_fact"] += 1
-                print(f"  ✗ {c.path}: {e}", file=sys.stderr)
+                n.update(_refusal_counts(e, c))
             continue
         verdict = res.get("conflict_verdict")
         if verdict == "merge":
             # Folded into another key's row, so nothing lands at this key and the next run
             # sends it again.
             n["merged"] += 1
+            if payload.get("pinned"):
+                print(
+                    f"  ! {c.path}: merged into {res.get('merged_into_key') or 'another key'}; "
+                    "its pin was not written",
+                    file=sys.stderr,
+                )
             continue
         if stored_as_proposal(res):
             # Stored, and served to nobody until a review accepts it.
@@ -1513,12 +1577,72 @@ async def _import_concepts(
             waiting.append(payload["memory_key"])
         else:
             n["written"] += 1
+            if verdict == "duplicate":
+                _name_idle_pin(c, payload)
         # The judge runs after the write unless asked to wait: its conflicts arrive as pending.
         if verdict in ("conflict", "pending"):
             n[verdict] += 1
         if args.verify and bundle_actor:
             n[await _verify(client, org, args, payload, c)] += 1
     return n
+
+
+async def _left_as_is(
+    client: _Client,
+    org: str,
+    args: argparse.Namespace,
+    c: okf.Concept,
+    payload: dict[str, Any],
+    row: dict[str, Any],
+    waiting: list[str],
+) -> list[str]:
+    """The summary counts of a concept whose text `row` already holds, and which the run
+    leaves as it is; `--verify` re-attests it when no attestation binds that text."""
+    counts = ["unchanged"]
+    if row.get("status") == "proposed":
+        # Still served to nobody until a review accepts it.
+        waiting.append(payload["memory_key"])
+    if row.get("status") == "duplicate":
+        _name_idle_pin(c, payload)
+    unattested = row.get("verification") in ("none", "stale")
+    if args.verify and not args.dry_run and unattested and okf.human_verified_actor(c):
+        counts.append(await _verify(client, org, args, payload, c))
+    return counts
+
+
+def _name_idle_pin(c: okf.Concept, payload: dict[str, Any]) -> None:
+    """Name a concept that pins and that the target holds as a duplicate of another row: a
+    write is checked against the pins of live rows only."""
+    if payload.get("pinned"):
+        print(
+            f"  ! {c.path}: stored as a duplicate of another memory; its pin guards nothing",
+            file=sys.stderr,
+        )
+
+
+def _is_duplicate(c: okf.Concept) -> bool:
+    """Whether the source held the concept as a duplicate of another row."""
+    return str(c.loom.get("status") or "") == "duplicate"
+
+
+def _refusal_counts(e: RuntimeError, c: okf.Concept) -> list[str]:
+    """The summary counts a refused write adds to; it prints the concept's line."""
+    code, detail = (e.code, e.detail) if isinstance(e, _OpRefused) else ("", {})
+    if code == "VALIDATION_FAILED" and detail.get("reason") == "forgotten":
+        # A previous deletion at the target intentionally refuses this text.
+        print(f"  skipped {c.path}: refused by a previous deletion")
+        return ["forgotten"]
+    if code == "PINNED_CONFLICT" and _is_duplicate(c) and _exported_sha256(c):
+        # In the source's own words it adds nothing to the pinned row it repeats; a refused
+        # edit of it would be lost, so that one is a failure.
+        print(f"  skipped {c.path}: a pinned memory refuses this duplicate")
+        return ["merged"]
+    suite = _suite_refusal(e)
+    print(f"  ✗ {c.path}: {suite or e}", file=sys.stderr)
+    if suite:
+        return ["failed", "checks_required"]
+    # A failure counted apart; the server's line names the remedy.
+    return ["failed", "over_fact"] if code == "KEY_HOLDS_FACT" else ["failed"]
 
 
 def _set_body(payload: dict[str, Any], row: dict[str, Any] | None) -> dict[str, Any]:
@@ -2011,7 +2135,9 @@ def _import_bundle(args: argparse.Namespace, root: Path, *, in_folder: bool) -> 
         async with _Client(args, token) as client:
             live_edges: set[tuple[str, str, str]] = set()
             try:
-                live = await _live_rows(client, org, args, keep)
+                live = await _live_rows(
+                    client, org, args, keep, with_files=any("files" in p for _, p in planned)
+                )
                 if links and not args.no_links:
                     edges, _ = await _fetch_edges(client, org, args.namespace)
                     live_edges = {_edge_key(e) for e in edges}
