@@ -1230,10 +1230,11 @@ there.
 
 - `code.repo.add_branch` takes `inherits_trunk_access`, true by default. Send false to
   keep the new branch's readers its own from creation. True leaves the branch undecided
-  on a repository with no trunk yet, from a branch added before its trunk, from a branch
-  whose own `inherits_trunk_access` is not true (false, undecided, or an operator entry
-  that sets none), and where the new branch is registered classified otherwise than its
-  trunk or under a stricter join rule. So true on a copy of a branch that does not take
+  on a repository with no trunk yet, from another entry on `master` or `main` than the
+  trunk, from a branch added before its trunk, from a branch whose own
+  `inherits_trunk_access` is not true (false, undecided, or an operator entry that sets
+  none), and where the new branch is registered classified otherwise than its trunk or
+  under a stricter join rule. So true on a copy of a branch that does not take
   the trunk's readers, by its value, its classification or its join rule, leaves the copy
   undecided. The same rule as for a branch registered before the upgrade then decides it,
   and never opens it on a restricted repository: an org admin turns it on there through

@@ -1661,6 +1661,104 @@ async def test_a_branch_added_from_the_trunk_is_stored_true_whatever_the_trunk_s
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "access",
+    [{"public": True}, {"classification": "restricted"}],
+    ids=["standard", "restricted"],
+)
+async def test_a_branch_added_from_a_second_entry_on_a_trunk_name_is_stored_undecided(
+    plane, monkeypatch: pytest.MonkeyPatch, access: dict[str, Any]
+) -> None:
+    """Fails when a branch added from an entry on `main` beside the repository's trunk,
+    the operator's entry on `master`, is stored taking the trunk's readers. An entry on
+    `master` or `main` that is not the trunk is no branch of it: it keeps its own readers
+    whatever value it stores, here the yes its own add from the trunk gave it, and stands
+    with the trunk's access. So its copy is stored undecided, which the refresher decides
+    by the rule."""
+    from server.settings import settings
+
+    trunk = {"namespace": "code-ch-widgets", "repo": "acme/widgets", "git_branch": "master"}
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps([{**trunk, **access}]))
+    reg.reset_for_tests()
+    plane.ch.heads.update({"code-ch-widgets": "a" * 40})
+    await admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(org=ORG, namespace="code-ch-widgets", branch="main")
+    )
+    (second,) = _registered(plane)
+    assert (second["namespace"], second["inherits_trunk_access"]) == ("code-widgets", 1)
+
+    out = await admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(
+            org=ORG, namespace="code-widgets", branch="release/1.2", inherits_trunk_access=True
+        )
+    )
+
+    *_, added = _registered(plane)
+    assert (added["namespace"], added["inherits_trunk_access"]) == ("code-widgets-release-1-2", 2)
+    assert out.classification == access.get("classification", "standard")
+
+
+@pytest.mark.asyncio
+async def test_a_branch_added_while_its_trunk_is_removed_is_stored_undecided(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a branch added from a branch that takes its trunk's readers is stored
+    yes although the trunk, which this process still lists, has no rows left to compare
+    the branch's access with."""
+    for branch in ("main", "develop"):
+        await admin.handle_code_repo_add(
+            CodeRepoAddInput(org=ORG, repo="acme/widgets", branch=branch, join_policy="open")
+        )
+    _registered(plane)[-1]["inherits_trunk_access"] = 1
+    asked_of: list[str] = []
+
+    async def _removed(_ch: Any, trunk: Any) -> None:
+        asked_of.append(trunk.namespace)
+
+    monkeypatch.setattr(admin, "_trunk_standing", _removed)
+    await admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(
+            org=ORG,
+            namespace="code-widgets-develop",
+            branch="release/1.2",
+            inherits_trunk_access=True,
+        )
+    )
+    *_, added = _registered(plane)
+    # The add reads what the branch takes before the remote is asked and under the claim.
+    assert asked_of == ["code-widgets", "code-widgets"]
+    assert (added["namespace"], added["inherits_trunk_access"]) == ("code-widgets-release-1-2", 2)
+
+
+@pytest.mark.parametrize(
+    ("key", "row", "held"),
+    [
+        (True, {"inherits_trunk_access": 0}, 0),
+        (False, {"inherits_trunk_access": 1}, 1),
+        (True, {"inherits_trunk_access": 2}, 1),
+        (None, {"inherits_trunk_access": 2}, 2),
+        (True, None, 1),
+        (None, None, 2),
+    ],
+    ids=[
+        "its-row-decided-off-over-a-key-of-true",
+        "its-row-decided-yes-over-a-key-of-false",
+        "its-row-undecided-under-a-key-of-true",
+        "its-row-undecided-and-no-key",
+        "no-row-under-a-key-of-true",
+        "no-row-and-no-key",
+    ],
+)
+def test_an_entry_s_value_is_its_row_s_where_decided_else_its_operator_key(
+    key: bool | None, row: dict[str, int] | None, held: int
+) -> None:
+    """Fails when an operator entry under an access row that decided its value is read
+    by the entry's key, or a row that decided nothing hides the key."""
+    cfg = SimpleNamespace(inherits_trunk_access=key)
+    assert admin._held_inheritance(cfg, row) == held
+
+
+@pytest.mark.asyncio
 async def test_a_branch_whose_name_is_taken_back_restricted_is_stored_undecided(
     plane, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2588,9 +2686,9 @@ async def test_a_branch_add_whose_read_under_the_claims_fails_registers_nothing(
     with pytest.raises(BackendUnavailableError):
         await admin.handle_code_repo_add_branch(_release())
 
-    # Before the remote is asked the entry's row is read for its access and, the entry
-    # being the trunk, for the trunk's; under the claim the first read fails.
-    assert held_at_read == [False, False, True]
+    # Before the remote is asked the entry's row is read once, for its access, which is
+    # the trunk's, the entry being the trunk; under the claim the read fails.
+    assert held_at_read == [False, True]
     assert [r["namespace"] for r in _registered(plane)] == ["code-widgets"]
     assert len(plane.grants) == granted
     assert not claims.held

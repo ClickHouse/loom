@@ -503,7 +503,8 @@ class CodeRepoAddBranchInput(BaseModel):
     # Whether the new branch takes its trunk's readers (it must also be classified as the
     # trunk is, with a join rule no stricter); false closes the new branch to the trunk's
     # readers from creation. True stores the branch undecided, decided by the rule against
-    # the trunk, on a repository with no trunk yet, from a branch registered before its
+    # the trunk, on a repository with no trunk yet, from another entry on `master` or
+    # `main` than the trunk, which is no branch of it, from a branch registered before its
     # trunk (`newer_trunk`), whose readers that branch never takes, from a branch whose
     # own value is not true, and where the new branch is registered classified otherwise
     # than its trunk or under a stricter join rule.

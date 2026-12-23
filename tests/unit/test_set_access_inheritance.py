@@ -1089,7 +1089,9 @@ async def test_turning_inheritance_off_answers_the_access_it_read_under_its_clai
         (("standard", "approval"), ("restricted", "approval"), ("restricted", "approval")),
         (("standard", "open"), ("standard", "approval"), ("standard", "approval")),
         (("restricted", "approval"), ("standard", "approval"), ("restricted", "approval")),
-        (("standard", "approval"), ("standard", "open"), ("standard", "open")),
+        (("standard", "approval"), ("standard", "open"), ("standard", "approval")),
+        (("restricted", "approval"), ("standard", "open"), ("restricted", "approval")),
+        (("standard", "open"), ("restricted", "open"), ("restricted", "approval")),
         (("standard", "approval"), ("standard", "approval"), ("standard", "approval")),
     ],
     ids=[
@@ -1097,10 +1099,12 @@ async def test_turning_inheritance_off_answers_the_access_it_read_under_its_clai
         "its-directory-row-alone-holds-the-stricter-rule",
         "its-registry-row-alone-restricts",
         "its-registry-row-alone-holds-the-stricter-rule",
+        "its-registry-row-alone-restricts-and-holds-the-stricter-rule",
+        "its-directory-row-restricts-under-open",
         "both-rows-hold-one-access",
     ],
 )
-async def test_a_value_write_stores_the_access_the_branch_stands_with_by_both_rows(
+async def test_a_value_write_stores_the_strictest_access_of_the_branch_s_two_rows(
     world: World,
     turned: str,
     registry_row: tuple[str, str],
@@ -1108,13 +1112,14 @@ async def test_a_value_write_stores_the_access_the_branch_stands_with_by_both_ro
     stored: tuple[str, str],
 ) -> None:
     """Fails when a change of the value alone writes the registry row with the access
-    that row stored: where the directory row alone restricts the branch, or alone holds
-    the stricter join rule, the registry row would say a wider access than the branch
-    stands with and be the newer of the two. Turned off, or on (through a confirmed
-    preview where the branch stands restricted), the row stores the access the branch
-    stands with by both rows, which the call answers: restricted where either row says
-    so, under the directory row's join rule, also where the registry row alone holds a
-    stricter one. A branch whose rows hold one access is written with it."""
+    that row stored, or with the directory row's join rule where the registry row holds
+    the stricter one: the registry row is then the newer of the two, so it would say a
+    wider access than one of the rows held. Turned off, or on (through a confirmed
+    preview where the branch stands restricted), the row is stored restricted where
+    either row says so, under the stricter of the two rows' join rules, and never `open`
+    where restricted. The call answers the access the branch stands with: restricted
+    where either row says so, under the directory row's join rule. A branch whose rows
+    hold one access is written with it."""
     ns, value = (B3, inheritance.NO) if turned == "off" else (B1, inheritance.YES)
     world.classes[ns], world.policies[ns] = registry_row
     world.directory[ns] = directory_row
@@ -1130,7 +1135,7 @@ async def test_a_value_write_stores_the_access_the_branch_stands_with_by_both_ro
         sent = {"preview_sha256": shown.preview.preview_sha256}
     out = await _call(ns, inherits_trunk_access=turned == "on", **sent)
     assert world.writes == [(ns, *stored, value)]
-    assert (out.classification, out.join_policy) == stored
+    assert (out.classification, out.join_policy) == (by_either, directory_row[1])
 
 
 def _rows_written_apart(

@@ -89,23 +89,30 @@ build that does not know it, reads 2.
 
 - `code.repo.add_branch` stores the call's `inherits_trunk_access`, true unless the call
   says otherwise. False closes the new branch to the trunk's readers from creation. True
-  stores 2, decided by the rule below against the trunk, in four cases
-  (`_branch_inheritance`): on a repository with no trunk yet; for a branch added from one
-  registered before its trunk (`newer_trunk`); for a branch added from another branch
-  whose own value is not 1 (0, 2, or an operator entry that sets none); and for a branch
-  registered set apart from its trunk, classified otherwise or under a stricter join
-  rule. The trunk's readers then read the branch only where the rule opens it, never on
-  a restricted repository. A branch stored 1 takes the trunk's readers whenever it is
-  classified as the trunk is under a join rule no stricter, so 1 is stored only where
-  the trunk's readers already read the entry the branch is added from. The add compares
-  the access it registers with the trunk's access as it stands by the trunk's two rows
-  (`_standing`), read in order at the add. The access it registers is the entry's by its
-  two rows, read under the entry's account claim, and restricted where the
-  classification snapshot says so. A name taken back restricted registers the
-  restriction it held, and a true decided for another access than that is stored 2 too.
-  The add holds the account claim of the entry it is added from, not the trunk's, unless
-  that entry is the trunk: a change of the trunk's access that lands after the add read
-  the trunk's rows is not in the comparison.
+  stores 2, decided by the rule below against the trunk, in five cases
+  (`_branch_inheritance`): on a repository with no trunk yet; for a branch added from
+  another entry on `master` or `main` than the trunk, which is no branch of it and keeps
+  its own readers whatever value it stores; for a branch added from one registered before
+  its trunk (`newer_trunk`); for a branch added from another branch whose own value is
+  not 1 (0, 2, or an operator entry that sets none); and for a branch registered set
+  apart from its trunk, classified otherwise or under a stricter join rule. The trunk's
+  readers then read the branch only where the rule opens it, never on a restricted
+  repository. A branch stored 1 takes the trunk's readers whenever it is classified as
+  the trunk is under a join rule no stricter, so 1 is stored only where the trunk's
+  readers already read the entry the branch is added from. The add compares the access it
+  registers with the trunk's access as it stands by the trunk's two rows (`_standing`),
+  read in order at the add. The access it registers is the entry's by its two rows, read
+  under the entry's account claim, and restricted where the classification snapshot says
+  so. A name taken back restricted registers the restriction it held, and a true decided
+  for another access than that is stored 2 too. The add holds the account claim of the
+  entry it is added from, not the trunk's, unless that entry is the trunk: a change of
+  the trunk's access that lands after the add read the trunk's rows is not in the
+  comparison. A narrowing writes the trunk's branches before the trunk and is refused
+  where a branch it did not list is registered, so sent again it narrows the new branch.
+  A widening that lands in between leaves the new branch stored 1 under the access it was
+  registered with, narrower than its trunk's: it is set apart, and takes the trunk's
+  readers once its own access is changed to the trunk's, as the entry it was added from
+  does.
 - `code.repo.add` stores 2.
 - An operator entry takes its `inherits_trunk_access` key. An entry without the key takes
   the rule below at each read. A maintainer's access row whose value is decided wins over
@@ -230,14 +237,17 @@ its trunk's readers.
   written. A trunk or branch with more than 10,000 live grants is refused
   (`preview_too_large`), since the preview could not count them in one request.
 
-Each write of the value stores the registry row with the branch's access as it stands by
-its two rows (`_standing`), read under the branch's account claim: restricted where
-either row says so, under the directory row's join rule. The call answers that access.
-The registry row is the newer of the two rows after the write, and the registrar brings
-a directory row to a registry row newer than it. Where the directory row alone restricts
-the branch, or alone holds a stricter join rule, as a narrowing leaves one when it stops
-between the two rows, the registry row written holds that restriction and that rule, and
-the registrar leaves the directory row as it is.
+Each write of the value reads the branch's two rows under the branch's account claim and
+stores the registry row no wider than either holds: restricted where either row says so,
+under the stricter of the two rows' join rules, and never `open` where restricted
+(`_kept_join`). The call answers the access the branch stands with (`_standing`):
+restricted where either row says so, under the directory row's join rule. The registry
+row is the newer of the two rows after the write, and the registrar brings a directory
+row to a registry row newer than it. Where the directory row alone restricts the branch,
+or alone holds a stricter join rule, as a narrowing leaves one when it stops between the
+two rows, the registry row written holds that restriction and that rule, and the
+registrar leaves the directory row as it is. Where the registry row alone holds the
+stricter join rule, it keeps it.
 
 Each write goes through the governance journal, as the refresher's do: turning it off is a
 restrictive record written before the change, and turning it on is a widening record
@@ -343,7 +353,7 @@ leaves out and decides the order. Each write checks it again under its claims
   each directory row before its registry row. Where it stops between the two, the
   registry row is older than the directory row, which the registrar does not follow.
   Where both land, the registry row holds the narrowed access. A later change of the
-  value writes the registry row with the access as it stands by both rows, and the
+  value writes the registry row no wider than either row holds, and the
   refresher's decision writes only the undecided row of a branch added from the page,
   which the call does not reach. One row is set back: where a tightening stops between
   the two rows of an operator's public entry that has no registry row yet, the entry's
