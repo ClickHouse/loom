@@ -15212,8 +15212,8 @@ in ClickHouse as before.
      `repository job refused: the entry's remote is not a path on the server or a remote code.repo.add takes`.
      N reads the remote as the entry holds it, and one that holds a character that
      does not print (a tab, another control character, a separator other than the
-     space, a zero-width space or another format character) starts no job and shows
-     the same reason.
+     space, a zero-width space or another format character, a private-use or
+     unassigned code point) starts no job and shows the same reason.
      An entry whose mirror the worker holds records it as the failure of its `fetch`
      tier (kind `egress`), and Health and `loom doctor` name the entry under
      `code_tier_failing`. An entry not indexed yet shows it as its stage. An indexed

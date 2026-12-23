@@ -341,9 +341,9 @@ USER_INFO = [
     "https://ci:made-up@git.example:8443/acme/api.git",
     "https://ci%252Fteam@git.example/acme/api.git",
 ]
-# Network remotes that hold a character that does not print: a tab, DEL, a character
-# that renders as nothing, a separator other than the ASCII space. Git is handed a
-# remote as the entry holds it.
+# Network remotes that hold a character that does not print: a tab, DEL and another
+# control character, a character that renders as nothing, a separator other than the
+# ASCII space, a private-use code point. Git is handed a remote as the entry holds it.
 NOT_PRINTING = [
     pytest.param("https:\t//git.example/acme/api.git", id="a tab after the scheme"),
     pytest.param("https:/\t/git.example/acme/api.git", id="a tab between the slashes"),
@@ -356,6 +356,10 @@ NOT_PRINTING = [
     pytest.param("git@git.example:acme/api\x7f.git", id="DEL in the path"),
     pytest.param("https://ci@git.example/acme/a\tpi.git", id="a tab in the path after user info"),
     pytest.param("https://git.example/acme/api.git\u00a0", id="a no-break space at the end"),
+    pytest.param("\x01https://git.example/acme/api.git", id="a control character at the start"),
+    pytest.param("ssh://git@git.example:\t2222/acme/api.git", id="a tab before the port"),
+    pytest.param("git@git.example:acme/api\ue000.git", id="a private-use code point in the path"),
+    pytest.param("https://git.example/acme/api.git\u2028", id="a line separator at the end"),
 ]
 # Network remotes of printing characters alone that a job starts for: an ASCII space in
 # the path, a letter outside ASCII, a port written with leading zeros.

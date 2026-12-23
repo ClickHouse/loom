@@ -226,6 +226,9 @@ Rules:
   `repository job refused: the entry's remote is not a path on the server or a remote code.repo.add takes`.
   The remote is read as the entry holds it, and one that holds a character that does
   not print, a tab among them, starts no job and shows the same reason.
+  `code.repo.add`, `code.repo.remote_branches` and `code.repo.add_branch` answer
+  `EGRESS_REFUSED` (503) with the same reason where the remote their job would start
+  for holds one, and store nothing.
   An entry not indexed yet shows it as the detail of its stage (`error`). An entry
   whose mirror the worker holds shows it as the failure of its `fetch` tier, kind
   `egress`. An indexed entry on a worker without its mirror shows it in the worker log
