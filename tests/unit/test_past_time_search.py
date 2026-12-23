@@ -584,9 +584,9 @@ def test_the_shared_stored_vectors_read_answers_the_served_copies_unchanged_sinc
     lapsed for the reader, a copy of another namespace and a copy not asked for answer
     nothing; a copy in the namespace's shadow under a label set the reader may read
     answers. The shadow and removal rows stand in for the request's whole label
-    condition; no write puts a shared copy in a shadow (promotion writes it under the
-    namespace the request names, which is never a shadow), so the read keeps no
-    `LIMIT 1 BY`."""
+    condition. The read matches each served copy by its key and version, which one
+    promotion writes once, so no copy answers twice and the read keeps no `LIMIT 1 BY`;
+    the private read matches a text's hash, which a namespace and its shadow can share."""
 
     def put(
         key: str,
