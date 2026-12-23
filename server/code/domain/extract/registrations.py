@@ -40,6 +40,7 @@ from __future__ import annotations
 import logging
 from collections import Counter
 from dataclasses import dataclass, replace
+from itertools import islice
 
 from server.code.domain.extract.treesitter import ParsedFile
 
@@ -76,18 +77,20 @@ class Registration:
 
 
 def registrations(pf: ParsedFile, path: str) -> list[Registration]:
-    """The facts of `path`, at most `MAX_FACTS_PER_FILE`. A tree they cannot be read from
-    raises, so that the caller does not record the file as one that states none."""
+    """The facts of `path`, at most `MAX_FACTS_PER_FILE`. The caller leaves out a file over
+    `MAX_SOURCE_BYTES`, whose size `pf.source` does not say for a notebook. A tree they
+    cannot be read from raises, so that the caller does not record the file as one that
+    states none."""
     from server.code.domain.extract.registrations_c import table_facts
     from server.code.domain.extract.registrations_events import event_facts
 
-    if pf.tree is None or pf.lang not in FACT_LANGS or len(pf.source) > MAX_SOURCE_BYTES:
+    if pf.tree is None or pf.lang not in FACT_LANGS:
         return []
     read = table_facts if pf.lang == "cpp" else event_facts
-    found = [f for f in read(pf, path) if len(f.key) <= MAX_KEY]
-    if len(found) > MAX_FACTS_PER_FILE:
-        logger.debug("%s: %d registration facts cut to %d", path, len(found), MAX_FACTS_PER_FILE)
-        del found[MAX_FACTS_PER_FILE:]
+    kept = (f for f in read(pf, path) if len(f.key) <= MAX_KEY)
+    found = list(islice(kept, MAX_FACTS_PER_FILE))
+    if next(kept, None) is not None:
+        logger.debug("%s: registration facts cut to %d", path, MAX_FACTS_PER_FILE)
     seen: Counter[tuple[str, str, int]] = Counter()
     for i, fact in enumerate(found):
         at = (fact.key, fact.role, fact.line)

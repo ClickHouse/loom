@@ -728,15 +728,15 @@ C and C++:
 
 JavaScript, TypeScript and Python:
 
-| `role`      | The file states                                      | `key`                                                            |
-| ----------- | ---------------------------------------------------- | ---------------------------------------------------------------- |
-| `on`        | `r.on("k", f)`, also `once`, `addEventListener`      | the event `k`, a string without a computed part                  |
-| `on`        | Python: `sig.connect(f)`, `@receiver(sig)`           | `signal:sig`                                                     |
-| `on`        | `r.m(f)`, for a method `m` such as `subscribe`       | `m()`                                                            |
-| `emit`      | `r.emit("k")`; Python: `sig.send()`                  | `k`, or `signal:sig`                                             |
-| `list_add`  | `this.F.push(f)`, `self.F.append(f)`, `add`          | `Class.F`, or `[]name` for a list of a module                    |
-| `list_add`  | the same with a parameter of the enclosing method    | `m()`, the method; `container` is the list and `symbol` is empty |
-| `list_call` | `for (const l of this.F) l()`, `forEach`, `for`-`in` | `Class.F`, or `[]name`                                           |
+| `role`      | The file states                                                                             | `key`                                                            |
+| ----------- | ------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| `on`        | `r.on("k", f)`, also `once`, `addEventListener`                                             | the event `k`, a string without a computed part                  |
+| `on`        | Python: `sig.connect(f)`, `@receiver(sig)`                                                  | `signal:sig`                                                     |
+| `on`        | `r.m(f)`, for a method `m` such as `subscribe`                                              | `m()`                                                            |
+| `emit`      | `r.emit("k")`; Python: `sig.send()`                                                         | `k`, or `signal:sig`                                             |
+| `list_add`  | `this.F.push(f)`, `self.F.append(f)`, `add`                                                 | `Class.F`, or `[]name` for a list of a module                    |
+| `list_add`  | the same with a parameter of the enclosing method                                           | `m()`, the method; `container` is the list and `symbol` is empty |
+| `list_call` | `for (const l of this.F) l()`, `this.F.forEach(l => l())`; Python: `for cb in self.F: cb()` | `Class.F`, or `[]name`                                           |
 
 In every language a `file` row, whose key is empty, says that the file was read.
 
@@ -783,21 +783,24 @@ In JavaScript, TypeScript and Python `receiver` holds up to two tokens, separate
 space, that say which emitter or list a row is about. `type:Billing` is the class of the
 object as the file states it, and `module:src/bus#bus` is the module a name is imported
 from, or the file itself for a name of its top level, and the name there. A path has no
-extension and no `/index` or `/__init__`, so an import and the module it names give one
-token; a package is named as it is imported, and so is a path alias such as `@/bus`, which
-therefore shares no token with its file. Two rows are about one object only when they share
-a token. A type of a library (`EventEmitter`, `Subject`, `Signal`) gives none, nor does a
-local variable or a parameter whose type the file does not state: `$(el).on("click", f)` is
-a fact that meets no other.
+extension and no `/index` (in Python, no `/__init__`), so an import and the module it names
+give one token; a package is named as it is imported, and so is a path alias such as
+`@/bus`, which therefore shares no token with its file. Two rows are about one object only
+when they share a token. A type of a library (`EventEmitter`, `Subject`, `Signal`) gives
+none, nor does a local variable or a parameter whose type the file does not state, or that
+has the name of a variable of the top level: `$(el).on("click", f)` is a fact that meets no
+other. A token over 200 characters is left out.
 
 The extraction of these languages (`registrations_events.py`) finds the sites with a pattern
 over the bytes and asks the tree only there. A handler counts when the file defines or
 imports it, or when it is a method of the class or of a class it extends; a function written
-in place has no name to store. A `send` counts only on a name of a module, since on any
-other object it is mostly a socket's.
+in place has no name to store. A bare name is the function that the innermost scope around
+the call defines, so a parameter or a variable that hides a function of the file states
+nothing. Of keyword arguments only the `receiver` of `connect` is read. A `send` counts only
+on a name of a module, since on any other object it is mostly a socket's.
 
 In every language a file over 512 KiB states nothing, and one file states at most 2,000
-facts.
+facts. The size and the blob of a notebook are those of its file, not of the code cells.
 
 The per-file ingest key-diffs a file's facts against its live rows, and writes nothing for
 a blob whose marker it finds. A deleted file's rows are tombstoned before its file row. The

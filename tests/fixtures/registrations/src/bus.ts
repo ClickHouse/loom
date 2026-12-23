@@ -7,7 +7,7 @@ export class Bus {
   #late = new Set<Handler>();
 
   subscribe(handler: Handler): void {
-    this.handlers.push(handler);
+    this.handlers.push(handler as Handler);
     this.#late.add(handler);
   }
 
@@ -16,7 +16,7 @@ export class Bus {
   };
 
   start(): void {
-    this.handlers.push(this.log);
+    this.handlers.push(this.log, this.start);
     for (const handler of this.handlers) handler("start");
     this.#late.forEach((handler) => handler("late"));
     this.handlers.forEach(function (handler) {

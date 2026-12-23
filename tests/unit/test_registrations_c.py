@@ -471,5 +471,3 @@ def test_the_caps_bound_a_file(monkeypatch: pytest.MonkeyPatch) -> None:
     assert _facts(TABLE) == whole[:2]
     monkeypatch.setattr(facts, "MAX_KEY", len("*.proc"))
     assert [f.key for f in _facts(TABLE)] == ["*.proc"], "a longer key is dropped, not cut"
-    monkeypatch.setattr(facts, "MAX_SOURCE_BYTES", len(TABLE) - 1)
-    assert _facts(TABLE) == []

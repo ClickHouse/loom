@@ -52,3 +52,7 @@ def nothing(socket, bus, name, handler):
     events.bus.on("paid", handler)
     events.bus.add_callback(Mailer)
     events.bus.add_callback(LIMIT)
+    events.bus.receiver(order_paid)(on_paid)
+
+
+order_paid.connect(sender=Orders, receiver=on_paid)

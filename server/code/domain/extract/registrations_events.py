@@ -5,10 +5,11 @@ or put in a list, and the code that emits the event or calls what the list holds
 `receiver` holds the tokens that say which emitter or list it is: `type:Billing`, the
 class of the object, and `module:src/bus#bus`, the module it comes from and its name
 there. Two rows mean the same object only when they share a token. A local or a parameter
-whose type the file does not state has none.
+whose type the file does not state has none, nor has one that hides a name of the top
+level.
 
 A pattern over the bytes finds the sites and the tree is asked only there: one query over
-every node costs a tenth of the parse, and most files state nothing. The symbols, the
+every node costs more than all of this, and most files state nothing. The symbols, the
 types, the imports and the bound names are read when a site first asks."""
 
 from __future__ import annotations
@@ -28,9 +29,9 @@ from server.code.domain.extract.py_receivers import (
     PyReceiverTyper,
     _bound_identifiers,
 )
-from server.code.domain.extract.registrations import Registration
+from server.code.domain.extract.registrations import MAX_KEY, Registration
 from server.code.domain.extract.spans import last_span_at
-from server.code.domain.extract.treesitter import ParsedFile, Symbol, node_text
+from server.code.domain.extract.treesitter import ParsedFile, node_text
 from server.code.domain.extract.ts_receivers import _FUNCTION_NODES, ReceiverTyper
 
 _ON = frozenset({"on", "once", "addListener", "prependListener", "addEventListener"})
@@ -46,7 +47,10 @@ _LIBRARY_TYPES = frozenset({
     "EventEmitter", "EventTarget", "Subject", "BehaviorSubject", "Observable", "Signal",
     "Set", "Map", "Array", "list", "set", "dict",
 })  # fmt: skip
-_FUNCTIONS = _FUNCTION_NODES | {"function_definition", "lambda"}
+# what binds names for the code in it, besides a class; the root of a Python tree is a
+# "module" too
+_PY_SCOPES = frozenset({"function_definition", "lambda"})
+_JS_SCOPES = _FUNCTION_NODES | {"internal_module", "module"}
 _CLASSES = frozenset({
     "class_declaration", "abstract_class_declaration", "class", "class_definition",
 })  # fmt: skip
@@ -57,8 +61,10 @@ _HOLDERS = {
     "field_definition": "property",
 }
 _SELF = frozenset({"this", "self", "cls"})
+_CALLERS = ("function", "test")  # the kinds of the symbols that hold calls
 _MAX_CONTAINER = 80
-_DOTTED = re.compile(r"[\w$#]+(?:\.[\w$#]+)*")
+_DOTTED = re.compile(r"[\w$#]+(?:\s*\??\.\s*[\w$#]+)*")
+_WORD = re.compile(r"[\w$]+")
 _DOT = re.compile(r"\s*\??\.\s*")
 _EXTENSION = re.compile(r"\.(?:d\.ts|[cm]?[jt]sx?|vue|svelte|astro|pyi?|ipynb)$")
 
@@ -79,9 +85,12 @@ _PY_IMPORT = re.compile(r"import[^\S\n]*(?:\([^()]*\)|[^\n]*)")
 
 _JS_CALLED = "(call_expression function: (identifier) @called)"
 _PY_CALLED = "(call function: (identifier) @called)"
-# the names a function binds, those of the functions inside it with them
+# the names the functions of a tree bind: `@defined` where it can be a symbol of the file
 _JS_BOUND = """
-(variable_declarator name: (identifier) @bound)
+(function_declaration name: (_) @defined)
+(generator_function_declaration name: (_) @defined)
+(class_declaration name: (_) @defined)
+(variable_declarator name: (identifier) @defined)
 (shorthand_property_identifier_pattern) @bound
 (pair_pattern value: (identifier) @bound)
 (array_pattern (identifier) @bound)
@@ -96,7 +105,8 @@ _BOUND = {
     "typescript": _JS_BOUND
     + "(required_parameter pattern: (identifier) @bound)"
     + "(optional_parameter pattern: (identifier) @bound)",
-    "python": f"[{' '.join(f'({kind})' for kind in sorted(_BINDING_NODES))}] @binder",
+    "python": "(function_definition name: (_) @defined) (class_definition name: (_) @defined)"
+    + f"[{' '.join(f'({kind})' for kind in sorted(_BINDING_NODES))}] @binder",
 }
 
 
@@ -109,11 +119,6 @@ def _query(language: Any, pattern: str) -> Any:
 
 def _line(node: Any) -> int:
     return int(node.start_point[0]) + 1
-
-
-def _ancestors(node: Any) -> Iterator[Any]:
-    while (node := node.parent) is not None:
-        yield node
 
 
 def _object(member: Any) -> Any:
@@ -132,29 +137,25 @@ def _parameters(function: Any) -> list[Any]:
     """The names of a function's parameters, without those it takes apart."""
     single = function.child_by_field_name("parameter")
     listed = function.child_by_field_name("parameters")
+    nodes = [single] if single is not None else listed.named_children if listed is not None else []
     names = []
-    for node in [single] if single is not None else listed.named_children if listed else []:
+    for node in nodes:
         found = (node.child_by_field_name(field) for field in ("pattern", "left", "name"))
-        # `x: T` of Python has its name in no field
-        named = next(filter(None, found), None) or next(iter(node.named_children), node)
+        named = next(filter(None, found), node)
+        if named.type == "typed_parameter":  # `x: T` of Python has its name in no field
+            named = next(iter(named.named_children), named)
         if named.type == "identifier":
             names.append(named)
     return names
 
 
-def _module_path(path: str) -> str:
-    """The path an import names a file by: no extension, and a package by its directory."""
-    stem = _EXTENSION.sub("", path)
-    head, base = posixpath.split(stem)
-    return head or "." if base in ("index", "__init__") else stem
+def _token(kind: str, name: str) -> str:
+    """'' for a name over the length of a key: a cut one could be another's."""
+    return f"{kind}:{name}" if len(name) <= MAX_KEY else ""
 
 
-def _module_token(origin: tuple[str, str]) -> str:
-    return f"module:{origin[0]}#{origin[1]}"
-
-
-def event_facts(pf: ParsedFile, path: str) -> list[Registration]:
-    return list(_File(pf, path).facts())
+def event_facts(pf: ParsedFile, path: str) -> Iterator[Registration]:
+    return _File(pf, path).facts()
 
 
 class _File:
@@ -162,7 +163,11 @@ class _File:
         self._pf, self._source, self._path = pf, pf.source, path
         self._root = pf.tree.root_node
         self._python = pf.lang == "python"
-        self._locals: dict[int, set[str]] = {}  # a function node's id -> the names it binds
+        self._scopes = _PY_SCOPES if self._python else _JS_SCOPES
+        self._outer: dict[int, Any] = {}  # a node's id -> the first that `_around` gives
+        # a scope node's id -> the names it binds, each with the qualified name of the
+        # symbol it is there, '' for any other value
+        self._bound: defaultdict[int, dict[str, str]] = defaultdict(dict)
 
     def _captures(self, pattern: str, node: Any) -> dict[str, list[Any]]:
         import tree_sitter
@@ -175,8 +180,30 @@ class _File:
 
     def _dotted(self, node: Any) -> str:
         """`bus`, `this.bus`, `app.signals.saved`; '' for any other expression."""
-        written = _DOT.sub(".", self._text(node))
-        return written if _DOTTED.fullmatch(written) else ""
+        if node.end_byte - node.start_byte > MAX_KEY:
+            return ""  # a literal or a chain of calls: its text is not read
+        written = self._text(node)
+        return _DOT.sub(".", written) if _DOTTED.fullmatch(written) else ""
+
+    def _around(self, node: Any) -> Iterator[Any]:
+        """The scopes and the classes around `node`, innermost first."""
+        while (node := self._outer_of(node)) is not None:
+            yield node
+
+    def _outer_of(self, node: Any) -> Any:
+        # Each node on the way is remembered: `parent` walks down from the root, and a chain
+        # of calls is as deep as it is long
+        passed = []
+        while node.id not in self._outer:
+            passed.append(node.id)
+            parent = node.parent
+            if parent is None or parent.type in self._scopes or parent.type in _CLASSES:
+                self._outer[node.id] = parent
+            else:
+                node = parent
+        outer = self._outer[node.id]
+        self._outer.update(dict.fromkeys(passed, outer))
+        return outer
 
     # -- the sites ---------------------------------------------------------------------
 
@@ -193,7 +220,7 @@ class _File:
             if self._python and call.parent.type == "decorator":
                 yield from self._decorator(call, self._text(named))
             elif member.type in ("member_expression", "attribute"):
-                yield from self._call(named, _arguments(call))
+                yield from self._call(named, call)
         for loop in (_PY_LOOPS if self._python else _JS_LOOPS).finditer(self._source):
             element = node_at(*loop.span(1))
             if element.type != "identifier":
@@ -203,15 +230,17 @@ class _File:
                 held, body = map(loop_node.child_by_field_name, ("right", "body"))
                 yield from self._list_calls(held, element, body)
 
-    def _call(self, named: Any, arguments: list[Any]) -> Iterator[Registration]:
+    def _call(self, named: Any, call: Any) -> Iterator[Registration]:
         method, line = self._text(named), _line(named)
-        receiver = _object(named.parent)
+        receiver, arguments = _object(named.parent), _arguments(call)
         if method in _SIGNAL_SENDS:
             # an object that no module names is a socket or a client
             if self._origin(receiver, self._dotted(receiver)):
                 signal = self._signal(receiver)
                 yield self._event("emit", signal, line, self._caller(line), receiver)
             return
+        if method == "connect" and not arguments:
+            arguments = self._keyword(call, "receiver")
         if not arguments:
             return
         first = arguments[0]
@@ -226,12 +255,23 @@ class _File:
             if handler := self._function(first):
                 yield self._event("on", f"{method}()", line, handler, receiver)
         elif method in _LIST_ADDS:
-            yield from self._list_add(receiver, arguments[-1], line)
+            # `insert` takes a position first
+            for value in arguments if method in ("push", "unshift") else arguments[-1:]:
+                yield from self._list_add(receiver, value, line)
         elif method == "forEach":
             if _is_function_like(first) and (parameters := _parameters(_unwrap(first))):
                 yield from self._list_calls(receiver, parameters[0], _unwrap(first))
-        elif (signal := self._signal(receiver)) and (handler := self._function(first)):
-            yield self._event("on", signal, line, handler, receiver)
+        elif method == "connect" and (signal := self._signal(receiver)):
+            if handler := self._function(first):
+                yield self._event("on", signal, line, handler, receiver)
+
+    def _keyword(self, call: Any, name: str) -> list[Any]:
+        """The value of the keyword argument `name`."""
+        return [
+            a.child_by_field_name("value")
+            for a in call.child_by_field_name("arguments").named_children
+            if a.type == "keyword_argument" and self._text(a.child_by_field_name("name")) == name
+        ]
 
     def _decorator(self, call: Any, method: str) -> Iterator[Registration]:
         """`@bus.on("k")` and `@receiver(signal)`, also with a list of signals."""
@@ -244,7 +284,7 @@ class _File:
         handler, line = self._caller(_line(definition)), _line(call)
         if method == "receiver":
             for node in first.named_children if first.type in ("list", "tuple") else [first]:
-                if signal := self._signal(node):
+                if node.type != "comment" and (signal := self._signal(node)):
                     yield self._event("on", signal, line, handler, node)
         elif method in _ON and (key := self._literal(first)):
             emitter = call.child_by_field_name("function").child_by_field_name("object")
@@ -252,7 +292,10 @@ class _File:
                 yield self._event("on", key, line, handler, emitter)
 
     def _event(self, role: str, key: str, line: int, symbol: str, emitter: Any) -> Registration:
-        written = " ".join(self._text(emitter).split())[:_MAX_CONTAINER]
+        # only the head is read: each call of a long chain has the whole text before it here
+        start = emitter.start_byte
+        head = self._source[start : min(emitter.end_byte, start + 8 * _MAX_CONTAINER)]
+        written = " ".join(head.decode("utf-8", "ignore").split())[:_MAX_CONTAINER]
         return Registration(role, key, line, symbol, written, self._tokens(emitter))
 
     def _signal(self, node: Any) -> str:
@@ -281,17 +324,18 @@ class _File:
         if head in _SELF:
             owner = self._class_of(node)
             known = owner and field and "." not in field
-            return (f"{owner}.{field}", f"type:{owner}") if known else ("", "")
+            return (f"{owner}.{field}", _token("type", owner)) if known else ("", "")
         origin = self._origin(node, name)
-        return (f"[]{origin[1]}", _module_token(origin)) if origin else ("", "")
+        return (f"[]{origin[1]}", _token("module", "#".join(origin))) if origin else ("", "")
 
     def _list_add(self, held: Any, value: Any, line: int) -> Iterator[Registration]:
-        key, token = self._list(held) if self._reference(value)[1] else ("", "")
+        node, name = self._reference(value)
+        key, token = self._list(held) if name else ("", "")
         if not key:
             return
         if handler := self._function(value):
             yield Registration("list_add", key, line, handler, receiver=token)
-        elif value.type == "identifier" and (taker := self._taker(value)):
+        elif node.type == "identifier" and (taker := self._taker(node)):
             # which function it is, the calls of this method say; so `symbol` stays empty
             if method := self._method(taker):
                 yield Registration("list_add", f"{method}()", line, container=key, receiver=token)
@@ -312,12 +356,8 @@ class _File:
     # -- the functions -----------------------------------------------------------------
 
     @cached_property
-    def _functions(self) -> list[Symbol]:
-        return [s for s in self._pf.symbols if s.kind in ("function", "test")]
-
-    @cached_property
     def _enclosing(self) -> Any:
-        spans = [(s.start_line, s.end_line, s) for s in self._functions]
+        spans = [(s.start_line, s.end_line, s) for s in self._pf.symbols if s.kind in _CALLERS]
         return last_span_at(sorted(spans, key=lambda t: (t[0], -t[1])))
 
     @cached_property
@@ -330,18 +370,14 @@ class _File:
         return str((self._enclosing(line) or self._fallback(line)).qualified_name)
 
     @cached_property
-    def _own(self) -> dict[str, set[str]]:
-        """The file's functions by the names its code calls them, `f` and `Class::m`, with
-        their qualified names."""
-        functions = {s.qualified_name for s in self._functions}
-        holders = {
-            s.qualified_name: s.name for s in self._pf.symbols if s.qualified_name not in functions
-        }
-        own = defaultdict(set)
-        for s in self._functions:
-            holder = holders.get(s.qualified_name.rpartition("::")[0])
-            own[f"{holder}::{s.name}" if holder else s.name].add(s.qualified_name)
-        return own
+    def _functions(self) -> set[str]:
+        """The qualified names of the file's functions."""
+        return {s.qualified_name for s in self._pf.symbols if s.kind in _CALLERS}
+
+    @cached_property
+    def _symbols(self) -> dict[tuple[str, int], str]:
+        """A symbol's name and first line -> its qualified name."""
+        return {(s.name, s.start_line): s.qualified_name for s in self._pf.symbols}
 
     @cached_property
     def _derived(self) -> set[str]:
@@ -364,28 +400,34 @@ class _File:
         """The function `value` names: its qualified name when the file defines it, else its
         bare name; '' for a value the file does not say is one."""
         node, name = self._reference(value)
-        head, _, member = name.partition(".")
-        if not name or name in _SELF or (not member and self._taker(node) is not None):
+        if not name or name in _SELF:
             return ""
+        head, _, member = name.partition(".")
         if head in _SELF:
-            owner = self._class_of(node)
-            own, elsewhere = self._own.get(f"{owner}::{member}"), owner in self._derived
+            owner, around = self._class_of(node), self._fallback(_line(node))
+            own = around.qualified_name if around.name == owner else ""
+            elsewhere = owner in self._derived
         else:
-            own = self._own.get(f"{head}::{member}" if member else name)
-            elsewhere = self._is_imported(head) and not self._is_local(node, head)
-        bare = member or name
-        if own:
-            return next(iter(own)) if len(own) == 1 else bare
-        if elsewhere and not member:
-            bare = self._imported[name][1] or name
+            local = self._local(node, head)
+            own = f"{self._module_scope}::{head}" if local is None else local
+            elsewhere = local is None and self._is_imported(head)
+        if (qualified := f"{own}::{member}" if member else own) in self._functions:
+            return qualified
+        bare = member or (elsewhere and self._imported[name][1]) or name
         # an imported class is made and a constant is read, not called
-        return bare if elsewhere and not bare.lstrip("_")[:1].isupper() else ""
+        known = elsewhere and len(bare) <= MAX_KEY and not bare.lstrip("_")[:1].isupper()
+        return bare if known else ""
+
+    @cached_property
+    def _module_scope(self) -> str:
+        """What the qualified name of each of the file's functions starts with."""
+        return next(iter(self._functions), "").partition("::")[0]
 
     def _taker(self, name: Any) -> Any:
         """The innermost function around `name` that takes it as a parameter, or None."""
         written = self._text(name)
-        for a in _ancestors(name):
-            if a.type in _FUNCTIONS and written in map(self._text, _parameters(a)):
+        for a in self._around(name):
+            if written in map(self._text, _parameters(a)):
                 return a
         return None
 
@@ -398,7 +440,7 @@ class _File:
 
     def _class_of(self, node: Any) -> str:
         """The class whose body holds `node`, '' for none and for one without a name."""
-        for a in _ancestors(node):
+        for a in self._around(node):
             if a.type in _CLASSES:
                 named = a.child_by_field_name("name")
                 return self._text(named) if named is not None else ""
@@ -417,12 +459,14 @@ class _File:
         origin, kind = self._origin(node, name), ""
         if name in _SELF:
             kind = self._class_of(node)
-        elif origin is None or name in self._top:  # else an import, which states no type
+        elif bool(origin) == (name in self._top):
+            # neither an import, which states no type, nor a name that hides one of the top
+            # level: the typer would give it the type of the hidden one
             kind = self._typer.type_of(_line(node), name)
-        tokens = [f"type:{kind}"] if kind and kind not in _LIBRARY_TYPES else []
+        tokens = [_token("type", kind)] if kind and kind not in _LIBRARY_TYPES else []
         if origin:
-            tokens.append(_module_token(origin))
-        return " ".join(tokens)
+            tokens.append(_token("module", "#".join(origin)))
+        return " ".join(filter(None, tokens))
 
     def _origin(self, node: Any, name: str) -> tuple[str, str] | None:
         """The module `name` comes from and its name there; None for a name that a function
@@ -435,29 +479,41 @@ class _File:
             spec, there = self._imported[head]
             if there and not self._python:
                 return None  # a field of an imported object
-            # `from app import signals` binds a module of the package
-            origin = posixpath.join(self._module(spec), there).rstrip("/"), last
+            origin = self._module(spec), last
+            if there:  # `from app import signals` binds a module of the package
+                origin = posixpath.normpath(posixpath.join(origin[0], there)), last
         elif name in self._top:
-            origin = _module_path(self._path), name
+            origin = self._module_path(self._path), name
         else:
             return None
-        return None if self._is_local(node, name.partition(".")[0]) else origin
+        return origin if self._local(node, name.partition(".")[0]) is None else None
 
-    def _is_local(self, node: Any, name: str) -> bool:
-        """Whether a function around `node` binds `name`. The outermost one counts as a
-        whole, so a name bound in another part of it loses its token, never gains one."""
-        outermost = None
-        for a in _ancestors(node):
-            if a.type in _FUNCTIONS:
-                outermost = a
-        if outermost is None:
-            return False
-        if outermost.id not in self._locals:
-            found = self._captures(_BOUND[self._pf.lang], outermost)
-            names = {self._text(n) for n in found["bound"]}
-            names.update(*(_bound_identifiers(n, self._source) for n in found["binder"]))
-            self._locals[outermost.id] = names
-        return name in self._locals[outermost.id]
+    def _local(self, node: Any, name: str) -> str | None:
+        """The symbol that `name` is in the innermost scope around `node` that binds it, ''
+        for any other value; None for a name that no scope below the file's binds."""
+        around = [a for a in self._around(node) if a.type in self._scopes]
+        if around and around[-1].id not in self._bound:
+            self._read_bound(around[-1])
+        return next((names[name] for a in around if name in (names := self._bound[a.id])), None)
+
+    def _read_bound(self, outermost: Any) -> None:
+        """Fill `_bound` for the scope `outermost` and those inside it."""
+        self._bound[outermost.id] = {}
+
+        def bind(node: Any, name: str, symbol: str = "") -> None:
+            # one of a class body stays there: it is no name for the code of the methods
+            if (outer := self._outer_of(node)) is not None:
+                self._bound[outer.id][name] = symbol
+
+        found = self._captures(_BOUND[self._pf.lang], outermost)
+        for n in found["bound"]:
+            bind(n, self._text(n))
+        for n in found["binder"]:
+            for name in _bound_identifiers(n, self._source):
+                bind(n, name)
+        for n in found["defined"]:  # last: `f = wrap(f)` after `def f` is still that function
+            name = self._text(n)
+            bind(n.parent, name, self._symbols.get((name, _line(n)), ""))
 
     @cached_property
     def _top(self) -> set[str]:
@@ -478,7 +534,12 @@ class _File:
         return names
 
     def _is_imported(self, name: str) -> bool:
-        return name in self._imports and name in self._imported
+        return name.partition(".")[0] in self._import_words and name in self._imported
+
+    @cached_property
+    def _import_words(self) -> set[str]:
+        """What `_imported` can bind: few files need the scan that says what it does."""
+        return set(_WORD.findall(self._imports))
 
     @cached_property
     def _imports(self) -> str:
@@ -529,5 +590,12 @@ class _File:
                 posixpath.normpath(posixpath.join(here, "../" * (up - 1), under)) if up else under
             )
         if spec.startswith("."):
-            return _module_path(posixpath.normpath(posixpath.join(here, spec)))
+            return self._module_path(posixpath.normpath(posixpath.join(here, spec)))
         return spec
+
+    def _module_path(self, path: str) -> str:
+        """The path an import names a file by: no extension, and a package by its
+        directory."""
+        stem = _EXTENSION.sub("", path)
+        head, base = posixpath.split(stem)
+        return head or "." if base == ("__init__" if self._python else "index") else stem

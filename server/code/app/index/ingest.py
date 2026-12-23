@@ -319,7 +319,17 @@ async def ingest_file(
     )
     if run_symbol:
         wrote_symbols |= await _facet_stage(
-            repo, org, ns, pf, path, commit_sha, facets, contracts, is_sql=is_sql, parsed=parse_ok
+            repo,
+            org,
+            ns,
+            pf,
+            path,
+            source,
+            commit_sha,
+            facets,
+            contracts,
+            is_sql=is_sql,
+            parsed=parse_ok,
         )
 
     # ---- file row ----------------------------------------------------------
@@ -658,6 +668,7 @@ async def _facet_stage(
     ns: str,
     pf: ParsedFile,
     path: str,
+    source: bytes,
     commit_sha: str,
     facets: list[Facet],
     contracts: list[Facet],
@@ -683,8 +694,7 @@ async def _facet_stage(
             repo, org, ns, path, contracts, commit_sha, table="code_contract_facets"
         )
     if settings.code_registration_facts and pf.lang in FACT_LANGS:
-        blob = blob_sha(pf.source)
-        await _reconcile_registrations(repo, org, ns, pf, path, blob, commit_sha, parsed=parsed)
+        await _reconcile_registrations(repo, org, ns, pf, path, source, commit_sha, parsed=parsed)
     return wrote
 
 

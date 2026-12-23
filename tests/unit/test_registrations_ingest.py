@@ -5,6 +5,7 @@ missing, once each, then retires the rows of paths the index no longer holds."""
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import Any
 
 import pytest
@@ -190,7 +191,9 @@ def test_a_tree_nested_past_the_recursion_limit_states_its_facts() -> None:
     assert pf is not None
     with pytest.raises(RecursionError):
         registrations(pf, PATH)
-    found, version = asyncio.run(ingest_reconcile.read_registrations(pf, PATH, parsed=True))
+    found, version = asyncio.run(
+        ingest_reconcile.read_registrations(pf, PATH, len(source), parsed=True)
+    )
     assert version == FACTS_VERSION and ("ops.run", "go") in [(f.key, f.symbol) for f in found]
 
 
@@ -260,6 +263,33 @@ def test_an_ingest_writes_the_events_of_a_script(
     assert (fact["container"], fact["receiver"]) == ("bus", "module:src/bus#bus")
     assert (marker["role"], marker["symbol"]) == ("file", blob_sha(source))
     assert {(r["lang"], r["facts_version"]) for r in (fact, marker)} == {(lang, FACTS_VERSION)}
+
+
+def test_the_facts_of_a_notebook_are_those_of_its_own_blob_and_size() -> None:
+    def ingested(store: _Store, source: bytes) -> list[str]:
+        stats = asyncio.run(
+            ingest.ingest_file(
+                store, ORG, NS, path="nb.ipynb", source=source, commit_sha=A, embedding_model="m"
+            )
+        )
+        assert not stats.error
+        return [r["key"] for r in store.live(TABLE, ORG, NS, path="nb.ipynb", role="emit")]
+
+    cell = {"cell_type": "code", "source": ["bus.emit('k')\n"]}
+    source = json.dumps({"cells": [cell], "metadata": {}}).encode()
+    store = _Store()
+    assert ingested(store, source) == ["k"]
+    # what `code_files` says of the path, so neither the fill step nor an ingest reads it again
+    assert store.markers() == {"nb.ipynb": (blob_sha(source), FACTS_VERSION)}
+    first = store.written(TABLE)
+    ingested(store, source)
+    assert store.written(TABLE) == first
+
+    # the limit is of the file: an output counts, though the parse leaves it out
+    output = {"cells": [cell], "metadata": {"output": "x" * MAX_SOURCE_BYTES}}
+    big, store = json.dumps(output).encode(), _Store()
+    assert ingested(store, big) == []
+    assert store.markers() == {"nb.ipynb": (blob_sha(big), FACTS_VERSION)}
 
 
 def test_with_the_setting_off_nothing_is_written_or_read(monkeypatch: pytest.MonkeyPatch) -> None:
