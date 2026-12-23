@@ -11,12 +11,14 @@ from source holds no row before it and one row after it.
 `--server source` starts this checkout's server on the ClickHouse the caller's
 `LOOM_CH_*` variables name, an empty one: the server applies the migrations as it
 starts, so the tables get the local model's width. It needs `LOOM_CH_HOST` and
-`LOOM_CH_PORT`: the script reads that ClickHouse too. `--server lite` starts
-`clickhouse-loom-lite --ephemeral` from PATH. Neither gets another `LOOM_*` variable of
-the caller's. `--work` is a directory this run makes; `--models` holds the local
-embedding model's files, which neither start fetches. `--fence-gid` is the group
-scripts/gates/no_network_fence.sh fences: this process and the server must run as that
-script's `run` starts a command, in that group and no other, with `no_new_privs` set.
+`LOOM_CH_PORT`: the script reads that ClickHouse too, in the database `loom` over http,
+so it refuses `LOOM_CH_DATABASE` and `LOOM_CH_SECURE` and tells the server http whatever
+the port. `--server lite` starts `clickhouse-loom-lite --ephemeral` from PATH. Neither
+gets another `LOOM_*` variable of the caller's. `--work` is a directory this run makes;
+`--models` holds the local embedding model's files, which neither start fetches.
+`--fence-gid` is the group scripts/gates/no_network_fence.sh fences: this process and
+the server must run as that script's `run` starts a command, as a user that is not
+root, in that group and no other, with no capability and with `no_new_privs` set.
 
 The script changes no firewall rule and runs no sudo. A run outside the fence leaves
 `--fence-gid` out: it shows what the settings refuse, not that nothing else was tried.
@@ -101,6 +103,9 @@ FIXTURE = {
 # check comes first.
 UNLISTED = "api.openai.com"
 SECRET_REF = "LOOM_WEBHOOK_SECRET_DEV__HOOK"
+# The variables that would send a server from source's rows where `ledger` does not read
+# them: it reads the database `loom` over http.
+UNREAD = ("LOOM_CH_DATABASE", "LOOM_CH_SECURE")
 # What Health says, to a caller with no token, of the hour's calls to unlisted hosts.
 ONE_HOST = "Calls to 1 unlisted host in the last hour; some were refused."
 START_WAIT_S = 600  # a server from source applies every migration to an empty database
@@ -134,12 +139,14 @@ def answer(url: str, body: dict[str, Any] | None = None) -> tuple[int, str]:
         return refused.code, refused.read().decode()
 
 
-def op(url: str, name: str, /, **body: Any) -> dict[str, Any]:
-    """What the op `name` answers the one user: a call with no token, in this run's org.
-    A 5xx the server calls retryable is sent again after the wait it names: a server
-    that is starting can be too busy for one statement of its store. A second send of a
-    write changes no answer the check reads: a memory and a document are written by a
-    key, and a checkout added twice is refused."""
+def call(url: str, name: str, /, **body: Any) -> tuple[int, str]:
+    """The status and the text the op `name` answers the one user: a call with no token,
+    in this run's org. A 5xx the server calls retryable is sent again after the wait it
+    names: a server that is starting can be too busy for one statement of its store. A
+    second send of a write changes no answer the check reads: a memory and a document
+    are written by a key, a checkout added twice is refused, and a webhook the outbound
+    host check refuses is answered 422 at once, so a send answered 5xx was not refused
+    and wrote no row."""
     for left in reversed(range(SENDS)):
         status, said = answer(f"{url}/v1/{name}", {"org": ORG, **body})
         detail = None
@@ -149,6 +156,12 @@ def op(url: str, name: str, /, **body: Any) -> dict[str, Any]:
             break
         print(f"{name} answered {status} {detail.get('code')}, retryable: sent again", flush=True)
         time.sleep(float(detail.get("retry_after_s") or POLL_S))
+    return status, said
+
+
+def op(url: str, name: str, /, **body: Any) -> dict[str, Any]:
+    """What the op `name` answers `call` with a 200."""
+    status, said = call(url, name, **body)
     assert status == 200, f"{name} answered {status}: {said}"
     return dict(json.loads(said))
 
@@ -179,7 +192,8 @@ def source() -> Launch:
 
     uvicorn = [sys.executable, "-m", "uvicorn", "server.main:app", "--app-dir", str(ROOT)]
     clickhouse = {k: v for k, v in os.environ.items() if k.startswith("LOOM_CH_")}
-    settings = {**SOURCE_SETTINGS, **clickhouse}
+    # Left unset, the scheme follows the port, TLS on 8443, and `ledger` reads over http.
+    settings = {**SOURCE_SETTINGS, **clickhouse, "LOOM_CH_SECURE": "false"}
     return Launch([*uvicorn, "--host", "127.0.0.1", "--port", str(port)], settings, serving)
 
 
@@ -284,16 +298,20 @@ def fixture(src: Path) -> Path:
 
 
 def in_group(gid: int, pid: int) -> None:
-    """The process `pid` runs as the fence starts a command: in the group `gid`, real,
-    effective, saved and for files, in no other group, and with `no_new_privs` set. The
-    fence matches a socket by its group: a process that kept another group could take
-    it back or open what that group may, and one that may gain a privilege could leave
-    the group through a setuid or setgid program."""
+    """The process `pid` runs as the fence starts a command: as one user that is not
+    root and in the group `gid`, each real, effective, saved and for files, in no other
+    group, with no capability and with `no_new_privs` set. The fence matches a socket by
+    its group: root or a process that holds a capability could change its group, one
+    that kept another group could take it back or open what that group may, and one that
+    may gain a privilege could leave the group through a setuid or setgid program."""
     lines = Path(f"/proc/{pid}/status").read_text().splitlines()
     status = {name: said.split() for name, _, said in (line.partition(":") for line in lines)}
+    users = set(status["Uid"])
     fenced = {
+        "Uid": (len(users) == 1 and users != {"0"}, "one user four times, not 0"),
         "Gid": (set(status["Gid"]) == {str(gid)}, f"{gid} four times"),
         "Groups": (set(status["Groups"]) <= {str(gid)}, f"no group but {gid}"),
+        "CapPrm": (set("".join(status["CapPrm"])) == {"0"}, "no capability"),
         "NoNewPrivs": (status["NoNewPrivs"] == ["1"], "1"),
     }
     for line, (holds, wanted) in fenced.items():
@@ -374,9 +392,9 @@ def health_refusals(url: str) -> list[str] | None:
 
 def ledger(since: float) -> list[tuple[str, int]]:
     """The hosts of the outbound host check's ledger rows written since `since`, each
-    with its number of rows, read from the ClickHouse the caller's variables name; the
-    user and the password default as the server's do. A process writes a host it
-    refuses one row a minute, however many calls it refused."""
+    with its number of rows, read over http from the database `loom` of the ClickHouse
+    the caller's variables name; the user and the password default as the server's do.
+    A process writes a host it refuses one row a minute, however many calls it refused."""
     query = (
         "SELECT args['host'] AS host, count() FROM loom.agent_events WHERE org = '' "
         "AND kind = 'egress' AND ts >= fromUnixTimestamp({since:UInt32}) "
@@ -425,8 +443,8 @@ def refused_and_counted(url: str, since: float | None) -> None:
     counts none or does not answer, and what it then counts must be that one. The ledger
     of a server from source holds one row since `since`: the row one refused call
     writes."""
-    hook = {"org": ORG, "namespace": NAMESPACE, "secret_ref": SECRET_REF}
-    status, said = answer(f"{url}/v1/webhook.register", {**hook, "url": f"https://{UNLISTED}/hook"})
+    hook = {"namespace": NAMESPACE, "secret_ref": SECRET_REF, "url": f"https://{UNLISTED}/hook"}
+    status, said = call(url, "webhook.register", **hook)
     refusal = f"{UNLISTED} is not on the outbound host allowlist"
     assert status == 422 and refusal in said, f"webhook.register answered {status}: {said}"
     time.sleep(HEALTH_READ_S)
@@ -447,6 +465,9 @@ def main() -> None:
     from_source = args.server == "source"
     if from_source and not (os.environ.get("LOOM_CH_HOST") and os.environ.get("LOOM_CH_PORT")):
         parser.error("--server source needs LOOM_CH_HOST and LOOM_CH_PORT set")
+    if from_source and (unread := [name for name in UNREAD if name in os.environ]):
+        rows = "--server source reads its rows from the database loom over http"
+        parser.error(f"{rows}: unset {' and '.join(unread)}")
     if args.fence_gid is not None:
         in_group(args.fence_gid, os.getpid())
     # Resolved: a path is added as written under the listed directory as the server holds it.

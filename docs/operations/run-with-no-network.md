@@ -287,9 +287,9 @@ nothing down. The job asserts, in this order:
    datagram and a connect to port 53 of `::1`. The third IPv6 rule, for a packet that
    does not leave through loopback, is installed and not shown to count: a runner with
    no IPv6 route sends it nothing.
-2. `scripts/gates/no_network_smoke.py` runs in the fenced group and in no other, with
-   `no_new_privs` set, before it starts anything, and so does the server it starts,
-   before the first write.
+2. `scripts/gates/no_network_smoke.py` runs as one user that is not root, in the fenced
+   group and in no other, with no capability and with `no_new_privs` set, before it
+   starts anything, and so does the server it starts, before the first write.
 3. With no token, the script writes three memories and three documents. Each document's
    write names the local model, at its width, as what embedded it. A question that
    shares no content word with one memory finds it first, and so does one for a
@@ -318,9 +318,11 @@ LOOM_CH_HOST=127.0.0.1 LOOM_CH_PORT=8123 python scripts/gates/no_network_smoke.p
 
 That run needs an empty ClickHouse at the address,
 [the model directory](#the-model-directory) with the local embedding model in it, and
-the sandbox a path add clones in. It makes assertions 3 to 7: what the settings refuse,
-not that nothing else was tried. Given `--fence-gid`, a run outside the fence fails
-before it starts anything: its own process keeps the caller's groups.
+the sandbox a path add clones in. The script reads that ClickHouse over http, in the
+database `loom`: it starts the server over http whatever the port, and refuses
+`LOOM_CH_DATABASE` and `LOOM_CH_SECURE`. It makes assertions 3 to 7: what the settings
+refuse, not that nothing else was tried. Given `--fence-gid`, a run outside the fence
+fails before it starts anything: its own process keeps the caller's groups.
 
 **The offline phase of the standalone stack's smoke**
 (`scripts/gates/docker_quickstart_smoke.py`, in the `docker-smoke` workflow) starts the
@@ -344,9 +346,10 @@ What these checks leave unproven:
 - **Processes outside the fence.** The fence matches a socket by the primary group of
   the process that made it. ClickHouse runs outside it, and every installer ran before
   it went up. A repository job runs in a network namespace of its own, where it has no
-  network and the fence counts nothing. The script and the server run with
-  `no_new_privs` set, which the second assertion reads, so no child of theirs changes
-  its group through `sudo`, `newgrp` or another setuid or setgid program.
+  network and the fence counts nothing. The script and the server run as the runner
+  user, with no capability and with `no_new_privs` set, which the second assertion
+  reads: neither changes its own group, and no child of theirs changes it through
+  `sudo`, `newgrp` or another setuid or setgid program.
 - **A request handed to a daemon outside the group.** A process of the group keeps none
   of the runner user's other groups, which the second assertion reads, so a daemon's
   socket that one of them opens, the container runtime's among them, is closed to it. A
@@ -362,9 +365,9 @@ What these checks leave unproven:
   recorded under one component. A sender refused on `api.openai.com` shares that one row
   with the webhook, and nothing tells the two apart, from just before the script's read
   of the rows before the webhook to a minute after the webhook. The stretch starts
-  before that read, not at it: a row is written with the next batch, up to a tenth
-  of a second and an insert after its refusal, and one refused that close to the read
-  lands after it. On Loom Lite, where the script reads no recorded row, the stretch starts at
+  before that read, not at it: a row is written with the next batch, up to a tenth of a
+  second and an insert after its refusal, and one refused that close to the read lands
+  after it. On Loom Lite, where the script reads no recorded row, the stretch starts at
   the read of the rows behind Health's answer before the webhook, which that answer
   follows by up to a minute, and lasts to Health's answer after the webhook.
 - **A refused call that leaves no record, on any host.** A call refused under
@@ -372,9 +375,12 @@ What these checks leave unproven:
   [marked request](../architecture/live-broker.md#marked-requests) writes no row. A row
   that meets a full queue, or whose batch fails to insert, is dropped. So is the row of
   a call made in a thread while its server starts or stops, before the writer of that
-  queue runs or after it has stopped. And Health counts no host when its own read of
-  the rows fails while the rest of it answers, which on Loom Lite is the only evidence
-  before the webhook. No check looks for another way a refused call goes unrecorded.
+  queue runs or after it has stopped. A server that stops gives the writer a bounded
+  time to empty the queue: a row still queued then is dropped, and one queued after the
+  writer has stopped is never written. Both fall after the script's last read. And
+  Health counts no host when its own read of the rows fails while the rest of it
+  answers, which on Loom Lite is the only evidence before the webhook. No check looks
+  for another way a refused call goes unrecorded.
 - **The steps of this page as written.** No check runs the commands under
   [start and confirm](#start-and-confirm): the script asks `ops.capabilities` and Health
   itself. No check starts Loom with a model file missing: the line that start logs has

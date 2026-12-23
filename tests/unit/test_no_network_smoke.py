@@ -5,9 +5,11 @@ in an error or never ends, on a search, a definition or a caller that is not the
 fixture's, on a server that does not say its outbound host check is enforced, on a
 refused call counted before the check's own, on a webhook that is not refused and on a
 Health or a ledger that counts more or less than that one call, and on a process that
-kept another group or may gain a privilege. Its `op` sends again only what the server
-calls retryable, and its stop reaches a server that leads a session of its own, waits
-for it within a bound and names one that survives."""
+is root, kept another group, holds a capability or may gain a privilege. It starts no
+server from source whose rows its read of the ledger would not follow. It sends a call
+again only where the server calls the answer retryable, and its stop reaches a server
+that leads a session of its own, waits for it within a bound and names one that
+survives."""
 
 from __future__ import annotations
 
@@ -26,6 +28,7 @@ import pytest
 from scripts.gates import no_network_smoke as smoke
 from server.cli import lite
 from server.observability import egress
+from server.observability.problems import COMPILER_TIER_SWITCHES
 from server.settings import ENDPOINT_SETTINGS, Settings
 from tests.unit.clock_fake import ManualClock
 
@@ -105,6 +108,8 @@ def server(monkeypatch: pytest.MonkeyPatch, clock: ManualClock) -> dict[str, Any
     monkeypatch.setattr(smoke, "answer", answer)
     monkeypatch.setenv("LOOM_CH_HOST", "clickhouse.invalid")
     monkeypatch.setenv("LOOM_CH_PORT", "8123")
+    for unread in smoke.UNREAD:
+        monkeypatch.delenv(unread, raising=False)
     return state
 
 
@@ -162,6 +167,9 @@ def test_loom_lite_is_checked_without_the_ledger_and_without_a_clickhouse_addres
 ) -> None:
     monkeypatch.delenv("LOOM_CH_HOST")
     monkeypatch.delenv("LOOM_CH_PORT")
+    # Loom Lite gets no `LOOM_CH_*` of the caller's and its ledger is not read: a
+    # variable that read would not follow is no refusal there.
+    monkeypatch.setenv("LOOM_CH_DATABASE", "other")
     check(monkeypatch, tmp_path, "lite")
     last = [name for name in LAST_ASKED if name != "ledger"]
     assert server["asked"][-len(last) :] == last
@@ -183,6 +191,29 @@ def test_a_server_from_source_is_not_started_without_its_clickhouse_address(
     assert stopped.value.code == 2
     said = capsys.readouterr().err
     assert said.startswith("usage: ") and "needs LOOM_CH_HOST and LOOM_CH_PORT" in said
+    assert server["asked"] == [] and not (tmp_path / "work").exists()
+
+
+@pytest.mark.parametrize(
+    ("unread", "value"), [("LOOM_CH_DATABASE", "other"), ("LOOM_CH_SECURE", "true")]
+)
+def test_a_server_from_source_is_not_started_where_the_ledger_read_would_not_follow(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    server: dict[str, Any],
+    capsys: pytest.CaptureFixture[str],
+    unread: str,
+    value: str,
+) -> None:
+    """The script reads the rows from the database `loom` over http, and the server gets
+    every `LOOM_CH_*` of the caller: given another database or TLS it would write where
+    that read does not look."""
+    monkeypatch.setenv(unread, value)
+    with pytest.raises(SystemExit) as stopped:
+        check(monkeypatch, tmp_path)
+    assert stopped.value.code == 2
+    said = capsys.readouterr().err
+    assert said.startswith("usage: ") and said.rstrip().endswith(f"over http: unset {unread}")
     assert server["asked"] == [] and not (tmp_path / "work").exists()
 
 
@@ -210,6 +241,7 @@ def test_a_server_from_source_is_not_started_without_its_clickhouse_address(
         ("ops.capabilities", {"egress": "pending"}, "egress 'pending'"),
         ("ops.capabilities", {}, "egress None"),
         ("webhook.register", (200, '{"webhook":{}}'), "webhook.register answered 200"),
+        ("webhook.register", (503, '{"detail":{"code":"OVERLOADED"}}'), "answered 503"),
         (
             "webhook.register",
             (422, REFUSAL.replace(smoke.UNLISTED, "other.example")),
@@ -403,6 +435,18 @@ def test_op_fails_at_once_on_an_answer_the_server_does_not_call_retryable(
     assert statuses == [status] and clock.sleeps == []
 
 
+def test_the_refused_call_is_sent_again_while_the_server_calls_its_answer_retryable(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, server: dict[str, Any], clock: ManualClock
+) -> None:
+    """A webhook the host check refuses is answered 422 at once: a send answered 5xx was
+    not refused and wrote no row, so the send after it writes the one row."""
+    server["webhook.register"] = [(503, json.dumps(BUSY)), (422, REFUSAL)]
+    check(monkeypatch, tmp_path)
+    assert server["asked"].count("webhook.register") == 2
+    # The wait the 503 names, between the two waits before a read of Health.
+    assert clock.sleeps == [smoke.HEALTH_READ_S, 5, smoke.HEALTH_READ_S]
+
+
 @pytest.mark.parametrize(
     ("fence", "read"),
     [(("--fence-gid", "1001"), [(1001, os.getpid()), (1001, 1)]), ((), [])],
@@ -437,9 +481,19 @@ def test_a_process_outside_the_fence_fails_the_check_before_anything_is_started_
     assert server["asked"] == []
 
 
-# The status of a process as `no_network_fence.sh run` starts one in group 1001.
-STATUS = "Name:\tpython\nUid:\t7\t7\t7\t7\nGid:\t{gids}\nGroups:\t{groups} \nNoNewPrivs:\t{privs}\n"
-FENCED = {"gids": "1001\t1001\t1001\t1001", "groups": "", "privs": "1"}
+# The status of a process as `no_network_fence.sh run` starts one, as user 7 in group
+# 1001.
+STATUS = (
+    "Name:\tpython\nUid:\t{uids}\nGid:\t{gids}\nGroups:\t{groups} \n"
+    "CapPrm:\t{caps}\nNoNewPrivs:\t{privs}\n"
+)
+FENCED = {
+    "uids": "7\t7\t7\t7",
+    "gids": "1001\t1001\t1001\t1001",
+    "groups": "",
+    "caps": "0000000000000000",
+    "privs": "1",
+}
 
 
 @pytest.mark.parametrize(
@@ -447,32 +501,41 @@ FENCED = {"gids": "1001\t1001\t1001\t1001", "groups": "", "privs": "1"}
     [
         ({}, ""),
         ({"groups": "1001"}, ""),
+        ({"uids": "0\t0\t0\t0"}, "Uid"),
+        ({"uids": "7\t0\t7\t7"}, "Uid"),
+        ({"uids": "7\t7\t0\t7"}, "Uid"),
         ({"gids": "1000\t1001\t1001\t1001"}, "Gid"),
         ({"gids": "1001\t1000\t1001\t1001"}, "Gid"),
         ({"gids": "1001\t1001\t1000\t1001"}, "Gid"),
         ({"gids": "1001\t1001\t1001\t1000"}, "Gid"),
         ({"groups": "118"}, "Groups"),
         ({"groups": "118 1001"}, "Groups"),
+        ({"caps": "0000000000000040"}, "CapPrm"),
         ({"privs": "0"}, "NoNewPrivs"),
     ],
     ids=[
         "no other group",
         "the fenced group listed",
+        "root",
+        "root in effect",
+        "root to take back",
         "real",
         "effective",
         "saved",
         "file system",
         "another group",
         "another group beside the fenced one",
+        "the capability to change its group",
         "a privilege to gain",
     ],
 )
-def test_a_process_is_fenced_only_in_the_one_group_with_no_privilege_to_gain(
+def test_a_process_is_fenced_only_as_no_root_in_the_one_group_with_no_privilege(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, changed: dict[str, str], line: str
 ) -> None:
-    """A process that kept another saved group could take it back, one with another
-    group opens what that group may, and one without `no_new_privs` leaves the group
-    through a setuid program. The failure names the status line that says so."""
+    """Root, and a process that holds the capability, changes its group; one that kept
+    another saved user or group could take it back; one with another group opens what
+    that group may; and one without `no_new_privs` leaves the group through a setuid
+    program. The failure names the status line that says so."""
     status = tmp_path / "status"
     status.write_text(STATUS.format(**{**FENCED, **changed}))
     monkeypatch.setattr(smoke, "Path", lambda path: status if path == "/proc/42/status" else None)
@@ -608,6 +671,13 @@ def test_the_waits_and_the_one_row_rest_on_the_intervals_of_the_server() -> None
     assert smoke.STOP_WAIT_S > lite._STOP_S
 
 
+def test_a_server_from_source_runs_no_compiler_tier() -> None:
+    """The page says the tiers are off in the job. Each switch is on unless it is set, so
+    a tier the server gains would run there until `SOURCE_SETTINGS` names it."""
+    off = {name for name, value in smoke.SOURCE_SETTINGS.items() if value == "false"}
+    assert {f"LOOM_{switch.upper()}" for switch in COMPILER_TIER_SWITCHES} <= off
+
+
 def test_the_refused_host_is_the_default_of_an_endpoint_setting() -> None:
     """The implicit listing reads `ENDPOINT_SETTINGS`: the host of one is listed while the
     listing is on, so its refusal shows the listing is off. A default that moves to
@@ -637,7 +707,7 @@ def test_a_server_gets_the_settings_and_no_other_loom_variable_of_the_caller(
     monkeypatch.setenv("LOOM_OUTBOUND_HOSTS_ALLOWLIST", smoke.UNLISTED)
     monkeypatch.setenv("LOOM_EMBEDDING_MODEL", "fake")
     monkeypatch.setenv("LOOM_CH_HOST", "127.0.0.1")
-    monkeypatch.setenv("LOOM_CH_PORT", "8123")
+    monkeypatch.setenv("LOOM_CH_PORT", "8443")
     monkeypatch.setenv("PATH", "/usr/bin")
     work, models = tmp_path / "work", tmp_path / "models"
     directories = {
@@ -650,7 +720,8 @@ def test_a_server_gets_the_settings_and_no_other_loom_variable_of_the_caller(
         assert env["PATH"] == "/usr/bin"
         return {name: value for name, value in env.items() if name.startswith("LOOM_")}
 
-    clickhouse = {"LOOM_CH_HOST": "127.0.0.1", "LOOM_CH_PORT": "8123"}
+    # Over http, as the read of the rows is: a server left to its port takes TLS on 8443.
+    clickhouse = {"LOOM_CH_HOST": "127.0.0.1", "LOOM_CH_PORT": "8443", "LOOM_CH_SECURE": "false"}
     assert loom(smoke.source()) == {
         **smoke.SETTINGS,
         **smoke.SOURCE_SETTINGS,
