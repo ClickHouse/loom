@@ -188,7 +188,7 @@ WHERE t.state IN ('stored', 'admitted') AND t.queued_since < :cutoff
         AND e.state IN ('stored', 'admitted', 'running')
         AND (e.posted_at, e.turn_id) < (t.posted_at, t.turn_id))
 ORDER BY t.queued_since
-LIMIT :limit
+LIMIT 1
 """
 
 _EXPIRE = """
@@ -562,16 +562,19 @@ class EmbeddedStore:
 
         return await self._run(requeue)
 
-    async def expire_queued(
-        self, holder: str, *, queue_wait_s: int, ttl_s: int, limit: int = 20
-    ) -> list[Turn]:
-        def expire(db: sqlite3.Connection, now: datetime) -> list[Turn]:
+    async def expire_queued(self, holder: str, *, queue_wait_s: int, ttl_s: int) -> Turn | None:
+        def expire(db: sqlite3.Connection, now: datetime) -> Turn | None:
             cutoff = iso(now - timedelta(seconds=queue_wait_s))
-            found = db.execute(_QUEUED_TOO_LONG, {"cutoff": cutoff, "limit": limit}).fetchall()
-            args = {"holder": holder, "until": iso(now + timedelta(seconds=ttl_s)), "now": iso(now)}
-            return [
-                _turn(db.execute(_EXPIRE, {**args, "turn_id": row[0]}).fetchone()) for row in found
-            ]
+            found = db.execute(_QUEUED_TOO_LONG, {"cutoff": cutoff}).fetchone()
+            if found is None:
+                return None
+            args = {
+                "turn_id": found[0],
+                "holder": holder,
+                "until": iso(now + timedelta(seconds=ttl_s)),
+                "now": iso(now),
+            }
+            return _turn(db.execute(_EXPIRE, args).fetchone())
 
         return await self._run(expire)
 

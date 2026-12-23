@@ -125,8 +125,11 @@ class SlackAdapter:
     async def _same_organisation(self, person: Person, workspace: str) -> bool:
         """Whether `person` belongs to the event's workspace, or to the organisation of
         several workspaces the app is installed in, within which a channel is not shared
-        either (`_shared`)."""
-        if not person.workspace or person.workspace == workspace:
+        either (`_shared`). A record that names no workspace belongs to neither: what
+        cannot be read never admits."""
+        if not person.workspace:
+            return False
+        if person.workspace == workspace:
             return True
         organisation = (await self._install())[1]
         return bool(organisation) and person.organisation == organisation

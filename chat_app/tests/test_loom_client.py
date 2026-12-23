@@ -214,9 +214,11 @@ def test_a_status_0_failure_is_retried_only_when_no_answer_came_or_it_broke_off(
 
 
 @pytest.mark.parametrize(
-    ("named", "wait"), [({}, OVERLOADED_WAIT_S), ({"retry_after_s": 7}, 7.0)], ids=["none", "7s"]
+    ("named", "wait"),
+    [({}, OVERLOADED_WAIT_S), ({"retry_after_s": 7}, 7.0), ({"retry_after_s": 0}, 1.0)],
+    ids=["none", "7s", "0s"],
 )
-def test_no_room_waits_loom_s_named_wait_else_five_seconds(
+def test_no_room_waits_loom_s_named_wait_at_least_a_second_else_five_seconds(
     named: dict[str, Any], wait: float
 ) -> None:
     # With no wait named the SDK still sets its one-second default on the error.

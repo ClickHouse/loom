@@ -177,13 +177,17 @@ class Scheduler:
                 metrics.TURNS.add(1, {"event": "lease_lost"})
 
     async def _expire(self) -> None:
-        """Refuse the turns whose wait for a slot passed `limits.queue_wait_s`. Needs no
-        slot: the refusal is one platform call."""
-        turns = await self._store.expire_queued(
-            self._holder, queue_wait_s=self._cfg.limits.queue_wait_s, ttl_s=self._ttl
-        )
-        for turn in turns:
-            await self._runner.expire(turn)
+        """Refuse the turns whose wait for a slot passed `limits.queue_wait_s`, leasing
+        each only when it is next. A turn leased and left unrefused would lapse to the
+        reaper and start a fresh wait, so a failed note or a drain strands at most the
+        turn it was posting for. Needs no slot: the refusal is one platform call."""
+        wait = self._cfg.limits.queue_wait_s
+        expire = self._store.expire_queued
+        while (turn := await expire(self._holder, queue_wait_s=wait, ttl_s=self._ttl)) is not None:
+            try:
+                await self._runner.expire(turn)
+            except Exception as e:  # noqa: BLE001 — one turn's failed note must not stop the rest
+                logs.error("expire_failed", turn_id=turn.turn_id, error=type(e).__name__)
 
     async def _sweep(self) -> None:
         if await self._store.claim_daily("retention_sweep", self._holder):

@@ -418,6 +418,8 @@ ORG_MEMBER = {"team_id": "T2", "enterprise_user": {"enterprise_id": "E1"}}
         (ORG_MEMBER, "E2", True),
         (ORG_MEMBER, "", True),
         ({"team_id": "T2"}, "E1", True),
+        # A record that names no workspace is taken for one from elsewhere.
+        ({}, "E1", True),
     ],
 )
 async def test_a_direct_conversation_is_shared_when_its_other_party_is_from_elsewhere(
@@ -433,9 +435,9 @@ async def test_a_direct_conversation_is_shared_when_its_other_party_is_from_else
     info = await adapter(api).conversation(ConversationRef("T1", "D1"))
     assert info == ConversationInfo("direct", external)
     assert api.sent("users.info") == [{"user": "U1"}]
-    # The install is read only for a person of another workspace.
+    # The install is read only for a person of another named workspace.
     read = [r for r in api.requests if r.url.path.endswith("/auth.test")]
-    assert len(read) == (user["team_id"] != "T1")
+    assert len(read) == (user.get("team_id", "T1") != "T1")
 
 
 async def test_a_private_post_goes_to_the_asker_alone_in_the_thread() -> None:

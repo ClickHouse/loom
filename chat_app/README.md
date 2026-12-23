@@ -21,8 +21,8 @@ value from the file. The codes are `unreadable`, `not_a_mapping`, `duplicate_key
 `unknown_key`, `missing_key`, `out_of_bounds`, `invalid_value`, `unknown_adapter`,
 `help_pointer_form` and `email_domains_empty`. `serve` then asks Loom what only Loom can
 tell, and refuses the same way with `unmapped_service_refused` and a reason
-(`audit_reads_required`, `restricted_namespace` or `unchecked`) before it opens the
-platform's event connection.
+(`audit_reads_required`, `restricted_namespace`, `not_trusted_caller` or `unchecked`)
+before it opens the platform's event connection.
 
 | Key                           | Default                      | Meaning                                                                                                                |
 | ----------------------------- | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------- |

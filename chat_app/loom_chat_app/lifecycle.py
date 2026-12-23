@@ -31,10 +31,10 @@ from loom_chat_app import admission, identity, inventory, limits, logs, metrics,
 from loom_chat_app.adapters.base import (
     POST_TYPE,
     Adapter,
+    ConversationInfo,
     ConversationKind,
     ConversationRef,
     MessageRef,
-    Person,
     PlatformError,
     Posted,
     Target,
@@ -77,7 +77,6 @@ class TurnContext:
     """What a turn's checks found, in memory only: each pass builds it again."""
 
     kind: ConversationKind
-    person: Person | None  # None for an automation
     asker: Asker
     question_text: str  # the question as it reads now
 
@@ -148,12 +147,16 @@ class Runner:
             await self._requeue(turn, "stored", counted=True, reason="internal")
 
     async def _attempt(self, turn: Turn) -> None:
+        # One conversation lookup per pass, for the resume check and the checks alike: a
+        # failed one is never cached, so a second would ask the platform again.
+        ref = ConversationRef(turn.workspace, turn.conversation)
+        info = await admission.lookup(self.adapter, ref, cache=self.conversations)
         # An earlier attempt may have posted the answer: settle from it, in either pass,
         # before any other check or note.
         resumed = turn.attempts > 1 or turn.reason in _RESUMED_REASONS
-        if resumed and await self._in_direct(turn) and await self._resume(turn):
+        if resumed and _in_direct(turn, info) and await self._resume(turn):
             return
-        ctx = await self._checks(turn)
+        ctx = await self._checks(turn, info)
         if ctx is None:
             return
         if turn.was == "stored":
@@ -163,23 +166,14 @@ class Runner:
             return
         await self._answer(turn, ctx)
 
-    async def _in_direct(self, turn: Turn) -> bool:
-        """Whether the turn is in a direct conversation, the only kind an answer is posted
-        in, so no other kind's thread is read for one. When the lookup fails, the turn's
-        event kind tells, as in `post`: a direct event comes only from a conversation of
-        the asker and the app, so an answer an earlier attempt posted is still found."""
-        ref = ConversationRef(turn.workspace, turn.conversation)
-        info = await admission.lookup(self.adapter, ref, cache=self.conversations)
-        return info.kind == "direct" if info is not None else turn.event_kind == "direct"
-
-    async def _checks(self, turn: Turn) -> TurnContext | None:
-        """The turn's checks, in order, before any answer is asked for; None once a
-        check refused or skipped the turn and settled it. The confirmation `/v1/whoami`
-        is the only Loom call among them, and runs after every platform check."""
-        ref = ConversationRef(turn.workspace, turn.conversation)
-        facts = await admission.admit(self.adapter, ref, cache=self.conversations)
+    async def _checks(self, turn: Turn, info: ConversationInfo | None) -> TurnContext | None:
+        """The turn's checks, in order, before any answer is asked for, starting from the
+        pass's conversation lookup (`info`, None when it failed); None once a check
+        refused or skipped the turn and settled it. The confirmation `/v1/whoami` is the
+        only Loom call among them, and runs after every platform check."""
+        facts = admission.admit(info)
         if isinstance(facts, Refused):
-            await self._refuse(turn, facts, self._known_kind(turn))
+            await self._refuse(turn, facts, info.kind if info is not None else None)
             return None
         person = await self.adapter.person(turn.requester)
         decision = identity.decide(person, self.cfg.identity)
@@ -225,8 +219,7 @@ class Runner:
                     )
                 await self._refuse(turn, confirmed, facts.kind)
                 return None
-        automation = isinstance(decision, identity.Automation)
-        return TurnContext(facts.kind, None if automation else person, _asker(decision), asked.text)
+        return TurnContext(facts.kind, _asker(decision), asked.text)
 
     async def _within_limit(self, turn: Turn, kind: ConversationKind) -> bool:
         """Whether the question is within its person's limit. Past it, the first question
@@ -500,6 +493,14 @@ class Runner:
     @staticmethod
     def _backoff(turn: Turn) -> float:
         return float(min(60, 5 * 2 ** max(turn.attempts - 1, 0)))
+
+
+def _in_direct(turn: Turn, info: ConversationInfo | None) -> bool:
+    """Whether the turn is in a direct conversation, the only kind an answer is posted
+    in, so no other kind's thread is read for one. When the lookup failed, the turn's
+    event kind tells, as in `Runner.post`: a direct event comes only from a conversation
+    of the asker and the app, so an answer an earlier attempt posted is still found."""
+    return info.kind == "direct" if info is not None else turn.event_kind == "direct"
 
 
 def _asker(decision: identity.Mapped | identity.Automation | identity.Unmapped) -> Asker:

@@ -44,14 +44,13 @@ in [chat app operations](../operations/chat-app.md).
   `Chart` or `Final`); `Final` holds the whole answer, the only input a post is built
   from. `classify` decides what a turn does after Loom refused or failed it. `whoami`
   and `call` are the checks the app makes before it asks.
-- `chat_app/loom_chat_app/config.py` (`load`, `live_checks`): the config file's static
-  checks, and at `serve` the checks only Loom can answer.
+- `chat_app/loom_chat_app/config.py` (`load`): the config file's static checks.
 - `chat_app/loom_chat_app/adapters/` (`base.Adapter`, `load`, `register`, `names`,
   `renderer`): the platform protocol and the adapter registry. `testing.MemoryPlatform`
   is the in-memory platform the tests run on; `slack/` is the adapter for the first chat
   platform.
-- `chat_app/loom_chat_app/app.py` (`main`): one replica, until a stop signal or an
-  error that ends intake.
+- `chat_app/loom_chat_app/app.py` (`live_checks`, `main`): the checks only Loom can
+  answer, then one replica, until a stop signal or an error that ends intake.
 - `chat_app/loom_chat_app/cli.py`: `chat-app serve`, `chat-app replay`,
   `chat-app forget` and `chat-app preview`.
 
@@ -303,13 +302,15 @@ ignores the header and runs every answer as the app itself, with the app's reach
 person on the ledger.
 
 Under `identity.unmapped: service`, `chat-app serve` first asks Loom whether answering
-an unmapped person as the app is safe (`config.live_checks`), and refuses to start with
+an unmapped person as the app is safe (`app.live_checks`), and refuses to start with
 `unmapped_service_refused` when it is not: with the reason `audit_reads_required` while
 Loom must record each read with its person (`ops.capabilities` answers
 `audit_reads_required` other than `off`, or not at all), with `restricted_namespace`
 while a namespace the app answers from is open neither to everyone nor to the public
 (`/v1/whoami?ceiling_access=true`), at the key that names it (`loom.namespace` before
-`loom.namespaces`), and with `unchecked` when Loom does not answer.
+`loom.namespaces`), with `not_trusted_caller` when whoami reports no `ceiling_access`
+(Loom sends it only to a trusted caller, and an older Loom not at all), and with
+`unchecked` when Loom does not answer.
 
 The app's own token is renewed 960 seconds before it ends. Loom refuses an answer whose
 token ends sooner than an answer may run, so renewing later would leave the token's
@@ -325,11 +326,14 @@ past it.
   frees it when the pass ends, so a replica whose slots are all held leases nothing, and
   the turn waits in the store for any replica with a free one. The admission picker
   takes no slot: a turn's checks and refusals reach the asker while every slot is held.
-- **Wait for a slot.** Every 5 seconds each replica leases up to 20 turns whose wait for
-  a slot (`queued_since`) passed `limits.queue_wait_s` (`Store.expire_queued`), posts
-  `busy` on each and settles it `failed` with the outcome `rate_limited` and the reason
-  `queue_wait`. A turn waiting behind its requester's own earlier open turn in the
-  thread has not begun to wait, so it never expires there.
+- **Wait for a slot.** Every 5 seconds each replica takes the turns whose wait for a
+  slot (`queued_since`) passed `limits.queue_wait_s`, oldest wait first, posts `busy` on
+  each and settles it `failed` with the outcome `rate_limited` and the reason
+  `queue_wait`. It leases one turn at a time (`Store.expire_queued`), as it is next: a
+  turn leased and left unrefused would lapse to the reaper and start a fresh wait, so a
+  failed note or a drain leaves at most the turn it was posting for. A turn waiting
+  behind its requester's own earlier open turn in the thread has not begun to wait, so
+  it never expires there.
 - **No room in Loom.** A `503 OVERLOADED` goes back to `admitted` after Loom's wait
   (`retry_after_s`, else 5 seconds, at least 1), the attempt not counted and
   `queued_since` kept (`Store.requeue_kept`), so a busy Loom never moves a question to

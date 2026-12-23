@@ -7,12 +7,13 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 from conftest import T0, Backend, eventually
 from fake_loom import FakeLoom
 from loom_chat_app import metrics
-from loom_chat_app.adapters.base import MessageRef, PlatformError
+from loom_chat_app.adapters.base import MessageRef, PlatformError, Posted, Target
 from loom_chat_app.adapters.testing import MemoryPlatform
 from loom_chat_app.lifecycle import Runner
 from loom_chat_app.scheduler import Scheduler
@@ -103,16 +104,52 @@ async def test_a_turn_whose_wait_for_a_slot_ran_out_is_told_the_app_is_busy(
     runner = make_runner()
     tid = await put(store, platform)
     await admit_all(store, runner)
-    assert await store.expire_queued(runner.holder, queue_wait_s=30, ttl_s=TTL) == []
+    assert await store.expire_queued(runner.holder, queue_wait_s=30, ttl_s=TTL) is None
     await waited(backend, 31)
-    [expired] = await store.expire_queued(runner.holder, queue_wait_s=30, ttl_s=TTL)
-    assert expired.turn_id == tid
+    expired = await store.expire_queued(runner.holder, queue_wait_s=30, ttl_s=TTL)
+    assert expired is not None and expired.turn_id == tid
     await runner.expire(expired)
     done = await turn(store, tid)
     assert (done.state, done.outcome, done.reason) == ("failed", "rate_limited", "queue_wait")
     assert texts(platform) == [BUSY]
     assert fake_loom.requests == []
     assert await store.pick(runner.holder, TTL) is None
+
+
+async def test_one_failed_busy_note_leaves_no_other_expired_turn_behind(
+    store: Store,
+    backend: Backend,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runner = make_runner()
+    scheduler = Scheduler(store, runner, runner.cfg, holder=runner.holder)
+    first = await put(store, platform, "m1", posted_at=at(0))
+    second = await put(
+        store, platform, "m2", requester="member-2", conversation="dm-2", posted_at=at(1)
+    )
+    await admit_all(store, runner)
+    await waited(backend, 31)
+    post = platform.post
+    failed: list[Target] = []
+
+    async def fails_first(target: Target, *args: Any, **kwargs: Any) -> Posted:
+        if not failed:
+            failed.append(target)
+            raise RuntimeError("adapter fault")
+        return await post(target, *args, **kwargs)
+
+    monkeypatch.setattr(platform, "post", fails_first)
+    await scheduler._expire()
+    # The oldest wait's note failed: that turn stays leased until the reaper, and the
+    # other is still told the app is busy and settled.
+    stuck, told = await turn(store, first), await turn(store, second)
+    assert (stuck.state, stuck.lease_holder) == ("running", runner.holder)
+    assert (told.state, told.outcome, told.reason) == ("failed", "rate_limited", "queue_wait")
+    assert texts(platform) == [BUSY]
+    assert fake_loom.requests == []
 
 
 async def test_a_follow_up_behind_the_asker_s_own_held_answer_is_answered_after_it(
@@ -135,12 +172,12 @@ async def test_a_follow_up_behind_the_asker_s_own_held_answer_is_answered_after_
     # and only the other asker's turn, behind a full slot, expires.
     await waited(backend, 45)
     expired = await store.expire_queued(runner.holder, queue_wait_s=30, ttl_s=TTL)
-    assert [t.turn_id for t in expired] == [other]
-    for t in expired:
-        await runner.expire(t)
+    assert expired is not None and expired.turn_id == other
+    await runner.expire(expired)
+    assert await store.expire_queued(runner.holder, queue_wait_s=30, ttl_s=TTL) is None
     await runner.run_turn(held)
     # The follow-up's wait began when the turn before it ended.
-    assert await store.expire_queued(runner.holder, queue_wait_s=30, ttl_s=TTL) == []
+    assert await store.expire_queued(runner.holder, queue_wait_s=30, ttl_s=TTL) is None
     await answer_all(store, runner)
     states = [(await turn(store, t)).state for t in (first, follow_up, other)]
     assert states == ["posted", "posted", "failed"]

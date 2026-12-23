@@ -174,7 +174,7 @@ _PERSON_LOCK = "SELECT pg_advisory_xact_lock(hashtextextended($1 || ':' || $2 ||
 
 # The person's questions in the window posted before this one, and whether any of their
 # questions in it, before or after, got the notice: a burst stored at once is counted in
-# the order it is answered, and one notice is posted whichever replica counts first.
+# the order it was posted, and one notice is posted whichever replica counts first.
 _PERSON_COUNT = """
 SELECT count(*) FILTER (WHERE (posted_at, turn_id) < ($6, $5)) AS asked,
        count(*) FILTER (WHERE reason = 'limited_notice') AS noticed
@@ -195,8 +195,8 @@ WHERE turn_id = $1 AND lease_holder = $2 AND state = 'running'
 RETURNING turn_id
 """
 
-# The turns whose wait for a slot ran out; one held back by its requester's earlier
-# turn in the thread waits for that turn, not for a slot.
+# The turn that waited longest past its wait for a slot; one held back by its
+# requester's earlier turn in the thread waits for that turn, not for a slot.
 _EXPIRE_QUEUED = """
 UPDATE chat_turns SET state = 'running', lease_holder = $1,
     lease_until = now() + make_interval(secs => $3), updated_at = now()
@@ -212,7 +212,7 @@ WHERE turn_id IN (
             AND e.state IN ('stored', 'admitted', 'running')
             AND (e.posted_at, e.turn_id) < (t.posted_at, t.turn_id))
     ORDER BY t.queued_since
-    LIMIT $4
+    LIMIT 1
     FOR UPDATE OF t SKIP LOCKED)
 RETURNING *
 """
@@ -470,14 +470,10 @@ class PostgresStore:
             )
         return kept is not None
 
-    async def expire_queued(
-        self, holder: str, *, queue_wait_s: int, ttl_s: int, limit: int = 20
-    ) -> list[Turn]:
+    async def expire_queued(self, holder: str, *, queue_wait_s: int, ttl_s: int) -> Turn | None:
         async with self._conn() as conn:
-            rows = await conn.fetch(
-                _EXPIRE_QUEUED, holder, float(queue_wait_s), float(ttl_s), limit
-            )
-        return [_turn(row) for row in rows]
+            row = await conn.fetchrow(_EXPIRE_QUEUED, holder, float(queue_wait_s), float(ttl_s))
+        return None if row is None else _turn(row)
 
     async def reap(self, max_attempts: int, limit: int = 500) -> list[tuple[str, State]]:
         async with self._conn(tx=True) as conn:

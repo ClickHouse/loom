@@ -51,7 +51,7 @@
   trigger: The question was asked in a direct conversation of several people with the app
   visibility: private
   template:
-    - text: "I answer in channels and direct messages."
+    - text: "I answer in direct messages."
 - id: shared_conversation
   trigger: The question was asked in a conversation shared with, or pending to, another organisation
   visibility: private

@@ -179,13 +179,12 @@ class Store(Protocol):
         `queued_since` kept; False when the lease was lost, or when the turn's wait for
         a slot would pass `queue_wait_s` before the retry."""
 
-    async def expire_queued(
-        self, holder: str, *, queue_wait_s: int, ttl_s: int, limit: int = 20
-    ) -> list[Turn]:
-        """Lease to `holder` the open turns that waited for a slot longer than
-        `queue_wait_s`, oldest wait first, at most `limit`. A turn waiting behind an
-        earlier open turn of its requester in its thread is not waiting for a slot and is
-        never taken."""
+    async def expire_queued(self, holder: str, *, queue_wait_s: int, ttl_s: int) -> Turn | None:
+        """Lease to `holder` the open turn that waited longest for a slot, once that
+        wait passed `queue_wait_s`; None when no turn did. One turn per call, so a turn
+        is leased only when it is next to be refused. A turn waiting behind an earlier
+        open turn of its requester in its thread is not waiting for a slot and is never
+        taken."""
 
     async def reap(self, max_attempts: int, limit: int = 500) -> list[tuple[str, State]]:
         """Return lapsed leases to `stored`, or `dead` at `max_attempts`."""

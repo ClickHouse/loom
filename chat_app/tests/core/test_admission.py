@@ -54,7 +54,7 @@ async def test_a_mention_in_a_group_direct_conversation_is_refused_privately(
     assert (done.state, done.outcome, done.reason) == ("failed", "refused", "group_dm")
     [note] = posts
     assert (note.payload.entry, note.private_to, note.metadata) == ("group_dm", "member-1", {})
-    assert note.text == "I answer in channels and direct messages."
+    assert note.text == "I answer in direct messages."
     assert fake_loom.requests == [] and fake_loom.who_asked == []
 
 
@@ -196,13 +196,14 @@ async def test_admission_reads_the_conversation_once_and_never_keeps_a_failure()
     platform.conversations["channel-1"] = ConversationInfo("public", external=False)
     cache = admission.ConversationCache()
     platform.conversation_error = PlatformError("internal_error", retryable=True)
-    assert await admission.admit(platform, REF, cache=cache) == admission.Refused(
+    failed = await admission.lookup(platform, REF, cache=cache)
+    assert admission.admit(failed) == admission.Refused(
         "check_failed", "refused", "conversation_lookup"
     )
     platform.conversation_error = None
-    facts = await admission.admit(platform, REF, cache=cache)
-    assert facts == admission.ConversationFacts("public")
-    assert await admission.admit(platform, REF, cache=cache) == facts
+    info = await admission.lookup(platform, REF, cache=cache)
+    assert admission.admit(info) == admission.ConversationFacts("public")
+    assert await admission.lookup(platform, REF, cache=cache) == info
     # The failed lookup was asked again, the one that answered was not; nothing else is
     # read, not even a channel's members.
     assert platform.lookups == {"conversation": 2}

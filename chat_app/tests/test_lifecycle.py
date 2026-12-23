@@ -182,6 +182,24 @@ async def test_a_resumed_direct_turn_finds_its_answer_while_the_lookup_fails(
     assert fake_loom.requests == [] and fake_loom.who_asked == []
 
 
+async def test_a_resumed_turn_with_no_answer_asks_for_its_failing_conversation_once(
+    store: Store,
+    backend: Backend,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+) -> None:
+    # The resume read and the checks share the pass's one lookup, a failed one included.
+    runner = make_runner()
+    tid = await put(store, platform)
+    platform.conversation_error = PlatformError("ratelimited", retryable=True)
+    await runner.run_turn(await picked_again(store, backend, tid))
+    done = await turn(store, tid)
+    assert (done.state, done.outcome, done.reason) == ("failed", "refused", "conversation_lookup")
+    assert platform.lookups["conversation"] == 1
+    assert fake_loom.requests == [] and fake_loom.who_asked == []
+
+
 async def test_a_replayed_turn_settles_from_the_answer_its_last_attempt_posted(
     store: Store,
     backend: Backend,

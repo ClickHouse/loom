@@ -105,7 +105,7 @@ the app refuses, telling the asker privately:
 | "Your account can't use this app."                                       | the platform deactivated them, or Loom refuses to act for them  |
 | "I can't answer guests of this workspace."                               | they are a guest of the workspace                               |
 | "You don't have access to any source I answer from yet; ask for access." | Loom says they hold no grant of their own (`required_grant`)    |
-| "I answer in channels and direct messages."                              | a direct conversation of several people                         |
+| "I answer in direct messages."                                           | a direct conversation of several people                         |
 | "I don't answer in conversations shared with other organisations."       | a conversation shared with, or pending to, another organisation |
 | "I couldn't check this conversation; please try again."                  | the platform did not answer the conversation's lookup           |
 | "Answers in this conversation aren't set up yet."                        | any conversation but a direct one with the app                  |
@@ -121,7 +121,8 @@ The sentences a person cannot act on alone end with "For help: `<pointer>`.".
   start under it, with `unmapped_service_refused`, while Loom records each read with its
   person (`audit_reads_required` other than `off`) or while a namespace the app answers
   from is open neither to everyone nor to the public: those answers would reach people
-  no grant admits.
+  no grant admits. The reason `not_trusted_caller` says Loom reported no namespace at
+  all: list the app's subject in `LOOM_TRUSTED_CALLERS`, or upgrade Loom.
 - `automations` lists the platform bot ids whose posts are answered, as the app itself.
   Every other bot's post is ignored.
 

@@ -5,7 +5,7 @@ exit codes do not depend on it: 1 for a command that found nothing to do, 2 for 
 config refusal, 3 when the store cannot be reached, 4 when `serve` stopped because the
 platform's event stream ended rather than on a stop signal; any other error that ends
 `serve` is raised. A refusal never prints a value from the config file. `serve` first
-runs the checks only Loom can answer (`config.live_checks`), refusing as a static error
+runs the checks only Loom can answer (`app.live_checks`), refusing as a static error
 does, then runs one replica until a stop signal; its log lines are JSON either way, so
 `--json` changes only how a refusal at start prints. `preview` prints a platform payload,
 which is JSON either way; `--json` prints it on one line.

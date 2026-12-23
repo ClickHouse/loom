@@ -2,17 +2,14 @@
 
 A refusal names its code and the dotted path of the key, never a value from the file:
 a credential path pasted into the wrong key must not reach a log. Files the config names
-must exist, and are read at use, so a rotated secret is picked up. `live_checks` refuses
-what only Loom can tell, before `serve` opens the platform's event connection.
+must exist, and are read at use, so a rotated secret is picked up.
 """
 
 from __future__ import annotations
 
 import os
-import secrets
-from collections.abc import Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any, Literal, cast, get_args
+from typing import Annotated, Any, Literal, cast, get_args
 
 import yaml
 from loom.errors import LoomError
@@ -32,9 +29,6 @@ from pydantic import (
 from pydantic_core import PydanticCustomError
 
 from loom_chat_app import adapters
-
-if TYPE_CHECKING:
-    from loom_chat_app.loom_client import LoomClient
 
 ConfigCode = Literal[
     "unreadable",
@@ -300,54 +294,3 @@ def load(path: Path) -> ChatAppConfig:
             key = f"platform.credential_files.{name}"
             raise ConfigError("missing_key", key, "the adapter needs this credential file")
     return cfg
-
-
-async def live_checks(cfg: ChatAppConfig, loom: LoomClient) -> None:
-    """Refuse a config Loom says the app cannot serve safely, with `ConfigError`.
-
-    Under `identity.unmapped: service` the app answers a person Loom cannot name as the
-    app itself. That is refused while Loom must record each read with its person
-    (`audit_reads_required` other than `off`, or absent), and while a namespace answers
-    read is open neither to everyone nor to the public, or is not reported
-    (`/v1/whoami`'s `ceiling_access`): its reads would reach a person no grant admits.
-    A check Loom does not answer refuses as well."""
-    if cfg.identity.unmapped != "service":
-        return
-    # Imported here: `loom_client` imports this module.
-    from loom_chat_app.loom_client import LoomFailure
-
-    request_id = "chat-check-" + secrets.token_hex(8)
-    try:
-        caps = await loom.call("ops.capabilities", {}, request_id=request_id)
-        who = await loom.whoami(on_behalf_of=None, request_id=request_id, ceiling_access=True)
-    except LoomFailure as e:
-        detail = f"Loom did not answer the check ({e.code})"
-        raise ConfigError(
-            "unmapped_service_refused", "identity.unmapped", detail, reason="unchecked"
-        ) from None
-    if caps.get("audit_reads_required") != "off":
-        raise ConfigError(
-            "unmapped_service_refused",
-            "identity.unmapped",
-            "Loom records each read with its person, and an unmapped person has none",
-            reason="audit_reads_required",
-        )
-    reported = who.get("ceiling_access")
-    open_ = {
-        entry.get("namespace")
-        for entry in (reported if isinstance(reported, list) else [])
-        if isinstance(entry, Mapping) and entry.get("open") is True
-    }
-    # The refusal names the key that holds a namespace not open, never the namespace.
-    if cfg.loom.namespace not in open_:
-        key = "loom.namespace"
-    elif not open_.issuperset(cfg.loom.namespaces):
-        key = "loom.namespaces"
-    else:
-        return
-    raise ConfigError(
-        "unmapped_service_refused",
-        key,
-        "a namespace answers read is open neither to everyone nor to the public",
-        reason="restricted_namespace",
-    )

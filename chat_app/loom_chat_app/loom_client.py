@@ -221,7 +221,7 @@ def classify(f: LoomFailure, *, help_pointer: str, lease_ttl_s: int, backoff_s: 
         return Retry(backoff_s, bounded(f.code) or "unreachable")
     if f.code == "OVERLOADED":
         # Loom ran nothing: asking again within the turn's wait costs nothing.
-        wait = max(f.retry_after_s or OVERLOADED_WAIT_S, 1.0)
+        wait = max(OVERLOADED_WAIT_S if f.retry_after_s is None else f.retry_after_s, 1.0)
         return Requeue(wait, bounded(f.reason) or "overloaded")
     if f.code == "AUTH_INSUFFICIENT" and f.reason == "subject_refused":
         # Loom refused to act for the person: the app's own sentence, as for a person

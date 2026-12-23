@@ -70,16 +70,14 @@ async def lookup(
     return info
 
 
-async def admit(
-    adapter: Adapter, ref: ConversationRef, *, cache: ConversationCache
-) -> ConversationFacts | Refused:
-    """The conversation's facts, or the refusal of its first rule that fails:
+def admit(info: ConversationInfo | None) -> ConversationFacts | Refused:
+    """The facts of the conversation `lookup` answered, or the refusal of its first rule
+    that fails:
 
-    1. the conversation is looked up; a failed lookup refuses (`check_failed`);
+    1. a conversation the lookup could not read (None) refuses (`check_failed`);
     2. a direct conversation of several people refuses (`group_dm`);
     3. one shared with, or pending to, another organisation refuses
        (`shared_conversation`)."""
-    info = await lookup(adapter, ref, cache=cache)
     if info is None:
         return _LOOKUP_FAILED
     if info.kind == "group_direct":
