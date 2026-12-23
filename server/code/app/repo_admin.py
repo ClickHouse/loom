@@ -1195,9 +1195,9 @@ def _update_columns(input: CodeRepoUpdateInput) -> dict[str, Any]:
 
 
 async def _require_updatable(input: CodeRepoUpdateInput) -> Any:
-    """The entry `input` names, from the registry: a repository added from the page that
-    this deployment fetches when a token is rotated, with nothing refused yet that needs no
-    read. Refusals come before any change."""
+    """The entry `input` names, from the registry snapshot: a repository added from the
+    page, with what the request alone refuses refused first. What the entry's row refuses
+    is `_require_row_updatable`'s, under the claim. Refusals come before any change."""
     from server.code.domain.index.repos import repo_for_namespace
 
     if refused := [f for f in _DECIDES_WHAT_IS_INDEXED if getattr(input, f) is not None]:
@@ -1224,7 +1224,29 @@ async def _require_updatable(input: CodeRepoUpdateInput) -> Any:
             "it changes there",
             code="REPO_FROM_CONFIG",
         )
-    if code_repos.externally_indexed(cfg) and (
+    return cfg
+
+
+def _require_row_updatable(input: CodeRepoUpdateInput, cfg: Any, row: dict[str, Any]) -> Any:
+    """The entry the update writes, built from `row`, its registry row read under the
+    account claim: refused when it is not the entry `cfg` the call named (the namespace was
+    retired and taken by another repository, branch or remote since), or when it refuses
+    what `input` sets. Every check reads the row the write replaces, none the snapshot."""
+    if row.get("row_kind") == "access":
+        raise ValidationError(
+            f"{quoted_name(cfg.namespace)} is an entry of the deployment's configuration: "
+            "it changes there",
+            code="REPO_FROM_CONFIG",
+        )
+    entry = reg.row_to_config(row)
+    if (entry.repo, entry.git_branch, entry.git_dir) != (cfg.repo, cfg.git_branch, cfg.git_dir):
+        raise ValidationError(
+            f"{quoted_name(cfg.namespace)} now indexes {quoted_name(entry.repo)} at "
+            f"{quoted_name(entry.git_branch)}, not {quoted_name(cfg.repo)} at "
+            f"{quoted_name(cfg.git_branch)}: nothing was changed",
+            code="NOT_A_REPO",
+        )
+    if code_repos.externally_indexed(entry) and (
         named := [f for f in _BUILT_HERE if getattr(input, f) is not None]
     ):
         raise ValidationError(
@@ -1232,7 +1254,11 @@ async def _require_updatable(input: CodeRepoUpdateInput) -> Any:
             "is fetched or compiled for it here; its indexer's own entry sets them",
             code="INDEXED_ELSEWHERE",
         )
-    return cfg
+    if input.org_readable and entry.classification == "restricted":
+        raise ValidationError(
+            "a restricted repository is never org-readable", code="RESTRICTED_NOT_ORG_READABLE"
+        )
+    return entry
 
 
 async def _check_token(cfg: Any, token: str) -> None:
@@ -1259,48 +1285,35 @@ async def handle_code_repo_update(input: CodeRepoUpdateInput) -> CodeRepoUpdateO
     what its registry entry says about itself without changing what is indexed
     (`CodeRepoUpdateInput`). The entry's row is read under the account claim every writer
     of the whole row holds (busy once the usual wait ends), with the caller's admin right on the
-    namespace, and the write is refused when the row is not the one read, or when it names
-    another repository, branch or remote than the entry the call was checked against (the
-    namespace was retired and taken by another repository since): nothing is written on a
-    refusal. Each
-    process re-reads the entry within `code_repos_refresh_seconds`; this one at once."""
+    namespace; what the entry refuses (`_require_row_updatable`) and a rotated token's
+    check against the remote are decided on that row, and the write is refused when the row
+    is not the one read: nothing is written on a refusal. Each process re-reads the entry
+    within `code_repos_refresh_seconds`; this one at once."""
     require_code_intel()
     _require_self_service()
     _require_same_org(input.org)
     cfg = await _require_updatable(input)
-    if input.access_token is not None:
-        await _check_token(cfg, input.access_token)
     from server.code.store.index import CodeRepo
     from server.core.ch import get_client
     from server.operations.base import Role
 
     ch = get_client()
     async with account_change(cfg.org, cfg.namespace):
-        # Under the claim: the caller's right, and the row as it stands now.
+        # Under the claim: the caller's right, the row as it stands now, every check of the
+        # entry on that row, and the token against the remote that row names.
         await authz.check_authorized(
             current_auth(), Role.ADMIN, org=cfg.org, namespace=cfg.namespace, allow_trunk_read=False
         )
         row = await reg.live_row(cfg, ch)
-        if row is None or row.get("row_kind") == "access":
+        if row is None:
             raise ValidationError(
                 f"{quoted_name(cfg.namespace)} is an entry of the deployment's configuration: "
                 "it changes there",
                 code="REPO_FROM_CONFIG",
             )
-        # The entry the call was read and checked against, not another repository the
-        # namespace was retired to and taken by since.
-        repo, branch = str(row.get("repo") or ""), str(row.get("git_branch") or "master")
-        if (repo, branch, reg.row_git_dir(row)) != (cfg.repo, cfg.git_branch, cfg.git_dir):
-            raise ValidationError(
-                f"{quoted_name(cfg.namespace)} now indexes {quoted_name(repo)} at "
-                f"{quoted_name(branch)}, not {quoted_name(cfg.repo)} at "
-                f"{quoted_name(cfg.git_branch)}: nothing was changed",
-                code="NOT_A_REPO",
-            )
-        if input.org_readable and row.get("classification") == "restricted":
-            raise ValidationError(
-                "a restricted repository is never org-readable", code="RESTRICTED_NOT_ORG_READABLE"
-            )
+        entry = _require_row_updatable(input, cfg, row)
+        if input.access_token is not None:
+            await _check_token(entry, input.access_token)
         changes = _update_columns(input)
         if not await CodeRepo(ch).change_code_repo_fields(row, changes):
             raise GrantBusyError(

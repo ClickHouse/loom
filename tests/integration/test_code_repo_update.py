@@ -192,3 +192,50 @@ async def test_an_update_refuses_a_compiler_tier_for_an_entry_another_instance_i
     assert refused.value.to_detail()["code"] == "INDEXED_ELSEWHERE"
     cfg = repo_for_namespace(org, added.namespace)
     assert cfg is not None and externally_indexed(cfg) and cfg.scip_producer == ""
+
+
+@pytest.mark.parametrize(
+    "field",
+    [{"scip_producer": "go"}, {"access_token": "second-token"}],
+    ids=lambda f: next(iter(f)),
+)
+async def test_an_update_checks_the_entry_its_claim_reads_not_the_one_read_before_it(
+    admin_of: str, monkeypatch: pytest.MonkeyPatch, field: dict[str, str]
+) -> None:
+    """acme/api at main, indexed here when the update reads it, and turned external (same
+    repository, branch and remote) before the account claim is taken: the update decides on
+    the row it reads under the claim, so it refuses the compiler tier or the token as for
+    any external entry, reads no remote and leaves the row as it stands."""
+    from server.code.api.models_repos import CodeRepoAddInput, CodeRepoUpdateInput
+    from server.code.app import repo_admin
+    from server.code.app.index import repo_registry as reg
+    from server.code.store.index import CodeRepo
+    from server.core.errors import ValidationError
+
+    org = admin_of
+    added = await repo_admin.handle_code_repo_add(
+        CodeRepoAddInput(org=org, repo="acme/api", branch="main")
+    )
+    store = CodeRepo()
+    read_first = repo_admin._require_updatable
+
+    async def external_before_the_claim(input: CodeRepoUpdateInput) -> Any:
+        cfg = await read_first(input)
+        row = await store.code_repo_row(org, added.namespace)
+        assert row is not None and cfg.indexer == "local"
+        assert await store.change_code_repo_fields(row, {"indexer": "external"})
+        return cfg
+
+    async def no_remote(*args: Any, **kwargs: Any) -> str:
+        raise AssertionError("an external entry's remote is never read here")
+
+    monkeypatch.setattr(repo_admin, "_require_updatable", external_before_the_claim)
+    monkeypatch.setattr(reg, "remote_has_branch", no_remote)
+    with pytest.raises(ValidationError, match="takes no") as refused:
+        await repo_admin.handle_code_repo_update(
+            CodeRepoUpdateInput(org=org, namespace=added.namespace, **field)
+        )
+    assert refused.value.to_detail()["code"] == "INDEXED_ELSEWHERE"
+    now = await store.code_repo_row(org, added.namespace)
+    assert now is not None and now["indexer"] == "external"
+    assert (now["scip_producer"] or "", now["github_token_enc"] or "") == ("", "")

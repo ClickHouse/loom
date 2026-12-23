@@ -411,7 +411,8 @@ changing what is indexed. A maintainer (role `admin` on the namespace) names the
 
 The call takes the entry's account claim, waiting as the other registry writers do,
 reads the row under it and writes only that row: if another change still holds the entry
-when the wait ends, it answers busy and nothing changes. If the namespace was retired
+when the wait ends, it answers busy and nothing changes. Every refusal below that depends
+on the entry, and a rotated token's check, reads that row. If the namespace was retired
 and taken by another repository (or the same one at another branch or remote) since the
 call read it, the update is refused (`NOT_A_REPO`) and nothing changes. The answer lists
 the fields written and when each applies.
