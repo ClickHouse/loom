@@ -9,10 +9,10 @@ from typing import Any
 
 import pytest
 
-from server.code.app.index import ingest, ingest_reconcile, registration_fill
+from server.code.app.index import ingest, ingest_parse, ingest_reconcile, registration_fill
 from server.code.app.index.pass_budget import CodeIngestResult, PassBudget
 from server.code.app.index.round_reads import RoundReads
-from server.code.domain.extract.registrations import FACTS_VERSION, MAX_SOURCE_BYTES
+from server.code.domain.extract.registrations import FACTS_VERSION, MAX_SOURCE_BYTES, UNREAD
 from server.code.domain.git_blob import blob_sha
 from server.code.store.index import CodeRepo
 from server.settings import settings
@@ -41,27 +41,46 @@ class _Store(MemoryStore):
         return {}
 
     async def files_without_registrations(
-        self, org: str, ns: str, langs: Any, version: int, after: str, limit: int
+        self,
+        org: str,
+        ns: str,
+        langs: Any,
+        version: int,
+        after: str,
+        limit: int,
+        retry_s: int,
     ) -> list[dict[str, Any]]:
         self.looks.append(after)
+        # every row is younger than `retry_s`, so one of a blob that could not be read counts
         read = {r["path"]: r["symbol"] for r in self.live(TABLE, org, ns, role="file")}
         owed = [f for f in self.unread if f["path"] > after and read.get(f["path"]) != f["blob"]]
         return owed[:limit]
 
-    async def orphan_registration_paths(self, *_: Any) -> list[str]:
-        return self.orphans
+    async def orphan_registration_paths(
+        self, org: str, ns: str, grace_s: int, limit: int
+    ) -> list[str]:
+        return [p for p in self.orphans if self.live(TABLE, org, ns, path=p)][:limit]
+
+    def markers(self) -> dict[str, tuple[str, int]]:
+        """The blob and the version of each path's `file` row."""
+        rows = self.live(TABLE, ORG, NS, role="file")
+        return {r["path"]: (r["symbol"], r["facts_version"]) for r in rows}
 
     def facts(self, path: str = PATH) -> list[tuple[str, str]]:
         return sorted((r["key"], r["symbol"]) for r in self.live(TABLE, ORG, NS, path=path))
 
 
-def _ingest(repo: Any, source: bytes, commit: str = A) -> None:
+def _broken_parse(path: str, source: bytes) -> Any:
+    raise RuntimeError("the parse ended")
+
+
+def _ingest(repo: Any, source: bytes, commit: str = A, error: str = "") -> None:
     stats = asyncio.run(
         ingest.ingest_file(
             repo, ORG, NS, path=PATH, source=source, commit_sha=commit, embedding_model="m"
         )
     )
-    assert not stats.error
+    assert stats.error.startswith(error) and bool(stats.error) == bool(error)
 
 
 def _fill(repo: Any, budget: PassBudget | None = None) -> CodeIngestResult:
@@ -115,6 +134,37 @@ def test_a_file_a_later_build_read_is_left_as_it_is(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(ingest_reconcile, "FACTS_VERSION", FACTS_VERSION + 2)
     _ingest(store, TWO)
     assert [r["role"] for r in store.written(TABLE)[len(first) :]] == ["file"]
+
+
+def test_the_bytes_of_a_failed_parse_are_read_when_a_later_parse_of_them_works(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = _Store()
+    with monkeypatch.context() as m:
+        m.setitem(ingest_parse._PARSERS, "cpp", _broken_parse)
+        _ingest(store, TWO, error="parse")
+    assert store.facts() == [("", blob_sha(TWO))]
+    assert store.markers() == {PATH: (blob_sha(TWO), UNREAD)}
+
+    _ingest(store, TWO)
+    assert len(store.facts()) == 5 and store.markers() == {PATH: (blob_sha(TWO), FACTS_VERSION)}
+    # facts read from these bytes stay when a later parse of them fails
+    monkeypatch.setitem(ingest_parse._PARSERS, "cpp", _broken_parse)
+    _ingest(store, TWO, error="parse")
+    assert len(store.facts()) == 5 and store.markers() == {PATH: (blob_sha(TWO), FACTS_VERSION)}
+
+
+def test_a_failed_edge_stage_leaves_the_facts_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def failed(
+        repo: Any, org: str, ns: str, pf: Any, path: str, commit: str, stats: Any, **_: Any
+    ) -> bool:
+        stats.error = "edges: RuntimeError"
+        return False
+
+    monkeypatch.setattr(ingest, "_run_edge_and_guard_stages", failed)
+    store = _Store()
+    _ingest(store, TWO, error="edges")
+    assert store.markers() == {PATH: (blob_sha(TWO), FACTS_VERSION)}
 
 
 def test_a_round_reads_the_rows_of_its_c_files_in_one_statement() -> None:
@@ -187,7 +237,11 @@ def test_the_fill_step_reads_each_file_once_then_waits_a_day(
         [("", blob_sha(TWO)), ("*.run", "run"), ("ops#0", "run")]
         + [("ops#0", "run_a"), ("ops#0", "run_b")]
     )
-    assert store.facts("src/gone.c") == [("", "e" * 40)]
+    assert store.markers() == {
+        PATH: (blob_sha(TWO), FACTS_VERSION),
+        "src/big.c": ("f" * 40, FACTS_VERSION),
+        "src/gone.c": ("e" * 40, UNREAD),
+    }
     assert store.looks == ["", "src/gone.c"]
     assert store.facts("src/old.c") == [], "a path the index does not hold keeps no row"
 
@@ -201,6 +255,61 @@ def test_the_fill_step_reads_each_file_once_then_waits_a_day(
     monkeypatch.setattr(registration_fill, "FACTS_VERSION", FACTS_VERSION + 1)
     _fill(store)
     assert len(store.looks) == 4
+
+
+def test_the_fill_step_ends_with_a_file_that_does_not_parse(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = _Store()
+    store.unread = [_file(PATH, blob_sha(TWO))]
+
+    async def read_blobs(_git_dir: str, blobs: list[str], **_: Any) -> dict[str, bytes | None]:
+        return dict.fromkeys(blobs, TWO)
+
+    monkeypatch.setattr(registration_fill, "read_blobs", read_blobs)
+    monkeypatch.setitem(ingest_parse._PARSERS, "cpp", _broken_parse)
+    result = _fill(store)
+    assert result.errors == [] and store.looks == ["", PATH]
+    assert store.markers() == {PATH: (blob_sha(TWO), UNREAD)}
+    state = asyncio.run(store.get_state(ORG, NS, registration_fill.STATE_KEY))
+    assert state.startswith(f"{FACTS_VERSION}:")
+
+
+def test_the_fill_step_reads_no_file_the_ingest_refuses_for_its_size(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = _Store()
+    store.unread = [_file(PATH, "c" * 40, size=101), _file("src/b.c", "d" * 40, size=100)]
+    asked: list[tuple[list[str], int]] = []
+
+    async def read_blobs(
+        _git_dir: str, blobs: list[str], *, max_bytes_each: int, **_: Any
+    ) -> dict[str, bytes | None]:
+        asked.append((blobs, max_bytes_each))
+        return dict.fromkeys(blobs, ONE)
+
+    monkeypatch.setattr(registration_fill, "read_blobs", read_blobs)
+    monkeypatch.setattr(settings, "code_ingest_max_file_bytes", 100)
+    _fill(store)
+    assert asked == [(["d" * 40], 100)]
+    # not read: a higher limit re-ingests the same bytes, and their facts are owed then
+    assert store.markers()[PATH] == ("c" * 40, UNREAD)
+
+
+def test_an_orphan_sweep_that_was_cut_goes_on_in_the_next_pass(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(registration_fill, "_BATCH", 1)
+    monkeypatch.setattr(registration_fill, "_FILES_PER_PASS", 2)
+    store = _Store()
+    store.orphans = ["a.c", "b.c", "c.c"]
+    row = {"org": ORG, "namespace": NS, "role": "file", "key": "", "line": 0, "ordinal": 0}
+    row |= {"symbol": A, "facts_version": FACTS_VERSION, "version": 1, "tombstoned_at": None}
+    asyncio.run(store.insert_rows(TABLE, [{**row, "path": p} for p in store.orphans]))
+    _fill(store)
+    assert list(store.markers()) == ["c.c"] and store.state == {}
+    _fill(store)
+    assert store.markers() == {} and store.state != {}
 
 
 def test_a_spent_budget_or_a_failure_leaves_the_rest_to_the_next_pass(

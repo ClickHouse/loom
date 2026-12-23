@@ -51,6 +51,7 @@ from server.code.app.index.ingest_stats import (
     FileIngestStats,
     error_text,
 )
+from server.code.domain.anchor import language
 from server.code.domain.contracts import is_contract_path
 from server.code.domain.extract.chunker import Chunk
 from server.code.domain.extract.context_text import module_of
@@ -64,7 +65,7 @@ from server.code.domain.extract.lang_reference import (
 )
 from server.code.domain.extract.lang_sql_model import SQL_LANG, Facet
 from server.code.domain.extract.registrations import FACT_LANGS
-from server.code.domain.extract.treesitter import ParsedFile, lang_for_path
+from server.code.domain.extract.treesitter import ParsedFile
 from server.code.domain.git_blob import blob_sha
 from server.code.store.index import CodeRepo, build_row
 from server.llm import customer
@@ -182,7 +183,7 @@ async def ingest_file(
     the rows a full ingest would key-diff and keep. A file whose content differs from
     the recorded hash runs every stage regardless (`heal_scope`). A scoped call that
     finds nothing to write in any stage writes no file row either and reports
-    `identical=True`.
+    `identical=True`; registration facts are outside the stages and do not count.
 
     `context_callees` (default "off") adds the
     callee outline to a function chunk's context text and lexemes: "calls" names what
@@ -225,6 +226,7 @@ async def ingest_file(
             return stats
         await _reconcile_edges_and_misses(repo, org, ns, pf, path, commit_sha, stats)
         return stats
+    parse_failed = bool(stats.error)  # kept: the edge stage adds its own error to it
 
     scope = heal_scope(stages, source, live_content_hash)
     if scope is not None:
@@ -320,7 +322,9 @@ async def ingest_file(
             repo, org, ns, pf, path, commit_sha, facets, contracts, is_sql=is_sql
         )
         if settings.code_registration_facts and pf.lang in FACT_LANGS:
-            await _reconcile_registrations(repo, org, ns, pf, path, blob_sha(source), commit_sha)
+            await _reconcile_registrations(
+                repo, org, ns, pf, path, blob_sha(source), commit_sha, parsed=not parse_failed
+            )
 
     # ---- file row ----------------------------------------------------------
     # A scoped call that changed nothing leaves the file row alone too: its
@@ -843,7 +847,7 @@ def _file_row(
         org=org,
         namespace=ns,
         path=path,
-        lang=pf.lang if pf else lang_for_path(path),
+        lang=pf.lang if pf else language(path),
         module=module_of(path),
         content_hash=hashlib.sha256(source).hexdigest(),
         blob_sha=blob_sha(source),

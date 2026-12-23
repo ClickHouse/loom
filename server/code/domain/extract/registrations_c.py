@@ -6,11 +6,12 @@ One tree-sitter query finds the nodes, so the parse tree is walked once, in C. A
 parses with the C++ grammar.
 
 What is left out, because it states no function: a constant (an ALL-CAPS name, an
-enumerator or an initialised variable of the file), an element after a designator or a
-macro, whose position is not known, and in a table that a function builds on each call
-any name that is not a function of the file, since it may be a local variable. In a C++
-file `x.f(...)` is a call of a
-method unless the file declares `f` as a function member."""
+enumerator or a variable of the file), an element after a designator, a macro or a
+preprocessor line, whose position is not known, and in a table that a function builds on
+each call any name that is not a function of the file, since it may be a local variable.
+The entries of a table whose struct type has no name state nothing: they have no key. In a
+C++ file `x.f(...)` is a call of a method unless the file declares `f` as a function member
+or the call is written `(*x.f)(...)`."""
 
 from __future__ import annotations
 
@@ -31,7 +32,7 @@ _NODES = """
 (enumerator name: (_) @enumerator)
 (struct_specifier body: (_)) @struct
 (class_specifier body: (_)) @struct
-(declaration declarator: (init_declarator value: (initializer_list))) @table
+(declaration) @declaration
 (expression_statement (call_expression function: (identifier) @macro))
 (call_expression function: [
   (field_expression) (subscript_expression) (parenthesized_expression)]) @call
@@ -100,6 +101,7 @@ def _members(body: Any) -> Iterator[tuple[Any, bool]]:
 
 
 def _items(values: Any) -> list[Any]:
+    """The elements of a list; the grammar reads a preprocessor line in one as an ERROR."""
     return [c for c in values.named_children if c.type not in ("comment", "ERROR")]
 
 
@@ -124,7 +126,10 @@ class _File:
         self._pf, self._source = pf, pf.source
         self._path = path
         found = tree_sitter.QueryCursor(_query()).captures(pf.tree.root_node)
-        self._nodes: dict[str, list[Any]] = defaultdict(list, found)
+        # in source order, which the binding does not promise: a cut keeps the file's start
+        self._nodes: dict[str, list[Any]] = defaultdict(
+            list, {name: sorted(nodes, key=lambda n: n.byte_range) for name, nodes in found.items()}
+        )
         functions = [s for s in pf.symbols if s.kind in ("function", "test") and s.has_body]
         self._enclosing = last_span_at([(s.start_line, s.end_line, s) for s in functions])
         self._own: dict[str, set[str]] = defaultdict(set)  # bare name -> qualified names
@@ -135,15 +140,18 @@ class _File:
         self._typedef_of: dict[int, str] = {}  # a struct node's id -> its typedef's name
         self._read_types()
         self._data = {node_text(n, self._source) for n in self._nodes["enumerator"]}
-        self._data |= {t.name for _, _, _, t in self._initialised()}
-        self._function_fields: set[str] = set()
         self._private: set[str] = set()  # arrays no other file can name
+        self._tables: list[tuple[Any, int, _Table]] = []  # (initialiser, dimensions, table)
+        self._read_variables()
+        self._function_fields: set[str] = set()
 
     def _read_types(self) -> None:
         for node in self._nodes["typedef"]:
             written = node.child_by_field_name("type")
             for declarator in node.children_by_field_name("declarator"):
                 name, _, function, _ = _declared(declarator, self._source)
+                if not name:
+                    continue  # `uint8_t`: the grammar knows it as a primitive type
                 if function:
                     self._function_types.add(name)
                 else:
@@ -160,16 +168,39 @@ class _File:
                     written.child_by_field_name("type"), self._source
                 )
 
-    def _initialised(self) -> Iterator[tuple[Any, Any, Any, _Declared]]:
-        """(declaration, its type, the initialiser, what is declared) of each variable
-        with an initialiser list."""
-        for declaration in self._nodes["table"]:
+    def _read_variables(self) -> None:
+        """Which declared names are variables, so no function, which arrays are the file's
+        own, and the tables: the variables with a brace list."""
+        for declaration in self._nodes["declaration"]:
             written = declaration.child_by_field_name("type")
-            for node in declaration.children_by_field_name("declarator"):
-                values = node.child_by_field_name("value")
+            type_name = type_name_of(written, self._source)
+            static, local = self._is_static(declaration), self._in_function(declaration)
+            for declarator in declaration.children_by_field_name("declarator"):
+                values = None
+                if declarator.type == "init_declarator":
+                    values = declarator.child_by_field_name("value")
+                    declarator = declarator.child_by_field_name("declarator")
+                var = _declared(declarator, self._source)
+                if var.function and not var.pointer:
+                    continue  # a function's declaration
+                if var.dims and (static or local):
+                    self._private.add(var.name)
+                # an initialiser can name a variable that outlives the call; `cmdProc get;`
+                # declares a function when the typedef is of one
+                if (static or not local) and (
+                    var.dims or values is not None or not self._is_function_type(type_name)
+                ):
+                    self._data.add(var.name)
                 if values is not None and values.type == "initializer_list":
-                    declarator = node.child_by_field_name("declarator")
-                    yield declaration, written, values, _declared(declarator, self._source)
+                    struct = self._folded(type_name)
+                    table = _Table(
+                        var.name,
+                        "" if struct.startswith("std::") else struct,
+                        # an element of a primitive or a `struct` type is no function
+                        functions=var.function or (written is not None and written.type in _NAMES),
+                        local=local and not static,
+                    )
+                    self._tables.append((values, var.dims, table))
 
     def _in_function(self, node: Any) -> bool:
         return self._enclosing(_line(node)) is not None
@@ -229,20 +260,9 @@ class _File:
     # -- the tables --------------------------------------------------------------------
 
     def tables(self) -> Iterator[Registration]:
-        for declaration, written, values, var in self._initialised():
-            struct = self._folded(type_name_of(written, self._source))
-            static, local = self._is_static(declaration), self._in_function(declaration)
-            if var.dims and (static or local):
-                self._private.add(var.name)
-            table = _Table(
-                var.name,
-                "" if struct.startswith("std::") else struct,
-                # an element of a primitive or a `struct` type is no function
-                functions=var.function or (written is not None and written.type in _NAMES),
-                local=local and not static,
-            )
-            if var.dims:
-                yield from self._array(values, table, var.dims)
+        for values, dims, table in self._tables:
+            if dims:
+                yield from self._array(values, table, dims)
             else:
                 yield from self._entry(values, table)
 
@@ -269,7 +289,11 @@ class _File:
     def _entry(self, values: Any, table: _Table) -> Iterator[Registration]:
         """The functions one struct's initialiser puts in its members."""
         known = True  # whether the next element's position is
-        for position, item in enumerate(_items(values)):
+        elements = (c for c in values.named_children if c.type != "comment")
+        for position, item in enumerate(elements):
+            if item.type == "ERROR":
+                known = False  # an `#ifdef`: a build may leave out what follows it
+                continue
             if item.type == "initializer_pair":
                 known = False
                 designators = item.children_by_field_name("designator")
@@ -322,11 +346,11 @@ class _File:
             return ""
         name = node_text(node, self._source)
         bare = _bare(name)
-        if _CAPS.fullmatch(bare) or bare in self._data:
+        if _CAPS.fullmatch(bare):
             return ""
         own = self._own.get(bare)
         if own is None:
-            return "" if local else bare
+            return "" if local or bare in self._data else bare
         named = {q for q in own if q == name or q.endswith(f"::{name}")}
         return named.pop() if len(named) == 1 else bare
 
@@ -337,7 +361,7 @@ class _File:
         return CppReceiverTyper(self._pf)
 
     def calls(self) -> Iterator[Registration]:
-        in_c = self._path.lower().endswith(".c")
+        in_c = self._path.endswith(".c")  # `.C` is C++
         for call in self._nodes["call"]:
             line = _line(call)
             caller = self._enclosing(line)

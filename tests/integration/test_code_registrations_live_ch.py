@@ -14,7 +14,7 @@ import pytest
 from server.code.app.index import registration_fill, retire
 from server.code.app.index.ingest import ingest_file, tombstone_file
 from server.code.app.index.pass_budget import CodeIngestResult
-from server.code.domain.extract.registrations import FACTS_VERSION, MAX_SOURCE_BYTES
+from server.code.domain.extract.registrations import FACTS_VERSION, MAX_SOURCE_BYTES, UNREAD
 from server.code.domain.git_blob import blob_sha
 from server.code.domain.index.repos import RepoConfig
 from server.code.store.index import CodeRepo, build_row
@@ -68,6 +68,20 @@ async def _ingest(repo: CodeRepo, org: str, ns: str, path: str, source: bytes, s
         repo, org, ns, path=path, source=source, commit_sha=sha, embedding_model="m"
     )
     assert not stats.error and not stats.skipped
+
+
+def _config(org: str, ns: str, git_dir: str) -> RepoConfig:
+    return RepoConfig(
+        org=org,
+        namespace=ns,
+        repo="acme/engine",
+        git_dir=git_dir,
+        git_remote="",
+        git_branch="main",
+        path_prefixes=(),
+        github_token="",
+        scip_checkout_dir="",
+    )
 
 
 async def _count(org: str, ns: str, where: str = "1") -> int:
@@ -155,17 +169,7 @@ async def test_the_fill_step_reads_what_was_indexed_without_facts_and_a_purge_le
     young = {**old, "path": "src/young.c", "version": int(old["version"]) + day_ns}
     await repo.insert_rows("code_registrations", [old, young])
 
-    cfg = RepoConfig(
-        org=org,
-        namespace=ns,
-        repo="acme/engine",
-        git_dir=str(tmp_path / ".git"),
-        git_remote="",
-        git_branch="main",
-        path_prefixes=(),
-        github_token="",
-        scip_checkout_dir="",
-    )
+    cfg = _config(org, ns, str(tmp_path / ".git"))
     result = CodeIngestResult()
     await registration_fill.fill_registrations(repo, cfg, result)
     assert result.errors == []
@@ -175,9 +179,12 @@ async def test_the_fill_step_reads_what_was_indexed_without_facts_and_a_purge_le
         [*_expected(SOURCE, head, call_line=7), (*second, head)]
     )
     assert await _facts(repo, org, ns, "src/z.cpp") == _expected(EDITED, head, call_line=6)
-    for path, source in (("src/big.c", big), ("src/lost.c", b"int lost;\n")):
+    for path, source, version in (
+        ("src/big.c", big, FACTS_VERSION),
+        ("src/lost.c", b"int lost;\n", UNREAD),
+    ):
         (marker,) = await _facts(repo, org, ns, path)
-        assert (marker[0], marker[4]) == ("file", blob_sha(source))
+        assert (marker[0], marker[4], marker[8]) == ("file", blob_sha(source), version)
     assert await _facts(repo, org, ns, "tools/a.py") == []
     assert await _facts(repo, org, ns, "src/old.c") == []
     assert len(await _facts(repo, org, ns, "src/young.c")) == 1
@@ -185,13 +192,15 @@ async def test_the_fill_step_reads_what_was_indexed_without_facts_and_a_purge_le
     assert state.startswith(f"{FACTS_VERSION}:")
 
     # nothing is left to read: an ingest of the same bytes finds the rows it would write
-    langs = registration_fill.FACT_LANGS
-    assert await repo.files_without_registrations(org, ns, langs, FACTS_VERSION, "", 10) == []
-    owed = await repo.files_without_registrations(org, ns, langs, FACTS_VERSION + 1, CMD, 10)
-    assert [(f["path"], f["blob"]) for f in owed] == [
-        ("src/lost.c", blob_sha(b"int lost;\n")),
-        ("src/z.cpp", blob_sha(EDITED)),
-    ]
+    async def owed(version: int, after: str, retry_s: int) -> list[tuple[str, str]]:
+        langs = registration_fill.FACT_LANGS
+        files = await repo.files_without_registrations(org, ns, langs, version, after, 10, retry_s)
+        return [(f["path"], f["blob"]) for f in files]
+
+    lost = ("src/lost.c", blob_sha(b"int lost;\n"))
+    assert await owed(FACTS_VERSION, "", 3600) == []
+    assert await owed(FACTS_VERSION, "", 0) == [lost], "tried again once the wait is over"
+    assert await owed(FACTS_VERSION + 1, CMD, 0) == [lost, ("src/z.cpp", blob_sha(EDITED))]
     written = await _count(org, ns)
     await _ingest(repo, org, ns, CMD, SOURCE, head)
     assert await _count(org, ns) == written
@@ -204,3 +213,27 @@ async def test_the_fill_step_reads_what_was_indexed_without_facts_and_a_purge_le
         ch=get_client(),
     )
     assert await _count(org, ns) == 0
+
+
+async def test_a_c_file_that_outgrows_the_ingest_loses_its_old_facts(
+    ch_client: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    org, ns = unique_org("registrations-grown"), "code-registrations"
+    await get_client().connect()
+    repo = CodeRepo()
+    await _ingest(repo, org, ns, CMD, EDITED, FIRST)
+    assert await _facts(repo, org, ns, CMD) == _expected(EDITED, FIRST, call_line=6)
+
+    monkeypatch.setattr(settings, "code_ingest_max_file_bytes", len(EDITED))
+    stats = await ingest_file(
+        repo, org, ns, path=CMD, source=SOURCE, commit_sha=SECOND, embedding_model="m"
+    )
+    assert stats.error.startswith("skipped")
+    (file,) = await repo.live_files_for_path(org, ns, CMD)
+    assert file["lang"] == "cpp", "the row of a file that was not parsed names its language"
+
+    result = CodeIngestResult()
+    await registration_fill.fill_registrations(repo, _config(org, ns, str(tmp_path)), result)
+    assert (result.errors, result.registration_files) == ([], 1)
+    marker = ("file", "", 0, 0, blob_sha(SOURCE), "", "", "cpp", UNREAD, SECOND)
+    assert await _facts(repo, org, ns, CMD) == [marker]

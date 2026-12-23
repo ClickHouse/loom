@@ -2867,8 +2867,9 @@ reads those of the files indexed before, at most 2,000 a pass, with the budget i
 reconciliation and re-extraction leave. The pass reports the files read as
 `registration_files` and the rows written as `registration_rows`.
 `LOOM_CODE_REGISTRATION_FACTS=false` stops the writes and the reads and keeps the rows as
-they are; turned on again, the pass reads what changed meanwhile within a day. An entry
-another Loom instance indexes has none.
+they are; turned on again, the pass reads what changed meanwhile within a day. A file that
+fails to parse has none until a repair or a later look, at most one a day, parses it. An
+entry another Loom instance indexes has none.
 
 The optional lanes are switched by settings; after turning one on, run the repair over
 the matching paths:

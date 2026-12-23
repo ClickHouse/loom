@@ -15,7 +15,8 @@ guess the reader makes from two rows that share a key.
 
 Outside the extractor stamp: the per-file ingest writes the rows, and the fill step
 (`server/code/app/index/registration_fill.py`) reads the files whose `file` row is
-missing, of another blob or of a lower `FACTS_VERSION`.
+missing, of another blob or of a lower `FACTS_VERSION`. Not `registration.py`, whose
+factory registrations are edges and inside the stamp.
 """
 
 from __future__ import annotations
@@ -28,7 +29,11 @@ from server.code.domain.extract.treesitter import ParsedFile
 
 logger = logging.getLogger("loom.code_index.registrations")
 
-FACTS_VERSION = 1  # a change of any rule raises it, and the fill step reads every file again
+# The fill step reads every file again when this is raised, which nothing else makes it do:
+# raise it for a change of any rule here or in `registrations_c.py`, of the C++ names in
+# `treesitter.py`, of `cpp_receivers.py` or of the tree-sitter-cpp grammar.
+FACTS_VERSION = 1
+UNREAD = 0  # the `facts_version` of a `file` row whose bytes were missing or did not parse
 FACT_LANGS = frozenset({"cpp"})  # C parses with the C++ grammar
 FILE_ROLE = "file"
 # not settings: a file over the size states nothing, a longer key is dropped (a cut one

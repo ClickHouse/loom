@@ -17,6 +17,7 @@ from server.code.domain.extract.lang_sql_model import SQL_LANG
 from server.code.domain.extract.registrations import (
     FACTS_VERSION,
     FILE_ROLE,
+    UNREAD,
     Registration,
     registrations,
 )
@@ -263,16 +264,26 @@ def _folder_inherited(key: tuple[str, str, int], row: dict[str, Any], parse_deci
 
 
 async def _reconcile_registrations(
-    repo: CodeRepo, org: str, ns: str, pf: ParsedFile, path: str, blob: str, commit_sha: str
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    pf: ParsedFile,
+    path: str,
+    blob: str,
+    commit_sha: str,
+    *,
+    parsed: bool,
 ) -> None:
     """Key-diff the registration facts of `path`, whose bytes are `blob`, against its live
     rows. The facts follow from the bytes and the rules, so a path read at this blob is
-    neither parsed for them nor written again."""
+    neither parsed for them nor written again. `parsed` False: the parse failed, so the
+    blob is not recorded as read and a later parse of the same bytes writes its facts."""
     live = await repo.live_registrations_for_path(org, ns, path)
     if _facts_read(live, blob):
         return
     facts = await off_loop(registrations, pf, path)
-    rows = registration_rows(org, ns, path, pf.lang, facts, live, blob, commit_sha)
+    version = FACTS_VERSION if parsed else UNREAD
+    rows = registration_rows(org, ns, path, pf.lang, facts, live, blob, commit_sha, version)
     await repo.insert_rows("code_registrations", rows)
 
 
@@ -295,6 +306,7 @@ def registration_rows(
     live: Sequence[dict[str, Any]],
     blob: str,
     commit_sha: str,
+    facts_version: int,
 ) -> list[dict[str, Any]]:
     """The rows that make `facts`, read from `blob`, the live rows of `path`: the new and
     the changed ones, a tombstone for each that vanished and the path's `file` row, which
@@ -316,7 +328,7 @@ def registration_rows(
                     line=f.line,
                     ordinal=f.ordinal,
                     lang=lang,
-                    facts_version=FACTS_VERSION,
+                    facts_version=facts_version,
                     indexed_commit=commit_sha,
                     **values,
                 )

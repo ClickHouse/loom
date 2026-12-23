@@ -71,6 +71,26 @@ def test_a_typedef_of_a_struct_keys_its_members_under_both_names() -> None:
     ]
 
 
+def test_a_typedef_the_grammar_gives_no_name_is_no_alias_and_no_function_type() -> None:
+    # `uint8_t` is a primitive type of the grammar; it reads `rd_t` as a parameter's type
+    source = b"""typedef __u8 uint8_t;
+typedef unsigned char (rd_t)(void *p);
+struct dev { void *data; int (*get)(void); };
+void call(client *c) { c->cmd->proc(c); }
+"""
+    found = _facts(source)
+    assert _keys(found, "field_call") == [("*.proc", "call")]
+    assert _keys(found, "field") == [("dev#1", "get"), ("*.get", "get")]
+
+
+def test_two_tables_of_one_declaration_state_each_fact_once() -> None:
+    found = _facts(b"struct ops b = { f }, a = { g };\n")
+    assert [(f.key, f.symbol, f.container) for f in found] == [
+        ("ops#0", "f", "b"),
+        ("ops#0", "g", "a"),
+    ]
+
+
 def test_an_array_of_handlers_meets_the_call_through_its_element() -> None:
     source = b"""typedef void (*handler)(int);
 %shandler handlers[] = { on_a, &on_b, [OP_C] = on_c, NULL };
@@ -91,6 +111,20 @@ void run(int op) {
     assert {f.receiver for f in private if f.key == "handlers[]"} == {"src/a.c"}
 
 
+def test_an_array_filled_by_assignment_is_the_files_own_too() -> None:
+    source = b"""static handler_t own[8];
+static void (*written[2])(int);
+extern handler_t shared[];
+void run(int op) {
+    handler_t local[4];
+    own[op](1); written[op](2); shared[op](3); local[op](4);
+}
+"""
+    calls = {f.key: f.receiver for f in _facts(source) if f.role == "list_call"}
+    own = dict.fromkeys(("own[]", "written[]", "local[]"), "src/a.c")
+    assert calls == {**own, "shared[]": ""}
+
+
 def test_a_macro_that_names_a_function_is_a_table() -> None:
     found = _facts(b'MODULE_INIT(my_init)\nstruct cmd t[] = { MAKE_CMD("x", x_command) };\n')
     assert _keys(found, "table") == [("MAKE_CMD()", "x_command"), ("MODULE_INIT()", "my_init")]
@@ -101,6 +135,30 @@ def test_the_element_after_a_designator_or_a_macro_has_no_position() -> None:
         b"struct ops o = { .open = my_open, my_read };\nstruct ops p = { NAME(a), b };\n"
     )
     assert _keys(found, "table") == [("ops.open", "my_open"), ("NAME()", "a")]
+
+
+def test_the_element_after_a_preprocessor_line_has_no_position() -> None:
+    source = b"""struct command t[] = {
+    { "get", first,
+#ifdef WITH_A
+      get_a,
+#else
+      get_b,
+#endif
+      on_free, .proc = named },
+    { "set", /* always */ second },
+};
+"""
+    assert _keys(_facts(source), "table") == [
+        ("command#1", "first"),
+        ("command.proc", "named"),
+        ("command#1", "second"),
+    ]
+
+
+def test_a_table_of_an_unnamed_struct_has_no_key() -> None:
+    source = b"static struct { int (*fn)(void); } t[] = { { do_a }, { .fn = do_b } };\n"
+    assert _facts(source) == []
 
 
 def test_a_member_inside_a_conditional_has_no_position_nor_one_after_it() -> None:
@@ -132,6 +190,26 @@ void f(int a) {
     assert _keys(_facts(source), "table") == [("pair#1", "f")], "`a` may be a parameter"
 
 
+def test_a_variable_of_the_file_is_no_function() -> None:
+    source = b"""typedef int cmdProc(void);
+static int timeout = 30, verbose;
+static void (*hook)(int) = on_hook;
+cmdProc declared;
+int prototype(void);
+struct opt o[] = { { &timeout }, { &verbose }, { &hook }, { declared }, { prototype } };
+void f(void) {
+    static int calls;
+    int other;
+    static struct opt p[] = { { &calls }, { other } };
+}
+"""
+    assert _keys(_facts(source), "table") == [
+        ("opt#0", "declared"),
+        ("opt#0", "prototype"),
+        ("opt#0", "other"),
+    ], "a table that outlives the call cannot name the local `other`, so it is a function"
+
+
 def test_a_method_call_of_a_cpp_file_states_nothing() -> None:
     source = b"""struct Ops { void (*run)(int); };
 void go(Ops * ops, Pool & pool) {
@@ -140,8 +218,8 @@ void go(Ops * ops, Pool & pool) {
     (*pool.hook)(3);
 }
 """
-    found = _facts(source, "src/a.cpp")
-    assert _keys(found, "field_call") == [("Ops.run", "go"), ("Pool.hook", "go")]
+    for path in ("src/a.cpp", "src/a.C"):
+        assert _keys(_facts(source, path), "field_call") == [("Ops.run", "go"), ("Pool.hook", "go")]
 
 
 def test_facts_of_one_line_are_numbered_and_a_file_with_none_has_none() -> None:

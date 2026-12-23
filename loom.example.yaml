@@ -2523,10 +2523,9 @@ settings:
   # rate 4 does) and adds that much concurrent load on the cluster. [restart]
   # code_extractor_rechunk_concurrency: 4
 
-  # Store where the code puts functions in tables and calls through them
-  # (`loom.code_registrations`): each file's facts as it is indexed, and the files
-  # already indexed a few thousand per ingest pass. Off writes, reads and retires none.
-  # [restart]
+  # Store the functions C and C++ tables hold and the calls through them: at ingest, and
+  # for files indexed before, 2,000 a pass. Off writes, reads and retires no
+  # `loom.code_registrations` row. [restart]
   # code_registration_facts: true
 
   # --- document anchors (the code_doc_anchors worker) ---

@@ -2,9 +2,10 @@
 before this build could read them, or under rules of a lower `FACTS_VERSION`.
 
 A file's facts follow from its bytes, so they are read from the mirror by the blob its
-`code_files` row names, and nothing else of the file is indexed again. Each file read
-leaves its `file` row, also one whose blob the mirror lacks or that does not parse, so the
-step ends, and a pass that was cut continues from those rows."""
+`code_files` row names, and nothing else of the file is indexed again. Each file leaves its
+`file` row, so a pass that was cut continues from those rows. One whose blob the mirror
+lacks or that does not parse leaves it with the version `UNREAD`: it is tried again after a
+day, not in every pass until the step ends."""
 
 from __future__ import annotations
 
@@ -15,13 +16,14 @@ from typing import Any
 
 from server.code.app.index.cpu_gate import off_loop
 from server.code.app.index.gitrepo import read_blobs
-from server.code.app.index.ingest_parse import parse_file
+from server.code.app.index.ingest_parse import parse_for_ingest
 from server.code.app.index.ingest_reconcile import registration_rows
 from server.code.app.index.pass_budget import CodeIngestResult, PassBudget
 from server.code.domain.extract.registrations import (
     FACT_LANGS,
     FACTS_VERSION,
     MAX_SOURCE_BYTES,
+    UNREAD,
     Registration,
     registrations,
 )
@@ -34,7 +36,8 @@ logger = logging.getLogger("loom.workers.code_ingest")
 # When every file's facts were last found read: `<FACTS_VERSION>:<epoch seconds>`.
 STATE_KEY = "registrations_filled"
 # not settings: files a statement, files a pass, seconds between two looks at a filled
-# namespace, and how old the rows of a path without a file row are before they go
+# namespace and between two tries of a file that could not be read, and how old the rows of
+# a path without a file row are before they go
 _BATCH = 100
 _FILES_PER_PASS = 2_000
 _LOOK_EVERY_S = 24 * 3600
@@ -72,12 +75,12 @@ async def fill_registrations(
                 if budget is not None and budget.exhausted():
                     return
                 files = await repo.files_without_registrations(
-                    org, ns, FACT_LANGS, FACTS_VERSION, after, _BATCH
+                    org, ns, FACT_LANGS, FACTS_VERSION, after, _BATCH, _LOOK_EVERY_S
                 )
                 if not files:
-                    await _retire_orphans(repo, org, ns)
-                    now = int(time.time())
-                    await repo.set_state(org, ns, STATE_KEY, f"{FACTS_VERSION}:{now}")
+                    if await _retire_orphans(repo, org, ns):
+                        now = int(time.time())
+                        await repo.set_state(org, ns, STATE_KEY, f"{FACTS_VERSION}:{now}")
                     return
                 rows = await _rows_of(repo, cfg, files)
                 await repo.insert_rows("code_registrations", rows)
@@ -91,22 +94,20 @@ async def fill_registrations(
 
 async def _rows_of(repo: Any, cfg: Any, files: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """What a batch of files writes, in one insert."""
-    # a larger file states no fact, and its blob would end the read of the ones after it
-    wanted = [str(f["blob"]) for f in files if int(f["size"]) <= MAX_SOURCE_BYTES]
-    blobs = await read_blobs(
-        cfg.git_dir, wanted, max_bytes_each=MAX_SOURCE_BYTES, max_total=_BATCH * MAX_SOURCE_BYTES
-    )
+    # a larger file is not asked for: the ingest reads none either, and its blob would end
+    # the read of the ones after it
+    cap = min(MAX_SOURCE_BYTES, settings.code_ingest_max_file_bytes or MAX_SOURCE_BYTES)
+    wanted = [str(f["blob"]) for f in files if int(f["size"]) <= cap]
+    blobs = await read_blobs(cfg.git_dir, wanted, max_bytes_each=cap, max_total=_BATCH * cap)
     paths = [str(f["path"]) for f in files]
     live = await repo.live_registrations_for_paths(cfg.org, cfg.namespace, paths)
     rows: list[dict[str, Any]] = []
     for f in files:
         path, blob = str(f["path"]), str(f["blob"])
-        source = blobs.get(blob)
         facts: list[Registration] = []
-        if source is not None:
-            pf = await asyncio.to_thread(parse_file, path, source)
-            if pf is not None:
-                facts = await off_loop(registrations, pf, path)
+        version = FACTS_VERSION  # a file over MAX_SOURCE_BYTES states nothing: read
+        if int(f["size"]) <= MAX_SOURCE_BYTES:
+            facts, version = await _read(path, blobs.get(blob))
         rows.extend(
             registration_rows(
                 cfg.org,
@@ -117,14 +118,27 @@ async def _rows_of(repo: Any, cfg: Any, files: list[dict[str, Any]]) -> list[dic
                 live[path],
                 blob,
                 str(f["commit"]),
+                version,
             )
         )
     return rows
 
 
-async def _retire_orphans(repo: Any, org: str, ns: str) -> None:
-    """Tombstone the rows of paths without a live file row: a build that has no such table
-    deleted the file, or the facts were off when it went."""
+async def _read(path: str, source: bytes | None) -> tuple[list[Registration], int]:
+    """The facts `source` states and the version of the rules they were read under,
+    `UNREAD` when there are no bytes or they do not parse."""
+    if source is None:
+        return [], UNREAD
+    pf, error = await asyncio.to_thread(parse_for_ingest, path, source)
+    if pf is None or error:
+        return [], UNREAD
+    return await off_loop(registrations, pf, path), FACTS_VERSION
+
+
+async def _retire_orphans(repo: Any, org: str, ns: str) -> bool:
+    """Tombstone the rows of paths without a live file row, of at most `_FILES_PER_PASS`
+    paths, and say whether that was all: a build that has no such table deleted the file,
+    or the facts were off when it went."""
     paths = await repo.orphan_registration_paths(org, ns, _ORPHAN_GRACE_S, _FILES_PER_PASS)
     for start in range(0, len(paths), _BATCH):
         live = await repo.live_registrations_for_paths(org, ns, paths[start : start + _BATCH])
@@ -132,3 +146,4 @@ async def _retire_orphans(repo: Any, org: str, ns: str) -> None:
             "code_registrations",
             [repo.tombstone_of("code_registrations", r) for held in live.values() for r in held],
         )
+    return len(paths) < _FILES_PER_PASS

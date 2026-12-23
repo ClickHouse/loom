@@ -368,7 +368,7 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.orphan_contract_paths(ORG, NS, 1800)
     # Registration facts: the key-diff's read, the fill step's files and its orphan paths
     await repo.live_registrations_for_path(ORG, NS, "src/a.c")
-    await repo.files_without_registrations(ORG, NS, ["cpp"], 1, "", 100)
+    await repo.files_without_registrations(ORG, NS, ["cpp"], 1, "", 100, 86400)
     await repo.orphan_registration_paths(ORG, NS, 3600, 2000)
     # The closest-test candidate read (union + whole facet sets)
     await repo.facet_sets_sharing(

@@ -732,12 +732,13 @@ under; its empty key puts the markers of a namespace in one key range.
 
 The extraction (`registrations.py`, `registrations_c.py` in `code/domain/extract/`) is one
 tree-sitter query over the parse the ingest already has. It leaves out what may be no
-function: an ALL-CAPS name, an enumerator or an initialised variable of the file, and, in a
-table a function builds on each call, a name that is not a function of the file. An element
-after a designator or a macro has no position, nor has a member in or after an `#if`. In a
-C++ file `x.f()` is mostly a method, so it is a call through a member only when the file
-declares `f` as one or the call is written `(*x.f)()`. A file over 512 KiB states nothing,
-and one file states at most 2,000 facts.
+function: an ALL-CAPS name, an enumerator or a variable of the file, and, in a table a
+function builds on each call, a name that is not a function of the file. An element after a
+designator, a macro or a preprocessor line has no position, nor has a member in or after an
+`#if`. A table whose struct type has no name (`static struct { ... } t[]`) has no key and
+states nothing. In a C++ file `x.f()` is mostly a method, so it is a call through a member
+only when the file declares `f` as one or the call is written `(*x.f)()`. A file over
+512 KiB states nothing, and one file states at most 2,000 facts.
 
 The per-file ingest key-diffs a file's facts against its live rows, and writes nothing for
 a blob whose marker it finds. A deleted file's rows are tombstoned before its file row. The
@@ -745,10 +746,16 @@ modules are outside the [extractor stamp](#the-extractor-stamp): the fill step
 (`code/app/index/registration_fill.py`), the last of the walk, reads the files whose marker
 is missing, names another blob or has a lower `facts_version`, from the mirror by blob id,
 100 at a time and at most 2,000 a pass, and re-indexes nothing else of them. Once none is
-left it tombstones the rows of paths the index no longer holds and does not look again for
-24 hours (`registrations_filled` in `code_index_state`). Raising `FACTS_VERSION` reads every
-file again. A larger version than a build's own counts as read, so two builds that serve
-side by side do not rewrite each other's rows
+left it tombstones the rows of paths the index no longer holds, at most 2,000 paths a pass,
+and then does not look again for 24 hours (`registrations_filled` in `code_index_state`).
+
+A file that does not parse, or whose blob the mirror lacks, gets a marker of version 0: the
+next ingest of the same bytes writes its facts, and the fill step tries it again after a
+day. Raising `FACTS_VERSION` reads every file again. The facts also follow from the C++
+names in `treesitter.py`, from `cpp_receivers.py` and from the grammar, and a re-index under
+a new extractor stamp leaves them as they are, so a change of any of those raises
+`FACTS_VERSION` too. A larger version than a build's own counts as read, so two builds that
+serve side by side do not rewrite each other's rows
 ([rolling upgrades](rolling-upgrades.md), rule 715).
 
 An entry another Loom instance indexes has no registration facts: a shipped index does not

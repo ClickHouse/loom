@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Collection
 from typing import Any
 
-from server.code.domain.extract.registrations import FILE_ROLE
+from server.code.domain.extract.registrations import FILE_ROLE, UNREAD
 from server.code.store.index.base import CodeRepoBase
 from server.code.store.index.rows import CODE_REGISTRATIONS_COLS
 from server.code.store.index.sql import EXACT_OFF, _batched
@@ -49,12 +49,20 @@ class RegistrationsMixin(CodeRepoBase):
         return out
 
     async def files_without_registrations(
-        self, org: str, ns: str, langs: Collection[str], version: int, after: str, limit: int
+        self,
+        org: str,
+        ns: str,
+        langs: Collection[str],
+        version: int,
+        after: str,
+        limit: int,
+        retry_s: int,
     ) -> list[dict[str, Any]]:
         """The next `limit` live files past `after`, in order of `path`, whose facts were
         not read at their blob under rules of `version` or a higher one: `path`, `lang`,
         `blob` ('' on a row that recorded none), `size` and the `commit` of the file's
-        row. The `file` rows compared are one key range."""
+        row. A blob that could not be read (`UNREAD`) is left out until `retry_s` seconds
+        after the try. The `file` rows compared are one key range."""
         return await self._ch.query_all(
             f"""
             SELECT path, lang_now AS lang, blob, size, commit
@@ -79,8 +87,13 @@ class RegistrationsMixin(CodeRepoBase):
                 WHERE org = {{org:String}} AND namespace = {{ns:String}}
                   AND key = '' AND role = '{FILE_ROLE}' AND path > {{after:String}}
                 GROUP BY path
-                HAVING argMax(facts_version, version) >= {{version:UInt16}}
-                   AND argMax(tombstoned_at IS NULL, version)
+                HAVING argMax(tombstoned_at IS NULL, version)
+                   AND (
+                       argMax(facts_version, version) >= {{version:UInt16}}
+                       OR argMax(facts_version, version) = {UNREAD}
+                          AND max(version)
+                              > toUnixTimestamp64Nano(now64(9)) - {{retry_s:UInt32}} * 1000000000
+                   )
             )
             ORDER BY path
             LIMIT {{limit:UInt32}}
@@ -92,6 +105,7 @@ class RegistrationsMixin(CodeRepoBase):
                 "version": version,
                 "after": after,
                 "limit": limit,
+                "retry_s": retry_s,
             },
         )
 
