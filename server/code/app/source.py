@@ -3,8 +3,9 @@
 The connection may say where it works: the code scope the plugin resolved for the
 checkout, and the tag of the checkout's repository. The first of these that names a
 repository the caller is told of decides, else the deployment's default, else, for a
-client that says nothing of where it works, the one repository its caller reads. The
-choice grants nothing: the gate authorizes it as a namespace the call named.
+client that says nothing of where it works, the one repository its caller reads, unless
+the answer is for an audience. The choice grants nothing: the gate authorizes it as a
+namespace the call named.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final, Literal
 
+from server.auth import reach
 from server.auth.authz import reads_for_wording
 from server.auth.fail_closed import note_answered_unverified
 from server.code.app.repo_scope import namespace_repo_tag, repo_names, trunk_namespace_of
@@ -24,7 +26,7 @@ from server.code.domain.index.repos import (
     repo_for_namespace,
 )
 from server.code.domain.scope import current_code_scope
-from server.core import limiter_errors
+from server.core import limiter_errors, request_work
 from server.core.errors import ValidationError
 from server.core.logging_config import log_value
 from server.core.ttl_cache import TtlCache
@@ -84,10 +86,14 @@ def unbound_connection() -> bool:
     return not (current_code_scope() or current_request_repo() or current_request_client())
 
 
-async def resolve_code_source(org: str, namespace: str, auth: AuthInfo | None) -> CodeSource:
+async def resolve_code_source(
+    org: str, namespace: str, auth: AuthInfo | None, *, for_audience: bool = False
+) -> CodeSource:
     """The source of a code call in `org` that names `namespace` ("" for none). A
     repository the caller is not told of (`_shown`) counts as one that is not configured,
-    so the two give the same answer. RegistryUnread while the registry is not read."""
+    so the two give the same answer. An answer `for_audience` never takes the one
+    repository its caller reads, which the audience may not. RegistryUnread while the
+    registry is not read."""
     if namespace:
         return CodeSource(namespace, "named")
     repo_id = current_request_repo()
@@ -108,7 +114,7 @@ async def resolve_code_source(org: str, namespace: str, auth: AuthInfo | None) -
             return CodeSource(
                 default, "deployment_default", _repo_name(org, default), bool(checkout), unindexed
             )
-        if auth is not None and unbound_connection():
+        if auth is not None and not for_audience and unbound_connection():
             readable = await readable_code(auth, org)
             if readable is not None and len(readable.repositories) == 1:
                 [only] = readable.repositories
@@ -117,24 +123,39 @@ async def resolve_code_source(org: str, namespace: str, auth: AuthInfo | None) -
 
 
 async def readable_code(auth: AuthInfo | None, org: str) -> ReadableCode | None:
-    """What the caller reads of the code of `org`, kept for `READABLE_TTL_S`. None, which
-    is not kept, where that is not known: the caller's budget for the lookup is spent, or
-    a read of it failed."""
+    """What the caller reads of the code of `org`, looked up once a request and, where it
+    reads any, kept for `READABLE_TTL_S`. None where that is not known: the caller's budget
+    for the lookup is spent, or a read of it failed. For an audience that narrows the
+    request, what both read, never from or into what is kept, which is the caller's own."""
+    if reach.narrowed():
+        return await _look_up(auth, org)
     key = (org, auth.token_id, auth.subject) if auth is not None else (org, "", "")
     if (kept := _readable.get(key)) is not None:
         return kept
+    work = request_work.current()
+    asked: dict[tuple[str, str, str], ReadableCode | None]
+    asked = work.readable_code if work is not None else {}
+    if key in asked:
+        return asked[key]
+    readable = asked[key] = await _look_up(auth, org)
+    # A caller that reads none is told to join one, which its next call has to see.
+    if readable is not None and readable.namespaces:
+        _readable.put(key, readable)
+    return readable
+
+
+async def _look_up(auth: AuthInfo | None, org: str) -> ReadableCode | None:
+    """`readable_code`, read now."""
     if not code_names_rate_limit(auth, org):
         return None
     try:
         namespaces = await known_readable_namespaces(auth, org)
         if namespaces is None:
             return None
-        readable = ReadableCode(namespaces, _repositories(org, namespaces))
+        return ReadableCode(namespaces, _repositories(org, namespaces))
     except Exception as e:  # noqa: BLE001 — the call is answered as with no default
         log.warning("readable code of %s unread: %s", log_value(org), log_value(e))
         return None
-    _readable.put(key, readable)
-    return readable
 
 
 def _repositories(org: str, namespaces: Sequence[str]) -> tuple[ReadableRepo, ...]:

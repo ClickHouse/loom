@@ -5,6 +5,7 @@ A connection that names its checkout reads as it does without these sentences.""
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -12,6 +13,7 @@ import pytest
 
 import tests.unit.test_code_answers_mcp as answers
 from server.auth import authz
+from server.auth.bot_flags import BotFlags
 from server.auth.jwt import mint_token, verify_token
 from server.code.app import common, source
 from server.code.app.repo_scope import (
@@ -21,10 +23,11 @@ from server.code.app.repo_scope import (
 )
 from server.code.app.repos import known_readable_namespaces
 from server.code.domain.scope import current_code_scope, set_code_scope
+from server.core import request_work
 from server.memory.domain.request_repo import set_request_client, set_request_repo
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
-from server.transport import code_answers, mcp_primer
+from server.transport import code_answers, mcp, mcp_primer
 from tests.unit._mcp_request import handle_request
 from tests.unit.code_fixtures import configure_repositories, repo_config
 from tests.unit.principals import acting_as
@@ -45,14 +48,36 @@ BIND = (
 )
 
 
-def _without(monkeypatch: pytest.MonkeyPatch, *reads: str, **connection: str) -> str:
+# The callers whose answers reach an audience: a token bound to one, and a bot that has to
+# name one on each call.
+FOR_AN_AUDIENCE: tuple[dict[str, Any], ...] = (
+    {"aud_principal": "everyone"},
+    {"is_service_account": True, "bot_flags": BotFlags(require_audience=True)},
+)
+
+
+@pytest.fixture
+def counted(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, str]]:
+    """The labels of each connection counted."""
+    labels: list[dict[str, str]] = []
+
+    class Counter:
+        def add(self, n: int, attributes: dict[str, str]) -> None:
+            assert n == 1
+            labels.append(attributes)
+
+    monkeypatch.setattr(common, "_CONNECTIONS_COUNTER", Counter())
+    return labels
+
+
+def _without(monkeypatch: pytest.MonkeyPatch, *reads: str, **connection: Any) -> str:
     """The instructions of a connection of which nothing is looked up."""
 
     async def silent(*_: Any) -> tuple[str, str]:
         return "", ""
 
     with monkeypatch.context() as patched:
-        patched.setattr(mcp_primer, "_code_connection", silent)
+        patched.setattr(mcp, "_code_connection", silent)
         return _initialize(*reads, **connection)
 
 
@@ -65,15 +90,19 @@ def _initialize(
     tag: str = "",
     client: str = "",
     client_name: str = "Cursor",
+    caller: dict[str, Any] | None = None,
 ) -> str:
-    """The instructions a caller whose token names `reads` (no token for none) gets."""
+    """The instructions a caller whose token names `reads` (no token for none), with the
+    fields `caller`, gets."""
 
     async def run() -> dict[str, Any] | None:
+        request_work.begin()  # as the transport does
         set_code_scope(scope and f"{ORG}/{scope}")
         set_request_repo(tag)
         set_request_client(client)
         request = {"jsonrpc": "2.0", "id": 1, "method": method, "params": {}}
         auth = verify_token(answers._token(*reads)) if reads else None
+        auth = dataclasses.replace(auth, **caller) if auth and caller else auth
         return await handle_request(
             request, auth, client_name, schema_profile=profile, toolset=toolset
         )
@@ -150,21 +179,38 @@ def test_nothing_is_said_without_a_token_or_where_each_answer_names_the_default(
     assert "acme/" not in _initialize(APP) + _initialize(APP, MAIN)
 
 
-@pytest.mark.parametrize("read", ["slow", "failed"])
-def test_a_slow_or_failed_read_leaves_the_handshake_as_it_was(
-    monkeypatch: pytest.MonkeyPatch, read: str
+@pytest.mark.parametrize("fails", [True, False], ids=["failed", "never answered"])
+def test_a_read_that_does_not_answer_leaves_the_handshake_as_it_was(
+    monkeypatch: pytest.MonkeyPatch, counted: list[dict[str, str]], fails: bool
 ) -> None:
-    async def slow(*_: Any) -> list[str]:
-        await asyncio.sleep(30)
-        return [APP]
-
-    async def failed(*_: Any) -> list[str]:
-        raise OSError("down")
-
+    """It is made once, so the handshake waits for one, and the connection is not counted."""
     as_it_was = _without(monkeypatch, APP)
+    lookups: list[str] = []
+
+    async def read(_auth: Any, org: str) -> None:
+        lookups.append(org)
+        if fails:
+            raise OSError("down")
+        await asyncio.Event().wait()
+
     monkeypatch.setattr(mcp_primer, "_CONNECTION_WAIT_S", 0.01)
-    monkeypatch.setattr(source, "known_readable_namespaces", slow if read == "slow" else failed)
+    monkeypatch.setattr(source, "known_readable_namespaces", read)
     assert _initialize(APP) == as_it_was
+    assert lookups == [ORG] and counted == []
+
+
+@pytest.mark.parametrize("caller", FOR_AN_AUDIENCE, ids=["bound token", "bot"])
+@pytest.mark.parametrize("reads", [(APP,), (APP, MAIN)], ids=["one", "several"])
+def test_a_caller_that_answers_an_audience_is_told_of_no_repository(
+    monkeypatch: pytest.MonkeyPatch,
+    counted: list[dict[str, str]],
+    caller: dict[str, Any],
+    reads: tuple[str, ...],
+) -> None:
+    """The audience may not read what the caller does."""
+    told = _initialize(*reads, caller=caller)
+    assert counted == [{"client": "cursor", "binding": "refused"}]
+    assert "acme/" not in told and told == _without(monkeypatch, *reads, caller=caller)
 
 
 @pytest.mark.parametrize("reads", [(APP,), (APP, MAIN)], ids=["one", "several"])
@@ -264,6 +310,41 @@ def test_the_refusal_names_three_namespaces_and_ends_with_how_to_bind(
     assert lookups == [ORG]
 
 
+def _one_token(monkeypatch: pytest.MonkeyPatch, *reads: str, **claims: Any) -> None:
+    """Every call comes with this token, for which what it reads is kept."""
+    token = mint_token("reader", ORG, list(reads), ["viewer"], ttl_seconds=300, **claims)
+    monkeypatch.setattr(answers, "_token", lambda *_: token)
+
+
+@pytest.mark.parametrize("audiences", [("", "everyone"), ("everyone", "")], ids=str)
+def test_a_refusal_names_what_the_audience_reads_too_and_leaves_the_callers_own_as_it_was(
+    monkeypatch: pytest.MonkeyPatch, audiences: tuple[str, ...]
+) -> None:
+    configure_repositories(
+        monkeypatch, answers._entry(APP), answers._entry(MAIN, org_readable=True)
+    )
+    _one_token(monkeypatch, APP, MAIN)
+    for audience in audiences:
+        result = answers._mcp("code.search", {**SEARCH, "audience": audience})
+        assert result["isError"] is True
+        read = [MAIN] if audience else [APP, MAIN]
+        assert result["structuredContent"]["namespaces"] == read
+        assert f"X-Loom-Code-Scope: acme/{read[0]}`" in result["structuredContent"]["message"]
+        assert (APP in str(result)) is not bool(audience)
+
+
+@pytest.mark.parametrize("claim", [False, True], ids=["argument", "claim"])
+def test_the_one_readable_repository_answers_no_call_for_an_audience(
+    monkeypatch: pytest.MonkeyPatch, claim: bool
+) -> None:
+    """Else the gate would refuse, by its name, a repository the call did not name."""
+    _one_token(monkeypatch, APP, **({"aud_principal": "everyone"} if claim else {}))
+    arguments = SEARCH if claim else {**SEARCH, "audience": "everyone"}
+    result = answers._mcp("code.search", arguments)
+    assert result["isError"] is True and result["structuredContent"]["namespaces"] == []
+    assert APP not in str(result)
+
+
 def test_a_caller_that_reads_no_repository_is_not_told_to_bind() -> None:
     result = answers._mcp("code.search", SEARCH, reads=("personal",))
     assert result["isError"] is True
@@ -275,7 +356,7 @@ def test_a_caller_that_reads_no_repository_is_not_told_to_bind() -> None:
 
 
 @pytest.mark.parametrize(
-    ("connection", "reads", "default", "counted"),
+    ("connection", "reads", "default", "expected"),
     [
         ({"scope": APP}, (APP,), "", ("cursor", "bound")),
         ({"tag": MAIN}, (APP, MAIN), "", ("cursor", "bound")),
@@ -293,19 +374,13 @@ def test_a_caller_that_reads_no_repository_is_not_told_to_bind() -> None:
 )
 def test_each_initialize_that_lists_code_tools_is_counted_once(
     monkeypatch: pytest.MonkeyPatch,
+    counted: list[dict[str, str]],
     connection: dict[str, str],
     reads: tuple[str, ...],
     default: str,
-    counted: tuple[str, str] | None,
+    expected: tuple[str, str] | None,
 ) -> None:
-    added: list[tuple[int, dict[str, str]]] = []
-
-    class Counter:
-        def add(self, n: int, attributes: dict[str, str]) -> None:
-            added.append((n, attributes))
-
-    monkeypatch.setattr(common, "_CONNECTIONS_COUNTER", Counter())
     monkeypatch.setattr(settings, "code_namespace", default)
     _initialize(*reads, **answers._headers(connection))
-    labels = [] if counted is None else [dict(zip(("client", "binding"), counted, strict=True))]
-    assert added == [(1, attributes) for attributes in labels]
+    labels = [] if expected is None else [dict(zip(("client", "binding"), expected, strict=True))]
+    assert counted == labels

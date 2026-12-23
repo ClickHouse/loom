@@ -563,10 +563,14 @@ limiter failing, nothing is read: the refusal points to `code.repos` and carries
 says nothing of its checkout the same lookup, under the same buckets, also gives the
 repositories its startup instructions name and the only readable one, which answers its
 code reads (`source.readable_code`). It is kept for 60 seconds per org, token and
-subject, never when a read of it failed, and decides no access: the gate authorizes each
-call on the namespace it gives, so a grant revoked since is refused.
+subject, never when it is empty or a read of it failed, and decides no access: the gate
+authorizes each call on the namespace it gives, so a grant revoked since is refused. What
+is kept is the caller's own. A call for an audience is never answered from the only
+readable repository, and its refusal looks up the namespaces both the caller and the
+audience read. A token bound to an audience, and a bot that must name one, are told of no
+repository at startup.
 
-So no refusal offers a remedy that would not admit the call, with two windows. The note
+So no refusal offers a remedy that would not admit the call, with three windows. The note
 and the join hint read a namespace's kind from this process's snapshot
 (`_is_code_namespace`), while the gate reads a repository from the registry
 (`directory().is_repository`). A repository registered since the snapshot last refreshed
@@ -575,6 +579,9 @@ join hint until the snapshot holds it. And the join hint reads the closed rule f
 classification snapshot, which refreshes on its TTL while reads succeed and stays the
 last good one while they fail: a repository closed since it was read can still get the
 hint, though the join answers it as a missing name, and one opened since then gets none.
+And the refusal of an MCP connection that says nothing of its checkout names namespaces
+from the list kept for 60 seconds: one whose grant was revoked within that time can still
+be named, and the gate refuses it.
 
 A restricted namespace's note is its gate's (`_check_restricted`): on a repository read,
 which a token wielding the role reads on its own authority whether or not the claim

@@ -27,6 +27,7 @@ from server.code.domain.clients import listed
 from server.code.domain.index.repos import registry_unread
 from server.code.domain.scope import current_code_scope
 from server.core.invisible_chars import json_literal
+from server.core.naming import present
 from server.transport import gates
 
 if TYPE_CHECKING:
@@ -117,7 +118,9 @@ async def bind_source(
     argument by now, whether or not the caller is told of the repository it names. None
     where the call goes on as it is: another kind of call, one the gate refuses whatever
     it names (an org the caller may not act in, a grants-only bot), so that no answer
-    confirms a name, and a registry that is not read yet."""
+    confirms a name, and a registry that is not read yet. The audience is known only once
+    the arguments are validated, so a call that names one, or whose token does, gets no
+    `only_readable`: its refusal names what the audience reads too."""
     if not reads_a_repository(op, arguments):
         return None
     org = gates.org_for_op(op.name, arguments.get("org"), auth)
@@ -125,7 +128,8 @@ async def bind_source(
         return None
     if auth is not None and (not may_act_in_org(auth, org) or bot_flags.refuses_op(auth, op)):
         return None
-    source = await resolve_code_source(org, named, auth)
+    audience = present(arguments.get("audience")) or (auth is not None and auth.aud_principal)
+    source = await resolve_code_source(org, named, auth, for_audience=bool(audience))
     if source.basis in ("scope", "only_readable"):
         arguments["namespace"] = source.namespace
     elif source.basis != "named":
@@ -158,11 +162,12 @@ def _about_the_source(source: CodeSource) -> str:
     return " ".join(sentences)
 
 
-async def connection_binding(auth: AuthInfo) -> tuple[str, str]:
+async def connection_binding(auth: AuthInfo, *, for_audience: bool) -> tuple[str, str]:
     """What the code reads of this connection that name no namespace get, for its
     `initialize`: the binding `record_code_connection` counts, and what to tell the agent,
-    "" where the connection names its checkout or each answer says it. ("", "") while the
-    registry is not read."""
+    "" where the connection names its checkout or each answer says it, and where its
+    answers are `for_audience`, which may not read what the caller does. ("", "") while the
+    registry is not read, and where what the caller reads is not known."""
     if registry_unread():
         return "", ""
     scope = current_code_scope()
@@ -173,7 +178,7 @@ async def connection_binding(auth: AuthInfo) -> tuple[str, str]:
         await check_acted_for(auth, org)
     except PermissionError:
         return "refused", ""  # as the gate answers each call: no repository is named
-    source = await resolve_code_source(org, "", auth)
+    source = await resolve_code_source(org, "", auth, for_audience=for_audience)
     if source.basis == "scope":
         return "bound", ""
     if source.basis == "only_readable":
@@ -183,8 +188,12 @@ async def connection_binding(auth: AuthInfo) -> tuple[str, str]:
         return "defaulted", " ".join(said)
     if source.basis == "deployment_default":
         return "defaulted", ""
-    readable = await readable_code(auth, org) if unbound_connection() else None
-    if readable is None or not readable.repositories:
+    if for_audience or not unbound_connection():
+        return "refused", ""
+    readable = await readable_code(auth, org)
+    if readable is None:
+        return "", ""
+    if not readable.repositories:
         return "refused", ""
     repos = [
         f"`{r.repo}` (namespace `{r.namespace}`{f', tag `{r.tag}`' if r.tag else ''})"

@@ -692,8 +692,8 @@ async def _namespaces_to_name(
     """What the refusal of a code call in `org` that names no namespace ends with: the
     code namespaces the caller reads there, which its body lists as `namespaces` where they
     were read, and the words that say to name one (`name_a_namespace`). An MCP client that
-    says nothing of where it works (`unbound_connection`) is told three of them, from the
-    lookup that found it no default, and how to bind it to one."""
+    says nothing of where it works (`unbound_connection`) is told three of them
+    (`readable_code`), and how to bind it to one."""
     from server.code.app.source import readable_code, unbound_connection
     from server.transport.code_answers import bind_remedy
 

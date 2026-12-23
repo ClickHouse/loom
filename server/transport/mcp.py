@@ -124,6 +124,7 @@ from server.transport.mcp_op import (
 )
 from server.transport.mcp_op import route as route_loom_op
 from server.transport.mcp_primer import (
+    _code_connection,
     _emit_initialize_event,
     _fenced,
     _get_prompt,
@@ -372,9 +373,14 @@ async def _dispatch_request(
                 }
             },
         }
+        binding, code_line = await _code_connection(auth, toolset, schema_profile)
         try:
             instructions = await _initialize_instructions(
-                auth, toolset, schema_profile=schema_profile, client_name=client_name
+                auth,
+                toolset,
+                schema_profile=schema_profile,
+                client_name=client_name,
+                code_line=code_line,
             )
         except Exception as e:  # noqa: BLE001 — the handshake must not fail on a primer render
             # Enhancement only — the handshake must not fail on a render hiccup.
@@ -395,7 +401,7 @@ async def _dispatch_request(
                 and inlines_profile(toolset, schema_profile)
             ):
                 await _emit_initialize_event(auth, client_name)
-        await count_code_connection(auth, toolset, schema_profile, client_name)
+        count_code_connection(binding, client_name)
         return _ok(req_id, result)
 
     # These two methods get no answer with or without an `id`; a message with no `id`
@@ -542,9 +548,14 @@ async def _discover_result(
         # The instructions are the caller's (profile, namespaces): private.
         **cache_hints(LIST_TTL_MS, "private"),
     }
+    _, code_line = await _code_connection(auth, toolset, schema_profile)
     try:
         instructions = await _initialize_instructions(
-            auth, toolset, schema_profile=schema_profile, client_name=client_name
+            auth,
+            toolset,
+            schema_profile=schema_profile,
+            client_name=client_name,
+            code_line=code_line,
         )
     except Exception as e:  # noqa: BLE001 — discover must not fail on a primer render
         log.warning("discover instructions render failed (non-fatal): %s", e)

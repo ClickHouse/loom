@@ -207,6 +207,35 @@ def test_a_lookup_that_does_not_know_gives_no_default_and_is_not_kept(
     assert _resolve(auth=_reads(APP)) == ONLY_APP
 
 
+def test_a_caller_that_reads_none_sees_a_grant_at_its_next_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The refusal sent it to `code.repos` to join one."""
+    read = AsyncMock(return_value=[])
+    monkeypatch.setattr(source, "known_readable_namespaces", read)
+    caller = _reads(token_id="t1")
+    assert _resolve(auth=caller) == CodeSource("", "none")
+    read.return_value = [APP]
+    assert _resolve(auth=caller) == ONLY_APP
+
+
+@pytest.mark.parametrize("found", [None, []], ids=["not known", "none"])
+def test_what_is_not_kept_is_still_looked_up_once_a_request(
+    monkeypatch: pytest.MonkeyPatch, found: list[str] | None
+) -> None:
+    read = AsyncMock(return_value=found)
+    monkeypatch.setattr(source, "known_readable_namespaces", read)
+
+    async def request() -> None:
+        with request_work.bind(request_work.RequestWork()):
+            assert (await source.resolve_code_source(ORG, "", _reads(APP))).basis == "none"
+            readable = await source.readable_code(_reads(APP), ORG)
+            assert (readable and readable.namespaces) == found
+
+    asyncio.run(request())
+    assert read.await_count == 1
+
+
 # ---- a checkout of another repository than the one that answers
 
 

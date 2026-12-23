@@ -485,8 +485,12 @@ What a client gets with and without a plugin is in
   nothing of it to a caller with no token or no readable repository, nor where the
   deployment has a default, which each answer names. What a caller can read is looked
   up within the rate limit of `code.repos` and kept for 60 seconds, and authorization
-  still runs on every call. `loom_search` and `memory.set` take nothing from either
-  default. A plugin's connection that names no checkout is refused in the words of
+  still runs on every call. An `audience` may read less than the caller, so a call that
+  names one, or whose token is bound to one, is refused rather than answered from the
+  only readable repository, in the names both can read. The startup instructions name no
+  repository to a token bound to an audience, nor to a bot that must name one.
+  `loom_search` and `memory.set` take nothing from either default. A plugin's connection
+  that names no checkout is refused in the words of
   [any other call](../features/code-index/operations.md#calling-a-code-op).
 - **Namespace names.** A code or tracker tool's `namespace` that is no namespace runs
   on the one it names, and the result says so in `namespace_resolved` (`from`, `to`). A
