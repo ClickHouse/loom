@@ -99,7 +99,8 @@ export interface SearchHit {
    *  that entity's cluster; absent otherwise. */
   entity_via?: string | null;
   // Only a hit of a search at another time carries the fields below.
-  /** What matched the hit: its stored vector (a text unchanged since) or its words. */
+  /** How the hit's similarity was measured: by the stored vector of a text unchanged
+   *  since (`vector`), or not at all (`words`). */
   matched_on?: "vector" | "words" | null;
   /** When the version served was recorded, and who wrote it. */
   recorded_at?: string | null;

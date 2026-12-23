@@ -429,8 +429,8 @@ The search reads the version history of the addressed namespace and nothing else
    the history) takes none of the `top_k` places: the next kept candidates are served
    in its place, from one further read of at most `top_k` of them. A hit served that
    only the words leg returned, whose text has its stored vector (the vector leg ranked
-   it past its limit), is then given that vector's distance from one more read of the
-   hits served, and keeps its place.
+   it past its limit), is then given that vector's distance from one more read of each
+   kind among the hits served, and keeps its place.
 5. **A key whose history is behind its row** is no candidate, since the legs rank
    versions of the history. One statement reads the rows in the request's scope that the
    history holds no version of, at most 1,000 of them, and the coverage lists `pending`

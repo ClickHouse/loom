@@ -374,8 +374,9 @@ const SHARED_SINCE: typeof SINCE = {
 /** One scored row: the key opens the memory (a button, so the keyboard reaches it), the
  *  score draws Click UI's table bar against the top ranked hit, and the last cell asks the
  *  assistant about the result (its click, even an unavailable one, opens nothing). A hit of
- *  a search at another time also says what matched it, what happened to its key since and
- *  when the version shown was recorded, and a shared copy is labelled as one. */
+ *  a search at another time also says how its similarity was measured, what happened to
+ *  its key since and when the version shown was recorded, and a shared copy is labelled
+ *  as one. */
 function scoreRow(row: RecallRow, i: number, top: number, open: (row: RecallRow) => void, query: string): TableRowType {
   const hit = row.hit;
   const matched = hit?.matched_on ? MATCHED_ON[hit.matched_on] : undefined;

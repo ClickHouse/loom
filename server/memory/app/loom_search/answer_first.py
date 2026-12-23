@@ -155,7 +155,7 @@ def precision_floor() -> float:
     return round((noise + p25) / 2.0, 4)
 
 
-def found_by_words(hit: dict[str, Any]) -> bool:
+def similarity_unmeasured(hit: dict[str, Any]) -> bool:
     """Whether a hit of a search at another time has no measured similarity
     (`matched_on: words`): its text has no stored vector, or the search ranked no vector
     (`lexical`, or a query that could not be embedded). Its `similarity` of 0 judges
@@ -171,7 +171,7 @@ def apply_precision_floor(
     a hit from another namespace below the floor plus
     `mcp_loom_search_foreign_margin` — and return the number withheld. A hit
     without a similarity (a pinned or structural row) is kept, and so is a hit of a
-    search at another time with no measured similarity (`found_by_words`).
+    search at another time with no measured similarity (`similarity_unmeasured`).
     Pure apart from reading the settings."""
     from server.settings import settings
 
@@ -187,7 +187,7 @@ def apply_precision_floor(
     def keep(h: Any) -> bool:
         if not isinstance(h, dict) or h.get("similarity") is None:
             return True
-        if found_by_words(h):
+        if similarity_unmeasured(h):
             return True
         ns = str(h.get("namespace") or home_ns)
         return float(h.get("similarity") or 0.0) >= (f if not home_ns or ns == home_ns else foreign)
@@ -264,7 +264,7 @@ def answer_first(
     (see the module docstring), and put that fact first whether or not anything was
     withheld. Foreign rows stay within `margin` of the lead's similarity, home rows within
     `home_margin`, a hit at another time with no measured similarity
-    (`found_by_words`), and the first `keep_conversations` past-session turns
+    (`similarity_unmeasured`), and the first `keep_conversations` past-session turns
     (all of them for None). The rows kept are the same dict objects (`search_sections` maps each
     back to its search model by id); `HELD_BACK` is added only when something was
     withheld. Under `explain` nothing is withheld: the same lead goes first and every other
@@ -373,7 +373,7 @@ def _answer_first(
         and not recall_echo_hit(h)
         and (
             h.get("private_to") == home_ns
-            or found_by_words(h)
+            or similarity_unmeasured(h)
             or float(h.get("similarity") or 0.0)
             >= lead_sim - (home_margin if str(h.get("namespace") or "") == home_ns else margin)
         )

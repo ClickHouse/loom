@@ -721,7 +721,7 @@ async def _stored_vectors(
     stored vector, when the text has one: the vector leg ranked it past its limit. The
     hit is then found by its `vector` (`matched_on`) at that similarity, as one the leg
     returned, and keeps its place; a hit left `words` has no measured similarity, which
-    the precision floor reads (`answer_first.found_by_words`). One read of each kind,
+    the precision floor reads (`answer_first.similarity_unmeasured`). One read of each kind,
     of the served hits alone."""
     words = [h for h in hits if h.matched_on == "words"]
     if vector is None or not words:

@@ -7,7 +7,7 @@ import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { RecallLab } from "./RecallLab";
 
 // Recall with a time in the address: the search carries the time fields and makes no
-// read of today's text, each hit says what matched it and what happened to its key since,
+// read of today's text, each hit says how its similarity was measured and what happened to its key since,
 // and an answer without `coverage` is an error, never shown as the hits of then.
 
 vi.mock("../api", async (importOriginal) => {
@@ -132,7 +132,7 @@ describe("Recall at another time", () => {
     expect(listMemories).toHaveBeenCalledTimes(1);
   });
 
-  it("marks each hit with what matched it, what happened since and when it was recorded", async () => {
+  it("marks each hit with how its similarity was measured, what happened since and when it was recorded", async () => {
     at("?known_as_of=2030-01-01T09:00:00Z");
     render(<RecallLab />);
     const table = await score();

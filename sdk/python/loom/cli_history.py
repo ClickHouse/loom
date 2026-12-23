@@ -84,13 +84,13 @@ have a record time only. A definition whose text was deleted since is listed by 
 with no term.
 
 `loom history search` searches what the namespace held then, with `memory.search`: one
-line a hit (the key, when its version was recorded, `vector` or `words` for what matched
-it, what happened to the key since, the start of its text) and the coverage sentence
-last. Only this namespace is searched, and the ranking and the vectors are today's. The
-default searches every agent's, every user's and every session's keys, and the copies
-the namespace shared then, each marked `(shared)` after its key; `--shared` searches
-those copies alone. `--answer` asks `memory.ask` instead and prints the answer, or that
-it abstained, above the hits.
+line a hit (the key, when its version was recorded, `vector` or `words` for how its
+similarity was measured, what happened to the key since, the start of its text) and the
+coverage sentence last. Only this namespace is searched, and the ranking and the vectors
+are today's. The default searches every agent's, every user's and every session's keys,
+and the copies the namespace shared then, each marked `(shared)` after its key;
+`--shared` searches those copies alone. `--answer` asks `memory.ask` instead and prints
+the answer, or that it abstained, above the hits.
 
 `loom history search --documents` searches the passages the namespace's documents
 held at `--known-as-of`, with `knowledge.search`: one line a hit (the document, when
@@ -727,8 +727,9 @@ def search_request(args: argparse.Namespace) -> tuple[str, dict[str, Any]]:
 
 
 def render_hit(hit: Mapping[str, Any]) -> str:
-    """One hit on one line: the key, when its version was recorded, what matched it,
-    what happened to the key since, and the start of its text or why it has none."""
+    """One hit on one line: the key, when its version was recorded, how its similarity
+    was measured, what happened to the key since, and the start of its text or why it has
+    none."""
     if hit.get("withheld"):
         text = f"(text withheld: {_line(hit['withheld'])})"
     else:
