@@ -42,7 +42,7 @@ and a slow store drops receipts instead of refusing reads. A missing receipt rea
 recorded". A read `audit_reads_required` covers is the exception: it commits its rows
 before the reply and is refused when it cannot, whatever `read_receipts_enabled` says
 (`receipt_commit`). A write's answer, and an op an older live process serves with no
-receipt, queue theirs (`_covered_at_start`).
+receipt, queue theirs (`_required_at_start`).
 """
 
 from __future__ import annotations
@@ -171,7 +171,7 @@ class _Answer:
     # a receipt committed as the answer is made does.
     private: bool
     # Whether its caller and the fleet call for its receipts before the reply
-    # (`_covered_at_start`), asked as the call starts, before its write test (`wrote`).
+    # (`_required_at_start`), asked as the call starts, before its write test (`wrote`).
     required: bool
     # The test of an answer whose call writes only sometimes (`writes` on
     # `records_receipts`), asked when the answer is committed: a write the call leaves
@@ -581,14 +581,14 @@ def records_receipts(
     whose call changes state only sometimes) queues its receipts after the answer
     whatever `audit_reads_required` says, since refusing the reply would not undo the
     change; a dry run (`dry_run`) writes nothing and is a read like any other
-    (`_covered_at_start`). The test is asked when the receipts are committed: a write the
+    (`_required_at_start`). The test is asked when the receipts are committed: a write the
     call leaves until its reply may leave (`once_served`) runs after the receipts a held
     call commits on release, and before those a reply budget holds to the flush."""
 
     def wrap[I, O](handler: Callable[[I], Awaitable[O]]) -> Callable[[I], Awaitable[O]]:
         @functools.wraps(handler)
         async def handle(input: I) -> O:
-            required = _covered_at_start(input, required_from, writes=writes is True)
+            required = _required_at_start(input, required_from, writes=writes is True)
             # Through `__wrapped__` (the handler, set by functools.wraps), so a test can
             # stand in the answer of a registered op and check what the op records.
             if _notes.get() is not None or not (settings.read_receipts_enabled or required):
@@ -638,8 +638,8 @@ def records_receipts(
     return wrap
 
 
-def _covered_at_start(input: Any, required_from: int | None, *, writes: bool) -> bool:
-    """Whether a call is to commit its receipts before its reply (`receipt_commit`), as
+def _required_at_start(input: Any, required_from: int | None, *, writes: bool) -> bool:
+    """Whether a call's receipts are required before its reply (`receipt_commit`), as
     known when it starts: its caller is one `audit_reads_required` covers, the call reads
     (a write's answer queues its receipts, a dry run's commits them), and no live process
     is known to run a release older than `required_from`, which would serve the op with

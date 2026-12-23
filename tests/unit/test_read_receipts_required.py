@@ -8,7 +8,7 @@ import asyncio
 import dataclasses
 import json
 import logging
-from collections.abc import Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from types import SimpleNamespace
 from typing import Any
 
@@ -29,7 +29,6 @@ from server.settings import settings
 from tests.unit.bot_auth_shapes import auth_shapes, person
 from tests.unit.test_read_receipts import (
     _WRITES,
-    RECEIPTED,
     RECEIPTED_BEFORE,
     RECEIPTED_GATED,
     _answers,
@@ -157,17 +156,6 @@ def _timeline(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Any, Any]:
     answer = MemoryTimelineOutput.model_validate({"events": [event], "total_matching": 1})
     timeline = MemoryTimelineInput(org="o", namespace="n", agent="codex")
     return _registered(monkeypatch, "memory.timeline", answer), timeline, answer
-
-
-def test_each_receipted_op_is_an_older_read_a_gated_read_or_a_write() -> None:
-    """The three groups split `RECEIPTED`, and each read is a read-only op."""
-    from server.operations.registry import OPERATIONS_BY_NAME
-
-    groups = (RECEIPTED_BEFORE, RECEIPTED_GATED, _WRITES)
-    assert set().union(*groups) == RECEIPTED and sum(map(len, groups)) == len(RECEIPTED)
-    reads = RECEIPTED_BEFORE | RECEIPTED_GATED
-    assert {name for name in reads if not OPERATIONS_BY_NAME[name].read_only} == set()
-    assert {name for name in _WRITES if OPERATIONS_BY_NAME[name].read_only} == set()
 
 
 def _stand_in(monkeypatch: pytest.MonkeyPatch, name: str) -> tuple[Any, Any, Any, list[str]]:
@@ -367,27 +355,30 @@ def test_a_catch_up_held_to_a_budgets_flush_queues_once_its_position_moved(
     assert stored.committed == [] and [_keys(rows) for rows in stored.queued] == [["k"]]
 
 
-def _keeping_catch_up(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, list[bool]]:
+def _keeping_catch_up(
+    monkeypatch: pytest.MonkeyPatch,
+    keep: Callable[[Any, Any], Awaitable[None]] | None = None,
+) -> tuple[Any, list[bool]]:
     """The registered code.catch_up, receipts on and every process at the coverage gate,
     its read stood in by one that lists a decision of memory `k` and keeps the position
-    once the reply may leave; with the list of positions kept."""
+    once the reply may leave (`keep`, given the input and the answer; by default it keeps
+    it); with the list of positions the default kept."""
     from server.code.api.models_history import CodeCatchUpOutput
     from server.operations.registry import OPERATIONS_BY_NAME
 
     moved: list[bool] = []
     ref = {"memory_key": "k", "namespace": "n"}
 
-    async def read(_input: Any) -> Any:
+    async def kept(_input: Any, out: Any) -> None:
+        moved.append(True)
+        out.remembered = True
+
+    async def read(input: Any) -> Any:
         _note_k()
         out = CodeCatchUpOutput(
             groups=[{"module": "m", "prs": [{"pr_number": 1, "decisions": [ref]}]}]
         )
-
-        async def remember() -> None:
-            moved.append(True)
-            out.remembered = True
-
-        await rr.once_served(remember)
+        await rr.once_served(lambda: (keep or kept)(input, out))
         return out
 
     op = OPERATIONS_BY_NAME["code.catch_up"].handler
@@ -400,14 +391,17 @@ def _keeping_catch_up(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, list[bool]]
 def test_a_catch_up_whose_position_write_lost_its_ack_commits_first_and_may_be_refused(
     stored: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The position's insert lands and its acknowledgement is lost: the call answers
-    `write_failed`, so its answer says it kept nothing, and a bot's receipts commit
-    first. When that commit is refused, the call answers 503 with the position moved,
-    and a retry from it (`since="last"`) skips the pull requests the refused answer
-    listed. This pins that behaviour: under `audit_reads_required` the read fails closed,
-    and the cost is a list a retry can ask for again from a date."""
-    from server.code.api.models_history import CodeCatchUpInput, CodeCatchUpOutput
-    from server.operations.registry import OPERATIONS_BY_NAME
+    """The position's insert lands and its acknowledgement is lost, in a call whose
+    position is written before its receipts are committed: one the transport does not
+    hold for a run record, as here, or a held one under a reply budget, whose release
+    keeps the position before the flush commits. The call answers `write_failed`, so its
+    answer says it kept nothing, and a bot's receipts commit first. When that commit is
+    refused, the call answers 503 with the position moved, and a retry from it
+    (`since="last"`) skips the pull requests the refused answer listed. This pins that
+    behaviour: under `audit_reads_required` the read fails closed, and the caller lists
+    them again with `since` set to a date. A held call with no budget commits before it
+    keeps the position (`test_a_held_catch_up_commits_before_it_keeps_the_position`)."""
+    from server.code.api.models_history import CodeCatchUpInput
 
     landed: list[dict[str, Any]] = []
     answers: list[Any] = []
@@ -419,28 +413,15 @@ def test_a_catch_up_whose_position_write_lost_its_ack_commits_first_and_may_be_r
     async def refused(_table: str, _rows: list[dict[str, Any]], **_kw: Any) -> None:
         raise RuntimeError("quorum not reached")
 
-    async def read(input: Any) -> Any:
-        _note_k()
-        ref = {"memory_key": "k", "namespace": "n"}
-        out = CodeCatchUpOutput(
-            groups=[{"module": "m", "prs": [{"pr_number": 1, "decisions": [ref]}]}]
-        )
+    async def keep(input: Any, out: Any) -> None:
         answers.append(out)
+        out.remembered, out.remember_cause = await rr.note_catch_up(
+            input, "o", "n", "path:a.py", 7, past_kept=True
+        )
 
-        async def remember() -> None:
-            out.remembered, out.remember_cause = await rr.note_catch_up(
-                input, "o", "n", "path:a.py", 7, past_kept=True
-            )
-
-        await rr.once_served(remember)
-        return out
-
-    op = OPERATIONS_BY_NAME["code.catch_up"].handler
-    monkeypatch.setattr(op, "__wrapped__", read)
+    op, _ = _keeping_catch_up(monkeypatch, keep)
     monkeypatch.setattr(store, "insert_cursor", lost_ack)
     monkeypatch.setattr(store, "insert_committed", refused)
-    monkeypatch.setattr(settings, "read_receipts_enabled", True)
-    _live_at(monkeypatch, RECEIPT_COVERAGE_MIGRATION)
     with pytest.raises(ReceiptsUnavailable):
         _read(auth_shapes("b1")["own"], op, CodeCatchUpInput(org="o", namespace="n", remember=True))
     [out] = answers

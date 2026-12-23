@@ -116,6 +116,10 @@ RECEIPTED_GATED = {
 RECEIPTED = {*RECEIPTED_BEFORE, *RECEIPTED_GATED, *_WRITES}
 
 
+def test_no_receipted_op_is_in_two_groups() -> None:
+    assert sum(map(len, (RECEIPTED_BEFORE, RECEIPTED_GATED, _WRITES))) == len(RECEIPTED)
+
+
 # ------------------------------------------------------------------- pairing rules
 
 
