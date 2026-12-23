@@ -412,20 +412,22 @@ VIEWER < WRITER < ADMIN < ORG_ADMIN < PLATFORM_ADMIN
 Each op declares `required_role`.
 
 - Grants and a scoped token's `ns_roles` hold only `viewer`, `writer` or `admin`. An
-  `ns_roles` entry naming anything else confers nothing. `loom mint-token --roles` also
-  mints `org_admin`, only for a subject whose `loom.org_admins` row of the token's org is
-  live (`server/cli/access.py`).
+  `ns_roles` entry naming anything else confers nothing.
 - A flat `roles` claim may name any role, so a gateway can sign `org_admin`, and its token
   then reaches what an org admin's does
   ([what an org admin reaches](#what-an-org-admin-reaches)) though no `loom.org_admins` row
-  names its subject. Loom assigns it at sign-in to a subject whose `loom.org_admins` row is live, on a cell and with no
-  router alike: the row is written when the subject redeems its org's owner claim
-  ([owner claims](cells.md#owner-claims)) or when an org admin or platform admin makes it
-  one ([what an org admin reaches](#what-an-org-admin-reaches)). Removing it ends that org's `org_admin` tokens of
-  the subject, never the same name's tokens in another org. No new account takes a name
-  holding a live `loom.org_admins` row: self-signup refuses it as a taken name and JIT
-  sign-in passes to the next name, so a row a failed redeem left live makes nobody an org
-  admin.
+  names its subject. Loom assigns it at sign-in to a subject whose `loom.org_admins` row is
+  live, on a cell and, with no router, under the ClickHouse authority: the row is written
+  when the subject redeems its org's owner claim ([owner claims](cells.md#owner-claims)),
+  when it is a personal org's first account ([platform sign-in](cells.md#platform-sign-in))
+  or when an org admin or platform admin makes it one
+  ([what an org admin reaches](#what-an-org-admin-reaches)). Removing it ends that org's
+  `org_admin` tokens of the subject, never the same name's tokens in another org. No new
+  account takes a name holding a live `loom.org_admins` row: self-signup refuses it as a
+  taken name and JIT sign-in passes to the next name, so a row a failed redeem left live
+  makes nobody an org admin. `loom mint-token --roles` mints `org_admin` too, but only for a
+  subject whose `loom.org_admins` row of the token's org is live: `server/cli/access.py`
+  (`_org_admin_refusal`).
 - Self-signup and agent sign-up make the name the account's subject, so they refuse a
   trusted caller's subject, a platform-admin handle and any subject holding an unrevoked
   grant (a pending join request included), a namespace, an unrevoked token, a task inbox's

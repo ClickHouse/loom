@@ -242,12 +242,19 @@ An account becomes an org admin, from its next sign-in, when:
 
 - it redeems its org's owner claim, the first org admin of an org that `org.create` or a
   self-service sign-up made;
+- it is a personal org's first account, made by its owner's first sign-in
+  ([personal orgs](../operations/sso.md#personal-orgs));
 - it signs in through the org's own
   [sign-in connection](../architecture/security.md#an-orgs-own-sign-in-connection) as a
   member of the connection's `admin_group`;
 - an org admin of the org makes it one: **Make org admin** on the **Users** page, or
   `org.admin.add` with `org` and `subject`;
 - a platform admin makes it one: the same page, or `org.update` with `add_org_admin`.
+
+Every way but the connection's admin group writes a row of `loom.org_admins`, which a cell
+keeps, or, with no router, a deployment under the ClickHouse authority. A Postgres-authority
+deployment with no router keeps none: there every change to them and the mint below refuse,
+and only a connection's admin group or a gateway's `roles` claim gives the role.
 
 On a deployment where nobody signs in, the operator mints an org admin's token with
 `loom mint-token --org <org> --subject <account> --roles org_admin`, which refuses a
