@@ -13,8 +13,8 @@ from server.core.naming import SENTINEL
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.store import pg_memory
 
-# not a setting: a person owns few namespaces of their own form, so this bounds
-# one person's list rather than paging it
+# not a setting: rows come oldest first and the home is the first one the person owns
+# (`private_notes.home_of`), so the bound drops only newer namespaces
 _OWNED_MAX = 20
 
 _OWNED_SQL = f"""

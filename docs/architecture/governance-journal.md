@@ -312,10 +312,10 @@ the identity, tracker and code planes, the sign-up paths and the CLI all write t
 The stored rows are read at sequential consistency, from the Postgres head where one holds
 the table, and only when a journal store is configured: without one nothing reads them and
 nothing is recorded. A caller that holds the rows it just read passes them (`stored`), a
-table whose Postgres head keys its rows otherwise passes the reader of its own head, and an
-in-place update passes the columns it sets (`sets`) and the keys. Under the Postgres
-authority `stored_rows` refuses a table whose head keys its rows apart: its ClickHouse rows
-are not the head, and a narrowing compared with them could record nothing.
+table whose Postgres head keys its rows apart from its ClickHouse table passes the reader
+of its own head, and an in-place update passes the columns it sets (`sets`) and the keys.
+Under the Postgres authority `stored_rows` refuses such a table: its ClickHouse rows are
+not the head, and a narrowing compared with them could record nothing.
 
 ### Governed settings
 

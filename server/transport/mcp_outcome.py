@@ -342,9 +342,10 @@ def _answer_kept(
 ) -> dict[str, tuple[int, int, int]]:
     """The fit's `kept`, of the reply's lists, as the answer's, for its read receipts: a
     list the transport shortened before the fit (`shortened`, as (first, end, held):
-    `request_work.note_reply_carried`, MCP's `code.search` places) holds the items of what
-    that cut left that the fit kept, of every item the answer's list held, so an item the
-    cut left out has no receipt either."""
+    `request_work.note_reply_carried`, MCP's `code.search` places or an assistant
+    connection's `namespace.worklist` rows) holds the items of what that cut left that the
+    fit kept, of every item the answer's list held, so an item the cut left out has no
+    receipt either."""
     out = dict(kept)
     for path, (start, stop, held) in shortened.items():
         first, end, _ = kept.get(path, (0, stop - start, stop - start))

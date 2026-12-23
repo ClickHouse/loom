@@ -1386,7 +1386,8 @@ def _held(
 ) -> list[Any] | None:
     """The list at the dotted `path` of `result` as the reply carried it: the answer's items
     from `first` to `end` where `carried` names (first, end, held) for `path`, the reply of
-    a cut, of a continued page or of an MCP `code.search`'s places carrying less of it
+    a cut, of a continued page, of an MCP `code.search`'s places or of an assistant
+    connection's `namespace.worklist` rows carrying less of it
     (`request_work.reply_carried`), else all of it; None where `result` holds no list."""
     rows = _at(result, path)
     if not isinstance(rows, list):
@@ -1581,8 +1582,8 @@ def _served_column(
     and count the whole answer: the finds of the lists `SERVED_LISTS` names for the op, of
     a list the reply carries less of only the items `carried` names (`_held`, from
     `request_work.reply_carried`: a cut reply's, a continued page's, an MCP
-    `code.search`'s places). A count only; nothing for an answer that holds no such list,
-    or of an op it names none for."""
+    `code.search`'s places, an assistant connection's `namespace.worklist` rows). A count
+    only; nothing for an answer that holds no such list, or of an op it names none for."""
     count = _list_count(op_name, SERVED_LISTS.get(op_name), result, carried, SERVED_FINDS)
     return {} if count is None else {RESULT_PREFIX + "served_n": str(count)}
 
@@ -1625,12 +1626,13 @@ def _positive(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
 
-# The rows of an op's list that are a find only when they say so, by (op, path): every
-# other row of a counted list is one. `out_hits` reads these.
+# The rules both maps below share.
 _PRESENT: dict[tuple[str, str], Callable[[dict[str, Any]], bool]] = {
     # A presence verdict other than `present` is no find.
     ("code.symbol", "presence"): lambda row: row.get("verdict") == "present",
 }
+# `out_hits` reads these: the rows of an op's list that are a find only when they say so,
+# by (op, path); every other row of a counted list is one.
 HIT_FINDS: dict[tuple[str, str], Callable[[dict[str, Any]], bool]] = {
     **_PRESENT,
     # A kind is a find when something of it waits.

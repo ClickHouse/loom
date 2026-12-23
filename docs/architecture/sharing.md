@@ -350,11 +350,16 @@ request names or the deployment's default, on the caller's own grants: a namespa
 caller cannot read is still refused, and one the audience does not read is never refused
 for the audience, whatever its place in the list. The others are counted, not searched:
 one statement counts their lexical candidates, at most the lexical leg's pool of each,
-and the answer's `coverage.withheld.audience` carries the count, a lower bound since the
-vector leg's candidates are not counted. The code leg is `partial` with reason
-`audience` either way, and `withheld.audience` is left out when the count finds none. A
-count that fails or does not finish inside the fan-out's deadline leaves the read served
-with no `withheld.audience` and names `code_index: audience_uncounted` in `degraded`.
+and the answer's `coverage.withheld.audience` carries the count. The statement reads the
+question's first 32 lexemes (`query_trim.plan`). When the lexical leg searches those, as
+it does for a question of at most `LOOM_CODE_SEARCH_QUERY_MAX_TOKENS` lexemes, the count
+is a lower bound, since the vector leg's candidates are not counted. The leg searches a
+longer question by its rarest lexemes instead (`query_trim.select_rarest`), so the count
+for one can be higher or lower than what the leg would have read in those namespaces.
+The code leg is `partial` with reason `audience` whether or not the count finds any, and
+`withheld.audience` is left out when it finds none. A count that fails or does not finish
+inside the fan-out's deadline leaves the read served with no `withheld.audience` and
+names `code_index: audience_uncounted` in `degraded`.
 
 Every replica narrows a read by its audience once every live process runs the build
 that does; `ops.capabilities` reports `audience: enforced` from then, and `pending`

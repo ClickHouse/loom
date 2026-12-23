@@ -2364,9 +2364,10 @@ namespace list names what the gate admits, and `grants.list`, its member count a
   no cached grant map outlives one of these changes past `acl_watermark_poll_seconds`, as
   none outlives a revoked grant. A registry row whose write moves no grants watermark (a
   first write's registration, `loom namespaces-adopt`, a new collection's directory row,
-  `collections._write_new`) still ends the alias's admission when its owner is the
-  address, as another account's login name does: a cached map outlives that row by up to
-  `grant_cache_ttl_seconds`, the bound of a change whose watermark row was never written.
+  which `collections._write_new` writes after the admin grant) still ends the alias's
+  admission when its owner is the address, as another account's login name does: a
+  cached map outlives that row by up to `grant_cache_ttl_seconds`, the bound of a change
+  whose watermark row was never written.
 - A grant read that fails, the aliases' part included, refuses as any failed grant read
   does: a cached map stands in only while it is younger than
   `jwt_revocation_max_stale_seconds` and no watermark move has superseded it, and the

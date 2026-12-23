@@ -1706,7 +1706,7 @@ async def governed_write[T](
     none to change: one that did not records no widening.
     Each key's stored row is compared with its committed one (`governance_fields.classify`):
     `stored` when the caller holds the rows a sequential read just returned, or the reader
-    `stored` names for a table whose Postgres head keys its rows otherwise, else read from
+    `stored` names for a table whose Postgres head keys its rows apart, else read from
     the table's store; and only when a journal store is configured, since nothing else
     reads them. A restrictive record is written before the write, as quorum writes (a
     refused one is GovernanceOutboxUnavailable, and nothing changed); a widening one after
