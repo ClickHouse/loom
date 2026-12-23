@@ -422,7 +422,7 @@ INNER JOIN loom.memory_embeddings AS e FINAL
         AND m.session_id = e.session_id
         AND m.memory_key = e.memory_key
 WHERE m.org = {org:String}
-  AND /*names:m*/
+  AND /*label:m*/
   AND m.agent = {agent:String}
   AND m.user_id = {uid:String}
   AND m.tombstoned_at IS NULL

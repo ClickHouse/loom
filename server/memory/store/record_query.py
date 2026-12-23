@@ -204,7 +204,7 @@ def _predicate_terms(input: Any, params: dict[str, Any]) -> list[_Term]:
 
 
 # The namespace names alone (`/*key*/`) prune the history before a record's row at the
-# bound is chosen, and the whole label condition (`/*names*/`) applies to that row:
+# bound is chosen, and the whole label condition (`/*label*/`) applies to that row:
 # `_build_record_query_at` fills in the request's own (`label_scope.fill`).
 
 # Each record of a schema as it stood at the record bound `k`: `s` is its newest row at
@@ -235,7 +235,7 @@ _ROWS_AT_K = f"""
 
 # The label condition applies to the row at the bound: a hidden one is absent.
 _AT_K = f"""{_ROWS_AT_K}
-    WHERE /*names*/"""
+    WHERE /*label*/"""
 
 # The record that applied at the world time `as_of`, one a logical key: among the records
 # counted at the bound that had started by then, the one first written last. A record
@@ -249,7 +249,7 @@ _DECIDERS = f"""
         LIMIT 1 BY a.namespace, a.memory_key, if(a.memory_key = '', a.record_id,
                                                  toUUID('00000000-0000-0000-0000-000000000000'))
     )
-    WHERE /*names*/"""
+    WHERE /*label*/"""
 
 # What `_live_record` serves, at the bound.
 _SERVED_AT_K = _live_record("r.")

@@ -1295,7 +1295,6 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store import shared as SH
     from server.memory.store.definition_claims import definition_claims, definition_heads
     from server.memory.store.definition_exceptions import definition_exceptions
-    from server.memory.store.sql import with_label
 
     ew = fact_scope.EVERYWHERE_KEY
     f = c["filters"]
@@ -1381,7 +1380,7 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
     label = LabelScope((NS,))
     for method in ("exact", "codes_first"):
         await conflict_candidates.peer_candidates(ch, _peer, "", 50, label=label, method=method)
-    peer_rows = with_label(conflict_candidates._PEER_ROWS_SQL, label, _peer)
+    peer_rows = label_scope.fill(conflict_candidates._PEER_ROWS_SQL, label, _peer)
     await ch.query_all(peer_rows, params={**_peer, "ids": [(NS, AGENT, "-", "-", "k2")]})
     # A writer bounded to one user: its peers in its scope, others' pinned rows.
     one_user = ReadFilters(scope="own_user", user_id="u1", session_id=None)

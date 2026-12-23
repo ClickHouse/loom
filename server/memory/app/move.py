@@ -284,7 +284,7 @@ async def _keeps_chain(source: MemoryRow, ch: Any) -> bool:
             namespace,
             [key],
             scope=WHOLE_NAMESPACE,
-            label=label_scope.plain([namespace]),
+            label=label_scope.every_row(namespace),
             states=False,
             ch=ch,
         ),

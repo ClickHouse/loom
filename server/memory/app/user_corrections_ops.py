@@ -533,7 +533,7 @@ async def _write_team(
     value = f"{offer.instruction} (the user corrected this in {offer.n} sessions: {dates})"
     async with pg_validation.published_reads(input.org, [input.namespace]):
         rows = await reads.rows_at_keys(
-            input.org, input.namespace, [key], label=label_scope.plain([input.namespace])
+            input.org, input.namespace, [key], label=label_scope.every_row(input.namespace)
         )
     held = [r for r in rows if r["tombstoned_at"] is None]
     if any(r["content_sha256"] != served_content_sha256(value) for r in held) or (

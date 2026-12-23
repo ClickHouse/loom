@@ -100,7 +100,7 @@ _KEYS: Final = f"{{keys:Array({_KEY_TYPE})}}"
 # label column.
 _EXTRACTOR_ROWS: Final = "agent = 'loom-decisions' AND user_id = '-' AND session_id = '-'"
 _PREFIX: Final = f"org = {{org:String}} AND namespace = {{ns:String}} AND {_EXTRACTOR_ROWS}"
-_SERVED_PREFIX: Final = f"org = {{org:String}} AND /*names*/ AND {_EXTRACTOR_ROWS}"
+_SERVED_PREFIX: Final = f"org = {{org:String}} AND /*label*/ AND {_EXTRACTOR_ROWS}"
 _EDGE_PREFIX: Final = f"org = {{org:String}} AND /*key*/ AND {_EXTRACTOR_ROWS}"
 NIL_UUID: Final = "00000000-0000-0000-0000-000000000000"
 # not a setting: a read of a document's edges that answers more is a defect, not a page.

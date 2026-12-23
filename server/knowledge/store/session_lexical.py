@@ -127,7 +127,7 @@ def _label(f: TurnFilter) -> label_scope.LabelScope:
     if f.label is None:
         if label_scope.installed():
             raise RuntimeError("a read of recorded turns whose label scope was never loaded")
-        return label_scope.plain(targets)
+        return label_scope.every_row(*targets)
     if f.label.targets != targets:
         raise RuntimeError("a read of recorded turns under another set of namespaces' scope")
     return f.label
@@ -672,7 +672,6 @@ async def session_source(
 
 def _window_params(
     org: str,
-    namespace: str,
     session_id: str,
     numbers: Collection[int],
     writers: Sequence[str] | None,

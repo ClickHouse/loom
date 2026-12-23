@@ -74,7 +74,7 @@ _BY_AGENT_SQL = """
       AND namespace = {ns:String}
       AND memory_id IN (
           SELECT memory_id FROM loom.memory FINAL
-          WHERE org = {org:String} AND /*names*/
+          WHERE org = {org:String} AND /*label*/
             AND memory_key = {key:String} AND tombstoned_at IS NULL{scope}
       )
     GROUP BY agent

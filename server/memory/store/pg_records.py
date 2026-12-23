@@ -459,7 +459,7 @@ async def _served(org: str, namespace: str, args: list[Any]) -> str:
     scope = await label_scope.scope(org, [namespace])
     if not scope.narrows:
         return ""
-    admits = label_scope.pg_namespaces(scope, args, alias="m")
+    admits = label_scope.pg_namespaces(scope, label_scope.binder(args), alias="m")
     return " AND NOT " + _WRITER_HIDDEN.format(admits=admits)
 
 

@@ -362,7 +362,7 @@ async def test_the_destination_read_answers_two_rows_a_key_and_the_same_outcome(
     )
     keys = ["p/copied", "q/removed", "r/taken", "s/free"]
     held = await copy_rules.memory_repo.rows_at_keys(
-        ORG, TEAM, keys, label=label_scope.plain([TEAM]), ch=LocalCH(*setup)
+        ORG, TEAM, keys, label=label_scope.every_row(TEAM), ch=LocalCH(*setup)
     )
     at_key: dict[str, list[dict[str, Any]]] = {key: [] for key in keys}
     for row in held:

@@ -1230,7 +1230,7 @@ async def _records_by_ids(
 # supersedes or folds and an erasure deletes, so no FINAL; the sort-key prefix (org,
 # namespace, schema_name, '') bounds the read.
 # `/*key*/` names the namespace alone before each record's newest row is taken, and
-# `/*names*/`, the whole label condition, applies to that row (`label_scope.fill`).
+# `/*label*/`, the whole label condition, applies to that row (`label_scope.fill`).
 _ANONYMOUS_RECORDS = """
 SELECT rid, memory_key, mid, record_json, status, valid_at, valid_to, updated_at
 FROM (
@@ -1243,7 +1243,7 @@ FROM (
     ORDER BY updated_at DESC
     LIMIT 1 BY record_id
 )
-WHERE /*names*/
+WHERE /*label*/
 ORDER BY updated_at DESC"""
 _ANONYMOUS_FIELD_STATES = """
 SELECT toString(record_id) AS rid, field_name, value_state

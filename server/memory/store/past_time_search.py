@@ -276,7 +276,7 @@ def words_leg(
                 SELECT {_KEY_COLS}, toStringCutToZero(content_sha256) AS sha,
                        value_preview AS content_excerpt
                 FROM loom.memory_versions
-                WHERE org = {{org:String}} AND /*names*/
+                WHERE org = {{org:String}} AND /*label*/
                   AND ({_KEY_COLS}, version) IN ({as_of.by_version()})
             ) AS e
         )

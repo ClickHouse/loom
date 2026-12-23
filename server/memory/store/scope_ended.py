@@ -39,7 +39,7 @@ _SCOPED_LINES_SQL = f"""
            arrayFirst(t -> startsWith(t, 'branch:'), tags) AS branch_tag,
            has(tags, 'scope:session') AS is_session
     FROM loom.memory FINAL
-    WHERE org = {{org:String}} AND /*names*/ AND {_LIVE_SCOPED}{{scope}}
+    WHERE org = {{org:String}} AND /*label*/ AND {_LIVE_SCOPED}{{scope}}
     GROUP BY lineage, session_id, repo_tag, branch_tag, is_session
     ORDER BY max(created_at) DESC
     LIMIT {SCOPED_LINES_LIMIT}
@@ -69,7 +69,7 @@ _SESSION_RUNS_SQL = f"""
 _OWN_SCOPED_SQL = f"""
     SELECT memory_key, session_id, {lineage_sql()} AS lineage, tags, created_at
     FROM loom.memory FINAL
-    WHERE org = {{org:String}} AND /*names*/ AND actor IN {{actors:Array(String)}}
+    WHERE org = {{org:String}} AND /*label*/ AND actor IN {{actors:Array(String)}}
       AND {_LIVE_SCOPED}{{scope}}
       AND ({{repo_tag:String}} = 'repo:' OR has(tags, {{repo_tag:String}}))
     ORDER BY created_at DESC

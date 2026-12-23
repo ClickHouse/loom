@@ -393,24 +393,29 @@ def _key_width(target: str) -> tuple[int]:
     return (ch_params.rendered_width(target) + ch_params.rendered_width(naming.shadow_of(target)),)
 
 
-# A place in a statement for `scope`'s condition (`fill`): `/*names*/` for the whole
-# condition and `/*key*/` for the names alone, each optionally over an alias (`/*names:m*/`).
-_PLACE: Final = re.compile(r"/\*(names|key)(?::(\w+))?\*/")
+# A place in a statement for `scope`'s condition (`fill`): `/*label*/` for the whole
+# condition and `/*key*/` for the names alone, each optionally over an alias (`/*label:m*/`),
+# and `/*newest_label*/` for the label columns of an argMax read's newest version.
+_PLACE: Final = re.compile(r"/\*(label|key|newest_label)(?::(\w+))?\*/")
 
 
 def fill(sql: str, scope: LabelScope, params: dict[str, Any]) -> str:
     """`sql` with `scope`'s condition in each of its places, every value bound in `params`:
-    the whole condition (`namespaces_sql`) at `/*names*/`, where versions are resolved (the
+    the whole condition (`namespaces_sql`) at `/*label*/`, where versions are resolved (the
     `WHERE` after `FINAL`, the outer level or `HAVING` of an `argMax` read, each row of an
     append-only table), and the names alone (`key_sql`) at `/*key*/`, before that or on a
-    table that holds no label column. `/*names:m*/` and `/*key:m*/` render over the alias
-    `m`."""
+    table that holds no label column. `/*label:m*/` and `/*key:m*/` render over the alias
+    `m`. `/*newest_label*/`, after a select list that resolves versions with argMax, adds
+    `NEWEST_LABEL` while the condition reads it."""
     rendered: dict[str, str] = {}
 
     def term(place: re.Match[str]) -> str:
         if place[0] not in rendered:
-            render = namespaces_sql if place[1] == "names" else key_sql
-            rendered[place[0]] = render(scope, params, alias=place[2] or "")
+            if place[1] == "newest_label":
+                rendered[place[0]] = f", {NEWEST_LABEL}" if scope.reads_labels else ""
+            else:
+                render = namespaces_sql if place[1] == "label" else key_sql
+                rendered[place[0]] = render(scope, params, alias=place[2] or "")
         return rendered[place[0]]
 
     return _PLACE.sub(term, sql)
@@ -531,14 +536,6 @@ def readiness_check() -> readiness.CheckResult:
     return readiness.result(installed(), "the label scope loader is not installed")
 
 
-def plain(targets: Iterable[str]) -> LabelScope:
-    """The plain filter of `targets`, which leaves out no row of them: what a write reads of
-    the rows it decides on, so one a reader may not see is never skipped or written over
-    blind, and what a read takes where no request scope was loaded. Every function that
-    reads under it is listed with its reason beside the label scope check's exemptions."""
-    return LabelScope(targets=tuple(sorted(set(targets))))
-
-
 async def scope(org: str, targets: Iterable[str] | None) -> LabelScope:
     """The current request's scope over `targets` (None: every namespace of `org`); the
     plain namespace filter when no loader is installed."""
@@ -548,12 +545,14 @@ async def scope(org: str, targets: Iterable[str] | None) -> LabelScope:
     return await _loader(org, key)
 
 
-def every_row(namespace: str) -> LabelScope:
-    """The scope a write reads `namespace` under, whatever its caller may read: the plain
-    filter, which leaves out no row. A write that rewrites the rows it reads, or refuses or
-    scrubs by them, carries each one's label columns into its versions and skips no
-    refusal; a read that serves rows takes the request's `scope`."""
-    return LabelScope(targets=(namespace,))
+def every_row(*namespaces: str) -> LabelScope:
+    """The plain filter of `namespaces`, which leaves out no row of them: what a write reads
+    of the rows it decides on, whatever its caller may read, so each rewrite carries the
+    row's label columns into its versions and no row is skipped, written over blind or left
+    out of a refusal or scrub; and what a read takes where no loader is installed. A read
+    that serves rows takes the request's `scope`. Every function that calls it is listed
+    with its reason beside the label scope check's exemptions."""
+    return LabelScope(targets=tuple(sorted(set(namespaces))))
 
 
 async def admits_row(org: str, namespace: str, row: object) -> bool:
@@ -600,11 +599,11 @@ async def terms(
     column: str = "namespace",
     alias: str = "",
 ) -> tuple[str, str]:
-    """`names` and `key` of the current request's `scope(org, targets)`, as `fill` renders
-    them: the whole condition (`namespaces_sql`), for the labelled rows a statement reads
-    where versions are resolved, and the names alone (`key_sql`), for a step before version
-    resolution or a table beside them that holds no label column (a ledger, a projection,
-    a link table)."""
+    """The whole condition and the names alone of the current request's `scope(org,
+    targets)`, as `fill` renders them at `/*label*/` and `/*key*/`: the first
+    (`namespaces_sql`) for the labelled rows a statement reads where versions are resolved,
+    the second (`key_sql`) for a step before version resolution or a table beside them that
+    holds no label column (a ledger, a projection, a link table)."""
     current = await scope(org, targets)
     return (
         namespaces_sql(current, params, column=column, alias=alias),

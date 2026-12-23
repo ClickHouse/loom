@@ -189,7 +189,7 @@ async def ladder_versions(
 
     Each version is judged by its label columns under `label`, the request's label scope
     of the namespace unless a write passes the plain filter of the one it rewrites
-    (`label_scope.plain`). An identity's list ends above the newest version `label`
+    (`label_scope.every_row`). An identity's list ends above the newest version `label`
     leaves out, and the identity reads as cut there: a hidden head leaves it no version,
     and a hidden version below a readable one never lets the version below it stand for
     its time."""

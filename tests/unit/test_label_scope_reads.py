@@ -104,9 +104,23 @@ _PG_REPORT = (
     "a Postgres report head holds no label column, so there is nothing to test; the "
     "ClickHouse read of the same report takes the condition"
 )
+_ADMITTED = (
+    "reads what belongs to rows a read under the condition admitted or names: a served key's "
+    "vector models, a served record's field rows or a served memory's evidence, or the keys "
+    "and sessions a later read fetches again under the condition; it brings in no row that "
+    "read left out"
+)
+_JUDGED_HEADS = (
+    "reads the heads beside the upstream ladder by the names alone, with their label fields, "
+    "and `upstream_reads.pg_head_versions` judges each, so a hidden head reads as cut"
+)
+_WRITER_TESTED = (
+    "keeps to the heads `_served` admits, which tests each writer's memory head under the "
+    "condition; its own read of the writer's live row only sets `proposed`"
+)
 _PLAIN = (
-    "a read of memory, records, conversations, briefs, skills, reports or working memory: it "
-    "keeps the plain namespace filter until every read of its table takes the condition"
+    "a read of a session brief's revisions: it keeps the plain namespace filter until every "
+    "revision read takes the condition"
 )
 
 LABEL_SCOPE_EXEMPT: dict[str, str] = {
@@ -177,6 +191,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.graph_holders:_unlinked_holders",
             "server.memory.app.graph_holders:carried_by",
             "server.memory.app.graph_holders:edge_holders",
+            "server.memory.app.graph_holders:live_holders",
             "server.memory.app.key_supersession:keys_held_elsewhere",
             "server.memory.app.key_supersession:live_rows",
             "server.memory.app.observe:handle_observe_crystallize",
@@ -192,13 +207,17 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.run_retention:load_run_rows",
             "server.memory.app.set_chunks:_key_chunks",
             "server.memory.app.trajectory_notes:supersede_session_procedures",
+            "server.memory.app.triple_follow:_rows_along_chains",
             "server.memory.store.conflicts:pair_still_held",
             "server.memory.store.copy_rules:candidates",
             "server.memory.store.copy_rules:copies",
             "server.memory.store.decision_purge:delete_embeddings",
             "server.memory.store.decision_purge:delete_heads",
+            "server.memory.store.decision_purge:identities_at",
             "server.memory.store.decision_purge:incarnations",
+            "server.memory.store.decision_purge:links_without_rows",
             "server.memory.store.decision_purge:mutations_due",
+            "server.memory.store.decision_purge:names_held",
             "server.memory.store.decision_purge:record_ids",
             "server.memory.store.decision_purge:shared_keys",
             "server.memory.store.decision_sources:content_authors",
@@ -227,17 +246,25 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.pg_delete_checks:carry",
             "server.memory.store.pg_memory:_judge",
             "server.memory.store.pg_memory:_refuse_moved_sources",
+            "server.memory.store.pg_memory:consolidated_heads",
             "server.memory.store.pg_memory:delete_pg_memory_keys",
+            "server.memory.store.pg_memory:head_sensitivities",
             "server.memory.store.pg_memory:head_versions",
+            "server.memory.store.pg_memory:heads_at_values",
             "server.memory.store.pg_memory:heads_on_connection",
+            "server.memory.store.pg_memory:high_entities_by_ids",
             "server.memory.store.pg_memory:identities_at_keys",
             "server.memory.store.pg_memory:key_heads_across_sessions",
+            "server.memory.store.pg_memory:live_heads_in",
             "server.memory.store.pg_memory:live_heads_of",
+            "server.memory.store.pg_memory:live_keys",
             "server.memory.store.pg_memory:live_sibling_heads",
             "server.memory.store.pg_memory:pair_still_held",
+            "server.memory.store.pg_memory:parked_heads",
             "server.memory.store.pg_memory:redact",
             "server.memory.store.pg_memory:settled_head_versions",
             "server.memory.store.pg_records:_delete_orphan_heads_sql",
+            "server.memory.store.pg_records:live_writer_head",
             "server.memory.store.pg_shared:copy",
             "server.memory.store.pg_shared:live_vectors",
             "server.memory.store.pg_shared:newest_vectors",
@@ -265,7 +292,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.records:supersede_active_record",
             "server.memory.store.records:tombstone_kind_records",
             "server.memory.store.redaction:_key_history",
-            "server.memory.store.redaction:keys_redacted",
             "server.memory.store.redaction:profile_keys_built_from",
             "server.memory.store.refusals:_delete_old_vector",
             "server.memory.store.session_briefs:held_current",
@@ -282,8 +308,10 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.reports:latest",
             "server.memory.app.working_memory:_top_row",
             "server.memory.store.pg_memory:heads_by_ids",
+            "server.memory.store.pg_memory:heads_by_keys",
             "server.memory.store.pg_memory:live_key_heads",
             "server.memory.store.reads:_clickhouse_heads_by_ids",
+            "server.memory.store.reads:memory_rows_by_identity_keys",
         ),
         _KEYED,
     ),
@@ -383,16 +411,16 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.procedure_plane_health:procedure_plane",
             "server.memory.app.retrieval.key_axis:_probe_key_reuse",
             "server.memory.app.search_bm25:_read",
+            "server.memory.store.capacity:_pg_live_heads",
             "server.memory.store.capacity:live_heads",
             "server.memory.store.capacity:vector_rows",
-            "server.memory.store.curator:proposals_filed",
+            "server.memory.store.embeddings:holds_user_rows",
             "server.memory.store.embeddings:namespace_vector_rows",
             "server.memory.store.entity_identity:taxonomy_versions",
-            "server.memory.store.history:earliest_version_in_namespace",
-            "server.memory.store.inspect:version_counts",
             "server.memory.store.reads:namespace_version",
             "server.memory.store.record_query:active_record_tally",
             "server.memory.store.record_query:record_history_start",
+            "server.memory.store.record_query:shared_record_count",
         ),
         _STATISTICS,
     ),
@@ -452,7 +480,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.code_links:backfill_page",
             "server.memory.store.code_links:memory_heads",
             "server.memory.store.code_links:rescan_page",
-            "server.memory.store.decision_purge:holds_rows",
             "server.memory.store.decision_reviews:attested_without_records",
             "server.memory.store.decision_reviews:namespaces_with_attested_decisions",
             "server.memory.store.decision_sources:candidates",
@@ -464,7 +491,12 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.entity_repair:read",
             "server.memory.store.entity_repair:residue_heads",
             "server.memory.store.entity_repair:residue_keys",
+            "server.memory.store.graph_relink:_key_links_sql",
+            "server.memory.store.graph_relink:_unlinked_sql",
             "server.memory.store.graph_relink:retired_page",
+            "server.memory.store.graph_relink:rows_linking_another_value",
+            "server.memory.store.graph_relink:unlinked_of_rows",
+            "server.memory.store.graph_relink:values_of",
             "server.memory.store.graph_support:_backed_sql",
             "server.memory.store.instructions:_drop_refs_of_erased",
             "server.memory.store.pg_memory:_dropped_through",
@@ -472,9 +504,13 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.pg_memory:_parked_exists",
             "server.memory.store.pg_memory:fold_usage",
             "server.memory.store.pg_memory:head_seqs",
+            "server.memory.store.pg_memory:heads_holding_ids",
+            "server.memory.store.pg_memory:heads_holding_ids_in",
             "server.memory.store.pg_memory:heads_owing",
             "server.memory.store.pg_memory:key_rows_left",
             "server.memory.store.pg_memory:keys_owed_document",
+            "server.memory.store.pg_memory:link_page",
+            "server.memory.store.pg_memory:linkable_ids",
             "server.memory.store.pg_memory:sweep_erasure_evidence",
             "server.memory.store.pg_publish:held_document_keys",
             "server.memory.store.records_copy:copy_fields_page",
@@ -652,12 +688,12 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     "server.memory.store.usage:newest_key_ids": _USAGE_LEDGER,
     "server.memory.store.reads:_head_columns": _SERVED_HEADS,
+    "server.memory.store.pg_memory:newest_live_ids": _USAGE_LEDGER,
+    "server.memory.store.pg_memory:guidance_heads": _SERVED_HEADS,
+    "server.memory.store.pg_memory:head_versions_at_keys": _JUDGED_HEADS,
+    "server.memory.store.pg_records:kind_heads": _WRITER_TESTED,
     **dict.fromkeys(
-        (
-            "server.memory.store.graph_support:support_sql",
-            "server.memory.store.reads:high_keys",
-            "server.memory.store.reads:high_memory_ids",
-        ),
+        ("server.memory.store.graph_support:support_sql",),
         _GUARD,
     ),
     **dict.fromkeys(
@@ -678,56 +714,10 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     **dict.fromkeys(
         (
-            "server.memory.store.capacity:_pg_live_heads",
-            "server.memory.store.decision_purge:identities_at",
-            "server.memory.store.decision_purge:links_without_rows",
-            "server.memory.store.decision_purge:names_held",
-            "server.memory.store.decision_reviews:corrected_in_review",
-            "server.memory.store.embeddings:holds_user_rows",
-            "server.memory.store.embeddings:vector_models",
-            "server.memory.store.past_time:_bounds",
-            "server.memory.store.past_time:_change_details",
-            "server.memory.store.past_time:_changes",
-            "server.memory.store.past_time:_span_end",
-            "server.memory.store.past_time:before_retained_history",
-            "server.memory.store.past_time:holders_at",
-            "server.memory.store.past_time:key_of_id",
-            "server.memory.store.past_time:ladder",
-            "server.memory.store.past_time:namespaces_of_id",
-            "server.memory.store.past_time:scope_reduction",
-            "server.memory.store.past_time_search:as_of_set",
-            "server.memory.store.past_time_search:words_leg",
-            "server.memory.store.pg_memory:consolidated_heads",
-            "server.memory.store.pg_memory:guidance_heads",
-            "server.memory.store.pg_memory:head_sensitivities",
-            "server.memory.store.pg_memory:head_versions_at_keys",
-            "server.memory.store.pg_memory:heads_at_values",
-            "server.memory.store.pg_memory:heads_by_keys",
-            "server.memory.store.pg_memory:heads_holding_ids",
-            "server.memory.store.pg_memory:heads_holding_ids_in",
-            "server.memory.store.pg_memory:high_entities_by_ids",
-            "server.memory.store.pg_memory:link_page",
-            "server.memory.store.pg_memory:linkable_ids",
-            "server.memory.store.pg_memory:live_heads_in",
-            "server.memory.store.pg_memory:live_keys",
-            "server.memory.store.pg_memory:newest_live_ids",
-            "server.memory.store.pg_memory:parked_heads",
-            "server.memory.store.pg_records:kind_heads",
-            "server.memory.store.pg_records:live_writer_head",
-            "server.memory.store.proposals:text_floors",
-            "server.memory.store.reads:memory_rows_by_identity_keys",
-            "server.memory.store.record_query:shared_record_count",
-            "server.memory.store.records:decision_record_history",
-            "server.memory.store.records:first_versions",
-            "server.memory.store.records:writer_versions",
             "server.memory.store.session_briefs:_branch_join",
             "server.memory.store.session_briefs:branch_rows",
             "server.memory.store.session_briefs:by_revision",
             "server.memory.store.session_briefs:revision_count",
-            "server.memory.store.upstream_reads:_changed_sql",
-            "server.memory.store.upstream_reads:decision_changes_since",
-            "server.memory.store.upstream_reads:ladder_versions",
-            "server.memory.store.upstream_reads:version_states",
         ),
         _PLAIN,
     ),
@@ -742,6 +732,16 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     **dict.fromkeys(
         (
+            "server.knowledge.store.session_lexical:session_source",
+            "server.memory.app.deep_evidence:fetch_raw_evidence",
+            "server.memory.store.embeddings:vector_models",
+            "server.memory.store.past_time:_span_end",
+            "server.memory.store.record_query:record_field_states",
+        ),
+        _ADMITTED,
+    ),
+    **dict.fromkeys(
+        (
             "server.knowledge.store.catalog:pushed_sets",
             "server.knowledge.store.catalog:repo_sets",
         ),
@@ -751,6 +751,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         (
             "server.knowledge.store.documents:held_addresses_sql",
             "server.knowledge.store.documents:tags_of",
+            "server.knowledge.store.session_lexical:sessions_with_conversations",
         ),
         _WITHHOLD,
     ),
@@ -786,9 +787,20 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
 }
 
-# The functions that read under the plain filter of a namespace (`label_scope.plain`), which
-# leaves out no row of it, each with its reason.
+# A keyed head read with `for_write`, which only a write passes.
+_FOR_WRITE = (
+    "with `for_write` alone: a write's read of the head it replaces, so the new version "
+    "carries the head's label columns; a read that serves the head takes the request's scope"
+)
+# The functions that read under the plain filter of a namespace (`label_scope.every_row`),
+# which leaves out no row of it, each with its reason.
 PLAIN_SCOPE: dict[str, str] = {
+    "server.memory.store.reads:_get_by_key": _FOR_WRITE,
+    "server.memory.store.pg_memory:head_by_key": _FOR_WRITE,
+    "server.memory.store.reads:kind_heads_for_write": (
+        "a hypothesis's status is the namespace's: its recompute reads every row it sets and "
+        "every experiment that may assess it, whoever asked"
+    ),
     "server.memory.app.copy_rules:_evaluate": _WRITE,
     "server.memory.app.user_corrections_ops:_write_team": _WRITE,
     "server.memory.app.move:_keeps_chain": _WRITE,
@@ -910,7 +922,7 @@ def test_a_count_kept_for_every_reader_counts_no_row_that_carries_a_removal(
 
 
 def test_every_plain_filter_names_its_reason(server: dict[str, Module]) -> None:
-    """Fails when a function takes the plain filter (`label_scope.plain`) and is not listed
+    """Fails when a function takes the plain filter (`label_scope.every_row`) and is not listed
     in PLAIN_SCOPE, when an entry names a function that no longer takes it, or when a
     function outside the helper and its loader builds a `LabelScope` by hand: either reads
     every row of a namespace, one a reader may not see too, without its reason."""
@@ -924,7 +936,7 @@ def test_every_plain_filter_names_its_reason(server: dict[str, Module]) -> None:
         for fn in m.functions
         if fn.builds_scope
     )
-    assert built == [], "take label_scope.plain and list the function in PLAIN_SCOPE"
+    assert built == [], "take label_scope.every_row and list the function in PLAIN_SCOPE"
 
 
 def test_every_category_names_its_reason() -> None:
@@ -1057,7 +1069,7 @@ async def calls_its_parameter(ch, narrowing):
 
 
 def plain_filter(ns):
-    return label_scope.plain([ns])
+    return label_scope.every_row(ns)
 
 
 def hand_built(ns):

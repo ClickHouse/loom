@@ -65,13 +65,11 @@ from server.memory.store.sql import (
     _IDENTITY_KEY_TUPLE,
     _MEMORY_FINAL_PROJECTION,
     _SEQUENTIAL,
-    NEWEST_LABEL,
     PINNED_KEYS_CAP,
     SERVED_VALUE,
     _is_full_row,
     attested_sql,
     read_your_writes_enabled,
-    with_label,
 )
 from server.observability import degradations
 
@@ -339,8 +337,8 @@ def _newest_by_ids_sql(
     sql: str, label: LabelScope, scope: ReadFilters, params: dict[str, Any]
 ) -> str:
     """`sql`, a read of each id's newest version, with its namespace names, read scope,
-    label condition and the label columns it tests bound in `params` (`with_label`)."""
-    return with_label(sql, label, params).replace("/*scope*/", scope_and(scope, params))
+    label condition and the label columns it tests bound in `params` (`label_scope.fill`)."""
+    return label_scope.fill(sql, label, params).replace("/*scope*/", scope_and(scope, params))
 
 
 async def statuses_by_ids(
@@ -493,7 +491,7 @@ def _live_heads_sql(label: LabelScope, params: dict[str, Any]) -> str:
     through a tuple; the label columns keep their names, since no other expression reads
     them. The answer is bounded by the ids asked and the keys that hold them."""
     names = "" if label.targets is None else " AND " + label_scope.key_sql(label, params)
-    columns = NEWEST_LABEL if label.reads_labels else ""
+    columns = f", {label_scope.NEWEST_LABEL}" if label.reads_labels else ""
     return f"""
         SELECT namespace,
                toString(argMax(memory_id, version)) AS id,
@@ -1379,7 +1377,7 @@ async def _kind_heads(
             **({"first": first} if first else {}),
         }
         sql = (
-            with_label(_KIND_HEADS_SQL, label, params)
+            label_scope.fill(_KIND_HEADS_SQL, label, params)
             .replace("/*current*/", "" if held else _CURRENT_SQL)
             .replace("/*scope*/", scope_and(scope, params))
             .replace("/*first*/", _FIRST_SQL if first else "")
@@ -1444,7 +1442,7 @@ async def rows_at_keys(
                tombstoned_at, content_sha256, cross_promoted_from_memory_id,
                cross_promoted_from_namespace
         FROM loom.memory FINAL
-        WHERE org = {{org:String}} AND /*names*/
+        WHERE org = {{org:String}} AND /*label*/
           AND memory_key IN {{keys:Array(String)}}
         ORDER BY memory_key, (agent, user_id, session_id) = ('-', '-', '-') DESC,
                  tombstoned_at IS NULL DESC
@@ -1567,7 +1565,7 @@ async def whole_rows(
     }
     label = await label_scope.scope(org, [namespace])
     fetched = await ch.query_all(
-        with_label(_BULK_FETCH_WHOLE_SQL, label, params) + f"\n        {_SEQUENTIAL}",
+        label_scope.fill(_BULK_FETCH_WHOLE_SQL, label, params) + f"\n        {_SEQUENTIAL}",
         params=params,
     )
     return {str(r["memory_id"]): _hydrate(r) for r in fetched}
@@ -1733,7 +1731,9 @@ async def get_many_by_keys(
     async def fetch(heads: list[dict[str, Any]]) -> list[dict[str, Any]]:
         pairs = [(str(r["memory_id"]), int(r["version"])) for r in heads]
         fetch_params: dict[str, Any] = {"org": identity.org, "pairs": pairs}
-        return await ch.query_all(with_label(fetch_sql, label, fetch_params), params=fetch_params)
+        return await ch.query_all(
+            label_scope.fill(fetch_sql, label, fetch_params), params=fetch_params
+        )
 
     async def relocate(keys: list[str]) -> list[dict[str, Any]]:
         # The locate itself, for the keys the fetch left out, sequentially consistent as

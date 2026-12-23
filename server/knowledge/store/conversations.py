@@ -1587,7 +1587,7 @@ async def live_messages(
     params: dict[str, Any] = {"org": org, "agent": agent, "tid": thread_id}
     sql = f"""
         SELECT msg_id, role, content, ts, metadata, {user}, run_id, {saved}, writer,
-               /*names*/ AS admitted
+               /*label*/ AS admitted
         FROM loom.conversations{joined}
         WHERE org = {{org:String}}
           AND /*key*/

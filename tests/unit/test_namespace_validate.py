@@ -199,7 +199,7 @@ def test_every_check_names_its_remedy() -> None:
         assert severity in {"error", "warning", "info"}, name
         assert any(r in detail for r in remedies), name
         # The namespace condition is the request's label condition, filled per run.
-        assert "{org:String}" in sql and "/*names*/" in sql and "{lim:UInt32}" in sql, name
+        assert "{org:String}" in sql and "/*label*/" in sql and "{lim:UInt32}" in sql, name
         assert "{ns:String}" not in sql, name
         assert "count() OVER ()" in sql, name
 

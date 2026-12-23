@@ -36,12 +36,12 @@ _ACTIVE = """org = {org:String}
   AND status = 'active'
   AND tombstoned_at IS NULL"""
 
-# In a read that serves records, `/*names*/` is the request's label condition of the
+# In a read that serves records, `/*label*/` is the request's label condition of the
 # namespace, after FINAL or on each row a read resolved, and `/*key*/` its names alone, for
 # a read before version resolution or of the field rows of records already admitted
 # (`label_scope.fill`). The writes read every record (`_ACTIVE`).
 _ACTIVE_SERVED = """org = {org:String}
-  AND /*names*/
+  AND /*label*/
   AND schema_name = {schema:String}
   AND status = 'active'
   AND tombstoned_at IS NULL"""
@@ -59,7 +59,7 @@ _KIND_ROWS = """
 _LIVE_KIND_ROWS = f"""{_KIND_ROWS}
       AND namespace = {{ns:String}}"""
 _SERVED_KIND_ROWS = f"""{_KIND_ROWS}
-      AND /*names*/"""
+      AND /*label*/"""
 
 # Each key's identities with a live row of the kind under it.
 _LIVE_WRITERS = f"""
@@ -192,7 +192,7 @@ _KIND_RECORD_HISTORY = """
 SELECT memory_key, identity_agent, user_id, session_id, toString(record_id) AS rid,
   record_json, created_at, toString(status) AS state, valid_at, valid_to, version
 FROM loom.memory_records FINAL
-WHERE org = {org:String} AND /*names*/ AND schema_name = {schema:String}
+WHERE org = {org:String} AND /*label*/ AND schema_name = {schema:String}
   AND status IN ('active', 'superseded') AND tombstoned_at IS NULL
   AND memory_key IN {keys:Array(String)}
   AND (memory_key, identity_agent, user_id, session_id)
@@ -224,7 +224,7 @@ SELECT toString(record_id) AS rid, memory_key, record_json, valid_at, created_at
   identity_agent, user_id, session_id
 FROM loom.memory_records FINAL
 WHERE org = {org:String}
-  AND /*names*/
+  AND /*label*/
   AND schema_name = {schema:String}
   AND memory_key IN {keys:Array(String)}
   AND record_id IN {ids:Array(UUID)}
@@ -253,7 +253,7 @@ FROM (
     AND record_id IN {ids:Array(UUID)}
   GROUP BY namespace, record_id, memory_key
 )
-WHERE v.7 IN ('active', 'superseded') AND v.8 IS NULL AND /*names*/
+WHERE v.7 IN ('active', 'superseded') AND v.8 IS NULL AND /*label*/
 LIMIT 1000"""
 
 
@@ -293,7 +293,7 @@ PREWHERE org = {org:String}
   AND /*key*/
   AND schema_name = {schema:String}
   AND record_id IN {ids:Array(UUID)}
-WHERE /*names*/
+WHERE /*label*/
 LIMIT {lim:UInt32}"""
 
 # Under Postgres, the keys of records no head holds and when each was made: every version of
@@ -309,7 +309,7 @@ PREWHERE org = {{org:String}}
   AND schema_name = {{schema:String}}
   AND record_id IN {{ids:Array(UUID)}}
 GROUP BY namespace, record_id
-HAVING /*names*/
+HAVING /*label*/
 LIMIT {{lim:UInt32}}"""
 
 # The assessed fields of one record holding each experiment assessment id named, by the
@@ -325,7 +325,7 @@ _ASSESSMENT_ROWS = f"""
 SELECT toString(record_id) AS rec, field_name, value_string
 FROM loom.memory_record_fields FINAL
 WHERE org = {{org:String}}
-  AND /*names*/
+  AND /*label*/
   AND schema_name = {{schema:String}}
   AND field_name IN {{names:Array(String)}}
   AND tombstoned_at IS NULL
@@ -363,7 +363,7 @@ LIMIT {lim:UInt32}"""
 # key (one per decision.record or decision.outcome write). No FINAL: a version read twice
 # is the same (record_id, version). No Nullable column is an argMax argument: argMax skips
 # a NULL one. The names alone prune the versions (`/*key*/`); the label condition applies
-# to the newest record's label columns once the key is resolved (`/*names*/`), so a hidden
+# to the newest record's label columns once the key is resolved (`/*label*/`), so a hidden
 # newest record hides the key and never brings back the record before it.
 _DECISION_RECORD_HISTORY = """
 SELECT memory_key,
@@ -395,7 +395,7 @@ FROM (
     AND memory_key IN {keys:Array(String)}
   GROUP BY namespace, memory_key, record_id)
 GROUP BY namespace, memory_key
-HAVING /*names*/"""
+HAVING /*label*/"""
 
 # The tail both reads of the decision rows of keys inside a read scope share, after the
 # columns each selects: the rows, deleted ones included, and whether each is live now as
@@ -410,7 +410,7 @@ _SCOPED_DECISION_ROWS = f"""
              AND startsWith(redaction_reason, {{anon_reason:String}})) AS live
 FROM loom.memory FINAL
 WHERE org = {{org:String}}
-  AND /*names*/
+  AND /*label*/
   AND memory_key IN {{keys:Array(String)}}
   AND memory_type = {{schema:String}}/*scope*/"""
 
@@ -436,7 +436,7 @@ _NAMESPACES_HOLDING = """
 SELECT DISTINCT namespace
 FROM loom.memory_records FINAL
 WHERE org = {org:String}
-  AND /*names*/
+  AND /*label*/
   AND schema_name = {schema:String}
   AND memory_key = {key:String}
   AND status = 'active'
@@ -778,7 +778,7 @@ _FIRST_VERSIONS = """
 SELECT toString(record_id) AS rid, min(version) AS first_version
 FROM loom.memory_record_versions
 WHERE org = {org:String}
-  AND /*names*/
+  AND /*label*/
   AND schema_name = {schema:String}
   AND memory_key IN {keys:Array(String)}
 GROUP BY record_id
@@ -807,7 +807,7 @@ _WRITER_VERSIONS = """
 SELECT memory_key, version, toStringCutToZero(content_sha256) AS sha
 FROM loom.memory_versions
 WHERE org = {org:String}
-  AND /*names*/
+  AND /*label*/
   AND (agent, user_id, session_id, memory_key)
       IN {ids:Array(Tuple(String, String, String, String))}
 LIMIT {lim:UInt32}"""
@@ -1105,7 +1105,7 @@ async def held_decision_record_history(
     """`decision_record_history` of every record of the namespace, whatever the request
     may see: the extraction reads it to keep from writing a decision again over a
     person's delete, which a hidden record must not reopen."""
-    return await _record_history(org, label_scope.plain([namespace]), keys, ch)
+    return await _record_history(org, label_scope.every_row(namespace), keys, ch)
 
 
 async def _record_history(

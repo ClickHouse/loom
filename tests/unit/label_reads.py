@@ -12,7 +12,7 @@ a `label_scope` condition (`where`, `where_pg`, `terms`, `fill`, `filled`,
 labelled org scope (`resolve_org_scope` or `every_namespace_scope` with `labelled=True`),
 calls a guarded function that reads no labelled table itself (a condition builder, in its
 module or imported), or is nested in a guarded function. A function that takes the plain
-filter (`label_scope.plain`), or builds a `LabelScope` by hand, is marked too.
+filter (`label_scope.every_row`), or builds a `LabelScope` by hand, is marked too.
 """
 
 from __future__ import annotations
@@ -75,7 +75,7 @@ class Function:
     calls: set[tuple[str, str]] = field(default_factory=set)  # (module or "", function)
     direct: bool = False  # calls a label_scope condition or a labelled org scope
     own_term: bool = False  # calls not_reserved_sql
-    plain: bool = False  # takes the plain filter (`label_scope.plain`)
+    plain: bool = False  # takes the plain filter (`label_scope.every_row`)
     builds_scope: bool = False  # builds a `LabelScope` by hand
     tables: set[str] = field(default_factory=set)
     guarded: bool = False
@@ -203,7 +203,7 @@ def _call(fn: Function, call: ast.Call, module: Module) -> None:
         if func.attr in _CONDITIONS and target.endswith("label_scope"):
             fn.direct = True
         if target.endswith("label_scope"):
-            fn.plain |= func.attr == "plain"
+            fn.plain |= func.attr == "every_row"
             fn.builds_scope |= func.attr == "LabelScope"
         if func.attr in _ORG_SCOPES and labelled:
             fn.direct = True
@@ -216,7 +216,7 @@ def _call(fn: Function, call: ast.Call, module: Module) -> None:
         if original in _CONDITIONS and source.endswith("label_scope"):
             fn.direct = True
         if source.endswith("label_scope"):
-            fn.plain |= original == "plain"
+            fn.plain |= original == "every_row"
             fn.builds_scope |= original == "LabelScope"
         if original in _ORG_SCOPES and labelled:
             fn.direct = True

@@ -445,7 +445,12 @@ async def _past_time_search(ch: RecordingCH, scope: Any, record_ns: int, *, narr
             exclude_keys=("k9",) if narrowed else (),
         )
         as_of = past_time_search.as_of_set(
-            search, record_ns, scope=scope, label=_LABEL, since_s=1_700_000_000, margin_s=60
+            search,
+            record_ns,
+            scope=scope,
+            label=label_for([NS]),
+            since_s=1_700_000_000,
+            margin_s=60,
         )
         sql, params = past_time_search.vector_leg(
             as_of, ORG, NS, MODEL, VEC, 60, label=label_for([NS])
@@ -453,7 +458,7 @@ async def _past_time_search(ch: RecordingCH, scope: Any, record_ns: int, *, narr
         await past_time_search.candidates(sql, params, "value_distance", ch=ch)
         score_params: dict[str, Any] = {}
         score = _lexical_score_expr(words, score_params)
-        sql, params = past_time_search.words_leg(as_of, score, 60, label=_LABEL)
+        sql, params = past_time_search.words_leg(as_of, score, 60, label=label_for([NS]))
         await past_time_search.candidates(sql, params | score_params, "score", ch=ch)
 
 
@@ -633,9 +638,9 @@ async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         ch=ch,
     )
     await ch.query_all(
-        *past_time._changes(changed, scope=scope, label=_LABEL, after=ids[0], up_to=ids[1])
+        *past_time._changes(changed, scope=scope, label=label_for([NS]), after=ids[0], up_to=ids[1])
     )
-    await past_time._change_details(ch, changed, _LABEL, [(ids[0], 3)])
+    await past_time._change_details(ch, changed, label_for([NS]), [(ids[0], 3)])
     await past_time.change_counts(changed, scope=scope, ch=ch)
     fenced = changed.fenced_users
     await past_time.before_retained_history(

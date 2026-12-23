@@ -112,7 +112,7 @@ WHERE org = {{org:String}}
   AND /*key*/
   AND has(tags, {{repo:String}}){prefixes}{scope}
 GROUP BY namespace, agent, user_id, session_id, memory_key
-HAVING /*names*/
+HAVING /*label*/
 ORDER BY last_updated DESC
 LIMIT {{cap:UInt32}}
 """

@@ -215,9 +215,9 @@ after a locate names the namespaces alone, since the located versions already pa
 condition. A read that resolves versions with `argMax` tests the condition in its
 `HAVING`, and selects the newest version's label columns under their own names only while
 the condition reads them (`LabelScope.reads_labels`), so a scope with nothing to leave out
-renders no label column. A statement kept as text marks the whole condition `/*label*/`,
-the names alone `/*key*/` and those label columns `/*newest_label*/`, and
-`server.memory.store.sql.with_label` renders them.
+renders no label column. A statement kept as text marks those label columns
+`/*newest_label*/`, which `label_scope.fill` renders along with the condition's own places
+(below).
 
 A history, and the version chain `memory.backlinks` lists, reads each version under the
 condition, so a hidden version is absent from it; a decision record's history does too,
@@ -313,8 +313,8 @@ row's label set and removals, which the search legs test on the document.
 `label_scope.terms` gives a read both forms of one scope: the whole condition for the
 rows it serves and the names alone for the tables beside them that hold no label column
 (ledgers, projections, parses, the graph tables), and for a read before version
-resolution. A statement kept as a constant marks the places instead: `/*names*/` for the
-whole condition and `/*key*/` for the names alone (`/*names:m*/` over the alias `m`).
+resolution. A statement kept as a constant marks the places instead: `/*label*/` for the
+whole condition and `/*key*/` for the names alone (`/*label:m*/` over the alias `m`).
 `label_scope.fill` renders a scope the read already holds into those places, and
 `label_scope.filled` computes the request's scope first.
 
@@ -324,7 +324,7 @@ redaction checks and an edge's support check read every version of the rows a re
 a hidden one too, since a guard that skipped a hidden version would serve what it
 withholds. `reads.rows_at_keys` takes its scope as an argument: a read that serves passes
 the request's, and a write passes the plain filter of the namespace it rewrites
-(`label_scope.plain`).
+(`label_scope.every_row`).
 
 The other labelled tables follow the same placement:
 
@@ -352,7 +352,9 @@ The other labelled tables follow the same placement:
 - The session brief listing takes each brief's newest version, then the condition on it;
   a get, a delete and a close read a hidden brief as missing. A save reads the newest
   version whatever the caller may see (`held_current`), so it continues the revision
-  count and carries the label columns.
+  count and carries the label columns. The reads of a brief's revisions (a get by
+  revision, the revision count, the branches a brief names and the listing's branch
+  filter) still read `session_brief_revisions` under the plain namespace filter.
 - The skill reads that serve read a skill's acts by the names alone and, before they fold
   them, leave out every act of a skill one act of which the condition hides, so such a
   skill reads as missing: leaving out only a hidden delete or a hidden newest publish
@@ -400,7 +402,7 @@ The other labelled tables follow the same placement:
 `tests/unit/test_label_scope_reads.py` fails for a function that reads a labelled or
 dependent table without the condition and is not listed in its `LABEL_SCOPE_EXEMPT` with a
 reason, for a converted read that keeps a namespace term of its own, and for a function
-that takes `label_scope.plain` without its reason in `PLAIN_SCOPE` or builds a `LabelScope`
+that takes `label_scope.every_row` without its reason in `PLAIN_SCOPE` or builds a `LabelScope`
 by hand.
 
 ## Erasure

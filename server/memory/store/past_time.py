@@ -128,7 +128,7 @@ _VERSION_ROWS_SQL = (
         PREWHERE org = {org:String} AND /*key*/
           AND (agent, user_id, session_id, memory_key, version)
               IN {ids:Array(Tuple(String, String, String, String, UInt64))}/*scope*/
-        WHERE /*names*/
+        WHERE /*label*/
         """
 )
 
@@ -172,7 +172,7 @@ _HEADS_LEG_SQL = """
         PREWHERE org = {org:String} AND /*key*/
           AND (agent, user_id, session_id, memory_key)
               IN {ids:Array(Tuple(String, String, String, String))}/*scope*/
-        WHERE /*names*/
+        WHERE /*label*/
         """
 
 # The namespace's directory row, which sets the retention window, in the columns of the
@@ -385,7 +385,7 @@ _TODAY_SQL = (
         PREWHERE org = {org:String} AND /*key*/
           AND (agent, user_id, session_id, memory_key)
               IN {ids:Array(Tuple(String, String, String, String))}/*scope*/
-        WHERE tombstoned_at IS NULL AND /*names*/
+        WHERE tombstoned_at IS NULL AND /*label*/
         """
 )
 
@@ -872,7 +872,7 @@ async def heads_behind(
                tombstoned_at AS head_tombstoned_at, expires_at AS head_expires_at
         FROM loom.memory FINAL
         PREWHERE org = {{org:String}} AND /*key*/
-        WHERE tombstoned_at IS NULL AND /*names*/{where}{_UNFENCED}
+        WHERE tombstoned_at IS NULL AND /*label*/{where}{_UNFENCED}
           AND created_at <= toDateTime({{k_settle:UInt32}}, 'UTC')
           AND ({_KEY_COLS}) NOT IN (
               SELECT {_KEY_COLS}
@@ -973,7 +973,7 @@ async def holders_at(
               AND memory_key IN {{keys:Array(String)}}{identity_clause}{scope_and(scope, params)}
               AND version <= {{k:UInt64}}
             GROUP BY namespace, memory_key, agent, user_id, session_id
-            HAVING /*names*/
+            HAVING /*label*/
         )
         GROUP BY memory_key
         """
@@ -1139,7 +1139,7 @@ _IN_WINDOW = f"{_AT_UNTIL} AND NOT ({_AT_SINCE})"
 _BEGUN_BY_UNTIL = "\n          AND created_at <= toDateTime({k_settle:UInt32}, 'UTC')"
 # Whether the request may read a version, tested on its own label columns inside the
 # aggregate (`label_scope.fill`), so each bound's version is judged once it is resolved.
-_READ = "/*names*/"
+_READ = "/*label*/"
 # The keys a page statement reads, as a number of keys the window touches: the keys of
 # the page, and at least this many, so a short page is not read in many small steps.
 _SPAN_FLOOR = 512
@@ -1312,7 +1312,7 @@ _CHANGE_DETAILS_SQL = f"""
         PREWHERE org = {{org:String}} AND /*key*/
           AND ({_KEY_COLS}, version)
               IN {{ids:Array(Tuple(String, String, String, String, UInt64))}}
-        WHERE /*names*/
+        WHERE /*label*/
         """
 
 

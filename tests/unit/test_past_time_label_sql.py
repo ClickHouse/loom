@@ -186,6 +186,6 @@ async def test_the_upstream_ladder_ends_above_a_hidden_version(hiding: None) -> 
     )
     assert versions[KEY] == [] and cut == {key}
     versions, cut = await upstream_reads.ladder_versions(
-        ORG, NS, [KEY], scope=WHOLE_NAMESPACE, label=label_scope.plain([NS]), ch=ch
+        ORG, NS, [KEY], scope=WHOLE_NAMESPACE, label=label_scope.every_row(NS), ch=ch
     )
     assert [v.version for v in versions[KEY]] == [V3, V2, V1] and cut == set()

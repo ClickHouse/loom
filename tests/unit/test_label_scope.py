@@ -1,5 +1,5 @@
 """The read condition of a labelled table: the lapse rule, the condition's SQL forms for
-ClickHouse and Postgres, `admits`, `admits_row`, `kept_rows`, `hides`, `plain` and
+ClickHouse and Postgres, `admits`, `admits_row`, `kept_rows`, `hides`, `every_row` and
 `present`."""
 
 from __future__ import annotations
@@ -284,6 +284,13 @@ def test_only_the_plain_filter_lets_one_readers_rows_serve_another() -> None:
     assert not LabelScope(("a",), unheld={"a": ("r#0:public",)}).plain
     assert not LabelScope(("a",), summary_unread=True).plain
     assert not LabelScope(("a",), shadows={"a~derived": (5,)}).plain
+
+
+def test_every_row_is_the_plain_filter_of_its_namespaces() -> None:
+    """Fails when the scope a write reads under leaves out a row or names its namespaces
+    in another order than a loaded scope's."""
+    assert label_scope.every_row("b", "a", "b") == LabelScope(("a", "b"))
+    assert label_scope.every_row("a").plain and not label_scope.every_row("a").narrows
 
 
 # The property: `admits` keeps exactly the rows the ClickHouse condition keeps.

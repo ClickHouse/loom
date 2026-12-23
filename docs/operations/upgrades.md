@@ -2579,10 +2579,12 @@ SELECT count() FROM loom.memory_record_fields WHERE notEmpty(reach_removed);
 SELECT count() FROM loom.conversations WHERE notEmpty(reach_removed);
 SELECT count() FROM loom.conversation_embeddings WHERE notEmpty(reach_removed);
 SELECT count() FROM loom.session_briefs WHERE notEmpty(reach_removed);
+SELECT count() FROM loom.session_brief_revisions WHERE notEmpty(reach_removed);
 SELECT count() FROM loom.skills WHERE notEmpty(reach_removed);
 SELECT count() FROM loom.knowledge_reports WHERE notEmpty(reach_removed);
 SELECT count() FROM loom.working_memory WHERE notEmpty(reach_removed);
 SELECT count() FROM loom.chunks WHERE notEmpty(reach_removed);
+SELECT count() FROM loom.chunk_ivf WHERE notEmpty(reach_removed);
 SELECT count() FROM loom.memory_embeddings WHERE notEmpty(reach_removed);
 SELECT count() FROM loom.memory_chunks WHERE notEmpty(reach_removed);
 ```
