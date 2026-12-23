@@ -6034,8 +6034,10 @@ class ModelSettings(BaseModel):
     # configuration and never fall back. "" = fail the op.
     llm_fallback_model: str = ""
     # Embeddings for memories, queries and code chunks. fake-ngram-3072 needs no
-    # network or key; production uses text-embedding-3-* (OPENAI_API_KEY). Change
-    # it together with `embedding_dim`; a new embedding space needs a full re-embed.
+    # network or key and ranks by character overlap; the stack's env files name local
+    # (bge-small on CPU), and text-embedding-3-* needs OPENAI_API_KEY, without which
+    # the server refuses to start. Change it together with `embedding_dim`; a new
+    # embedding space needs a full re-embed.
     embedding_model: str = "fake-ngram-3072"
     # Where `local` embedding models and `builtin:local` rerankers (under `rerank/`) live
     # (relative: under the working directory), one directory per alias and revision; a
@@ -7341,10 +7343,11 @@ class ProviderSettings(ModelSettings):
     # retrieval_only, and ops that only call an LLM refuse 409 LLM_DISABLED.
     # Run `make bench-quick` before making anthropic a default.
     llm_provider: str = ""
-    # A fake or key-less provider is a `warn` in /v1/health `problems`; true
-    # (production) makes it an `error` and `status: degraded`, which preflight
-    # and monitors catch. Never changes the HTTP code (503 is ClickHouse-only).
-    # LOOM_LLM_PROVIDER=none is no fake and lists nothing.
+    # A fake provider or a key-less LLM is a `warn` in /v1/health `problems`; true
+    # (production) makes it an `error` and `status: degraded`, which preflight and
+    # monitors catch. An embedder without its key refuses to start whatever this
+    # says. LOOM_LLM_PROVIDER=none is no fake and lists nothing. Never changes the
+    # HTTP code (503 is ClickHouse-only).
     require_real_providers: bool = False
     # What decided `llm_provider` — "LOOM_LLM_PROVIDER" when
     # explicit, else the evidence ("LOOM_LLM_MODEL=…", "OPENAI_API_KEY is set",
@@ -7608,6 +7611,12 @@ class ProviderSettings(ModelSettings):
         configuration saved or reset at runtime holds from the next pass or request once
         it is applied (a save that queues a rebuild, once the rebuild commits)."""
         return self.llm_provider == "none"
+
+    def dashboard_embedding(self) -> bool:
+        """True while a configuration saved in Settings → Models & keys sets the embedding
+        settings (`provider_runtime.apply_configuration`), with an LLM or without one: an
+        embedding-only save keeps the environment's LLM and its source."""
+        return self._dashboard_embedding
 
     # Reasoning effort sent to OpenAI models. "" = the lowest the model accepts
     # (learned from its refusals, see server/llm/traits.py); set to pin one value

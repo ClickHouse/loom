@@ -155,18 +155,21 @@ def test_a_key_manager_root_equal_to_the_signing_root_is_refused(
     assert result.reason in problem.message
 
 
+@pytest.mark.parametrize("backoff", [True, False], ids=["counted", "ahead-of-the-boot"])
 def test_a_hung_key_manager_is_stopped_and_the_next_unwrap_waits_its_backoff(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, backoff: bool
 ) -> None:
     """Many refreshes (one per source turn, one per keyring interval) call a failing key
-    manager once per backoff step, not once each."""
+    manager once per backoff step, not once each. A key manager that did not answer within
+    the bound is counted on the try ahead of the boot's own too (`backoff=False`), so the
+    boot's refresh waits that step instead of holding the boot a second bound."""
     _key_manager(monkeypatch, "import time; time.sleep(30)")
     monkeypatch.setattr(sealing, "_UNWRAP_TIMEOUT_S", 0.2)
     clock = [1000.0]
     # The module's clock only: the event loop keeps its own, which the timeout runs on.
     monkeypatch.setattr(sealing, "time", SimpleNamespace(monotonic=lambda: clock[0]))
     started = time.monotonic()
-    asyncio.run(sealing.unwrap_once())
+    asyncio.run(sealing.unwrap_once(backoff=backoff))
     assert time.monotonic() - started < 10
     assert sealing_state() == "unavailable"
     calls: list[int] = []
@@ -185,6 +188,23 @@ def test_a_hung_key_manager_is_stopped_and_the_next_unwrap_waits_its_backoff(
     asyncio.run(sealing.refresh())
     assert calls == [1]
     assert sealing_state() == "ready"
+
+
+@pytest.mark.parametrize("backoff", [True, False], ids=["counted", "uncounted"])
+def test_a_try_ahead_of_the_boots_leaves_the_boots_own_try_to_run(
+    monkeypatch: pytest.MonkeyPatch, backoff: bool
+) -> None:
+    """The boot's embedder check before enrolling asks the key manager first, uncounted: a
+    key manager that answers by the boot's own refresh is unwrapped there, not one backoff
+    step and one refresh interval later. A counted failure makes that refresh wait."""
+    clock = [1000.0]
+    monkeypatch.setattr(sealing, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    _key_manager(monkeypatch, "import sys; sys.exit(1)")
+    asyncio.run(sealing.unwrap_once(backoff=backoff))
+    assert sealing_state() == "unavailable"
+    _key_manager(monkeypatch, f"print({ROOT!r})")
+    asyncio.run(sealing.refresh())
+    assert sealing_state() == ("unavailable" if backoff else "ready")
 
 
 def test_a_cancelled_unwrap_stops_the_key_manager(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -306,6 +326,7 @@ def test_a_process_that_starts_while_the_key_manager_is_down_serves_and_opens_la
     monkeypatch.setattr(provider_runtime, "configurations", AsyncMock(return_value=[config]))
     monkeypatch.setattr(provider_runtime, "get_model_work_gate", lambda: gate)
     monkeypatch.setattr(provider_runtime, "_maintenance_config_id", None)
+    monkeypatch.setattr(provider_runtime, "_sealed_held", False)
     monkeypatch.setattr(provider_runtime, "_applied_version", "")
     monkeypatch.setattr(provider_runtime, "_environment_settings", None)
     source = {

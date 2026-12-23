@@ -394,6 +394,12 @@ def started_with(name: str) -> Any:
     return _started_with[name] if name in _applied else getattr(settings, name)
 
 
+def as_started() -> Settings:
+    """`settings` with no override in force, as a boot step that runs before the overrides
+    apply reads it (`boot.require_local_rerank_package`)."""
+    return settings.model_copy(update={name: _started_with[name] for name in _applied})
+
+
 def _apply(name: str, value: Any) -> None:
     if name not in _applied:
         _started_with[name] = getattr(settings, name)
