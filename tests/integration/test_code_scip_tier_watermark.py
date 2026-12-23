@@ -689,9 +689,9 @@ async def test_a_pass_that_stops_at_any_write_of_a_failed_module_leaves_no_mark_
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("overlap", [False, True], ids=["after", "while-it-builds"])
+@pytest.mark.parametrize("case", ["after", "while-it-builds", "moved"])
 async def test_a_retried_module_whose_go_mod_the_branch_took_out_again_leaves_no_mark_unowed(
-    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, overlap: bool
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, case: str
 ) -> None:
     """The root module holds `svc/old.go` at `a`. `b` adds `svc/go.mod`, `svc` fails from
     `a`, and its pass writes the file's unbuilt mark and stops before its move. `d` takes
@@ -703,8 +703,13 @@ async def test_a_retried_module_whose_go_mod_the_branch_took_out_again_leaves_no
     runs while the one at `b` builds, as where no lease keeps them apart (the ClickHouse
     authority), it reads the key empty and builds `lib` alone, and its claim finds `svc`
     owed from `a`: its move leaves the root owed from `a` in `svc`'s place, the file
-    stale, and the next pass at `d` runs the root from `a` and ends the mark."""
+    stale, and the next pass at `d` runs the root from `a` and ends the mark. Where the
+    pass at `b` moves, the window from `b` names the manifest's removal and hands the file
+    on to the root: the pass at `d` runs the root from `b` beside `lib`, not in full, and
+    the root's build at `d` applies the file and ends its mark."""
     from server.code.app.index.entry_lock import tier_rows
+
+    overlap, moved = case == "while-it-builds", case == "moved"
 
     org, ns = unique_org("scip-go-unmoduled"), "code-go-unmoduled"
     repo = await _repo()
@@ -717,7 +722,7 @@ async def test_a_retried_module_whose_go_mod_the_branch_took_out_again_leaves_no
     await _tiers_ran(repo, org, ns, _ago(120), [key], monkeypatch, commit=a)
     _fast_tier_writes(ch_client, org, ns, [mod], _ago(60))  # `b` adds the manifest
     _fast_tier_writes(ch_client, org, ns, [other], _ago(30))  # `d` changes `lib`'s file
-    windows = {(a, b): [mod], (a, d): [other]}
+    windows = {(a, b): [mod], (a, d): [other], (b, d): [mod, other]}
     dirs = {b: ["", "lib", "svc"], d: ["", "lib"]}
     heads: dict[str, str] = {}  # each pass's target, by the name of the task that runs it
     runs: list[tuple[str, str, list[str]]] = []
@@ -739,19 +744,21 @@ async def test_a_retried_module_whose_go_mod_the_branch_took_out_again_leaves_no
             d_built.set()
             await asyncio.wait_for(b_stopped.wait(), 30)
         log = ""
+        # a full run's every file, or the window's and those a module it removed hands on
+        window = [old, other] if base == "--full" else windows[base, head]
+        handed = [old] if mod in window and "svc" not in dirs[head] else []
         for m in modules:
             name = "" if m == "." else m
-            whole = f"{name}/go.mod" in windows[base, head]
-            paths = [
-                p for p in windows[base, head] if p.endswith(".go") and module_of(p, head) == m
-            ]
+            whole = f"{name}/go.mod" in window
+            paths = [p for p in {*window, *handed} if p.endswith(".go") and module_of(p, head) == m]
             if not (paths or whole):
                 (out / f"{name}.skip").touch()
                 log += f"skip {m} (no Go change in window)\n"
             elif m == "svc":
                 log += f"skip {m}: scip-go failed: x\n"
             else:
-                built = [_symbol_file(p, f"{m}.{head[0]}").model_dump() for p in paths]
+                owner = "root" if m == "." else m
+                built = [_symbol_file(p, f"{owner}.{head[0]}").model_dump() for p in paths]
                 delta = {"delta_version": 1, "commit": head, "files": built}
                 (out / f"{name}.json").write_text(json.dumps(delta))
                 log += f"done {m}\n"
@@ -763,10 +770,9 @@ async def test_a_retried_module_whose_go_mod_the_branch_took_out_again_leaves_no
     async def module_dirs(co: Path) -> list[str]:
         return dirs[at()]
 
-    async def tracked(co: Path, modules: set[str]) -> list[str]:
-        head = at()
-        held = [mod, old] if head == b else [old]
-        return [p for p in held if module_of(p, head) in modules]
+    async def tracked(co: Path, modules: set[str]) -> list[str]:  # under their directories
+        held = [mod, old] if at() == b else [old]
+        return [p for p in held if any(m == "." or p.startswith(f"{m}/") for m in modules)]
 
     monkeypatch.setattr(go_worker, "_resolve_paths", lambda cfg: (tmp_path, tmp_path, None))
     monkeypatch.setattr(go_worker, "git", AsyncMock())
@@ -785,12 +791,15 @@ async def test_a_retried_module_whose_go_mod_the_branch_took_out_again_leaves_no
             return await go_worker._run_repo(repo, cfg, go_worker.CodeScipGoDeltaResult())
 
     with monkeypatch.context() as patch:
-        _stop_at(patch, repo, "move", task="at-b")
+        if not moved:
+            _stop_at(patch, repo, "move", task="at-b")
         started = asyncio.create_task(native_pass(b), name="at-b")
         if overlap:
             await asyncio.wait_for(b_built.wait(), 30)  # it read its target and the key
             later = asyncio.create_task(native_pass(d), name="at-d")
-        with pytest.raises(TimeoutError, match="move"):
+        with pytest.raises(
+            TierDegraded if moved else TimeoutError, match="svc" if moved else "move"
+        ):
             await started
         b_stopped.set()
         assert await repo.get_state(org, ns, go_worker.RETRY) == json.dumps({"svc": a})
@@ -803,15 +812,20 @@ async def test_a_retried_module_whose_go_mod_the_branch_took_out_again_leaves_no
         assert await repo.get_state(org, ns, go_worker.RETRY) == json.dumps({".": a})
         assert await repo.scip_stale_paths(org, ns, [old, other]) == {old}
     else:
-        assert await repo.get_state(org, ns, key) == a
+        assert await repo.get_state(org, ns, key) == (b if moved else a)
     for _ in range(2):
         assert await asyncio.create_task(native_pass(d), name="at-d")
     assert await repo.get_state(org, ns, key) == d
     assert await repo.get_state(org, ns, go_worker.RETRY) == ""
     assert await repo.scip_stale_marks(org, ns, "go") == set()
     assert await repo.scip_stale_paths(org, ns, [old, other]) == set()
-    assert runs[1:] == ([(a, d, ["lib"]), (a, d, ["."])] if overlap else [(a, d, [".", "lib"])])
-    assert await _names(repo, org, ns, old) == {"root.a"}
+    after = {
+        "after": [(a, d, [".", "lib"])],
+        "while-it-builds": [(a, d, ["lib"]), (a, d, ["."])],
+        "moved": [(b, d, [".", "lib"])],
+    }
+    assert runs[1:] == after[case]
+    assert await _names(repo, org, ns, old) == {"root.d" if moved else "root.a"}
     assert await _names(repo, org, ns, other) == {"lib.d"}
 
 

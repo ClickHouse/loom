@@ -1478,7 +1478,9 @@ async def _retiring_pass(
 
     async def apply(repo_, org, ns, delta, *, tier):
         assert tier == "go"
-        held = getattr(delta, "paths", None) or [f.path for f in delta.files]
+        held = getattr(delta, "paths", None)  # a delta file's documents, [] where it only deletes
+        if held is None:
+            held = [f.path for f in delta.files]
         deleted, skipped = sorted(delta.deleted_files), sorted(delta.skipped_files)
         applies.append((delta.commit, sorted(held), deleted, skipped))
         repo.writes.append("apply:" + ",".join(deleted))
@@ -2152,6 +2154,59 @@ async def test_a_retried_module_the_branch_no_longer_holds_leaves_its_marks_to_t
     assert state["scip_commit_go"] == d
     owed = "" if root == "builds" else json.dumps({".": a})
     assert state["scip_commit_go_retry"] == owed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("root", ["builds", "fails"])
+@pytest.mark.parametrize("file", ["handed", "deleted"])
+async def test_a_retried_module_the_window_takes_out_hands_its_marks_to_the_window_s_run(
+    monkeypatch, tmp_path: Path, root: str, file: str
+) -> None:
+    """The root held `svc/old.go` at `a`. `b` added `svc/go.mod`, `svc` failed from `a`, the
+    file was marked unbuilt from there, and the pass moved to `b`. `d` takes `svc/go.mod`
+    out again, with the file or not, and changes `lib/other.go`: the window from `b` names
+    the removal and hands the file on to the root (`_handed_on`), or deletes it, so no
+    module is owed from `a` in `svc`'s place. The root runs from `b` beside `lib`, not in
+    full, and its delta applies or deletes the file, which ends its mark (`apply_delta`);
+    where the root fails it is owed from `b`, whose run answers for the file again, and
+    the mark stands until then."""
+    a, b, d = "a" * 40, "b" * 40, "d" * 40
+    state = {
+        "git_head": d,
+        "scip_commit_go": b,
+        "scip_commit_go_retry": json.dumps({"svc": a}),
+        "scip_stale:go:svc/old.go": f"unbuilt:{a}",
+    }
+    builds, handed = root == "builds", file == "handed"
+    window = ["svc/go.mod", "lib/other.go", *([] if handed else ["svc/old.go"])]
+    tree = ["go.mod", "main.go", *(["svc/old.go"] if handed else []), "lib/go.mod", "lib/other.go"]
+    root_delta = {"files": ["svc/old.go"]} if handed else {"deleted": ["svc/old.go"]}
+    _, applies, calls = await _retiring_pass(
+        monkeypatch,
+        tmp_path,
+        state,
+        dirs=["", "lib"],
+        changed=window,
+        changed_from={a: ["lib/other.go"]},
+        tracked=tree,
+        rows={"main.go", "svc/old.go", "lib/other.go"},
+        outputs={
+            (b, "."): root_delta if builds else "broken",
+            ("--full", "."): {"files": ["main.go", *(["svc/old.go"] if handed else [])]},
+            "lib": {"files": ["lib/other.go"]},
+        },
+        gone_at_target=frozenset() if handed else frozenset({"svc/old.go"}),
+    )
+    assert calls == [(b, [".", "lib"])]
+    lib = (d, ["lib/other.go"], [], [])
+    if builds:
+        held = (d, ["svc/old.go"], [], []) if handed else (d, [], ["svc/old.go"], [])
+        assert applies == [held, lib]
+    else:
+        assert applies == [lib]
+        assert _marks(state) == {"scip_stale:go:svc/old.go": f"unbuilt:{a}"}
+    assert state["scip_commit_go"] == d
+    assert state["scip_commit_go_retry"] == ("" if builds else json.dumps({".": b}))
 
 
 @pytest.mark.asyncio
