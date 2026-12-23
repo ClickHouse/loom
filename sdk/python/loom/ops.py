@@ -8465,9 +8465,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "decision.precedents": {"namespaces": "", "page": "", "audience": "audience"},
     "decision.record": {"depends_on": "", "supersedes": "", "audience": "audience"},
     "delegation.consent_link": {"audiences": "audiences"},
-    "decision.precedents": {"namespaces": ""},
-    "decision.precedents": {"namespaces": "", "page": ""},
-    "decision.record": {"depends_on": "", "supersedes": ""},
     "erasure.list": {"person_email": "", "reply_offset": ""},
     "facts.traverse": {"closure": "", "reply_offset": "", "audience": "audience"},
     "insights.query": {"doc_sets": "doc_sets", "audience": "audience"},
@@ -18643,6 +18640,7 @@ class DelegationConsentLinkInput(TypedDict, total=False):
     return_url: Required[str]
     client_state: NotRequired[str]
     code_challenge: Required[str]
+    audiences: NotRequired[list[str]]
 
 
 class DelegationConsentLinkBody(TypedDict, total=False):
@@ -18653,11 +18651,13 @@ class DelegationConsentLinkBody(TypedDict, total=False):
     return_url: Required[str]
     client_state: NotRequired[str]
     code_challenge: Required[str]
+    audiences: NotRequired[list[str]]
 
 
 class DelegationConsentLinkOutput(TypedDict, total=False):
     url: Required[str]
     expires_at: Required[str]  # date-time as ISO-8601 text
+    audiences: NotRequired[list[str]]
 
 
 class DelegationGrantInput(TypedDict, total=False):
@@ -18677,157 +18677,6 @@ class DelegationGrantOutput(TypedDict, total=False):
     consent_id: Required[str]
     expires_at: Required[str]  # date-time as ISO-8601 text
     ns_roles: Required[list[tuple[str, str]]]
-
-
-class DelegationListInput(TypedDict, total=False):
-    "List the live consents that let bots read as people, each cut to the caller's view"
-
-    reply_chars: NotRequired[Optional[int]]
-    reply_offset: NotRequired[Optional[int]]
-    reply_item_offset: NotRequired[Optional[int]]
-    reply_set: NotRequired[Optional[str]]
-    org: Required[str]
-    scope: NotRequired[Literal["own", "org"]]
-    bot: NotRequired[str]
-    person: NotRequired[str]
-    limit: NotRequired[int]
-    cursor: NotRequired[str]
-
-
-class DelegationListBody(TypedDict, total=False):
-    "List the live consents that let bots read as people, each cut to the caller's view"
-
-    reply_chars: NotRequired[Optional[int]]
-    reply_offset: NotRequired[Optional[int]]
-    reply_item_offset: NotRequired[Optional[int]]
-    reply_set: NotRequired[Optional[str]]
-    org: NotRequired[str]
-    scope: NotRequired[Literal["own", "org"]]
-    bot: NotRequired[str]
-    person: NotRequired[str]
-    limit: NotRequired[int]
-    cursor: NotRequired[str]
-
-
-class DelegationListOutput(TypedDict, total=False):
-    org: Required[str]
-    scope: Required[Literal["own", "org"]]
-    delegations: Required[list["DelegationRow"]]
-    next_cursor: NotRequired[str]
-    last_use_unread: NotRequired[bool]
-
-
-class DelegationRow(TypedDict, total=False):
-    consent_id: Required[str]
-    bot: Required[str]
-    person: Required[str]
-    kind: NotRequired[Literal["person", "admin_group"]]
-    group: NotRequired[str]
-    opted_out: NotRequired[bool]
-    namespaces: Required[list[str]]
-    granted_at: Required[str]  # date-time as ISO-8601 text
-    expires_at: Required[str]  # date-time as ISO-8601 text
-    last_used_at: Required[Optional[str]]
-    renewable: Required[bool]
-
-
-class DelegationRevokeInput(TypedDict, total=False):
-    "End a consent: the bot no longer reads as the person under it. On a group consent"
-
-    org: Required[str]
-    consent_id: Required[str]
-
-
-class DelegationRevokeBody(TypedDict, total=False):
-    "End a consent: the bot no longer reads as the person under it. On a group consent"
-
-    org: NotRequired[str]
-    consent_id: Required[str]
-
-
-class DelegationRevokeOutput(TypedDict, total=False):
-    consent_id: Required[str]
-    revoked: Required[bool]
-    effective_within_s: Required[int]
-    opted_out: NotRequired[bool]
-
-
-class DeploymentStatusInput(TypedDict, total=False):
-    "This deployment's shape, stores, memory authority and moves (platform admin)."
-
-    org: NotRequired[Optional[str]]
-    platform_user_hint: Required[str]
-    return_url: Required[str]
-    client_state: NotRequired[str]
-    code_challenge: Required[str]
-    audiences: NotRequired[list[str]]
-    moves_limit: NotRequired[int]
-
-
-class DeploymentStatusBody(TypedDict, total=False):
-    "This deployment's shape, stores, memory authority and moves (platform admin)."
-
-    org: NotRequired[Optional[str]]
-    platform_user_hint: Required[str]
-    return_url: Required[str]
-    client_state: NotRequired[str]
-    code_challenge: Required[str]
-    audiences: NotRequired[list[str]]
-
-
-class DelegationConsentLinkOutput(TypedDict, total=False):
-    url: Required[str]
-    expires_at: Required[str]  # date-time as ISO-8601 text
-    audiences: NotRequired[list[str]]
-    moves_limit: NotRequired[int]
-
-
-class DeploymentStatusOutput(TypedDict, total=False):
-    shape: Required[Literal["lite", "clickhouse", "clickhouse+postgres"]]
-    deployment_id: Required[str]
-    authority: Required[Literal["clickhouse", "postgres"]]
-    authority_epoch: Required[int]
-    clickhouse: Required["DeploymentStore"]
-    postgres: Required[Optional["DeploymentStore"]]
-    version: Required[str]
-    build_commit: Required[str]
-    moves: Required[list["DeploymentMove"]]
-    absorbs: Required[list["DeploymentAbsorb"]]
-    next_moves: Required[list["DeploymentNextMove"]]
-    bring_in: Required[list["DeploymentBringIn"]]
-
-
-class DeploymentStore(TypedDict, total=False):
-    kind: Required[Literal["chdb", "clickhouse", "postgres"]]
-    address: Required[str]
-    version: Required[str]
-    secure: Required[bool]
-
-
-class DeploymentMove(TypedDict, total=False):
-    move_id: Required[str]
-    role: Required[Literal["source", "target"]]
-    source: Required[str]
-    target: Required[str]
-    from_shape: Required[Literal["lite", "clickhouse", "clickhouse+postgres"]]
-    to_shape: Required[Literal["lite", "clickhouse", "clickhouse+postgres"]]
-    state: Required[Literal["copying", "copied", "moved", "released"]]
-    started_at: Required[str]  # date-time as ISO-8601 text
-    updated_at: Required[str]  # date-time as ISO-8601 text
-    actor: Required[str]
-
-
-class DeploymentAbsorb(TypedDict, total=False):
-    absorb_id: Required[str]
-    deployment_id: Required[str]
-    source: Required[str]
-    orgs: Required[list[str]]
-
-
-class DeploymentNextMove(TypedDict, total=False):
-    to_shape: Required[Literal["lite", "clickhouse", "clickhouse+postgres"]]
-    what: Required[str]
-    command: Required[str]
 
 
 class DelegationListInput(TypedDict, total=False):
@@ -18903,6 +18752,68 @@ class DelegationRevokeOutput(TypedDict, total=False):
     revoked: Required[bool]
     effective_within_s: Required[int]
     opted_out: NotRequired[bool]
+
+
+class DeploymentStatusInput(TypedDict, total=False):
+    "This deployment's shape, stores, memory authority and moves (platform admin)."
+
+    moves_limit: NotRequired[int]
+
+
+class DeploymentStatusBody(TypedDict, total=False):
+    "This deployment's shape, stores, memory authority and moves (platform admin)."
+
+    moves_limit: NotRequired[int]
+
+
+class DeploymentStatusOutput(TypedDict, total=False):
+    shape: Required[Literal["lite", "clickhouse", "clickhouse+postgres"]]
+    deployment_id: Required[str]
+    authority: Required[Literal["clickhouse", "postgres"]]
+    authority_epoch: Required[int]
+    clickhouse: Required["DeploymentStore"]
+    postgres: Required[Optional["DeploymentStore"]]
+    version: Required[str]
+    build_commit: Required[str]
+    moves: Required[list["DeploymentMove"]]
+    absorbs: Required[list["DeploymentAbsorb"]]
+    next_moves: Required[list["DeploymentNextMove"]]
+    bring_in: Required[list["DeploymentBringIn"]]
+
+
+class DeploymentStore(TypedDict, total=False):
+    kind: Required[Literal["chdb", "clickhouse", "postgres"]]
+    address: Required[str]
+    version: Required[str]
+    secure: Required[bool]
+
+
+class DeploymentMove(TypedDict, total=False):
+    move_id: Required[str]
+    role: Required[Literal["source", "target"]]
+    source: Required[str]
+    target: Required[str]
+    from_shape: Required[Literal["lite", "clickhouse", "clickhouse+postgres"]]
+    to_shape: Required[Literal["lite", "clickhouse", "clickhouse+postgres"]]
+    state: Required[Literal["copying", "copied", "moved", "released"]]
+    started_at: Required[str]  # date-time as ISO-8601 text
+    updated_at: Required[str]  # date-time as ISO-8601 text
+    actor: Required[str]
+
+
+class DeploymentAbsorb(TypedDict, total=False):
+    absorb_id: Required[str]
+    deployment_id: Required[str]
+    source: Required[str]
+    orgs: Required[list[str]]
+
+
+class DeploymentNextMove(TypedDict, total=False):
+    to_shape: Required[Literal["lite", "clickhouse", "clickhouse+postgres"]]
+    what: Required[str]
+    command: Required[str]
+
+
 class DeploymentBringIn(TypedDict, total=False):
     what: Required[str]
     command: Required[str]

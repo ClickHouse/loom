@@ -15640,23 +15640,21 @@ in ClickHouse as before.
      `audience_bound` for another audience on a token N bound, as after a rollback that
      starts N-1 again while such a token lives.
 
-680. **Deployment moves and absorbs** (`loom.deployment_moves`, `loom.move_partitions` and
-
-683. **Deployment moves and absorbs** (`loom.deployment_moves`, `loom.move_partitions` and
+684. **Deployment moves and absorbs** (`loom.deployment_moves`, `loom.move_partitions` and
      the columns `source` and `sealed` on `loom.instance_transfers`, migration
-     `357_deployment_moves.sql`; under the Postgres authority `loom.absorb_copies`,
+     `358_deployment_moves.sql`; under the Postgres authority `loom.absorb_copies`,
      Postgres migration `152_absorb_copies.sql`; the transfer kind `absorb`; the op
      `deployment.status`): N-1 neither reads nor writes the three tables, and its ledger
      rows name their columns, so the two new columns take their empty defaults. N-1's
      `instance.transfer.get` and `instance.transfer.list` validate a row's kind against a
      `Literal` without `absorb` and would answer 500 on one (rule 3). So while any live
-     replica, in every deployment sharing the database, has a schema version below 357, or
+     replica, in every deployment sharing the database, has a schema version below 358, or
      no heartbeat has been read, `instance.absorb` answers 503 (`absorb_ready`), and no
      absorb row exists while N-1 serves. N-1 answers `deployment.status` as an op it does
      not serve. `loom deployment move` and `loom instance absorb` are N's commands: each
      refuses stores whose migration ledgers differ from its own, a move copies with the
      source stopped, and an absorb runs its last pass so. `loom instance absorb`'s last
-     pass refuses while a replica runs below 357 or no heartbeat is read, and is run again
+     pass refuses while a replica runs below 358 or no heartbeat is read, and is run again
      after the rollout: it lands the orgs' bots with their flags (rule 598), which a build
      before them leaves out of a bot's tokens. A `--live` pass runs while N-1 serves, and
      N-1's `org.create`, sign-up and import worker do not read an absorb's claim of the
@@ -15784,32 +15782,6 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - while a base build without the access lists gate serves, this build answers
   `ops.capabilities` with `access_lists: pending`, refuses
   `knowledge.source.worker_assign` and its preview with `access: mirrored` with a 503
-  `rollout_incomplete` and a 30-second retry, and lists no source of that name, and the
-  base build names `access` in `ignored_args` of the same assignment, whose source is
-  then removed (`access_lists_wait_for_the_fleet`, rule 564; skipped where the base
-  build has the gate);
-- while a base build without the group consents migration serves, this build refuses an
-  org admin's group consent with a 503 `rollout_incomplete` and a 30-second retry, and a
-  bot's person-assertion exchange with a 503 `temporarily_unavailable` and a 30-second
-  retry; once the base build stops, this build sets the group consent and issues a member
-  of the group a token that names the group (`group_consent_across`, rule 675; skipped
-  where the base build has the migration);
-- a repository's `audience_grants` sent to `code.repo.set_access` is named in
-  `ignored_args` by a base build that does not know the field, which stores no audience
-  row, and this build stores it; the base build then refuses a code search of the
-  repository under that group, which it serves the caller alone
-  (`repo_audience_across`, rule 679; skipped where the base build declares the field,
-  and the search where it carries no audience gate);
-- while a base build without the consent audience column serves, this build refuses a
-  consented bot's `delegation.consent_link` that asks for audiences with a 503
-  `rollout_incomplete` and a 30-second retry and serves one that asks for none, which the
-  base build approves with no audience stored; once the base build stops, this build
-  serves the link with its audiences and binds the approved consent's token to its one
-  audience, and the base build, started again, refuses another audience on that token 403
-  `audience_bound` (`consent_audiences_wait_for_the_fleet`, rule 683; skipped where the
-  base build has the column or serves no delegation, and the refusal where it reads no
-  audience);
-
   `rollout_incomplete` and a 30-second retry, and lists no source of that name; a base
   build that serves the assignment names `access` in `ignored_args` of the same call,
   whose source is then removed, and one that has no such operation answers 404, which
@@ -15891,6 +15863,15 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   repository under that group, which it serves the caller alone
   (`repo_audience_across`, rule 679; skipped where the base build declares the field,
   and the search where it carries no audience gate);
+- while a base build without the consent audience column serves, this build refuses a
+  consented bot's `delegation.consent_link` that asks for audiences with a 503
+  `rollout_incomplete` and a 30-second retry and serves one that asks for none, which the
+  base build approves with no audience stored; once the base build stops, this build
+  serves the link with its audiences and binds the approved consent's token to its one
+  audience, and the base build, started again, refuses another audience on that token 403
+  `audience_bound` (`consent_audiences_wait_for_the_fleet`, rule 683; skipped where the
+  base build has the column or serves no delegation, and the refusal where it reads no
+  audience);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build
   that does not know the reference kind serves the report without the reference and

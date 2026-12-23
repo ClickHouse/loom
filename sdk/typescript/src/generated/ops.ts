@@ -6616,6 +6616,10 @@ export interface DelegationRow {
   opted_out?: boolean;
   /** What it may read as the person, of what your view of the org reaches. */
   namespaces: string[];
+  /** The audiences each token of it is bound to one of; empty: none, unbound. */
+  audiences?: string[];
+  /** Each of `audiences` in words: a group by its display name, never its id, or as `a group whose name could not be read` when the group names could not be read. */
+  audience_names?: string[];
   /** When it was approved (UTC). */
   granted_at: string; // date-time
   /** When it ends unless renewed (UTC). */
@@ -6713,60 +6717,6 @@ export interface DeploymentBringIn {
   command: string;
 }
 
-export interface DelegationRow {
-  /** The consent's id, which `delegation.revoke` takes. */
-  consent_id: string;
-  /** The bot that reads as the person. */
-  bot: string;
-  /** The person it reads as. */
-  person: string;
-  /** `person`: the person approved it. `admin_group`: an org admin's group consent that holds you as a member of `group`, listed in your own scope only. */
-  kind?: "person" | "admin_group";
-  /** With kind `admin_group`: the group's id. */
-  group?: string;
-  /** With kind `admin_group`: you opted out of this bot reading as you through any group; it does not, unless you approve it yourself. */
-  opted_out?: boolean;
-  /** What it may read as the person, of what your view of the org reaches. */
-  namespaces: string[];
-  /** The audiences each token of it is bound to one of; empty: none, unbound. */
-  audiences?: string[];
-  /** Each of `audiences` in words: a group by its display name, never its id, or as `a group whose name could not be read` when the group names could not be read. */
-  audience_names?: string[];
-  /** When it was approved (UTC). */
-  granted_at: string; // date-time
-  /** When it ends unless renewed (UTC). */
-  expires_at: string; // date-time
-  /** When a token was last issued under it (UTC); null for none in 30 days, for a consent cut to your view, or when the last use could not be read. */
-  last_used_at: string | null;
-  /** It ends within the renewal notice: the bot asks the person again first. */
-  renewable: boolean;
-}
-
-export interface DelegationListOutput {
-  org: string;
-  scope: "own" | "org";
-  delegations: DelegationRow[];
-  /** Pass as `cursor` for the next page. */
-  next_cursor?: string;
-  /** The last uses could not be read in time; every row answers `last_used_at` null. */
-  last_use_unread?: boolean;
-}
-
-export interface DelegationRevokeInput {
-  /** The org; the token's. */
-  org: string;
-  /** The consent's id, as `delegation.list` answers. */
-  consent_id: string;
-}
-
-export interface DelegationRevokeOutput {
-  consent_id: string;
-  /** False: it was revoked already, and nothing changed. */
-  revoked: boolean;
-  /** Seconds within which every server refuses the bot's next request with it. */
-  effective_within_s: number;
-  /** A group consent's member opted out: the consent stands for everyone else, and the bot no longer reads as you through any group. */
-  opted_out?: boolean;
 export interface DeploymentStatusOutput {
   /** lite (Loom Lite), clickhouse, or clickhouse+postgres (the Postgres memory authority beside ClickHouse). */
   shape: "lite" | "clickhouse" | "clickhouse+postgres";
