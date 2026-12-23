@@ -789,18 +789,18 @@ loom memory import --namespace team --agent bot --file notes.jsonl --resume
 ```
 
 The file holds one JSON object per line, blank lines skipped. A row takes the fields of an
-entry: `value` (required), `tags`, `labels`, `valid_at`, `source_trace`, `category` and
-`sensitivity`, under the same bounds. `labels` names the namespaces the item came from
-beyond what the import read, `[]` for content from outside Loom. `valid_at` is an ISO 8601
-time, and a time with no zone is read as UTC. `--agent` is required; `--user-id` defaults
-to `-`.
+entry: `value` (required), `tags`, `valid_at`, `source_trace`, `category` and
+`sensitivity`, under the same bounds. `valid_at` is an ISO 8601 time, and a time with no
+zone is read as UTC; the command sends it in UTC with its offset. `--agent` is required;
+`--user-id` defaults to `-`.
 
 Before anything is sent, the command checks every line:
 
-- A line that is not such an object, a key outside that list, or a value past a bound stops
-  the command with exit 2. So does a row with the same `value` as an earlier row but other
-  fields, since the item's key comes from its text and the later row's fields would be
-  lost. The command prints each line's number and what is wrong, never the row's text.
+- A line that is not such an object, a key outside that list, a value past a bound, or a
+  `source_trace` the op refuses (one that starts with a marker Loom's own writes stamp)
+  stops the command with exit 2. So does a row with the same `value` as an earlier row but
+  other fields, since the item's key comes from its text and the later row's fields would
+  be lost. The command prints each line's number and what is wrong, never the row's text.
 - A row that repeats an earlier row exactly counts as a duplicate and is not sent.
 - A row whose value, tags, source trace or category holds a credential (a token, a private
   key, a password in a link) is held. The command never sends it and lists its line under
@@ -832,10 +832,9 @@ The checkpoint decides what a run may do:
 | a finished import of this file and identity    | prints its counts, sends nothing, exits 0    | the same        |
 | a finished import of other content             | a new import that replaces the checkpoint    | exit 2          |
 
-When a row carries `labels`, the first batch that does is sent as a dry run before anything
-is written, and the answer to each batch with labels must carry `labels_applied`: a server
-that would store the rows without their labels stops the command with exit 1 and nothing
-written.
+Other content includes this file cut into other batches, as an SDK whose credential
+patterns hold other rows cuts it: a resume continues by batch index, so it exits 2 rather
+than skip a row.
 
 Progress and refusals go to standard error, and the summary to standard output, ending
 with the next step: a `loom memory consolidate` preview with `--min-age-seconds 0`, since
@@ -845,9 +844,10 @@ standard output instead: `dry_run`, `rows`, `duplicates`, `secret_holds`, `secre
 `batches`, `complete`, `totals`, `reasons` (each `outcome:reason` with its count) and
 `checkpoint`.
 
-The command exits 0 when every row was written or already held, 1 when a batch was refused
-or not answered, a sent field was not applied, or the import held a row for a secret or had
-a row refused, and 2 for bad flags, a refused file or a checkpoint that does not match.
+The command exits 0 when every row was written, already held or left as stored, 1 when a
+batch was refused or not answered, a sent field was not applied, or the import held a row
+for a secret or had a row refused, and 2 for bad flags, a refused file or a checkpoint
+that does not match.
 
 ## Proposals
 

@@ -1,7 +1,8 @@
 """`loom memory`: write, read and search one namespace's memories, change many at once from
 a preview file, make a scoped memory apply everywhere, read and settle user corrections,
 read a namespace's memory health, list the memories to consider removing, copy a memory
-into another namespace, and print what a memory rests on.
+into another namespace, print what a memory rests on, and import a memory store exported
+as JSON lines.
 
   loom memory set deploy-window "Fridays after 16:00" tags=ops
   loom memory get deploy-window

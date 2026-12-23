@@ -6,14 +6,14 @@ one agent's memory, in batches of at most 200 that a stopped run continues.
   loom memory import --namespace team --agent bot --file notes.jsonl --resume
 
 Each line of the file is one JSON object: an item the other system distilled. A row
-takes `value`, the item's text, and optionally `tags`, `labels` (the namespaces the
-item came from beyond what this run read, `[]` for content from outside Loom),
-`valid_at` (when the source first knew it, ISO 8601; a time with no zone is read as
-UTC), `source_trace` (its id or path there), `category` and `sensitivity`: the fields of
-an entry of memory.import, under its bounds. Blank lines are skipped.
+takes `value`, the item's text, and optionally `tags`, `valid_at` (when the source first
+knew it, ISO 8601; a time with no zone is read as UTC), `source_trace` (its id or path
+there), `category` and `sensitivity`: the fields of an entry of memory.import, under its
+bounds. Blank lines are skipped.
 
 The whole file is checked before anything is sent. A line that is not such an object, a
-key outside that list, a value past a bound, and a row with the same `value` as an
+key outside that list, a value past a bound, a source trace memory.import refuses (one
+that starts with a marker Loom's own writes stamp), and a row with the same `value` as an
 earlier row but other fields each stop the command, which prints the line's number and
 what is wrong. A row that repeats an earlier row exactly is a duplicate and is not sent.
 A row whose value, tags, source trace or category hold a credential (a token, a private
@@ -33,19 +33,17 @@ stops, refused or killed, continues with `--resume`: the batch in flight is sent
 under its key, which the server answers as before, so no row is stored twice. An import
 of a file the checkpoint says was imported prints that import's counts and sends
 nothing; with the checkpoint deleted, the file is imported again and stores nothing new.
-When a row carries `labels`, the first batch that does is sent as a dry run first: a
-server that would drop them stops the command before anything is written.
 
 Progress and refusals go to standard error. The summary goes to standard output: the
 counts, then the next step, a preview of merges of near-duplicates. `--json` prints one
 JSON document on standard output in its place, and the summary on standard error.
 
-Exit 0 when the import wrote every row or found it held, when every batch of a dry run
-was answered (its holds and the rows it would refuse listed), and when the checkpoint
-says the file was imported. Exit 1 when a batch was refused or not answered, when the
-server did not apply a field the command sent, and when the import held a row for a
-secret or the server refused a row. Exit 2 for bad flags, a file the command refuses,
-and a checkpoint that does not match the import.
+Exit 0 when the import wrote every row, found it already held or left it as stored, when
+every batch of a dry run was answered (its holds and the rows it would refuse listed),
+and when the checkpoint says the file was imported. Exit 1 when a batch was refused or
+not answered, when the server did not apply a field the command sent, and when the
+import held a row for a secret or the server refused a row. Exit 2 for bad flags, a file
+the command refuses, and a checkpoint that does not match the import.
 """
 
 from __future__ import annotations
@@ -65,7 +63,6 @@ from pathlib import Path
 from typing import Any, Final, TextIO
 
 from loom._files import write_atomic
-from loom._not_applied import missing_fields, not_applied_error
 from loom.cli_curator import _session, _session_options
 from loom.cli_docs import _escaped
 from loom.cli_output import (
@@ -78,24 +75,35 @@ from loom.cli_output import (
     refuse_unapplied,
     report,
     session_words,
+    stored_without,
+    unapplied,
     utc_minute,
 )
 from loom.pointers import redact_secrets
 
 OP: Final = "memory.import"
 COMMAND: Final = "memory import"
-# The op's wire bounds (server/memory/api/models_import.py and models_labels.py); a unit
-# test holds each equal to the server's.
+# The op's wire bounds (server/memory/api/models_import.py); a unit test holds each equal
+# to the server's.
 BATCH_MAX: Final = 200
 VALUE_MAX: Final = 30_000
 TAGS_MAX: Final = 64
 TAG_CHARS: Final = 256
-LABELS_MAX: Final = 64
-LABEL_CHARS: Final = 128
 TRACE_MAX: Final = 512
 CATEGORY_MAX: Final = 256
 SENSITIVITIES: Final = ("", "low", "medium", "high")
-ROW_KEYS: Final = ("value", "tags", "labels", "valid_at", "source_trace", "category", "sensitivity")
+ROW_KEYS: Final = ("value", "tags", "valid_at", "source_trace", "category", "sensitivity")
+# The source traces the op refuses (server/memory/domain/delete_marks.py): the prefixes
+# Loom's own writes stamp, and the marker of a moved row's lineage.
+RESERVED_TRACES: Final = (
+    "memory.delete_version:",
+    "copy_rule:",
+    "correction:",
+    "amend:",
+    "decision_cascade:",
+    "memory.set_aside:",
+)
+MOVE_MARK: Final = "\nmoved:"
 CHECKPOINT_SUFFIX: Final = ".loom-import.json"
 CHECKPOINT_VERSION: Final = 1
 KEY_PREFIX: Final = "import-batch:"
@@ -103,9 +111,6 @@ KEY_PREFIX: Final = "import-batch:"
 ERRORS_SHOWN: Final = 20
 # How long one batch may take: the server embeds and conflict-checks each entry.
 BATCH_TIMEOUT_S: Final = 120.0
-# A server a release behind drops a field of each entry without naming it in
-# `ignored_args`; one that applied the rows' labels says so in this answer field.
-LABELS_PROOF: Final = {"entries[].labels": "labels_applied"}
 OUTCOMES: Final = ("written", "held", "skipped", "refused")
 # The answers that mean the memory already holds the row: the same fact or text under
 # another key, or the row's own key holding it.
@@ -113,9 +118,11 @@ DUPLICATE_REASONS: Final = frozenset(
     {"held:merge", "held:identity_duplicate", "skipped:unchanged", "skipped:repeated"}
 )
 # What a checkpoint of another import differs in: the file's content, then its identity.
-# An unfinished import also compares its batches, which a resume continues by index.
+# An unfinished import also compares its batches, their count and the rows each holds: a
+# resume continues by index, and an SDK whose patterns hold other rows cuts the same file
+# into other batches.
 _SAME_IMPORT: Final = ("file_sha256", "org", "namespace", "agent", "user_id")
-_SAME_BATCHES: Final = (*_SAME_IMPORT, "batches")
+_SAME_BATCHES: Final = (*_SAME_IMPORT, "batches", "plan_sha256")
 # The preview of merges reads memories at least this old by default; an imported row is new.
 _MIN_AGE: Final = ("--min-age-seconds", "0")
 _CLUSTERS: Final = "clusters.json"
@@ -186,20 +193,14 @@ class ImportPlan:
         body = b"[" + b",".join(row.canonical for row in self.batches[i]) + b"]"
         return hashlib.sha256(body).hexdigest()
 
-    def first_labelled(self) -> int | None:
-        """The first batch a row of which carries `labels`, None when none does."""
-        return next(
-            (
-                i
-                for i, batch in enumerate(self.batches)
-                if any(row.entry.get("labels") is not None for row in batch)
-            ),
-            None,
-        )
+    def sha256(self) -> str:
+        """The SHA-256 over every batch's hash, in order: which rows each batch holds."""
+        digests = "\n".join(self.batch_sha256(i) for i in range(len(self.batches)))
+        return hashlib.sha256(digests.encode()).hexdigest()
 
 
-def _texts(entry: Mapping[str, Any], key: str, most: int, chars: int, *, least: int = 0) -> None:
-    """`entry[key]`, when given, is a list of at most `most` texts of `least` to `chars`
+def _texts(entry: Mapping[str, Any], key: str, most: int, chars: int) -> None:
+    """`entry[key]`, when given, is a list of at most `most` texts of at most `chars`
     characters each; raises ValueError otherwise."""
     if key not in entry:
         return
@@ -208,8 +209,8 @@ def _texts(entry: Mapping[str, Any], key: str, most: int, chars: int, *, least: 
         raise ValueError(f"{key} must be a list of texts")
     if len(given) > most:
         raise ValueError(f"{key} holds {len(given)} items; the most is {most}")
-    if any(not least <= len(t) <= chars for t in given):
-        raise ValueError(f"each of {key} is {least} to {chars} characters")
+    if any(len(t) > chars for t in given):
+        raise ValueError(f"each of {key} is at most {chars} characters")
 
 
 def _text(entry: Mapping[str, Any], key: str, chars: int) -> None:
@@ -219,6 +220,29 @@ def _text(entry: Mapping[str, Any], key: str, chars: int) -> None:
         raise ValueError(f"{key} must be text")
     if len(given) > chars:
         raise ValueError(f"{key} is {len(given)} characters; the most is {chars}")
+
+
+def _instant(at: object) -> str:
+    """`at`, an ISO 8601 time, as UTC with its offset, which the server reads as the same
+    instant. The text is not sent as written: the server reads an all-digit date as Unix
+    time and refuses ISO 8601's reduced forms, both of which Python parses."""
+    if not isinstance(at, str):
+        raise ValueError("valid_at must be an ISO 8601 time")
+    try:
+        parsed = datetime.fromisoformat(at)
+        # The server reads a time with no zone as UTC.
+        utc = parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
+    except (ValueError, OverflowError):
+        raise ValueError("valid_at must be an ISO 8601 time") from None
+    return utc.isoformat()
+
+
+def _trace(trace: str) -> None:
+    """`trace` is a source trace the op stores; raises ValueError otherwise."""
+    if reserved := next((r for r in RESERVED_TRACES if trace.startswith(r)), None):
+        raise ValueError(f"source_trace may not start with {reserved!r}")
+    if trace.startswith(MOVE_MARK[1:]) or MOVE_MARK in trace:
+        raise ValueError(f"source_trace may not hold the move marker {MOVE_MARK.strip()!r}")
 
 
 def _entry(line: str) -> dict[str, Any]:
@@ -238,18 +262,13 @@ def _entry(line: str) -> dict[str, Any]:
         raise ValueError("value must be text with a character that is not a space")
     _text(entry, "value", VALUE_MAX)
     _texts(entry, "tags", TAGS_MAX, TAG_CHARS)
-    if entry.get("labels") is not None:
-        _texts(entry, "labels", LABELS_MAX, LABEL_CHARS, least=1)
     _text(entry, "source_trace", TRACE_MAX)
+    _trace(entry.get("source_trace", ""))
     _text(entry, "category", CATEGORY_MAX)
     if entry.get("sensitivity", "") not in SENSITIVITIES:
         raise ValueError(f"sensitivity is one of {', '.join(repr(s) for s in SENSITIVITIES)}")
-    at = entry.get("valid_at")
-    if at is not None:
-        try:
-            datetime.fromisoformat(at)
-        except (TypeError, ValueError):
-            raise ValueError("valid_at must be an ISO 8601 time") from None
+    if entry.get("valid_at") is not None:
+        entry["valid_at"] = _instant(entry["valid_at"])
     return entry
 
 
@@ -386,6 +405,7 @@ class Checkpoint:
     run_id: str
     file: str
     file_sha256: str
+    plan_sha256: str
     org: str
     namespace: str
     agent: str
@@ -415,8 +435,40 @@ class Checkpoint:
         )
 
 
-# The type of each field a checkpoint holds, by its annotation.
-_KINDS: Final[dict[str, type]] = {"str": str, "int": int, "bool": bool, "dict[str, int]": dict}
+# A checkpoint's fields by their type: texts, counts, the one flag, and maps of counts.
+_TEXTS: Final = (
+    "run_id",
+    "file",
+    "file_sha256",
+    "plan_sha256",
+    "org",
+    "namespace",
+    "agent",
+    "user_id",
+    "started_at",
+    "updated_at",
+)
+_COUNTS: Final = ("batches", "next_batch", "secret_holds", "file_duplicates")
+_MAPS: Final = ("totals", "reasons")
+_FIELDS: Final = frozenset((*_TEXTS, *_COUNTS, "complete", *_MAPS))
+
+
+def _count(value: object) -> bool:
+    """Whether `value` is a count: an int that is not negative and not a bool, which JSON's
+    true and false are to Python."""
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _well_formed(raw: Mapping[str, Any]) -> bool:
+    """Whether `raw` holds each field of a checkpoint, and no other, with its type."""
+    return (
+        raw.keys() == _FIELDS
+        and all(isinstance(raw[n], str) for n in _TEXTS)
+        and all(_count(raw[n]) for n in _COUNTS)
+        and raw["next_batch"] <= raw["batches"]
+        and isinstance(raw["complete"], bool)
+        and all(isinstance(raw[n], dict) and all(map(_count, raw[n].values())) for n in _MAPS)
+    )
 
 
 def read_checkpoint(path: Path) -> Checkpoint | None:
@@ -432,12 +484,10 @@ def read_checkpoint(path: Path) -> Checkpoint | None:
         return None
     except (OSError, ValueError):
         raise InputError(unreadable) from None
-    fields = dataclasses.fields(Checkpoint)
     if (
         not isinstance(raw, dict)
         or raw.pop("version", None) != CHECKPOINT_VERSION
-        or set(raw) != {f.name for f in fields}
-        or not all(isinstance(raw[f.name], _KINDS[str(f.type)]) for f in fields)
+        or not _well_formed(raw)
     ):
         raise InputError(unreadable)
     return Checkpoint(**raw)
@@ -461,6 +511,7 @@ def checkpoint_for(args: argparse.Namespace, p: ImportPlan, org: str, path: Path
         run_id=secrets.token_hex(16),
         file=str(Path(args.file).resolve()),
         file_sha256=p.file_sha256,
+        plan_sha256=p.sha256(),
         org=org,
         namespace=args.namespace,
         agent=args.agent,
@@ -544,13 +595,12 @@ async def send(
             idempotency_key=key,
             timeout_s=BATCH_TIMEOUT_S,
         )
-        if missing_fields(LABELS_PROOF, body, out):
-            raise not_applied_error(OP, ["labels"], stored=not dry_run)
     except FAILURES as e:
         report(COMMAND, e)
         return None
-    then = THEN_RETRY if dry_run else "the server stored the batch without it"
-    if refuse_unapplied(out, body, then=then) is not None:
+    if missed := unapplied(out, body):
+        then = THEN_RETRY if dry_run else stored_without(missed, "the batch")
+        refuse_unapplied(out, body, then=then)
         return None
     if notes(out):
         tally.noted.append(out)
@@ -699,11 +749,6 @@ async def run_import(agent: Any, args: argparse.Namespace, p: ImportPlan, path: 
         finish(args, p, tally, lines, complete=True, checkpoint=path)
         return 0
     if cp.next_batch == 0:
-        first = p.first_labelled()
-        # A server that drops the labels stops the import here, with nothing written.
-        if first is not None and await send(agent, args, p, first, tally, dry_run=True) is None:
-            finish(args, p, tally, (), complete=False, checkpoint=None)
-            return 1
         try:
             write_atomic(path, cp.to_bytes(), mode=0o600)
         except OSError as e:
