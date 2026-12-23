@@ -16219,10 +16219,10 @@ in ClickHouse as before.
      repository at a time, so a range is read by one build. N settles an `unresolved`
      link of N-1 at its next recheck within 30 days or when its file changes, and N-1
      leaves a `missing` one as it is. A link already `changed` keeps the commit it names
-     under either. `since_walks` and `since_capped` are two more numbers in the pass
-     outcome, which every build serves as stored. No gate holds the rollout.
-     `tests/unit/test_anchor_since.py` checks N's side; the mixed-version gate does not
-     check this rule.
+     under either, but for one whose mark was cleared (rule 714). `since_walks` and
+     `since_capped` are two more numbers in the pass outcome, which every build serves as
+     stored. No gate holds the rollout. `tests/unit/test_anchor_since.py` checks N's side;
+     the mixed-version gate does not check this rule.
 
 707. **Embedding, distillation and extraction spend books to its namespace, session and
      run** (no migration, no wire change): N writes a `kind = 'worker'` row for what each
@@ -16399,7 +16399,42 @@ in ClickHouse as before.
      Rolled back, N-1 reads the rows N wrote for such a call as rows of another call, and
      digests the field again in the rows it writes. `tests/unit/test_ledger_keyed_args.py`
      checks N's side; the mixed-version gate does not check this rule.
-713. **A user erasure beside a legal hold waits at every held document that names an
+713. **`task.history` reads on from `since_seq`** (no migration): N reads a task's events
+     after `since_seq` and answers `truncated` when the task has more. N-1 does not know
+     either field: it answers a task's first events again and names `since_seq` in
+     `ignored_args`, and its handler sends no `truncated`, which a client reads as no
+     more (a cut reply sets it, with a `cut.next` that replays the call by
+     `reply_offset`). `APPLIED_FIELDS` names `since_seq`, so the SDKs raise
+     `NotAppliedError` on such a page, and `loom tasks show --history`, which reads every
+     page, then prints the not-applied line and nothing else. A first page sends no
+     `since_seq`, so N-1 serves it as before: the command prints the task's first 1000
+     events from N-1. Nothing is stored, so a rollback needs no step.
+     `tests/unit/test_sdk_not_applied.py` and `tests/unit/test_cli_tasks.py` check N's
+     side; the mixed-version gate does not check this rule.
+
+714. **A "still true" clears the marks made up to it** (no migration; the columns are rule
+     705's): N's `memory.verify` sets a memory's `confirmed_at`, and N's reads take a mark of
+     changed code, a merged or closed item's and a changed upstream memory's as cleared when
+     it was made no later than that, or than an attestation of the current text. While both
+     builds serve:
+     - N-1 shows every code mark. It clears the other two by `verified_at` alone, so one
+       that an agent's call to N cleared and left a person's attestation in place
+       (`attestation_kept`) still shows there.
+     - A `memory.verify` that N-1 serves sets no `confirmed_at`, and N clears by its
+       `verified_at`. An agent's call that N-1 serves replaces a person's attestation. A
+       revoke that N-1 serves, or a review there that leaves nobody standing behind a
+       decision, keeps `confirmed_at`, so N shows no mark made before it until the
+       memory's text or code changes, or N serves a verify and then a revoke of it.
+     - A link that N-1 rewrites has no mark time, which N reads as the link's last check:
+       its mark shows again, naming the first commit, until the next "still true".
+
+     A rollback needs no step: N-1 shows the marks again. `namespace.validate` numbers the
+     changed rules `code_links_stale` 2 and `event_stale` 3.
+     `tests/unit/test_code_change_standing.py`, `tests/unit/test_memory_verify.py` and
+     `tests/integration/test_still_true_clears_code_marks.py` check N's side; the
+     mixed-version gate does not check this rule.
+
+715. **A user erasure beside a legal hold waits at every held document that names an
      original of the user's upload records, and the release of a user's wait deletes
      the user's upload record of each original its documents name** (`steps_held.held_scope`
      and `steps_held.release_keys`; no migration, no stored form, no step name). N's

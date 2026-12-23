@@ -819,8 +819,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "memory.verify": (
         "Attest that a memory is TRUE, as the signed-in person (or revoke "
         "that attestation). Use only when the user explicitly confirms a "
-        "fact ('yes, that's right', 'mark that as verified') — never on your "
-        "own judgement. Send if_match_sha256, the content_sha256 memory.get "
+        "fact ('yes, that's right', 'mark that as verified'). When the person "
+        "says to keep a memory, send this. Do not send it on your own "
+        "judgement. Send if_match_sha256, the content_sha256 memory.get "
         "returned with the text the user confirmed (a search hit carries none); "
         "a 409 means the memory changed: show the current "
         "text and ask again, never resend the returned hash unseen. "

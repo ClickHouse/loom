@@ -424,6 +424,11 @@
           "type": "string",
           "description": "Which processes run the WorkerSupervisor: auto = the one process of the deployment holding the `workers_supervisor` lease (a KeeperMap key under ClickHouse-only, a loom.leases row under the Postgres authority; server/workers/leader.py), and none outside the deployment (no LOOM_DEPLOYMENT); on = always (under the Postgres authority, only while the cell gate lets the process serve); off = never (a pure web replica)."
         },
+        "backup_destination": {
+          "default": "",
+          "type": "string",
+          "description": "Where `loom backup run` writes: `s3:<named collection>` (the deployment's own bucket) or `disk:<backup disk>`. Empty: `loom backup run` refuses. Read at startup."
+        },
         "bedrock_region": {
           "default": "",
           "type": "string",
@@ -8666,12 +8671,6 @@
           "default": 0,
           "type": "integer",
           "description": "Days `loom.memory_usage_events` rows are kept, for every namespace (a namespace's retention_days does not reach it); 0 = forever, else at least 31. Its readers count only credits of the last N - 1 days, and only while the credit's label is kept; the usage totals keep their whole history. The table drops whole parts of its monthly partitions, so a row stays up to about N + 32 days. After N is set or lowered, the retention_recalc worker recalculates every partition's expiry, so rows written before also leave. A change of N can leave out or count again credits between the two windows' starts until the larger N has passed, never below zero."
-        },
-        "retention_patch_fold_age_s": {
-          "default": 604800,
-          "minimum": 86400,
-          "type": "integer",
-          "description": "Seconds a lightweight update's patch part may stay unfolded before the restamp worker recalculates its partition, which folds it into the parts."
         },
         "retention_read_receipts_days": {
           "default": 190,

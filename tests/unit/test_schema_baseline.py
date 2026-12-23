@@ -444,6 +444,7 @@ def test_the_journal_files() -> None:
         "364_context_plane_columns.sql",
         "365_source_pause_gate.sql",
         "366_usage_formula_gate.sql",
+        "367_backup_points.sql",
     ]
 
 

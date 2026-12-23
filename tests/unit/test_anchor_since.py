@@ -435,3 +435,23 @@ async def test_a_move_is_told_of_the_commit_that_made_its_state(repo: _Repo) -> 
     assert [m.link.state for m in subject.written if m.link] == ["moved"]
     (moved,) = await told_commits(files, subject.written, moved_at)
     assert moved is not None and moved.first.sha == moved.latest.sha == moved_at
+
+
+async def test_another_edit_of_changed_code_keeps_the_first_commit_and_tells_the_later(
+    repo: _Repo,
+) -> None:
+    """A subject whose reader has answered the first change marks the row again with it."""
+    c0, c1 = repo.commit(_a(ROWS)), repo.commit(_a(EDITED))
+    row = await _passed(await _anchor(c0, A, "fetch_rows"), c0, c1)
+    c2, c3 = repo.commit(_a(AGAIN)), repo.commit(_a(AGAIN, UNLIKE))
+    subject = _Anchors(row)
+    await anchor_follow.follow(subject, "o", CNS, c1, c3, _files(), _Result())
+    (move,) = subject.written
+    assert move.link is not None and move.link.state == "changed"
+    assert (move.link.changed_since, move.edited_at) == (c1, c2)
+    (row,) = subject.rows
+    subject = _Anchors(row)
+    c4 = repo.commit({A: "\n\n".join(("X = 1\n", KEEP, AGAIN, UNLIKE))})  # its lines shift
+    await anchor_follow.follow(subject, "o", CNS, c3, c4, _files(), _Result())
+    (move,) = subject.written
+    assert move.link is not None and (move.link.changed_since, move.edited_at) == (c1, "")

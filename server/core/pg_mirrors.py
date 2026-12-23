@@ -152,10 +152,12 @@ _INSERT_INTO = re.compile(
     r'([\w`"]+(?:\s*\.\s*[\w`"]+)?)',
     re.IGNORECASE,
 )
-# Statements that neither read nor change the rows of the tables they name. Not OPTIMIZE:
-# its DEDUPLICATE BY removes rows.
+# Statements that neither read nor change the rows of the tables they name, and BACKUP,
+# which copies a mirror's parts as they stand and changes no row: a restore of it is
+# reconciled from Postgres (`loom reconcile`). Not OPTIMIZE: its DEDUPLICATE BY removes
+# rows.
 _NO_ROWS = re.compile(
-    _LEAD + r"(?:CHECK|DESC|DESCRIBE|EXISTS|EXPLAIN|SHOW|SYSTEM)\b", re.IGNORECASE
+    _LEAD + r"(?:BACKUP|CHECK|DESC|DESCRIBE|EXISTS|EXPLAIN|SHOW|SYSTEM)\b", re.IGNORECASE
 )
 
 

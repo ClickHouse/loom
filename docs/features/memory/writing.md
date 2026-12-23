@@ -18,6 +18,7 @@ merge, duplicate, conflict or rejected. The verdicts and conflict policies are i
 | Correct a fact you found through search or ask        | `memory.update`                 | Resolves the key namespace-wide; keeps a pin.                                   |
 | Correct one exact row by id                           | `memory.update_by_id`           | Addressed by `(org, memory_id)`.                                                |
 | Correct what a fact says about a past period          | `memory.amend`                  | Keeps the current text; see [amend or update](#amend-or-update).                |
+| Say that a fact is still true                         | `memory.verify`                 | Clears its [out-of-date marks](./history-and-provenance.md#still-true).         |
 | Change only the expiry                                | `memory.touch`                  | One key or up to 1,000 `memory_keys`; value untouched.                          |
 | Retire a fact                                         | `memory.delete`                 | Tombstone and permanent refusal of the removed value.                           |
 | Rename a key and keep the old one readable            | `memory.move`                   | `keep_redirect` (default true) leaves a redirect.                               |
@@ -1560,7 +1561,8 @@ changed (`stale`), and [what to pin and what to unpin](#what-to-pin-and-what-to-
 The `stale` list includes a fact whose
 [cited document](../../architecture/curator.md#a-cited-document) holds another title or
 text (`source_changed`) or was deleted (`source_gone`); saving the fact's text takes it
-off the list.
+off the list. A fact whose linked code changed also leaves it when somebody says that it is
+[still true](./history-and-provenance.md#still-true), until that code changes again.
 It answers with counts, ids and keys, never a value, and changes nothing.
 
 Each `flagged` or `stale` finding names `memory.update_by_id` with the fact's id and, as `if_match_sha256`,

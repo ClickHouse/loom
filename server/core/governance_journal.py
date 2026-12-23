@@ -579,6 +579,16 @@ _PATHS: dict[str, PathRule] = {
             "them; the import's receipt is their record"
         ),
     ),
+    "backup.restore": PathRule(
+        "housekeeping",
+        _EVERY,
+        "cli",
+        reason=(
+            "empties the tables of a fresh database of what its own migration wrote, then "
+            "restores a backup into them before any server starts; `loom reconcile` runs "
+            "the removals after the backup's point again"
+        ),
+    ),
     "pg.boot_copy": PathRule(
         "replace",
         frozenset({"pg:loom.knowledge_schema_checks"}),
