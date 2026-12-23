@@ -517,22 +517,36 @@ SEARCH_QUERY = {**INSTRUMENT, "op": "search.query"}
             ("", '{"literal": 2}'),
             {"rerank": "none"},
             INSTRUMENT,
-            r"\(literal\): run each arm with search_mode hybrid and --param literal=auto$",
+            r"\(literal\): run each arm with --param literal=auto$",
             id="literal-off-by-default",
         ),
         pytest.param(
             ('{"lexical": 1.2}', '{"lexical": 0.8}'),
             {"rerank": "none", "lexical_weight": 0},
             INSTRUMENT,
-            r"\(lexical\): run each arm with search_mode hybrid and a lexical_weight above 0$",
+            r"\(lexical\): run each arm with a lexical_weight above 0$",
             id="lexical-scaled-to-nothing",
         ),
         pytest.param(
             ("", '{"lexical": 1.2}'),
             {"search_mode": "semantic", "rewrite": "on"},
             SEARCH_QUERY,
-            r"\(lexical\): run each arm with search_mode hybrid and a lexical_weight above 0$",
+            r"\(lexical\): run each arm with search_mode hybrid$",
             id="lexical-semantic-rewrite",
+        ),
+        pytest.param(
+            ("", '{"lexical": 1.2, "literal": 2}'),
+            {"search_mode": "semantic", "rewrite": "on"},
+            SEARCH_QUERY,
+            r"\(lexical, literal\): run each arm with search_mode hybrid$",
+            id="lexical-and-literal-need-one-condition",
+        ),
+        pytest.param(
+            ("", '{"lexical": 1.2}'),
+            {"search_mode": "semantic", "rewrite": "on", "lexical_weight": 0},
+            SEARCH_QUERY,
+            r"\(lexical\): run each arm with search_mode hybrid and a lexical_weight above 0$",
+            id="lexical-needs-both-conditions",
         ),
         pytest.param(
             ("", '{"keys": 2, "literal": 2}'),
@@ -545,8 +559,8 @@ SEARCH_QUERY = {**INSTRUMENT, "op": "search.query"}
             ("", '{"literal": 2, "recency": 2}'),
             {"rerank": "none"},
             INSTRUMENT,
-            r"\(literal, recency\): run each arm with one of: search_mode hybrid and --param"
-            " literal=auto; --param prefer naming recent$",
+            r"\(literal, recency\): run each arm with one of: --param literal=auto; --param"
+            " prefer naming recent$",
             id="literal-and-recency-either-run",
         ),
         pytest.param(
@@ -579,8 +593,9 @@ def test_a_weight_arm_that_changes_only_legs_the_runs_do_not_fuse_is_refused(
     document search fuses, recency without `prefer` `recent`, rewrite without `rewrite:
     "on"`, literal without `literal: "auto"` (the default of `search.query`, not of
     `knowledge.search`), lexical under a `lexical_weight` of 0 or outside hybrid mode. A
-    change that weighs a leg the runs may fuse is judged. The refusal reads the two
-    recorded values, so it comes after the one that asks a run to record the setting."""
+    change that weighs a leg the runs may fuse is judged. The refusal names only the
+    conditions the runs do not already meet, and reads the two recorded values, so it comes
+    after the one that asks a run to record the setting."""
     reports = [
         _report(_scores(300, 0.5), params=params, instrument=instrument, settings=_weights(v))
         for v in values
@@ -675,7 +690,7 @@ def test_runs_of_one_recorded_value_are_refused_with_what_they_cannot_measure(
         ),
         (
             ("", '{"literal": 2}'),
-            r"\(literal\): run each arm with search_mode hybrid and --param literal=auto$",
+            r"\(literal\): run each arm with --param literal=auto$",
         ),
         (("", '{"lexical": 2}'), None),
     ],

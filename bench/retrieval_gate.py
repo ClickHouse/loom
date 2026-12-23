@@ -40,7 +40,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Final
@@ -239,20 +239,40 @@ def _unfused_legs(report: Mapping[str, Any]) -> set[str]:
     return out
 
 
+# Whether a report's knobs already meet each condition of `LEG_RUNS`: a refusal names only
+# the ones they do not, so it never asks for what the runs already do.
+_RAN_WITH: Final[dict[str, Callable[[Mapping[str, Any]], bool]]] = {
+    "search_mode hybrid": lambda report: _ran_at(report, "search_mode") == "hybrid",
+    "a lexical_weight above 0": lambda report: _ran_at(report, "lexical_weight") != 0,
+    "--param literal=auto": lambda report: _ran_at(report, "literal") == "auto",
+    "--param prefer naming recent": lambda report: "recent" in _ran_at(report, "prefer"),
+    "--param rewrite=on, on a deployment that turns the leg on": (
+        lambda report: _ran_at(report, "rewrite") == "on"
+    ),
+}
+
+
 def unfused_weights(one: Any, other: Any, report: Mapping[str, Any]) -> str | None:
     """Why two runs with `report`'s knobs cannot measure a change of
     `FUSION_WEIGHTS_SETTING` from the value `one` recorded to `other`, two values that
     serve other weights: every leg whose weight it changes is one their requests do not
     fuse (`_unfused_legs`). The runs that would measure it, if any; None when a leg it
-    changes may be fused, or when the two serve the same weights. Any one of the runs named
-    is enough, so a run whose conditions hold another's is left out. SystemExit naming a
+    changes may be fused, or when the two serve the same weights. A run names only the
+    conditions `report`'s knobs do not already meet, and any one of the runs named is
+    enough, so a run whose conditions hold another's is left out. SystemExit naming a
     value the server would not serve (`recorded_fusion_weights`)."""
     a = recorded_fusion_weights(one)
     b = recorded_fusion_weights(other)
     changed = sorted(leg for leg in {*a, *b} if a.get(leg) != b.get(leg))
     if not changed or not set(changed) <= _unfused_legs(report):
         return None
-    needs = [LEG_RUNS[leg] for leg in changed if leg in LEG_RUNS]
+    needs = list(
+        dict.fromkeys(
+            tuple(condition for condition in LEG_RUNS[leg] if not _RAN_WITH[condition](report))
+            for leg in changed
+            if leg in LEG_RUNS
+        )
+    )
     runs = [" and ".join(need) for need in needs if not any(set(n) < set(need) for n in needs)]
     why = f"they change only legs their requests do not fuse ({', '.join(changed)})"
     if not runs:
