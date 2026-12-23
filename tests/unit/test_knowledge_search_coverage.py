@@ -66,7 +66,7 @@ def test_the_documents_leg_names_how_its_vector_reads_were_served() -> None:
     assert knowledge_leg(None, [], sources_unread=False).tier is None
     output = _output()
     output._tier = "cold"
-    [leg] = _covered(_input(), _sourced(output, [])).legs
+    [leg] = _covered(_input(), _sourced(output, []), None).legs
     assert leg.tier == "cold"
 
 

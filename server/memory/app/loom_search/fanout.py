@@ -415,7 +415,16 @@ async def _filtered_knowledge(
         section[BELOW_FLOOR_DROPPED] = below
     documents = {h.ref: h._documents_folded for h in served.results if h._documents_folded}
     return _Knowledge(
-        section, lexical, notes, tuple(applied), archived, literal, uncreated, rerank, documents, tier
+        section,
+        lexical,
+        notes,
+        tuple(applied),
+        archived,
+        literal,
+        uncreated,
+        rerank,
+        documents,
+        tier,
     )
 
 
@@ -832,7 +841,9 @@ async def _knowledge_result(
     did rides on the result, for the leg to name once the answer is trimmed
     (`_coverage`)."""
     knowledge = await _published_knowledge(first, read, plan)
-    section, lexical, notes, applied, archived, literal, uncreated, rerank, documents, tier = knowledge
+    section, lexical, notes, applied, archived, literal, uncreated, rerank, documents, tier = (
+        knowledge
+    )
     leg = knowledge_leg(
         lexical,
         section.get("namespaces_skipped") or [],

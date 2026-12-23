@@ -370,6 +370,21 @@ async def test_the_report_names_the_vector_reads_tier(
     assert vector_index_read.Report().tier() is None
 
 
+async def test_a_search_that_records_no_ranking_still_names_the_tier(settings_override) -> None:
+    """Fails when a vector search sent with `record=False`, the rewrite leg's, whose hits
+    rank the answer beside the vector leg's, leaves its run out of the report's tier, or
+    when its statements stop naming the leg."""
+    settings_override(vector_cold_read_ms=150)
+    ch = _Timed(150.0, scan=[_scanned("doc://a", 0.4)])
+
+    with vector_index_read.reporting() as report:
+        await hybrid_search(_q(), ch=ch, record=False)  # type: ignore[arg-type]
+
+    [work] = report.legs
+    assert report.tier() == "cold" and report.vector_methods() == []
+    assert ch.comments == [f"leg:knowledge_vector:{work.search}"]
+
+
 async def test_a_leg_outside_a_report_records_nothing_and_notes_nothing(clock: ManualClock) -> None:
     """A caller that keeps no report gets the leg and no note in its answer."""
     _hold(_state(build_age_ms=700_000))

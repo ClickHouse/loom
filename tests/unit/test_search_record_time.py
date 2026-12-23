@@ -30,9 +30,10 @@ def _block(*kinds: KindCoverage) -> Coverage:
 async def test_the_knowledge_section_serves_the_document_search_at_that_time(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when the knowledge section at a record time searches today's documents, or
+    """Fails when the knowledge section at a record time searches today's documents,
     hands the answer's coverage the `none` entries of every kind a document read leaves
-    out, which the memory section's block names for the search."""
+    out, which the memory section's block names for the search, or drops the tier of the
+    search's vector reads from its leg."""
     from server.knowledge.app import knowledge_search
 
     asked: list[KnowledgeSearchInput] = []
@@ -41,7 +42,9 @@ async def test_the_knowledge_section_serves_the_document_search_at_that_time(
     async def search(inp: KnowledgeSearchInput) -> KnowledgeSearchOutput:
         asked.append(inp)
         block = _block(documents, KindCoverage(kind="memory", level="none", reason="one kind"))
-        return KnowledgeSearchOutput(results=[], embedding_model="fake", coverage=block)
+        found = KnowledgeSearchOutput(results=[], embedding_model="fake", coverage=block)
+        found._tier = "cold"
+        return found
 
     monkeypatch.setattr(knowledge_search, "handle_knowledge_search", search)
     plan = knowledge_plan(known_as_of=T)
@@ -49,7 +52,7 @@ async def test_the_knowledge_section_serves_the_document_search_at_that_time(
         plan, knowledge_input(plan.input, "this", order="relevance", known_as_of=T)
     )
     assert [(a.known_as_of, a.namespace_scope) for a in asked] == [(T, "this")]
-    assert result.leg.state == "searched"
+    assert (result.leg.state, result.leg.tier) == ("searched", "cold")
     assert "coverage" not in result.value
     assert result.past is not None and result.past.kinds == [documents]
 

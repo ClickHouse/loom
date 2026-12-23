@@ -360,8 +360,8 @@ async def hybrid_search(
     clustered or copy read that fails or cannot fill its page is answered by the scan
     of its namespaces, and so is a namespace whose coded copy the clustered read found
     emptied. What ranked the leg is recorded for the request
-    (`vector_index_read.record`), and what its statements read (`record_leg`), which
-    names the leg's tier, unless `record` is False.
+    (`vector_index_read.record`), unless `record` is False, and what its statements read
+    (`record_leg`), which names the leg's tier.
 
     The namespaces the request's audience cut (`q.audience_withheld`) are ranked beside,
     in a read of their own that serves none of their rows (`_cut_nearest`), and those
@@ -379,8 +379,7 @@ async def hybrid_search(
     with leg_work.search_leg(_leg(q, "knowledge_vector")) as work:
         hits = await _ranked_by_vector(q, ch or _default_client(), record)
     leg_work.record_rescore_bytes(work)
-    if record:
-        vector_index_read.record_leg(work)
+    vector_index_read.record_leg(work)
     return hits
 
 
@@ -520,14 +519,20 @@ async def _cut_nearest(q: HybridSearchQuery, ch: _CHClient) -> list[ChunkHit]:
     (`vector_index_read.plan`), by a scan of `loom.chunks` elsewhere (`_cut_scan`), a
     namespace the page reads through its clusters or its coded copy among them, so no
     copy is planned for it. The read runs under a query tag of its own, is recorded
-    nowhere and keeps its notes: no row of the answer comes from it. Its statements stop
-    when its task is cancelled (`stops_when_cut`)."""
+    nowhere and keeps its notes: no row of the answer comes from it. Its statements name
+    the vector leg, whose CPU they spend, in a run of their own that no report keeps, so
+    they leave the leg's tier to the reads that rank the page. They stop when its task is
+    cancelled (`stops_when_cut`)."""
     # Imported here: the index read's module reads this one's query, hit and filters.
     from server.knowledge.app import vector_index_read
 
     set_query_tag("knowledge.search.audience_count")
     cut = dataclasses.replace(q, namespaces=q.audience_withheld, audience_withheld=())
-    with degradations.scoped(), stops_when_cut():
+    with (
+        degradations.scoped(),
+        stops_when_cut(),
+        leg_work.search_leg(_leg(q, "knowledge_vector")),
+    ):
         plan = await vector_index_read.plan(cut, ch, copies=False)
         if not plan.indexed:
             return await _cut_scan(cut, ch)
@@ -623,8 +628,9 @@ def rewrite_query(q: HybridSearchQuery) -> HybridSearchQuery:
 
 async def rewrite_search(q: HybridSearchQuery, *, ch: _CHClient | None = None) -> list[ChunkHit]:
     """The rewrite leg: the vector leg ranked by `q.rewrite_vec` (`rewrite_query`). Its
-    read records nothing in the request's report, which the vector leg it runs beside
-    fills: the answer names how that leg ranked, whichever of the two ends last. An
+    read records no ranking in the request's report, which the vector leg it runs beside
+    fills: the answer names how that leg ranked, whichever of the two ends last. Its
+    statements rank the answer too, so their time names the tier with that leg's. An
     additive leg, as the literal one: a failure drops it, names it in `degraded` and
     keeps the search (`rewrite_dropped`). [] without a rewrite vector, before any
     statement."""
