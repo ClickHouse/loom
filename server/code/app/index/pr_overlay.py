@@ -1299,7 +1299,7 @@ async def _merge_index(
         declined = await _declined_calls(repo, org, ns, guessed, [*changed, *moved.values()])
     except Exception as e:  # noqa: BLE001 — the changed files' parsed edges still answer
         return [_index_unread(ov, e)]
-    merged = await asyncio.to_thread(_merged_files, index, declined, changed, moved, ov)
+    merged, raised = await asyncio.to_thread(_merged_files, index, declined, changed, moved, ov)
     if failed := changed.keys() - merged.keys():  # they keep their index rows
         for p in failed:
             ov.unused[p] = NOT_PARSED
@@ -1313,6 +1313,10 @@ async def _merge_index(
     )
     ov.changes_known = True
     ov.misses = {p: m.misses for p, m in merged.items() if m.misses}
+    # a deleted file has no parsed calls to keep in their place: its rows stay hidden, and
+    # the calls it removes are not in `changes`
+    if unlisted := len(raised - changed.keys()):
+        return [f"calls of {unlisted} deleted file(s) not listed as removed"]
     return []
 
 
@@ -1343,12 +1347,14 @@ def _merged_files(
     changed: Mapping[str, _Sent],
     moved: Mapping[str, str],
     ov: PrOverlay,
-) -> dict[str, FileMerge]:
-    """`merge_file` of each replaced file but those it raised for. One not in `changed` is
-    deleted, so it has no text; one in `moved` has its rows under the old path given there."""
+) -> tuple[dict[str, FileMerge], set[str]]:
+    """(`merge_file` of each replaced file but those it raised for, the paths it raised for).
+    One not in `changed` is deleted, so it has no text; one in `moved` has its rows under the
+    old path given there."""
     from server.code.app.symbol.edges import _GRAPH_EDGE_KINDS
 
     out: dict[str, FileMerge] = {}
+    raised: set[str] = set()
     old_paths = set(moved.values())
     for p in index.parser_edges:
         if p not in ov.replaced or p in old_paths:  # its calls did not bind: its rows stay
@@ -1374,7 +1380,8 @@ def _merged_files(
             )
         except Exception as e:  # noqa: BLE001 — per file, never the overlay
             logger.warning("pr_overlay: %s not merged with its index rows: %r", p, e)
-    return out
+            raised.add(p)
+    return out, raised
 
 
 def _indexed_definition(r: Mapping[str, Any]) -> Definition:

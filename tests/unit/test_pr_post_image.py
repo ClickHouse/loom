@@ -2703,6 +2703,30 @@ def test_a_change_that_only_deletes_a_file_hides_its_rows() -> None:
     assert {names[i] for i in ov.gone} == {"pkg.util::load", "pkg.util::store"}
 
 
+@pytest.mark.parametrize("raises", [False, True])
+def test_a_deleted_file_whose_merge_raises_stays_hidden_and_is_counted(
+    monkeypatch: pytest.MonkeyPatch, raises: bool
+) -> None:
+    """Its removed calls are not in `changes`, which the note says; a brief does not."""
+    real = po.merge_file
+
+    def merge(path: str, **kw: Any) -> Any:
+        if raises and path == APP:
+            raise IndexError("merge bug")
+        return real(path, **kw)
+
+    monkeypatch.setattr(po, "merge_file", merge)
+    index = _index()
+    ov = _overlay_of(index, {}, GONE_DIFF.replace(UTIL, APP))
+    assert ov.replaced == {APP} and ov.changes_known
+    run = index.edges[0]["from_symbol_id"]  # the deleted file's calls, from `pkg.app::run`
+    assert po.apply_overlay(index.edges[:2], ov, [run], direction="callees").rows == []
+    removed = [("removed", "pkg.util::load"), ("removed", "pkg.util::store")]
+    assert [(c.change, c.callee) for c in ov.changes] == ([] if raises else removed)
+    assert ov.note == ("calls of 1 deleted file(s) not listed as removed" if raises else "")
+    assert po.brief_note(ov.note) == "" and not po.note_may_change(ov.note)
+
+
 def test_the_deleted_files_past_the_checked_ones_are_hidden_and_counted(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
