@@ -445,9 +445,8 @@ def test_the_vector_leg_orders_todays_vectors_of_the_set_by_distance() -> None:
 
 # The plain filter of namespace `n`, and a scope of `n` that leaves out the rows whose
 # removal `gone` lapsed for the reader and reads label set 7 of the namespace's shadow.
-_PLAIN = LabelScope(targets=("n",))
 _SHADOW = naming.shadow_of("n")
-_LABEL = LabelScope(targets=("n",), unheld={"n": ("gone",)}, shadows={_SHADOW: (7,)})
+_SHADOWED = LabelScope(targets=("n",), unheld={"n": ("gone",)}, shadows={_SHADOW: (7,)})
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -487,7 +486,7 @@ def test_the_stored_vectors_read_answers_a_text_asked_for_that_has_its_vector() 
     asked = ("same", "s1"), ("changed", "c1"), ("other", "o1"), ("removed", "r1")
     held = [(("a", "-", "-", key), sha) for key, sha in (*asked, ("elsewhere", "e1"))]
     held.append((("a", "-", "-", "shadowed"), "h1"))
-    sql, params = store.stored_vectors("o", "m", [0.1] * 3072, held, label=_LABEL)
+    sql, params = store.stored_vectors("o", "m", [0.1] * 3072, held, label=_SHADOWED)
     rows = clickhouse_local.run(setup, sql, params)
     assert sorted(
         (r["memory_key"], r["sha"], round(float(r["value_distance"]), 2)) for r in rows
@@ -517,7 +516,7 @@ def test_a_version_in_the_namespace_and_its_shadow_answers_once() -> None:
     setup = [*clickhouse_local.EMBEDDINGS, put("same", "n"), put("same", _SHADOW)]
     setup.append(put("then", _SHADOW))
     held = [(("a", "-", "-", key), "h") for key in ("same", "then", "none")]
-    sql, params = store.stored_vectors("o", "m", [0.1] * 3072, held, label=_LABEL)
+    sql, params = store.stored_vectors("o", "m", [0.1] * 3072, held, label=_SHADOWED)
     rows = clickhouse_local.run(setup, sql, params)
     assert sorted(r["memory_key"] for r in rows) == ["same", "then"]
 
@@ -557,7 +556,7 @@ async def test_the_stored_vectors_of_a_full_page_are_read_a_form_field_at_a_time
     versions = [(*key, sha) for key, sha in held]
     assert len(ch_params.format_bind_value(versions).encode()) > 128 * 1024
     ch = RecordingCH(strict=False)
-    await store.stored_distances("o", "m", [0.1], held, label=_PLAIN, ch=ch)
+    await store.stored_distances("o", "m", [0.1], held, label=_LABEL, ch=ch)
     bound = [(s.params["keys"], s.params["held"]) for s in ch.calls]
     assert len(bound) > 1
     assert all(ch_params.fits(keys) and ch_params.fits(part) for keys, part in bound)
@@ -567,7 +566,7 @@ async def test_the_stored_vectors_of_a_full_page_are_read_a_form_field_at_a_time
     pairs = [(f"{i:04d}-" + "k" * 300, i) for i in range(500)]
     assert len(ch_params.format_bind_value(pairs).encode()) > 128 * 1024
     ch = RecordingCH(strict=False)
-    await store.shared_stored_distances("o", "m", [0.1], pairs, label=_PLAIN, ch=ch)
+    await store.shared_stored_distances("o", "m", [0.1], pairs, label=_LABEL, ch=ch)
     shared = [(s.params["keys"], s.params["pairs"]) for s in ch.calls]
     assert len(shared) > 1
     assert all(ch_params.fits(keys) and ch_params.fits(part) for keys, part in shared)
@@ -622,7 +621,7 @@ def test_the_shared_stored_vectors_read_answers_the_served_copies_unchanged_sinc
     ]
     asked = ("same", "again", "private", "other", "removed", "elsewhere", "shadowed")
     pairs = [(key, 300) for key in asked]
-    sql, params = store.shared_stored_vectors("o", "m", [0.1] * 3072, pairs, label=_LABEL)
+    sql, params = store.shared_stored_vectors("o", "m", [0.1] * 3072, pairs, label=_SHADOWED)
     rows = clickhouse_local.run(setup, sql, params)
     assert sorted((r["memory_key"], round(float(r["value_distance"]), 2)) for r in rows) == [
         ("same", 0.0),
@@ -660,10 +659,10 @@ def test_the_stored_vectors_reads_pass_by_the_granules_of_other_users(tmp_path: 
         _embeddings("b", "concat('u', toString(number))", "'k'", "private", 8000),
     )
     pairs = [(f"s{i}", 300) for i in (17, 900, 1900)]
-    sql, params = store.shared_stored_vectors("o", "m", [0.1] * 3072, pairs, label=_PLAIN)
+    sql, params = store.shared_stored_vectors("o", "m", [0.1] * 3072, pairs, label=_LABEL)
     assert ch.rows_read(sql, params) < 3000
     held = [(("b", f"u{i}", "-", "k"), "sha") for i in (17, 4000, 7900)]
-    sql, params = store.stored_vectors("o", "m", [0.1] * 3072, held, label=_PLAIN)
+    sql, params = store.stored_vectors("o", "m", [0.1] * 3072, held, label=_LABEL)
     assert ch.rows_read(sql, params) < 3000
 
 
