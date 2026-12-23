@@ -3,9 +3,10 @@ this process: the bot exchanges a person assertion for a member of the group and
 them with no approval page; an unknown address, a person outside the group and a member
 who opted out are refused alike; a member who leaves the group is refused at their next
 request; a member's opt-out and the admin's revoke end the tokens issued, and a personal
-consent still serves a member who opted out; the audit rows hold ids alone; each admin
-answer is cut to the admin's view; erasing the admin who revoked a consent, or the member
-who opted out, deletes their rows; and the admin ops answer as for a missing bot or
+consent still serves a member who opted out; a member's own approval bound to an audience
+ends the group's tokens and exchanges for them alone; the audit rows hold ids alone; each
+admin answer is cut to the admin's view; erasing the admin who revoked a consent, or the
+member who opted out, deletes their rows; and the admin ops answer as for a missing bot or
 consent to anyone without the reach, and setting and revoking one are not served on MCP."""
 
 from __future__ import annotations
@@ -15,13 +16,14 @@ import time
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import jwt as pyjwt
 import pytest
 
 from server.core.ch import sequential_reads
-from tests.integration._delegation import RETURN, World, key_proof, stored_now
+from tests.integration._delegation import CHALLENGE, RETURN, World, key_proof, stored_now
 from tests.integration._delegation import call_op as _op
 from tests.integration._delegation import world as world  # the fixture
 from tests.integration._resources import grant_rows, unique_org
@@ -356,6 +358,42 @@ async def test_a_personal_consent_still_serves_a_member_who_opted_out_of_the_gro
     assert (await _search(w, token, w.ordinary)).status_code == 200
     member = await _member_exchange(w, bot, key, w.ada)
     assert (member.status_code, member.json()["reason"]) == (400, "delegation_required")
+
+
+async def test_a_members_own_approval_bound_to_an_audience_ends_the_groups_reads_for_them(
+    world: World,
+) -> None:
+    """ada and bob are in the group a group consent of the bot covers. Once ada approves the
+    bot herself for the group's audience alone, the group token issued for her before is
+    refused, and a person assertion for her answers as one for an address that names
+    nobody, with a link asking for that audience when the bot sends the consent fields;
+    bob is still read for through the group. `consent.binding_consent` runs on ClickHouse
+    here, for the subject ada's address resolves to."""
+    from server.auth import consent, revocation
+    from tests.integration.test_delegation_audience import _approved
+
+    w = world
+    bot, key, group, _ = await _consented(w)
+    await _group(w, [w.ada, w.bob], group=group)
+    await _grant_bob(w)
+    before = await _member_exchange(w, bot, key, w.ada)
+    assert before.status_code == 200, before.text[:400]
+    token = str(before.json()["access_token"])
+    assert (await _search(w, token, w.ordinary)).status_code == 200
+
+    await _approved(w, bot, [f"group:{group}"])
+    await revocation.refresh()
+    assert (await _search(w, token, w.ordinary)).status_code == 401
+    bound = await _member_exchange(w, bot, key, w.ada)
+    unknown = await _member_exchange(w, bot, key, f"nobody-{uuid.uuid4().hex[:6]}@example.com")
+    assert (bound.status_code, bound.json()["reason"]) == (400, "delegation_required")
+    assert "access_token" not in bound.json() and bound.text == unknown.text
+    fields = {"consent_code_challenge": CHALLENGE, "consent_return_url": RETURN}
+    linked = await _member_exchange(w, bot, key, w.ada, **fields)
+    state = parse_qs(urlsplit(linked.json()["consent_link"]).query)["state"][0]
+    assert consent.read_link(state, now=datetime.now(UTC)).audiences == (f"group:{group}",)
+    bob = await _member_exchange(w, bot, key, w.bob)
+    assert bob.status_code == 200, bob.text[:400]
 
 
 async def test_the_audit_rows_of_a_group_consent_hold_ids_and_no_address(world: World) -> None:

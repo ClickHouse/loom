@@ -1629,6 +1629,10 @@ with 400 `invalid_target` and `reason: audience_not_permitted`, before it spends
 assertion or reads the person, and answers every person alike. A person whose own live
 consent to the bot names audiences gets the `delegation_required` answer, with a link that
 asks for those audiences: a group consent's token would read wider than they consented to.
+Their approval of such a consent ends the group-consent tokens the bot holds for them
+within the revocation refresh (`LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS`, 30 s by default).
+For 900 s after it, plus the JWT leeway, a group token issued for them is refused too,
+should their own consent end that soon.
 No renewal link is answered for a group consent: its org admin renews it. Until every
 replica runs the release that checks the group on each request, the exchange answers 503
 `temporarily_unavailable` with `Retry-After: 30` before either assertion is spent.
