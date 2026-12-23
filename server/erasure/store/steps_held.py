@@ -61,6 +61,7 @@ ADDRESS_TABLES: tuple[str, ...] = (
     "loom.documents",
     "loom.chunks",
     "loom.chunk_terms",
+    "loom.chunk_ivf",
     "loom.document_parses",
     "loom.document_anchors",
     "loom.document_open_marks",

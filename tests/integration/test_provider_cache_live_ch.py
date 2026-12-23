@@ -7,7 +7,7 @@ import pytest
 
 from server.core.repo_base import _default_client
 from server.insights.app.provider_rebuild_page import rebuild_snapshot_page
-from server.insights.store.provider_cache import verify_staged_cache
+from server.insights.store.provider_cache import verify_empty_twin
 from server.insights.store.provider_staging import (
     StagingNames,
     discard_snapshot,
@@ -37,7 +37,7 @@ async def test_cache_rebuild_is_empty_idempotent_and_keeps_live_rows():
             "VALUES (1, 'old-model', 'old-endpoint-cache-entry', 3, [1, 0, 0])"
         )
         with pytest.raises(ValueError, match="incomplete"):
-            await verify_staged_cache(names, schema, snapshot, target, "a" * 64, ch=client)
+            await verify_empty_twin(names, schema, snapshot, target, "a" * 64, ch=client)
         for _ in range(2):
             # A deliberately unusable embedder proves this path needs no provider.
             checkpoint = await rebuild_snapshot_page(
@@ -45,7 +45,7 @@ async def test_cache_rebuild_is_empty_idempotent_and_keeps_live_rows():
             )
             assert checkpoint.done and checkpoint.rows_written == checkpoint.cursor == 0
             assert (
-                await verify_staged_cache(names, schema, snapshot, target, "a" * 64, ch=client) == 0
+                await verify_empty_twin(names, schema, snapshot, target, "a" * 64, ch=client) == 0
             )
         assert (
             await client.query_all("SELECT * FROM loom.embedding_cache FINAL ORDER BY model, key")

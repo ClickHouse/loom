@@ -144,6 +144,7 @@ _DOCUMENTS = frozenset(
         "loom.chunks",
         "loom.chunk_vectors",
         "loom.chunk_terms",
+        "loom.chunk_ivf",
         "pg:loom.knowledge_heads",
     }
 )
@@ -573,6 +574,7 @@ _PATHS: dict[str, PathRule] = {
                 "loom.chunks",
                 "loom.chunk_vectors",
                 "loom.chunk_terms",
+                "loom.chunk_ivf",
                 "loom.discussion_turns",
                 "loom.document_parses",
                 "loom.document_anchors",

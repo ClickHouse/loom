@@ -2140,6 +2140,11 @@ previous build serves. A fleet check can miss an older writer that starts after 
 check. That writer claims only its own namespace and could register the same branch
 twice ([rolling upgrades](../architecture/rolling-upgrades.md), rule 617).
 
+Before rolling back to a build without the coded copy of document vectors, stop every
+process of the newer build and run `TRUNCATE TABLE loom.chunk_ivf`: an erasure the older
+build runs does not reach the copy's rows
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 687).
+
 Redeploy the previous image; with the pair, `./redeploy.sh --rollback`. Before rolling
 back to a build without the document vector index, turn the indexes off and wait until
 their tables are empty: an erasure that build runs does not reach the index's rows. Set

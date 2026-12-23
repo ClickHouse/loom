@@ -41,7 +41,7 @@ def setup(monkeypatch):
         "snapshot_rebuild_manifest": AsyncMock(return_value=manifest),
         "rebuild_snapshot_page": AsyncMock(return_value=runner.BatchCheckpoint(0, 0, True)),
         "verify_reembedded_target": AsyncMock(return_value=2),
-        "verify_staged_cache": AsyncMock(return_value=0),
+        "verify_empty_twin": AsyncMock(return_value=0),
         "verify_staged_prefixes": AsyncMock(return_value=0),
         "prepare_live_table": AsyncMock(side_effect=lambda *args, **kwargs: uuid4()),
         "publish_prepared_table": AsyncMock(),
@@ -99,7 +99,8 @@ async def test_runner_connects_storage_actions_and_journals_before_publication(s
             break
     assert current["state"] == "active"
     assert effects["rebuild_snapshot_page"].await_count == len(REBUILD_TABLES)
-    assert effects["verify_reembedded_target"].await_count == len(REBUILD_TABLES) - 2
+    # The cache and the vector copy are published empty; the prefixes are derived.
+    assert effects["verify_reembedded_target"].await_count == len(REBUILD_TABLES) - 3
     # A raw-passage table is verified with its text column, so a row it staged empty whose
     # text reads as high is accepted; every other table without one.
     text_column = {
@@ -109,7 +110,10 @@ async def test_runner_connects_storage_actions_and_journals_before_publication(s
     assert text_column["memory_chunks"] == "content"
     assert text_column["conversation_embeddings"] == "content_excerpt"
     assert text_column["memory_embeddings"] is None
-    effects["verify_staged_cache"].assert_awaited_once()
+    assert {c.args[0].table for c in effects["verify_empty_twin"].await_args_list} == {
+        "embedding_cache",
+        "chunk_ivf",
+    }
     effects["verify_staged_prefixes"].assert_awaited_once()
     assert effects["prepare_live_table"].await_count == len(REBUILD_TABLES)
     assert effects["publish_prepared_table"].await_count == len(REBUILD_TABLES)
@@ -163,7 +167,7 @@ async def test_failed_cache_verification_never_publishes(setup):
             {"phase": "verify", "table_index": len(REBUILD_TABLES), "manifest": manifest.to_dict()}
         ),
     )
-    effects["verify_staged_cache"].side_effect = ValueError("not empty")
+    effects["verify_empty_twin"].side_effect = ValueError("not empty")
     failed = await runner.run_rebuild_step(current, backend)
     assert failed["state"] == "failed"
     assert failed["error_code"] == "rebuild_verify_failed"
@@ -182,7 +186,7 @@ async def test_an_unread_switch_leaves_the_step_to_run_again_not_failed(setup):
             {"phase": "verify", "table_index": len(REBUILD_TABLES), "manifest": manifest.to_dict()}
         ),
     )
-    effects["verify_staged_cache"].side_effect = customer.SwitchUnread("stale")
+    effects["verify_empty_twin"].side_effect = customer.SwitchUnread("stale")
     assert await runner.run_rebuild_step(current, backend) == current
     assert writes == []  # no checkpoint: the job stays where it was
 

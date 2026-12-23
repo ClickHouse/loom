@@ -38,8 +38,8 @@ The head tables carry all four (`label_scope.LABELLED_TABLES`): `documents`, `me
 `memory_records`, `conversations`, `session_briefs`, `skills`, `knowledge_reports` and
 `working_memory`. A table whose rows a read takes without their head carries
 `label_set_id` and `reach_removed` (`label_scope.DEPENDENT_TABLES`): `chunks`,
-`memory_embeddings`, `memory_chunks`, `conversation_embeddings` and
-`memory_record_fields`. The version histories `memory_versions`,
+`chunk_ivf` (the coded copy of chunk vectors), `memory_embeddings`, `memory_chunks`,
+`conversation_embeddings` and `memory_record_fields`. The version histories `memory_versions`,
 `memory_record_versions` and `session_brief_revisions` carry the head columns their views
 copy (`label_scope.LABELLED_HISTORY`).
 

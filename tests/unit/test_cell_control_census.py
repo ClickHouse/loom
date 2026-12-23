@@ -455,7 +455,7 @@ GENERIC_SQL_EXCLUSIONS = {
         ("prepared_ddl", "CREATE TABLE", "loom.{prepared}"): 1
     },
     "server/insights/store/provider_cache.py": {
-        ("invalidate_staged_cache", "TRUNCATE TABLE", "loom.{names.target}"): 1
+        ("empty_staged_twin", "TRUNCATE TABLE", "loom.{names.target}"): 1
     },
     # A provider rebuild's private copies, by journaled UUID after a publish and by the
     # job's id in name and comment when a failed change is discarded.

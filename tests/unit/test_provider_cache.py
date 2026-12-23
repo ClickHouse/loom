@@ -32,11 +32,17 @@ def plan(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_invalidation_never_truncates_live_cache(plan):
-    args, client, *_ = plan
-    await cache.invalidate_staged_cache(*args, ch=client)
-    client.execute.assert_awaited_once_with(f"TRUNCATE TABLE loom.{args[0].target} SYNC")
-    assert await cache.verify_staged_cache(*args, ch=client) == 0
+@pytest.mark.parametrize("table", ["embedding_cache", "chunk_ivf"])
+async def test_invalidation_never_truncates_live_cache(plan, table):
+    """The cache's twin and the vector copy's are emptied, never the live table."""
+    args, client, source, staged = plan
+    names = StagingNames(args[0].job_id, table)
+    args = (names, *args[1:])
+    source.return_value["comment"] = completion_marker(names, args[1])
+    staged.return_value["comment"] = target_marker(names, args[2], args[4])
+    await cache.empty_staged_twin(*args, ch=client)
+    client.execute.assert_awaited_once_with(f"TRUNCATE TABLE loom.{names.target} SYNC")
+    assert await cache.verify_empty_twin(*args, ch=client) == 0
 
 
 @pytest.mark.asyncio
@@ -54,7 +60,7 @@ async def test_bad_ownership_never_truncates(plan, damage):
     else:
         staged.return_value["comment"] = "another job"
     with pytest.raises(ValueError):
-        await cache.invalidate_staged_cache(*args, ch=client)
+        await cache.empty_staged_twin(*args, ch=client)
     client.execute.assert_not_awaited()
 
 
@@ -64,5 +70,5 @@ async def test_verification_requires_a_confirmed_empty_target(plan, count):
     args, client, *_ = plan
     client.query_one.return_value = count
     with pytest.raises(ValueError, match="incomplete or unknown"):
-        await cache.verify_staged_cache(*args, ch=client)
+        await cache.verify_empty_twin(*args, ch=client)
     client.execute.assert_not_awaited()

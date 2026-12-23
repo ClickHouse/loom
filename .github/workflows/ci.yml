@@ -2181,6 +2181,7 @@ jobs:
           tests/integration/test_vector_search_option.py
           tests/integration/test_vector_method_slots.py
           tests/integration/test_erasure_chunk_vectors.py
+          tests/integration/test_chunk_ivf_rows.py
           tests/integration/test_chunk_terms_worker_ch.py
           tests/integration/test_instance_transfers_pg.py
           tests/integration/test_code_scip_jobs_pg.py

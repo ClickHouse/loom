@@ -249,7 +249,9 @@ NOT_READS: dict[str, frozenset[str]] = {
             "mark_docs_superseded",
             "moves_params",  # the bindings of a statement, no statement
             "moves_parts",  # the bindings of a statement, no statement
+            "moves_revision_params",  # the bindings of a statement, no statement
             "retire_versions",
+            "revision_params",  # the bindings of a statement, no statement
         }
     ),
     "knowledge.store.inspect": frozenset(
@@ -673,6 +675,8 @@ TABLE_MODULES: dict[str, str] = {
     # follows it reaches, a withheld copy too.
     "server/knowledge/store/speaker_matches.py": "erasure",
     "server/knowledge/store/tune.py": "store",
+    # The vector copy's rows of the chunks a write copies, picked as the chunk copy picks.
+    "server/knowledge/store/vector_copy.py": "writer",
     "server/knowledge/store/vector_index.py": "writer",
     "server/knowledge/workers/blob_gc.py": "text",
     "server/knowledge/workers/chunk_terms.py": "text",

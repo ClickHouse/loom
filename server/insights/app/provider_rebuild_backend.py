@@ -12,9 +12,10 @@ from server.insights.app.provider_rebuild_batch import PASSAGE_TABLES, TEXT_COLU
 from server.insights.app.provider_rebuild_page import rebuild_snapshot_page
 from server.insights.app.provider_rebuild_runner import BatchCheckpoint
 from server.insights.app.provider_rebuild_snapshot import snapshot_rebuild_manifest
+from server.insights.domain.provider_rebuild import EMPTY_TWIN_TABLES
 from server.insights.domain.provider_rebuild_manifest import RebuildManifest, RebuildTablePlan
 from server.insights.domain.provider_views import RebuildView
-from server.insights.store.provider_cache import verify_staged_cache
+from server.insights.store.provider_cache import verify_empty_twin
 from server.insights.store.provider_cleanup import cleanup_rebuild_copies
 from server.insights.store.provider_index import reset_derived_index
 from server.insights.store.provider_prefix import verify_staged_prefixes
@@ -105,8 +106,8 @@ class ClickHouseRebuildBackend:
     async def _verify_table(self, manifest: RebuildManifest, table: RebuildTablePlan) -> int:
         names = StagingNames(manifest.job_id, table.table)
         args = (names, _schema(table), table.snapshot_uuid, table.target_uuid, self.fingerprint)
-        if table.table == "embedding_cache":
-            return await verify_staged_cache(*args, ch=self.ch)
+        if table.table in EMPTY_TWIN_TABLES:
+            return await verify_empty_twin(*args, ch=self.ch)
         if table.table == "code_chunks_prefix":
             return await verify_staged_prefixes(
                 manifest,

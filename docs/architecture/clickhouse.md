@@ -639,8 +639,8 @@ differs from the new value. On a lightweight-update server it is an `UPDATE … 
 writes a patch part, under a guard of half the table's
 `max_uncompressed_bytes_in_patches`, and a recalculation folds old patches; elsewhere,
 on a table without the block-number columns a patch part names its rows by
-([migrations](../development/migrations.md#runner-directives)), and on `memory_embeddings`
-and `chunks` where a patch part turns off the codes-first vector read, it is a tagged
+([migrations](../development/migrations.md#runner-directives)), and on `memory_embeddings`,
+`chunks` and `chunk_ivf` where a patch part turns off the codes-first vector read, it is a tagged
 `ALTER … UPDATE` looked for at the next pass. `ch.insert`
 refuses to start an attempt for a batch whose stamps were read longer ago than the
 cache cap, so the delay covers every stamp of the old value. `loom.retention_tables`
@@ -957,7 +957,7 @@ aggregate function included):
 
 | Class           | Columns                                                                                                                                                                        |
 | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `documents`     | `chunks.embedding`                                                                                                                                                             |
+| `documents`     | `chunks.embedding`, `chunk_ivf.embedding` (its coded copy)                                                                                                                     |
 | `memory`        | `memory_embeddings.embedding` and `.memory_key_embedding`, `memory_chunks.embedding`                                                                                           |
 | `code`          | `code_chunks.embedding` (and the table of each `LOOM_CODE_VECTOR_TABLES` label), `code_chunks_prefix.embedding`, `code_summaries.embedding`, `code_answers.question_embedding` |
 | `conversations` | `conversation_embeddings.embedding`, `session_summaries.summary_embedding`                                                                                                     |
@@ -1864,6 +1864,66 @@ turns the memory index off alone by writing `brute_force` over its `method` rows
 ([upgrade procedure](../operations/upgrades.md#upgrade-procedure), step 26): the build
 then drops each partition, as for a document namespace set to `brute_force`.
 
+### The coded copy of document vectors
+
+`chunk_ivf` holds one narrow row for each version of a chunk that carries a vector (an
+`embedding_dim` above 0 and a vector of that length): the chunk's key, its identity
+columns, its label columns, its hidden flag, its retention stamps and its vector, which
+the migrator stores under the `Quantized` codec at the declared width
+([vector storage](#vector-storage)). It is a second column of the `documents` class,
+rebuildable from `chunks`, and no read takes it. The codec refuses a vector of
+another width (code 190), so a chunk stored without a vector has no copy row.
+
+The table sorts by `(org, namespace, embedding_model, set_id, cid, source_uri,
+chunk_idx, doc_version)` in granules of 256 rows, and bloom indexes on `user_id`,
+`source_uri` and `embed_input_sha256` serve the keyed deletes. It is partitioned by
+`part_key`, which no writer sends: its default puts a namespace with no band (`band` 0)
+in one of 64 partitions it shares with other namespaces, and a namespace with a band in
+the 8 partitions from it (`band + cid % 8`), so the number of tenants adds no partition.
+Writes leave `set_id`, `cid` and `band` at 0.
+`tests/unit/test_schema_baseline.py` fails on a table whose partition default places
+each tenant in its own partition, unless it is one of a bounded number of buckets.
+
+**The copy row is written first.** Every statement that writes chunk rows writes their
+copy rows before their index rows and the chunks
+(`server/knowledge/app/chunk_writes.py`). A restore writes none: a retired version keeps
+its copy rows until the retired-version purge deletes them with its chunks.
+
+| What writes chunk rows                                  | Its copy rows, written first                                                                           |
+| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| a batch insert                                          | one insert of the batch's rows that carry a vector                                                     |
+| a move's copy, a re-flag, a rewrite of a version's tags | one `INSERT INTO loom.chunk_ivf SELECT …` over the chunk rows the chunk copy reads that carry a vector |
+
+A failed copy statement fails the write before the index or `chunks` holds anything,
+with a retryable 503 (`BACKEND_UNAVAILABLE`): "The write stopped before any chunk was
+stored: the vector copy of its namespace could not be written. Retry the write." A write
+that went on would leave a live chunk out of the copy. A chunk statement that fails
+after its copy statement leaves copy rows with no live chunk, as it leaves index rows.
+
+**The gate.** An erasure of a build without the table has no step for it. A write
+therefore takes copy rows only once every live replica of the deployment runs migration
+359 (`instances.every_live_replica_at`,
+[rolling upgrades rule 687](rolling-upgrades.md#the-rules)). Until then it takes none,
+unless this process has already seen the gate open, or a namespace it writes has a copy
+slot (`copy/documents` in `chunk_vector_state`) or a state that cannot be read: then
+the write refuses with the same 503 and stores nothing. A workers child writes no
+instance row and reads no replica list, so a process with no recent read of the list
+reads it itself, and that read serves its chunk writes for one live window and opens no
+other gate of the process.
+
+**Removal.** Rows leave by lightweight deletes, never by a partition drop, since a
+partition holds other namespaces' rows. `chunks.delete_versions` deletes a version's
+copy rows after its chunks and before its postings; the retired-version purge and the
+document purge delete them after the chunks they delete; an erasure's
+`chunk_ivf.delete` step deletes a namespace's rows, or a user's by `user_id`, after
+`chunk_terms.erase`, under the legal-hold filter, and again when a hold is released.
+Retention gives the table the TTL of `chunks` (`LOOM_RETENTION_CHUNKS_DAYS` and each
+namespace's `retention_days`), with no warm tier. A restamp rewrites the stamp columns
+by `ALTER UPDATE` and never writes a patch part, which would turn off a codes-first read
+of the table, and no statement updates the vector.
+At an embedding rebuild's publication the table is published empty at the new width
+(`derive_copy`, [provider reconfiguration](provider-reconfiguration.md#rebuild-staging)).
+
 ## Text indexes and lexical search
 
 | Table               | Index                        | Indexed expression      | Tokenizer         | Merged parts                               |
@@ -2464,14 +2524,15 @@ windows.
     AND (embedding_model, source_uri, doc_version) IN {rows:Array(Tuple(String, String, UInt64))}
   ```
 
-  then deletes the postings of the same versions (Postings, below), then runs the same
+  then runs the same delete on `loom.chunk_ivf`, the coded copy of their vectors, then
+  deletes the postings of the same versions (Postings, below), then runs the same
   delete on `loom.chunk_supersessions`. Chunks go first: a supersession row removed
-  while its chunks are readable would make them live through
+  while its chunks or their copies are readable would make them live through
   [the live-chunk predicate](#the-live-chunk-predicate). The supersession rows go last:
   the [postings ranking](#rank-then-read-rows) leaves out the versions the table lists,
   so a version whose postings are stored is not ranked while its row is. A pass that
   stops between two of the statements leaves the supersession rows, and a later pass
-  reads them and sends the three deletes again. When term rows of one statement's
+  reads them and sends the four deletes again. When term rows of one statement's
   versions are stored after their delete, the supersession rows of those versions stay
   as well and the pass record counts them under `postings_kept`. A namespace that holds
   no posting, which the pass reads once a batch, is sent no delete of postings: each is
@@ -2483,13 +2544,13 @@ windows.
   64 KiB a statement.
 
   A pass is bounded three ways. After it reads a batch and before it deletes any of it,
-  it reads `system.mutations` and ends while a mutation of `chunks`,
+  it reads `system.mutations` and ends while a mutation of `chunks`, `chunk_ivf`,
   `chunk_supersessions` or `discussion_turns` is unfinished, and, until it has sent a
   delete of postings that is not waited for, while one of `chunk_terms` is. After that
   delete the postings are left out of the read: its mutation would end the pass that
   sent it. It sends at most 16 lists across every namespace: each delete of turn maps
-  is one, and so is each list of versions, which sends one delete to `chunks` and one
-  to `chunk_supersessions`, and up to two to `chunk_terms`. A pass whose lists run out
+  is one, and so is each list of versions, which sends one delete each to `chunks`,
+  `chunk_ivf` and `chunk_supersessions`, and up to two to `chunk_terms`. A pass whose lists run out
   among a batch's turn maps keeps its cursor before the batch, and the next pass deletes
   the rest of the maps and then the chunks. It
   starts no batch past 80% of its deadline. The cursor is the last key whose deletes
@@ -2557,6 +2618,13 @@ windows.
   removes the postings of such a chunk at its next check, once two reads 120 s apart
   find the version without a chunk. The `chunk_terms.erase` step waits out a fill
   statement that started less than 130 s before it.
+
+- **The coded copy** (`chunk_ivf`) loses its rows by lightweight deletes beside the
+  chunks they copy, never by a partition drop: a partition holds the rows of other
+  namespaces. `chunks.delete_versions` and the two purges delete a version's copy rows
+  after its chunk rows; the `chunk_ivf.delete` step deletes a namespace's rows, or a
+  user's by `user_id`, under the legal-hold filter, and the compaction pass applies the
+  table's deleted mask ([the coded copy](#the-coded-copy-of-document-vectors)).
 
 - **Erasure of `chunk_vectors`** drops partitions and deletes no row one by one. The
   `chunk_vectors.drop` step reads the `_partition_id` of the rows in scope and issues one
