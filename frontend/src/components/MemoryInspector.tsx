@@ -132,6 +132,7 @@ import { useNamespaceRoleRead } from "../lib/namespaceRole";
 import { canCall } from "../lib/canCall";
 import { ACCESS_LOADING, callReason, codeMember } from "../lib/callReason";
 import {
+  anyMark,
   clearedMarks,
   NO_PERSON_HERE,
   outOfDateLines,
@@ -1209,9 +1210,8 @@ export function MemoryInspector({
     if (!detail || stillTrueReason) return;
     const mine = inspection.current;
     const marks = standingMarks(detail);
-    const cleared = clearedMarks(marks);
     const n = upstreamNow.length > 0 ? changedUpstreams(upstreamNow, detail.upstream_changes_more) : 0;
-    const signs = cleared.length > 0 ? stillTrueMessage(detail.actor ?? "", attester, marks) : "";
+    const signs = anyMark(marks) ? stillTrueMessage(detail.actor ?? "", attester, marks) : "";
     const ok = await confirmAction({
       title: STILL_TRUE_TITLE,
       message: n > 0 ? stillTrueLine(n, signs, repoints.ticked) : signs,
@@ -1245,8 +1245,11 @@ export function MemoryInspector({
         );
       if (n > 0 && detail.memory_id && hitRow)
         rememberRow(detail.memory_id, hitRow, "attestation", parseChTime(r.verified_at)?.getTime() ?? 0);
+      // The recheck time moved on only where a read of the row after the attestation says so:
+      // a server a release behind, during a rolling upgrade, attests and leaves the time.
+      const row = await reread();
+      const cleared = clearedMarks({ ...marks, recheck: marks.recheck && !!row?.found && !row.recheck_due });
       toast(n > 0 ? stillTrueDone(n, { cleared, moved }) : stillTrueDoneLine(cleared), "ok");
-      await reread();
     } catch (e) {
       await verifyFailed(e, "Still true failed");
     }

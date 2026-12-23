@@ -251,6 +251,7 @@ describe("MemoryInspector whole-row settles of upstream notes", () => {
     vi.mocked(linkEdge).mockResolvedValue(REPOINTED);
     vi.mocked(api.verifyMemory).mockResolvedValue(ATTESTED);
     const section = await open({ ...FLAGGED, recheck_due: true, recheck_at: "2026-12-01 00:00:00" });
+    vi.mocked(api.getMemory).mockResolvedValue({ ...FLAGGED, recheck_due: false, recheck_at: "2026-12-15 00:00:00" });
     await userEvent.click(within(section).getByRole("button", { name: "Still true" }));
     const message = vi.mocked(confirmAction).mock.calls[0][0].message;
     expect(message).toBe(
@@ -262,6 +263,16 @@ describe("MemoryInspector whole-row settles of upstream notes", () => {
         "ok",
       ),
     );
+  });
+
+  it("leaves the recheck time out of the done line while the read after Still true finds it due", async () => {
+    vi.mocked(linkEdge).mockResolvedValue(REPOINTED);
+    vi.mocked(api.verifyMemory).mockResolvedValue(ATTESTED);
+    const due = { ...FLAGGED, recheck_due: true, recheck_at: "2026-12-01 00:00:00" };
+    const section = await open(due);
+    vi.mocked(api.getMemory).mockResolvedValue({ ...due, version: 4 });
+    await userEvent.click(within(section).getByRole("button", { name: "Still true" }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(U.stillTrueDone(1, { moved: ["assumption/x2"] }), "ok"));
   });
 
   it("verifies nothing when the re-point is refused, and names the refusal", async () => {

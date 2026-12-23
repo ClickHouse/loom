@@ -1201,8 +1201,11 @@ recheck](memory/writing.md#facts-to-recheck)). Its drawer says "Due for a rechec
 {day}: check it at its source, then mark it still true or edit it.", with **Still true**
 and **Edit**. **Still true** asks the same question as on an out-of-date memory, says
 "This signs the memory as checked by you now.", and verifies the text the drawer shows
-without revoking a verification it already has, which confirms the recheck time; the
-drawer then reads "Marked still true; it is no longer due for a recheck." **Verify** (or
+without revoking a verification it already has, which confirms the recheck time. The
+drawer then reads the memory again and says "Marked still true; it is no longer due for a
+recheck." once that read finds it no longer due. A server still on a release before recheck
+times, during an upgrade, attests and leaves the time: the drawer then says "Marked still
+true." alone and still shows the memory as due. **Verify** (or
 **Re-verify**) under **More actions** confirms the recheck time too, and the drawer then
 reads the memory again to show it: a cadence moves on, and a one-off date that passed
 goes. **Pin** restates the value, which confirms the time as well, and the drawer reads

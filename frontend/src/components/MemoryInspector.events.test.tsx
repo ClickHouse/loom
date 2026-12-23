@@ -515,6 +515,18 @@ describe("MemoryInspector recheck due", () => {
     await waitFor(() => expect(screen.queryByRole("region", { name: "Due for a recheck" })).toBeNull());
   });
 
+  // Fails when the done line says the recheck time moved on before a read of the row shows
+  // it: a server a release behind, during a rolling upgrade, attests and leaves the time.
+  it("says only the attestation while the read after Still true still finds the memory due", async () => {
+    vi.mocked(api.verifyMemory).mockResolvedValue(ATTESTED);
+    await openDrawer(DUE);
+    vi.mocked(api.getMemory).mockResolvedValue({ ...DUE, version: 4, verified_at: ATTESTED.verified_at });
+    await userEvent.click(within(due()).getByRole("button", { name: "Still true" }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Marked still true.", "ok"));
+    expect(toast).toHaveBeenCalledTimes(1);
+    expect(due()).toBeVisible();
+  });
+
   it("leaves the memory the drawer moved to when Still true answers after the move", async () => {
     const other: MemoryDetail = {
       ...DUE,
@@ -536,9 +548,8 @@ describe("MemoryInspector recheck due", () => {
     rerender("deploy/window");
     await screen.findByText(other.value as string);
     attest(ATTESTED);
-    await waitFor(() =>
-      expect(toast).toHaveBeenCalledWith("Marked still true; it is no longer due for a recheck.", "ok"),
-    );
+    // No read of the attested row follows, so nothing says its recheck time moved on.
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Marked still true.", "ok"));
     expect(screen.getByText(other.value as string)).toBeVisible();
     expect(screen.queryByText(DUE.value as string)).toBeNull();
   });
@@ -1979,6 +1990,7 @@ describe("MemoryInspector recheck due", () => {
     expect(screen.queryByRole("region", { name: "Due for a recheck" })).toBeNull();
     expect(screen.getAllByRole("button", { name: "Still true" })).toHaveLength(1);
     vi.mocked(api.verifyMemory).mockResolvedValue(ATTESTED);
+    vi.mocked(api.getMemory).mockResolvedValue({ ...DUE, ...CONFIRMED, events: [{ ...MERGED, marks: false }] });
     await userEvent.click(stillTrue(events));
     await waitFor(() =>
       expect(toast).toHaveBeenCalledWith(
@@ -1986,6 +1998,22 @@ describe("MemoryInspector recheck due", () => {
         "ok",
       ),
     );
+  });
+
+  it("names the out-of-date label alone while the read after Still true still finds the memory due", async () => {
+    const events = await open({ ...DUE, events: [{ ...MERGED, marks: true }] });
+    vi.mocked(api.verifyMemory).mockResolvedValue(ATTESTED);
+    vi.mocked(api.getMemory).mockResolvedValue({
+      ...DUE,
+      version: 4,
+      verified_at: ATTESTED.verified_at,
+      events: [{ ...MERGED, marks: false }],
+    });
+    await userEvent.click(stillTrue(events));
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith("Marked still true; the out-of-date label is cleared.", "ok"),
+    );
+    expect(await screen.findByRole("region", { name: "Due for a recheck" })).toBeVisible();
   });
 
   it("shows a viewer Still true and Edit unavailable with the role they need", async () => {
