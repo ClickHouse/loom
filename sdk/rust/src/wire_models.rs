@@ -11126,6 +11126,18 @@ pub struct MemoryGetOutput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub private: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub private_to: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub kind_state: Option<Option<KindState>>,
@@ -11249,6 +11261,12 @@ pub struct MemoryGetOutput {
         deserialize_with = "present_value"
     )]
     pub next: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -12157,6 +12175,10 @@ pub enum MemorySearchHitFactScope {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemorySearchHit {
+    #[serde(default = "default_memory_search_hit_private")]
+    pub private: bool,
+    #[serde(default = "default_memory_search_hit_private_to")]
+    pub private_to: String,
     #[serde(default = "default_memory_search_hit_kind_state")]
     pub kind_state: Option<KindState>,
     #[serde(default = "default_memory_search_hit_origin")]
@@ -12347,6 +12369,8 @@ pub struct MemorySearchOutput {
     pub results: Vec<MemorySearchHit>,
     #[serde(default = "default_memory_search_output_taken_up_results")]
     pub taken_up_results: Vec<MemorySearchHit>,
+    #[serde(default = "default_memory_search_output_private_results")]
+    pub private_results: Vec<MemorySearchHit>,
     #[serde(default = "default_memory_search_output_coverage")]
     pub coverage: Option<Coverage>,
     #[serde(default = "default_memory_search_output_code_note")]
@@ -88019,6 +88043,18 @@ pub struct MemoryBulkGetOutputMemoryGetOutput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub private: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub private_to: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub kind_state: Option<Option<KindState>>,
@@ -88142,6 +88178,12 @@ pub struct MemoryBulkGetOutputMemoryGetOutput {
         deserialize_with = "present_value"
     )]
     pub next: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -94098,6 +94140,10 @@ pub enum MemoryForFileHitFactScope {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemoryForFileHit {
+    #[serde(default = "default_memory_for_file_hit_private")]
+    pub private: bool,
+    #[serde(default = "default_memory_for_file_hit_private_to")]
+    pub private_to: String,
     #[serde(default = "default_memory_for_file_hit_kind_state")]
     pub kind_state: Option<KindState>,
     #[serde(default = "default_memory_for_file_hit_origin")]
@@ -98338,6 +98384,18 @@ pub struct MemoryListEntry {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub private: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub private_to: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub kind_state: Option<Option<KindState>>,
@@ -98700,6 +98758,12 @@ pub struct MemoryListOutput {
     pub next_cursor: Option<String>,
     #[serde(default = "default_memory_list_output_degraded")]
     pub degraded: Vec<String>,
+    #[serde(default = "default_memory_list_output_private_entries")]
+    pub private_entries: Vec<MemoryListEntry>,
+    #[serde(default = "default_memory_list_output_private_total")]
+    pub private_total: Integer,
+    #[serde(default = "default_memory_list_output_private_namespace")]
+    pub private_namespace: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -98944,6 +99008,12 @@ pub struct MemoryListInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub private_to: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub contains: Option<Option<String>>,
@@ -99040,6 +99110,7 @@ impl MemoryListInput {
             cursor: None,
             tags: None,
             tags_every: None,
+            private_to: None,
             contains: None,
             marker: None,
             instruction_state: None,
@@ -99218,6 +99289,10 @@ impl MemoryListInput {
     }
     pub fn tags_every(mut self, tags_every: bool) -> Self {
         self.tags_every = Some(tags_every);
+        self
+    }
+    pub fn private_to(mut self, private_to: impl Into<String>) -> Self {
+        self.private_to = Some(private_to.into());
         self
     }
     pub fn contains(mut self, contains: impl Into<String>) -> Self {
@@ -146626,6 +146701,12 @@ fn default_recall_by_agent_last_at() -> Option<String> {
 fn default_memory_search_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_memory_search_hit_private() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_memory_search_hit_private_to() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_memory_search_hit_kind_state() -> Option<KindState> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -146837,6 +146918,9 @@ fn default_memory_search_hit_entity_via() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_search_output_taken_up_results() -> Vec<MemorySearchHit> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_search_output_private_results() -> Vec<MemorySearchHit> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_memory_search_output_coverage() -> Option<Coverage> {
@@ -159833,6 +159917,12 @@ fn default_memory_extraction_status_mine_output_failed() -> Integer {
 fn default_memory_for_file_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_memory_for_file_hit_private() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_memory_for_file_hit_private_to() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_memory_for_file_hit_kind_state() -> Option<KindState> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -160877,6 +160967,15 @@ fn default_memory_list_output_next_cursor() -> Option<String> {
 }
 fn default_memory_list_output_degraded() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_list_output_private_entries() -> Vec<MemoryListEntry> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_list_output_private_total() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_list_output_private_namespace() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_memory_lock_output_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")

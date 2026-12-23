@@ -61,6 +61,11 @@ from tests.integration._resources import (
     register_rows,
     unique_org,
 )
+from tests.integration.test_private_notes import _Team
+from tests.integration.test_private_notes import team as team  # the fixture
+from tests.integration.test_private_reads import FILE as PRIVATE_NOTE_FILE
+from tests.integration.test_private_reads import READS as PRIVATE_NOTE_READS
+from tests.integration.test_private_reads import unhurried as unhurried  # the fixture
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
@@ -19871,3 +19876,25 @@ def test_an_org_admin_reads_a_widening_to_a_restricted_namespace_without_its_nam
     subjects = [json.loads(row["subject"]) for row in read()]
     counted = {s["kind"]: s["ids"].get(added[s["kind"]][0]) for s in subjects}
     assert counted == {"service_accounts": "1 added", "delegation_consents": "1 added"}
+
+
+@pytest.mark.usefixtures("unhurried")
+@pytest.mark.parametrize("read", list(PRIVATE_NOTE_READS))
+async def test_a_private_note_reaches_no_other_reader_of_the_team_it_is_about(
+    team: _Team, read: str
+) -> None:
+    """Ann's note under the key and file each read asks for, whose text is the canary: the
+    read serves it to Ann, and names neither it nor its being there to the team's admin or
+    to a bot of the organisation that reads every namespace."""
+    op, asked = PRIVATE_NOTE_READS[read]
+    canary = _canary()
+    text = f"{asked.get('query', '')} {canary}".strip()
+    await team.note(
+        memory_key="note/retry-limit", value=text, files=[PRIVATE_NOTE_FILE], agent="helper"
+    )
+    await _in_process.drain()
+    own = await team.ok("ann", op, **asked)
+    assert own.get("private_total") == 1 if read == "count" else canary in json.dumps(own)
+    for who in ("bob", "bot"):
+        seen = json.dumps(await team.ok(who, op, **asked))
+        assert canary not in seen and '"private' not in seen, who

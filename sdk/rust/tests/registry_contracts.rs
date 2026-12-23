@@ -728,6 +728,21 @@ fn memory_list() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "memory.list:degraded"
     );
+    assert_eq!(
+        encoded["private_entries"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.list:private_entries"
+    );
+    assert_eq!(
+        encoded["private_total"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.list:private_total"
+    );
+    assert_eq!(
+        encoded["private_namespace"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.list:private_namespace"
+    );
 }
 #[test]
 fn memory_related() {
@@ -1025,6 +1040,11 @@ fn memory_search() {
         encoded["taken_up_results"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "memory.search:taken_up_results"
+    );
+    assert_eq!(
+        encoded["private_results"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.search:private_results"
     );
     assert_eq!(
         encoded["coverage"],
