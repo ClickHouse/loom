@@ -50,6 +50,7 @@
    "max_pass_live": null,
    "max_pass_seconds": null,
    "name": "governance_journal_drainer",
+   "needs_llm": false,
    "owned_tables": [],
    "pass_callable": {
     "id": "server.workers.governance_journal_drainer:run_pass"
@@ -1803,6 +1804,7 @@
    "max_pass_live": null,
    "max_pass_seconds": null,
    "name": "governance_journal_drainer",
+   "needs_llm": false,
    "owned_tables": [],
    "pass_callable": {
     "id": "server.workers.governance_journal_drainer:run_pass"
@@ -3096,6 +3098,7 @@
    "max_pass_live": null,
    "max_pass_seconds": null,
    "name": "governance_journal_drainer",
+   "needs_llm": false,
    "owned_tables": [],
    "pass_callable": {
     "id": "server.workers.governance_journal_drainer:run_pass"
@@ -5172,6 +5175,7 @@
    "max_pass_live": null,
    "max_pass_seconds": null,
    "name": "governance_journal_drainer",
+   "needs_llm": false,
    "owned_tables": [],
    "pass_callable": {
     "id": "server.workers.governance_journal_drainer:run_pass"
