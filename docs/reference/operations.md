@@ -665,8 +665,8 @@ Fields for every `knowledge` op: [operations/knowledge.md](operations/knowledge.
 | [`knowledge.synthesize`](operations/knowledge.md#knowledgesynthesize) | Complete a task over WHOLE documents, not a search slice: every active chunk of the named documents is read in order, in windows that respect section boundaries, each window is noted once, and the… | viewer | idempotent | no | yes |
 | [`knowledge.update_metadata`](operations/knowledge.md#knowledgeupdate_metadata) | Edit doc-level metadata (title, description, tags, automatic anchors, content checks, the documents it replaces), or confirm that a stale section still holds after its code changed (`confirm`). | writer | idempotent | no | yes |
 | [`knowledge.upsert`](operations/knowledge.md#knowledgeupsert) | Same fields as knowledge.add. | writer | idempotent | no |  |
-| [`knowledge.vector_search_set`](operations/knowledge.md#knowledgevector_search_set) | Set a namespace's document vector search method. | admin | idempotent | no | yes |
-| [`knowledge.vector_search_status`](operations/knowledge.md#knowledgevector_search_status) | Read a namespace's document vector search method and the status of its index. | viewer | read | no |  |
+| [`knowledge.vector_search_set`](operations/knowledge.md#knowledgevector_search_set) | Set the vector search method of one class and scope of a namespace. | admin | idempotent | no | yes |
+| [`knowledge.vector_search_status`](operations/knowledge.md#knowledgevector_search_status) | Read a namespace's vector search method of every class and scope. | viewer | read | no |  |
 
 ### learnings
 

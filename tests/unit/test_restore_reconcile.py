@@ -2680,6 +2680,7 @@ def test_json_prints_the_step_times_alone_on_stdout(
     assert [(s["step"], s["seconds"], s["rows"]) for s in steps] == [
         ("journal_verify", 0.0, 0),
         ("journal_drain", 0.0, 0),
+        ("journal_heads", 0.0, 0),
         ("list", 1.0, 3),
         ("source_cleanup", 3.0, None),
         ("legal_holds", 0.0, 0),
@@ -2709,6 +2710,7 @@ def test_json_prints_the_step_times_before_a_step_that_raises(
     assert [s["step"] for s in steps] == [
         "journal_verify",
         "journal_drain",
+        "journal_heads",
         "list",
         "code_repos_mirror",
         "namespaces_mirror",
@@ -2725,13 +2727,14 @@ def test_json_prints_the_step_times_before_a_step_that_raises(
 
 @pytest.mark.parametrize(
     ("kind", "timed"),
-    [("postgres", []), ("bucket", ["journal_verify", "journal_drain"])],
+    [("postgres", []), ("bucket", ["journal_verify", "journal_drain", "journal_heads"])],
 )
-def test_only_a_run_that_reads_the_journal_times_its_verify_and_drain(
+def test_only_a_run_that_reads_the_journal_times_its_journal_steps(
     monkeypatch: pytest.MonkeyPatch, kind: Literal["bucket", "postgres"], timed: list[str]
 ) -> None:
     """A Postgres restore takes back the journal that Postgres holds and reads none of it:
-    its step times show no verify or drain that did not run. A bucket journal is read."""
+    its step times show no verify, drain or head read that did not run. A bucket journal is
+    read."""
     from server.cli import journal_replay
     from server.core import governance_journal
     from tests.fixtures.governance import MemoryJournalStore

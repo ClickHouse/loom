@@ -16,6 +16,8 @@ from server.cli._ch import connect_declared, disconnect, reads
 from server.core.ch_names import database, qualify, quote
 
 if TYPE_CHECKING:
+    from datetime import datetime
+
     from server.core.object_store import ReplicaRule
     from server.embedding.embedder import SavedEmbedder
 
@@ -1209,6 +1211,7 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
                     "backups",
                     "restore_drill",
                     "vector_copy",
+                    "last_restore",
                 )
             ),
         ]
@@ -1232,7 +1235,37 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
         _doctor_backups_check(settings),
         _doctor_restore_drill_check(settings),
         _doctor_vector_copy_check(settings),
+        _doctor_last_restore_check(settings),
     ]
+
+
+def _doctor_last_restore_check(settings: Any) -> tuple[str, str, str]:
+    """The `last_restore` doctor line: the `restore_recovery_target` readiness check's
+    answer (`restore_state.verdict`) from the same rows, read over HTTP. WARN while the last
+    restore of either store missed its recovery target and no governance backup completed
+    after it, else PASS (also with no restore recorded)."""
+    from server.core import backup_points, deployment_config, restore_state
+
+    json_rows = " FORMAT JSONEachRow"
+
+    def stored(store: str) -> dict[str, Any] | None:
+        sql = deployment_config.READ_SQL + json_rows
+        rows = _doctor_ch_query(settings, sql, {"name": restore_state.row_name(store)})
+        return deployment_config.stored_object(rows[0]) if rows else None
+
+    def backed_up_after(at: datetime) -> bool:
+        after = at.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+        sql = backup_points.FIRST_COMPLETED_SQL + json_rows
+        rows = _doctor_ch_query(settings, sql, {"g": "governance", "after": after})
+        return bool(rows and int(rows[0]["n"]))
+
+    try:
+        rows = {store: stored(store) for store in restore_state.STORES}
+        later = {store: backed_up_after(at) for store, at in restore_state.missed(rows).items()}
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return ("last_restore", WARN, f"could not read the last restore: {e}")
+    ok, detail = restore_state.verdict(rows, later)
+    return ("last_restore", PASS if ok else WARN, detail)
 
 
 def _doctor_backups_check(settings: Any) -> tuple[str, str, str]:

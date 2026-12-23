@@ -58140,6 +58140,7 @@
                 "server_url",
                 "token",
                 "profile",
+                "vector_class",
                 "json"
                ]
               }
@@ -58174,7 +58175,7 @@
                "nargs": null,
                "type": null,
                "required": true,
-               "help": "The namespace whose documents are searched",
+               "help": "The namespace whose methods are read",
                "metavar": null
               },
               {
@@ -58240,6 +58241,29 @@
               },
               {
                "option_strings": [
+                "--class"
+               ],
+               "dest": "vector_class",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": [
+                "documents",
+                "memory",
+                "code",
+                "conversations",
+                "entities",
+                "tracker",
+                "other"
+               ],
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Print this class alone, whatever the namespace holds",
+               "metavar": null
+              },
+              {
+               "option_strings": [
                 "--json"
                ],
                "dest": "json",
@@ -58284,6 +58308,8 @@
                 "server_url",
                 "token",
                 "profile",
+                "vector_class",
+                "scope",
                 "apply",
                 "json"
                ]
@@ -58319,7 +58345,7 @@
                "nargs": null,
                "type": null,
                "required": true,
-               "help": "The namespace whose documents are searched",
+               "help": "The namespace whose method is set",
                "metavar": null
               },
               {
@@ -58390,13 +58416,55 @@
                "default": null,
                "const": null,
                "choices": [
+                "exact",
+                "codes_first",
+                "hnsw",
+                "ivf",
                 "brute_force",
-                "hnsw"
+                "default"
                ],
                "nargs": null,
                "type": null,
                "required": true,
-               "help": "brute_force: compares the query with every chunk; highest recall. hnsw: candidates from a graph index, ranked exactly; approximate, faster on a large namespace, stores the vectors a second time",
+               "help": "exact: a full-precision scan. codes_first: a scan of compressed codes, rescored. hnsw: a graph index; approximate, loaded in memory. ivf: clustered codes. brute_force: the class's scan. default: clear the override, so the scope follows the class default",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--class"
+               ],
+               "dest": "vector_class",
+               "action": "_StoreAction",
+               "default": "documents",
+               "const": null,
+               "choices": [
+                "documents",
+                "memory",
+                "code",
+                "conversations",
+                "entities",
+                "tracker",
+                "other"
+               ],
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The vector class (default: documents)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--scope"
+               ],
+               "dest": "scope",
+               "action": "_StoreAction",
+               "default": "",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The scope: '' for the whole namespace (default), agent:<agent> for one agent's conversations",
                "metavar": null
               },
               {
@@ -58411,7 +58479,7 @@
                "nargs": 0,
                "type": null,
                "required": false,
-               "help": "Set the method",
+               "help": "Set the method after the dry run",
                "metavar": null
               },
               {
@@ -58439,12 +58507,12 @@
            "choices_help": [
             {
              "dest": "status",
-             "help": "Print the namespace's method, the state of its index, the back-fill of its coded copy, the measured trade between the two methods and each vector class's default method (knowledge.vector_search_status).",
+             "help": "Print each vector class's default and, for every class the namespace holds, each scope's method, phase and figures (knowledge.vector_search_status).",
              "metavar": "status"
             },
             {
              "dest": "set",
-             "help": "Set the namespace's method. Without --apply it is a dry run: it prints the trade and any refusal and changes nothing (knowledge.vector_search_set).",
+             "help": "Set the method of one class and scope. It prints a dry run first, what the change costs; only --apply changes it (knowledge.vector_search_set).",
              "metavar": "set"
             }
            ]
@@ -60334,7 +60402,7 @@
         },
         {
          "dest": "vector-search",
-         "help": "A namespace's document vector search method, over a running server.",
+         "help": "A namespace's vector search method per class and scope, over a running server.",
          "metavar": "vector-search"
         },
         {
@@ -70399,7 +70467,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "make again the journal's restrictive changes and the other store's erasures and redactions, ask every document vector index to be built again, and publish (default: dry run)",
+       "help": "make again the journal's restrictive changes and the other store's erasures and redactions, write a governance.restore_not_reapplied audit event for each widening change the restored store lacks, ask every document vector index to be built again, publish, and record the run as the restored store's last_restore row of loom.deployment_config (default: dry run)",
        "metavar": null
       },
       {
@@ -78881,7 +78949,7 @@
     },
     {
      "dest": "reconcile",
-     "help": "After a restore, make again in the restored store the restrictive changes the governance journal holds past each table group's point, listing those it cannot, and the erasures and redactions the other store records, and (after a ClickHouse restore under the Postgres authority) republish in bulk every memory revision ClickHouse may lack. Every document vector index is then built again, and searches scan until each is ready. Stop every server and worker first. Dry run by default.",
+     "help": "After a restore, make again in the restored store the restrictive changes the governance journal holds past each table group's point, listing those it cannot, and the erasures and redactions the other store records, and (after a ClickHouse restore under the Postgres authority) republish in bulk every memory revision ClickHouse may lack. Every document vector index is then built again, and searches scan until each is ready. Each widening change the restored store lacks is listed, and an applied run writes a governance.restore_not_reapplied audit event for each and records its outcome as the restored store's last_restore row of loom.deployment_config. Stop every server and worker first. Dry run by default.",
      "metavar": "reconcile"
     },
     {
