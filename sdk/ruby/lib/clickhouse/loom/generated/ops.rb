@@ -333,6 +333,8 @@ module ClickHouse
         "memory.bulk_get" => OpSpec.new("memory.bulk_get", "memory", "bulk_get", true, true, "viewer", "stable", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace agent user_id session_id run_id memory_keys fields known_as_of as_of stated_dates_only include_per_item].freeze, %w[org namespace agent memory_keys].freeze),
         "memory.bulk_set" => OpSpec.new("memory.bulk_set", "memory", "bulk_set", true, false, "writer", "stable", %w[audience org namespace agent user_id session_id run_id entries contextualize detect_updates include_per_item].freeze, %w[org namespace agent entries].freeze),
         "memory.chain" => OpSpec.new("memory.chain", "memory", "chain", true, true, "viewer", "experimental", %w[audience reply_chars org namespace memory_key direction depth include_per_item].freeze, %w[org namespace memory_key].freeze),
+        "memory.change_request_decide" => OpSpec.new("memory.change_request_decide", "memory", "change_request_decide", true, false, "writer", "experimental", %w[org namespace memory_id fingerprint decision if_version].freeze, %w[org namespace memory_id fingerprint decision if_version].freeze),
+        "memory.change_requests" => OpSpec.new("memory.change_requests", "memory", "change_requests", true, true, "viewer", "experimental", %w[org namespace fresh limit cursor].freeze, %w[org namespace].freeze),
         "memory.changes" => OpSpec.new("memory.changes", "memory", "changes", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace since until agent user_id session_id kinds limit cursor include_per_item].freeze, %w[org namespace since].freeze),
         "memory.clean_up" => OpSpec.new("memory.clean_up", "memory", "clean_up", true, true, "viewer", "experimental", %w[org namespace group limit cursor].freeze, %w[org namespace].freeze),
         "memory.clear" => OpSpec.new("memory.clear", "memory", "clear", true, false, "admin", "stable", %w[org namespace user_id agent confirm_subject].freeze, %w[org namespace confirm_subject].freeze),
@@ -406,6 +408,7 @@ module ClickHouse
         "memory.set_from_messages" => OpSpec.new("memory.set_from_messages", "memory", "set_from_messages", false, false, "writer", "stable", %w[audience org namespace agent user_id session_id run_id messages extra_tags source_class session_values changed_files count_user_corrections served_keys max_tokens judge_extraction record_schema memory_key observation_date llm_cache detect_updates last_messages extraction_instructions coverage_sweep agent_learnings proposed expire_offered_before pipeline_steps valid_at defer include_per_item].freeze, %w[org namespace agent messages].freeze),
         "memory.stack" => OpSpec.new("memory.stack", "memory", "stack", true, true, "viewer", "experimental", %w[audience reply_chars org namespace agent user_id session_id run_id token_budget pinned_limit recent_limit include_knowledge knowledge_top_k seed_query procedure_limit include_per_item].freeze, %w[org namespace agent].freeze),
         "memory.statuses" => OpSpec.new("memory.statuses", "memory", "statuses", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace memory_ids].freeze, %w[org namespace memory_ids].freeze),
+        "memory.suggest_change" => OpSpec.new("memory.suggest_change", "memory", "suggest_change", true, false, "writer", "experimental", %w[org namespace memory_id memory_key action value reason if_version agent session_id run_id].freeze, %w[org namespace].freeze),
         "memory.suggestion_decide" => OpSpec.new("memory.suggestion_decide", "memory", "suggestion_decide", true, false, "writer", "experimental", %w[org namespace ids decision user_id approved_sha256 note].freeze, %w[org namespace ids decision].freeze),
         "memory.suggestions" => OpSpec.new("memory.suggestions", "memory", "suggestions", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace mine since memory_keys workstream count_only fresh limit cursor include_per_item].freeze, %w[org namespace].freeze),
         "memory.sweep_expired" => OpSpec.new("memory.sweep_expired", "memory", "sweep_expired", true, false, "admin", "experimental", %w[org namespace limit dry_run].freeze, %w[org namespace].freeze),
@@ -856,6 +859,7 @@ module ClickHouse
         "memory.bulk_get" => { "reply_offset" => "", "audience" => "audience" }.freeze,
         "memory.bulk_set" => { "audience" => "audience" }.freeze,
         "memory.chain" => { "audience" => "audience" }.freeze,
+        "memory.change_requests" => { "audience" => "audience" }.freeze,
         "memory.changes" => { "reply_offset" => "" }.freeze,
         "memory.consolidate" => { "audience" => "audience" }.freeze,
         "memory.copy_rule.list" => { "reply_offset" => "" }.freeze,
@@ -3269,6 +3273,20 @@ module ClickHouse
           call_op("memory.chain", body, fields, request_options)
         end
 
+        # `memory.change_request_decide` (writer, Idempotency-Key, experimental).
+        # Accept or reject what an agent asked for. Accepting writes the suggested text as
+        # Required: org, namespace, memory_id, fingerprint, decision, if_version.
+        def change_request_decide(body = nil, request_options: nil, **fields)
+          call_op("memory.change_request_decide", body, fields, request_options)
+        end
+
+        # `memory.change_requests` (viewer, read-only, experimental).
+        # What agents ask a person to change on the namespace's pinned and protected memories:
+        # Required: org, namespace.
+        def change_requests(body = nil, request_options: nil, **fields)
+          call_op("memory.change_requests", body, fields, request_options)
+        end
+
         # `memory.changes` (viewer, read-only, experimental).
         # List the keys of a namespace that changed between two record times, how each
         # Required: org, namespace, since.
@@ -3758,6 +3776,13 @@ module ClickHouse
         # Required: org, namespace, memory_ids.
         def statuses(body = nil, request_options: nil, **fields)
           call_op("memory.statuses", body, fields, request_options)
+        end
+
+        # `memory.suggest_change` (writer, Idempotency-Key, experimental).
+        # Ask a person to change a memory that is pinned or protected, after a write to it was
+        # Required: org, namespace.
+        def suggest_change(body = nil, request_options: nil, **fields)
+          call_op("memory.suggest_change", body, fields, request_options)
         end
 
         # `memory.suggestion_decide` (writer, Idempotency-Key, experimental).

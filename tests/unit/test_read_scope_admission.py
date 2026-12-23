@@ -335,6 +335,8 @@ _ACTS_AS_A_USER = [
     # A set-aside changes the caller's own rows: unresolved, it would act as user '-'.
     "memory.set_aside",
     "memory.set_from_messages",
+    # A request counts the session that asks: unresolved, it would count as one of nobody.
+    "memory.suggest_change",
     # A decision sets a kind on the caller's own rows: unresolved, it would act as user '-'.
     "memory.suggestion_decide",
     "memory.touch",

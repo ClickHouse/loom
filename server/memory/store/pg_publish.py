@@ -160,7 +160,7 @@ async def commit(
         admission = replace(admission or Admission(), generations={**held, **added})
     rules = await review_gate.rules_for(rows, writer=writer, ch=None)
     try:
-        with protection_gate.counting_refusals():
+        async with protection_gate.refusals():
             return await pg_memory.commit_versions(
                 rows,
                 # the caller, never the earlier writer a copy carries

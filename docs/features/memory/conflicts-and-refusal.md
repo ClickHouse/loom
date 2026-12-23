@@ -227,9 +227,9 @@ pinned. A pin is a write-time rule, not a ranking hint:
   merged leaves no value or pin for the next one, and repeating it gets the same verdict.
 
 The refusal tells an agent to keep following the pinned memory, to tell its user what it
-would change, and not to save its version under another key. The change is the user's
-decision: on the pinned row, `memory.update` keeps the pin, and a `memory.set` with
-`pinned: true` pins the new value.
+would change or [put the change in front of a person](#asking-for-a-change), and not to
+save its version under another key. The change is the user's decision: on the pinned row,
+`memory.update` keeps the pin, and a `memory.set` with `pinned: true` pins the new value.
 
 ### Protected memories
 
@@ -248,7 +248,8 @@ it. To protect it, a person opens it in the dashboard and presses Verify."
 - **An agent's change is refused** with 423 `LOCKED`, `reason: "memory_protected"`: another
   text, a delete, a retirement, a rename, an unpin, a lower confidence, an earlier expiry
   and the sensitivity `high`, which takes it out of search.
-  Saying the same text again, a use, a tag and a conflict mark pass.
+  Saying the same text again, a use, a tag and a conflict mark pass. The refusal carries
+  the call that [asks a person for the change](#asking-for-a-change).
 - **A call over many memories goes on.** It leaves each protected memory it would change in
   one of those ways and counts it in `skipped_protected`: `memory.apply` (the row answers
   `refused` with the detail `memory_protected`; an `expire` to a later end and a `demote`
@@ -285,6 +286,62 @@ check it and set it again
 ([rolling upgrades](../../architecture/rolling-upgrades.md#the-rules)).
 
 An agent with a shell and a person's login acts as that person.
+
+### Asking for a change
+
+An agent refused on a pinned (409 `PINNED_CONFLICT`) or protected (423 `LOCKED`) memory
+gets a `next` with the refusal: a `memory.suggest_change` call that is complete as it
+stands. Sending it unchanged, over HTTP or MCP, files the request. The memory keeps its
+text, its pin and its protection until a person decides.
+
+- **What it asks.** `next` names the memory, the refused `action` (`text`, `delete`,
+  `retire`, `move`, `unpin`, `unverify`, `lower`, `reject` or `expire`), the new text for
+  `text`, and the version the agent was refused on. A text over 16,000 characters is left
+  out, and the refusal says to add it as `value`. An agent can add a `reason`, up to 1,000
+  characters.
+- **No `next`** is sent to a person or a worker, to a repository's member who writes its
+  team rules without the writer role, for a memory the caller may not read, for a text that
+  no request stores (below), for a write refused because its text is close to a pinned
+  memory under another key, for one memory of a call over many, or before every replica can
+  store a request.
+- **What is refused.** A memory that is neither pinned nor protected answers 409
+  `NOT_PROTECTED`: the agent changes it itself. A text the [blacklist](#refusal-the-blacklist)
+  refuses is refused here too. So is one that was deleted or erased for the memory's user
+  (422, `reason: "forgotten"`), and one that reads as a secret or that would replace the
+  text of a `high` memory (422, `reason: "high_sensitivity"`). A namespace holds 200 open
+  changes, past which a new one answers 429 `CHANGE_REQUEST_LIMIT`; requests sent at the
+  same moment can pass the limit together.
+- **Asks are counted.** Requests for the same text on one memory, whatever their spacing,
+  are one change with `asked` (sessions) and `agents`. A session that asks twice counts
+  once.
+- **A rejected change stays rejected.** The next refusal of the same change carries
+  `rejected_on` and no `next`, and `memory.suggest_change` answers `recorded: false`.
+- **A change that already happened leaves the list**: the memory holds the text, lost its
+  pin, was set aside, deleted or replaced.
+
+`memory.change_requests` lists the memories with open requests, the one asked about last
+first: the text now, each change asked for with its reason, and who changed the memory
+since the agent read it (`changed_by`, `changed_at`). A memory the caller may not read is
+neither listed nor counted. The text of a memory whose sensitivity is `high` is withheld
+(`current.withheld`), with the text and the reason of each request on it; read the memory
+with `memory.get_by_id`. The worklist counts the same memories as `change_request`.
+
+`memory.change_request_decide` is a person's own HTTP call with the writer role; an agent's
+answers 403, and MCP does not serve it. It takes the change's `fingerprint` and the
+memory's `current.version_text`:
+
+- `accept` writes the suggested text as that person's revision and keeps the pin and the
+  protection. It takes `text` alone, and not one that is withheld: any other change is made
+  on the memory, which settles the request.
+- `reject` writes nothing to the memory.
+- When the memory changed after the person read it, the answer is 409 `MEMORY_MOVED` with
+  the memory as it is now, and nothing is written. A pin on another memory of the key or a
+  lock refuses an accept as it refuses that person's own edit, and the request stays open.
+
+Each decision leaves an audit row `memory.change_request` that names the asking agent and
+holds no text. [Erasure](./retention-and-erasure.md) deletes a request with the memory's
+user, the asker, either session or the namespace, and `memory.redact` deletes every
+request on the memory's key.
 
 ### A replaced value's restatements
 

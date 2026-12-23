@@ -3634,6 +3634,41 @@ capture: it notes `user_corrections_record_failed`.
   replica runs the table's migration (`instances.every_live_replica_at`): an older
   replica's erasure has no step for it ([rolling upgrades](rolling-upgrades.md#the-rules)).
 
+## Change requests
+
+What an agent [asks a person to change](../features/memory/conflicts-and-refusal.md#asking-for-a-change)
+on a pinned or protected memory is held in `loom.memory_change_requests`, apart from the
+memory: no read of the memory serves it, and only `memory.change_request_decide`, on a
+person's own call, writes the memory from it.
+
+- **The offer.** The commit's refusal asks `change_requests.explain` for its `next`
+  (`protection_gate.use_next`, set in `server/wiring.py`, since the store imports no
+  handler), and the pin guard asks `change_requests.offer`. A failed read of the requests
+  leaves the refusal as it is. The refused change carries the users of the memory and of
+  the write, and whether either is labelled `high`, so a restore or a copy refused beside a
+  pin never hands back a text its user deleted or one whose reads are audited.
+- **What is stored.** Every row goes through `refusals.publication`, as a
+  [user correction](#user-corrections) does: a text that was deleted is refused, and no row
+  lands after an erasure of the memory's user, the asker, either session or the namespace.
+  A text for a `high` memory, or one that reads as a secret, is refused before that.
+- **One row a session.** The key is the memory, the change (`fingerprint`: a hash of the
+  action and the text with its spacing normalized) and the asker (`requester`: a hash of the
+  actor and the session, run or request). Two agents that ask at once insert two rows, so no
+  count is read and written back. The decision is a row of the same change with no
+  requester.
+- **Open or settled.** A change is open when its last ask is later than its decision, and a
+  rejected one never is. A read compares each open change with the memory's head and leaves
+  out one the memory already shows (`is_settled`), then closes it after the response with a
+  row dated as the last ask: two readers write the same row, a person's decision stands over
+  it, and a later ask opens the change again. The close reads the head again with
+  sequential consistency, since the replica that served the list may hold the ask and not
+  yet the version it was refused on.
+- **The accept** writes through the revision of the row it read, inside the person's own
+  call, so the pin guard, a lock and the refusal list judge it as that person's edit. The
+  decision row follows it: when that insert fails, the memory's own text settles the change.
+- **The fleet.** No row is written until every live replica runs the table's migration
+  ([rolling upgrades](rolling-upgrades.md#the-rules)).
+
 ## Link suggestions
 
 A coding capture's rows get kind and link suggestions that a person accepts or rejects

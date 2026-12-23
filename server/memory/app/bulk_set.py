@@ -1807,7 +1807,8 @@ async def _write_batch(
     while True:
         blacklist_guard.rewind_regex_work(spent)
         try:
-            return await once(input, embedder, retry)
+            with protection.unanswered():
+                return await once(input, embedder, retry)
         except (HeadMoved, protection.MemoryProtectedError) as e:
             if isinstance(e, protection.MemoryProtectedError):
                 # Protected since the pass read its head or the rule: the next one skips it.
