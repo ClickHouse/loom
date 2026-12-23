@@ -528,9 +528,10 @@ class KnowledgeClient:
 
         `labels` names the namespaces the text came from beyond what the run read,
         `[]` for content from outside Loom; `derived_from_run` names a run whose reads
-        it derives from. A service account's upsert that read nothing and sends
-        neither, nor `derived_from`, is refused 422 `derivation_required`. A server a
-        release behind ignores them and the SDK raises `NotAppliedError`."""
+        it derives from. A bot's upsert that read nothing and sends neither, nor
+        `derived_from`, is refused 422 `derivation_required` once every live replica
+        records runs' reads. A server a release behind ignores them and the SDK raises
+        `NotAppliedError`."""
         payload: dict[str, Any] = self._scope()
         payload.update(
             {

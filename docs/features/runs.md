@@ -1329,10 +1329,12 @@ writer's run and what the write declares ([labels](../architecture/labels.md#com
   writer's family, or of a bot that names the writer its companion writer, begun within
   `LOOM_RUN_READS_RETENTION_DAYS`. Any other run answers 422 `derivation_unknown`, one body
   for every case.
-- **`derived_from`** names items the write was built from, `memory:<namespace>/<key>` on
-  the memory writes; an item the writer cannot read adds nothing.
+- **`derived_from`** names items the write was built from, `memory:<namespace>/<key>` or
+  `knowledge:<namespace>/<source_uri>` on the memory writes, and source documents on
+  `knowledge.upsert`; an item the writer cannot read adds nothing.
 - **`labels`** names namespaces the content came from beyond what the run recorded;
-  `labels: []` declares content from outside Loom.
+  `labels: []` declares content from outside Loom. `@me` in `labels` or `derived_from` is
+  the writer's personal collection.
 
 What every reader of the target reaches anyway is dropped. A write whose label is then
 empty is stored and answers `label_checked: true`. No labelled write is stored yet: a

@@ -1257,10 +1257,10 @@ class MemoryClient:
 
         `labels` names the namespaces the value came from beyond what the run
         read, `[]` for content from outside Loom; `derived_from_run` names a
-        run whose reads it derives from. A service account's write that read
-        nothing and sends neither is stored with `label_checked: false`. A
-        set with either is sent alone, never coalesced; a server a release
-        behind ignores them and the SDK raises `NotAppliedError`.
+        run whose reads it derives from. A bot's write that read nothing and
+        sends neither is stored with `label_checked: false`. A set with either
+        is sent alone, never coalesced; a server a release behind ignores them
+        and the SDK raises `NotAppliedError`.
         """
         payload = self._set_payload(
             memory_key,
@@ -1429,7 +1429,11 @@ class MemoryClient:
         instead of conflicting.
 
         Returns the server response, as `set` does: a merged or no-op pin
-        says so in `conflict_verdict` / `noop` (its `version` is 0).
+        says so in `conflict_verdict` / `noop` (its `version` is 0). Unlike
+        `set`, a bot's pin that read nothing and sends neither `labels` nor
+        `derived_from_run` is refused 422 `derivation_required` once every
+        live replica records runs' reads; until then it is stored with
+        `label_checked: false`.
         """
         payload = self._set_payload(
             memory_key,

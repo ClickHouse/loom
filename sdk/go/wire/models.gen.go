@@ -14597,9 +14597,6 @@ type KnowledgeUpdateMetadataOutput struct {
 
 // KnowledgeUpsertInput is the request to knowledge.upsert.
 type KnowledgeUpsertInput struct {
-	DerivedFromRun      *string                     `json:"derived_from_run,omitempty"`
-	Labels              Optional[[]string]          `json:"labels,omitempty"`
-	DerivedFromComplete *bool                       `json:"derived_from_complete,omitempty"`
 	Audience            Optional[string]            `json:"audience,omitempty"`
 	Org                 string                      `json:"org"`
 	Namespace           string                      `json:"namespace"`
@@ -14625,6 +14622,9 @@ type KnowledgeUpsertInput struct {
 	Decisions           *[]string                   `json:"decisions,omitempty"`
 	ChangeNote          *string                     `json:"change_note,omitempty"`
 	ExpectedDraftSHA256 Optional[string]            `json:"expected_draft_sha256,omitempty"`
+	DerivedFromRun      *string                     `json:"derived_from_run,omitempty"`
+	Labels              Optional[[]string]          `json:"labels,omitempty"`
+	DerivedFromComplete *bool                       `json:"derived_from_complete,omitempty"`
 	IncludePerItem      json.RawMessage             `json:"include_per_item,omitempty"`
 }
 
@@ -14634,8 +14634,6 @@ type KnowledgeUpsertOutput struct {
 	DidYouMean           *map[string]string        `json:"did_you_mean,omitempty"`
 	Mirrored             *bool                     `json:"mirrored,omitempty"`
 	Degraded             *[]string                 `json:"degraded,omitempty"`
-	LabelChecked         Optional[bool]            `json:"label_checked,omitempty"`
-	LabelUncheckedReason *string                   `json:"label_unchecked_reason,omitempty"`
 	Audience             Optional[string]          `json:"audience,omitempty"`
 	Outcome              Optional[string]          `json:"outcome,omitempty"`
 	Revision             Optional[int64]           `json:"revision,omitempty"`
@@ -14648,6 +14646,8 @@ type KnowledgeUpsertOutput struct {
 	DraftID              *string                   `json:"draft_id,omitempty"`
 	ContentSHA256        *string                   `json:"content_sha256,omitempty"`
 	LastDecision         Optional[LastDecisionOut] `json:"last_decision,omitempty"`
+	LabelChecked         Optional[bool]            `json:"label_checked,omitempty"`
+	LabelUncheckedReason *string                   `json:"label_unchecked_reason,omitempty"`
 	DocID                string                    `json:"doc_id"`
 	ChunksCreated        int64                     `json:"chunks_created"`
 	ChunksSuperseded     int64                     `json:"chunks_superseded"`
@@ -19162,9 +19162,6 @@ type MemorySetFromMessagesOutput struct {
 
 // MemorySetInput is the request to memory.set.
 type MemorySetInput struct {
-	DerivedFromRun      *string            `json:"derived_from_run,omitempty"`
-	Labels              Optional[[]string] `json:"labels,omitempty"`
-	DerivedFromComplete *bool              `json:"derived_from_complete,omitempty"`
 	Audience            Optional[string]   `json:"audience,omitempty"`
 	Org                 string             `json:"org"`
 	Namespace           string             `json:"namespace"`
@@ -19172,6 +19169,9 @@ type MemorySetInput struct {
 	UserID              *string            `json:"user_id,omitempty"`
 	SessionID           *string            `json:"session_id,omitempty"`
 	RunID               *string            `json:"run_id,omitempty"`
+	DerivedFromRun      *string            `json:"derived_from_run,omitempty"`
+	Labels              Optional[[]string] `json:"labels,omitempty"`
+	DerivedFromComplete *bool              `json:"derived_from_complete,omitempty"`
 	MemoryKey           string             `json:"memory_key"`
 	MemoryType          *string            `json:"memory_type,omitempty"`
 	Value               json.RawMessage    `json:"value"`
@@ -19211,9 +19211,9 @@ type MemorySetOutput struct {
 	DidYouMean               *map[string]string `json:"did_you_mean,omitempty"`
 	Mirrored                 *bool              `json:"mirrored,omitempty"`
 	Degraded                 *[]string          `json:"degraded,omitempty"`
+	Audience                 Optional[string]   `json:"audience,omitempty"`
 	LabelChecked             Optional[bool]     `json:"label_checked,omitempty"`
 	LabelUncheckedReason     *string            `json:"label_unchecked_reason,omitempty"`
-	Audience                 Optional[string]   `json:"audience,omitempty"`
 	Version                  int64              `json:"version"`
 	Pinned                   *bool              `json:"pinned,omitempty"`
 	MemoryID                 *string            `json:"memory_id,omitempty"`

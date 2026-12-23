@@ -15450,12 +15450,6 @@ export interface KnowledgeUpdateMetadataOutput {
 }
 
 export interface KnowledgeUpsertInput {
-  /** A run whose recorded reads this write derives from; they join its label. Default none. */
-  derived_from_run?: string;
-  /** Namespaces the content came from beyond the run's reads; [] for content from outside Loom. */
-  labels?: string[] | null;
-  /** Build the label from derived_from and labels alone. Refused (422 declares_derivation_required) until a release serves it. Default false. */
-  derived_from_complete?: boolean;
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
   org: string;
@@ -15483,14 +15477,16 @@ export interface KnowledgeUpsertInput {
   decisions?: string[];
   change_note?: string;
   expected_draft_sha256?: string | null;
+  /** A run whose recorded reads this write derives from; they join its label. Default none. */
+  derived_from_run?: string;
+  /** Source namespaces beyond the run's reads; [] for content from outside Loom. Default none. */
+  labels?: string[] | null;
+  /** Build the label from derived_from and labels alone. Refused (422 declares_derivation_required) until a release serves it. Default false. */
+  derived_from_complete?: boolean;
   include_per_item?: boolean | "own" | null;
 }
 
 export interface KnowledgeUpsertOutput {
-  /** True when the server computed this write's label; false when it stored the write without one (see label_unchecked_reason); null from a server that does not labe */
-  label_checked?: boolean | null;
-  /** Why label_checked is false: the refusal a later release applies. */
-  label_unchecked_reason?: string;
   audience?: string | null;
   outcome?: "published" | "unchanged" | "conflict" | "deleted" | "updated" | "draft" | null;
   revision?: number | null;
@@ -15503,6 +15499,10 @@ export interface KnowledgeUpsertOutput {
   draft_id?: string;
   content_sha256?: string;
   last_decision?: LastDecisionOut | null;
+  /** True when the server computed this write's label; false when it stored the write without one (see label_unchecked_reason); null from a server that does not labe */
+  label_checked?: boolean | null;
+  /** Why label_checked is false: the refusal a later release applies. */
+  label_unchecked_reason?: string;
   doc_id: string;
   chunks_created: number;
   chunks_superseded: number;
@@ -19446,12 +19446,6 @@ export interface MemoryOwnerReportOutput {
 }
 
 export interface MemorySetInput {
-  /** A run whose recorded reads this write derives from; they join its label. Default none. */
-  derived_from_run?: string;
-  /** Namespaces the content came from beyond the run's reads; [] for content from outside Loom. */
-  labels?: string[] | null;
-  /** Build the label from derived_from and labels alone. Refused (422 declares_derivation_required) until a release serves it. Default false. */
-  derived_from_complete?: boolean;
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
   org: string;
@@ -19461,6 +19455,12 @@ export interface MemorySetInput {
   user_id?: string;
   session_id?: string;
   run_id?: string;
+  /** A run whose recorded reads this write derives from; they join its label. Default none. */
+  derived_from_run?: string;
+  /** Source namespaces beyond the run's reads; [] for content from outside Loom. Default none. */
+  labels?: string[] | null;
+  /** Build the label from derived_from and labels alone. Refused (422 declares_derivation_required) until a release serves it. Default false. */
+  derived_from_complete?: boolean;
   memory_key: string;
   memory_type?: string;
   value: Record<string, unknown> | unknown[] | string | number | boolean;
@@ -19501,11 +19501,11 @@ export interface MemorySetInput {
 }
 
 export interface MemorySetOutput {
+  audience?: string | null;
   /** True when the server computed this write's label; false when it stored the write without one (see label_unchecked_reason); null from a server that does not labe */
   label_checked?: boolean | null;
   /** Why label_checked is false: the refusal a later release applies. */
   label_unchecked_reason?: string;
-  audience?: string | null;
   version: number;
   pinned?: boolean;
   memory_id?: string;

@@ -29713,9 +29713,6 @@ class ConfirmResultOut(TypedDict, total=False):
 class KnowledgeUpsertInput(TypedDict, total=False):
     "The fields of knowledge.add, and what the write declares it came from beside what its"
 
-    derived_from_run: NotRequired[str]
-    labels: NotRequired[Optional[list[str]]]
-    derived_from_complete: NotRequired[bool]
     audience: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
@@ -29741,15 +29738,15 @@ class KnowledgeUpsertInput(TypedDict, total=False):
     decisions: NotRequired[list[str]]
     change_note: NotRequired[str]
     expected_draft_sha256: NotRequired[Optional[str]]
+    derived_from_run: NotRequired[str]
+    labels: NotRequired[Optional[list[str]]]
+    derived_from_complete: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeUpsertBody(TypedDict, total=False):
     "The fields of knowledge.add, and what the write declares it came from beside what its"
 
-    derived_from_run: NotRequired[str]
-    labels: NotRequired[Optional[list[str]]]
-    derived_from_complete: NotRequired[bool]
     audience: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -29775,12 +29772,13 @@ class KnowledgeUpsertBody(TypedDict, total=False):
     decisions: NotRequired[list[str]]
     change_note: NotRequired[str]
     expected_draft_sha256: NotRequired[Optional[str]]
+    derived_from_run: NotRequired[str]
+    labels: NotRequired[Optional[list[str]]]
+    derived_from_complete: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeUpsertOutput(TypedDict, total=False):
-    label_checked: NotRequired[Optional[bool]]
-    label_unchecked_reason: NotRequired[str]
     audience: NotRequired[Optional[str]]
     outcome: NotRequired[
         Optional[Literal["published", "unchanged", "conflict", "deleted", "updated", "draft"]]
@@ -29795,6 +29793,8 @@ class KnowledgeUpsertOutput(TypedDict, total=False):
     draft_id: NotRequired[str]
     content_sha256: NotRequired[str]
     last_decision: NotRequired[Optional["LastDecisionOut"]]
+    label_checked: NotRequired[Optional[bool]]
+    label_unchecked_reason: NotRequired[str]
     doc_id: Required[str]
     chunks_created: Required[int]
     chunks_superseded: Required[int]
@@ -35375,9 +35375,6 @@ class OwnerUsageRow(TypedDict, total=False):
 
 
 class MemorySetInput(TypedDict, total=False):
-    derived_from_run: NotRequired[str]
-    labels: NotRequired[Optional[list[str]]]
-    derived_from_complete: NotRequired[bool]
     audience: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
@@ -35385,6 +35382,9 @@ class MemorySetInput(TypedDict, total=False):
     user_id: NotRequired[str]
     session_id: NotRequired[str]
     run_id: NotRequired[str]
+    derived_from_run: NotRequired[str]
+    labels: NotRequired[Optional[list[str]]]
+    derived_from_complete: NotRequired[bool]
     memory_key: Required[str]
     memory_type: NotRequired[str]
     value: Required[Union[dict[str, Any], list[Any], str, int, float, bool]]
@@ -35419,9 +35419,6 @@ class MemorySetInput(TypedDict, total=False):
 
 
 class MemorySetBody(TypedDict, total=False):
-    derived_from_run: NotRequired[str]
-    labels: NotRequired[Optional[list[str]]]
-    derived_from_complete: NotRequired[bool]
     audience: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -35429,6 +35426,9 @@ class MemorySetBody(TypedDict, total=False):
     user_id: NotRequired[str]
     session_id: NotRequired[str]
     run_id: NotRequired[str]
+    derived_from_run: NotRequired[str]
+    labels: NotRequired[Optional[list[str]]]
+    derived_from_complete: NotRequired[bool]
     memory_key: Required[str]
     memory_type: NotRequired[str]
     value: Required[Union[dict[str, Any], list[Any], str, int, float, bool]]
@@ -35463,9 +35463,9 @@ class MemorySetBody(TypedDict, total=False):
 
 
 class MemorySetOutput(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
     label_checked: NotRequired[Optional[bool]]
     label_unchecked_reason: NotRequired[str]
-    audience: NotRequired[Optional[str]]
     version: Required[int]
     pinned: NotRequired[bool]
     memory_id: NotRequired[str]

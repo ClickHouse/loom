@@ -1,13 +1,15 @@
-"""A write's label from the run records and label state in a real ClickHouse
+"""A write's label from the run records, grants and label state in a real ClickHouse
 (`server.memory.app.labels.label_for_write`): a run the writer may not cite is refused in
 one body whatever the reason, a companion writer cites its bot's run, a mirror or too many
-namespaces refuse the write, and a run that read nothing declares content from outside
-Loom."""
+namespaces refuse the write, what everyone in the org reads leaves the label and its
+width, a run that read nothing declares content from outside Loom, and a person's write
+is stored unlabelled."""
 
 from __future__ import annotations
 
+import time
 from collections.abc import AsyncIterator
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -18,7 +20,7 @@ from server.core import ch
 from server.core.datetimes import naive_utc_now
 from server.core.errors import DerivationUnknownError, DerivedFromMirrorError, LabelTooWideError
 from server.memory.app import labels, run_reads
-from server.memory.domain.labels import Claims, principal_of
+from server.memory.domain.labels import Claims, Evidence, LabelSet, compute, principal_of
 from server.observability import run_context
 from tests.integration._resources import unique_org
 
@@ -42,6 +44,8 @@ async def client(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
     connected = CHClient()
     await connected.connect()
     monkeypatch.setattr(ch, "get_client", lambda: connected)
+    # The write path's modules call the module's own `get_client`.
+    monkeypatch.setattr(ch, "_ch", connected)
     monkeypatch.setattr(run_context, "claimed_run", lambda: "")
     monkeypatch.setattr(run_context, "current_session_run", lambda: "")
     monkeypatch.setattr(machines, "get", _no_machine)
@@ -125,3 +129,81 @@ async def test_a_persons_reads_label_nothing(client: Any) -> None:
     await _read(org, "tok:jti-p::", PERSON, *(f"repo{i:02}" for i in range(20)))
     got = await _label(org, PERSON)
     assert got.checked and got.entries == ()
+
+
+async def _granted_to_everyone(org: str, names: list[str]) -> None:
+    """Collections of `org`, each granted to everyone in it, as collection.create and
+    grants.create write them."""
+    from server.core import grant_cache
+    from server.identity.store import collections as collections_repo
+    from server.identity.store import grants as grants_repo
+
+    for n in names:
+        await collections_repo.write(collections_repo.collection_row(org, n))
+    await grant_cache.changed(org, kind=grant_cache.COLLECTIONS)
+    now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    await grants_repo.insert_rows(
+        [
+            {
+                "org": org,
+                "namespace": n,
+                "subject": "everyone",
+                "role": "viewer",
+                "status": "active",
+                "pending_role": None,
+                "pending_since": None,
+                "granted_at": now,
+                "granted_by": "user:admin@example.com",
+                "revoked_at": None,
+                "version": time.time_ns(),
+            }
+            for n in names
+        ]
+    )
+
+
+async def test_reads_everyone_in_the_org_reaches_leave_the_label(client: Any) -> None:
+    org = unique_org("labels")
+    everyone = [f"col-all{i:02}" for i in range(10)]
+    restricted = [f"r{i:02}" for i in range(10)]
+    await _granted_to_everyone(org, everyone)
+    await _read(org, "tok:jti-x::", X, *everyone, *restricted)
+    ctx = labels.WriteContext(org, "c", EXPERIMENTAL, None, X, "")
+    facts = await labels.target_facts(ctx, [*everyone, *restricted])
+    read = Evidence(
+        token_run=tuple(f"{n}#0" for n in (*everyone, *restricted)), token_recorded=True
+    )
+    got = compute(read, facts, "bot", "service_account", max_namespaces=16)
+    assert isinstance(got, LabelSet)
+    assert got.entries == tuple(f"{n}#0" for n in restricted)
+    assert got.reach_removed == tuple(f"{n}#0:everyone" for n in everyone)
+    # Twenty reads, ten of them inside the width: refused only because nothing labelled
+    # is stored yet.
+    with pytest.raises(LabelTooWideError) as e:
+        await _label(org, X)
+    assert (e.value.extra["cause"], e.value.extra["namespaces"]) == ("unstored", restricted)
+
+
+async def test_a_persons_write_after_its_reads_is_stored_unlabelled(
+    client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import server.memory.store as memory_repo
+    from server.identity.app.request_scope import request_scope
+    from server.memory.api.models_crud import MemorySetInput
+    from server.memory.app import write
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    org = unique_org("labels")
+    await _read(org, "tok:jti-p::", PERSON, *(f"repo{i:02}" for i in range(20)))
+    ctx = labels.WriteContext(org, "c", OPERATIONS_BY_NAME["memory.set"], None, PERSON, "")
+    monkeypatch.setattr(labels.WriteContext, "current", classmethod(lambda cls, *_: ctx))
+    body = MemorySetInput(
+        org=org, namespace="c", agent="a", memory_key="plan", value="ship on friday", tags=["t"]
+    )
+    out = await write.handle_memory_set_op(body)
+    assert (out.label_checked, out.label_unchecked_reason) == (True, "")
+    identity = memory_repo.Identity(org=org, namespace="c", agent="a")
+    row = await memory_repo.get_by_key(identity, "plan", scope=request_scope())
+    assert row is not None and row.memory_id == out.memory_id
+    assert (row.value, list(row.tags)) == ("ship on friday", ["t"])
+    assert (list(row.input_namespaces), list(row.reach_removed)) == ([], [])

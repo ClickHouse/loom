@@ -619,8 +619,8 @@ async def _audit_set_receipt(
     actor: str,
 ) -> None:
     """A committed point write's receipt, never its value, and of a `high` one no hash
-    (`sensitivity.receipt_hash`): with the write's label fields when its wire handler
-    computed one, and the references it cited."""
+    (`sensitivity.receipt_hash`): with the write's label fields, and the references it
+    cited, when its wire handler computed one."""
     from server.memory.app import labels
     from server.observability import audit as _audit_mod
 
@@ -641,7 +641,7 @@ async def _audit_set_receipt(
                 "source_class": source_class,
                 "verdict": verdict,
                 "pinned": bool(input.pinned),
-                **labels.audit_fields(input._label, input.derived_from or ()),
+                **labels.audit_fields(input._label),
             },
             **destination,
         )

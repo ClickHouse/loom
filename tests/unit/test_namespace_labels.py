@@ -639,3 +639,31 @@ async def test_no_fallback_of_the_op_gate_admits_a_namespace_with_a_default_labe
         await member_writes.authorize_op(auth, op, org=ORG, namespace=HIDDEN)
     assert str(refused.value) == authz._missing_words(auth, op.required_role, ORG, HIDDEN)
     assert asked == []
+
+
+# --- the grant facts of a write's removals ----------------------------------------------
+
+
+@pytest.mark.usefixtures("hidden")
+async def test_grant_facts_tell_org_readable_code_from_collections_granted_to_everyone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.auth import sharing
+
+    async def audience_collections(org: str, principals: Any) -> set[str]:
+        assert list(principals) == ["everyone"]
+        return {"col-all", "col-other"}
+
+    async def org_readable(org: str, namespace: str) -> bool:
+        return namespace == "code-a"
+
+    async def no_incarnations(org: str, names: Any) -> dict[str, int]:
+        return {}
+
+    monkeypatch.setattr(namespace_labels, "_incarnations", no_incarnations)
+    monkeypatch.setattr(sharing, "audience_collections", audience_collections)
+    monkeypatch.setattr(authz, "is_org_readable_code_namespace", org_readable)
+    facts = await namespace_labels.grant_facts(ORG, HIDDEN, ["col-all", "code-a", "r1"])
+    assert facts.default_label == {"hr"}
+    assert facts.granted_everyone == {"col-all", "code-a"}
+    assert facts.org_readable == {"code-a"}

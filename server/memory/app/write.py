@@ -16,12 +16,7 @@ from server.core import label_scope, org_quota, pg
 from server.core.background import gather_or_cancel
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
-from server.core.errors import (
-    ChecksRequiredError,
-    KeyInUseError,
-    PrivateUnavailableError,
-    ValidationError,
-)
+from server.core.errors import ChecksRequiredError, LoomServerError, ValidationError
 from server.core.hashing import served_content_sha256
 from server.core.hashing import sha256_value as _content_sha256
 from server.core.nesting import MAX_NESTING, nests_past
@@ -280,15 +275,12 @@ def _pinned_dry_run_output(
 
 
 async def handle_memory_set_op(input: MemorySetInput) -> MemorySetOutput:
-    """memory.set over the wire: the write's label is computed once, from the caller's
-    reads and declarations, before any lock or retry, and rides the input to the audit
-    receipt as the citations do."""
-    input._label = await write_label(input, MEMORY_SET)
-    out = await handle_memory_set(input)
-    return out.model_copy(update=labels.reply_fields(input._label))
+    """memory.set over the wire: the write's label is computed first (`handle_memory_set`
+    with `labelled`)."""
+    return await handle_memory_set(input, labelled=True)
 
 
-async def write_label(input: MemorySetInput, op: str) -> LabelSet:
+async def _write_label(input: MemorySetInput, op: str) -> LabelSet:
     """The label of a memory.set or memory.pin write (`labels.label_for_write`)."""
     ctx = labels.WriteContext.current(input.org, input.namespace, op)
     refs = [labels.parse_ref(r) for r in input.derived_from or ()]
@@ -296,7 +288,11 @@ async def write_label(input: MemorySetInput, op: str) -> LabelSet:
 
 
 async def handle_memory_set(
-    input: MemorySetInput, *, op: str = MEMORY_SET, retry_what: str = "the write"
+    input: MemorySetInput,
+    *,
+    op: str = MEMORY_SET,
+    retry_what: str = "the write",
+    labelled: bool = False,
 ) -> MemorySetOutput:
     """Count the write outcome for every terminal shape, then delegate; a write that stored
     a row flags its namespace's scan ceiling (`scan_ceiling.flag_write`).
@@ -304,29 +300,24 @@ async def handle_memory_set(
     Successful shapes are counted inside `_handle_memory_set` where the conflict
     verdict is known. Failures are counted here so a branch added later cannot
     silently stop being counted: mapped codes get their specific outcome, an
-    unmapped 4xx, a refused body and a required suite's refusal are `rejected`, and
-    anything else — including the non-HTTPException failures a ClickHouse outage
-    actually raises — is `error`.
+    unmapped 4xx (an HTTPException or a Loom error, a refused body among them) and a
+    required suite's refusal are `rejected`, and anything else — including the driver
+    failures a ClickHouse outage actually raises — is `error`.
 
     The write's ontology notes are read before it writes anything (`write_notes`) and
     answered only when it states its relations on a row (`_states_facts`), which a dry run
     never does, so it reads none.
+
+    `labelled` (the wire handlers) computes the write's label first, once, before any
+    lock or retry, so a refusal of the label is counted as the write's own are. The label
+    rides the input to the audit receipt, and the answer says whether it was computed.
     """
     relations = () if input.dry_run else input.relations
     (notes,) = await write_notes.for_writes(input.org, input.namespace, [relations])
     try:
+        if labelled:
+            input._label = await _write_label(input, op)
         out = await _handle_memory_set(input, op=op, retry_what=retry_what)
-    except HTTPException as e:
-        code = e.detail.get("code", "") if isinstance(e.detail, dict) else ""
-        outcome = _WRITE_OUTCOME_BY_ERROR_CODE.get(str(code))
-        if outcome is None:
-            # Classify an UNMAPPED shape on the HTTP status, not the code string. A 4xx is
-            # still a caller/policy refusal even when its code is not one of the four we map;
-            # only 5xx is infrastructure, so a policy problem never points the operator at
-            # infrastructure.
-            outcome = "rejected" if 400 <= e.status_code < 500 else _WRITE_OUTCOME_UNMAPPED
-        count_write(outcome)
-        raise
     except protection.MemoryProtectedError:
         count_write("protected")
         raise
@@ -336,8 +327,17 @@ async def handle_memory_set(
         count_write("rejected")
         e.mark_value_carried()
         raise
-    except (ValidationError, PrivateUnavailableError, KeyInUseError):
-        count_write("rejected")  # a body the write refuses is the caller's to fix
+    except (HTTPException, LoomServerError) as e:
+        detail = e.detail if isinstance(e, HTTPException) else e.to_detail()
+        code = detail.get("code", "") if isinstance(detail, dict) else ""
+        outcome = _WRITE_OUTCOME_BY_ERROR_CODE.get(str(code))
+        if outcome is None:
+            # Classify an UNMAPPED shape on the HTTP status, not the code string. A 4xx is
+            # still a caller/policy refusal even when its code is not one of the four we map;
+            # only 5xx is infrastructure, so a policy problem never points the operator at
+            # infrastructure.
+            outcome = "rejected" if 400 <= e.status_code < 500 else _WRITE_OUTCOME_UNMAPPED
+        count_write(outcome)
         raise
     except Exception:
         # Infrastructure failures do NOT arrive as HTTPException: server/core/ch.py raises driver
@@ -351,9 +351,12 @@ async def handle_memory_set(
     # A first write that registered the name with no owner says who completes it.
     if ownerless := ownerless_advisory(input.org, input.namespace):
         out.advisories = [*out.advisories, ownerless]
+    label = input._label
     if not out.noop:  # a merge or a dry run stores nothing
         scan_ceiling.flag_write(input.org, input.namespace)
-    return out
+        if label is not None:
+            labels.count_stored(op, label)
+    return out if label is None else out.model_copy(update=labels.reply_fields(label))
 
 
 async def _set_resolve_type(input: MemorySetInput) -> tuple[MemorySetInput, str, str]:

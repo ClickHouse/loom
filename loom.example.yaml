@@ -1394,9 +1394,8 @@ settings:
   # run_reads_retention_days: 30
 
   # Namespaces one write's label may name after its removals (the target, its default
-  # label, what the public or everyone in the org reaches); a person entry counts as
-  # one. A wider label is refused (label_too_wide) rather than stored for almost nobody.
-  # [live]
+  # label, what the public or everyone in the org reaches). A wider label is refused
+  # (label_too_wide) rather than stored for almost nobody. [live]
   # write_label_max_namespaces: 16
 
   # --- timeouts, budgets and caches ---

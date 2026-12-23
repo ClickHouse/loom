@@ -15,7 +15,8 @@ from pydantic import BaseModel, Field, StringConstraints
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.operations.base import MCP_HIDDEN
 
-# The references one write may cite, as the documents' own `derived_from` bound.
+# The references one memory write may cite: a fixed bound, the default of the documents'
+# `knowledge_derived_from_max`.
 DERIVED_FROM_REFS_MAX: Final = 50
 # The namespaces `labels` may name: write_label_max_namespaces' upper bound.
 LABELS_MAX: Final = 64
@@ -47,8 +48,8 @@ class LabelFields(BaseModel):
         default=None,
         max_length=LABELS_MAX,
         description=(
-            "Namespaces the content came from beyond the run's reads; [] for content from "
-            "outside Loom."
+            "Source namespaces beyond the run's reads; [] for content from outside Loom. "
+            "Default none."
         ),
     )
     derived_from_complete: bool = Field(

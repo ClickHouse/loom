@@ -226,7 +226,7 @@ Authentication, tokens and identity providers.
 | `LOOM_IDENTITY_MEMBERS_IN_PER_MINUTE` | `int` | `60` | live | Membership checks one caller may make: a burst of this many, then this many a minute, split across server copies (at least one each); past it 429. An unreadable limiter refuses. |
 | `LOOM_LABEL_REMOVALS_MAX` | `int` | `10000` | live | Removal entries of one org a read loads to decide which labelled rows to hide. Past it every row that carries a removal is hidden from every reader (fails closed). |
 | `LOOM_RUN_READS_RETENTION_DAYS` | `int` | `30` | live | Days a run's record of the namespaces it read is kept: a run begun within it may be continued (`run.begin` `parent_run`), and an older one reads as unknown. Rows carry their expiry from the write, so a change applies to rows written after it. |
-| `LOOM_WRITE_LABEL_MAX_NAMESPACES` | `int` | `16` | live | Namespaces one write's label may name after its removals (the target, its default label, what the public or everyone in the org reaches); a person entry counts as one. A wider label is refused (label_too_wide) rather than stored for almost nobody. |
+| `LOOM_WRITE_LABEL_MAX_NAMESPACES` | `int` | `16` | live | Namespaces one write's label may name after its removals (the target, its default label, what the public or everyone in the org reaches). A wider label is refused (label_too_wide) rather than stored for almost nobody. |
 
 ### Timeouts, budgets and caches
 

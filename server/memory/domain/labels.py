@@ -215,7 +215,8 @@ class LabelSet:
     ('<ns>#<inc>:<rule>') of what the removal rules dropped, the writer rule and kind, the
     declaration it rests on (`external` for content from outside Loom), whether it was
     computed (`checked`; false with `unchecked_reason` when the write is stored without
-    one), and the run it cites."""
+    one), and the run and items it cites (`memory:<ns>/<key>`, `knowledge:<ns>/<uri>`),
+    which the write's audit row keeps."""
 
     entries: tuple[str, ...]
     reach_removed: tuple[str, ...]
@@ -225,6 +226,7 @@ class LabelSet:
     checked: bool = True
     unchecked_reason: str = ""
     derived_from_run: str = ""
+    derived_from: tuple[str, ...] = ()
 
     @property
     def label_set_id(self) -> int:
@@ -233,7 +235,7 @@ class LabelSet:
 
     @property
     def names(self) -> tuple[str, ...]:
-        """The entries' namespaces, as a row's `input_namespaces` names them."""
+        """The namespaces of the entries, sorted, as a refusal or an answer names them."""
         return tuple(sorted({ns_of(e) for e in self.entries}))
 
 

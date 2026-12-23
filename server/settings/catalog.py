@@ -1064,8 +1064,8 @@ class AuthSettings(BaseModel):
     # their expiry from the write, so a change applies to rows written after it.
     run_reads_retention_days: Annotated[int, LIVE] = Field(default=30, ge=1, le=365)
     # Namespaces one write's label may name after its removals (the target, its default
-    # label, what the public or everyone in the org reaches); a person entry counts as
-    # one. A wider label is refused (label_too_wide) rather than stored for almost nobody.
+    # label, what the public or everyone in the org reaches). A wider label is refused
+    # (label_too_wide) rather than stored for almost nobody.
     write_label_max_namespaces: Annotated[int, LIVE] = Field(default=16, ge=1, le=64)
 
     # ---- timeouts, budgets and caches ----

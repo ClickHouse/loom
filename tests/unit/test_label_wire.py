@@ -113,12 +113,16 @@ def test_mcp_lists_labels_alone_except_on_the_coding_tier(toolset: str, listed: 
     assert not {"derived_from", "derived_from_run", "derived_from_complete"} & set(props)
 
 
-def test_the_ops_that_take_label_fields_store_content() -> None:
+def test_the_ops_that_take_label_fields_compute_the_label() -> None:
     labelled = {
-        op.name
+        op.name: op.handler.__name__
         for op in OPERATIONS_BY_NAME.values()
-        if "labels" in op.input_model.model_fields
-        and "label_checked" in op.output_model.model_fields
+        if "derived_from_run" in op.input_model.model_fields
+        or "label_checked" in op.output_model.model_fields
     }
-    assert labelled == {"memory.set", "memory.pin", "knowledge.upsert"}
-    assert labelled == {op.name for op in OPERATIONS_BY_NAME.values() if op.stores_content}
+    # Each one's wire handler computes the label; none takes the fields and ignores them.
+    assert labelled == {
+        "memory.set": "handle_memory_set_op",
+        "memory.pin": "handle_memory_pin_op",
+        "knowledge.upsert": "handle_knowledge_upsert_op",
+    }

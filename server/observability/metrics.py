@@ -1063,8 +1063,8 @@ def _init_run_instruments(meter: Any) -> None:
         description="Rows written to runs' records of the namespaces they read",
         unit="1",
     )
-    # Bots' writes on a stable op stored without a label because they declared no
-    # derivation and their run read nothing (`label_unchecked_reason`), by op.
+    # Bots' writes stored without a label because they declared no derivation and their
+    # runs read nothing (`label_unchecked_reason`), by op.
     _write_derivation_missing = meter.create_counter(
         name="loom.write.derivation_missing",
         description="Bot writes stored without a label for want of a declared derivation, by op",
@@ -1074,7 +1074,7 @@ def _init_run_instruments(meter: Any) -> None:
     # no namespace to a run that read nothing), by op and declaration.
     _write_label_declared_empty = meter.create_counter(
         name="loom.write.label_declared_empty",
-        description="Writes declared as content from outside Loom, by op and declaration",
+        description="Writes stored as content from outside Loom, by op and declaration",
         unit="1",
     )
 
@@ -3532,7 +3532,7 @@ def count_write_derivation_missing(op: str) -> None:
 
 @public_only
 def count_write_label_declared_empty(op: str, declaration: str) -> None:
-    """Count one write declared as content from outside Loom, by its declaration."""
+    """Count one write stored as content from outside Loom, by its declaration."""
     if _write_label_declared_empty is None:
         return
     try:

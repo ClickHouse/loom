@@ -1975,8 +1975,9 @@ def _refuse_upsert_args(
 
 async def handle_knowledge_upsert_op(input: KnowledgeUpsertInput) -> KnowledgeUpsertOutput:
     """knowledge.upsert over the wire: the write's label is computed once, from the
-    caller's reads and declarations, before any claim or retry; a stored write leaves one
-    audit row with the label's fields and the documents it cites."""
+    caller's reads and declarations, before any claim or retry; a stored write is counted
+    (`labels.count_stored`) and leaves one audit row with the label's fields and the
+    documents it cites."""
     # A list past its setting is refused before the label reads each of its sources.
     entry = link_targets.LinkEntry(input.source_uri, input.derived_from, input.replaces)
     link_targets.check_lengths([entry], bulk=False)
@@ -1988,15 +1989,16 @@ async def handle_knowledge_upsert_op(input: KnowledgeUpsertInput) -> KnowledgeUp
     label = await write_labels.label_for_write(ctx, write_labels.Declared.of(input, refs))
     out = await handle_knowledge_upsert(input)
     if out.written or out.outcome == "draft":
+        write_labels.count_stored(KNOWLEDGE_UPSERT, label)
         await audit.emit_unawaited(
             event_type=KNOWLEDGE_UPSERT,
             org=input.org,
             namespace=input.namespace,
-            actor=writer_actor() or "-",
+            actor=writer_actor("-"),
             subject={
                 "source_uri": input.source_uri,
                 "revision": out.revision,
-                **write_labels.audit_fields(label, [r.text for r in refs]),
+                **write_labels.audit_fields(label),
             },
         )
     return out.model_copy(update=write_labels.reply_fields(label))

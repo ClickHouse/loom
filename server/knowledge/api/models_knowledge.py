@@ -372,7 +372,7 @@ class KnowledgeAddOutput(_TextWriteAnswer, AudienceEcho):
     decision_warnings: list[DecisionWarningOut] = Field(default_factory=list)
 
 
-class KnowledgeUpsertInput(KnowledgeAddInput, LabelFields):
+class KnowledgeUpsertInput(LabelFields, KnowledgeAddInput):
     """The fields of knowledge.add, and what the write declares it came from beside what its
     run recorded. Behavior: replaces existing chunks for the same (org, namespace,
     source_uri); old chunks are superseded by listing their ingestion in
@@ -380,7 +380,7 @@ class KnowledgeUpsertInput(KnowledgeAddInput, LabelFields):
     for audit and time-travel."""
 
 
-class KnowledgeUpsertOutput(_TextWriteAnswer, AudienceEcho, LabelReply):
+class KnowledgeUpsertOutput(LabelReply, _TextWriteAnswer, AudienceEcho):
     # Id of the document version this call wrote (a fresh UUID per write); with
     # `unchanged` or `conflict`, the live document's ('' when none is live).
     doc_id: str

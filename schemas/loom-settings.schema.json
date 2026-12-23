@@ -10432,7 +10432,7 @@
           "maximum": 64,
           "minimum": 1,
           "type": "integer",
-          "description": "Namespaces one write's label may name after its removals (the target, its default label, what the public or everyone in the org reaches); a person entry counts as one. A wider label is refused (label_too_wide) rather than stored for almost nobody."
+          "description": "Namespaces one write's label may name after its removals (the target, its default label, what the public or everyone in the org reaches). A wider label is refused (label_too_wide) rather than stored for almost nobody."
         }
       }
     }

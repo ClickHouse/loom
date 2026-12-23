@@ -755,8 +755,9 @@ from elsewhere, the write says so:
 - `labels: ["<namespace>", ...]` for content from namespaces the run did not record.
 - `derived_from_run: "<run id>"` for a write built from another run's reads, such as a
   read-only companion bot's.
-- `derived_from: ["memory:<namespace>/<key>", ...]` for the memories a write was built
-  from.
+- `derived_from: ["memory:<namespace>/<key>", "knowledge:<namespace>/<source_uri>", ...]`
+  for the memories and documents a memory write was built from (`knowledge.upsert` takes
+  its source documents in its own `derived_from`).
 
 The Python SDK's `agent.memory.set`, `agent.memory.pin` and `agent.knowledge.upsert` take
 `labels` and `derived_from_run`; every field is on `agent.client`.

@@ -107,7 +107,6 @@ knowledge_upsert = Operation(
     handler=handle_knowledge_upsert_op,
     idempotent=True,
     required_role=Role.WRITER,
-    stores_content=True,
     audit=False,
 )
 

@@ -6,12 +6,12 @@ before any lock or retry (`label_for_write`). The evidence is the request's run 
 runs it continues; for a bot, the run of its token for the write's delegator and audience,
 used only when the run recorded nothing; the run the write cites (`derived_from_run`),
 once the writer may cite it; the items `derived_from` names that the writer reads; and the
-namespaces `labels` declares. The pure rules (`server.memory.domain.labels.compute`) drop
-what every reader of the target reaches anyway, and refuse a label that names an access
-mirror or more namespaces than `write_label_max_namespaces`, and a bot's write that
-declares no derivation. A bot's write that declares nothing after reading nothing is stored
-without a label on a stable op, and on every op until every live replica keeps the record
-of runs' reads (`run_reads.gate`).
+namespaces `labels` declares, with `@me` read as the writer's personal collection. The pure
+rules (`server.memory.domain.labels.compute`) drop what every reader of the target reaches
+anyway, and refuse a label that names an access mirror or more namespaces than
+`write_label_max_namespaces`, and a bot's write that declares no derivation. A bot's write
+that declares nothing after reading nothing is stored without a label on a stable op, and
+on every op until every live replica keeps the record of runs' reads (`run_reads.gate`).
 
 No labelled write is stored: a write whose label names a namespace is refused, 422
 `label_too_wide` with cause `unstored`, after every other refusal.
@@ -47,7 +47,7 @@ from server.memory.domain.labels import (
     is_person_entry,
     ns_of,
 )
-from server.memory.domain.run_reads import READS_MAX, RunReads, entry_text
+from server.memory.domain.run_reads import READS_MAX, RunReads, ServedEntry, entry_text
 from server.observability import metrics, run_context
 from server.operations.base import Role
 from server.settings import settings
@@ -102,6 +102,10 @@ LABEL_SHADOW_TEXT: Final = (
 LABEL_PERSON_TEXT: Final = (
     "labels and derived_from name namespaces, and a name that starts with 'user:' is a "
     "person's label entry: name the namespace the content came from."
+)
+LABEL_ALIAS_TEXT: Final = (
+    "@me in labels or derived_from names an end user's personal collection, and this "
+    "writer has none: name the namespace the content came from."
 )
 DERIVATION_COMPLETE_TEXT: Final = (
     "This build does not build a label from derived_from and labels alone: send the write "
@@ -163,6 +167,11 @@ class Declared:
         items = tuple(dict.fromkeys(refs))
         return cls(items, input.derived_from_run, labels, input.derived_from_complete)
 
+    @property
+    def sent(self) -> tuple[str, ...]:
+        """The items as references, which the write's audit row keeps."""
+        return tuple(r.text for r in self.derived_from)
+
 
 @dataclass(frozen=True, slots=True)
 class WriteContext:
@@ -196,34 +205,26 @@ class WriteContext:
 
 
 async def label_for_write(ctx: WriteContext, declared: Declared) -> LabelSet:
-    """The write's label, or its refusal: 422 `label_shadow` or `label_person` for a
-    declaration that names a derived shadow or a person's entry, `derivation_unknown` for a
-    run it may not cite, `derived_from_mirror`, `label_too_wide` and `derivation_required`;
-    503 `derivation_pending` when a record or label state it needs could not be read. A
-    bot's write that declares nothing after reading nothing is stored without a label
+    """The write's label, or its refusal: 422 `label_shadow`, `label_person` or
+    `label_alias` for a declaration that names a derived shadow, a person's entry or `@me`
+    without a personal collection, `derivation_unknown` for a run it may not cite,
+    `derived_from_mirror`, `label_too_wide` and `derivation_required`; 503
+    `derivation_pending` when a record or label state it needs could not be read. A bot's
+    write that declares nothing after reading nothing is stored without a label
     (`checked` false) instead, when `_stores_unchecked` says so. A label that names a
     namespace is refused last (`unstored`)."""
     p = ctx.principal
     if p is None:
         # Auth off: the one user reads every namespace, so no write is labelled.
-        return LabelSet((), (), "person", "person")
-    named = (*(declared.labels or ()), *(r.namespace for r in declared.derived_from))
-    if any(naming.is_shadow(n) for n in named):
-        # Before any reach check: the gate answers no on a shadow, and an item read as
-        # missing would leave its namespaces out of the label.
-        raise ValidationError(LABEL_SHADOW_TEXT, reason="label_shadow")
-    if any(is_person_entry(n) for n in named):
-        # Its label entry ('user:...#0') would read as a person's, not a namespace's.
-        raise ValidationError(LABEL_PERSON_TEXT, reason="label_person")
-    if declared.complete:
-        raise ValidationError(DERIVATION_COMPLETE_TEXT, reason="declares_derivation_required")
+        return LabelSet((), (), "person", "person", derived_from=declared.sent)
+    declared = _named(ctx, declared)
     try:
         run, token, cited, items, decl = await asyncio.gather(
             _run_reads(ctx, p),
             _token_reads(ctx, p),
             _cited_reads(ctx, p, declared.derived_from_run),
             _item_entries(ctx, declared.derived_from),
-            _declared_entries(ctx.org, declared.labels),
+            _declared_entries(ctx, declared.labels),
         )
         if run.truncated or token.truncated or cited.truncated:
             raise LabelTooWideError(
@@ -248,20 +249,12 @@ async def label_for_write(ctx: WriteContext, declared: Declared) -> LabelSet:
     limit = int(settings.write_label_max_namespaces)
     out = rules.compute(ev, facts, p.rule, p.kind, max_namespaces=limit)
     if isinstance(out, Refusal):
-        if await _stores_unchecked(ctx.op, out):
-            metrics.count_write_derivation_missing(ctx.op.name)
-            return LabelSet(
-                (),
-                (),
-                p.rule,
-                p.kind,
-                checked=False,
-                unchecked_reason="derivation_required",
-                derived_from_run=declared.derived_from_run,
-            )
-        raise _refused(out, limit)
-    if out.declaration:
-        metrics.count_write_label_declared_empty(ctx.op.name, out.declaration)
+        if not await _stores_unchecked(ctx.op, out):
+            raise _refused(out, limit)
+        # The write declared nothing: no run or item to keep.
+        return LabelSet(
+            (), (), p.rule, p.kind, checked=False, unchecked_reason="derivation_required"
+        )
     if out.entries:
         listed = ", ".join(out.names)
         raise LabelTooWideError(
@@ -270,7 +263,48 @@ async def label_for_write(ctx: WriteContext, declared: Declared) -> LabelSet:
             limit=0,
             cause="unstored",
         )
-    return dataclasses.replace(out, derived_from_run=declared.derived_from_run)
+    return dataclasses.replace(
+        out, derived_from_run=declared.derived_from_run, derived_from=declared.sent
+    )
+
+
+def _named(ctx: WriteContext, declared: Declared) -> Declared:
+    """The declaration with `@me` read as the writer's personal collection, as the write
+    paths read it (`gateway.personal_namespace`), after the refusals that need no read: a
+    derived shadow, a person's entry, `@me` from a writer with no personal collection, and
+    `derived_from_complete`."""
+    from server.auth.gateway import personal_namespace
+    from server.auth.sharing import PERSONAL_ALIAS
+
+    named = (*(declared.labels or ()), *(r.namespace for r in declared.derived_from))
+    if any(naming.is_shadow(n) for n in named):
+        # Before any reach check: the gate answers no on a shadow, and an item read as
+        # missing would leave its namespaces out of the label.
+        raise ValidationError(LABEL_SHADOW_TEXT, reason="label_shadow")
+    if any(is_person_entry(n) for n in named):
+        # Its label entry ('user:...#0') would read as a person's, not a namespace's.
+        raise ValidationError(LABEL_PERSON_TEXT, reason="label_person")
+    if PERSONAL_ALIAS in named:
+        # Read as a literal name, `@me` would be a namespace nobody reads, and its items
+        # would add nothing to the label.
+        def own(n: str) -> str:
+            return personal_namespace(ctx.auth, ctx.org, n)
+
+        try:
+            labels = None if declared.labels is None else tuple(map(own, declared.labels))
+            refs = [
+                dataclasses.replace(r, namespace=own(r.namespace)) for r in declared.derived_from
+            ]
+        except ValueError:
+            raise ValidationError(LABEL_ALIAS_TEXT, reason="label_alias") from None
+        declared = dataclasses.replace(
+            declared,
+            derived_from=tuple(dict.fromkeys(refs)),
+            labels=None if labels is None else tuple(dict.fromkeys(labels)),
+        )
+    if declared.complete:
+        raise ValidationError(DERIVATION_COMPLETE_TEXT, reason="declares_derivation_required")
+    return declared
 
 
 async def _stores_unchecked(op: Operation, out: Refusal) -> bool:
@@ -338,12 +372,22 @@ async def _cited_reads(ctx: WriteContext, p: Principal, run_id: str) -> RunReads
     return await run_reads.cited(ctx.org, run_id, p)
 
 
-async def _declared_entries(org: str, names: Sequence[str] | None) -> tuple[str, ...]:
-    """The entries of the namespaces `labels` declares, with those their default labels
-    name, as a read of them records."""
+async def _declared_entries(ctx: WriteContext, names: Sequence[str] | None) -> tuple[str, ...]:
+    """The entries of the namespaces `labels` declares: each one's, with those its default
+    label names when the writer reads it, as a read of it records. One the writer does not
+    read adds its own entry alone, so neither a refusal nor the label's width says what
+    that namespace's settings hold."""
     if not names:
         return ()
-    return tuple(entry_text(e) for e in await run_reads.entries_of(org, set(names)))
+    wanted = sorted(set(names))
+    reached = await asyncio.gather(*(_reaches(ctx.org, n) for n in wanted))
+    read = [n for n, ok in zip(wanted, reached, strict=True) if ok]
+    unread = [n for n, ok in zip(wanted, reached, strict=True) if not ok]
+    entries = await run_reads.entries_of(ctx.org, read) if read else []
+    if unread:
+        known = await namespace_labels.facts(ctx.org, unread)
+        entries += [ServedEntry(n, int(f.incarnation)) for n, f in known.items()]
+    return tuple(sorted({entry_text(e) for e in entries}))
 
 
 async def _item_entries(ctx: WriteContext, refs: Sequence[EvidenceRef]) -> tuple[str, ...]:
@@ -375,12 +419,7 @@ async def _item(
     None when it may not read it or it is missing. Raises `LabelStateUnavailable` when the
     writer's reach on the item's namespace could not be verified: an item it may have read
     is never left out of the label."""
-    from server.auth import authz
-
-    allowed = await authz.row_reach(ctx.org, ref.namespace, Role.VIEWER)
-    if allowed is None:
-        raise LabelStateUnavailable("The reach of a derived_from item could not be verified.")
-    if not allowed:
+    if not await _reaches(ctx.org, ref.namespace):
         return None
     if ref.kind == "memory":
         import server.memory.store as memory_repo
@@ -398,6 +437,18 @@ async def _item(
     if row is None:
         return None
     return str(row.namespace), list(row.input_namespaces), list(row.reach_removed)
+
+
+async def _reaches(org: str, namespace: str) -> bool:
+    """Whether the writer reads `namespace`, as the request's own reach decides it. Raises
+    `LabelStateUnavailable` when a refusal could not be verified: a namespace the writer
+    may read is never answered as one it does not."""
+    from server.auth import authz
+
+    allowed = await authz.row_reach(org, namespace, Role.VIEWER)
+    if allowed is None:
+        raise LabelStateUnavailable("The writer's reach on a namespace could not be verified.")
+    return allowed
 
 
 async def target_facts(ctx: WriteContext, names: Collection[str]) -> TargetFacts:
@@ -443,21 +494,29 @@ def reply_fields(label: LabelSet) -> dict[str, Any]:
     return {"label_checked": label.checked, "label_unchecked_reason": label.unchecked_reason}
 
 
-def audit_fields(label: LabelSet | None, refs: Sequence[str]) -> dict[str, Any]:
-    """The label fields of a write's audit row: the writer rule and kind, whether the
-    label was computed, the declaration it rests on and the run it cites, when one was
-    computed; and the references the write sent in `derived_from`, when it sent any (the
-    op's bound on that list holds before the label is computed)."""
-    out: dict[str, Any] = {}
-    if label is not None:
-        out.update(
-            writer_rule=label.writer_rule,
-            writer_kind=label.writer_kind,
-            label_checked=label.checked,
-            label_unchecked_reason=label.unchecked_reason,
-            declaration=label.declaration,
-            derived_from_run=label.derived_from_run,
-        )
-    if refs:
-        out["derived_from"] = list(refs)
+def count_stored(op: str, label: LabelSet) -> None:
+    """Count a stored write that rests on what it declared: one stored without a label
+    for want of a declared derivation, or one declared as content from outside Loom."""
+    if not label.checked:
+        metrics.count_write_derivation_missing(op)
+    elif label.declaration:
+        metrics.count_write_label_declared_empty(op, label.declaration)
+
+
+def audit_fields(label: LabelSet | None) -> dict[str, Any]:
+    """The label fields of a write's audit row, when its wire handler computed a label:
+    the writer rule and kind, whether the label was computed, the declaration it rests on,
+    the run it cites, and the `derived_from` references it sent, when it sent any."""
+    if label is None:
+        return {}
+    out: dict[str, Any] = {
+        "writer_rule": label.writer_rule,
+        "writer_kind": label.writer_kind,
+        "label_checked": label.checked,
+        "label_unchecked_reason": label.unchecked_reason,
+        "declaration": label.declaration,
+        "derived_from_run": label.derived_from_run,
+    }
+    if label.derived_from:
+        out["derived_from"] = list(label.derived_from)
     return out

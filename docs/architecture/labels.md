@@ -442,16 +442,23 @@ compute none. The label is gathered from:
   own family, or of a bot that names the writer its companion writer, begun within
   `LOOM_RUN_READS_RETENTION_DAYS`. Any other run is refused 422 `derivation_unknown`, with
   one body for every case;
-- each `derived_from` item the writer reads (`memory:<namespace>/<key>` on the memory
-  writes, a source document on `knowledge.upsert`): its namespace, the namespaces that
-  namespace's default label names, and the entries and removals of the item's own label.
-  An item the writer may not read adds what a missing one does: nothing. An item named
-  twice is read once, and `knowledge.upsert` refuses a list longer than
-  `knowledge_derived_from_max` before reading any of it. A shadow name in `labels` or
-  `derived_from` is refused 422 `label_shadow`, and a name that starts with `user:`, the
-  prefix of a person's label entry, 422 `label_person`, both before any of it is read;
-- the namespaces `labels` names, with those their default labels name. `labels: []`
-  declares content from outside Loom.
+- each `derived_from` item the writer reads (`memory:<namespace>/<key>` or
+  `knowledge:<namespace>/<source_uri>` on the memory writes, a source document on
+  `knowledge.upsert`): its namespace, the namespaces that namespace's default label names,
+  and the entries and removals of the item's own label. An item the writer may not read
+  adds what a missing one does: nothing. An item named twice is read once, and
+  `knowledge.upsert` refuses a list longer than `knowledge_derived_from_max` before reading
+  any of it. A document is read at its live head, whatever revision the write names:
+  documents keep no label per revision, so the head's is the one label Loom holds for the
+  address, and a deleted source, which `knowledge.get` no longer serves, adds nothing;
+- the namespaces `labels` names, with those their default labels name when the writer
+  reads the namespace. One it does not read adds only itself, so neither a refusal nor
+  the width says what its settings hold. `labels: []` declares content from outside Loom.
+
+Before any of it is read, `@me` in `labels` or `derived_from` is read as the writer's
+personal collection, as the write paths read it, and refused 422 `label_alias` from a
+writer that has none. A shadow name is refused 422 `label_shadow`, and a name that starts
+with `user:`, the prefix of a person's label entry, 422 `label_person`.
 
 The removals then drop what every reader of the target reaches anyway, each kept as a
 removal entry (`<entry>:<rule>`): the target itself, a person's own personal collection,
@@ -472,8 +479,8 @@ A bot's write that declares nothing and read nothing is stored without a label i
 on a stable op (`memory.set`), and on every op until every live replica records runs'
 reads (`run_reads.gate`): until then no read is recorded, so an empty record proves
 nothing. Such a write answers `label_checked: false` with `label_unchecked_reason:
-"derivation_required"` and is counted (`loom.write.derivation_missing`). `labels: []`
-after a recorded read stays refused on every op. A record or label state that cannot be
+"derivation_required"`, and once stored is counted (`loom.write.derivation_missing`).
+`labels: []` after a recorded read stays refused on every op. A record or label state that cannot be
 read refuses the write 503 `BACKEND_UNAVAILABLE` with reason `derivation_pending`,
 retryable after 5 seconds.
 
@@ -483,7 +490,7 @@ refusal. A write whose label is empty is stored as before and answers `label_che
 true`. The audit row of a stored write (`memory.set`'s receipt, and one `knowledge.upsert`
 row per stored upsert) carries the writer rule and kind, `label_checked`, the declaration
 (`external` for content from outside Loom) and the cited run, with the `derived_from`
-references the write sent, never content.
+references the write sent (`@me` read as the namespace), never content.
 
 MCP lists `labels` on the memory writes and hides `derived_from`, `derived_from_run` and
 `derived_from_complete`; the coding listing, at its ceiling, leaves out `labels` too, and a
