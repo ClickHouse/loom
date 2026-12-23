@@ -24,6 +24,10 @@ def _no_plugin_home(tmp_path_factory, monkeypatch: pytest.MonkeyPatch):
     from pathlib import Path
 
     home = tmp_path_factory.mktemp("home")
+    monkeypatch.setattr(
+        "server.cli.install_lock.receipt_lock_path",
+        lambda: home.with_name(home.name + ".install.lock"),
+    )
     # Tests may relocate HOME again; Path.home must follow that same location.
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: cls(os.environ["HOME"])))
     # The code hook's files (~/.loom/code-hook, ~/.loom/config.json) follow $HOME.

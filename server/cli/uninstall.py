@@ -19,6 +19,7 @@ from server.cli import install_hooks
 from server.cli._install_common import INSTALL_CLIENTS, loom_config_path
 from server.cli._paths import write_private
 from server.cli.install_diff import InstallPreview
+from server.cli.install_lock import InstallLockError, install_lock
 from server.cli.install_receipt import (
     ReceiptError,
     _identity,
@@ -977,11 +978,37 @@ def uninstall(
     force: bool,
     purge_config: bool,
 ) -> int:
-    if diff:
-        dry_run = True
     if not clients and not all_clients:
         print("ERROR: uninstall needs --client or --all", file=sys.stderr)
         return 2
+    try:
+        with install_lock(dry_run=dry_run or diff):
+            return _uninstall_selected(
+                clients=clients,
+                all_clients=all_clients,
+                name=name,
+                dry_run=dry_run,
+                diff=diff,
+                force=force,
+                purge_config=purge_config,
+            )
+    except InstallLockError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+
+
+def _uninstall_selected(
+    *,
+    clients: Sequence[str] | None,
+    all_clients: bool,
+    name: str | None,
+    dry_run: bool,
+    diff: bool,
+    force: bool,
+    purge_config: bool,
+) -> int:
+    if diff:
+        dry_run = True
     try:
         receipt = load_receipt()
     except ReceiptError as e:

@@ -53,6 +53,9 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setattr(
+        "server.cli.install_lock.receipt_lock_path", lambda: tmp_path / "install.lock"
+    )
     for name in (
         "XDG_CONFIG_HOME",
         "OPENCODE_CONFIG_DIR",

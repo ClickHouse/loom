@@ -43,6 +43,7 @@ from server.cli._install_common import (
 )
 from server.cli._paths import write_private
 from server.cli.install_diff import InstallPreview, redact_text
+from server.cli.install_lock import InstallLockError, install_lock
 from server.cli.jsonc_edit import JsoncEditError, upsert_nested_key
 from server.code.domain.clients import HOOK_CLIENTS, HOOK_INSTALL_CLIENTS
 from server.code.domain.units import LARGE_REPLY_TOOLS
@@ -1062,9 +1063,6 @@ def _cmd_install(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
-    # Read before the first write: what a later run resolves now, not what this run stores.
-    carried = _carried(args, token)
-
     clients = list(args.client) if args.client else _detect_installed_clients()
     if not clients:
         print(
@@ -1077,6 +1075,18 @@ def _cmd_install(args: argparse.Namespace) -> int:
     if not args.client:
         print("Auto-detected client(s): " + ", ".join(clients))
 
+    try:
+        with install_lock(dry_run=args.dry_run):
+            return _install_selected(args, token, clients, hook)
+    except InstallLockError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+
+
+def _install_selected(
+    args: argparse.Namespace, token: str, clients: list[str], hook: bool | None
+) -> int:
+    carried = _carried(args, token)
     recorder = None
     if not args.dry_run:
         from server.cli.install_receipt import ReceiptError, ReceiptRecorder
