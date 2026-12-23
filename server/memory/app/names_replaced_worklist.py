@@ -6,8 +6,9 @@ The walk starts from the names the namespace's list keeps, those of the newest r
 first, and reads the memories that use each, `NAMING_MAX` names a round. A memory is one
 entry, under the newest decision that marks it. The walk stops at the end of the names, at
 its slice, at `NAMES_MAX` names or at `COUNT_STOP` memories; one that stopped early, or found
-no list yet, is `capped`, and its counts are floors. It reads as `upstream_changed` does, so
-a list read after a settle answered shows it settled on any replica.
+no list whose first build ended, is `capped`, and its counts are floors. It reads as
+`upstream_changed` does, so a list read after a settle answered shows it settled on any
+replica.
 
 A person's private notes are not listed: the decisions of the team they are about mark them,
 which the reads that serve them say."""
@@ -15,6 +16,7 @@ which the reads that serve them say."""
 from __future__ import annotations
 
 import asyncio
+import heapq
 import itertools
 from collections.abc import Sequence
 from typing import Final, NamedTuple
@@ -25,6 +27,7 @@ from server.identity.app.request_scope import request_scope
 from server.memory.app import past_time
 from server.memory.app.names_replaced import (
     NAMING_MAX,
+    NOT_LISTED,
     UNREAD,
     Candidate,
     Listed,
@@ -77,24 +80,25 @@ async def list_names_replaced(org: str, namespace: str, limit: int, caller: Call
         if not out_of_time(e):
             raise
         capped = True
-    answer = UpstreamRead((len(marked), capped, _entries(marked)[:limit]))
+    answer = UpstreamRead((len(marked), capped, _entries(marked, limit)))
     answer.groups = len({m.by.replacement.stands_id for m in marked.values()})
     return answer
 
 
 async def _walk(org: str, namespace: str, marked: dict[RowRef, _Marked]) -> bool:
     """Add the namespace's marked memories to `marked`, a round of names after another;
-    whether it stopped before the last name."""
+    whether it stopped before the last name, or the list may lack some."""
     held = await listed(org, namespace)
-    if held is None or held.unread:
-        degradations.partial(_OP, UNREAD, "the namespace's replaced decisions are not listed yet")
+    if held is None or held.partial:
+        degradations.partial(_OP, UNREAD, NOT_LISTED)
+    if held is None:
         return True
     names = [n for n in _newest_first(held) if not ((use := uses_of(held, n)) and use.general)]
     for asked in itertools.batched(names[:NAMES_MAX], NAMING_MAX):
         await _round(org, namespace, held, asked, marked)
         if len(marked) >= COUNT_STOP:
             return True
-    return len(names) > NAMES_MAX
+    return held.partial or len(names) > NAMES_MAX
 
 
 def _newest_first(held: Listed) -> list[Name]:
@@ -134,9 +138,9 @@ async def _round(
         marked[ref] = _Marked(ids[ref], newest)
 
 
-def _entries(marked: dict[RowRef, _Marked]) -> list[Entry]:
-    """An entry a memory, those under one decision together: the decisions by their newest
-    replacement, then by key; a decision's memories by key."""
+def _entries(marked: dict[RowRef, _Marked], limit: int) -> list[Entry]:
+    """The first `limit` entries, one a memory, those under one decision together: the
+    decisions by their newest replacement, then by key; a decision's memories by key."""
     newest: dict[str, float] = {}
     for m in marked.values():
         r = m.by.replacement
@@ -147,7 +151,7 @@ def _entries(marked: dict[RowRef, _Marked]) -> list[Entry]:
         r = m.by.replacement
         return -newest[r.stands_id], r.stands.memory_key, r.stands_id, ref.memory_key, ref
 
-    return [_entry(ref, m) for ref, m in sorted(marked.items(), key=place)]
+    return [_entry(ref, m) for ref, m in heapq.nsmallest(limit, marked.items(), key=place)]
 
 
 def _entry(ref: RowRef, m: _Marked) -> Entry:

@@ -1533,9 +1533,11 @@ and `groups_total` counts the decisions.
 
 The read stops after 1 second, or what is left of the call's budget if that is shorter, after
 100 names or at 1,000 memories. One that stopped early, or that runs before the server process
-listed the namespace's replaced decisions, is `capped`, and its totals are floors. A private
-note is in no list. As with changed upstreams, a call that lists the kind reads with
-sequential consistency.
+listed all the namespace's replaced decisions, is `capped`, and its totals are floors. A
+private note is in no list. Nor is a memory that uses the name only after its first 1,200
+characters, or one that carries a [removal entry](../architecture/labels.md); `memory.get`
+still marks it. As with changed upstreams, a call that lists the kind reads with sequential
+consistency.
 
 A writer settles an entry by correcting the memory's text (`memory.update_by_id`), or, when a
 person says the memory still holds, by confirming it (`memory.verify`). `memory.health` does

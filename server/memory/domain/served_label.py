@@ -123,7 +123,8 @@ LEGEND_PARTS: Final[tuple[LegendPart, ...]] = (
     LegendPart(" speaker=", SPEAKER_PART),
     LegendPart(" at=", AT_PART),
     LegendPart(" offset=", OFFSET_PART),
-    LegendPart("a decision about", REPLACED_PART),
+    # As every lead has it, so a label that quotes a note with these words prints no part.
+    LegendPart("`; a decision about ", REPLACED_PART),
 )
 
 

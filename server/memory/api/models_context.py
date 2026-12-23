@@ -65,7 +65,8 @@ class ContextPackInput(_Identity, ReplyChars, PerItemInput, AudienceInput):
     # `taken_up_memories` section, which adds at most 300, the `private_notes` section,
     # which adds at most 250 and its head line, and the `vocabulary` section, which adds at
     # most 250; a longer pack is cut and `truncated` is set. No other section is shorter
-    # with those five than without.
+    # with those five than without. What a line says of a replaced decision its memory names
+    # is not counted either, so it pushes no line out.
     token_budget: int = Field(default=2000, ge=200, le=12000)
     # How many hits each search-backed section asks for (procedures and the stack's
     # knowledge layer cap it at 5).
@@ -293,8 +294,9 @@ class ContextPackOutput(HoldsPrivateNotes, AudienceEcho):
     # The pack as one text: each non-empty section in a `<name>` tag, in block order,
     # cut to `token_budget` plus the `skills`, `other_namespaces`, `taken_up_memories`,
     # `private_notes` and `vocabulary` sections (at most 200, 400 plus 500 its guides share,
-    # 300, 250 plus its head line, and 250 tokens). The body of a section that holds text
-    # copied from outside Loom or read live sits inside its tag between
+    # 300, 250 plus its head line, and 250 tokens) and what its lines say of a replaced
+    # decision their memory names, with the legend of those words. The body of a section that
+    # holds text copied from outside Loom or read live sits inside its tag between
     # `<<data <section> <nonce>>>` and `<</data <nonce>>>` lines, the same bytes for the
     # same body; the pack's own cut never leaves such a fence open.
     rendered: Annotated[str, CONTENT]

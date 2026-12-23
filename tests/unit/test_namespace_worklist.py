@@ -16,6 +16,7 @@ import dataclasses
 import inspect
 import json
 import logging
+import math
 import re
 import time
 import uuid
@@ -4586,11 +4587,12 @@ REDIS = "Export `REDIS_URL` before the tests."
 class _NamingNotes:
     """The live memories of the namespace that name Redis, which `decisions/store` was about
     until it was replaced: those a test adds. Every candidate is confirmed. `delay` is how
-    long a name's read takes."""
+    long a name's read takes; `judged_at` when the namespace's list was last judged whole."""
 
     def __init__(self) -> None:
         self.rows: dict[Any, MemoryRow] = {}
         self.delay = 0.0
+        self.judged_at = 0.0
 
     def add(self, key: str, *, session_id: str = "-", tags: tuple[str, ...] = ()) -> None:
         row = MemoryRow(
@@ -4629,7 +4631,7 @@ class _NamingNotes:
             names=(name,),
         )
         judged = names_replaced.Judged(None, (replacement,))
-        return names_replaced.Listed({(STORE[1:], _id(99)): judged}, float("inf"))
+        return names_replaced.Listed({(STORE[1:], _id(99)): judged}, float("inf"), self.judged_at)
 
     async def read_use(self, *_: Any) -> list[Any]:
         await asyncio.sleep(self.delay)
@@ -4681,6 +4683,36 @@ def test_twenty_memories_that_name_one_decision_count_as_one_group(naming: _Nami
     for out in (listed, counted):
         kind = out.kinds[-1]
         assert (kind.total, kind.groups_total, kind.capped) == (20, 1, False)
+
+
+def test_a_count_builds_no_entry_and_a_list_only_those_it_returns(
+    monkeypatch: pytest.MonkeyPatch, naming: _NamingNotes
+) -> None:
+    """Fails when each read of the badge builds the mark of every memory and drops them all."""
+    built: list[str] = []
+
+    def mark(c: Any, form: str) -> Any:
+        built.append(c.row.ref.memory_key)
+        return names_replaced.mark(c, form)
+
+    monkeypatch.setattr(names_replaced_worklist, "mark", mark)
+    for n in range(5):
+        naming.add(f"setup/{n}")
+    _run(kinds=["names_replaced"], count_only=True)
+    assert built == []
+    _run(kinds=["names_replaced"], limit=2)
+    assert built == ["setup/0", "setup/1"]
+
+
+def test_a_list_still_being_built_answers_a_floor(naming: _NamingNotes) -> None:
+    """Fails when the decisions a process judged so far are counted as all of them, or what
+    they mark is not listed."""
+    naming.add("setup/tests")
+    naming.judged_at = -math.inf
+    out = _run(kinds=["names_replaced"])
+    kind = out.kinds[-1]
+    assert (kind.total, kind.groups_total, kind.capped) == (1, 1, True)
+    assert [e.target_key for e in out.entries] == ["setup/tests"]
 
 
 @pytest.mark.parametrize("left_s", [0.35, 0.1])

@@ -188,9 +188,9 @@ class WorklistEntry(BaseModel):
     # stewards could not be read.
     steward_problem: str | None = ""
     # Under `upstream_changed`, the rest of the row's writer identity: with `target_key`
-    # and `agent` it addresses the row that rests on the change, whose id is `ref`; under
-    # `names_replaced`, that of the memory. This field and the six after it are absent under
-    # every other kind, but these two under `names_replaced`.
+    # and `agent` it addresses the row that rests on the change, whose id is `ref`. Under
+    # `names_replaced`, that of the memory: of this field and the six after it, only this one
+    # and `session_id` are set. Under every other kind all seven are absent.
     user_id: str | None = None
     session_id: str | None = None
     # Under `upstream_changed`, the newest change on the edge the entry names: the

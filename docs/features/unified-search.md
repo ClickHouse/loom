@@ -1126,6 +1126,9 @@ working memory, profile, pins or a guide change.
   bytes with and without it. A read that fails or takes more than 300 ms prints none, and `degraded` says
   `private_notes_unread`.
 
+- What a line says of [a replaced decision its memory
+  names](./memory/history-and-provenance.md#a-name-a-replaced-decision-was-about), and the legend of those words, are
+  served on top of the section's budget and of `token_budget`, so they push no line out and cut no text.
 - `stable_sections`, `stable_prefix_chars` and `stable_hash` describe that prefix. Put a prompt-cache breakpoint at
   `stable_prefix_chars`; compare the hash to see whether the prefix moved. The Python SDK splits it as
   `pack.stable_prefix` and `pack.volatile_suffix`.

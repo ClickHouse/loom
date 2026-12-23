@@ -837,6 +837,8 @@ A read looks up how the namespace uses at most eight names, and the process keep
 for ten minutes. A memory that uses more of them gets the marks of the first eight, with
 `names_replaced_unread` in `degraded`, and its next read looks up the names after those. The
 same entry stands for a mark whose texts could not all be read; the other marks are served.
+Of a page of hits, the first 20 of each namespace that use such a name are checked, and the
+entry stands for the rest.
 
 Replacements made before the upgrade count too: an older note can be marked at its first
 read. _Still true_ or a corrected text clears it.
@@ -853,7 +855,9 @@ Not found:
 - a replaced decision past the newest 4,000 of a namespace, or past the newest 2,000 that
   dropped a name (`loom.memory.names_replaced.cut`, in
   [telemetry](../observability/telemetry.md#retrieval-quality));
-- a name past the first 4,000 characters of either text.
+- a name past the first 4,000 characters of either text;
+- in the hits of a search and in the lists, a name past the first 1,200 characters of the
+  memory.
 
 How often a mark is worth a look is measured on a labelled set:
 [names a replaced decision was about](../../benchmarks/running.md#names-a-replaced-decision-was-about).

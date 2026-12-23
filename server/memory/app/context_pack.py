@@ -133,6 +133,7 @@ from server.memory.domain.evidence_pack import (
     OtherDefinitions,
     PackedEvidence,
     cut_to_fit,
+    names_room,
     pack_evidence,
 )
 from server.memory.domain.fact_scope import ServeLine
@@ -390,8 +391,8 @@ class _PackState:
     truncated: bool = False
     shown_procedures: list[str] = field(default_factory=list)
     withheld_procedures: list[str] = field(default_factory=list)
-    # Per section, the characters it holds past its budget (`put`'s `extra_chars`): the
-    # guides `other_namespaces` serves beside its share.
+    # Per section, the characters it holds past its budget (`put`'s `extra_chars`), such as
+    # the guides `other_namespaces` serves beside its share.
     extra_chars: dict[str, int] = field(default_factory=dict)
     # Per section, the stored row (namespace, memory_key) behind each item line, in line
     # order; None for an item that is no stored row. The rows whose line the rendered pack
@@ -515,11 +516,11 @@ class _PackState:
         notes of its read. `kinds` names, beside `guidance`, the kind state of each line's
         row, by line and never by key: two rows of one key share a citation. `discussion`
         names, in line order, who said each line cited from a meeting or chat.
-        `extra_chars` is what the section holds past its budget, which it is cut to with
-        them and, when served on top of `token_budget`, adds to the pack's. `copied` says
-        the section holds text copied from outside Loom or read live (`UNTRUSTED_CLASSES`):
-        its body is escaped, cut to leave its fence the room it takes (`fence_room`), and
-        marked `copied` in its meta, so the rendered pack fences it (`_render_pack`)."""
+        `extra_chars` is what the section holds past its budget: the section is cut to its
+        budget with them, and the pack to its own (`_added_budget`). `copied` says the
+        section holds text copied from outside Loom or read live (`UNTRUSTED_CLASSES`): its
+        body is escaped, cut to leave its fence the room it takes (`fence_room`), and marked
+        `copied` in its meta, so the rendered pack fences it (`_render_pack`)."""
         input = self.input
         default_section_tokens = self.default_section_tokens
         if not body:
@@ -1465,7 +1466,7 @@ def _put_private_notes(
         kinds=[item.kind_state for item in packed.kept],
         source_count=packed.source_count,
         copied=_any_copied(packed.kept),
-        extra_chars=len(escape_data(head)),
+        extra_chars=len(escape_data(head)) + packed.names_chars,
         extra_meta=extra_meta,
     )
 
@@ -1681,8 +1682,9 @@ async def _pack_decisions_from_hits(
     own tagged section with the structured record (scenario, outcome,
     realized outcome). One search, two planes on the wire: the reader
     sees which plane each line came from. An undecided hit was left out before
-    (`serve_line.pack_hits`). The section opens with the label legend, and its meta
-    carries the `search`'s verdict, as the memories section's does."""
+    (`serve_line.pack_hits`). The section opens with the label legend, holds what its lines
+    say of a replaced decision past its budget (`names_room`), and its meta carries the
+    `search`'s verdict, as the memories section's does."""
     from server.memory.app.search.scoring import one_per_key
 
     input = st.input
@@ -1695,7 +1697,8 @@ async def _pack_decisions_from_hits(
     lines: list[str] = []
     citations: list[str] = []
     labels: list[str] = []  # the label each line prints, "" for none
-    for h, t in zip(decision_hits, trusts, strict=True):
+    names_leads = [replaced_names.lead(h) for h in decision_hits]
+    for h, t, names_lead in zip(decision_hits, trusts, names_leads, strict=True):
         ns = getattr(h, "namespace", "") or input.namespace
         rec = records.get(str(h.memory_key)) or {}
         excerpt = str(getattr(h, "content_excerpt", "") or "").strip()
@@ -1724,7 +1727,6 @@ async def _pack_decisions_from_hits(
         turn = _turn_labels(t, quote)
         if t is not None and t.source_gone:
             turn += served_label.SOURCE_GONE_LABEL
-        names_lead = replaced_names.lead(h)
         labels.append(label + names_lead + turn)
         served = served_label.text(
             excerpt,
@@ -1768,6 +1770,7 @@ async def _pack_decisions_from_hits(
         kinds=[getattr(h, "kind_state", None) for h in decision_hits],
         source_count=len(decision_hits),
         copied=any(map(_copied, decision_hits)),
+        extra_chars=names_room(names_leads),
         # When every hit is a decision there is no memories section to carry it.
         extra_meta={
             "abstain": search.abstain,
@@ -2265,6 +2268,7 @@ def _put_memories(
         kinds=[item.kind_state for item in packed.kept],
         source_count=packed.source_count,
         copied=_any_copied(packed.kept),
+        extra_chars=packed.names_chars,
         extra_meta={
             "evidence_groups": packed.groups,
             "evidence_truncated": packed.truncated,
@@ -2987,7 +2991,8 @@ def _added_budget(
     st: _PackState, ordered: list[tuple[str, str]], section_meta: dict[str, dict[str, Any]]
 ) -> tuple[dict[str, int], int]:
     """What each section served on top of `token_budget` adds (`added_chars`, fenced when
-    it holds copied text), noted in its meta, and the pack's character budget with them."""
+    it holds copied text), noted in its meta, and the pack's character budget with them and
+    with what every other section holds past its own."""
     added = added_chars(
         ordered,
         ADDED_SECTIONS,
@@ -2997,7 +3002,8 @@ def _added_budget(
     )
     for name, chars in added.items():
         section_meta[name]["added_chars"] = chars
-    return added, int(st.input.token_budget) * 4 + sum(added.values())
+    past = sum(st.extra_chars.get(name, 0) for name, body in ordered if body and name not in added)
+    return added, int(st.input.token_budget) * 4 + sum(added.values()) + past
 
 
 def _copied_sections(section_meta: dict[str, dict[str, Any]]) -> frozenset[str]:

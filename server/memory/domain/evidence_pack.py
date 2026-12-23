@@ -7,7 +7,7 @@ bounded bullets for context.pack and future search/evidence surfaces.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -90,7 +90,8 @@ class EvidenceItem:
     # "(undecided)"), printed before the text, so a cut never takes it; "" for none.
     served_label: str = ""
     # What the line says of a replaced decision its memory names (`replaced_names.lead`),
-    # printed between the label and the text, so a cut never takes it; "" for none.
+    # printed between the label and the text, so a cut never takes it; "" for none. The
+    # list's budget is not charged for it (`names_room`).
     names_lead: str = ""
     # For a passage of a meeting or chat: who speaks in it, when and where its first
     # turn starts and the link that opens it (` speaker=… at=… offset=… link=…`); for a
@@ -117,6 +118,8 @@ class PackedEvidence:
     # The item printed for each of `citations`, in their order: of the items that share a
     # citation one is printed.
     kept: list[EvidenceItem] = field(default_factory=list)
+    # What `rendered` holds past the budget, as its section stores it (`names_room`).
+    names_chars: int = 0
 
 
 def _trim(text: str, char_budget: int) -> tuple[str, bool]:
@@ -181,6 +184,15 @@ def _stored(text: str) -> int:
     return len(escape_data(text))
 
 
+def names_room(leads: Iterable[str]) -> int:
+    """The characters, as a section stores them, of what its lines say of a replaced decision:
+    each of `leads` (`replaced_names.lead`), and the part of the legend that explains them with
+    what joins it. A section holds them past its budget, so that a mark cuts no text and pushes
+    no line out."""
+    said = [_stored(lead) for lead in leads if lead]
+    return sum(said) + len(served_label.REPLACED_PART) + len("; ") if said else 0
+
+
 def _stored_prefix(text: str, room: int) -> int:
     """The length of the longest prefix of `text` that its section stores in `room` characters."""
     for kept, char in enumerate(text):
@@ -210,10 +222,12 @@ def cut_to_fit(
     `calls`, the one that reads its whole record, or with the bare mark where that call
     is "" or its mark leaves the share no text: the label names the record. A line inside
     its share gains no mark. An item whose share holds no text beside its label and the
-    bare mark has an empty text, which `pack_evidence` leaves out."""
+    bare mark has an empty text, which `pack_evidence` leaves out. What a line says of a
+    replaced decision (`names_lead`) takes no room, so its text is cut where it is without."""
+    leads = [item.names_lead for item in items]
     # A line break that ends a line prints nothing (`one_item`), so the texts are
     # measured without the space they end with.
-    items = [replace(item, text=item.text.rstrip()) for item in items]
+    items = [replace(item, text=item.text.rstrip(), names_lead="") for item in items]
     said = _opening([_state(item) for item in items], any(item.changed_in for item in items), items)
     needs = [_stored(_line(item)) for item in items]
     # Each opening sentence and each line but the last ends with the newline that joins it.
@@ -235,7 +249,7 @@ def cut_to_fit(
             if text:
                 break
         fitted.append(replace(marked, text=text + bare if text else ""))
-    return fitted
+    return [replace(item, names_lead=lead) for item, lead in zip(fitted, leads, strict=True)]
 
 
 def _in_print_order(
@@ -314,7 +328,8 @@ class _Lines:
         """Keep the item's line when the list then fits, measured as its section stores
         it (`_stored`): with the sentences it opens with, the room of each
         `DISPUTE_UNSHOWN` it would owe, and the room of `DISPUTE_READ` while it owes
-        one and no line names that read. The first following item kept names it."""
+        one and no line names that read, but without what the lines say of a replaced
+        decision (`names_room`). The first following item kept names the read."""
         names_read = bool(item.follows) and not self.read_named
         line = _line(item) + (DISPUTE_READ if names_read else "")
         said = _opening(
@@ -324,6 +339,7 @@ class _Lines:
         )
         owed = sum(_unshown([*self.kept, item], self.printed | {item.citation}))
         size = _stored("\n".join([*said, *self.lines, line])) + owed * len(DISPUTE_UNSHOWN)
+        size -= names_room(i.names_lead for i in (*self.kept, item))
         if owed and not (self.read_named or names_read):
             size += len(DISPUTE_READ)
         if size > self.char_budget:
@@ -364,7 +380,8 @@ def pack_evidence(
     as it was before its session's change, with what that label means
     (`session_change.NOTE`), both inside the budget. The budget is of the list as its
     section stores it, with `<` and `>` escaped (`escape_data`); `rendered` is not
-    escaped.
+    escaped. What the lines say of a replaced decision is past the budget
+    (`PackedEvidence.names_chars`), so the list holds the lines it has without it.
 
     An item that `follows` another is outside the sort and the group cap: it is printed
     directly after that item's line when that line was kept, inside the budget, and one
@@ -396,7 +413,8 @@ def pack_evidence(
             if not fitted.add(other):
                 truncated = True
 
-    rendered, trim_truncated = _trim(fitted.rendered(), char_budget)
+    names_chars = names_room(item.names_lead for item in fitted.kept)
+    rendered, trim_truncated = _trim(fitted.rendered(), char_budget + names_chars)
     return PackedEvidence(
         rendered=rendered,
         citations=[item.citation for item in fitted.kept],
@@ -404,4 +422,5 @@ def pack_evidence(
         truncated=truncated or trim_truncated,
         groups=groups,
         kept=fitted.kept,
+        names_chars=names_chars,
     )

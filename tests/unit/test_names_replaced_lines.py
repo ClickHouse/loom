@@ -11,8 +11,13 @@ from typing import Any
 
 import pytest
 
+from server.memory.api.models_context import ContextPackInput, ContextPackOutput
 from server.memory.api.models_replaced import NamesReplaced
-from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
+from server.memory.api.models_search import (
+    MemorySearchInput,
+    MemorySearchOutput,
+    _MemorySearchHit,
+)
 from server.memory.app import context_pack, names_replaced, private_notes
 from server.memory.app.ask.reader_render import reader_block
 from server.memory.app.for_file import guided_file_rows, render_block
@@ -20,8 +25,10 @@ from server.memory.app.names_replaced import RowRef
 from server.memory.app.search.guidance import flag_replaced
 from server.memory.domain import replaced_names
 from server.memory.domain.evidence_pack import pack_evidence
-from server.memory.domain.served_label import REPLACED_PART
+from server.memory.domain.served_label import REPLACED_PART, label, legend
+from server.observability import degradations
 from server.transport.mcp_tools import _memory_section_lines
+from tests.unit.checked_pack_fakes import install_pack_target
 from tests.unit.test_memory_for_file import _row
 
 EXPORT = "Export `REDIS_URL` before the tests."
@@ -104,6 +111,84 @@ def test_loom_search_prints_the_mark_after_the_label_under_one_legend() -> None:
     assert REPLACED_PART not in reader_block(hits[2:])[0]
 
 
+def test_a_label_that_quotes_a_note_explains_no_mark() -> None:
+    """Fails when a reply with no marked line explains one, because a row was set aside with a
+    note that has the lead's words."""
+    aside = label("", "", not_current='(set aside: "a decision about caching", 15 Dec)')
+    assert REPLACED_PART not in legend([aside])
+    assert legend([aside, f"{SAID}. "]).endswith(f"; {REPLACED_PART}.")
+
+
+async def _pack(
+    monkeypatch: pytest.MonkeyPatch, *, marked: bool, token_budget: int = 2000
+) -> ContextPackOutput:
+    """A pack whose search answers more memories and decisions than their sections hold, and
+    three private notes each longer than its share of theirs."""
+
+    async def search(*_: Any, **__: Any) -> MemorySearchOutput:
+        def hit(key: str, chars: int, **over: Any) -> _MemorySearchHit:
+            found = _hit(key, marked=marked, content_excerpt=EXPORT + " x" * chars, **over)
+            found._row_tags = ()
+            return found
+
+        return MemorySearchOutput.model_construct(
+            results=[
+                *(hit(f"setup/{n:02}", 120) for n in range(14)),
+                *(hit(f"choice/{n}", 150, memory_type="decision") for n in range(6)),
+            ],
+            private_results=[hit(f"mine/{n}", 300, namespace="me") for n in range(3)],
+            abstain=False,
+            abstain_reason="",
+            retrieval_confidence=0.9,
+            retrieval_risk="low",
+            route_agreement=1.0,
+        )
+
+    async def nothing(*_: Any, **__: Any) -> dict[str, Any]:
+        return {}
+
+    install_pack_target(monkeypatch, "server.memory.app.search.handle_memory_search", search)
+    monkeypatch.setattr(context_pack, "_pack_records", nothing)
+    return await context_pack.handle_context_pack(
+        ContextPackInput(
+            org="o",
+            namespace="team",
+            agent="a",
+            query="tests",
+            top_k=20,
+            token_budget=token_budget,
+            only_sections=["memories", "decisions"],
+        )
+    )
+
+
+def _without_marks(body: str) -> str:
+    return body.replace(f"{REPLACED_PART}.\n", "").replace(f"{SAID}. ", "")
+
+
+async def test_a_pack_prints_the_same_lines_with_and_without_marks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a mark, or its part of the legend, is charged to the budget of a section or
+    of the pack: it then cuts the text of the note it is about, or pushes a line out."""
+    plain = await _pack(monkeypatch, marked=False)
+    marked = await _pack(monkeypatch, marked=True)
+    for name in ("memories", "private_notes"):
+        assert marked.sections[name].count(f"{SAID}. ") == marked.sections[name].count("- [")
+        assert _without_marks(marked.sections[name]) == plain.sections[name]
+    # Both are full: one leaves memories out, the other cuts each note.
+    assert 0 < plain.sections["memories"].count("- [") < 14
+    assert plain.sections["private_notes"].count("[cut here") == 3
+    cut = plain.sections["decisions"].removesuffix("\n...[truncated]")
+    assert _without_marks(marked.sections["decisions"]).startswith(cut)
+    # The pack's own cut.
+    plain = await _pack(monkeypatch, marked=False, token_budget=400)
+    marked = await _pack(monkeypatch, marked=True, token_budget=400)
+    assert plain.truncated and marked.truncated
+    cut = plain.rendered.removesuffix("\n...[truncated]")
+    assert _without_marks(marked.rendered).startswith(cut)
+
+
 def _file_block(*rows: dict[str, Any], budget: int = 300) -> list[str]:
     text, _, _ = render_block("src/a.cpp", list(rows), budget)
     return text.splitlines()
@@ -154,7 +239,7 @@ def three_replaced(monkeypatch: pytest.MonkeyPatch) -> list[str]:
                 ref, f"id-{n}", 1, AT, at, "replaced", ref, f"id-{n}", "", (), (name,)
             )
             judged[(ref[1:], f"id-{n}")] = names_replaced.Judged(None, (replacement,))
-        return names_replaced.Listed(judged, float("inf"))
+        return names_replaced.Listed(judged, float("inf"), 0.0)
 
     async def confirm(_org: str, _ns: str, found: Any, *_: Any, **__: Any) -> Any:
         return found, False
@@ -215,6 +300,43 @@ async def test_a_private_note_is_marked_by_the_decisions_of_its_team(
     unread._scope_tags = ["private-to:team"]
     await flag_replaced(asked, [unread])
     assert unread.names_replaced == []
+
+
+async def test_a_namespace_that_cannot_be_read_leaves_the_marks_of_the_others(
+    three_replaced: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when one namespace of a page that holds several takes the marks of all."""
+
+    async def confirm(_org: str, namespace: str, found: Any, *_: Any, **__: Any) -> Any:
+        if namespace == "slow":
+            raise TimeoutError
+        return found, False
+
+    monkeypatch.setattr(names_replaced, "confirm", confirm)
+    asked = MemorySearchInput(org="o", namespace="team", query="tests")
+    asked._names_replaced = True
+    unread, read = _hit(marked=False, namespace="slow"), _hit(marked=False)
+    with degradations.scoped():
+        await flag_replaced(asked, [unread, read])
+        noted = degradations.current()
+    assert (bool(unread.names_replaced), bool(read.names_replaced)) == (False, True)
+    assert [names_replaced.UNREAD in note for note in noted] == [True]
+
+
+async def test_the_rows_past_those_one_confirmation_reads_are_named(
+    three_replaced: list[str],
+) -> None:
+    """Fails when a page's 21st row that names something replaced has no mark and nothing says
+    so: it then reads as one that names nothing."""
+    asked = MemorySearchInput(org="o", namespace="team", query="tests")
+    asked._names_replaced = True
+    hits = [_hit(f"setup/{n:02}", marked=False) for n in range(names_replaced.ROWS_MAX + 1)]
+    for served, left_out in ((hits[:-1], 0), (hits, 1)):
+        with degradations.scoped():
+            await flag_replaced(asked, served)
+            noted = degradations.current()
+        assert [names_replaced.UNREAD in note for note in noted] == [True] * left_out
+    assert [bool(h.names_replaced) for h in hits] == [True] * names_replaced.ROWS_MAX + [False]
 
 
 @pytest.mark.parametrize("names", [False, True])

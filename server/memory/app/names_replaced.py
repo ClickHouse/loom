@@ -19,9 +19,11 @@ replaced.
 
 The list is built behind the reads, never on a request's path: at most once a minute a
 process and namespace, from the whole namespace, in its own context. The caller waits
-`COLD_WAIT_S` for the first one. `marks` never raises: a first list that is late or failed,
-or a confirmation that outruns its slice, marks nothing, and a mark that needs a name or a
-text the request did not read is left out. Each names `names_replaced_unread` in `degraded`.
+`COLD_WAIT_S` for the first one. `marks` never raises: a first list that is late, failed or
+still being built marks by what it holds, a confirmation that fails or outruns its slice
+marks none of its own rows, and a mark that needs a name or a text the request did not read,
+or a row past the `ROWS_MAX` it confirms, is left out. Each names `names_replaced_unread` in
+`degraded`.
 """
 
 from __future__ import annotations
@@ -119,7 +121,8 @@ GENERAL_OVER: Final = 20
 # not a setting: the most names whose uses in the namespace one read looks up, the eight
 # history-and-provenance.md states
 NAMING_MAX: Final = 8
-# not a setting: the rows of a page one confirmation reads, so it fits the slice `SLICE_S` gives
+# not a setting: the rows of a page one confirmation reads, so it fits the slice `SLICE_S`
+# gives; provenance-and-conflicts.md states the 20
 ROWS_MAX: Final = 20
 # not a setting: the newest candidates of one row a confirmation checks; `names_replaced_more`
 # counts those confirmed past the `SHOWN_MAX` shown (history-and-provenance.md), so changing
@@ -130,6 +133,8 @@ SHOWN_MAX: Final = 3
 
 # The `degraded` effect of marks that could not be read.
 UNREAD: Final = "names_replaced_unread"
+# Its reason while a namespace's first list is late, failed or still being built.
+NOT_LISTED: Final = "the namespace's replaced decisions are not all listed yet"
 # Types that record what happened, which a later decision does not make out of date.
 _EVENT_TYPES: Final = frozenset({"episodic", "experiment"})
 
@@ -192,7 +197,6 @@ class Listed:
     # clock.
     due: float
     judged_at: float = -math.inf
-    unread: bool = False  # the first build failed, so nothing is listed
     # How the namespace uses a name, and when that was read.
     uses: dict[Name, tuple[Uses, float]] = field(default_factory=dict)
     by_probe: dict[str, list[tuple[Replacement, Name]]] = field(init=False)
@@ -203,6 +207,11 @@ class Listed:
             for replacement in judged.found:
                 for name in replacement.names:
                     self.by_probe.setdefault(name.probe, []).append((replacement, name))
+
+    @property
+    def partial(self) -> bool:
+        """Whether no build has judged every row yet, so a decision it lacks may mark too."""
+        return self.judged_at == -math.inf
 
     @property
     def weight(self) -> int:
@@ -243,7 +252,8 @@ async def listed(org: str, namespace: str) -> Listed | None:
 
 async def _refresh(key: tuple[str, str]) -> None:
     """Build the namespace's list again and cache it. A failed build is due again after
-    `REFRESH_S`: the list held then still answers, and without one an unread one does."""
+    `REFRESH_S`: the list held then still answers, and without one an empty partial one
+    does."""
     from server.auth.context import org_quota_key
 
     set_query_tag("memory.names_replaced")
@@ -257,7 +267,7 @@ async def _refresh(key: tuple[str, str]) -> None:
         if (held := _LISTS.get(key)) is not None:
             held.due = due
         else:
-            _LISTS.put(key, Listed({}, due, unread=True))
+            _LISTS.put(key, Listed({}, due))
 
 
 async def _build(key: tuple[str, str]) -> None:
@@ -584,29 +594,30 @@ async def marks(
     others: its newest mark alone, in the form its line opens with. A private note is marked
     by the decisions of the team it is about, never by those of the namespace that holds it.
     Never raises: what cannot be read marks nothing and is named in `op`'s `degraded`."""
-    try:
-        judged_by: dict[tuple[str, str], list[Noted]] = {}
-        for row in filter(_can_be_marked, rows):
-            home = row.ref.namespace
-            judged_by.setdefault((home, private_to(row.tags) or home), []).append(row)
-        found = await asyncio.gather(
-            *(
-                _page_marks(org, decided_in, page, scope, op)
-                for (_, decided_in), page in judged_by.items()
-            )
-        )
-        form, shown = (SHORT, 1) if short else (NOTE, SHOWN_MAX)
-        return {
-            ref: RowMarks(
-                tuple(mark(c, form) for c in confirmed[:shown]), max(0, len(confirmed) - shown)
-            )
-            for part in found
-            for ref, confirmed in part.items()
-        }
-    except Exception as e:  # noqa: BLE001 — an unread mark is left out, never fails the read
-        log.debug("names_replaced: marks not confirmed: %s", type(e).__name__)
-        degradations.partial(op, UNREAD, e)
-        return {}
+    judged_by: dict[tuple[str, str], list[Noted]] = {}
+    for row in filter(_can_be_marked, rows):
+        home = row.ref.namespace
+        judged_by.setdefault((home, private_to(row.tags) or home), []).append(row)
+    form, shown = (SHORT, 1) if short else (NOTE, SHOWN_MAX)
+
+    async def marked(decided_in: str, page: Sequence[Noted]) -> dict[RowRef, RowMarks]:
+        try:
+            found = await _page_marks(org, decided_in, page, scope, op)
+            return {
+                ref: RowMarks(
+                    tuple(mark(c, form) for c in confirmed[:shown]), max(0, len(confirmed) - shown)
+                )
+                for ref, confirmed in found.items()
+            }
+        except Exception as e:  # noqa: BLE001 — an unread mark is left out, never fails the read or another namespace's marks
+            log.debug("names_replaced: marks not confirmed: %s", type(e).__name__)
+            degradations.partial(op, UNREAD, e)
+            return {}
+
+    parts = await asyncio.gather(
+        *(marked(decided_in, page) for (_, decided_in), page in judged_by.items())
+    )
+    return {ref: served for part in parts for ref, served in part.items()}
 
 
 async def _page_marks(
@@ -614,16 +625,20 @@ async def _page_marks(
 ) -> dict[RowRef, list[Candidate]]:
     """The candidates that mark each of `rows`, all held by one namespace, by the decisions
     of `namespace`: that one, or the team they are private notes about, which marks nothing
-    for a caller who may not read it."""
+    for a caller who may not read it. The first `ROWS_MAX` rows that name something are
+    confirmed."""
     if rows[0].ref.namespace != namespace and not await private_notes.allowed(
         current_auth(), Role.VIEWER, org, namespace
     ):
         return {}
     held = await listed(org, namespace)
-    if held is None or held.unread:
-        degradations.partial(op, UNREAD, "the namespace's replaced decisions are not listed yet")
+    if held is None or held.partial:
+        degradations.partial(op, UNREAD, NOT_LISTED)
+    if held is None:
         return {}
     named_in = {row.ref: found for row in rows if (found := _to_confirm(row, held))}
+    if len(named_in) > ROWS_MAX:
+        degradations.partial(op, UNREAD, "more rows than one confirmation reads")
     asked = dict(itertools.islice(named_in.items(), ROWS_MAX))
     if not asked:
         return {}
