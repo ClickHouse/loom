@@ -886,11 +886,13 @@ derive writes nothing, and `assert_links` and `assert_aliases` refuse
 only rows that exist, so they run whenever a row may: while the kept answer reads closed
 they read the fleet again (`may_hold_rows`), and a replica whose answer lags the gate's
 opening never leaves live a row another replica wrote. A build that has only migration
-317 reads no row and writes none; `knowledge.get` reads the tables once every live
-replica runs that migration and answers an empty graph before. The census, the erasure
-steps and the purge already cover the tables, so a row a later build writes is erased by
-this one ([rule 602](rolling-upgrades.md#the-rules)). A build that predates `links` names
-the field in `ignored_args` and answers no graph.
+317 reads and writes no row. A build that serves `links` reads the tables once every live
+replica runs migration 317, and answers an empty graph before then. It waits for the
+tables, not for the writers' migration 324: no row exists before 324 is on every live
+replica, and after a rollback below 324 the rows already written are still read. The
+census, the erasure steps and the purge already cover the tables, so a row a later build
+writes is erased by this one ([rule 602](rolling-upgrades.md#the-rules)). A build that
+predates `links` names the field in `ignored_args` and answers no graph.
 
 A rollback below migration 324 after rows were written leaves a gap. While any live
 replica is behind, `may_hold_rows` reads closed, so a deletion, a source's removal or a

@@ -85,6 +85,7 @@ from server.knowledge.domain.source_links import document_addresses
 from server.knowledge.domain.sources import (
     SOURCE_ID_TAG_PREFIX,
     SOURCE_TAG_PREFIX,
+    SYNC_WORKER_ACTOR,
     mirror_uri_suffix,
 )
 from server.knowledge.store import documents
@@ -100,13 +101,15 @@ LinkKey = tuple[str, int, int]  # a link at its end: (relation, direction code, 
 # The budget shape of a `knowledge.get` that reads links (OP_SHAPE_BUDGETS_P99_MS).
 LINKS_SHAPE: Final = "links"
 # What a head read of a links read selects beside the address, version and deletion: what
-# a node shows, and the label columns `label_scope.admits` reads.
+# a node shows, its writer, which decides whether its tags name a source (`_source_tags`),
+# and the label columns `label_scope.admits` reads.
 _HEAD_COLUMNS: Final = (
     "namespace",
     "title",
     "tags",
     "revision",
     "source_class",
+    "actor",
     *label_scope.DEPENDENT_COLUMNS,
 )
 _HEAD_READS_AT_ONCE: Final = 4  # not a setting: the head reads one page runs at once
@@ -215,7 +218,8 @@ def authority_terms(scope: LinkScope, authority: Literal["strong", "all"]) -> Au
 @dataclass(frozen=True, slots=True)
 class SeedRef:
     """An item a read starts from: where it is stored, the address its node shows, the
-    address keys it is linked by, its own first, and its title, tags and source class."""
+    address keys it is linked by, its own first, its title, the tags that name the source
+    that wrote it (`_source_tags`) and its source class."""
 
     namespace: str
     source_uri: str
@@ -314,6 +318,7 @@ class Resolved:
     source_uri: str
     state: NodeState
     title: str = ""
+    # the tags that name the source that wrote it (`_source_tags`)
     tags: tuple[str, ...] = ()
     # an entity's kind; '' for an item, whose kind its served node reads (`_kinds`)
     kind: str = ""
@@ -439,9 +444,23 @@ def _shown(scope: LinkScope, namespace: str, uri: str, tags: Sequence[str]) -> s
     return label_scope.present(namespace)
 
 
+def _source_tags(tags: Sequence[str], actor: str) -> tuple[str, ...]:
+    """The tags of an item, written by `actor`, that name the source that wrote it: a
+    mirrored copy's `source-id:` tag (`source_id` holds it only where its address agrees),
+    and a `source:<name>` tag the sync worker wrote. A caller tags its own documents
+    freely, and such a document is never a source's."""
+    synced = actor == SYNC_WORKER_ACTOR
+    return tuple(
+        t
+        for t in tags
+        if t.startswith(SOURCE_ID_TAG_PREFIX) or (synced and t.startswith(SOURCE_TAG_PREFIX))
+    )
+
+
 async def _kinds(org: str, tags: Mapping[Address, Sequence[str]]) -> dict[Address, str]:
-    """The kind of the source that wrote each item of `tags`, by its tags: `document` for
-    one no source wrote. One read, none when no source wrote any."""
+    """The kind of the source that wrote each item of `tags`, by the tags that name it
+    (`_source_tags`): `document` for one no source wrote. One read, none when no source
+    wrote any."""
     names = {
         (ns, t.removeprefix(SOURCE_TAG_PREFIX))
         for (ns, _), ts in tags.items()
@@ -556,7 +575,7 @@ def _found(
         uri,
         "live" if _live(pick) else "gone",
         str(pick.get("title") or ""),
-        tags,
+        _source_tags(tags, str(pick.get("actor") or "")),
         revision=int(pick.get("revision") or 0),
         source_class=str(pick.get("source_class") or ""),
         moved_from=end.address if moved else None,
@@ -1077,7 +1096,7 @@ async def read_links(
                 input.namespace,
                 keys,
                 seed.title,
-                tuple(seed.tags),
+                _source_tags(seed.tags, seed.actor),
                 seed.source_class,
             )
             if not keys:  # an address no link can name

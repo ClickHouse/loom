@@ -36,6 +36,7 @@ from server.knowledge.domain.item_links import (
     node_name,
     walk_digest,
 )
+from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.knowledge.store import item_links as store
 from server.observability.budget_shape import current_budget_shape, note_budget_shape
 from server.settings import settings
@@ -121,12 +122,20 @@ async def test_strong_both_directions_each_once_with_fields(world: LinkWorld) ->
 
 async def test_each_node_names_its_kind_read_once_for_the_answer(world: LinkWorld) -> None:
     """Fails when the kinds are read apart: the seed's and each page's own, a read for
-    each, the seed's before the read knows its address can be linked at all."""
+    each, the seed's before the read knows its address can be linked at all; or when a
+    `source:` tag a caller set on its own document names a source: only the sync worker's
+    rows are a source's."""
     world.heads[("pub", SEED)].tags = ("source:notes",)
-    world.doc("docs/call.md", tags=("source:calls",))
+    world.heads[("pub", SEED)].actor = SYNC_WORKER_ACTOR
+    world.doc("docs/call.md", tags=("source:calls",), actor=SYNC_WORKER_ACTOR)
+    world.doc("docs/pushed.md", tags=("source:calls", "source:drive"), actor="human:ana")
     world.doc("docs/plain.md")
-    world.kinds += [("pub", "notes", "", "web"), ("pub", "calls", "", "recording")]
-    for target in ("docs/call.md", "docs/plain.md", "entity:error_code/62"):
+    world.kinds += [
+        ("pub", "notes", "", "web"),
+        ("pub", "calls", "", "recording"),
+        ("pub", "drive", "", "gdrive"),
+    ]
+    for target in ("docs/call.md", "docs/pushed.md", "docs/plain.md", "entity:error_code/62"):
         world.link(SEED, SEED, target)
 
     graph = await world.get(SEED)
@@ -134,6 +143,7 @@ async def test_each_node_names_its_kind_read_once_for_the_answer(world: LinkWorl
     assert {n["address"]: n["kind"] for n in graph["nodes"]} == {
         SEED: "web",
         "docs/call.md": "recording",
+        "docs/pushed.md": "document",
         "docs/plain.md": "document",
         "entity:error_code/62": "error_code",
     }

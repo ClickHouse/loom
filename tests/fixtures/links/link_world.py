@@ -55,6 +55,7 @@ class Head:
     deleted: bool = False
     reach_removed: tuple[str, ...] = ()
     source_class: str = ""
+    actor: str = ""
 
     def row(self) -> dict[str, Any]:
         return {
@@ -67,6 +68,7 @@ class Head:
             "tags": list(self.tags),
             "revision": self.revision,
             "source_class": self.source_class,
+            "actor": self.actor,
             "access_json": "",
             "label_set_id": 0,
             "reach_removed": list(self.reach_removed),
@@ -318,6 +320,7 @@ class LinkWorld:
             ingested_at=AT,
             revision=head.revision,
             source_class=head.source_class,
+            actor=head.actor,
             superseded_at=AT if head.deleted else None,
         )
 

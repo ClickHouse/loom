@@ -6157,11 +6157,11 @@ does, and its `next` serves the links past it. Every `next` repeats the call's o
 `machine_authored`, `fields` and audience, so the links that follow are read under the
 same budget beside the same span of the text.
 
-A read with `known_as_of` or `revision`, and a catalogue card, read no links and name
-`links` in `ignored_args`; `links.as_of` and `links.derived` are named there too. `links`
-with `items` answers 422 `items_with_source_uri`, as the other single-document fields do.
-A server a release behind names `links` in `ignored_args`, and the SDKs raise their
-not-applied error. A deleted document answers no `graph`.
+A read with `known_as_of` or `revision`, a catalogue card and a call with `items` read no
+links and name `links` in `ignored_args`; a call with `items` still serves its items.
+`links.as_of` and `links.derived` are named there too. A server a release behind names
+`links` in `ignored_args`, and the SDKs raise their not-applied error. A deleted document
+answers no `graph`.
 
 ### Hidden text
 
@@ -6572,11 +6572,13 @@ loom docs cat docs/runbook.md knowledge:support/faq.md
   fewer such documents fit a budget than over HTTP.
 - **Refused together.** `items` with `source_uri`, `lines`, `chars`, `known_as_of`,
   `revision`, `include_turns`, `turns_cursor`, `draft`, `draft_id`, `reply_offset`,
-  `reply_set`, `reply_unit` or `links` answers 422 `reason: "items_with_source_uri"`, its
+  `reply_set` or `reply_unit` answers 422 `reason: "items_with_source_uri"`, its
   `fields` naming the ones sent; a call with neither `source_uri` nor `items` answers
   `reason: "source_uri_required"`. An item's range, and `include_superseded` or
   `include_hidden` beside an item that addresses a [catalogue card](#catalogue-hits) the
   reader is shown, are refused as a read of one document refuses them, before any read.
+  `links` is not refused: the items are served without their links, and `ignored_args`
+  names `links`.
 - **Read receipts** name the documents an answer served, never a deferred one.
 
 `loom docs cat` with several addresses reads them in one call and prints each document

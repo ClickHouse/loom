@@ -1414,7 +1414,7 @@ class KnowledgeGetInput(ReplyResume, PerItemInput, AudienceInput):
 
     # Linked items: relations, direction, depth, limit per item and cursor; strong links
     # unless authority says otherwise. The answer's `graph` holds them; unset reads none.
-    # Not with `items` (reason `items_with_source_uri`).
+    # With `items` the items are read without links, and `ignored_args` names it.
     links: LinksRequest | None = None
 
     @model_validator(mode="after")
@@ -1905,8 +1905,10 @@ class DocumentAnswer(FetchEvidence):
 # What a deferred item of a read of several documents serves: its address alone.
 _DEFERRED_ITEM_FIELDS = frozenset({"found", "source_uri", "namespace", "deferred"})
 # What the answer of a read of several documents serves beside its items, the audience
-# echo included.
-_ITEMS_ANSWER_FIELDS = frozenset({"found", "source_uri", "items", "truncated", "cut", "audience"})
+# echo and the `links` it did not read included.
+_ITEMS_ANSWER_FIELDS = frozenset(
+    {"found", "source_uri", "items", "truncated", "cut", "audience", "ignored_args"}
+)
 
 
 class FetchItemOut(DocumentAnswer):
@@ -1926,8 +1928,8 @@ class FetchItemOut(DocumentAnswer):
 class KnowledgeGetOutput(DocumentAnswer, AudienceEcho):
     # With `items`: each document in the order the call named it, its `namespace` the one
     # it was read in; the answer then holds `found` (true when any item was found),
-    # `source_uri` '', `truncated`, `cut` and `audience` alone. Absent on a read of one
-    # document.
+    # `source_uri` '', `truncated`, `cut`, `audience` and `ignored_args` alone. Absent on
+    # a read of one document.
     items: list[FetchItemOut] | None = None
 
     # Links, answered to a request that sent `links`
@@ -1936,17 +1938,18 @@ class KnowledgeGetOutput(DocumentAnswer, AudienceEcho):
     graph: Graph | None = None
     # The `links` fields served otherwise than sent: a deeper `depth` is read as 1.
     applied: list[Applied] = Field(default_factory=list)
-    # The request fields this answer did not apply: `links` on a read at a past time, and
-    # `links.as_of` and `links.derived`, which this server does not serve.
+    # The request fields this answer did not apply: `links` on a read at a past time, of
+    # a catalogue card or of several documents, and `links.as_of` and `links.derived`,
+    # which this server does not serve.
     ignored_args: list[str] | None = None
     # The caller's namespaces past the fan-out cap, whose links the graph does not read.
     namespaces_unread_count: int | None = Field(default=None, ge=0)
 
     def _shaped(self, data: dict[str, Any]) -> dict[str, Any]:
-        if self.items is not None:
-            return project(data, _ITEMS_ANSWER_FIELDS)
-        data.pop("items", None)
         # The links fields ride only on an answer to a request that sent `links`.
+        if self.items is not None:
+            return omit_none(project(data, _ITEMS_ANSWER_FIELDS), ("ignored_args",))
+        data.pop("items", None)
         if not self.applied:
             data.pop("applied", None)
         return omit_none(data, ("graph", "ignored_args", "namespaces_unread_count"))

@@ -5,7 +5,8 @@ row and is judged by its history rules before any read; the count bound is a liv
 its refusal names; items past the reply budget are deferred and read by the answer's one
 `cut.next`, and a deferred item keeps no publication proof of its read; the fields of a
 read of one document are refused beside `items`, and a catalogue card's item beside the
-fields a card refuses, before any read; `fields` projects each item; the receipts name
+fields a card refuses, before any read, while `links` is named in `ignored_args` and no
+item's links are read; `fields` projects each item; the receipts name
 only the items the answer served; and under an audience an item in a namespace it does
 not read answers as a missing one, every continuation reads for the same audience and
 the answer echoes it."""
@@ -58,6 +59,7 @@ from server.knowledge.app import (
     document_reads,
     document_rules,
     fetch_items,
+    item_links_read,
     links_read,
     source_access,
     source_publication,
@@ -719,7 +721,6 @@ async def test_a_deferred_item_keeps_no_publication_proof_of_its_read() -> None:
         {"turns_cursor": "c"},
         {"draft": "mine"},
         {"draft_id": "11111111-1111-4111-8111-111111111111"},
-        {"links": {}},
         {"reply_offset": 0},
         # A continuation's other fields go with its `reply_offset`, as `cut.next` sends them.
         {"reply_offset": 0, "reply_set": "0" * 32},
@@ -734,6 +735,24 @@ async def test_items_with_single_document_options_are_refused(
     assert raised.value.extra["reason"] == "items_with_source_uri"
     assert raised.value.extra["fields"] == list(field)
     assert not world["reads"]
+
+
+async def test_links_with_items_is_named_ignored(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `links` beside `items` is refused, or read: the call serves both items,
+    no graph, and names `links` in `ignored_args`, so a caller that reads the links of
+    several items is told they were not read."""
+    read_links = AsyncMock()
+    monkeypatch.setattr(item_links_read, "read_links", read_links)
+    out = _dumped(await _get(_items("docs/1.md", "docs/2.md", links={"depth": 2})))
+    assert [(item["source_uri"], item["found"]) for item in out["items"]] == [
+        ("docs/1.md", True),
+        ("docs/2.md", True),
+    ]
+    assert out["ignored_args"] == ["links"] and "graph" not in out
+    assert not any("graph" in item for item in out["items"])
+    read_links.assert_not_awaited()
 
 
 def _shown_cards(monkeypatch: pytest.MonkeyPatch, *names: str) -> None:
