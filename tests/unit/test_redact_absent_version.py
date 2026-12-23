@@ -49,7 +49,7 @@ def seen(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def served(org: str, namespace: str, key: str, **_: Any) -> list[dict[str, Any]]:
         return seen["others"]
 
-    async def chunk_count(*_: Any) -> int:
+    async def chunk_count(*_: Any, **__: Any) -> int:
         return 0
 
     async def shared_copies(org: str, namespace: str, source: str) -> list[SharedCopy]:
