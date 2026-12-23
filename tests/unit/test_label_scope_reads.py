@@ -117,6 +117,11 @@ _WRITER_TESTED = (
     "keeps to the heads `_served` admits, which tests each writer's memory head under the "
     "condition; its own read of the writer's live row only sets `proposed`"
 )
+_SAMPLED = (
+    "draws the addresses of a source's copies for a profile preview and serves no row: "
+    "`source_profile._readable` keeps an item only where the visibility check of a links "
+    "read (`item_links_read.visible`) admits it"
+)
 
 LABEL_SCOPE_EXEMPT: dict[str, str] = {
     **dict.fromkeys(
@@ -124,6 +129,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.identity.store.skills:held_namespace_acts",
             "server.identity.store.skills:held_skill_acts",
             "server.knowledge.store.archive_imports:import_copies",
+            "server.knowledge.store.chunks:_of_live_chunks",
             "server.knowledge.store.chunks:_record_supersessions",
             "server.knowledge.store.chunks:_vectors_sql",
             "server.knowledge.store.chunks:copy_revision",
@@ -137,7 +143,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.chunks:embedding_models",
             "server.knowledge.store.chunks:first_written_s",
             "server.knowledge.store.chunks:live_inputs",
-            "server.knowledge.store.chunks:live_versions_by_uri",
             "server.knowledge.store.chunks:revision_chunks",
             "server.knowledge.store.conversation_batches:_batch_where",
             "server.knowledge.store.conversation_batches:_left_titled_or_pending_sql",
@@ -440,6 +445,8 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.documents:reconcile_page",
             "server.knowledge.store.documents:reconcile_rows",
             "server.knowledge.store.documents:written_since",
+            "server.knowledge.store.item_derive:next_namespace",
+            "server.knowledge.store.item_derive:page_all_keys",
             "server.knowledge.store.mirrors:any_live",
             "server.knowledge.store.retired_purge:delete_chunks",
             "server.knowledge.store.retired_purge:delete_copies",
@@ -564,6 +571,10 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.discussion_turns:source_document_count",
             "server.knowledge.store.discussion_turns:source_max_version",
             "server.knowledge.store.discussion_turns:unlinked_keys",
+            "server.knowledge.store.item_derive:behind_uris",
+            "server.knowledge.store.item_derive:keys_at",
+            "server.knowledge.store.item_derive:live_count",
+            "server.knowledge.store.item_derive:page_keys",
             "server.knowledge.store.rolling:stale_addresses",
             "server.knowledge.store.source_governance:counts",
             "server.knowledge.store.source_governance:plan_items",
@@ -705,6 +716,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     "server.memory.store.pg_memory:guidance_heads": _SERVED_HEADS,
     "server.memory.store.pg_memory:head_versions_at_keys": _JUDGED_HEADS,
     "server.memory.store.pg_records:kind_heads": _WRITER_TESTED,
+    "server.knowledge.store.sources:sample_source_uris": _SAMPLED,
     **dict.fromkeys(
         ("server.memory.store.graph_support:support_sql",),
         _GUARD,

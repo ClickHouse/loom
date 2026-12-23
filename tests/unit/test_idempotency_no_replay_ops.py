@@ -6,7 +6,9 @@ runs it again. These are the writes whose answer carries an invite link, a conse
 code, a token, a pending challenge, a source worker's work or budget share, a read under
 the caller's access now, the role an invitation's accepter holds now, other orgs' rows,
 or a status that asks the caller to retry, and three admin reads that are idempotent but
-keep no replay for the same reasons.
+keep no replay for the same reasons. An op whose answer is such a read only when it is
+sent with `dry_run` declares `dry_run_replays=False`: its dry run runs again and its
+other calls keep their replay.
 """
 
 from __future__ import annotations
@@ -83,6 +85,27 @@ def test_a_read_whose_answer_must_not_be_stored_is_safe_to_resend(name: str) -> 
     op = OPERATIONS_BY_NAME[name]
     assert op.idempotent and not op.read_only and not op.audit
     assert not op.replays, f"{name} answers {NO_REPLAY_READS[name]}"
+
+
+# Each op whose dry run keeps no replay while its other calls keep one, and what the dry
+# run answers.
+NO_REPLAY_DRY_RUNS = {
+    "knowledge.source.update": "a read under the caller's access now",
+}
+
+
+@pytest.mark.parametrize("name", sorted(NO_REPLAY_DRY_RUNS))
+def test_a_dry_run_whose_answer_must_not_be_stored_runs_again(name: str) -> None:
+    """The switch names a boolean field the op takes, which the gate reads, on an op whose
+    other calls keep a replay: one that keeps none, or is read-only, needs no switch."""
+    op = OPERATIONS_BY_NAME[name]
+    assert op.input_model.model_fields["dry_run"].annotation is bool
+    assert op.replays and not op.read_only
+    assert not op.dry_run_replays, f"a dry run of {name} answers {NO_REPLAY_DRY_RUNS[name]}"
+
+
+def test_every_other_dry_run_replays() -> None:
+    assert {op.name for op in ALL_OPERATIONS if not op.dry_run_replays} == set(NO_REPLAY_DRY_RUNS)
 
 
 def test_every_other_write_that_is_not_idempotent_replays() -> None:

@@ -592,7 +592,9 @@ async def delete_run_reads_by_session(
     return await delete_scoped(
         RUN_READS_TABLE,
         org=org,
-        scope_where=session_pred("session_id", SESSION_NAMESPACE_COLUMNS[RUN_READS_TABLE]),
+        scope_where=session_pred(
+            "session_id", namespace_column=SESSION_NAMESPACE_COLUMNS[RUN_READS_TABLE]
+        ),
         params={"ns": namespace, "sid": session_id},
         ch=ch,
     )

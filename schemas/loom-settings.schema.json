@@ -5175,7 +5175,7 @@
           "default": 200000,
           "minimum": 0,
           "type": "integer",
-          "description": "Live chunks a namespace must hold before knowledge.vector_search_set accepts `hnsw`: below it brute force is as fast."
+          "description": "Live chunks from which a graph of a namespace's documents pays off: below it a scan is as fast, and a dry run of `hnsw` warns `below_min_size`."
         },
         "knowledge_window_stride_share": {
           "default": 0.82,

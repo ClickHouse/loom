@@ -2100,6 +2100,11 @@ def register_readiness_checks(ch: Any) -> None:
         required=False,
         ttl_s=15.0,
     )
+    # Reported, not required: a restore that missed its recovery target leaves the
+    # operator a checklist, and every replica serves meanwhile.
+    from server.core import restore_state
+
+    readiness.register(restore_state.CHECK, restore_state.check, required=False, ttl_s=60.0)
     # Only where an assistant is configured: a missing check means none is.
     if settings.assistant_enabled:
         readiness.register("assistant", assistant_service.readiness_check, required=False)

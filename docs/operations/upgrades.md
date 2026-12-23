@@ -2689,6 +2689,64 @@ newer build and run `TRUNCATE TABLE loom.vector_centroids`: an erasure the older
 runs does not reach the centroids
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 698).
 
+Before rolling back to a build whose index builds drop a graph only for a `method` row
+that says `brute_force`, wait until the first query below answers no row. Each namespace
+it lists was set to a scan or cleared to its class default, and only the newer build
+drops its graph. One still listed after the rollback keeps its graph, and an erasure the
+older build runs waits for a drop that never comes: write `brute_force` over its
+`method` row with the second statement
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 735). That turns a
+cleared override (`method` `default`) into a `brute_force` override, which stays after
+the roll forward: note those namespaces from the first query, and once the newer build
+serves again clear each with
+`loom knowledge vector-search set default --namespace <ns> --apply` (`--class memory`
+for a row of `loom.memory_vector_state`).
+
+Run the ClickHouse statements on `loom.memory_vector_state`, which is in ClickHouse
+under either authority, and on `loom.chunk_vector_state`:
+
+```sql
+SELECT org, namespace, anyIf(value, slot = 'method') AS method
+FROM loom.chunk_vector_state FINAL
+WHERE slot IN ('method', 'build')
+GROUP BY org, namespace
+HAVING method IN ('exact', 'codes_first', 'default')
+   AND anyIf(value, slot = 'build') != 'off';
+
+INSERT INTO loom.chunk_vector_state (org, namespace, slot, value, detail, actor, written_at)
+SELECT org, namespace, 'method', 'brute_force', '{}', 'operator',
+       greatest(now64(3), max(written_at) + toIntervalMillisecond(1))
+FROM loom.chunk_vector_state FINAL
+WHERE slot IN ('method', 'build')
+GROUP BY org, namespace
+HAVING anyIf(value, slot = 'method') IN ('exact', 'codes_first', 'default')
+   AND anyIf(value, slot = 'build') != 'off';
+```
+
+Under the Postgres authority the document index's state is in Postgres, one row per
+slot updated in place: run these there in place of the ClickHouse statements on
+`loom.chunk_vector_state`:
+
+```sql
+SELECT m.org, m.namespace, m.value AS method
+FROM loom.chunk_vector_state m
+LEFT JOIN loom.chunk_vector_state b
+  ON b.org = m.org AND b.namespace = m.namespace AND b.slot = 'build'
+WHERE m.slot = 'method' AND m.value IN ('exact', 'codes_first', 'default')
+  AND coalesce(b.value, '') <> 'off';
+
+UPDATE loom.chunk_vector_state m
+SET value = 'brute_force', detail = '{}', actor = 'operator',
+    written_at = greatest(date_trunc('milliseconds', clock_timestamp()),
+                          m.written_at + interval '1 millisecond')
+WHERE m.slot = 'method' AND m.value IN ('exact', 'codes_first', 'default')
+  AND NOT EXISTS (
+    SELECT 1 FROM loom.chunk_vector_state b
+    WHERE b.org = m.org AND b.namespace = m.namespace AND b.slot = 'build'
+      AND b.value = 'off'
+  );
+```
+
 Before rolling back to a build whose Python tier indexes every delta over the whole
 tree, stop every process of the newer build and delete from each Python tier checkout a
 `scip-pyrightconfig.json` whose first line is
@@ -3146,7 +3204,7 @@ Before rolling back to a build without `loom instance absorb`, wait for every ab
 end (`instance.transfer.list` names each with kind `absorb`), then delete their records: a
 previous build's `instance.transfer.list` answers 500 on one, and its worker runs a queued
 one as an upload. `instance.transfer.delete` keeps each record until its TTL, so remove
-them outright ([rolling upgrades](../architecture/rolling-upgrades.md), rule 735). Under
+them outright ([rolling upgrades](../architecture/rolling-upgrades.md), rule 739). Under
 the ClickHouse memory authority:
 
 ```sql

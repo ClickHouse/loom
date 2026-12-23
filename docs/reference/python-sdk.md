@@ -3,7 +3,7 @@
 The Python SDK (`clickhouse-loom`, source in `sdk/python/loom/`) is an async client over the
 [HTTP API](./http-api.md). It binds an identity once and calls any operation by its dotted
 name. It sends an `Idempotency-Key` with every op call, except a call of a read-only op
-(the server ignores the key where it keeps no replay of the op), paces on the rate-limit
+(the server ignores the key where it keeps no replay of the call), paces on the rate-limit
 headers, retries transient failures and stamps a `consumer` tag. Errors are typed and carry
 the server's `code`, the HTTP `status` and the `request_id`. The op table is generated from
 the server's registry, so every served op has a name and a typed shape.
@@ -292,7 +292,7 @@ process.
   call; a read whose `agent` defaults to every agent's rows, such as
   `memory.search`, gets `"*"` unless `agent_id=` names one), sends the
   `idempotency_key=` you pass, else a fresh `Idempotency-Key` unless the op is read-only
-  (the server ignores a key where it keeps no replay of the op), and returns the response
+  (the server ignores a key where it keeps no replay of the call), and returns the response
   dict. This is the path for an op or a field the group clients do not cover. An op name
   is two or more parts joined by a dot, each an ASCII
   letter followed by ASCII letters, digits and underscores. Any other value raises
@@ -1031,6 +1031,13 @@ retries of an idempotent op honour.
 Only `PRECONDITION_FAILED` carries `.current_sha256`. The other 409s that land in
 `PreconditionFailed` (`PINNED_CONFLICT`, `GRANT_WOULD_DOWNGRADE`, `READS_LLM_FREE`,
 `LLM_DISABLED`) are not fixed by resending; match on `.code`.
+
+A write that a pinned key (`PreconditionFailed`, code `PINNED_CONFLICT`) or a protected
+memory (`Locked`, `.reason == "memory_protected"`) refuses has `.next`, the
+`memory.suggest_change` call (`op` and `arguments`) that
+[asks a person for the change](../features/memory/conflicts-and-refusal.md#asking-for-a-change),
+or `.rejected_on`, the day a person rejected it. `.next` is `None` and `.rejected_on` is
+`''` when the refusal carries neither.
 
 `loom` re-exports `LoomError`, `ValidationError`, `AuthInvalid`, `AuthInsufficient`,
 `NotFound`, `PreconditionFailed`, `IdempotentConflict`, `WrongCell`,

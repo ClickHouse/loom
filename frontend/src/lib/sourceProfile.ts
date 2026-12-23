@@ -105,6 +105,10 @@ export interface ProfilePreview {
   rules: Record<string, RuleChanges>;
   /** An item, a link list or an item's keys were cut at their bound. */
   truncated: boolean;
+  /** What the backfill an apply starts would re-derive: the source's stored items, 0 when
+   *  no profile class changes or where the source's sync counts are not shown (a mirrored
+   *  source), and the classes that do. Absent from an older server. */
+  backfill?: { items: number; classes: string[] } | null;
 }
 
 /** The keys this editor changes, in the order it shows them. */

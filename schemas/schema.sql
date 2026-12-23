@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 315 tables + 8 views + 29 materialized views.
+-- Counts: 316 tables + 8 views + 29 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (315)
+-- Tables (316)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -5017,6 +5017,36 @@ CREATE TABLE IF NOT EXISTS loom.memory_categories
 ENGINE = ReplacingMergeTree(created_at)
 ORDER BY (org, namespace, memory_key, category_id)
 SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
+
+-- loom.memory_change_requests
+CREATE TABLE IF NOT EXISTS loom.memory_change_requests
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `memory_id` UUID,
+    `fingerprint` FixedString(64),
+    `requester` String,
+    `memory_key` String,
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `action` LowCardinality(String),
+    `suggested_value` String DEFAULT '' CODEC(ZSTD(3)),
+    `reason` String DEFAULT '' CODEC(ZSTD(3)),
+    `base_version` UInt64 DEFAULT 0,
+    `base_sha256` String DEFAULT '',
+    `asked_by` String DEFAULT '',
+    `asked_agent` LowCardinality(String) DEFAULT '',
+    `asked_session` String DEFAULT '',
+    `asked_at` DateTime64(3),
+    `state` LowCardinality(String) DEFAULT 'open',
+    `decided_by` String DEFAULT '',
+    `decided_at` Nullable(DateTime64(3)) DEFAULT NULL,
+    `version` UInt64
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace, memory_id, fingerprint, requester)
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
 
 -- loom.memory_chunk_sources
 CREATE TABLE IF NOT EXISTS loom.memory_chunk_sources

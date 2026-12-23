@@ -1732,7 +1732,7 @@ While a live process is known to run one, a covered read of those ops queues its
 receipts as at `off` while `read_receipts_enabled` is on, and writes none while it is
 off; once every live process runs this release it commits them, and with no recent read
 of the replica list it commits or is refused as any covered read is (`required_from` on
-`records_receipts`, `_commits_first`). A write that runs the conflict check
+`records_receipts`, `_covered_at_start`). A write that runs the conflict check
 (`memory.set`, `memory.pin`, `memory.bulk_set`, `memory.set_from_messages`),
 `decision.record`, and a `code.catch_up` that has kept its caller's position
 (`remembered: true`) when its receipts are committed, never commits its receipts first:

@@ -1785,6 +1785,14 @@
               "body",
               "options"
             ],
+            "change_request_decide": [
+              "body",
+              "options"
+            ],
+            "change_requests": [
+              "body",
+              "options"
+            ],
             "changes": [
               "body",
               "options"
@@ -2074,6 +2082,10 @@
               "options"
             ],
             "statuses": [
+              "body",
+              "options"
+            ],
+            "suggest_change": [
               "body",
               "options"
             ],

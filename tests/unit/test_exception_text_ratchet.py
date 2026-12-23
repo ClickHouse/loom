@@ -163,9 +163,6 @@ BASELINE = {
     "server/knowledge/app/query.py": 1,
     "server/knowledge/app/readable.py": 2,
     "server/knowledge/app/source_probes.py": 11,
-    # ProfileUnreadable.row, as the refusal's `row` field: `p_profile`, the `trust` kind or a
-    # trust row's rule id of the source the call names; never its `value` or the error's text.
-    "server/knowledge/app/source_profile.py": 1,
     # A rule's BAD_CONFIG, Loom-written and quoting the caller's own value, named by its index.
     "server/knowledge/app/source_set_rules.py": 1,
     "server/knowledge/app/source_sync.py": 5,

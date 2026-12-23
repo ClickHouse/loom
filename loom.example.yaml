@@ -3827,8 +3827,8 @@ settings:
   # [live]
   # vector_index_part_budget: 2500
 
-  # Live chunks a namespace must hold before knowledge.vector_search_set accepts `hnsw`:
-  # below it brute force is as fast. [live]
+  # Live chunks from which a graph of a namespace's documents pays off: below it a scan
+  # is as fast, and a dry run of `hnsw` warns `below_min_size`. [live]
   # knowledge_vector_index_min_chunks: 200000
 
   # The default vector search method of documents: `exact`, `codes_first`, `hnsw` or

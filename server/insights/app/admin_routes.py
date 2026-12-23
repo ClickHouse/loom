@@ -126,7 +126,8 @@ async def _verified_admin(request: Request, needed: Role) -> AuthInfo | None:
     judges the identity the op transports run the call as
     (`gateway.effective_auth`), and a call acting for another subject counts as
     writer here, so it never passes either: an admin route acts and records under
-    the caller's own name."""
+    the caller's own name. A verified caller refused a setting change is told the
+    setting it named is a platform setting."""
     from server.auth.bearer import missing_bearer, refused_acting_for, verify_request_bearer
     from server.auth.gateway import effective_auth
 
@@ -155,7 +156,8 @@ async def _verified_admin(request: Request, needed: Role) -> AuthInfo | None:
             detail={
                 "code": "AUTH_INSUFFICIENT",
                 "message": unwielded_note(
-                    f"this admin endpoint requires the {needed.name} role",
+                    await _platform_setting_refusal(request, needed)
+                    or f"this admin endpoint requires the {needed.name} role",
                     authz.wielding_admits(info),
                     info,
                 ),
@@ -170,6 +172,24 @@ def _admin_actor(info: AuthInfo | None) -> str:
     from server.auth.single_user import single_user_subject
 
     return info.subject if info is not None else (single_user_subject() or "dev-admin")
+
+
+async def _platform_setting_refusal(request: Request, needed: Role) -> str:
+    """The refusal of a settings change (`admin_settings_set`, the endpoint the request
+    was routed to) that names a setting of this build: that setting, a platform
+    setting; '' for any other request, and for a body that names none. The body read
+    here is the one the handler reads: Starlette keeps it."""
+    from server.settings import Settings
+
+    if needed is not Role.PLATFORM_ADMIN or request.scope.get("endpoint") is not admin_settings_set:
+        return ""
+    try:
+        name = (await request.json()).get("name")
+    except (ValueError, AttributeError):
+        return ""
+    if not isinstance(name, str) or name not in Settings.model_fields:
+        return ""
+    return f"{name} is a platform setting: changing it requires the PLATFORM_ADMIN role"
 
 
 # Router-level dependencies run the gate before every handler, so no admin

@@ -404,6 +404,7 @@ def test_boot_registers_every_check(monkeypatch) -> None:
         "sandbox",
         "model_work_gate",
         "governance_journal",
+        "restore_recovery_target",
     }
     # The two ClickHouse reads and the sealing configuration gate startup; no Postgres
     # check is registered.

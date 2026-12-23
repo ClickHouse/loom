@@ -36,9 +36,9 @@ from server.erasure.domain.scopes import (
     MEMORY_PRINCIPALS,
     RESOLVER,
     SESSION_NAMESPACE_COLUMNS,
-    SESSION_TABLES,
     WRITER,
     parse_session_scope,
+    session_columns,
 )
 from server.erasure.store import memory_names, steps_held
 from server.erasure.store.mutations import (
@@ -51,6 +51,8 @@ from server.erasure.store.mutations import (
 )
 from server.erasure.store.predicates import (
     ANSWER_NS_EQ,
+    CHANGE_REQUEST_DECIDED,
+    CHANGE_REQUEST_PERSON,
     CODE_CALLER_UP_TO,
     CONSENT_NS,
     CONSENT_PERSON,
@@ -218,7 +220,7 @@ class Substrate:
     def predicate(self, scope_type: str) -> str | None:
         """The rows of a scope (namespace|user_id|session), one namespace's by
         `{ns:String}`; None when the scope does not count the table. A session's rows are
-        found by the column `SESSION_TABLES` names, in the namespace of the column
+        found by the columns `session_columns` names, in the namespace of the column
         `SESSION_NAMESPACE_COLUMNS` names, or org-wide for a substrate whose `ns_pred` is
         "1" (the transfer orgs)."""
         if not self.counted_in(scope_type):
@@ -228,8 +230,8 @@ class Substrate:
                 return None
             if self.ns_pred == "1":
                 return "1"
-            column = SESSION_NAMESPACE_COLUMNS.get(self.table, "namespace")
-            return session_pred(SESSION_TABLES[self.table], column)
+            ns_column = SESSION_NAMESPACE_COLUMNS.get(self.table, "namespace")
+            return session_pred(*session_columns(self.table), namespace_column=ns_column)
         return (self.ns_pred or NS_EQ) if scope_type == "namespace" else self.user_pred
 
 
@@ -405,6 +407,16 @@ _CENSUS: tuple[Substrate, ...] = (
         "link_suggestions.delete",
         "link_suggestions.delete",
         session_step="link_suggestions.delete",
+    ),
+    # A request holds the text and the reason an agent sent for a memory: erased with the
+    # memory's user, the asker and either session. The user scope also counts the decisions
+    # the user made, until the step replaces their name in them.
+    Substrate(
+        "loom.memory_change_requests",
+        f"({CHANGE_REQUEST_PERSON} OR {CHANGE_REQUEST_DECIDED})",
+        "change_requests.delete",
+        "change_requests.delete",
+        session_step="change_requests.delete",
     ),
     Substrate(
         "loom.memory_chunks",
@@ -1388,8 +1400,8 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     # -- configuration, not content ------------------------------------------
     "loom.deployment_config": (
         "The deployment's published settings every replica checks itself against (one "
-        "JSON row, no secrets) — configuration, keyed by name, holding no memory, "
-        "conversation, document or code content."
+        "JSON row, no secrets) and the last restore's times and outcome — configuration, "
+        "keyed by name, holding no memory, conversation, document or code content."
     ),
     "loom.provider_configuration": (
         "Deployment-wide model settings and encrypted API credentials with rebuild "
