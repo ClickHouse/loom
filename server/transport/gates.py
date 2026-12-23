@@ -61,8 +61,9 @@ detail, an `isError` tool result); the decisions in between are made here, once:
   handler's own check admitted the caller on, where `admitted` wrote none for it: a call
   addressed by a row's id, and an op whose namespace only its handler checks.
 - `idempotency_check`: the stored answer of a key, read once the call is admitted, on
-  every op but a read-only one or one declared `replays=False`; a store that cannot
-  answer refuses the call (503 BACKEND_UNAVAILABLE). It is
+  every op but a read-only one or one declared `replays=False`, and on every call but a
+  dry run of an op declared `dry_run_replays=False`; a store that cannot answer refuses
+  the call (503 BACKEND_UNAVAILABLE). It is
   served to a caller who holds each role the answer records its handler was admitted at
   on a namespace. The answer of a call addressed by a row's id is served to a caller who
   also holds the op's role on the namespace it records, and leaves that namespace's
@@ -1361,8 +1362,8 @@ async def idempotency_check(
     from server.identity.domain.read_scope import pinned_user
 
     idempotency.unbind()
-    dry_run = not op.dry_run_replays and getattr(input_obj, "dry_run", False) is True
-    if op.read_only or not op.replays or not client_key or dry_run:
+    unkept_dry_run = not op.dry_run_replays and getattr(input_obj, "dry_run", False) is True
+    if op.read_only or not op.replays or not client_key or unkept_dry_run:
         return Replay()
 
     keyed_org = auth.org if auth is not None else (target.org or "")

@@ -7,8 +7,9 @@ time the answer is stored: a duplicate arriving meanwhile, on any replica, is
 answered IDEMPOTENT_IN_PROGRESS (retry after a moment) instead of running the
 handler twice. A keyed call fails closed: a stored answer that cannot be read, or a
 claim store that cannot answer, refuses it with 503 BACKEND_UNAVAILABLE, since running
-it could apply its write a second time. Read-only ops and ops declared `replays=False`
-bypass the cache. Storing the answer stays best-effort: the write has applied by then,
+it could apply its write a second time. Read-only ops, ops declared `replays=False` and
+a dry run of an op declared `dry_run_replays=False` bypass the cache. Storing the answer
+stays best-effort: the write has applied by then,
 so a failed store lets one resend run again, except for the ops that record their key
 with their write. Under Postgres the ops in `COMMITTED_REPLAY_OPS` commit it with their
 revisions (the update ops once every replica reads such a commit,

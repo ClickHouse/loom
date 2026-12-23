@@ -393,7 +393,7 @@ def test_the_speaker_preview_never_replays(reads: list[Any]) -> None:
 
 def test_a_dry_run_of_a_source_update_never_replays(reads: list[Any]) -> None:
     """Fails when `knowledge.source.update` sent with `dry_run` and a key reads the stored
-    answer. A dry run writes nothing and answers what the caller may read now, so a stored
+    answer. A dry run changes nothing and answers what the caller may read now, so a stored
     answer would outlive that access: the repeat runs. The same change sent without
     `dry_run` is a write, checked like any other."""
     from server.knowledge.api.models_sources import KnowledgeSourceUpdateInput
@@ -402,13 +402,14 @@ def test_a_dry_run_of_a_source_update_never_replays(reads: list[Any]) -> None:
     op = OPERATIONS_BY_NAME["knowledge.source.update"]
     assert op.replays and not op.dry_run_replays
 
-    def decide(**sent: Any) -> gates.Replay:
+    def decide(transport: str = "http", **sent: Any) -> gates.Replay:
         inp = KnowledgeSourceUpdateInput(org="acme", namespace="n", name="docs", **sent)
-        return asyncio.run(gates.idempotency_check(op, None, TARGET, "k", inp, transport="http"))
+        return asyncio.run(gates.idempotency_check(op, None, TARGET, "k", inp, transport=transport))
 
     profile = {"trust": [{"id": "own", "rule": "text"}]}
-    assert decide(profile=profile, dry_run=True) == gates.Replay()
-    assert decide(reads_as={"team": ["group:eng"]}, dry_run=True) == gates.Replay()
+    for transport in ("http", "mcp"):
+        assert decide(transport, profile=profile, dry_run=True) == gates.Replay()
+        assert decide(transport, reads_as={"team": ["group:eng"]}, dry_run=True) == gates.Replay()
     assert reads == []
     applied = decide(profile=profile)
     assert applied.scope is not None and reads == [(applied.scope.key, applied.body_hash)]

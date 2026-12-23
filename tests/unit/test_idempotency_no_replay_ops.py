@@ -95,10 +95,10 @@ NO_REPLAY_DRY_RUNS = {
 
 @pytest.mark.parametrize("name", sorted(NO_REPLAY_DRY_RUNS))
 def test_a_dry_run_whose_answer_must_not_be_stored_runs_again(name: str) -> None:
-    """The switch names a field the op takes, on an op whose other calls keep a replay:
-    one that keeps none, or is read-only, needs no switch."""
+    """The switch names a boolean field the op takes, which the gate reads, on an op whose
+    other calls keep a replay: one that keeps none, or is read-only, needs no switch."""
     op = OPERATIONS_BY_NAME[name]
-    assert "dry_run" in op.input_model.model_fields
+    assert op.input_model.model_fields["dry_run"].annotation is bool
     assert op.replays and not op.read_only
     assert not op.dry_run_replays, f"a dry run of {name} answers {NO_REPLAY_DRY_RUNS[name]}"
 

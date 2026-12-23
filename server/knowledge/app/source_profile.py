@@ -786,7 +786,7 @@ async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
         extractors = loaded.compiled
         sample = _Sample(extracting=bool(extractors))
         namespace = await item_links_write.home_of(src)
-        uris = await _readable(src, namespace) if namespace else []
+        uris = await _readable(src, namespace) if namespace else {}
         # A range check reads the highest number of the items the caller may read, never
         # the store's, which counts the items hidden from them.
         known = (
@@ -811,14 +811,16 @@ async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
     return sample.answer(rules)
 
 
-async def _readable(src: KnowledgeSource, namespace: str) -> list[str]:
+async def _readable(src: KnowledgeSource, namespace: str) -> dict[str, int]:
     """The sampled stored items of the source the caller may read, in the sample's
-    order: those a read of the namespace serves (`copy_freshness.served`), by the one
-    visibility check of a links read (`item_links_read.visible`) over the heads it
-    selects (`item_links_read.head_rows`), an ordinary item by the caller's reach and
-    labels, a mirrored copy by its access list. The answer rests on every item returned,
-    listed or not (a range check reads them all), so it retains the proof of each
-    mirrored copy among them: access that ends before the answer is sent refuses it."""
+    order, each with the version of the head that was checked: those a read of the
+    namespace serves (`copy_freshness.served`), by the one visibility check of a links
+    read (`item_links_read.visible`) over the heads it selects
+    (`item_links_read.head_rows`), an ordinary item by the caller's reach and labels, a
+    mirrored copy by its access list. The answer may rest on every item returned, listed
+    or not (with an extractor a range check reads them all), so it retains the proof of
+    each mirrored copy among them: access that ends before the answer is sent refuses
+    it."""
     # Imported here: the links read and the proofs reach the source access module, whose
     # write path imports this one.
     from server.knowledge.app import item_links_read
@@ -832,29 +834,30 @@ async def _readable(src: KnowledgeSource, namespace: str) -> list[str]:
         ),
     )
     if not uris:
-        return []
+        return {}
     scope = await item_links_read.scope_for(src.org, src.namespace)
     heads = await item_links_read.head_rows(src.org, [(namespace, u) for u in uris])
     seen = await item_links_read.visible(src.org, scope, heads.values())
     readable = [u for u in uris if (namespace, u) in seen]
     admitted = tuple(a for u in readable if (a := seen[namespace, u]) is not None)
     source_publication.retain(Proofs(scope.plan, admitted))
-    return readable
+    return {u: int(heads[namespace, u]["version"]) for u in readable}
 
 
 async def _texts(
-    src: KnowledgeSource, namespace: str, uris: Sequence[str]
+    src: KnowledgeSource, namespace: str, checked: Mapping[str, int]
 ) -> AsyncGenerator[list[DocumentRow]]:
-    """The first PREVIEW_ITEMS of `uris` still stored, a chunk at a time, so a preview
-    plans each chunk before it reads the next text."""
+    """The first PREVIEW_ITEMS of `checked` still stored at the version its visibility
+    check read, a chunk at a time, so a preview plans each chunk before it reads the next
+    text. An item written again since is left out: its new row was not checked."""
     kept = 0
-    for chunk in batched(uris, _PREVIEW_CHUNK):
+    for chunk in batched(checked, _PREVIEW_CHUNK):
         wanted = list(chunk[: PREVIEW_ITEMS - kept])
         got = {
             r.source_uri: r
             for r in await documents_store.get_many_by_uris(src.org, namespace, wanted)
         }
-        rows = [got[u] for u in wanted if u in got]
+        rows = [r for u in wanted if (r := got.get(u)) is not None and r.version == checked[u]]
         if rows:
             kept += len(rows)
             yield rows

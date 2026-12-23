@@ -566,7 +566,7 @@ async def test_preview_writes_nothing_and_hides_unreadable_mirrored_items(
 
 
 async def test_a_keyed_preview_sent_again_reads_what_its_caller_may_read_then(
-    control_plane_url: str, mint_test_token: Callable[..., str]
+    control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any
 ) -> None:
     """The preview is sent with an idempotency key and lists the copy the admin's access
     list names. The copy's access list then names someone else, and the same call with the
@@ -579,6 +579,7 @@ async def test_a_keyed_preview_sent_again_reads_what_its_caller_may_read_then(
     key = str(uuid4())
     first = _previewed(control_plane_url, mint_test_token, org, key)
     assert first.json()["preview"]["sampled"] == 1, first.text[:500]
+    assert _org_rows(ch_client, "loom.idempotency", org) == 0
     async with process_stores(control_plane_url):
         await _mirrored_copy.set_access(copy, AccessList(owner="bo"))
     again = _previewed(control_plane_url, mint_test_token, org, key)

@@ -589,10 +589,12 @@ def _sampling(
     rows: list[DocumentRow],
     hidden: frozenset[str] = frozenset(),
     unread: frozenset[str] = frozenset(),
+    rewritten: frozenset[str] = frozenset(),
 ) -> None:
     """The preview's sample is `rows` in order, `hidden` among them carrying a removal
     the caller's label scope leaves out; a read of the text of a hidden row, or of one in
-    `unread`, fails the test. The head read answers what `documents.head_columns`
+    `unread`, fails the test, and the text read of one in `rewritten` answers a newer
+    version that carries that removal. The head read answers what `documents.head_columns`
     selects, the columns asked and no other, for the addresses that hold a row, and the
     visibility check of a links read runs over those rows; the caller's reach holds
     every address in these cases."""
@@ -626,7 +628,14 @@ def _sampling(
 
     async def got(org: str, ns: str, uris: list[str], **_: Any) -> list[DocumentRow]:
         assert not (hidden | unread) & set(uris)
-        return [r for r in rows if r.source_uri in uris]
+        again = {"reach_removed": [_LAPSED], "title": "written again"}
+        return [
+            r.model_copy(update=again | {"version": r.version + 1})
+            if r.source_uri in rewritten
+            else r
+            for r in rows
+            if r.source_uri in uris
+        ]
 
     monkeypatch.setattr(source_profile.sources_store, "sample_source_uris", sample)
     monkeypatch.setattr(item_links_read, "scope_for", scope)
@@ -670,6 +679,20 @@ async def test_preview_leaves_out_an_item_deleted_since_the_sample(
     _sampling(monkeypatch, [live, deleted], unread=frozenset({gone}))
     got = await source_profile.preview(SOURCE, _profile(links=[PARENT]))
     assert got.sampled == 1 and [i.source_uri for i in got.items] == [kept]
+
+
+async def test_preview_leaves_out_an_item_written_again_since_its_head_was_read(
+    profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A sampled item written again after its head was read, with a removal the caller's
+    label scope leaves out, is neither listed nor counted: the text read keeps to the
+    version the visibility check read."""
+    kept, moved = (f"https://tracker.example.com/acme/{n}" for n in (1, 2))
+    rows = [_ticket(u, "no URL", parent="40") for u in (kept, moved)]
+    _sampling(monkeypatch, rows, rewritten=frozenset({moved}))
+    got = await source_profile.preview(SOURCE, _profile(links=[PARENT]))
+    assert got.sampled == 1 and [i.source_uri for i in got.items] == [kept]
+    assert moved not in got.model_dump_json() and "written again" not in got.model_dump_json()
 
 
 def _mirror(

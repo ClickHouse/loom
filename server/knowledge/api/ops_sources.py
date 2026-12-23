@@ -151,7 +151,7 @@ knowledge_source_update = Operation(
     audit_subject=source_update_audit_subject,
     person_fields=_update_person_fields,
     # A dry run previews a `reads_as` mapping or a profile from what the caller may read
-    # now and writes nothing: a retry sent with its key runs it again.
+    # now and changes nothing: a retry sent with its key runs it again.
     dry_run_replays=False,
 )
 # No store request and nothing written: a reader may preview what links name.

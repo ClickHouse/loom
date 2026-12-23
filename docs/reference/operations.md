@@ -66,7 +66,7 @@ name, so a `GROUP BY operation` lines up with this page.
   - `write`: a state transition; a blind retry can apply it twice unless the op takes a
     content-hash precondition (`if_match_sha256`) or the call sends an
     [idempotency key](./http-api.md#idempotency), whose retry with the same input replays
-    the first answer.
+    the first answer (a dry run of `knowledge.source.update` runs again).
   - `write, no replay`: a `write` declared `replays=False`. The server stores no answer of
     it, so a call repeated with one idempotency key runs again.
 - **Listed under `all`** is `yes` when an MCP connection on the `all` toolset lists the op,
