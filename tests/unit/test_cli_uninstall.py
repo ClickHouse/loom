@@ -1193,7 +1193,10 @@ def test_gemini_group_metadata_drift_preserves_hooks_until_forced(home: Path) ->
 
 
 @pytest.mark.parametrize("same_metadata", [False, True])
-def test_gemini_force_preserves_untracked_loom_group(home: Path, same_metadata: bool) -> None:
+@pytest.mark.parametrize("force", [False, True])
+def test_gemini_force_preserves_untracked_loom_group(
+    home: Path, capsys: pytest.CaptureFixture[str], same_metadata: bool, force: bool
+) -> None:
     import copy
 
     assert _install("--client", "gemini", "--no-record-sessions") == 0
@@ -1209,8 +1212,7 @@ def test_gemini_force_preserves_untracked_loom_group(home: Path, same_metadata: 
     doc["hooks"]["BeforeTool"].append(unrelated)
     path.write_text(json.dumps(doc))
 
-    assert _uninstall("--all", "--force") == 0
-    assert json.loads(path.read_text())["hooks"]["BeforeTool"] == [unrelated]
+    _assert_ambiguous_gemini_preserved_until_disambiguated(home, capsys, tracked, unrelated, force)
 
 
 @pytest.mark.parametrize("failed_client", ["claude-code", "codex"])
@@ -1239,7 +1241,10 @@ def test_blocked_cli_receives_no_untracked_changes_with_hooks_enabled(
     )
 
 
-def test_gemini_force_distinguishes_groups_with_the_same_loom_command(home: Path) -> None:
+@pytest.mark.parametrize("force", [False, True])
+def test_gemini_force_distinguishes_groups_with_the_same_loom_command(
+    home: Path, capsys: pytest.CaptureFixture[str], force: bool
+) -> None:
     import copy
 
     assert _install("--client", "gemini", "--no-record-sessions") == 0
@@ -1252,8 +1257,7 @@ def test_gemini_force_distinguishes_groups_with_the_same_loom_command(home: Path
     doc["hooks"]["BeforeTool"].append(unrelated)
     path.write_text(json.dumps(doc))
 
-    assert _uninstall("--all", "--force") == 0
-    assert json.loads(path.read_text())["hooks"]["BeforeTool"] == [unrelated]
+    _assert_ambiguous_gemini_preserved_until_disambiguated(home, capsys, tracked, unrelated, force)
 
 
 def test_gemini_force_preserves_ambiguous_loom_groups(home: Path) -> None:
@@ -2368,4 +2372,101 @@ def test_completed_bundle_writes_stay_tracked_when_metadata_becomes_unavailable(
     for name in set(_complete_snapshot(home)) - set(before) - {".loom/install-receipt.json"}:
         assert str(home / name) in tracked
     assert _uninstall("--all") == 0
+    assert _complete_snapshot(home) == before
+
+
+def _assert_ambiguous_gemini_preserved_until_disambiguated(
+    home: Path,
+    capsys: pytest.CaptureFixture[str],
+    tracked: dict[str, object],
+    duplicate: dict[str, object],
+    force: bool,
+) -> None:
+    path = hooks.hook_config("gemini")
+    receipt_path = home / ".loom/install-receipt.json"
+    receipt_before = receipt_path.read_bytes()
+    dependencies = _hook_dependencies(home, "gemini")
+    capsys.readouterr()
+    assert _uninstall("--all", *(["--force"] if force else [])) == 1
+    assert "multiple hook groups match the receipt" in capsys.readouterr().err
+    _assert_hook_retained(home, "gemini", "BeforeTool", [tracked, duplicate], dependencies)
+    assert receipt_path.read_bytes() == receipt_before
+
+    doc = json.loads(path.read_text())
+    doc["hooks"]["BeforeTool"].remove(duplicate)
+    path.write_text(json.dumps(doc))
+    # Disambiguation establishes a single target; its recorded drift still needs force.
+    assert _uninstall("--all") == 1
+    _assert_hook_retained(home, "gemini", "BeforeTool", [tracked], dependencies)
+    assert receipt_path.read_bytes() == receipt_before
+    assert _uninstall("--all", "--force") == 0
+    assert not path.exists()
+    assert not receipt_path.exists()
+    assert all(not dependency.exists() for dependency in dependencies)
+
+
+@pytest.mark.parametrize("force", [False, True])
+def test_ambiguous_capture_entries_keep_their_wrapper_under_force(home: Path, force: bool) -> None:
+    import copy
+
+    assert _install("--client", "cursor", "--record-sessions") == 0
+    path = hooks.hook_config("cursor")
+    doc = json.loads(path.read_text())
+    capture = next(
+        entry for entry in doc["hooks"]["sessionEnd"] if hooks._CAPTURE.search(entry["command"])
+    )
+    doc["hooks"]["sessionEnd"].append(copy.deepcopy(capture))
+    path.write_text(json.dumps(doc))
+    receipt_path = home / ".loom/install-receipt.json"
+    receipt_before = receipt_path.read_bytes()
+    dependencies = _hook_dependencies(home, "cursor")
+    assert any(path.name == "loom-session-hook.sh" for path in dependencies)
+    assert _uninstall("--all", *(["--force"] if force else [])) == 1
+    remaining = json.loads(path.read_text())["hooks"]["sessionEnd"]
+    assert remaining.count(capture) == 2
+    assert receipt_path.read_bytes() == receipt_before
+    assert all(path.read_bytes() == content for path, content in dependencies.items())
+
+
+@pytest.mark.parametrize("source", ["environment", "config", "file"])
+def test_uninstall_preview_masks_looked_up_credentials_without_exposing_them(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], source: str
+) -> None:
+    from server.cli.install_diff import InstallPreview
+    from server.cli.uninstall import _print_preview
+
+    secret = "opaque-preview-private-value"
+    monkeypatch.delenv("LOOM_API_KEY_FILE", raising=False)
+    if source == "environment":
+        monkeypatch.setenv("LOOM_API_KEY", secret)
+    else:
+        (home / ".loom").mkdir()
+        path = home / ".loom" / ("config.json" if source == "config" else "token")
+        path.write_text(json.dumps({"token": secret}) if source == "config" else secret)
+    preview = InstallPreview()
+    preview.note("opaque value: " + secret)
+    preview.add(home / "example.json", json.dumps({"opaque": secret}), None)
+    before = _complete_snapshot(home)
+    _print_preview(preview)
+    output = capsys.readouterr()
+    assert secret not in output.out + output.err
+    assert "opaque value: <redacted>" in output.out
+    assert _complete_snapshot(home) == before
+
+
+@pytest.mark.parametrize("token", [None, "a-persons-token"])
+@pytest.mark.parametrize("name", [None, "", "custom"])
+def test_agent_mode_refusal_accepts_missing_or_empty_install_options(
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    token: str | None,
+    name: str | None,
+) -> None:
+    monkeypatch.setattr(cli, "agent_mode", lambda: True)
+    before = _complete_snapshot(home)
+    args = argparse.Namespace(token=token, name=name)
+    assert cli._cmd_install(args) == 2
+    assert "not installing in agent mode" in capsys.readouterr().err
+    assert args.name == (name or "loom")
     assert _complete_snapshot(home) == before

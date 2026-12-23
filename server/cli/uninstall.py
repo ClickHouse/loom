@@ -18,7 +18,7 @@ from typing import Any
 from server.cli import install_hooks
 from server.cli._install_common import INSTALL_CLIENTS, loom_config_path
 from server.cli._paths import write_private
-from server.cli.install_diff import InstallPreview, render_preview
+from server.cli.install_diff import InstallPreview
 from server.cli.install_receipt import (
     ReceiptError,
     _identity,
@@ -439,11 +439,7 @@ class _Run:
         if indexes and not _hook_matches(entries[indexes[0]], change):
             self._keep_hook(path, "hook command changed and ownership is unresolved")
             return []
-        if (
-            indexes
-            and not self.force
-            and fingerprint(entries[indexes[0]]) != change["fingerprint"]
-        ):
+        if indexes and not self.force and fingerprint(entries[indexes[0]]) != change["fingerprint"]:
             self._keep_hook(path, "hook entry changed since install (use --force to remove)")
             return []
         return indexes
@@ -492,9 +488,8 @@ class _Run:
             )
             return False
         index = targets[0]
-        if (
-            not self.force
-            and fingerprint(commands[index]) not in change.get("nested_fingerprints", [])
+        if not self.force and fingerprint(commands[index]) not in change.get(
+            "nested_fingerprints", []
         ):
             self._keep_hook(path, "hook command changed since install (use --force to remove)")
             return False
@@ -967,14 +962,9 @@ def _save_selected(
 
 
 def _print_preview(preview: InstallPreview) -> None:
-    from server.cli._client import found_token
+    from server.cli.install import render_install_preview
 
-    secret = ""
-    try:
-        secret = found_token(None)[0] or ""
-    except Exception:  # noqa: BLE001 — redaction is best effort with an unresolvable token
-        secret = ""
-    print(render_preview(preview, secrets=(secret,)), end="")
+    print(render_install_preview(preview), end="")
 
 
 def uninstall(

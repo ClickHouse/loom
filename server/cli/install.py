@@ -1030,7 +1030,7 @@ def _cmd_install(args: argparse.Namespace) -> int:
         return 2
     if getattr(args, "remove", False):
         return _cmd_remove(args)
-    args.name = args.name or "loom"
+    args.name = getattr(args, "name", None) or "loom"
     if getattr(args, "diff", False):
         return _cmd_install_diff(args)
     if agent_mode():
@@ -1319,6 +1319,17 @@ def _install_summary(
         file=sys.stderr,
     )
     return 1
+
+
+def render_install_preview(preview: InstallPreview) -> str:
+    """Render a preview with local credentials masked; never expose the looked-up token."""
+    from server.cli.install_diff import render_preview
+
+    try:
+        secret = found_token(None)[0] or ""
+    except Exception:  # noqa: BLE001 — previews still redact structured secrets if lookup fails
+        secret = ""
+    return render_preview(preview, secrets=(secret,))
 
 
 def _cmd_remove(args: argparse.Namespace) -> int:
