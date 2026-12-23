@@ -50,7 +50,8 @@ logger = logging.getLogger("loom.code_index.registrations")
 # raise it for a change of any rule here, in `registrations_c.py` or in
 # `registrations_events.py`, of the symbols or the grammar of a language in `FACT_LANGS`,
 # of `cpp_receivers.py`, `ts_receivers.py`, `py_receivers.py` or `package_keys.py`, or of
-# `_fallback_caller` in `edges_treesitter.py`.
+# `_fallback_caller` in `edges_treesitter.py` or `without_template_arguments` in
+# `overlay_merge.py`.
 FACTS_VERSION = 3
 UNREAD = 0  # the `facts_version` of a `file` row whose facts could not be read
 FACT_LANGS = frozenset({"cpp", "javascript", "typescript", "python"})  # "cpp" is C too

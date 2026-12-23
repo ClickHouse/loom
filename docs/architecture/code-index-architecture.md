@@ -914,6 +914,7 @@ In every language a `file` row, whose key is empty, says that the file was read.
 file has a symbol for it and by its bare name otherwise. The qualified name of a C or C++
 function does not say which file defines it, so a `table` row writes the file's path before
 it: `src/a.c::init` is the `init` of that file, and `init` one that another file defines.
+That name has no template arguments: `src/a.hpp::Box::init` for `Box<T>::init`.
 `container` is the table's variable, the struct of a member, or the emitter as written. On a
 `file` row `symbol` is the blob the facts were read from and `facts_version` the rules they
 were read under; its empty key puts the markers of a namespace in one key range.
@@ -1033,11 +1034,11 @@ name that a file imports from a library, or that a C file takes from one, is giv
 repository's function of that name when there is exactly one. A function that only the
 compiler tier has, such as one that a macro defines, is counted only in an answer about it.
 In C and C++ the parser does not see a namespace that a macro opens, so there a function of
-its file with the name the parser would give it counts as the same one: a free `init` for
-`A::init`, but not `B::init`. Where the two tiers spell a function's name differently, the
-rows of its own file have the parser's name. A lookup by the bare name joins the rows of both
-tiers and finds them; one by the compiler tier's qualified name or `symbol_id` reads that
-tier's row alone and leaves them out.
+its file whose name is its own without some of the scopes counts as the same one: a free
+`init` for `A::init`, and `A::init` for `A::v1::init`, but not `B::init`. Where the two
+tiers spell a function's name differently, the rows of its own file have the parser's name.
+A lookup by the bare name joins the rows of both tiers and finds them; one by the compiler
+tier's qualified name or `symbol_id` reads that tier's row alone and leaves them out.
 
 `server/code/app/registrations.py` also has the rules that lead from a registration to the
 calls that can reach the function through it, and, for an event, back from the call that

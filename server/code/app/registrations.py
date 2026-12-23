@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from server.code.api.models_symbol import RegistrationWire
 from server.code.domain.anchor import extension, language
 from server.code.domain.extract.registrations import Registration
-from server.code.domain.index.overlay_merge import bare, norm, one_target
+from server.code.domain.index.overlay_merge import bare, norm
 from server.code.domain.index.repos import externally_indexed, repo_for_namespace
 from server.code.domain.index.test_gate import is_test_path
 from server.code.store.index.symbols import FUNCTION_KINDS
@@ -256,11 +256,14 @@ class _Seed(NamedTuple):
         return f"{self.path}::{self.name}" if family(self.path) == "c" else self.name
 
     def may_be(self, other: _Seed) -> bool:
-        """Whether the names can be the two tiers' spellings of one function of a file."""
+        """Whether `other`, a function the parser has, can be this one in the parser's
+        spelling."""
         if self.path != other.path:
             return False
         if family(self.path) == "c":
-            return one_target(self.name, other.name)
+            # the parser leaves out a namespace that a macro opens
+            parts = iter(self.name.split("::"))
+            return all(part in parts for part in other.name.split("::"))
         # before the `::` is the file's module, which is `pkg.__init__` or `pkg`
         return self.name.partition("::")[2] == other.name.partition("::")[2]
 
@@ -383,11 +386,15 @@ async def seed_registrations(
         read: dict[str, list[Row]] = {name: [] for name in names}
         for r in await repo.symbols_named(org, ns, sorted(names), qualified=[], per_name=_NAMED):
             read[r["name"]].append(r)
-        edited = [s for s in defined if s.name in names and s.kind in SEED_KINDS and s.path in sent]
+        edited = [
+            {"name": s.name, "qualified_name": s.qualified_name, "kind": s.kind, "path": s.path}
+            for s in defined
+            if s.name in names and s.path in sent
+        ]
         return {
             name: {
                 *(f for f in functions(rows) if f.path not in sent),
-                *(_Seed(norm(s.qualified_name), s.path) for s in edited if s.name == name),
+                *functions(r for r in edited if r["name"] == name),
             }
             for name, rows in read.items()
             if len(rows) < _NAMED

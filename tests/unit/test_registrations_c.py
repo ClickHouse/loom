@@ -323,6 +323,8 @@ def test_a_function_of_the_file_is_named_under_its_path() -> None:
     source = b"""namespace x { int init(int n) { return n; } int only(int n) { return n; } }
 namespace y { int init(int n) { return n; } }
 struct ops o = { .a = x::init, .b = init, .c = only, .d = z::only, .e = elsewhere };
+template <class T> int Box<T>::run(int n) { return n; }
+template <class T> struct ops Box<T>::own = { .f = &Box<T>::run };
 """
     assert _keys(_facts(source, "src/a.cpp"), "table") == [
         ("ops.a", "src/a.cpp::x::init"),
@@ -330,6 +332,7 @@ struct ops o = { .a = x::init, .b = init, .c = only, .d = z::only, .e = elsewher
         ("ops.c", "src/a.cpp::x::only"),
         ("ops.d", "only"),
         ("ops.e", "elsewhere"),
+        ("ops.f", "src/a.cpp::Box::run"),
     ], "a name of two functions of the file, or of none, stays bare"
 
 

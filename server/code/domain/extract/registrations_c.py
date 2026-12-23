@@ -28,6 +28,7 @@ from server.code.domain.extract.cpp_receivers import CppReceiverTyper, type_name
 from server.code.domain.extract.registrations import Registration
 from server.code.domain.extract.spans import last_span_at
 from server.code.domain.extract.treesitter import ParsedFile, _cpp_language, node_text
+from server.code.domain.index.overlay_merge import without_template_arguments
 
 _NODES = """
 (type_definition) @typedef
@@ -468,7 +469,9 @@ class _File:
         if own is None:
             return "" if local or bare in self._data else bare
         named = {q for q in own if q == name or q.endswith(f"::{name}")}
-        return f"{self._path}::{named.pop()}" if len(named) == 1 else bare
+        if len(named) != 1:
+            return bare
+        return f"{self._path}::{without_template_arguments(named.pop())}"
 
     # -- the calls ---------------------------------------------------------------------
 

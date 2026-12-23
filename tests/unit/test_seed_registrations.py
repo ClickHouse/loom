@@ -371,6 +371,20 @@ async def test_a_function_that_the_compiler_names_differently_is_one_function(li
             False,
         ),
         ("a.cpp", "int init(client *c) { return 1; }\n", "init", "fmt::init", True),
+        (
+            "a.cpp",
+            "namespace fmt { int init(client *c) { return 1; } }\n",
+            "fmt::init",
+            "fmt::v1::init",
+            True,
+        ),
+        (
+            "a.cpp",
+            "namespace B { struct Box { static int init(client *c) { return 1; } }; }\n",
+            "B::Box::init",
+            "A::X::Box::init",
+            False,
+        ),
         ("src/a.js", "export class Box { init(e) {} }\n", "Box::init", "src.a::init", False),
     ],
 )
@@ -514,6 +528,19 @@ async def test_the_functions_of_the_sent_text_are_counted() -> None:
     assert _texts(found) == [
         "handles `'k'` on `bus` at `src/on.js:2` (one of 2 functions named `h`)"
     ]
+
+
+async def test_a_member_of_a_template_is_one_function_indexed_or_sent() -> None:
+    source = """template <class T> int Box<T>::init(client *c) { return 1; }
+template <class T> struct command Box<T>::own = { .proc = &Box<T>::init };
+"""
+    table = "struct command one = { .proc = &Box<int>::init };\n"
+    repo = _Repo({"a.h": COMMAND, "a.hpp": source, "t.cpp": table})
+    facts, symbols = _parsed({"a.hpp": source})["a.hpp"]
+    for sent in ({}, {"sent": {"a.hpp": facts}, "defined": symbols}):
+        found = await _of(repo, "Box<T>::init", **sent)
+        assert [(f.path, f.line) for f in found.facts] == [("a.hpp", 2), ("t.cpp", 1)]
+        assert found.sure and "functions named" not in "".join(_texts(found))
 
 
 def test_a_sent_file_whose_registrations_cannot_be_read_keeps_its_index_rows(
