@@ -23,6 +23,10 @@ registration string in the mirror's registration trees (`git grep -F
 mirror's first-parent log) is the default `at_commit`, and one `-U0` diff of
 it says per citation whether the cited lines sit inside the PR's hunks
 (`in_pr_diff`).
+
+With a working tree (`working_files`), the rows of every file it holds or deletes are taken
+out of what each namespace's read found, and the sent text's own put in their place
+(`replace_sent`), so a citation is judged on the text the checkout holds.
 """
 
 from __future__ import annotations
@@ -30,8 +34,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Sequence
-from dataclasses import dataclass, field
+from collections.abc import Collection, Sequence
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from server.code.api.models_verify import CodeVerifyCitationsOutput
@@ -47,11 +51,14 @@ from server.code.app.common import (
 from server.code.app.index import gitrepo, history_bound
 from server.code.app.index import pr_overlay as po
 from server.code.app.index.mirrors import history_dir
+from server.code.app.index.sent_text import SentTree, sent_tree
 from server.code.app.index.sql_names import combinator_stems, registration_classes
 from server.code.app.spans import code_span, set_code_span_attributes, span_attrs
 from server.code.domain.index import citations as cit
 from server.code.domain.index.blame_range import sha_text
+from server.code.domain.index.overlay_merge import OverlayChange, norm
 from server.code.store.index import CodeRepo
+from server.code.store.index.symbols import ENCLOSING_KINDS, FUNCTION_KINDS
 from server.observability import degradations
 from server.settings import settings
 
@@ -107,6 +114,7 @@ class _Index:
     # and how: qualifier_mismatch | registration_class
     name_as: dict[str, str] = field(default_factory=dict)
     name_via: dict[str, str] = field(default_factory=dict)
+    names_unread: bool = False  # a name's lookup failed: it reads as unknown
     error_codes: set[str] = field(default_factory=set)
 
 
@@ -149,14 +157,21 @@ _combinator_stems = combinator_stems
 
 
 async def _read_files(
-    repo: CodeRepo, org: str, ns: str, idx: _Index, cits: list[cit.Citation]
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    idx: _Index,
+    cits: list[cit.Citation],
+    deleted: Collection[str],
 ) -> None:
     paths = list(dict.fromkeys(c.path for c in cits if c.path))
     idx.files = await repo.file_rows_for_paths(org, ns, paths)
     missing = [p for p in paths if p not in idx.files]
     if missing:
         hits = await repo.paths_by_suffix(org, ns, missing)
-        for p, cands in hits.items():
+        for p, found in hits.items():
+            # a file the caller deleted is no candidate beside one it kept
+            cands = [c for c in found if c not in deleted] or found
             if len(cands) == 1:
                 idx.alias[p] = cands[0]
             elif cands:
@@ -197,6 +212,7 @@ async def _read_names(
             try:
                 return await repo.symbols_by_name(org, ns, name, limit=20)
             except Exception as e:  # noqa: BLE001 — one name's failure is one unresolved
+                idx.names_unread = True
                 degradations.partial("code_index", "name_unresolved", e)
                 logger.info("verify_citations: name lookup failed for %s: %s", name, e)
                 return []
@@ -262,10 +278,13 @@ async def _readable_namespaces(org: str, ns: str, base: str) -> list[str]:
     return [ns, *readable]
 
 
-async def _read_ns(across: AsOfAcross, ns: str, cits: list[cit.Citation]) -> _Index:
-    """The rows of `ns` that `cits` name. The namespace's state is read before its rows
-    (`AsOfAcross.also`): the answer's block is the addressed namespace's, made across the
-    reads of every namespace."""
+async def _read_ns(
+    across: AsOfAcross, ns: str, cits: list[cit.Citation], cfg: Any, edits: Edits | None
+) -> _Index:
+    """The rows of `ns` that `cits` name, with those of the files in `edits` as the caller's
+    checkout holds them. The namespace's state is read before its rows (`AsOfAcross.also`):
+    the answer's block is the addressed namespace's, made across the reads of every
+    namespace."""
     await across.also(ns)
     repo, org = across.repo, across.org
     idx = _Index(namespace=ns)
@@ -276,9 +295,141 @@ async def _read_ns(across: AsOfAcross, ns: str, cits: list[cit.Citation]) -> _In
             idx.items.update(await repo.items_by_number(org, ns, numbers[i : i + 64]))
 
     await asyncio.gather(
-        _read_files(repo, org, ns, idx, cits), items(), _read_names(repo, org, ns, idx, cits)
+        _read_files(repo, org, ns, idx, cits, edits.tree.deleted if edits else ()),
+        items(),
+        _read_names(repo, org, ns, idx, cits),
     )
+    if edits is not None:
+        edits.judge_index(cits, idx, cfg)
+        replace_sent(idx, edits.tree, cits)
     return idx
+
+
+def replace_sent(idx: _Index, sent: SentTree, cits: list[cit.Citation]) -> None:
+    """Make the rows `idx` holds for `cits` those of the caller's checkout: none of a file
+    it sent or deleted, and what the sent text says in their place. A deleted file is then
+    an unknown path, in the base namespace too."""
+    for rows in (idx.files, idx.spans, idx.chunks):
+        for path in [p for p in rows if sent.replaces(p)]:
+            del rows[path]
+    for cited in dict.fromkeys(c.path for c in cits if c.path):
+        if cited not in idx.files:
+            _place_path(idx, sent, cited)
+    for name in idx.names:
+        _place_name(idx, sent, name)
+    if (codes := sent.files.get(ERROR_CODES_PATH)) is not None:
+        idx.error_codes = {s.name for s in codes.symbols}
+
+
+def _place_path(idx: _Index, sent: SentTree, cited: str) -> None:
+    """Bind a cited path no unsent file has to the sent one, or, as `_read_files` does, to
+    the files that end in it."""
+    indexed = [idx.alias.pop(cited)] if cited in idx.alias else idx.suffix_multi.pop(cited, [])
+    found = [cited]
+    if cited not in sent.files:
+        found = [
+            *(p for p in indexed if not sent.replaces(p)),
+            *(p for p in sent.files if p.endswith(f"/{cited}")),
+        ]
+    if len(found) > 1:
+        idx.suffix_multi[cited] = found[:MAX_CANDIDATES]
+        return
+    for path in found:
+        if path != cited:
+            idx.alias[cited] = path
+        if (file := sent.files.get(path)) is not None:
+            loc = len(file.lines)
+            idx.files[path] = {"lang": file.lang, "loc": loc, "indexed_commit": ""}
+            idx.spans[path] = [
+                file.row(s)
+                for s in file.symbols
+                if s.kind in FUNCTION_KINDS
+                or (s.kind in ENCLOSING_KINDS and s.end_line > s.start_line)
+            ]
+            # the sent text is one unit: a line of it outside every definition still exists
+            idx.chunks[path] = [{"kind": "file", "scope": "", "start_line": 1, "end_line": loc}]
+
+
+def _place_name(idx: _Index, sent: SentTree, name: str) -> None:
+    """Add the sent definitions `name` names to the unsent ones; a definition of the name
+    itself wins over one the index knew only under another name (`name_as`)."""
+    kept = [r for r in idx.names[name] if not sent.replaces(str(r["path"]))]
+    known_as = idx.name_as.pop(name, "")
+    own = sent.named(name)
+    if own and known_as:
+        kept, known_as = [], ""
+    elif known_as:
+        own = sent.named(known_as)
+    elif not own and not kept:
+        known_as = next((s for s in _shorter(name) if sent.named(s)), "")
+        own = sent.named(known_as)
+    idx.names[name] = [*own, *kept]
+    if known_as and idx.names[name]:
+        idx.name_as[name] = known_as
+        idx.name_via.setdefault(name, "qualifier_mismatch")
+
+
+@dataclass
+class Edits:
+    """The working tree of a request, and how the index alone judges each citation."""
+
+    tree: SentTree
+    known: bool = True  # every citation was judged on the index too
+    was: dict[int, cit.Citation] = field(default_factory=dict)  # by the citation's `id()`
+
+    def judge_index(self, cits: list[cit.Citation], idx: _Index, cfg: Any) -> None:
+        """Judge copies of `cits` on `idx` before the sent text replaces its rows: no read.
+        A citation the index resolved in an earlier namespace keeps that verdict."""
+        self.known = self.known and not idx.names_unread
+        copies = [replace(c) for c in cits]
+        _judge(copies, idx, cfg)
+        for c, copy in zip(cits, copies, strict=True):
+            if not (id(c) in self.was and _found(self.was[id(c)])):
+                self.was[id(c)] = copy
+
+    def changes(self, cits: list[cit.Citation]) -> list[OverlayChange]:
+        """What the edits change among `cits`, once judged; none when a read failed."""
+        return [ch for c in cits if (ch := self._change(c))] if self.known else []
+
+    def _change(self, c: cit.Citation) -> OverlayChange | None:
+        was = self.was[id(c)]
+        if _found(c) and not _found(was):
+            path, line = _place_of(c)
+            return OverlayChange("added", path, line, 0, "", c.text)
+        if _found(was) and not _found(c):
+            path, line = _place_of(was)
+            return OverlayChange("unresolved", path, line, line, "", c.text)
+        return self._moved(was)
+
+    def _moved(self, was: cit.Citation) -> OverlayChange | None:
+        """The definition a citation resolved to in the index, when the sent text starts it
+        on another line."""
+        name = norm(str(was.target.get("symbol") or was.target.get("qualified_name") or ""))
+        path, line = str(was.target.get("path") or ""), int(was.target.get("start_line") or 0)
+        if not (name and line and self.tree.replaces(path)):
+            return None
+        rows = [r for r in self.tree.named(name) if r["qualified_name"] == name]
+        rows = [r for r in rows if r["path"] == path] or rows
+        if not rows:
+            return None
+        now = min(rows, key=lambda r: abs(r["start_line"] - line))
+        starts = {now["start_line"]}
+        if was.target.get("tier") == "scip":
+            starts.add(self.tree.files[now["path"]].name_line(now))
+        if now["path"] == path and line in starts:
+            return None
+        return OverlayChange("moved", now["path"], now["start_line"], line, "", was.text)
+
+
+def _found(c: cit.Citation) -> bool:
+    return c.verdict in ("resolved", "ambiguous")
+
+
+def _place_of(c: cit.Citation) -> tuple[str, int]:
+    """(path, line) of what a citation found: the line it cites, else its definition's; the
+    first of several candidates."""
+    at = c.target if c.verdict == "resolved" else (c.candidates or [{}])[0]
+    return str(at.get("path") or ""), c.start_line or int(at.get("start_line") or 0)
 
 
 def _judge_path(c: cit.Citation, idx: _Index, cfg: Any) -> None:
@@ -431,18 +582,20 @@ async def verify_index_citations(
     citations: list[cit.Citation],
     *,
     cfg: Any,
+    edits: Edits | None = None,
 ) -> list[cit.Citation]:
     """The verifier's index leg, public so a drafted document's citations resolve as
     `code.verify_citations` resolves them: judges `citations` in place against the index
     of the first of `namespaces` that resolves each (a branch's namespace, then its
     base) and returns them. No git leg and no line-reference pass. `across` is the
-    caller's block, made across these reads (`_read_ns`)."""
+    caller's block, made across these reads (`_read_ns`); `edits` the request's working
+    tree."""
     pending = list(citations)
     for ns in namespaces:
         if not pending:
             break
         with code_span("verify_citations.reads", namespace=ns, seeds=len(pending)) as sp:
-            idx = await _read_ns(across, ns, pending)
+            idx = await _read_ns(across, ns, pending, cfg, edits)
             span_attrs(sp, results=len(idx.files) + len(idx.items) + len(idx.names))
         _judge(pending, idx, cfg)
         pending = _pending(pending)
@@ -606,11 +759,18 @@ def _no_mirror(leg: dict[str, Any]) -> bool:
     return str(leg.get("error") or "").startswith(("no_git_mirror", "no_git_history"))
 
 
-def _note(ex: cit.Extraction, at: dict[str, Any], pr: dict[str, Any] | None = None) -> str:
+def _note(
+    ex: cit.Extraction,
+    at: dict[str, Any],
+    pr: dict[str, Any] | None = None,
+    sent: SentTree | None = None,
+) -> str:
     parts = [
         "path, number and name checks are exact against the index head; "
         "'line inside a unit' is a lower bound (symbol and chunk spans are floors)",
     ]
+    if sent is not None:
+        parts.append("a citation of a file sent with the request is judged on the text sent")
     if pr and _no_mirror(pr):
         parts.append(f"{pr['error']} and the request sent no pr_diff; in_pr_diff is unknown")
     elif pr and pr.get("source") == "posted":
@@ -646,7 +806,11 @@ def _note(ex: cit.Extraction, at: dict[str, Any], pr: dict[str, Any] | None = No
 
 
 async def _judge_line_refs(
-    across: AsOfAcross, namespaces: list[str], cfg: Any, ex: cit.Extraction
+    across: AsOfAcross,
+    namespaces: list[str],
+    cfg: Any,
+    ex: cit.Extraction,
+    edits: Edits | None,
 ) -> None:
     """`line N` references take the path of the citation before them once
     that one has resolved, then read and judge like any location — one more
@@ -656,7 +820,7 @@ async def _judge_line_refs(
         if not pending:
             return
         with code_span("verify_citations.line_refs", namespace=ns_i, seeds=len(pending)) as sp:
-            idx = await _read_ns(across, ns_i, pending)
+            idx = await _read_ns(across, ns_i, pending, cfg, edits)
             span_attrs(sp, results=len(idx.files))
         _judge(pending, idx, cfg)
         pending = _pending(pending)
@@ -722,11 +886,17 @@ def _unregistered(cits: list[cit.Citation]) -> list[cit.Citation]:
 
 
 async def _registration_leg(
-    git_dir: str, rev: str, ns: str, cits: list[cit.Citation], budget: _GitBudget
+    git_dir: str,
+    rev: str,
+    ns: str,
+    cits: list[cit.Citation],
+    budget: _GitBudget,
+    sent: SentTree | None,
 ) -> None:
     """A bare name still unknown after every namespace, looked for as its
     quoted registration string in the mirror's registration trees — one
-    bounded `git grep -l -F` per name, at most REGISTRATION_GREP_CAP names."""
+    bounded `git grep -l -F` per name, at most REGISTRATION_GREP_CAP names. A
+    file of `sent` is searched as sent."""
     names = _unregistered(cits)
     if not names or not git_dir or not rev:
         return
@@ -746,6 +916,11 @@ async def _registration_leg(
         except gitrepo.GitError as e:
             logger.info("verify_citations: registration grep failed for %s: %s", name, e)
             return []
+        if sent is not None:
+            paths = [
+                *sent.holding(f'"{name}"', REGISTRATION_PATHSPECS),
+                *(p for p in paths if not sent.replaces(p)),
+            ]
         return _registration_paths(name, paths)
 
     async def one(c: cit.Citation) -> None:
@@ -913,6 +1088,7 @@ async def _git_legs(
     input: Any,
     as_of: dict[str, Any],
     cits: list[cit.Citation],
+    sent: SentTree | None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """The mirror reads a request may run, on one shared budget: the PR's
     merge commit (which becomes the default `at_commit`), the at_commit
@@ -959,7 +1135,7 @@ async def _git_legs(
             )
             span_attrs(sp, results=at.get("calls", 0))
     rev = head or cfg.git_branch
-    await _registration_leg(git_dir, rev, ns, cits, budget)
+    await _registration_leg(git_dir, rev, ns, cits, budget, sent)
     if pr_number and img is None:
         with code_span("verify_citations.pr_diff") as sp:
             await _pr_diff_leg(git_dir, pr, cits, budget)
@@ -976,16 +1152,20 @@ async def handle_code_verify_citations(input: Any) -> Any:
     require_code_intel()
     started = time.monotonic()
     org, ns = resolve_code_identity(input.org, input.namespace)
+    sent = await sent_tree(org, ns)
+    edits = Edits(sent) if sent is not None else None
     repo = CodeRepo()
     across = await as_of_watch(repo, org, ns)
     cfg = repo_for_namespace(org, ns)
     ex = cit.extract(input.text, limit=input.limit)
     namespaces = await _readable_namespaces(org, ns, input.base_namespace.strip())
-    await verify_index_citations(across, namespaces, ex.citations, cfg=cfg)
-    await _judge_line_refs(across, namespaces, cfg, ex)
+    await verify_index_citations(across, namespaces, ex.citations, cfg=cfg, edits=edits)
+    await _judge_line_refs(across, namespaces, cfg, ex, edits)
     ex.citations = cit.fold_shorthands(ex.citations)
+    # before the git legs, which judge no citation on the index alone
+    changes = edits.changes(ex.citations) if edits else []
     as_of = await across.after()
-    at, pr = await _git_legs(repo, org, ns, namespaces, cfg, input, as_of, ex.citations)
+    at, pr = await _git_legs(repo, org, ns, namespaces, cfg, input, as_of, ex.citations, sent)
     verdict = cit.top_verdict(ex.citations)
     counts = cit.counts_of(ex.citations)
     epistemic = {**EPISTEMIC, **({"in_pr_diff": PR_DIFF_EPISTEMIC} if pr else {})}
@@ -1032,6 +1212,17 @@ async def handle_code_verify_citations(input: Any) -> Any:
         namespaces=namespaces,
         took_ms=int((time.monotonic() - started) * 1000),
         as_of=as_of,
-        note=_note(ex, at, pr),
+        note=_note(ex, at, pr, sent),
         trace_run_id=trace_run_id,
+        **(_overlay_fields(edits, changes) if edits else {}),
     )
+
+
+def _overlay_fields(edits: Edits, changes: list[OverlayChange]) -> dict[str, Any]:
+    tree = edits.tree
+    compared = edits.known and bool(tree.files or tree.deleted)
+    return {
+        "overlay": True,
+        "overlay_head_sha": tree.head,
+        **po.working_disclosure(tree.unused, changes, known=compared),
+    }

@@ -22,7 +22,7 @@ from server.code.app.common import (
     schedule_code_trace,
     tier_of,
 )
-from server.code.app.index.pr_overlay import parse_symbols, reads_post_image
+from server.code.app.index.pr_overlay import has_working, parse_symbols, reads_post_image
 from server.code.app.index.symbol_forms import resolved_by_of
 from server.code.app.spans import code_span, set_code_span_attributes, span_attrs
 from server.code.app.symbol.coverage import (
@@ -50,6 +50,7 @@ from server.code.app.symbol.edges import (
     _hop_counts,
     _overlay_added_rows,
     _pr_overlay,
+    _with_overlay_seeds,
 )
 from server.code.app.symbol.not_found import SymbolNotFoundError
 from server.code.app.symbol.resolve import _resolve_symbols, _seed_ids_of
@@ -198,16 +199,19 @@ async def _impact_inputs(
     ns: str,
     input: CodeImpactInput,
 ) -> tuple[Any, list[str], str]:
-    """(overlay, files, diff): an open PR's post-image merged over the index for this
-    read; with no files / diff of its own, the request is the PR's range (merge-base ..
-    head)."""
+    """(overlay, files, diff): an open PR's post-image, or the request's working tree,
+    merged over the index for this read; with no files / diff of its own, the request is the
+    PR's range (merge-base .. head), or the working tree's edits when it names no symbol
+    either."""
     overlay: Any = None
     in_files, in_diff = list(input.files), input.diff
-    if input.pr_number:
+    working = has_working()
+    if input.pr_number or working:
         with code_span("impact.overlay", seeds=input.pr_number) as sp:
             overlay = await _pr_overlay(repo, org, ns, input.pr_number)
             span_attrs(sp, results=len(overlay.symbols) if overlay.ok else 0)
-        if overlay.ok and not in_files and not in_diff:
+        named = in_files or in_diff or (working and (input.name or input.symbol_id))
+        if overlay.ok and not named:
             in_files, in_diff = overlay.changed_paths[:50], overlay.diff[:200_000]
     return overlay, in_files, in_diff
 
@@ -629,11 +633,11 @@ async def _parsed_at(
         if parsed is None:
             failed = True
             continue
-        if parsed[1]:
+        if parsed.degraded:
             continue
         out[p] = [
             (int(s.start_line), int(s.end_line), str(s.qualified_name), "")
-            for s in parsed[0]
+            for s in parsed.symbols
             if s.kind in ("function", "method") and getattr(s, "has_body", True)
         ]
     return out, failed
@@ -716,7 +720,7 @@ async def _impact(
         touched_symbols, touched_source_left_out = _touched_wire(seeds, ids=input.touched_ids)
     else:
         seeds, seed_ids, seed_paths, dispatch_rows, dispatch_n = await _symbol_seeds(
-            repo, org, ns, input
+            repo, org, ns, input, overlay
         )
     side.start(repo, org, ns, seeds, hunks=changes, files=in_files)
 
@@ -729,7 +733,7 @@ async def _impact(
         # coverage of the seed files) and the test links are independent of the walk:
         # gathered with it, they add no round trip. Both shapes size their floor.
         (
-            (impacted, capped, _),
+            (impacted, capped, edited),
             (unresolved_n, ambiguous_n),
             (scip_paths, marked, stale),
             unindexed,
@@ -876,7 +880,7 @@ async def _impact(
         paths_seen=seen_paths,
         resolved_by=resolved_by_of(seeds) if not diff_shaped else "",
         **_env_fields(env),
-        **(overlay.disclosure() if overlay is not None else {}),
+        **(overlay.disclosure(edited) if overlay is not None else {}),
         cross_repo=cross,
         trace_run_id=trace_run_id,
     )
@@ -913,13 +917,14 @@ def _impact_risk(
 
 
 async def _symbol_seeds(
-    repo: CodeRepo, org: str, ns: str, input: CodeImpactInput
+    repo: CodeRepo, org: str, ns: str, input: CodeImpactInput, overlay: Any = None
 ) -> tuple[list[dict[str, Any]], list[str], list[str], list[dict[str, Any]], int]:
-    """A symbol-shaped call's seeds: the resolved symbols, their ids plus the ids their
-    virtual dispatch adds, their paths, the dispatch rows and how many ids dispatch
-    added. A name that resolves to nothing is a 404."""
+    """A symbol-shaped call's seeds: the resolved symbols and those the overlay's files add
+    or move, their ids plus the ids their virtual dispatch adds, their paths, the dispatch
+    rows and how many ids dispatch added. A name that resolves to nothing is a 404."""
     with code_span("impact.resolve") as sp:
         seeds = await _resolve_symbols(repo, org, ns, symbol_id=input.symbol_id, name=input.name)
+        seeds = _with_overlay_seeds(seeds, overlay, input.name)
         span_attrs(sp, results=len(seeds), tier=tier_of(seeds))
     if not seeds:
         raise SymbolNotFoundError(org, ns, name=input.name, symbol_id=input.symbol_id)

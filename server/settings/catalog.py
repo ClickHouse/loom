@@ -10598,7 +10598,11 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # 86 ms for code.impact, the leg's own p99 51 and 75 ms, and each leg statement's p99
     # at most 15 ms. The fixture's statements read at most 52 rows, so each shape is the
     # op's own budget plus 500 ms for the leg over a larger group.
-    "code.callers": {"group": 900},
+    # "working_tree": a call that sends the edited files of a checkout (`working_files`),
+    # with or without a group: up to `pr_overlay.WORKING_PARSE_WINDOW_S` of parsing, then
+    # the reads of the changed files' index rows, before the op's own walk. Not measured.
+    "code.callees": {"working_tree": 2000},
+    "code.callers": {"group": 900, "working_tree": 2000},
     # "lead": the answer with its `lead` block (docs/features/code-index/operations.md).
     # Not measured; a leg past it reads `unread: deadline`. Raise it with a multiplier in
     # `latency_budget_overrides` (`{"code.symbol": "2x"}`), which scales every shape.
@@ -10611,8 +10615,8 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
         "lead": 1000,
         "message": 2000,
     },
-    # "group": as code.callers' above.
-    "code.impact": {"group": 2000},
+    # "group" and "working_tree": as code.callers' above.
+    "code.impact": {"group": 2000, "working_tree": 2500},
     # "prefix_bundle": a scope bundle the request built on a miss in the per-commit cache:
     # the files, their outlines (one read per 200 files), up to ten caller counts four at a
     # time and one `git cat-file` of up to 8 MB. A 2,000-file directory of a 25,000-file
@@ -10629,7 +10633,10 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # fixture, a stored brief read in call order measured p99 103 ms (94 ms in the trivial
     # tier, which has no rationale read of its own) against 100 ms (20 ms) in the stored
     # order; the fixture's conventions call had no mirror to read. A miss was not measured.
-    "code.review_brief": {"reading": 9500},
+    # "working_tree": the brief of a checkout's edits, in either order, which is always
+    # built: the reading shape and a parse window for each of its two overlay reads. Not
+    # measured.
+    "code.review_brief": {"reading": 9500, "working_tree": 12000},
     "code.search": {
         "group": 3500,
         "hybrid": 1500,
@@ -10645,6 +10652,9 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
         "ranked": 3000,
         "uses_brief": 1500,
     },
+    # "working_tree": as code.callers' above; the citations are judged twice, on the index
+    # and on the text sent. Not measured.
+    "code.verify_citations": {"working_tree": 2500},
     # "document_rules": a child of a collection holding document rules, which copies them
     # under the rules lease with one waited insert. Not measured.
     "collection.create": {"document_rules": 150},

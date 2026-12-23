@@ -38,6 +38,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.code.api.models_branch:CodeBranchDiffOutput.against_as_of": "version",
     "server.code.api.models_branch:CodeBranchDiffOutput.compares": "server_text",
     "server.code.api.models_branch:CodeBranchDiffOutput.overlaps_skipped": "id",
+    "server.code.api.models_common:OverlayChangeWire.change": "enum",
     "server.code.api.models_context:CodeContextPackRow.author": "id",
     "server.code.api.models_conventions:CodeConventionsOutput.category": "enum",
     "server.code.api.models_conventions:CodeConventionsOutput.category_source": "enum",

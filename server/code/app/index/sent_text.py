@@ -1,0 +1,116 @@
+"""The text of a request's working tree, parsed as the ingest parses it: what an answer reads
+in place of the index rows of the files it holds. `pr_overlay` binds the calls of the same
+files; both parse through one per-file cache.
+"""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any
+
+from server.code.app.common import record_code_overlay
+from server.code.app.index import pr_overlay as po
+
+
+@dataclass(frozen=True, slots=True)
+class SentFile:
+    path: str
+    lang: str
+    lines: tuple[str, ...]  # as the ingest counts them: a final newline starts one more
+    symbols: tuple[Any, ...]  # every kind, as the ingest parses them
+
+    def row(self, s: Any) -> dict[str, Any]:
+        """One of `symbols` in the shape `CodeRepo.symbols_by_name` returns, tier
+        `overlay`."""
+        return {
+            "tier": po.OVERLAY_TIER,
+            "qualified_name": s.qualified_name,
+            "symbol_id": s.id,
+            "name": s.name,
+            "kind": s.kind,
+            "signature": s.signature,
+            "return_type": s.return_type,
+            "path": self.path,
+            "start_line": int(s.start_line),
+            "end_line": int(s.end_line),
+            "doc_comment": s.doc_comment,
+            "indexed_commit": "",
+        }
+
+    def name_line(self, row: dict[str, Any]) -> int:
+        """The first line of the definition `row` that holds its name, which the compiler
+        tier can give as its start; its start when none does."""
+        start = int(row["start_line"])
+        lines = self.lines[start - 1 : int(row["end_line"])]
+        return next((n for n, text in enumerate(lines, start) if row["name"] in text), start)
+
+
+@dataclass(frozen=True, slots=True)
+class SentTree:
+    """A request's working tree: the files whose text answers, the paths it deletes, and why
+    each other changed file is answered from the index."""
+
+    head: str  # the label `overlay_head_sha` carries
+    files: Mapping[str, SentFile]
+    deleted: frozenset[str]  # not the old path of a file whose new text is not here
+    unused: Mapping[str, str]
+
+    def replaces(self, path: str) -> bool:
+        """Whether no index row of `path` describes the checkout."""
+        return path in self.files or path in self.deleted
+
+    def named(self, name: str) -> list[dict[str, Any]]:
+        """The rows of the definitions `name` names in the sent text (`po.symbols_named`)."""
+        found = po.symbols_named([s for f in self.files.values() for s in f.symbols], name)
+        return [self.files[s.path].row(s) for s in found]
+
+    def holding(self, literal: str, dirs: Sequence[str]) -> list[str]:
+        """The sent files under `dirs` with a line that holds `literal`."""
+        under = tuple(f"{d}/" for d in dirs)
+        return [
+            p
+            for p, f in self.files.items()
+            if p.startswith(under) and any(literal in text for text in f.lines)
+        ]
+
+
+async def sent_tree(org: str, ns: str) -> SentTree | None:
+    """The working tree this request sent, for a read of `ns`; None when it sent none. A tree
+    of another repository is refused (`po.working_image`). Its files are parsed within
+    `WORKING_PARSE_WINDOW_S`; a file of a language the index reads no symbols of, over the
+    size cap, or whose parse failed or did not end, is `unused`."""
+    from server.code.app.index.ingest_parse import fast_tier_langs
+    from server.code.domain.index.repos import repo_for_namespace
+
+    img = po.working_image(org, ns)
+    if img is None:
+        return None
+    cfg = repo_for_namespace(org, ns)
+    prefixes = tuple(cfg.path_prefixes) if cfg else ()
+    hunks = po.new_side_hunks(img.diff)
+    unsent = [p for p in hunks if p not in img.files]
+    unused = dict.fromkeys(po.parsable_paths(unsent, prefixes, hunks), po.NOT_PARSED)
+    removed = po.indexed_deletions(
+        img.deleted_paths(), hunks.keys() | img.files.keys(), unused, prefixes
+    )
+    files: dict[str, SentFile] = {}
+    end = time.monotonic() + po.WORKING_PARSE_WINDOW_S
+    langs = fast_tier_langs()
+    for path, text in img.files.items():
+        source = await po.capped_read(img.read, path, unused)
+        if source is None:
+            continue
+        parsed = await po.parse_symbols(org, ns, path, source, end, end)
+        if parsed is None:
+            unused[path] = po.BUSY
+        elif parsed.degraded:
+            unused[path] = po.NOT_PARSED
+        elif parsed.lang not in langs:
+            unused[path] = po.LANGUAGE
+        else:
+            files[path] = SentFile(path, parsed.lang, tuple(text.split("\n")), parsed.symbols)
+    record_code_overlay(kind="working", outcome="partial" if unused else "built")
+    deleted = frozenset(p for p, new in removed.items() if not po.keeps_rows(p, new, unused))
+    return SentTree(img.head(), files, deleted, unused)

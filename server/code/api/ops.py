@@ -6,6 +6,7 @@ The only module here that imports handlers; the model modules stay free of them.
 from __future__ import annotations
 
 from server.code.api.models_branch import CodeBranchDiffInput, CodeBranchDiffOutput
+from server.code.api.models_common import _WorkingTree
 from server.code.api.models_context import (
     CodeContextPackInput,
     CodeContextPackOutput,
@@ -225,6 +226,10 @@ from server.code.app.why import handle_code_why
 from server.operations.base import Operation, Role
 from server.operations.reply_shape import OFFSET, ReplyShape
 
+# A checkout's edited files are what the session wrote: the fields of an op whose other
+# calls carry no session content.
+_WORKING_TREE = frozenset(_WorkingTree.model_fields)
+
 OPERATIONS: list[Operation] = [
     Operation(
         name="code.search",
@@ -283,6 +288,7 @@ OPERATIONS: list[Operation] = [
         handler=result_lessons.WithLessons(handle_code_callers, result_lessons.edge_paths),
         idempotent=True,
         required_role=Role.VIEWER,
+        session_content_fields=_WORKING_TREE,
     ),
     Operation(
         name="code.callees",
@@ -292,6 +298,7 @@ OPERATIONS: list[Operation] = [
         handler=result_lessons.WithLessons(handle_code_callees, result_lessons.edge_paths),
         idempotent=True,
         required_role=Role.VIEWER,
+        session_content_fields=_WORKING_TREE,
     ),
     Operation(
         name="code.impact",
@@ -450,6 +457,7 @@ OPERATIONS: list[Operation] = [
         handler=handle_code_review_brief,
         idempotent=True,
         required_role=Role.VIEWER,
+        session_content_fields=_WORKING_TREE,
     ),
     Operation(
         name="code.grep",
@@ -524,6 +532,7 @@ OPERATIONS: list[Operation] = [
         handler=handle_code_verify_citations,
         idempotent=True,
         required_role=Role.VIEWER,
+        session_content_fields=_WORKING_TREE,
     ),
     Operation(
         name="code.path_guards",
