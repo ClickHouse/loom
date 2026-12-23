@@ -1733,14 +1733,18 @@ receipts as at `off`; once every live process runs this release it commits them,
 with no recent read of the replica list it commits or is refused as any covered read is
 (`required_from` on `records_receipts`, `_commits_first`). A write that runs the
 conflict check (`memory.set`, `memory.pin`, `memory.bulk_set`,
-`memory.set_from_messages`), `decision.record`, and a `code.catch_up` whose answer kept
-its caller's position (`remembered: true`), never commits its receipts first: it queues
-them as an uncovered read does, and writes none while `read_receipts_enabled` is off.
-The write, or the position, has landed when they are built, and a refusal would not undo
-it; a refused catch-up would leave the position past pull requests it never served. A
-catch-up that asks with `remember` and keeps nothing (`remembered: false`) moved
-nothing, and commits as a covered read does. A write's dry run (`dry_run` on
-`memory.set` and `memory.pin`) writes nothing, and commits them as a covered read does.
+`memory.set_from_messages`), `decision.record`, and a `code.catch_up` that has kept its
+caller's position (`remembered: true`) when its receipts are committed, never commits
+its receipts first: it queues them as an uncovered read does, and writes none while
+`read_receipts_enabled` is off. The write, or the position, has landed by then, and a
+refusal would not undo it; a refused catch-up would leave the position past pull
+requests it never served. A catch-up keeps its position once its reply may leave
+(`once_served`): where the transport holds its receipts for the run record, after it
+commits them, so a refusal keeps nothing; under a reply budget, before the flush that
+commits them, which then queues them. A catch-up that asks with `remember` and keeps
+nothing (`remembered: false`) moved nothing, and commits as a covered read does. A
+write's dry run (`dry_run` on `memory.set` and `memory.pin`) writes nothing, and commits
+them as a covered read does.
 
 A value other than `off` is refused at save with 409 `PRECONDITION_FAILED`, reason
 `fleet_not_ready`, until every live process runs the release that commits receipts

@@ -16980,11 +16980,11 @@ in ClickHouse as before.
      `read_receipts_unavailable` when it cannot, only once no live process is known to
      run below migration 374 (`RECEIPT_COVERAGE_MIGRATION`, `required_from` on
      `records_receipts`); until then N queues them, as N-1 serves none. N's write, and a
-     `code.catch_up` whose answer kept its position (`remembered`), queues its receipts
-     while `read_receipts_enabled` is on and is never refused for them, and a write's
-     dry run commits them as a covered read does. No gate holds the rollout, and a
-     rollback has nothing to undo. `tests/unit/test_read_receipts.py`,
-     `tests/unit/test_read_receipts_required.py`,
+     `code.catch_up` that has kept its position (`remembered`) when its receipts are
+     committed, queues its receipts while `read_receipts_enabled` is on and is never
+     refused for them, and a write's dry run commits them as a covered read does. No
+     gate holds the rollout, and a rollback has nothing to undo.
+     `tests/unit/test_read_receipts.py`, `tests/unit/test_read_receipts_required.py`,
      `tests/unit/test_content_op_receipts.py`, `tests/unit/test_mcp_session_runs.py` and
      `tests/unit/test_mcp_claimed_run.py` check N's side; the mixed-version gate does
      not check this rule.
