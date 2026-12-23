@@ -599,15 +599,23 @@ async def test_a_page_answers_the_counts_of_the_filter_set_at_its_top_level(
     the counts of the knowledge section run past the cursor, or, when the refs fill
     `top_k` and the section does not run, the counts read alone under the section's
     source access. Fails when a page leaves its counts inside the knowledge section,
-    answers no scope or drops the leg, or answers no counts when the section does not
-    run."""
+    answers no scope or drops the leg, answers no counts when the section does not run,
+    or keeps the section's counts as the JSON it answers rather than as their models."""
     from server.knowledge.app import knowledge_search
 
+    taken: list[facet_reads.Counted] = []
+    listing_coverage = parked._listing_coverage
+
+    def spied(answer: Any, fresh: Any, counted: facet_reads.Counted, *, view: Any) -> Any:
+        taken.append(counted)
+        return listing_coverage(answer, fresh, counted, view=view)
+
+    monkeypatch.setattr(parked, "_listing_coverage", spied)
     listing = _Listing(monkeypatch, counted=_COUNTED)
     _counted_at_the_top(
         await parked.search_query_recent_page(_call(), _counting([_ref("doc://a")]))
     )
-    assert listing.searched == 1
+    assert listing.searched == 1 and [c.counts for c in taken] == [_COUNTS]
     alone: list[tuple[Any, Any]] = []
 
     async def counted_alone(request: Any, read: Any) -> facet_reads.Counted:

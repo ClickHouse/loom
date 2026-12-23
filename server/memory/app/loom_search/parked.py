@@ -59,7 +59,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, TypedDict
 
-from pydantic import BaseModel
+from pydantic import BaseModel, TypeAdapter
 
 from server.auth import reach
 from server.auth.context import current_auth, principal_of
@@ -91,6 +91,7 @@ from server.knowledge.api.models_conversations import (
     _ConversationHit,
 )
 from server.knowledge.api.models_docset import shaping_arguments
+from server.knowledge.api.models_facets import FacetFieldCounts
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput, KnowledgeSearchOutput
 from server.knowledge.app import hit_copies
 from server.knowledge.app.conversations import read_turns_around
@@ -178,6 +179,8 @@ _READING: Final = (
 _AT_ANOTHER_TIME: Final = ("as_of", "known_as_of")
 # A narrowed document hit's span, parked as offsets in the chunk it narrows.
 _SPAN_FIELDS: Final = ("span_start", "span_end", "span_similarity")
+# The facet counts a knowledge section answers as JSON, read back as the models they are.
+_FACET_COUNTS: Final = TypeAdapter(dict[str, FacetFieldCounts] | None)
 # The refs a page reads at first under a budget, at the least: a hit the first answer
 # clipped to its budget and the ones after it, so a page does not serve them one at a time.
 # not a setting: a floor under the window the budget sizes
@@ -1279,7 +1282,7 @@ async def _listed_on(
         note = note._replace(cursor=section.pop("next_cursor", None))
         # The search's counts answer the request, not its section; their leg is in
         # `coverage`.
-        counted = Counted(section.pop("facet_counts", None))
+        counted = Counted(_FACET_COUNTS.validate_python(section.pop("facet_counts", None)))
         applied = tuple(payload.get(SERVED_APPLIED, []))
     elif asked.facet_counts and plan.knowledge is not None:
         counted = await _counted_alone(*plan.knowledge)
